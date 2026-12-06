@@ -56,20 +56,20 @@ class RustRecipeModel:
                 "system_packages": [], "environment": {"CARGO_TERM_COLOR": "never"},
                 "dependency_files": [f"{root}/Cargo.toml", f"{root}/Cargo.lock"],
                 "configure_commands": [], "build_commands": commands,
-                "expected_outputs": [f"{root}/target"], "network_required": True,
+                "expected_outputs": [f"{root}/target"], "network_required": False,
                 "reason": "bounded Rust fixture recipe",
             })
-        return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [],
+        return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "hints": [], "abstentions": [], "component_proposals": [],
                             "build_recipes": recipes})
 
 
 class RustImageResolver:
-    def __init__(self, target: Path):
-        self.target = target
+    def __init__(self, target: Path, releases=None):
+        self.target, self.releases = target, releases
 
     def resolve(self, recipe, profile):
         hashes = dependency_hashes(self.target, recipe)
-        identity = project_recipe_identity(recipe, profile, hashes)
+        identity = project_recipe_identity(recipe, profile, hashes, releases=self.releases)
         image_id = "sha256:" + "d" * 64
         return ProjectImage("appsec-review/project-build-image/1", identity, "rust",
             profile.image_id, "derived-rust:local", image_id, "e" * 64, True, False, hashes), b"", b""
@@ -149,10 +149,10 @@ def rust_container(calls: list[tuple[str, ...]], *, leak: str | None = None,
     return behavior
 
 
-def _fixture(tmp_path: Path, *, capture: str = "event_count_limit = 250000"):
+def _fixture(tmp_path: Path, *, capture: str = "event_count_limit = 2000000"):
     config_path = tmp_path / "appsec-review.toml"
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
-    section = "[jobs.job_language_build.settings.build_capture]\nevent_count_limit = 250000\n"
+    section = "[jobs.job_language_build.settings.build_capture]\nevent_count_limit = 2000000\n"
     assert section in text
     config_path.write_text(text.replace(
         section, f"[jobs.job_language_build.settings.build_capture]\n{capture}\n"), encoding="utf-8")
@@ -172,7 +172,7 @@ def _accepted_project(config, target, calls, *, fetch: bool = False):
             target_root=target, source_fingerprint=fingerprint)
     GraphRunner(config, [build_projects(
         executor_factory=lambda unit, profile: simulated_executor(profile, rust_container(calls)),
-        image_resolver_factory=lambda unit: RustImageResolver(target))]).run(
+        image_resolver_factory=lambda unit: RustImageResolver(target, config.review_policy.releases))]).run(
             target_root=target, source_fingerprint=fingerprint, run_id=upstream["run_id"])
     return upstream["run_id"], fingerprint
 
@@ -440,7 +440,7 @@ def test_rust_secondary_evidence_cannot_satisfy_the_required_compiler_check(tmp_
 
 
 def test_rust_truncated_toolchain_argv_is_a_named_gap_not_a_hashed_command(tmp_path: Path) -> None:
-    config, target = _fixture(tmp_path, capture="event_count_limit = 250000\nargv_count_limit = 4")
+    config, target = _fixture(tmp_path, capture="event_count_limit = 2000000\nargv_count_limit = 4")
     run_id, fingerprint = _accepted_project(config, target, [])
     outcome = _language(config, target, fingerprint, run_id, lambda unit, profile: simulated_executor(
         profile, rust_container([])))
@@ -520,8 +520,8 @@ def test_rust_scanner_failure_fails_closed_as_an_explicit_gap_and_is_not_checkpo
 
 @pytest.mark.parametrize(("capture", "expected", "leak"), [
     ("event_count_limit = 6", "syscall event retention limit reached", None),
-    ("event_count_limit = 250000\ntool_call_count_limit = 1", "tool call retention limit reached", None),
-    ("event_count_limit = 250000\nsecret_finding_count_limit = 1",
+    ("event_count_limit = 2000000\ntool_call_count_limit = 1", "tool call retention limit reached", None),
+    ("event_count_limit = 2000000\nsecret_finding_count_limit = 1",
      "gitleaks capture finding retention limit reached", SYNTHETIC_SECRET),
 ], ids=["events", "tool-calls", "findings"])
 def test_rust_capture_caps_are_explicit_gaps_and_never_limit_sanitization(
@@ -613,6 +613,8 @@ def test_rust_checkpoint_reuses_verified_captures_and_detects_tampering(tmp_path
     path = run_root / {"artifact": receipt["artifacts"][0]["path"],
                        "capture-events": identity["events"]["path"],
                        "capture-findings": identity["secret_findings"]["path"]}[tampered]
+    from appsec_review.runtime.artifacts import unseal_tree
+    unseal_tree(path.parent)
     path.write_bytes(b"tampered")
     with pytest.raises(RuntimeError, match="job reported partial failure"):
         _language(config, target, fingerprint, run_id, factory, force_from="job_language_build")

@@ -107,10 +107,10 @@ def test_unit_budget_is_ten_seconds_and_an_overrun_fails(tmp_path: Path) -> None
         (root / document).write_bytes((REPOSITORY / document).read_bytes())
     (root / "pyproject.toml").write_text(
         '[tool.pytest.ini_options]\ntestpaths = ["tests"]\naddopts = "--basetemp=test/tmp"\n'
-        'cache_dir = "test/tmp/.pytest_cache"\nunit_time_budget_seconds = "0.2"\n', encoding="utf-8")
+        'cache_dir = "test/tmp/.pytest_cache"\nunit_time_budget_seconds = "0.8"\n', encoding="utf-8")
     (tests / "unit" / "test_slow.py").write_text(
         "import time\n\ndef test_fast():\n    assert True\n\n"
-        "def test_slow():\n    time.sleep(0.5)\n", encoding="utf-8")
+        "def test_slow():\n    time.sleep(1.2)\n", encoding="utf-8")
     environment = {key: value for key, value in os.environ.items() if not key.startswith("APPSEC_")}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/unit/test_slow.py"],

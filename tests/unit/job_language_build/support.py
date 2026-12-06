@@ -11,7 +11,9 @@ from typing import Any
 
 from appsec_review.config import load_config
 from appsec_review.config.assurance import ComponentReleases
-from appsec_review.jobs.job_language_build.job import build_job
+from appsec_review.jobs.job_language_build.job import CONSUMES, PRODUCES, build_job
+from appsec_review.runtime.artifacts import unit_step_dir
+from appsec_review.runtime.job import JobContext
 
 ROOT = Path(__file__).resolve().parents[3]
 FAMILIES = ("native", "go", "dotnet", "node", "python", "rust", "php", "java", "wasm")
@@ -47,27 +49,60 @@ def write_resolved_configuration(run_root: Path, document: dict[str, Any] | None
     return identity
 
 
+def bind_job_io(ns: SimpleNamespace) -> SimpleNamespace:
+    """Attach JobContext artifact/sqlite/gap methods dynamically bound to ns fields."""
+    def _real() -> JobContext:
+        return JobContext(
+            run_id=getattr(ns, "run_id", "2026-11-12-0001"),
+            attempt_id=getattr(ns, "attempt_id", "attempt_0001"),
+            trigger="test",
+            repository_root=ROOT,
+            run_root=ns.run_root,
+            attempt_root=ns.attempt_root,
+            metadata_root=getattr(ns, "metadata_root", ns.run_root.parent / "metadata"),
+            orchestration=getattr(ns, "orchestration", {}),
+            config=getattr(ns, "config", None) or SimpleNamespace(job_id="job_language_build"),
+            review_policy=getattr(ns, "review_policy", None),
+            events=getattr(ns, "events", None),
+            target_root=getattr(ns, "target_root", None),
+            source_fingerprint=getattr(ns, "source_fingerprint", None),
+            produces=PRODUCES,
+            consumes=CONSUMES,
+        )
+
+    ns.output_dir = lambda artifact, instance="default": _real().output_dir(artifact, instance=instance)
+    ns.output_file = lambda artifact, filename, instance="default": _real().output_file(artifact, filename, instance=instance)
+    ns.write_json = lambda artifact, filename, payload, instance="default": _real().write_json(artifact, filename, payload, instance=instance)
+    ns.open_sqlite_output = lambda artifact, filename, instance="default", **kw: _real().open_sqlite_output(artifact, filename, instance=instance, **kw)
+    ns.record_gap = lambda gap, **kw: _real().record_gap(gap, **kw)
+    ns.close_gap_streams = lambda: None
+    return ns
+
+
 def job_context(tmp_path: Path, **overrides: Any) -> SimpleNamespace:
-    run_root = tmp_path / "run"
+    run_root = overrides.get("run_root", tmp_path / "run")
     write_resolved_configuration(run_root)
     target = tmp_path / "target"
-    target.mkdir(exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
     fields = {"run_id": "2026-11-12-0001", "attempt_id": "attempt_0001", "run_root": run_root,
-              "attempt_root": run_root / "data" / "jobs" / "job_language_build" / "attempts" / "attempt_0001",
+              "attempt_root": run_root / "jobs" / "job_language_build" / "default" / "attempt_0001",
               "metadata_root": tmp_path / "metadata", "target_root": target,
               "source_fingerprint": SOURCE_FINGERPRINT, "config": real_job(),
               "review_policy": SimpleNamespace(releases=ComponentReleases(dict(RELEASES))),
               "events": Events()}
     fields.update(overrides)
-    return SimpleNamespace(**fields)
+    return bind_job_io(SimpleNamespace(**fields))
 
 
 def unit_context(tmp_path: Path, unit_id: str, outputs: dict[str, Any] | None = None,
                  **job_overrides: Any) -> SimpleNamespace:
     outputs = dict(outputs or {})
     step_id, task_id = unit_id.split(".")
-    return SimpleNamespace(job=job_context(tmp_path, **job_overrides), unit_id=unit_id, step_id=step_id,
-                           task_id=task_id, unit_root=tmp_path / "unit" / unit_id, outputs=outputs,
+    job_ns = job_context(tmp_path, **job_overrides)
+    u_root = unit_step_dir(job_ns.attempt_root, unit_id)
+    u_root.mkdir(parents=True, exist_ok=True)
+    return SimpleNamespace(job=job_ns, unit_id=unit_id, step_id=step_id,
+                           task_id=task_id, unit_root=u_root, outputs=outputs,
                            output=lambda key: outputs[key])
 
 

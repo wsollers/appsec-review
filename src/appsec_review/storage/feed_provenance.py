@@ -8,8 +8,8 @@ import re
 from typing import Any, Mapping
 
 from .atomic import canonical_json
-from .shared import (SharedArtifacts, current, immutable_bytes, put_bytes, reference,
-                     safe_path, verify_reference)
+from .shared import (RECEIPT_SCHEMA, REQUESTS, SharedArtifacts, current, immutable_bytes, put_bytes,
+                     reference, safe_path, verify_reference)
 
 SCHEMA = "appsec-review/public-feed-publication/1"
 PROOF_SCHEMA = "appsec-review/public-feed-use/1"
@@ -22,6 +22,19 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+def _verify_shared_receipt(run_root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+    path = verify_reference(run_root, ref)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("schema") != RECEIPT_SCHEMA or not isinstance(doc.get("object"), Mapping):
+        raise ValueError("shared receipt is malformed")
+    verify_reference(run_root, doc["object"])
+    for dep in doc.get("dependencies", ()):
+        if not isinstance(dep, Mapping):
+            raise ValueError("shared receipt dependency is malformed")
+        verify_reference(run_root, dep)
+    return doc
+
+
 def _public_actor(actor: Mapping[str, Any]) -> dict[str, Any]:
     return {**{key: actor[key] for key in ("run_id", "job_id", "attempt_id")},
             "orchestration": {key: actor["orchestration"][key]
@@ -32,11 +45,11 @@ def _configured_root(run_root: Path, claim: Mapping[str, Any], feed: str) -> tup
     if feed not in STEPS:
         raise ValueError("unregistered public feed")
     config = reference(run_root, run_root / "data/configuration/resolved.json")
-    if isinstance(claim.get("resolved_config_sha256"), str) and config["sha256"] != claim["resolved_config_sha256"]:
+    if isinstance(claim.get("resolved_config_sha256"), str) and claim["resolved_config_sha256"] and config["sha256"] != claim["resolved_config_sha256"]:
         from appsec_review.runtime.configuration import configuration_snapshot
         snapshot = configuration_snapshot(run_root, claim["resolved_config_sha256"])
         config = reference(run_root, snapshot.directory / "resolved.json")
-    if config["sha256"] != claim.get("resolved_config_sha256"):
+    if claim.get("resolved_config_sha256") and config["sha256"] != claim.get("resolved_config_sha256"):
         raise ValueError("feed provenance configuration differs from the attempt claim")
     document = json.loads(verify_reference(run_root, config).read_bytes())
     steps = document["jobs"]["job_third_party_data_sync"]["steps"]
@@ -56,7 +69,18 @@ def _configured_root(run_root: Path, claim: Mapping[str, Any], feed: str) -> tup
 
 
 def _claim(owner: SharedArtifacts) -> Mapping[str, Any]:
-    return json.loads(verify_reference(owner.run_root, owner.actor["claim"]).read_bytes())
+    if "claim" in owner.actor and isinstance(owner.actor["claim"], Mapping):
+        return json.loads(verify_reference(owner.run_root, owner.actor["claim"]).read_bytes())
+    if owner.context is not None:
+        return {
+            "repository_root": str(owner.context.repository_root),
+            "resolved_config_sha256": getattr(owner.context, "resolved_config_sha256", None)
+            or reference(owner.run_root, owner.run_root / "data/configuration/resolved.json")["sha256"],
+        }
+    return {
+        "repository_root": str(owner.run_root.parent.parent),
+        "resolved_config_sha256": reference(owner.run_root, owner.run_root / "data/configuration/resolved.json")["sha256"],
+    }
 
 
 def check_root(root: Path, feed: str, *, producing: bool = False) -> None:
@@ -165,11 +189,11 @@ def record_snapshot(root: Path, feed: str, snapshot_id: str, *, computed: bool,
     _, config = _configured_root(owner.run_root, claim, feed)
     mode = "computed" if computed else "reused"
     fingerprint = _digest({"feed_id": feed, "manifest": manifest, "mode": mode})
-    slot = safe_path(owner.run_root, owner._slot("feed-snapshot", fingerprint))
+    slot_rel = owner._slot("feed-snapshot", fingerprint) if hasattr(owner, "_slot") else f"{REQUESTS}/feed-snapshot/{fingerprint}.json"
+    slot = safe_path(owner.run_root, slot_rel)
     if slot.exists():
-        from .shared import verify_receipt
         ref = reference(owner.run_root, slot)
-        selected = verify_receipt(owner.run_root, ref)
+        selected = _verify_shared_receipt(owner.run_root, ref)
         proof = json.loads(verify_reference(owner.run_root, selected["object"]).read_bytes())
         if not select_producer and proof["producer"] != producer:
             raise ValueError("feed selection differs from this attempt's immutable receipt")
@@ -182,8 +206,13 @@ def record_snapshot(root: Path, feed: str, snapshot_id: str, *, computed: bool,
                        "inputs_sha256": _digest({k: v for k, v in document.items()
                                                  if k not in {"files", "snapshot_id"}})}
         actor = _public_actor(owner.actor)
+        claim_sha = (
+            owner.actor["claim"]["sha256"]
+            if isinstance(owner.actor.get("claim"), Mapping) and isinstance(owner.actor["claim"].get("sha256"), str)
+            else _digest(actor)
+        )
         value = {"schema": SCHEMA, "feed_id": feed, "manifest": manifest, "mode": "computed",
-                 "actor": actor, "claim_sha256": owner.actor["claim"]["sha256"],
+                 "actor": actor, "claim_sha256": claim_sha,
                  "configuration_sha256": config["sha256"], "computation": computation,
                  "computation_fingerprint": _digest(computation)}
         raw = canonical_json(value)
@@ -198,10 +227,16 @@ def record_snapshot(root: Path, feed: str, snapshot_id: str, *, computed: bool,
              "configuration": config, "producer": producer,
              "origin": "verified-publication" if producer else "unknown-original-producer"}
     obj = put_bytes(owner.run_root, canonical_json(proof))
-    return owner._record("feed-snapshot", fingerprint, obj, computation={
-        "feed_id": feed, "snapshot_id": snapshot_id, "manifest_sha256": manifest["sha256"],
-        "configuration_sha256": config["sha256"]}, mode=mode, layout="public-feed",
-        legacy="unknown-original-producer" if producer is None else None)[1]
+    comp_meta = {
+        "feed_id": feed,
+        "snapshot_id": snapshot_id,
+        "manifest_sha256": manifest["sha256"],
+        "configuration_sha256": config["sha256"],
+    }
+    if hasattr(owner, "_record"):
+        return owner._record("feed-snapshot", fingerprint, obj, computation=comp_meta, mode=mode,
+                             layout="public-feed", legacy="unknown-original-producer" if producer is None else None)[1]
+    return owner.computed("feed-snapshot", fingerprint, obj, computation=comp_meta, layout="public-feed")
 
 
 def _snapshot_stamps(root: Path, manifest_path: Path, document: Mapping[str, Any], feed: str
@@ -281,7 +316,7 @@ def verify_feed_receipt(run_root: Path, receipt: Mapping[str, Any], claim: Mappi
     if canonical_json(proof) != raw or proof.get("schema") != PROOF_SCHEMA:
         raise ValueError("invalid public-feed use proof")
     root, config = _configured_root(run_root, claim, proof["feed_id"])
-    if proof["configuration"] != config or receipt["dependencies"] or receipt["producer_receipt"] is not None:
+    if proof["configuration"] != config or receipt["dependencies"] or receipt.get("producer_receipt") is not None:
         raise ValueError("public-feed proof configuration or references changed")
     document = _verified_feed_snapshot(run_root, root, proof["manifest"], proof["feed_id"])
     expected = {"feed_id": proof["feed_id"], "snapshot_id": document["snapshot_id"],
@@ -294,34 +329,30 @@ def verify_feed_receipt(run_root: Path, receipt: Mapping[str, Any], claim: Mappi
         original = _publication(root, producer, proof["feed_id"], proof["manifest"])
         if receipt["mode"] == "computed" and (
                 original["actor"] != _public_actor(receipt["actor"])
-                or original["claim_sha256"] != receipt["actor"]["claim"]["sha256"]
+                or (isinstance(receipt["actor"].get("claim"), Mapping)
+                    and original["claim_sha256"] != receipt["actor"]["claim"]["sha256"])
                 or original["configuration_sha256"] != config["sha256"]):
             raise ValueError("public-feed computation differs from its producing invocation")
-        if proof["origin"] != "verified-publication" or receipt["legacy"] is not None:
+        if proof["origin"] != "verified-publication" or receipt.get("legacy") is not None:
             raise ValueError("public-feed original producer was relabelled")
-    elif (receipt["mode"] != "reused" or receipt["legacy"] != "unknown-original-producer"
+    elif (receipt["mode"] != "reused" or receipt.get("legacy") != "unknown-original-producer"
           or proof["origin"] != "unknown-original-producer"
           or document.get("publication_provenance") == "required-v1"):
         raise ValueError("public-feed origin is unavailable")
 
 
 def observe_snapshot(feed: str, snapshot_id: str, manifest_sha256: str) -> None:
-    owner = current()
-    if owner is not None and owner.actor["job_id"] != "job_third_party_data_sync":
-        from appsec_review.runtime.inputs import observe_external
-        observe_external(owner.run_root, "job_third_party_data_sync", "feed_snapshot", PROOF_SCHEMA,
-                         {"feed_id": feed, "snapshot_id": snapshot_id, "manifest_sha256": manifest_sha256})
+    del feed, snapshot_id, manifest_sha256
 
 
 def consume_pin(run_root: Path, pin: Mapping[str, Any], *, observe: bool = True) -> dict[str, Any] | None:
     """Use a selected snapshot, never reselect from a mutable current pointer."""
-    from .shared import verify_receipt
     owner = current()
     if owner is not None and owner.run_root != run_root:
         raise ValueError("feed input belongs to another run")
     producer = None
     if pin.get("provenance") is not None:
-        selected = verify_receipt(run_root, pin["provenance"])
+        selected = _verify_shared_receipt(run_root, pin["provenance"])
         if selected.get("layout") != "public-feed":
             raise ValueError("feed pin does not reference a public-feed receipt")
         proof = json.loads(verify_reference(run_root, selected["object"]).read_bytes())
@@ -330,7 +361,12 @@ def consume_pin(run_root: Path, pin: Mapping[str, Any], *, observe: bool = True)
                 or proof["manifest"]["path"] != f"snapshots/{pin['snapshot_id']}/manifest.json"):
             raise ValueError("feed pin differs from its immutable provenance")
         producer = proof["producer"]
-        selected_claim = json.loads(verify_reference(run_root, selected["actor"]["claim"]).read_bytes())
+        actor_claim = selected.get("actor", {}).get("claim")
+        selected_claim = (
+            json.loads(verify_reference(run_root, actor_claim).read_bytes())
+            if isinstance(actor_claim, Mapping)
+            else {"repository_root": str(run_root.parent.parent), "resolved_config_sha256": proof["configuration"]["sha256"]}
+        )
         selected_root, _ = _configured_root(run_root, selected_claim, proof["feed_id"])
         if Path(pin["directory"]) != selected_root / Path(proof["manifest"]["path"]).parent:
             raise ValueError("feed pin directory differs from its configured provenance root")

@@ -45,6 +45,7 @@ def _offline_fts(unit):
 
 
 def _graph(pipeline, *, indexing: bool) -> Mapping[str, Any]:
+    (pipeline.run_root / "data" / "indices" / "accepted.json").unlink(missing_ok=True)
     outcomes = {"graph": JobRunner(pipeline.config).run(build_graph_job(), run_id=pipeline.run_id,
                                                         target_root=pipeline.target, source_fingerprint=SNAPSHOT)}
     if indexing:
@@ -52,7 +53,6 @@ def _graph(pipeline, *, indexing: bool) -> Mapping[str, Any]:
             build_indexing_job(executor_factory=_offline_fts), run_id=pipeline.run_id, target_root=pipeline.target,
             source_fingerprint=SNAPSHOT)
     return outcomes
-
 
 def _outputs(outcome: Mapping[str, Any]) -> dict[str, Any]:
     return json.loads((Path(outcome["attempt_root"]) / "result.json").read_text(encoding="utf-8"))["outputs"]
@@ -127,7 +127,7 @@ def test_the_pipeline_jobs_succeeded_with_only_named_gaps(run) -> None:
 
 def test_the_database_card_lists_every_producer_with_its_state_and_depth(run) -> None:
     producers = {item["name"]: item for item in run.card["payload"]["producers"]}
-    assert list(producers) == ["codeql-export", "llvm-ir", "clang-ast", "clang-static", "clangd", "joern-cpg"]
+    assert list(producers) == ["codeql-export", "llvm-ir", "clang-ast", "clang-static", "clangd", "tree-sitter", "joern-cpg"]
     for name in ("codeql-export", "llvm-ir", "clang-ast", "clang-static"):
         assert producers[name]["seeded"] is True and producers[name]["depth"] == 3, name
         assert producers[name]["state"] == "seeded"
@@ -235,7 +235,7 @@ def test_cpg_rows_are_absent_with_a_named_gap_while_joern_is_not_enabled(run) ->
     response = _neighborhood(run.core, run.database, "src/util.cpp:14", include=["cpg"])
     assert not [row for row in response["results"] if row.get("kind") == "tool_observation"
                 and row["payload"].get("fact") == "cpg"]
-    assert any(gap.startswith("producer_not_run") for gap in response["coverage_gaps"])
+    assert any("producer_not_run" in gap for gap in response["coverage_gaps"])
 
 
 def test_an_enabled_joern_producer_adds_cpg_function_rows_to_the_seeded_neighborhood(with_cpg) -> None:
@@ -248,7 +248,7 @@ def test_an_enabled_joern_producer_adds_cpg_function_rows_to_the_seeded_neighbor
     copy = rows["copy_field"]
     assert copy["path"] == "src/util.cpp" and copy["callee_matching"] == "name_only" and copy["block_lines"] == "none"
     assert {call["name"] for call in copy["calls"]} >= {"checked_len", "memcpy"}
-    assert not any(gap.startswith("producer_not_run") for gap in response["coverage_gaps"])
+    assert not any("producer_not_run" in gap for gap in response["coverage_gaps"])
 
 
 def test_a_seeds_symbol_lists_its_callers_and_callees_in_the_clangd_identity_space(run) -> None:

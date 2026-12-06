@@ -26,16 +26,41 @@ from appsec_review.indexing.target_documents import (
     ADDITIONAL_INTERFACE_KINDS, KINDS, PARSER_IDENTITY, InventoryIntegrityError,
     classify_document_path, collect_target_documents, select_document_inventory,
 )
+from appsec_review.jobs.artifacts import (
+    Artifact,
+    BINARY_EVIDENCE,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    MODEL_PREFLIGHT,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
     RelationRecord, SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.retrieval.source_resolution import read_source_bytes
-from appsec_review.storage import file_sha256
+from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.shared import safe_path
-from appsec_review.jobs.job_target_catalog.datasets import CONTRACT, DATASETS
 
+
+JOB_ID = "job_target_catalog"
+PRODUCES = (
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+CONSUMES = (MODEL_PREFLIGHT, BINARY_EVIDENCE, REVIEW_INTAKE)
 
 TOPOLOGY = {
     "repository_discovery": ("partition_repository", "census_languages", "discover_projects"),
@@ -66,7 +91,20 @@ class TargetCatalogFailed(CatalogError, RuntimeError):
     """Bounded target catalog execution failed."""
 
 
-MAX_CPP_SYMBOLS = 500_000
+MAX_CPP_SYMBOLS = 5_000_000
+
+
+def _file_disposition(path: str, *, generated: bool = False) -> str:
+    pure = PurePosixPath(path)
+    lowered_parts = {part.lower() for part in pure.parts[:-1]}
+    name_lower = pure.name.lower()
+    if lowered_parts & {"vendor", "vendors", "third_party", "3rdparty", "external", "extern"}:
+        return "THIRD_PARTY"
+    if generated or (lowered_parts & {"generated", "gen"}):
+        return "GENERATED"
+    if (lowered_parts & {"test", "tests", "spec", "specs"}) or name_lower.startswith(("test_", "spec_")):
+        return "TEST"
+    return "FIRST_PARTY"
 
 
 def _target(unit: UnitContext) -> Path:
@@ -75,16 +113,36 @@ def _target(unit: UnitContext) -> Path:
     return unit.job.target_root
 
 
-def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
-    path = unit.job.attempt_root / "artifacts" / "catalog" / name
-    identity = write_json(path, value)
-    identity["path"] = path.relative_to(unit.job.run_root).as_posix()
-    return identity
-
-
 def _run_artifact(unit: UnitContext, path: Path) -> dict[str, Any]:
-    return {"path": path.relative_to(unit.job.run_root).as_posix(), "sha256": file_sha256(path),
-            "size_bytes": path.stat().st_size}
+    return {
+        "path": path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
+
+
+def _output_file(unit: UnitContext, artifact: Artifact, filename: str) -> Path:
+    if hasattr(unit.job, "output_file"):
+        return unit.job.output_file(artifact, filename)
+    dest = Path(unit.job.attempt_root) / "out" / artifact.name / filename
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return dest
+
+
+def _sqlite_output(unit: UnitContext, artifact: Artifact, filename: str) -> Path:
+    if hasattr(unit.job, "open_sqlite_output"):
+        return unit.job.open_sqlite_output(artifact, filename)
+    return _output_file(unit, artifact, filename)
+
+
+def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
+              *, artifact: Artifact = CATALOG_DOCUMENTS) -> dict[str, Any]:
+    if hasattr(unit.job, "write_json"):
+        path = unit.job.write_json(artifact, name, value)
+    else:
+        path = _output_file(unit, artifact, name)
+        write_json(path, value)
+    return _run_artifact(unit, path)
 
 
 def _fingerprint(unit: UnitContext, name: str, artifacts: list[Mapping[str, Any]]) -> str:
@@ -227,13 +285,21 @@ def build_job(*, fail_task: str | None = None) -> Job:
 
     def partition(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
-        snapshot = inventory(_target(unit), Bounds(max_files=500_000, max_file_bytes=unit.job.config.inventory_max_file_bytes),
+        snapshot = inventory(_target(unit), Bounds(max_file_bytes=unit.job.config.inventory_max_file_bytes),
                              exclusions=unit.job.config.exclusions)
-        snapshot["files"] = [{**item, **scope_fields({**item, "artifact_origin": "target-intake"})}
-                             for item in snapshot["files"]]
+        snapshot["files"] = [
+            {
+                **item,
+                "disposition": item.get("disposition") or _file_disposition(
+                    str(item.get("path", "")), generated=bool(item.get("generated"))
+                ),
+                **scope_fields({**item, "artifact_origin": "target-intake"}),
+            }
+            for item in snapshot["files"]
+        ]
         from appsec_review.config.assurance import SCOPE_VERSION, ScopeRole
         from appsec_review.jobs.artifact_kinds import ArtifactKind, binary_role
-        from appsec_review.storage.shared import put_bytes, safe_path
+        from appsec_review.storage.shared import safe_path
         target_artifacts = []
         for candidate in snapshot["artifact_candidates"]:
             try:
@@ -246,7 +312,14 @@ def build_job(*, fail_task: str | None = None) -> Job:
             if (len(payload) != candidate["size_bytes"]
                     or hashlib.sha256(payload).hexdigest() != candidate["sha256"]):
                 raise CatalogIntegrityError("target artifact changed during bounded intake")
-            reference = put_bytes(unit.job.run_root, payload)
+            blob_rel = f"objects/{candidate['sha256']}"
+            blob_path = _output_file(unit, TARGET_ARTIFACT_INPUTS, blob_rel)
+            if not blob_path.is_file():
+                if hasattr(unit.job, "write_bytes"):
+                    blob_path = unit.job.write_bytes(TARGET_ARTIFACT_INPUTS, blob_rel, payload)
+                else:
+                    atomic_bytes(blob_path, payload)
+            reference = _run_artifact(unit, blob_path)
             if (reference["sha256"] != candidate["sha256"]
                     or reference["size_bytes"] != candidate["size_bytes"]):
                 raise CatalogIntegrityError("target artifact changed during intake publication")
@@ -260,6 +333,16 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 "mapping": "exact-target-path", "mapping_confidence": 1.0,
             })
             target_artifacts[-1].update(scope_fields(target_artifacts[-1]))
+        _artifact(
+            unit,
+            "artifact-inputs.json",
+            {
+                "schema": "appsec-review/target-artifact-inputs/1",
+                "source_fingerprint": unit.job.source_fingerprint,
+                "target_artifacts": target_artifacts,
+            },
+            artifact=TARGET_ARTIFACT_INPUTS,
+        )
         groups = Counter(item["path"].split("/", 1)[0] for item in snapshot["files"])
         doc = {"schema": "appsec-review/repository-partition/1", "source_fingerprint": unit.job.source_fingerprint,
                "partitions": [{"path": key, "file_count": groups[key]} for key in sorted(groups)],
@@ -511,7 +594,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
         maybe_fail(unit)
         partition_out = unit.output("repository_discovery.partition_repository")
         fingerprint = _fingerprint(unit, "source", [partition_out["artifact"]])
-        path = unit.job.run_root / "data" / "indices" / "source" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+        path = _sqlite_output(unit, SOURCE_FILES, f"{fingerprint}.sqlite")
         builder = IndexBuilder(path, name="source", fingerprint=fingerprint,
                                target_snapshot=unit.job.source_fingerprint)
         gap_records: list[dict[str, Any]] = list(
@@ -540,18 +623,24 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 start_column=1, end_column=1, producer_location={"inventory_path": item["path"]},
                 mapping_method="inventory-exact", confidence=1.0,
             )
+            disposition = item.get("disposition") or _file_disposition(
+                str(item["path"]), generated=bool(item.get("generated"))
+            )
             builder.add_entity(EntityRecord(identity, item["path"], item["path"], text,
                                              {"language": item["language"], "size_bytes": item["size_bytes"],
-                                              "generated": bool(item.get("generated")), **scope_fields(item)}, location))
+                                              "generated": bool(item.get("generated")),
+                                              "disposition": disposition,
+                                              **scope_fields(item)}, location))
         gap_records = _dedup_gaps(gap_records)
         builder.add_coverage("target-files", "complete" if not gap_records else "partial",
                              _coverage_gap_ids(gap_records))
         sha256 = builder.build()
+        artifact_ref = _run_artifact(unit, path)
         index = IndexIdentity("source", "appsec-review/retrieval-index/2", sha256, fingerprint,
-                              path.relative_to(unit.job.run_root).as_posix(),
+                              artifact_ref["path"],
                               {"job": "job_target_catalog", "unit": unit.unit_id},
                               tuple(_gap_reasons(gap_records)))
-        return {"artifact": _run_artifact(unit, path), "index_identity": asdict(index),
+        return {"artifact": artifact_ref, "index_identity": asdict(index),
                 "item_count": len(partition_out["files"]), "gaps": gap_records}
 
     def symbol_index(unit: UnitContext) -> Mapping[str, Any]:
@@ -562,7 +651,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
             path_gap_records(unit.unit_id, _inventory_gap_items(partition_out))
         )
         fingerprint = _fingerprint(unit, "analysis", [partition_out["artifact"]])
-        path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+        path = _sqlite_output(unit, DECLARATION_SYMBOLS, f"{fingerprint}.sqlite")
         builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                                target_snapshot=unit.job.source_fingerprint)
         pattern = re.compile(r"^\s*(?:def|class|function|func|interface|struct|enum)\s+([A-Za-z_$][\w$]*)")
@@ -587,6 +676,9 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 source_path = safe_path(_target(unit), item["path"])
             except ValueError as error:
                 raise CatalogIntegrityError(str(error)) from error
+            disposition = item.get("disposition") or _file_disposition(
+                str(item["path"]), generated=bool(item.get("generated"))
+            )
             try:
                 if not source_path.is_file():
                     raise FileNotFoundError(item["path"])
@@ -626,6 +718,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                                                         {"language": item["language"],
                                                          "kind": hit.kind,
                                                          "generated": bool(item.get("generated")),
+                                                         "disposition": disposition,
                                                          **scope_fields(item)}, location))
                         builder.add_relation(RelationRecord(RelationKind.DEFINES, file_id.value,
                                                             symbol_id.value, True, 1.0))
@@ -656,6 +749,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                             builder.add_entity(EntityRecord(symbol_id, match.group(1), match.group(1), line.rstrip(),
                                                             {"language": item["language"],
                                                              "generated": bool(item.get("generated")),
+                                                             "disposition": disposition,
                                                              **scope_fields(item)}, location))
                             builder.add_relation(RelationRecord(RelationKind.DEFINES, file_id.value,
                                                                 symbol_id.value, True, 1.0))
@@ -673,11 +767,12 @@ def build_job(*, fail_task: str | None = None) -> Job:
                              _coverage_gap_ids(gap_records))
         index_path = builder.path
         sha256 = builder.build()
+        artifact_ref = _run_artifact(unit, index_path)
         index = {"name": "analysis", "schema": "appsec-review/retrieval-index/2", "sha256": sha256,
-                 "fingerprint": fingerprint, "relative_path": index_path.relative_to(unit.job.run_root).as_posix(),
+                 "fingerprint": fingerprint, "relative_path": artifact_ref["path"],
                  "producer": {"job": "job_target_catalog", "unit": unit.unit_id},
                  "gaps": _gap_reasons(gap_records)}
-        return {"artifact": _run_artifact(unit, index_path), "index_identity": index,
+        return {"artifact": artifact_ref, "index_identity": index,
                 "item_count": len(symbols), "gaps": gap_records}
 
     def component_index(unit: UnitContext) -> Mapping[str, Any]:
@@ -685,7 +780,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
         items = unit.output("component_discovery.catalog_components")["components"]
         artifact = unit.output("component_discovery.catalog_components")["artifact"]
         fingerprint = _fingerprint(unit, "components", [artifact])
-        path = unit.job.run_root / "data" / "indices" / "components" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+        path = _sqlite_output(unit, COMPONENTS, f"{fingerprint}.sqlite")
         builder = IndexBuilder(path, name="components", fingerprint=fingerprint,
                                target_snapshot=unit.job.source_fingerprint)
         for item in items:
@@ -695,10 +790,11 @@ def build_job(*, fail_task: str | None = None) -> Job:
                                              " ".join(str(value) for value in item.values() if value), item))
         builder.add_coverage("components", "complete")
         sha256 = builder.build()
+        artifact_ref = _run_artifact(unit, path)
         index = {"name": "components", "schema": "appsec-review/retrieval-index/2", "sha256": sha256,
-                 "fingerprint": fingerprint, "relative_path": path.relative_to(unit.job.run_root).as_posix(),
+                 "fingerprint": fingerprint, "relative_path": artifact_ref["path"],
                  "producer": {"job": "job_target_catalog", "unit": unit.unit_id}, "gaps": []}
-        return {"artifact": _run_artifact(unit, path), "index_identity": index,
+        return {"artifact": artifact_ref, "index_identity": index,
                 "item_count": len(items), "gaps": []}
 
     def document_index(unit: UnitContext) -> Mapping[str, Any]:
@@ -717,7 +813,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
             parser_identity=f"{PARSER_IDENTITY}:{unit.job.review_policy.releases.values.get('target_documents', 'undeclared')}",
             normalizer_identity="retrieval-normalizer/1", mapping_identity="source-line-exact/1",
         )
-        path = unit.job.run_root / "data" / "indices" / "documents" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+        path = _sqlite_output(unit, TARGET_DOCUMENTS, f"{fingerprint}.sqlite")
         result = collect_target_documents(
             _target(unit), unit.job.source_fingerprint, entries,
             max_files=settings.max_files, max_file_bytes=settings.max_file_bytes,
@@ -857,11 +953,12 @@ def build_job(*, fail_task: str | None = None) -> Job:
         builder.add_coverage("target-documents", "complete" if not gap_records else "partial",
                              _coverage_gap_ids(gap_records))
         sha = builder.build()
+        artifact_ref = _run_artifact(unit, path)
         index = IndexIdentity("documents", "appsec-review/retrieval-index/2", sha, fingerprint,
-                              path.relative_to(unit.job.run_root).as_posix(),
+                              artifact_ref["path"],
                               {"job": "job_target_catalog", "unit": unit.unit_id},
                               tuple(_gap_reasons(gap_records)))
-        return {"artifact": _run_artifact(unit, path), "index_identity": asdict(index),
+        return {"artifact": artifact_ref, "index_identity": asdict(index),
                 "item_count": len(result.records), "link_count": len(result.links), "gaps": gap_records}
 
     def validate_catalog(unit: UnitContext) -> Mapping[str, Any]:
@@ -870,31 +967,50 @@ def build_job(*, fail_task: str | None = None) -> Job:
                     "retrieval_indexes.build_component_index", "retrieval_indexes.build_target_documents")
         for dependency in required:
             artifact = unit.output(dependency)["artifact"]
-            path = unit.job.run_root / artifact["path"]
-            from appsec_review.storage import file_sha256
+            path = Path(unit.job.run_root) / artifact["path"]
             if not path.is_file() or file_sha256(path) != artifact["sha256"]:
                 raise CatalogIntegrityError(f"catalog artifact failed validation: {dependency}")
         upstream_gaps = sum((_gap_reasons(unit.output(item)["gaps"]) for item in required), [])
         return {"status": "VALID", "validated": list(required),
                 "upstream_gaps": upstream_gaps, "gaps": []}
 
+    def _unit_output(unit: UnitContext, key: str) -> Mapping[str, Any]:
+        if key in unit.outputs:
+            return unit.output(key)
+        attempt_root = getattr(unit.job, "attempt_root", None)
+        if attempt_root is not None:
+            from appsec_review.runtime.artifacts import unit_step_dir
+            dep_root = unit_step_dir(Path(attempt_root), key)
+            status_path = dep_root / "status.json"
+            result_path = dep_root / "result.json"
+            if status_path.is_file() and result_path.is_file():
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+                raw = result_path.read_bytes()
+                expected_sha = status.get("result_sha256")
+                if status.get("status") == "SUCCEEDED" and (
+                    not isinstance(expected_sha, str)
+                    or hashlib.sha256(raw).hexdigest() == expected_sha
+                ):
+                    return json.loads(raw.decode("utf-8"))
+        return unit.output(key)
+
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
-        outputs = {key: unit.output(key)["artifact"] for key in (
+        outputs = {key: _unit_output(unit, key)["artifact"] for key in (
             "repository_discovery.partition_repository", "repository_discovery.census_languages",
             "repository_discovery.discover_projects", "build_discovery.discover_build_systems",
             "build_discovery.discover_compile_commands", "build_discovery.catalog_build_targets",
             "component_discovery.catalog_components", "component_discovery.catalog_dependencies",
             "retrieval_indexes.build_path_index", "retrieval_indexes.build_symbol_index",
             "retrieval_indexes.build_component_index", "retrieval_indexes.build_target_documents")}
-        build_inputs = [unit.output("build_discovery.discover_build_systems")["artifact"],
-                        unit.output("build_discovery.discover_compile_commands")["artifact"],
-                        unit.output("build_discovery.catalog_build_targets")["artifact"]]
+        build_inputs = [_unit_output(unit, "build_discovery.discover_build_systems")["artifact"],
+                        _unit_output(unit, "build_discovery.discover_compile_commands")["artifact"],
+                        _unit_output(unit, "build_discovery.catalog_build_targets")["artifact"]]
         build_fingerprint = _fingerprint(unit, "build", build_inputs)
-        build_path = unit.job.run_root / "data" / "indices" / "build" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{build_fingerprint}.sqlite"
+        build_path = _sqlite_output(unit, BUILD_UNITS, f"{build_fingerprint}.sqlite")
         build_index = IndexBuilder(build_path, name="build", fingerprint=build_fingerprint,
                                    target_snapshot=unit.job.source_fingerprint)
-        targets_out = unit.output("build_discovery.catalog_build_targets")
+        targets_out = _unit_output(unit, "build_discovery.catalog_build_targets")
         targets = targets_out["targets"]
         for target in targets:
             identity = LogicalIdentity.derive(EntityKind.BUILD_ACTION, unit.job.source_fingerprint,
@@ -904,7 +1020,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
         build_gap_reasons = list(
             targets_out.get("build_gap_reasons", _gap_reasons(targets_out.get("gaps", ())))
         )
-        compile_files = unit.output("build_discovery.discover_compile_commands")["files"]
+        compile_files = _unit_output(unit, "build_discovery.discover_compile_commands")["files"]
         for item in compile_files:
             identity = LogicalIdentity.derive(EntityKind.COMPILE_UNIT, unit.job.source_fingerprint,
                                               {"path": item["path"], "sha256": item["sha256"]})
@@ -934,20 +1050,21 @@ def build_job(*, fail_task: str | None = None) -> Job:
         build_index.add_coverage("build-actions", "complete" if targets else "partial", no_targets_gap_id)
         build_index.add_coverage("compile-units", "complete" if compile_files else "unavailable", no_compile_gap_id)
         build_sha = build_index.build()
+        build_artifact_ref = _run_artifact(unit, build_path)
         build_identity = {"name": "build", "schema": "appsec-review/retrieval-index/2", "sha256": build_sha,
                           "fingerprint": build_fingerprint,
-                          "relative_path": build_path.relative_to(unit.job.run_root).as_posix(),
+                          "relative_path": build_artifact_ref["path"],
                           "producer": {"job": "job_target_catalog", "unit": unit.unit_id},
                           "gaps": build_gap_reasons}
-        indexes = [IndexIdentity(**{**unit.output(name)["index_identity"],
-                                   "gaps": tuple(unit.output(name)["index_identity"].get("gaps", ()))})
+        indexes = [IndexIdentity(**{**_unit_output(unit, name)["index_identity"],
+                                   "gaps": tuple(_unit_output(unit, name)["index_identity"].get("gaps", ()))})
                    for name in ("retrieval_indexes.build_path_index", "retrieval_indexes.build_symbol_index",
                                 "retrieval_indexes.build_component_index", "retrieval_indexes.build_target_documents")]
         indexes.append(IndexIdentity(**{**build_identity, "gaps": tuple(build_gap_reasons)}))
-        manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / f"catalog-{unit.job.attempt_id}.json"
+        manifest_path = _output_file(unit, CATALOG_DOCUMENTS, "index-manifest.json")
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                        target_root=_target(unit), indexes=indexes)
-        raw_validation = dict(unit.output("publish_catalog.validate_catalog"))
+        raw_validation = dict(_unit_output(unit, "publish_catalog.validate_catalog"))
         validation_gaps = list(
             raw_validation.pop("upstream_gaps", _gap_reasons(raw_validation.get("gaps", ())))
         )
@@ -957,9 +1074,9 @@ def build_job(*, fail_task: str | None = None) -> Job:
                "security_findings": []}
         artifact = _artifact(unit, "target-catalog.json", doc)
         unit.job.events.write("REVIEW_SCOPE_CATALOGED", unit_id=unit.unit_id,
-            source_receipt=unit.output("repository_discovery.partition_repository")["artifact"],
-            project_receipt=unit.output("repository_discovery.discover_projects")["artifact"],
-            build_target_receipt=unit.output("build_discovery.catalog_build_targets")["artifact"],
+            source_receipt=_unit_output(unit, "repository_discovery.partition_repository")["artifact"],
+            project_receipt=_unit_output(unit, "repository_discovery.discover_projects")["artifact"],
+            build_target_receipt=_unit_output(unit, "build_discovery.catalog_build_targets")["artifact"],
             catalog_receipt=artifact, metrics_semantics="appsec-review/review-metrics-semantics/1")
         return {"schema": doc["schema"], "artifact": artifact,
                 "index_manifest": _run_artifact(unit, manifest_path),
@@ -987,7 +1104,11 @@ def build_job(*, fail_task: str | None = None) -> Job:
     )
     implementation = None
     validation = None
-    return Job("job_target_catalog", "target_catalog", UnitExecutor(units).execute,
-               input_validators=(_validate_config,), schema_identity="appsec-review/target-catalog-job/1",
-               implementation_identity=implementation, validation_identity=validation, units=units,
-               strict_gaps=True, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID, "target_catalog", UnitExecutor(units).execute,
+        input_validators=(_validate_config,), schema_identity="appsec-review/target-catalog-job/1",
+        implementation_identity=implementation, validation_identity=validation, units=units,
+        produces=PRODUCES, consumes=CONSUMES, schedule_after=(),
+        dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
+        strict_gaps=True,
+    )

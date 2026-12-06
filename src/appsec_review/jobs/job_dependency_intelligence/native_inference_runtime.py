@@ -82,7 +82,7 @@ class NativeProposer:
 
     def __init__(self, *, repository_root: Path, run_root: Path, model: Mapping[str, Any],
                  infer: Infer | None, bounds: NativeInferenceBounds, events: EventLog | None = None,
-                 unit_id: str | None = None) -> None:
+                 unit_id: str | None = None, output_dir: Path | None = None) -> None:
         self.repository_root = Path(repository_root)
         self.run_root = Path(run_root)
         self.model = dict(model)
@@ -90,6 +90,7 @@ class NativeProposer:
         self.bounds = bounds
         self.events = events
         self.unit_id = unit_id
+        self.output_dir = Path(output_dir) if output_dir is not None else None
         self.metrics = dict.fromkeys(TRANSPORT_COUNTERS, 0)
         self._usage: list[Usage] = []
         self.artifacts: list[dict[str, Any]] = []
@@ -184,7 +185,12 @@ class NativeProposer:
         return ref
 
     def _attempt_directory(self, request_id: str) -> str:
-        prefix = f"data/native-inference/{self._scope}/{request_id}"
+        base = (
+            self.output_dir.resolve().relative_to(self.run_root.resolve()).as_posix()
+            if self.output_dir is not None
+            else "data/native-inference"
+        )
+        prefix = f"{base}/{self._scope}/{request_id}"
         for number in itertools.count(1):
             relative = f"{prefix}/attempt-{number:06d}"
             try:
@@ -398,9 +404,9 @@ class NativeProposer:
 
 def make_proposer(*, repository_root: Path, run_root: Path, model: Mapping[str, Any],
                   infer: Infer | None, bounds: NativeInferenceBounds, events: EventLog | None = None,
-                  unit_id: str | None = None) -> NativeProposer:
+                  unit_id: str | None = None, output_dir: Path | None = None) -> NativeProposer:
     return NativeProposer(repository_root=repository_root, run_root=run_root, model=model, infer=infer,
-                          bounds=bounds, events=events, unit_id=unit_id)
+                          bounds=bounds, events=events, unit_id=unit_id, output_dir=output_dir)
 
 
 __all__ = ["NativeProposer", "make_proposer"]

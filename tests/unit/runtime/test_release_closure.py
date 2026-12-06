@@ -191,7 +191,7 @@ def test_no_shipped_module_defeats_the_walk_with_a_computed_dynamic_import() -> 
     whole shared closure (``jobs/bound_artifacts.py`` and ``review/slicing/registry.py`` did)."""
     offenders = []
     for path in sorted((REPOSITORY / "src/appsec_review").rglob("*.py")):
-        if "development" in path.parts or "__pycache__" in path.parts:
+        if "development" in path.parts or path.name == "development.py" or "__pycache__" in path.parts:
             continue
         source = path.read_bytes()
         if b"import_module" not in source and b"__import__" not in source:

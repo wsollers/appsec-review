@@ -4,66 +4,83 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Jobs and runtime
 
 ## Wave 1 resumability
 
-An ordered application graph sits above the existing semantic `JobRunner`. Each successful attempt
-publishes `handoff.json` inside its immutable attempt directory and updates the job's small
-`latest.json` pointer only after output validation. The handoff binds result artifacts, upstream
-handoff hashes, resolved and job-local configuration hashes, target fingerprint, implementation,
-schema, validator, tool identity, timestamps, and resolving paths.
+An ordered application graph sits above [`JobRunner`](../../src/appsec_review/runtime/runner.py)
+and writes into the canonical immutable directory layout (`appsec-review/immutable-directory/1`,
+`T-5275`):
 
-The shared [job interchange contract](job-interchange.md) upgrades this envelope to
-`appsec-review/job-handoff/2` without replacing job-specific `outputs` or index manifests.
-It separates admission from execution and coverage, binds evidence target identity independently
-of the resume source fingerprint, and references detailed unit outcomes rather than inlining them.
-Failed framework attempts are rejected diagnostics, never accepted/latest publications. Historical
-`/1` handoffs require a rerun (`handoff_schema_changed`), not an in-place conversion. Runtime,
-operational consumers, and the concrete scanner provenance slice use the upgraded contract.
-Rejected diagnostics have separate immutable files and preserve accepted publication history.
-Prepared and reused dispatch claims are verified against persisted identities in both assurance
-modes, with managed authentication in addition. Repeated finalization reuses an already accepted
-publication only after revalidating its immutable handoff bytes and binding.
+```text
+runs/<run_id>/
+  run.json                          # appsec-review/run-metadata/1: target git SHA, resolved config, image digests
+  data/configuration/               # Immutable resolved config snapshot for the run
+  data/guidance/<bundle-sha256>/    # Hash-pinned runtime worker guidance bundles
+  data/logs/                        # pipeline.jsonl, cyber-filter-rejections/, telemetry
+  jobs/<job_id>/<instance>/
+    attempt_<NNNN>/
+      <task>/<step>/                # Internal step execution scratch/logs/forensics
+      out/<artifact_name>/          # Published files, shards, SQLite DBs, or directory clumps
+      status.json                   # <16 KB summary (appsec-review/instance-status/1): terminal_status, timings, counts, gaps_file
+      gaps.jsonl                    # Streaming appsec-review/producer-gap/1 records (O(1) memory, unbounded count)
+    current -> attempt_<NNNN>       # Atomic symlink flipped ONLY when the instance completes cleanly
+```
 
-The generic resume planner walks jobs in graph order. When a job cannot be reused, it schedules
-that job (`RUN`) and evaluates only its semantic-input downstream closure, not unrelated
-scheduling-only branches. Under an ordinary resume or repair plan, a downstream consumer whose own
-identities, configuration, dataset contract, and accepted handoff still verify is planned as
-`REVALIDATE` (`INVALIDATE` is emitted when its own checks also fail, or under forced, historical,
-or deferred-fingerprint invalidation). At dispatch (except `job_target_analysis_plan`), a
-`REVALIDATE` job is reused if every pinned producer is the same handoff or carries an equal
-`content_sha256` ([`appsec-review/handoff-content/2`](job-interchange.md#evidence-header-evidence-body-and-the-content-identity)),
-writing `revalidation.json` (`appsec-review/attempt-revalidation/1`) beside the reused attempt and
-emitting `REVALIDATED`; otherwise it runs.
-The [typed job input and dispatch contract](job-input-contracts.md) on each factory's `Job` is the
-authority for accepted producer/output/schema requirements, dispatch class and target access.
-It never treats time as proof of freshness.
+Singleton jobs publish under `<instance> = "default"`; multi-project, multi-language, and
+multi-scope jobs publish per-scope `<instance>` directories. On clean completion, `JobRunner`
+flushes `gaps.jsonl`, `fsync`s files and directories, seals `out/` read-only (`chmod a-w`), writes
+`<16 KB` `status.json` (`appsec-review/instance-status/1`), and atomically flips
+`current -> attempt_<NNNN>` (`os.symlink` + `os.replace`). Failed retries write `status.json`
+(`terminal_status: "FAILED"`) inside the failed `attempt_<NNNN>/` directory, leave any prior clean
+`attempt_0001` untouched, and never corrupt `current`. Downstream consumers read exclusively
+through `jobs/<job_id>/*/current/out/<artifact_name>/` via [`JobContext`](../../src/appsec_review/runtime/job.py)
+helpers; there are no `handoff.json` or `latest.json` files, no `data/shared/<job_id>/` pointers,
+and no recursive SHA-256 `tree_manifest` directory walks. See
+[job interchange](job-interchange.md) and [job input contracts](job-input-contracts.md).
+
+[`ResumePlanner`](../../src/appsec_review/runtime/resume.py) walks jobs in topological order. A
+completed instance is reused (`REUSE`) only when `current -> attempt_<NNNN>` resolves cleanly
+inside the instance directory, `status.json` (`appsec-review/instance-status/1`) carries a
+reusable terminal status (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`) with
+`retry_required == False` and matching `source_fingerprint`, and `claim.json`
+(`appsec-review/attempt-claim/2`) matches the current `job_config_sha256`, `input_identity`, and
+upstream `current` attempt targets (`upstream_attempts`). When a job must run (`RUN`), downstream
+consumers in its `Artifact` dependency closure (`{a.job for a in job.consumes}`) are invalidated
+and scheduled (`INVALIDATE`), while unrelated scheduling-only branches remain reusable.
+[`prepare_topological_restart`](../../src/appsec_review/runtime/repair.py) unlinks `current`
+symlinks across `from_job_id` and its downstream closure (`appsec-review/immutable-directory/1`,
+`appsec-review/immutable-worker/1`) while preserving historical `attempt_*` directories.
+
+First-class Python `Artifact` declarations (`PRODUCES` / `CONSUMES` in
+[`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py), serialized via
+`appsec-review/job-contract/2`) are the sole authority for producer/consumer membership, validated
+at import/build time by [`runtime/registry.py`](../../src/appsec_review/runtime/registry.py).
 The graph holds a kernel-backed per-run claim lock across planning and execution so two resume
-processes cannot claim the same run concurrently. Job is the atomic recovery boundary: failed or
-invalidated jobs re-execute as a whole inside a fresh `attempts/<attempt_id>/` workspace without
-salvaging partial unit checkpoints. In explicitly selected `-dev` profiles only (refused in base
-`appsec-review.toml`, overlays, and non-`-dev` profiles), per-job `development.input_overrides`
-binds attempt-local replacement snapshots through `runtime.inputs.input_file` across validation,
-execution, and finalization, stamps `development_tainted: true` on the resulting `handoff.json`,
-and propagates `development_tainted` across downstream consumers so `-dev` testing runs up to
-`job_final_publication_gate`, `job_dossier_publication`, and `job_openvex_export` (which refuse
-tainted inputs); deleting the override and running a clean top-level or targeted restart recomputes
-untainted handoffs and clears all `development_tainted` flags.
+processes cannot claim the same run concurrently. Each `(job_id, instance)` is an atomic recovery
+boundary: failed or invalidated instances re-execute inside a fresh `attempt_<NNNN>/` directory
+without salvaging partial unit checkpoints (`runtime/checkpoints.py` and `runtime/failure_replay.py`
+are deleted). In explicitly selected `-dev` profiles only (refused in base `appsec-review.toml`,
+overlays, and non-`-dev` profiles), per-job `development.input_overrides` snapshots override inputs
+into `<attempt>/inputs/development/`, stamps `development_tainted: true` on `status.json`, and
+propagates `development_tainted` across downstream consumers until `job_final_publication_gate`,
+`job_dossier_publication`, and `job_openvex_export` (which refuse tainted inputs); removing the
+override and running a clean restart recomputes untainted attempts and clears all
+`development_tainted` flags.
 
 The direct CLI runs the same enabled jobs as Dagster's `wave1_review`, in a topological order derived
-from `orchestration.topology.wave1_dependencies`; Dagster executes independent branches concurrently
-and the CLI executes them linearly. The topology is projected from job contracts, with disabled
-vertices transparent to scheduling. Standalone `job_third_party_data_sync` and internal
-`job_build_iteration` remain outside the unconditional review graph.
+from `orchestration.topology.wave1_dependencies` (`{a.job for a in job.consumes}` plus
+`schedule_after`); Dagster executes independent branches concurrently and the CLI executes them
+linearly. Disabled vertices are projected out transparently. Standalone `job_third_party_data_sync`
+and internal `job_build_iteration` remain outside the unconditional review graph.
 Both refuse to start when the registered and configured jobs differ. Both place enabled PoC,
-remediation and dossier jobs between inference review and the single final gate, followed by
-report publication and default-on standalone OpenVEX generation/validation. The report consumes only
-the gate; enabled export adds a separate terminal consumer, not report fan-in. Both surfaces use the same semantic
-registry and accepted-handoff format. The operator-visible execution distinction is documented in
-[`../operations/wave1-review.md`](../operations/wave1-review.md).
+remediation and dossier jobs between inference review (plus SAST-blind `job_independent_review_club`
+where enabled) and the single final gate, followed by report publication, default-enabled
+`job_openvex_export`, and default-enabled `job_detailed_finding_report`. Both surfaces use the same
+`Artifact` registry and immutable directory protocol. The operator-visible execution distinction is
+documented in [`../operations/wave1-review.md`](../operations/wave1-review.md).
 
 **Delivered completion source:** `b702eb7` registers the pre-gate graph, three new jobs, typed
 settings/profiles and dataset/input-matrix wiring. PoC/planning/validation/dossiers default enabled
@@ -116,10 +133,12 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers 48 jobs, exactly matching the 48 `[jobs.<job_id>]` tables in
-`appsec-review.toml`, and its Dagster job is named from that table's `name`.
-At the reconciled source, 47 are review-graph jobs and 44 are enabled in the default review
-projection; the internal build transaction and external feed maintenance are outside that graph.
+`runtime/registry.py` registers **51** jobs, matching the 51 `[jobs.<job_id>]` tables in
+`appsec-review.toml` and `ARTIFACTS_BY_JOB` in
+[`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
+job is named from that table's `name`. Forty-nine are `REVIEW_GRAPH` jobs, while
+`job_build_iteration` (`BUILD_CONTROLLER_CHILD`) and `job_third_party_data_sync`
+(`OPERATOR_STANDALONE`) execute outside the unconditional review graph.
 
 | Job | Purpose | Operations |
 | --- | --- | --- |
@@ -128,57 +147,60 @@ projection; the internal build transaction and external feed maintenance are out
 | `job_image_pin_verification` | Mandatory check that every enabled catalog image and configured image-ID pin resolves locally to exactly its pinned image; any mismatch fails the run. Builds nothing | [image-pin-verification](../operations/image-pin-verification.md) |
 | `job_target_acquisition` | Acquires (or re-verifies) every component of the review system named by `start --system`, in parallel, into `targets/<system>/` before intake; a failed component is a named gap; a no-op without a requested system | [target-acquisition](../operations/target-acquisition.md) |
 | `job_review_intake` | Configuration and target intake; copies a target-acquisition manifest to `target-acquisition.json` and resolves configured binary decompilation publications to `binary-evidence.json` | [below](#inference-entry-point-and-model-preflight) |
-| `job_target_catalog` | Bounded target catalog and source index | [target-analysis-planning](../operations/target-analysis-planning.md) |
+| `job_target_catalog` | Streaming AAA-scale target catalog and `SOURCE_FILES` index (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST` disposition partitioning, no `max_files`/`max_units` cap) | [target-analysis-planning](../operations/target-analysis-planning.md) |
 | `job_build_environment_analysis` | Default-enabled bounded static developer-environment declarations and authoritative availability; no execution | [build-environment-analysis](../operations/build-environment-analysis.md) |
 | `job_source_history_analysis` | Git/GitHub history instability signals | [source-history-analysis](../operations/source-history-analysis.md) |
 | `job_ci_configuration_analysis` | CI/CD configuration analysis | [ci-configuration-analysis](../operations/ci-configuration-analysis.md) |
 | `job_target_analysis_plan` | Scanner selection and build recipes | [target-analysis-planning](../operations/target-analysis-planning.md) |
 | `job_tree_sitter_ast` | Concrete syntax trees, AST shards and bounded syntax-derived CFGs with explicit lowering gaps | [tree-sitter-ast](../operations/tree-sitter-ast.md) |
 | `job_change_context_analysis` | Change-context signals | [change-context-analysis](../operations/change-context-analysis.md) |
-| `job_project_build` | Project images, probes, and image repair | [project-build](../operations/project-build.md) |
-| `job_language_build` | Generic language and WebAssembly builds | [language-build](../operations/language-build.md), [wasm-build](../operations/wasm-build.md) |
+| `job_project_build` | Project images, probes, image repair, and zero-copy `PROBE_WORKSPACES` (`kind="dir"`) | [project-build](../operations/project-build.md) |
+| `job_language_build` | Generic language and WebAssembly builds publishing zero-copy `BUILD_WORKSPACES` (`kind="dir"`) | [language-build](../operations/language-build.md), [wasm-build](../operations/wasm-build.md) |
 | `job_build_iteration` | One immutable, admitted build request/node transaction; not a second whole-target build | [language-build](../operations/language-build.md#detached-recipe-selection) |
-| `job_artifact_indexing` | Produced-artifact index | [artifact-indexing](../operations/artifact-indexing.md) |
+| `job_artifact_indexing` | Streaming produced-artifact index (no `max_artifacts` or `artifact_count_limit` cap) | [artifact-indexing](../operations/artifact-indexing.md) |
 | `job_debug_symbol_indexing` | Run-selected Clang/DWARF or MSVC/PDB evidence, bounded normalized symbol queries and explicit coverage | [debug-symbol-indexing](debug-symbol-indexing.md) |
 | `job_test_coverage` | Hash-verified import of retained LCOV, Cobertura, JaCoCo and LLVM coverage | [test-coverage-ingestion](../operations/test-coverage-ingestion.md) |
 | `job_profile_data` | Hash-verified import of retained folded-stack, perf-script, Callgrind and LLVM sample profiles | [profile-data](../operations/profile-data.md) |
 | `job_artifact_security_analysis` | Produced-artifact security analysis | [artifact-security-analysis](../operations/artifact-security-analysis.md) |
-| `job_cpp_compiled_analysis` | C/C++ compiled analysis | [cpp-compiled-analysis](../operations/cpp-compiled-analysis.md) |
+| `job_cpp_compiled_analysis` | C/C++ compiled analysis publishing zero-copy `CPP_CASE_MATERIAL` (`kind="dir"`) | [cpp-compiled-analysis](../operations/cpp-compiled-analysis.md) |
 | `job_clang_static_analysis` | Clang-Tidy and Clang Static Analyzer over accepted compile scopes | [clang-static-analysis](../operations/clang-static-analysis.md) |
 | `job_cbmc_analysis` | Default-enabled bounded function-entry analysis of exact accepted C/C++ scanner seeds; conditional judgments, not security verdicts | [CBMC bounded analysis](../operations/job_cbmc_analysis.md) |
 | `job_svf_alias_analysis` | Opt-in SVF points-to cross-check producer over linked `-O0` bitcode | [svf-alias-analysis](../operations/svf-alias-analysis.md) |
-| `job_sanitizer_build` | ASan/UBSan rebuild of accepted native units in a separate workspace; catalogues instrumented outputs and proves instrumentation from the ELF, never executes them | [sanitizer-build](../operations/sanitizer-build.md) |
+| `job_sanitizer_build` | ASan/UBSan rebuild of accepted native units in a separate zero-copy `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`) clump; proves instrumentation from the ELF, never executes them | [sanitizer-build](../operations/sanitizer-build.md) |
 | `job_cpp_symbol_index` | clangd symbol index | [cpp-index-jobs](../operations/cpp-index-jobs.md) |
 | `job_cpg_analysis` | Joern code property graph (deprecated; shipped `settings.enabled = false`) | [cpp-index-jobs](../operations/cpp-index-jobs.md) |
 | `job_binary_evidence_indexing` | Bounded `binary` retrieval shards over the Ghidra publications that review intake froze; not applicable when no binary is configured | [binary-decompilation](../operations/binary-decompilation.md) |
 | `job_post_build_security_assessment` | Build-hardening assessment | [post-build-security-assessment](../operations/post-build-security-assessment.md) |
 | `job_evidence_collection` | Deterministic static evidence | [static-analysis](../operations/static-analysis.md) |
-| `job_dependency_intelligence` | Declared, SBOM, linker and loader dependency identity with OpenSSF Scorecard context | [dependency-intelligence](../operations/dependency-intelligence.md) |
-| `job_codeql_analysis` | Cross-language CodeQL | [codeql-analysis](../operations/codeql-analysis.md) |
+| `job_dependency_intelligence` | Streaming declared, SBOM, linker and loader dependency identity with OpenSSF Scorecard context (no `max_packages` cap) | [dependency-intelligence](../operations/dependency-intelligence.md) |
+| `job_codeql_analysis` | Cross-language CodeQL publishing zero-copy `CODEQL_DATABASE` (`kind="dir"`, `appsec-review/codeql-database-dir/1`) with read-only `database_source` mounts and writable container-local cache overlays | [codeql-analysis](../operations/codeql-analysis.md) |
 | `job_code_graph_index` | Normalized, cross-checked `graph` facts plus the provenance-qualified `analysis/alternate-cpg` and interprocedural paths | [code-graph-index](../operations/code-graph-index.md) |
 | `job_owasp_control_assessment` | OWASP control assessment | [owasp-control-assessment](../operations/owasp-control-assessment.md) |
 | `job_review_prioritization` | Function-level review prioritization | [review-prioritization](../operations/review-prioritization.md) |
 | `job_security_tagging` | Basis-qualified security tags | [security-tagging](../operations/security-tagging.md) |
-| `job_threat_model_generation` | Default-disabled deterministic generated DFD and candidate threat model from accepted evidence; artifact-only routing context | [threat-model-generation](../operations/threat-model-generation.md) |
-| `job_review_data_indexing` | Dataset inventory and publication audit | [review-data-indexing](../operations/review-data-indexing.md) |
-| `job_review_package_assembly` | Deterministic pre-adjudication lead and hunt packages | [review-package-contract](review-package-contract.md) |
+| `job_threat_model_generation` | Default-enabled deterministic generated DFD and candidate threat model from accepted evidence; artifact-only routing context | [threat-model-generation](../operations/threat-model-generation.md) |
+| `job_threat_model_report` | Standalone visual report over generated threat-model artifacts | [job_threat_model_report](../operations/job_threat_model_report.md) |
+| `job_review_data_indexing` | `Artifact` inventory (`appsec-review/dataset-inventory/1`) and publication audit (`appsec-review/dataset-audit/1`) | [review-data-indexing](../operations/review-data-indexing.md) |
+| `job_review_package_assembly` | Deterministic pre-adjudication lead and hunt packages without `max_units` / package-drop caps | [review-package-contract](review-package-contract.md) |
 | `job_document_issue_analysis` | Private document candidate ledger with verified source mappings | [document-issue-analysis](../operations/document-issue-analysis.md) |
-| `job_inference_security_review` | Two-lane evidence-bound inference review (slice 1: claim ledger, adjudication, one scorer, accepted handoff) | [inference-security-review](inference-security-review.md) |
-| `job_final_publication_gate` | Deterministic, model-free gate: re-verifies the accepted review handoff from bytes and classifies every finding package as publishable, verification backlog or withheld, with named limitations | [final-report](../operations/final-report.md) |
-| `job_poc_generation` | Default enabled for new configurations; reads accepted review directly, writes immutable protected compile-only test/control functions and `/2` outcome/provenance before the gate | [poc-generation](../operations/poc-generation.md) |
+| `job_independent_review_club` | SAST-blind multi-agent architectural and logic vulnerability discovery over `FIRST_PARTY` code | [job_independent_review_club](../operations/job_independent_review_club.md) |
+| `job_inference_security_review` | Two-lane evidence-bound inference review over `FIRST_PARTY` packages (claim ledger, adjudication, scoring, decision audit) | [inference-security-review](inference-security-review.md) |
+| `job_final_publication_gate` | Deterministic, model-free gate: verifies completed review and engineering artifacts and classifies every finding package as publishable, verification backlog or withheld, with named limitations | [final-report](../operations/final-report.md) |
+| `job_poc_generation` | Default enabled for new configurations; reads completed review directly, writes immutable protected compile-only test/control functions and `/2` outcome/provenance before the gate | [poc-generation](../operations/poc-generation.md) |
 | `job_remediation_planning` | Confirmed-only inert exact patches, separate regression specifications and accounted manual/insufficient/capped outcomes | [remediation](../operations/remediation.md) |
 | `job_remediation_validation` | Exact scratch applicability, independent semantic assessment, selected static/native syntax checks and cleanup; never runtime verification | [remediation](../operations/remediation.md) |
 | `job_dossier_publication` | Protected per-confirmed-finding and per-PoC-outcome JSON/LaTeX/PDF/receipts before the final gate; real PDF only when rendered | [dossier-publication](../operations/dossier-publication.md) |
-| `job_final_report_publication` | Model-free report artifacts from the accepted gate, including JSON/Markdown/HTML/PDF, streamlined visual `Candidate A`/`B`/`C` executive reports, and independently recorded PDF/SARIF export outcomes; an unavailable optional export never replaces the primary report | [final-report](../operations/final-report.md) |
-| `job_openvex_export` | Default-enabled conservative OpenVEX statement export from the same immutable accepted gate snapshot; no report fan-in or external publication | [openvex-export](openvex-export.md) |
+| `job_final_report_publication` | Model-free report artifacts from the certified gate, including JSON/Markdown/HTML/PDF, streamlined visual `Candidate A`/`B`/`C` executive reports, and independently recorded PDF/SARIF export outcomes | [final-report](../operations/final-report.md) |
+| `job_openvex_export` | Default-enabled conservative OpenVEX statement export from the same immutable certified gate snapshot; no report fan-in or external publication | [openvex-export](openvex-export.md) |
 | `job_detailed_finding_report` | Default-enabled model-free per-defect visual report pairing each gate-publishable confirmed finding with deterministic `3a` (source taint flow), `3b` (call-fanout slice), and `3c` (function CFG) diagrams across JSON/Markdown/HTML/LaTeX/PDF | [job_detailed_finding_report](../operations/job_detailed_finding_report.md) |
 
 Each orchestrated graph launch also publishes an immutable run-level orchestration receipt. This
 keeps the current Dagster run linked to the application run even when every job is reused and the
-accepted job receipts correctly remain linked to their original launch.
+completed job attempt receipts remain linked to their original launch.
 
 A job may also declare a cheap, deterministic `input_identity` probe for inputs the target
-fingerprint deliberately excludes. The runner records the probe value in the claim and handoff, and
+fingerprint deliberately excludes. The runner records the probe value in `claim.json`
+(`appsec-review/attempt-claim/2`), and
 the resume planner re-probes it against the graph target; a mismatch reruns the job and invalidates
 its downstream closure. `job_source_history_analysis` uses its history probe for selected
 repository roots, resolved Git identity, object format, shallow boundary and configuration,
@@ -444,26 +466,20 @@ python -m appsec_review run job_third_party_data_sync --trigger manual
 python -m appsec_review run job_third_party_data_sync --trigger schedule
 ```
 
-The application runtime exposes a typed `ExecutionPlan` and safe lifecycle methods to begin an
-attempt, execute or reuse one unit, and finalize its validated handoff. Dagster consumes that plan
-and displays the actual dependency graph. Intake and catalog tasks are visible nodes; every evidence
-producer is a `scan -> normalize -> index` branch; Syft is a real prerequisite of Grype; final
-manifest assembly depends on every producer-owned index shard; handoff publication depends on the
-verified manifest. There is no whole-job dispatch op.
+The application runtime exposes a typed `ExecutionPlan` and safe lifecycle methods to claim an
+attempt (`claim.json`), execute units inside `jobs/<job_id>/<instance>/attempt_<NNNN>/`, seal
+`out/<artifact_name>/` (`fsync` + `chmod a-w`), write `<16 KB` `status.json`
+(`appsec-review/instance-status/1`) plus streaming `gaps.jsonl` (`appsec-review/producer-gap/1`),
+and atomically flip `current -> attempt_<NNNN>`. Dagster consumes `Artifact` edges
+(`{a.job for a in job.consumes}`) and `schedule_after` to display and schedule the dependency
+graph. TOML controls the multiprocess executor and concurrency bounds.
 
-Dagster owns dependency scheduling, multiprocess concurrency, pools, node visibility, and selected
-re-execution. The application remains authoritative for run/attempt allocation, immutable
-configuration binding, handlers and validator lists, checkpoints, receipts, hashes, source identity,
-coverage gaps, shard validation, the accepted manifest pointer, the central log, and accepted
-handoffs. TOML controls the multiprocess executor and concurrency bounds.
-
-Graph completion is a separate lifecycle node that waits for every terminal application's
-accepted finalization. With default-enabled OpenVEX, both the independent export and gate-only
-report must finish before the adapter emits graph/run completion, publishes the orchestration
-receipt, or refreshes final metrics. Their handoff maps and resume decisions are merged once,
-with shared ancestors deduplicated and gaps retained from either branch. A failed terminal
-prevents successful graph completion. Explicitly disabling export leaves the report as the
-sole required terminal; it does not add export fan-in to the report's data contract.
+Graph completion is a separate lifecycle node that waits for every enabled terminal consumer's
+`current` instance completion (report publication, default-enabled `job_openvex_export`, and
+default-enabled `job_detailed_finding_report`) before the adapter emits graph/run completion,
+publishes the orchestration receipt, or refreshes final metrics. A failed terminal prevents
+successful graph completion. Explicitly disabling an optional export leaves the remaining enabled
+terminals authoritative without adding fan-in to `job_final_report_publication`.
 
 Dagster run UUIDs and application run ids are separate identities. The adapter passes the Dagster
 UUID into `JobRunner` as orchestration correlation, and the runner records it in terminal
@@ -667,9 +683,14 @@ their exact compile commands) from that handoff, runs one pinned tool per scope,
 own shards. Neither depends on the other; both compose the accepted manifest without dropping
 sibling producers' shards, and CodeQL composes both.
 
-`job_codeql_analysis` is a separate cross-language consumer of the accepted catalog, language-build,
-artifact-index, and C++ handoffs. It owns C/C++, Go, Java/Kotlin, C#, JavaScript/TypeScript, Python,
-Rust, and GitHub Actions database/query/SARIF production and publishes one composed accepted view.
+`job_codeql_analysis` is a separate cross-language consumer of the completed catalog,
+`BUILD_WORKSPACES`, `LANGUAGE_BUILD_RECEIPTS`, `ARTIFACT_CATALOG`, and C++ `Artifact` outputs. It
+owns C/C++, Go, Java/Kotlin, C#, JavaScript/TypeScript, Python, Rust, and GitHub Actions
+database/query/SARIF/graph-export production, publishes zero-copy `CODEQL_DATABASE` (`kind="dir"`,
+`appsec-review/codeql-database-dir/1`) clumps without `shutil.copytree` or
+`database_file_limit` / `database_bytes_limit`, and mounts `CODEQL_DATABASE` read-only
+(`database_source`) with container-local writable `db-<lang>/default/cache` overlays for SARIF and
+graph-export queries.
 
 The generic native build container executes untrusted build logic but never target binaries or tests.
 `job_sanitizer_build` replays the accepted native build commands with sanitizer flags in a separate

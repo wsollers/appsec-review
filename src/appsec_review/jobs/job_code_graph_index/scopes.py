@@ -27,7 +27,14 @@ from appsec_review.graph.contract import (
 from appsec_review.graph.correlate import CORRELATION_RULE
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import COLUMNS_PATH, CoverageRow
-from appsec_review.indexing.store import ShardSet, open_shard, shard_key
+from appsec_review.indexing.store import ShardSet, accepted_handoff, open_shard, shard_key
+from appsec_review.jobs.artifacts import (
+    CODE_GRAPH_CHECKPOINTS,
+    CODE_GRAPH_FACTS,
+    CODE_GRAPH_STAGES,
+    CODEQL_GRAPH_EXPORT,
+    CODEQL_PLAN_AND_SUMMARY,
+)
 from appsec_review.jobs.job_code_graph_index import producers
 from appsec_review.jobs.job_codeql_analysis.job import GRAPH_EXPORTS_SCHEMA
 from appsec_review.retrieval import (
@@ -36,9 +43,9 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.index import INDEX_SCHEMA, MANIFEST_SCHEMA, IndexSelection, load_verified_manifest
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.consume import accepted_upstream
+from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.storage.shared import consume_handoff, safe_path
+from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 
 JOB_ID = "job_code_graph_index"
@@ -153,14 +160,13 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
     result and plan, and per scope the export manifest identity the handoff carries. The export job's
     own ``export-checkpoint.json`` is never consulted.
     """
-    accepted = accepted_upstream(run_root, CODEQL_JOB, required=False)
+    accepted = accepted_handoff(run_root, CODEQL_JOB)
     if accepted is None:
         raise IntegrityError("an accepted job_codeql_analysis handoff is required")
     handoff = accepted.handoff
-    consume_handoff(run_root, handoff)
     if handoff.get("job_id") != CODEQL_JOB:
         raise IntegrityError("accepted CodeQL handoff names a different producer")
-    if handoff.get("source_fingerprint") != source_fingerprint:
+    if (handoff.get("source_fingerprint") or handoff.get("target_snapshot")) != source_fingerprint:
         raise IntegrityError("accepted CodeQL handoff is bound to a different target snapshot")
     bound = {str(item.get("path")): str(item.get("sha256")) for item in handoff.get("artifacts", ())
              if isinstance(item, Mapping)}
@@ -171,22 +177,42 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
         return read_artifact(run_root, identity)
 
     result_path = str((handoff.get("resolving_paths") or {}).get("result", ""))
-    result = read_bound({"path": result_path, "sha256": bound.get(result_path)}, "result")
-    outputs = result.get("outputs") or {}
+    if result_path and result_path in bound:
+        result = read_bound({"path": result_path, "sha256": bound.get(result_path)}, "result")
+        outputs = result.get("outputs") or handoff.get("outputs") or {}
+    else:
+        outputs = handoff.get("outputs") or {}
+    export_index: Any = None
     if "execution.scopes" in outputs:
         execution = outputs["execution.scopes"]
         if not isinstance(execution, Mapping):
             raise IntegrityError("accepted CodeQL execution.scopes output is invalid")
         export_index = execution.get("graph_export_artifact")
-    else:
+    elif "export.scopes" in outputs:
         legacy = outputs.get("export.scopes")
         if not isinstance(legacy, Mapping):
             raise IntegrityError("accepted CodeQL handoff publishes no graph export index")
         export_index = legacy.get("artifact")
+    else:
+        for export_dir in resolve_artifact_inputs(run_root, CODEQL_GRAPH_EXPORT).values():
+            candidate = export_dir / "graph-exports.json"
+            if candidate.is_file():
+                rel = candidate.relative_to(run_root).as_posix()
+                export_index = {"path": rel, "sha256": bound.get(rel)}
+                break
+        if export_index is None:
+            raise IntegrityError("accepted CodeQL handoff publishes no graph export index")
     index = read_bound(export_index, "graph export index")
     if not isinstance(index, Mapping) or index.get("schema") != GRAPH_EXPORTS_SCHEMA:
         raise IntegrityError("accepted CodeQL graph export index schema is unsupported")
-    plan_identity = ((result.get("outputs") or {}).get("plan.inventory") or {}).get("plan")
+    plan_identity = (outputs.get("plan.inventory") or {}).get("plan")
+    if plan_identity is None:
+        for plan_dir in resolve_artifact_inputs(run_root, CODEQL_PLAN_AND_SUMMARY).values():
+            candidate = plan_dir / "plan.json"
+            if candidate.is_file():
+                rel = candidate.relative_to(run_root).as_posix()
+                plan_identity = {"path": rel, "sha256": bound.get(rel)}
+                break
     plan = read_bound(plan_identity, "plan")
     plan_scopes = {str(item["scope_id"]): item for item in plan.get("scopes", ())}
     records: list[dict[str, Any]] = []
@@ -224,7 +250,9 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
         raise IntegrityError("accepted CodeQL export index repeats a scope")
     if {item["scope_id"] for item in records} != set(plan_scopes):
         raise IntegrityError("accepted CodeQL export index omits a planned scope")
-    return {"handoff": {"path": accepted.path, "sha256": accepted.sha256},
+    status_file = safe_path(run_root, accepted.path)
+    status_sha = file_sha256(status_file) if status_file.is_file() else accepted.sha256
+    return {"handoff": {"path": accepted.path, "sha256": status_sha},
             "scopes": sorted(records, key=lambda item: item["scope_id"])}
 
 
@@ -372,11 +400,18 @@ def restored_secondary(run_root: Path, present: Iterable[Mapping[str, Any]]) -> 
     restored: dict[tuple[str, str], dict[str, Any]] = {}
     with validation_scope(run_root):
         for job_id in SECONDARY_JOBS:
-            accepted = accepted_upstream(run_root, job_id, required=False)
+            accepted = accepted_handoff(run_root, job_id)
             if accepted is None:
                 continue
-            consume_handoff(run_root, accepted.handoff)
-            for manifest in _handoff_index_manifests(run_root, accepted.handoff):
+            manifests = _handoff_index_manifests(run_root, accepted.handoff)
+            extra = accepted.handoff.get("index_manifest")
+            if isinstance(extra, Mapping) and isinstance(extra.get("path"), str) and isinstance(extra.get("sha256"), str):
+                if not any(m["path"] == extra["path"] for m in manifests):
+                    m_path = safe_path(run_root, extra["path"])
+                    if m_path.is_file():
+                        doc, _ = load_verified_manifest(run_root, m_path, extra["sha256"], selection=_ENVELOPE_SELECTION)
+                        manifests.append({"path": extra["path"], "sha256": extra["sha256"], "document": doc})
+            for manifest in manifests:
                 for shard in manifest["document"].get("indexes", ()):
                     if (shard.get("producer") or {}).get("job") != job_id or (
                             secondary_producer(shard) is None and analyzer_producer(shard) is None):
@@ -590,7 +625,7 @@ def _load_valid_checkpoint(run_root: Path, path: Path, scope_id: str, identity: 
     for shard in shards or ():
         relative = str(shard.get("relative_path", ""))
         candidate = (run_root / relative).resolve()
-        if not relative.startswith("data/indices/") \
+        if not relative.startswith(("jobs/", "data/indices/")) \
                 or run_root.resolve() not in candidate.parents or not candidate.is_file() \
                 or file_sha256(candidate) != shard.get("sha256"):
             valid = False
@@ -599,26 +634,33 @@ def _load_valid_checkpoint(run_root: Path, path: Path, scope_id: str, identity: 
     return {**dict(result), "checkpoint_reused": True}
 
 
-def reuse_checkpoint(run_root: Path, scope_id: str, identity: str, *, attempt_id: str = "legacy") -> dict[str, Any] | None:
-    """A prior scope result whose shards still verify, or ``None`` (absent, stale or unverifiable).
+def _checkpoint_filename(scope_id: str) -> str:
+    return f"{sanitize_instance_slug(scope_id)}-checkpoint.json"
 
-    A checkpoint whose identity matches but whose shards no longer verify (or reside outside
-    ``data/indices/``) is an unverifiable leftover: it is not republished, and its recorded files
-    are never deleted.
-    """
-    own = scope_root(run_root, scope_id, attempt_id) / "checkpoint.json"
+
+def reuse_checkpoint(
+    run_root: Path, scope_id: str, identity: str, *, attempt_id: str = "legacy", checkpoints_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    scope_root(run_root, scope_id, attempt_id)
+    own = (checkpoints_dir / _checkpoint_filename(scope_id)) if checkpoints_dir is not None else (
+        run_root / "jobs" / JOB_ID / "default" / attempt_id / "out" / CODE_GRAPH_CHECKPOINTS.name / _checkpoint_filename(scope_id))
     if own.exists() or own.is_symlink():
         return _load_valid_checkpoint(run_root, own, scope_id, identity)
     candidates: list[Path] = []
-    attempts_dir = run_root / "data" / "code-graph" / "attempts"
-    if attempts_dir.is_dir() and not attempts_dir.is_symlink():
-        for entry in sorted(attempts_dir.iterdir(), key=lambda item: item.name, reverse=True):
-            if entry.name == attempt_id or entry.is_symlink() or not entry.is_dir():
+    job_instance_dir = run_root / "jobs" / JOB_ID / "default"
+    if job_instance_dir.is_dir() and not job_instance_dir.is_symlink():
+        for entry in sorted(job_instance_dir.iterdir(), key=lambda item: item.name, reverse=True):
+            if not entry.name.startswith("attempt_") or entry.name == attempt_id or entry.is_symlink() or not entry.is_dir():
                 continue
-            attempt_record = run_root / "data" / "jobs" / JOB_ID / "attempts" / entry.name
-            if (attempt_record / "claim.json").is_file() and not (attempt_record / "handoff.json").is_file():
-                continue
-            candidates.append(entry / "scopes" / scope_id / "checkpoint.json")
+            status_path = entry / "status.json"
+            if status_path.is_file():
+                try:
+                    status_doc = json.loads(status_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(status_doc, Mapping) or status_doc.get("state") != "completed":
+                    continue
+            candidates.append(entry / "out" / CODE_GRAPH_CHECKPOINTS.name / _checkpoint_filename(scope_id))
     for candidate in candidates:
         reused = _load_valid_checkpoint(run_root, candidate, scope_id, identity)
         if reused is not None:
@@ -626,8 +668,14 @@ def reuse_checkpoint(run_root: Path, scope_id: str, identity: str, *, attempt_id
     return None
 
 
-def save_checkpoint(run_root: Path, scope_id: str, identity: str, result: Mapping[str, Any], *, attempt_id: str = "legacy") -> dict[str, Any]:
-    path = scope_root(run_root, scope_id, attempt_id) / "checkpoint.json"
+def save_checkpoint(
+    run_root: Path, scope_id: str, identity: str, result: Mapping[str, Any], *, attempt_id: str = "legacy", checkpoints_dir: Path | None = None,
+) -> dict[str, Any]:
+    scope_root(run_root, scope_id, attempt_id)
+    out_dir = checkpoints_dir if checkpoints_dir is not None else (
+        run_root / "jobs" / JOB_ID / "default" / attempt_id / "out" / CODE_GRAPH_CHECKPOINTS.name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / _checkpoint_filename(scope_id)
     atomic_json(path, {"schema": CHECKPOINT_SCHEMA, "identity": identity, "result": dict(result)})
     return artifact(run_root, path)
 
@@ -691,8 +739,12 @@ def decode_stage(document: Mapping[str, Any]) -> tuple[list[GraphFact], list[Ent
     return facts, symbols, relations, coverage
 
 
-def write_stage(run_root: Path, scope_id: str, name: str, document: Mapping[str, Any], *, attempt_id: str = "legacy") -> dict[str, Any]:
-    path = scope_root(run_root, scope_id, attempt_id) / "work" / f"{name}.json"
+def write_stage(run_root: Path, scope_id: str, name: str, document: Mapping[str, Any], *, attempt_id: str = "legacy", stages_dir: Path | None = None) -> dict[str, Any]:
+    scope_root(run_root, scope_id, attempt_id)
+    out_dir = stages_dir if stages_dir is not None else (
+        run_root / "jobs" / JOB_ID / "default" / attempt_id / "out" / CODE_GRAPH_STAGES.name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{sanitize_instance_slug(scope_id)}-{name}.json"
     atomic_json(path, dict(document))
     return artifact(run_root, path)
 
@@ -881,7 +933,7 @@ def _producer(scope: Mapping[str, Any], family: Family | None, catalog_release: 
 def _publish_one(run_root: Path, *, scope: Mapping[str, Any], family: Family | None, snapshot: str, identity: str,
                  entities: Sequence[EntityRecord], relations: Sequence[RelationRecord],
                  area: str, status: str, gaps: Sequence[str], catalog_release: str, unit_id: str,
-                 kind: str = DATABASE_KIND) -> dict[str, Any]:
+                 kind: str = DATABASE_KIND, facts_dir: Path | None = None) -> dict[str, Any]:
     shard_id = (shard_id_for(scope["scope_id"], family) if family is not None else
                 producers_shard_id(scope["scope_id"]) if kind == PRODUCERS_KIND else
                 database_shard_id(scope["scope_id"]))
@@ -889,8 +941,10 @@ def _publish_one(run_root: Path, *, scope: Mapping[str, Any], family: Family | N
                           "scope_identity": identity})
     attempt_id = str(scope.get("attempt_id", "legacy"))
     scope_root(run_root, scope["scope_id"], attempt_id)
-    path = (run_root / "data" / "indices" / GRAPH_INDEX / "attempts" / JOB_ID / attempt_id /
-            "scopes" / scope["scope_id"] / shard_id / f"{fingerprint}.sqlite")
+    out_dir = facts_dir if facts_dir is not None else (
+        run_root / "jobs" / JOB_ID / "default" / attempt_id / "out" / CODE_GRAPH_FACTS.name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{shard_id}-{fingerprint}.sqlite"
     if path.exists():
         raise IntegrityError("graph shard already exists in this attempt")
     builder = IndexBuilder(path, name=GRAPH_INDEX, fingerprint=fingerprint, target_snapshot=snapshot,
@@ -918,7 +972,8 @@ def publish_scope(run_root: Path, *, scope: Mapping[str, Any], snapshot: str, id
                   facts: Sequence[GraphFact], symbols: Sequence[EntityRecord], relations: Sequence[RelationRecord],
                   coverage: Sequence[CoverageRow], catalog_release: str, unit_id: str,
                   card: EntityRecord | None = None,
-                  neighborhood: producers.ProducerRows | None = None) -> list[dict[str, Any]]:
+                  neighborhood: producers.ProducerRows | None = None,
+                  facts_dir: Path | None = None) -> list[dict[str, Any]]:
     """One ``graph`` shard per family plus the database-card shard and the producer-neighborhood shard.
 
     Symbols ride in ``call_site``, each relation with its fact endpoint. ``card`` (the scope's
@@ -945,19 +1000,19 @@ def publish_scope(run_root: Path, *, scope: Mapping[str, Any], snapshot: str, id
         shards.append(_publish_one(run_root, scope=scope, family=family, snapshot=snapshot, identity=identity,
                                    entities=entities, relations=grouped[family], area=row.area,
                                    status=row.status.value, gaps=row.gaps, catalog_release=catalog_release,
-                                   unit_id=unit_id))
+                                   unit_id=unit_id, facts_dir=facts_dir))
     if card is not None:
         state = card.payload["coverage"]
         shards.append(_publish_one(run_root, scope=scope, family=None, snapshot=snapshot, identity=identity,
                                    entities=[card], relations=(), area=f"graph:{scope['scope_id']}:database",
                                    status=state, gaps=card.payload["gaps"], catalog_release=catalog_release,
-                                   unit_id=unit_id))
+                                   unit_id=unit_id, facts_dir=facts_dir))
     if neighborhood is not None:
         shards.append(_publish_one(run_root, scope=scope, family=None, snapshot=snapshot, identity=identity,
                                    entities=neighborhood.entities, relations=(),
                                    area=f"graph:{scope['scope_id']}:producers", status=neighborhood.status,
                                    gaps=neighborhood.gaps, catalog_release=catalog_release, unit_id=unit_id,
-                                   kind=PRODUCERS_KIND))
+                                   kind=PRODUCERS_KIND, facts_dir=facts_dir))
     return shards
 
 

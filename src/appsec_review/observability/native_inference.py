@@ -11,7 +11,54 @@ from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts i
 from appsec_review.jobs.job_dependency_intelligence.native_inference_integration import (
     INFERENCE_UNITS, validate_inference_receipt,
 )
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.storage.shared import safe_path
+
+
+def _attempt_source_fingerprint(run_root: Path, job_id: str, attempt_id: str) -> str:
+    jobs_dir = safe_path(run_root, "jobs") / job_id
+    if jobs_dir.is_dir() and not jobs_dir.is_symlink():
+        for inst_dir in sorted(jobs_dir.iterdir()):
+            if not inst_dir.is_dir() or inst_dir.is_symlink():
+                continue
+            status_path = inst_dir / attempt_id / "status.json"
+            if status_path.is_file() and not status_path.is_symlink():
+                status = json.loads(status_path.read_bytes())
+                if (
+                    status.get("schema") == INSTANCE_STATUS_SCHEMA
+                    and status.get("run_id") == run_root.name
+                    and status.get("job_id") == job_id
+                    and status.get("attempt_id") == attempt_id
+                ):
+                    fp = status.get("source_fingerprint")
+                    if isinstance(fp, str) and fp:
+                        return fp
+                    run_json = safe_path(run_root, "run.json")
+                    if run_json.is_file():
+                        run_doc = json.loads(run_json.read_bytes())
+                        if isinstance(run_doc, Mapping) and isinstance(run_doc.get("source_fingerprint"), str):
+                            return str(run_doc["source_fingerprint"])
+            claim_cand = inst_dir / attempt_id / "claim.json"
+            if claim_cand.is_file() and not claim_cand.is_symlink():
+                claim_doc = json.loads(claim_cand.read_bytes())
+                if (
+                    claim_doc.get("schema") not in {"appsec-review/attempt-claim/1", "appsec-review/attempt-claim/2"}
+                    or claim_doc.get("run_id") != run_root.name
+                    or claim_doc.get("job_id") != job_id
+                    or claim_doc.get("attempt_id") != attempt_id
+                ):
+                    raise ValueError("native inference attempt binding changed")
+                return str(claim_doc["source_fingerprint"])
+    claim_path = safe_path(run_root, f"data/jobs/{job_id}/attempts/{attempt_id}/claim.json")
+    claim = json.loads(claim_path.read_bytes())
+    if (
+        claim.get("schema") not in {"appsec-review/attempt-claim/1", "appsec-review/attempt-claim/2"}
+        or claim.get("run_id") != run_root.name
+        or claim.get("job_id") != job_id
+        or claim.get("attempt_id") != attempt_id
+    ):
+        raise ValueError("native inference attempt binding changed")
+    return str(claim["source_fingerprint"])
 
 
 def aggregate_native_inference(run_root: Path, records: list[Mapping[str, Any]], *,
@@ -117,17 +164,12 @@ def aggregate_native_inference(run_root: Path, records: list[Mapping[str, Any]],
                             }
                         prior = historical[attempt]
                 if key in sources:
-                    claim_path = safe_path(
-                        run_root, f"data/jobs/job_dependency_intelligence/attempts/{attempt}/claim.json")
-                    claim = json.loads(claim_path.read_bytes())
-                    if (claim.get("schema") != "appsec-review/attempt-claim/1"
-                            or claim.get("run_id") != run_root.name
-                            or claim.get("job_id") != "job_dependency_intelligence"
-                            or claim.get("attempt_id") != attempt):
-                        raise ValueError("native inference attempt binding changed")
+                    source_fp = _attempt_source_fingerprint(
+                        run_root, "job_dependency_intelligence", attempt
+                    )
                     receipt = validate_inference_receipt(
                         run_root, sources[key]["metrics_receipt"], unit_id=unit,
-                        attempt_id=attempt, source_fingerprint=claim["source_fingerprint"])
+                        attempt_id=attempt, source_fingerprint=source_fp)
                     if receipt["input_fingerprint"] != sources[key]["input_fingerprint"]:
                         raise ValueError("native inference event fingerprint changed")
                 elif unit in inventory and inventory[unit]["attempt_id"] == attempt:

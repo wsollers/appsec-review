@@ -7,46 +7,217 @@ from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from appsec_review import seeding
 from appsec_review.config.cbmc import CbmcSettings
 from appsec_review.config.seeding import SeededSettings
+from appsec_review.indexing.store import AcceptedHandoff, ShardSet, accepted_handoff
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
-from appsec_review.indexing.store import ShardSet
+from appsec_review.jobs.artifacts import (
+    CBMC_COVERAGE,
+    CBMC_PLAN,
+    CBMC_RAW,
+    CBMC_RESULTS,
+    CBMC_SUMMARY,
+    CLANG_STATIC_OBSERVATIONS,
+    CODEQL_OBSERVATIONS,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    SOURCE_FILES,
+    STATIC_TOOL_OBSERVATIONS,
+)
 from appsec_review.jobs.cpp_index_scopes import (
-    IndexScope, _read_json_artifact as _read_cpp_json_artifact, _scope as _cpp_scope,
-    container_compile_database, partition_compile_commands, project_prefix,
+    IndexScope,
+    _read_json_artifact as _read_cpp_json_artifact,
+    _scope as _cpp_scope,
+    container_compile_database,
+    partition_compile_commands,
+    project_prefix,
 )
 from appsec_review.observability.spans import count_work
 from appsec_review.provenance import common_metadata, json_selector, retain_native_output, select_native
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    SourceLocation,
+    write_manifest,
 )
 from appsec_review.retrieval._query_work import connect_shard
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import (
-    IndexSelection, _validate_payload_database, _verify_payload_publication, load_verified_manifest,
+    IndexSelection,
+    _validate_payload_database,
+    _verify_payload_publication,
+    load_verified_manifest,
 )
 from appsec_review.retrieval.observations import classify
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.handoff import collect_artifacts
-from appsec_review.runtime.inputs import input_shard_owner, observe_output
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.seeding import units as unit_selection
 from appsec_review.storage import atomic_json, canonical_json, file_sha256, run_artifact, verify_run_artifact
 from appsec_review.storage.validation import current_validation, validation_scope
 from appsec_review.swift_policy import swift_enabled_from_run
 from .analysis import Analysis, stage_source
-from .datasets import CONTRACT, DATASETS, JOB_ID, SUMMARY_SCHEMA
 from .protocol import CompileRejected, IMPLEMENTATION, compile_argv
 
+JOB_ID = "job_cbmc_analysis"
+SUMMARY_SCHEMA = "appsec-review/cbmc-summary/1"
+PRODUCES = (
+    CBMC_PLAN,
+    CBMC_RESULTS,
+    CBMC_COVERAGE,
+    CBMC_SUMMARY,
+    CBMC_RAW,
+)
+CONSUMES = (
+    SOURCE_FILES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    STATIC_TOOL_OBSERVATIONS,
+    CODEQL_OBSERVATIONS,
+    CLANG_STATIC_OBSERVATIONS,
+)
 TOPOLOGY = {"load": ("accepted_inputs",), "analyze": ("bounded_checks",),
             "acceptance": ("publish_handoff",)}
 SEED_PRODUCERS = {"job_evidence_collection", "job_codeql_analysis", "job_clang_static_analysis"}
-SEED_DATASETS = {(item.producer, item.output_kind) for item in CONTRACT.inputs
-                 if item.producer in SEED_PRODUCERS and item.output_kind != "handoff"}
+_SEED_ARTIFACTS = {
+    "job_evidence_collection": STATIC_TOOL_OBSERVATIONS,
+    "job_codeql_analysis": CODEQL_OBSERVATIONS,
+    "job_clang_static_analysis": CLANG_STATIC_OBSERVATIONS,
+}
+_ADMITTED_COMPLETION_STATUSES = frozenset({
+    "SUCCEEDED",
+    "COMPLETED_WITH_GAPS",
+    "SKIPPED_NA",
+    "NOT_APPLICABLE",
+})
 _OWN_INDEX_SELECTION = IndexSelection(producer_indexes=((JOB_ID, "observations"),))
+_REF_FIELD_RE = re.compile(
+    r"(?:.*_)?(?:artifact|artifacts|reference|references|receipt|receipts|execution|executions)$"
+)
+_REF_FIELDS = frozenset({
+    "index_manifest",
+    "outcomes",
+    "input_manifest",
+    "object",
+    "dependencies",
+    "evidence_refs",
+    "native_output",
+    "native_outputs",
+    "intake",
+    "backing",
+    "source_backing",
+    "upstream",
+    "compile_database",
+    "plan",
+    "analysis",
+})
+_SOURCE_FIELDS = frozenset({
+    "files",
+    "source_files",
+    "sources",
+    "payload",
+    "records",
+    "findings",
+    "raw",
+    "scope",
+    "seed_locations",
+    "seeds",
+})
+
+
+def _is_source_obs(value: Mapping[str, Any]) -> bool:
+    if value.get("domain") in {"target", "workspace"} or "source_domain" in value:
+        return True
+    return any(key in value for key in ("evidence_id", "line", "start_line", "end_line", "lines"))
+
+
+def _collect_artifacts(root: Path, *values: Any) -> list[dict[str, Any]]:
+    artifacts: dict[str, dict[str, Any]] = {}
+
+    def visit(value: Any, *, declared: bool = False, source_data: bool = False) -> None:
+        if isinstance(value, Mapping):
+            if ("path" in value or "run_path" in value) and isinstance(value.get("sha256"), str):
+                relative = value.get("run_path", value.get("path"))
+                if isinstance(relative, str) and not Path(relative).is_absolute() and (
+                    "run_path" in value
+                    or declared
+                    or (
+                        not source_data
+                        and not _is_source_obs(value)
+                        and relative.startswith(("data/", "jobs/"))
+                    )
+                ):
+                    existing = artifacts.get(relative)
+                    if existing is None:
+                        verified = verify_run_artifact(root, {"path": relative, "sha256": value["sha256"]})
+                        ref = run_artifact(root, verified)
+                        artifacts[ref["path"]] = ref
+                    elif value["sha256"] != existing["sha256"]:
+                        raise ValueError("result artifact has conflicting identities")
+                    if "size_bytes" in value and (
+                        type(value["size_bytes"]) is not int
+                        or value["size_bytes"] != artifacts[relative]["size_bytes"]
+                    ):
+                        raise ValueError("result artifact size mismatch")
+            for name, child in value.items():
+                is_source = source_data or name in _SOURCE_FIELDS
+                is_ref = not is_source and (
+                    name in _REF_FIELDS or _REF_FIELD_RE.fullmatch(str(name)) is not None
+                )
+                visit(child, declared=is_ref, source_data=is_source)
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                visit(child, declared=declared, source_data=source_data)
+
+    for item in values:
+        visit(item, declared=True)
+    return [artifacts[key] for key in sorted(artifacts)]
+
+
+def _accepted_upstream_handoff(
+    run_root: Path,
+    job_id: str,
+    *,
+    required: bool = True,
+) -> AcceptedHandoff | None:
+    accepted = accepted_handoff(run_root, job_id)
+    if accepted is not None and accepted.handoff.get("completion_status") not in _ADMITTED_COMPLETION_STATUSES:
+        accepted = None
+    if accepted is None and required:
+        raise ValueError(f"accepted upstream handoff is unavailable for {job_id}")
+    return accepted
+
+
+def _is_admitted_seed_shard(
+    run_root: Path,
+    item: Mapping[str, Any],
+    admitted: Mapping[str, AcceptedHandoff],
+) -> bool:
+    producer = str(item.get("producer", {}).get("job", ""))
+    seed_artifact = _SEED_ARTIFACTS.get(producer)
+    if seed_artifact is None or producer not in admitted:
+        return False
+    relative = str(item.get("relative_path", ""))
+    if not relative:
+        return False
+    candidate = (run_root / relative).resolve()
+    resolved_paths = {entry.path.resolve() for entry in resolve_artifact_inputs(run_root, replace(seed_artifact, optional=True))}
+    if candidate in resolved_paths:
+        return True
+    if str(item.get("shard_id", "")).startswith("clang-static-coverage-"):
+        return False
+    handoff = admitted[producer].handoff
+    return any(
+        ref.get("path") == relative and ref.get("sha256") == item.get("sha256")
+        for ref in handoff.get("artifacts", ())
+    )
 
 
 def _snapshot(context: Any) -> str:
@@ -93,7 +264,8 @@ def _verify_admitted_shards(run_root: Path, manifest: Mapping[str, Any],
 
 
 def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexScope], dict[str, str]]:
-    accepted = accepted_upstream(run_root, "job_cpp_compiled_analysis")
+    accepted = _accepted_upstream_handoff(run_root, "job_cpp_compiled_analysis")
+    assert accepted is not None
     handoff = accepted.handoff
     result_path = str(handoff.get("resolving_paths", {}).get("result", ""))
     result_identity = next((item for item in handoff.get("artifacts", ())
@@ -140,7 +312,7 @@ def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexSc
 
 def _accepted_cpp_scopes_for_snapshot(context: Any, snapshot: str, *, cpp: Any = None):
     if cpp is None:
-        cpp = accepted_upstream(context.run_root, "job_cpp_compiled_analysis", required=False)
+        cpp = _accepted_upstream_handoff(context.run_root, "job_cpp_compiled_analysis", required=False)
     if cpp is None:
         raise ValueError("CBMC accepted C/C++ handoff is unavailable")
     summary_ref = cpp.handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("artifact")
@@ -152,12 +324,9 @@ def _accepted_cpp_scopes_for_snapshot(context: Any, snapshot: str, *, cpp: Any =
     summary = json.loads(verify_run_artifact(context.run_root, summary_ref).read_text(encoding="utf-8"))
     if summary.get("schema") != "appsec-review/cpp-compiled-analysis/2":
         raise ValueError("unsupported accepted C/C++ summary")
-    observe_output(context.run_root, "job_cpp_compiled_analysis", "cpp_plan_and_summary", summary_ref)
     accepted, scopes, unavailable = accepted_cpp_scopes(context.run_root)
     if accepted["handoff"].get("source_fingerprint") != snapshot:
         raise ValueError("CBMC accepted C/C++ input belongs to a different target")
-    for scope in scopes:
-        observe_output(context.run_root, "job_cpp_compiled_analysis", "cpp_case_material", scope.compile_database)
     return scopes, unavailable
 
 
@@ -171,9 +340,9 @@ def _inputs(context: Any):
         if manifest["target_snapshot"] != snapshot:
             raise ValueError("CBMC input manifest belongs to a different target snapshot")
         bound = {"path": manifest_path.relative_to(context.run_root).as_posix(), "sha256": manifest_sha}
-        cpp = accepted_upstream(context.run_root, "job_cpp_compiled_analysis", required=False)
+        cpp = _accepted_upstream_handoff(context.run_root, "job_cpp_compiled_analysis", required=False)
         if cpp is None:
-            catalog = accepted_upstream(context.run_root, "job_target_catalog", required=False)
+            catalog = _accepted_upstream_handoff(context.run_root, "job_target_catalog", required=False)
             if catalog is None:
                 return bound, [], {"catalog": "accepted target source inventory is unavailable"}, []
             source_shards = [item for item in manifest["indexes"] if item["name"] == "source"
@@ -187,16 +356,16 @@ def _inputs(context: Any):
                          for row in source_store.entities(source_store.shards, kinds=("source_file",)))
             return bound, [], ({"compiled": "accepted native compilation is unavailable"} if native else {}), []
         scopes, unavailable = _accepted_cpp_scopes_for_snapshot(context, snapshot, cpp=cpp)
-        admitted = {name for name in sorted(SEED_PRODUCERS)
-                    if accepted_upstream(context.run_root, name, required=False) is not None}
-        shards = []
-        for item in manifest["indexes"]:
-            producer = item.get("producer", {}).get("job")
-            if item["name"] != "observations" or producer not in admitted:
-                continue
-            owner = input_shard_owner(context.run_root, item)
-            if (producer, owner.output_kind) in SEED_DATASETS:
-                shards.append(item)
+        admitted = {
+            name: handoff
+            for name in sorted(SEED_PRODUCERS)
+            if (handoff := _accepted_upstream_handoff(context.run_root, name, required=False)) is not None
+        }
+        shards = [
+            item
+            for item in manifest["indexes"]
+            if item["name"] == "observations" and _is_admitted_seed_shard(context.run_root, item, admitted)
+        ]
         _verify_admitted_shards(context.run_root, manifest, shards)
         source_hashes: dict[str, set[str]] = {}
         for scope in scopes:
@@ -479,11 +648,50 @@ def _location(snapshot: str, seed: Mapping[str, Any], scopes: Mapping[str, Any],
                           confidence=1.0)
 
 
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
 def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[str, Any],
             analysis_ref: Mapping[str, Any]) -> dict[str, Any]:
     snapshot = _snapshot(unit.job)
     with validation_scope(unit.job.run_root):
-        artifacts = collect_artifacts(unit.job.run_root, document, plan_ref, analysis_ref)
+        artifacts = _collect_artifacts(unit.job.run_root, document, plan_ref, analysis_ref)
         settings = CbmcSettings.from_mapping(unit.job.config.settings)
         scopes, _ = _accepted_cpp_scopes_for_snapshot(unit.job, snapshot) if document["results"] else ((), {})
     by_id = {scope.scope_id: scope for scope in scopes}
@@ -493,7 +701,8 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
         shard_id = f"cbmc-{label}-{unit.job.attempt_id}"
         fingerprint = hashlib.sha256(canonical_json({"implementation": IMPLEMENTATION, "label": label,
                                                      "analysis": analysis_ref["sha256"]})).hexdigest()
-        path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / getattr(unit.job.config, "job_id", JOB_ID) / unit.job.attempt_id / f"{shard_id}.sqlite"
+        shard_artifact = CBMC_RESULTS if label == "results" else CBMC_COVERAGE
+        path = _job_open_sqlite(unit.job, shard_artifact, f"{shard_id}.sqlite")
         builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                                target_snapshot=snapshot, shard_id=shard_id)
         if label == "results":
@@ -549,13 +758,22 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
             raise ValueError("CBMC input manifest belongs to a different target snapshot")
         inherited = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
                      for item in upstream["indexes"] if item.get("producer", {}).get("job") != JOB_ID]
-        manifest = unit.job.run_root / "data" / "indices" / "manifests" / f"cbmc-{unit.job.attempt_id}.json"
-        write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=snapshot,
+        manifest = _job_output_file(unit.job, CBMC_SUMMARY, "index-manifest.json")
+        write_manifest(manifest, run_id=_job_run_id(unit.job), target_snapshot=snapshot,
                        target_root=Path(upstream["target_root"]), indexes=[*inherited, *indexes],
                        upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
                                             "sha256": upstream_sha},))
         load_verified_manifest(
             unit.job.run_root, manifest, file_sha256(manifest), selection=_OWN_INDEX_SELECTION,
+        )
+    for gap in document["gaps"]:
+        _job_record_gap(
+            unit.job,
+            {
+                "code": str(gap.get("code", "cbmc_gap")) if isinstance(gap, Mapping) else "cbmc_gap",
+                "message": str(gap.get("reason", gap)) if isinstance(gap, Mapping) else str(gap),
+            },
+            unit_id=unit.unit_id,
         )
     coverage_unavailable = bool(document["gaps"]) and not any(
         item["property_count"] for item in document["results"]
@@ -566,7 +784,7 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
                "analysis": analysis_ref, "counts": counts, "omitted": document["omitted"],
                "image_id": document["settings"]["image_id"], "gaps": document["gaps"],
                "terminal_status": status}
-    reference = _write(unit, unit.unit_root / "summary.json", summary)
+    reference = _write(unit, _job_output_file(unit.job, CBMC_SUMMARY, "summary.json"), summary)
     return {"schema": SUMMARY_SCHEMA, "artifact": reference, "artifacts": artifacts,
             "index_manifest": run_artifact(unit.job.run_root, manifest),
             "item_count": len(document["results"]), "gaps": document["gaps"], "terminal_status": status,
@@ -586,9 +804,9 @@ def _validate(context: Any, result: Mapping[str, Any] | None) -> None:
                             "image_id", "gaps", "terminal_status"}
                 or summary["schema"] != SUMMARY_SCHEMA or summary["target_snapshot"] != _snapshot(context)):
             raise ValueError("invalid CBMC summary contract")
-        plan = json.loads(verify_run_artifact(context.run_root, summary["plan"]).read_text())
+        plan_doc = json.loads(verify_run_artifact(context.run_root, summary["plan"]).read_text())
         analysis = json.loads(verify_run_artifact(context.run_root, summary["analysis"]).read_text())
-        collect_artifacts(context.run_root, plan, analysis)
+        _collect_artifacts(context.run_root, plan_doc, analysis)
         expected = dict(sorted(Counter(item["judgment"] for item in analysis["results"]).items()))
         if (summary["image_id"] != settings.image_id or summary["counts"] != expected
                 or output["item_count"] != len(analysis["results"])
@@ -599,9 +817,9 @@ def _validate(context: Any, result: Mapping[str, Any] | None) -> None:
 def build_job(*, executor_factory=None) -> Job:
     def load(unit: UnitContext):
         document = plan(unit.job, CbmcSettings.from_mapping(unit.job.config.settings))
-        reference = _write(unit, unit.unit_root / "plan.json", document)
+        reference = _write(unit, _job_output_file(unit.job, CBMC_PLAN, "plan.json"), document)
         unavailable = bool(document["gaps"]) and not document["work"]
-        return {"artifact": reference, "artifacts": collect_artifacts(unit.job.run_root, document),
+        return {"artifact": reference, "artifacts": _collect_artifacts(unit.job.run_root, document),
                 "gaps": document["gaps"], "terminal_status":
                 ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else ProducerStatus.SUCCEEDED,
                 **({"coverage_disposition": CoverageDisposition.UNAVAILABLE} if unavailable else {})}
@@ -609,14 +827,14 @@ def build_job(*, executor_factory=None) -> Job:
     def run(unit: UnitContext):
         source = _read(unit, unit.output("load.accepted_inputs")["artifact"])
         document = analyze(unit, source, CbmcSettings.from_mapping(unit.job.config.settings), executor_factory)
-        reference = _write(unit, unit.job.attempt_root / "artifacts" / "cbmc" / "analysis.json", document)
+        reference = _write(unit, _job_output_file(unit.job, CBMC_RAW, "analysis.json"), document)
         unit.job.events.write("CBMC_ANALYSIS_COMPLETED", unit_id=unit.unit_id,
                               counts=document["counts"], execution_count=len(document["executions"]),
                               gap_count=len(document["gaps"]))
         unavailable = bool(document["gaps"]) and not any(
             item["property_count"] for item in document["results"]
         )
-        return {"artifact": reference, "artifacts": collect_artifacts(unit.job.run_root, document),
+        return {"artifact": reference, "artifacts": _collect_artifacts(unit.job.run_root, document),
                 "gaps": document["gaps"], "terminal_status":
                 ProducerStatus.COMPLETED_WITH_GAPS if document["gaps"] else ProducerStatus.SUCCEEDED,
                 **({"coverage_disposition": CoverageDisposition.UNAVAILABLE} if unavailable else {})}
@@ -628,6 +846,22 @@ def build_job(*, executor_factory=None) -> Job:
     units = (Unit("load.accepted_inputs", load),
              Unit("analyze.bounded_checks", run, ("load.accepted_inputs",)),
              Unit("acceptance.publish_handoff", accept, ("load.accepted_inputs", "analyze.bounded_checks")))
-    return Job(JOB_ID, "cbmc_analysis", UnitExecutor(units).execute, units=units,
-               input_validators=(_validate,), output_validators=(_validate,), schema_identity=SUMMARY_SCHEMA,
-               datasets=DATASETS, contract=CONTRACT, strict_gaps=True)
+    return Job(
+        JOB_ID,
+        "cbmc_analysis",
+        UnitExecutor(units).execute,
+        units=units,
+        input_validators=(_validate,),
+        output_validators=(_validate,),
+        schema_identity=SUMMARY_SCHEMA,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        schedule_after=(
+            "job_cpp_compiled_analysis",
+            "job_evidence_collection",
+            "job_codeql_analysis",
+            "job_clang_static_analysis",
+        ),
+        strict_gaps=True,
+    )

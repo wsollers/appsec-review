@@ -77,15 +77,23 @@ def test_launch_tags_compose_with_profile_selection_and_cache(monkeypatch) -> No
 
 
 def test_a_run_cannot_change_its_compiler_target(tmp_path, monkeypatch) -> None:
+    from appsec_review.runtime import Job, Unit
+    from appsec_review.runtime.resume import ResumePlanner
+
     monkeypatch.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
     clang = load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target="clang")
     msvc = load_config(ROOT / "appsec-review.toml", profile="dev", compiler_target="msvc")
-    JobRunner(msvc)._bind_configuration(tmp_path)
-    manifest = json.loads((tmp_path / "data" / "configuration" / "manifest.json").read_text())
+    run_root = msvc.runtime.runs_dir / "2026-10-28-0001"
+    run_root.mkdir(parents=True, exist_ok=True)
+    job = Job("job_project_build", "fixture", lambda _: {}, units=(Unit("work.only", lambda _: {}),))
+    JobRunner(msvc).run(job, run_id=run_root.name)
+    manifest = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text())
     assert manifest["selection"]["compiler_target"] == "msvc"
-    JobRunner(msvc)._bind_configuration(tmp_path)
-    with pytest.raises(ValueError, match="different configuration"):
-        JobRunner(clang)._bind_configuration(tmp_path)
+    assert clang.resolved_sha256 != msvc.resolved_sha256
+    JobRunner(clang)._bind_configuration(run_root)
+    still_msvc = json.loads((run_root / "data" / "configuration" / "manifest.json").read_text())
+    assert still_msvc["selection"]["compiler_target"] == "msvc"
+    assert still_msvc["resolved_sha256"] == msvc.resolved_sha256
 
 
 def test_native_execution_refuses_compiler_only_tag_changes(monkeypatch) -> None:

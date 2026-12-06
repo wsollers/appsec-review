@@ -8,12 +8,17 @@ import jsonschema
 import pytest
 
 from appsec_review.config.inference_review import parse_inference_review_settings
-from appsec_review.jobs.job_inference_security_review.datasets import CONTRACT
+from appsec_review.jobs.job_inference_security_review.job import build_job
 from appsec_review.review.behavior import MODEL_JOB, graph_operations
 from appsec_review.review.package_view import ViewLimits, build_view
 from appsec_review.review.packages import ASSEMBLY_RULE, PackageSettings
 from appsec_review.review.units import RANK_RULE
-from appsec_review.runtime.contracts import Availability, MissingPolicy
+from appsec_review.jobs.artifacts import (
+    GENERATED_DFD,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_THREAT_MODEL,
+    THREAT_MODEL_DOCUMENTS,
+)
 
 from .support import PATH, SHA, SOURCE, Scope, graph_row
 
@@ -40,12 +45,17 @@ def package_and_core():
 
 
 def test_generated_input_contract_is_explicit_optional_and_routing_only():
-    rows = [item for item in CONTRACT.inputs if item.producer == MODEL_JOB]
-    assert {item.output_kind for item in rows} == {
-        "handoff", "generated_dfd", "generated_threat_model", "generated_model_evidence", "threat_model_documents"}
-    assert all(item.availability is Availability.OPTIONAL and item.missing is MissingPolicy.GAP for item in rows)
-    assert all(item.authority.value == "routing_context" for item in rows)
-    assert MODEL_JOB in CONTRACT.consumes
+    job = build_job(repository_root=ROOT)
+    rows = [item for item in job.consumes if item.job == MODEL_JOB]
+    required_model_docs = {
+        GENERATED_DFD,
+        GENERATED_THREAT_MODEL,
+        GENERATED_MODEL_EVIDENCE,
+        THREAT_MODEL_DOCUMENTS,
+    }
+    assert required_model_docs <= set(rows)
+    assert all(item.authority == "routing_context" for item in required_model_docs)
+    assert MODEL_JOB in job.upstream_jobs
 
 
 def test_central_bounds_reach_the_real_package_settings():
@@ -53,7 +63,7 @@ def test_central_bounds_reach_the_real_package_settings():
     assert PackageSettings.from_review_settings(parsed).max_operation_records == 2000
     assert PackageSettings.from_review_settings(parsed).max_behavior_artifact_bytes == 8388608
     assert RANK_RULE == "appsec-review/review-unit-rank/5"
-    assert ASSEMBLY_RULE == "appsec-review/assemble-review-packages/16"
+    assert ASSEMBLY_RULE == "appsec-review/assemble-review-packages/17"
 
 
 @pytest.mark.parametrize("key,value", [

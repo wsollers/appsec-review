@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "runtime interchange"
 status: "historical"
 jobs: ["job_review_data_indexing"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Implementation prompt: comprehensive review-data indexing
 

@@ -287,7 +287,7 @@ def test_reuse_verifies_every_export_invocation_artifact(tmp_path, name, mutatio
     staged = sc.stage(tmp_path)
     engine = sc.CpgExecutor(staged.run_root)
     result, _ = _run(staged, engine)
-    exports = list((staged.run_root / "data/code-index/joern").rglob("export-run"))
+    exports = list(staged.run_root.rglob("export-run"))
     assert len(exports) == 1
     path = exports[0] / name
     if mutation == "remove":
@@ -351,7 +351,7 @@ def test_directory_shaped_cpg_is_a_gap_without_deleting_target(tmp_path, monkeyp
     assert result["cpg"] is None
     assert "Joern c2cpg produced no CPG" in result["gaps"]
     assert target_file.read_bytes() == b"target"
-    assert not list((root / "data/code-index/joern").rglob("cpg.bin"))
+    assert not list(root.rglob("cpg.bin"))
 
 
 def test_unsupported_whole_program_scope_does_not_dispatch_and_publishes_applicability(tmp_path):
@@ -399,7 +399,7 @@ def test_unsupported_scope_survives_generate_and_summary(tmp_path, monkeypatch):
 
 def test_cleanup_refuses_referenced_native_output(tmp_path, monkeypatch):
     root, scope, unit = _make_scope_and_unit(tmp_path)
-    evidence = root / "data/code-index/joern" / scope.scope_id
+    evidence = job._job_output_dir(unit.job, job.CPG_BINARY) / scope.scope_id
     source = scope.case_root / "cpg.bin"
     source.write_bytes(b"accepted input")
 
@@ -420,8 +420,8 @@ def test_cleanup_refuses_referenced_native_output(tmp_path, monkeypatch):
 
 def test_symlinked_scope_root_cannot_launch_or_clean_foreign_paths(tmp_path, monkeypatch):
     root, scope, unit = _make_scope_and_unit(tmp_path)
-    evidence = root / "data/code-index/joern" / scope.scope_id
-    evidence.parent.mkdir(parents=True)
+    evidence = job._job_output_dir(unit.job, job.CPG_BINARY) / scope.scope_id
+    evidence.parent.mkdir(parents=True, exist_ok=True)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "keep").write_bytes(b"prior evidence")
@@ -439,7 +439,7 @@ def test_symlinked_scope_root_cannot_launch_or_clean_foreign_paths(tmp_path, mon
 @pytest.mark.parametrize("outcome", ["exit", "limit", "timeout", "oom", "malformed", "symlink", "empty"])
 def test_export_cleanup_is_own_disposable_only(tmp_path, monkeypatch, outcome):
     root, scope, unit = _make_scope_and_unit(tmp_path)
-    evidence = root / "data/code-index/joern" / scope.scope_id
+    evidence = job._job_output_dir(unit.job, job.CPG_BINARY) / scope.scope_id
     protected = root / "data" / "native-evidence"
     protected.mkdir()
     (protected / "keep").write_bytes(b"native")

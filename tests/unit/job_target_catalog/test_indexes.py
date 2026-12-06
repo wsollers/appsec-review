@@ -48,7 +48,7 @@ def test_path_index_preserves_text_locations_scope_and_inventory_gaps(tmp_path, 
     assert list(result["index_identity"]["gaps"]) == expected
     assert builder.coverage == [("target-files", "partial" if with_gap else "complete",
                                  result["gaps"][0]["gap_id"] if with_gap else None)]
-    assert result["artifact"]["path"].startswith("data/indices/source/")
+    assert result["artifact"]["path"].startswith("jobs/job_target_catalog/default/attempt_0001/out/source_files/")
 
 
 @pytest.mark.parametrize("mode", ["empty", "missing", "unicode"])
@@ -94,7 +94,7 @@ def test_symbol_index_matches_declarations_and_utf8_byte_offsets(tmp_path, monke
                                      {"path": entry["path"], "sha256": entry["sha256"]})
     assert [(rel.kind, rel.source_id, rel.target_id, rel.exact, rel.confidence) for rel in builder.relations] == [
         (RelationKind.DEFINES, file_id.value, row.identity.value, True, 1.0) for row in builder.entities]
-    assert result["artifact"]["path"].startswith("data/indices/analysis/")
+    assert result["artifact"]["path"].startswith("jobs/job_target_catalog/default/attempt_0001/out/declaration_symbols/")
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
@@ -161,7 +161,7 @@ def test_symbol_source_integrity_cannot_become_partial_coverage(tmp_path, damage
     unit.outputs[PARTITION] = partition([entry])
     with pytest.raises(catalog.CatalogIntegrityError):
         handler(unit.unit_id)(unit)
-    assert not list(unit.job.run_root.glob("data/indices/analysis/*.sqlite"))
+    assert not list((unit.job.attempt_root / "out/declaration_symbols").glob("*.sqlite"))
 
 
 @pytest.mark.parametrize("mode", ["byte-bound", "missing", "unicode"])
@@ -183,6 +183,7 @@ def test_symbol_index_records_file_scoped_bounds_and_decode_gaps(tmp_path, monke
 
 
 def test_symbol_limit_stops_current_file_and_remaining_files_at_fifty_thousand(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "MAX_CPP_SYMBOLS", 50_000)
     builders = capture_indexes(monkeypatch)
     unit = context(tmp_path, INDEX_UNITS[1])
     entry = source(unit, raw=b"def value():\n" * 50_001)
@@ -313,7 +314,7 @@ def test_publish_build_index_manifest_catalog_and_event_wiring(tmp_path, monkeyp
          None if populated else by_scope["compile-units"]),
     ]
     [(path, kwargs)] = calls
-    assert path == unit.job.run_root / "data/indices/manifests/catalog-attempt_0001.json"
+    assert path == unit.job.attempt_root / "out/catalog_documents/index-manifest.json"
     assert kwargs["target_root"] == unit.job.target_root
     assert kwargs["run_id"] == "fixture-run" and kwargs["target_snapshot"] == "fixture-snapshot"
     assert [index.name for index in kwargs["indexes"]] == ["source", "analysis", "components", "documents", "build"]

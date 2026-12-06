@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Repository Agent Guidance
 
@@ -126,19 +126,28 @@ agents that inspect or change the repository. It is not a prompt for review work
   and direct replacement over migration layers.
 - Keep configuration typed, centralized, and deterministic. Keep job handlers and validators
   explicit and independently testable.
-- The job control layer is standardized and validated
-  ([`docs/architecture/job-interchange.md`](docs/architecture/job-interchange.md), "The control
-  layer beneath the envelope"): `terminal_status` only from `interchange.ProducerStatus`, gaps as
-  `producer-gap/1` records via `interchange.producer_gap` (new jobs set `strict_gaps=True`), control
-  records with `schema` ids validated at publication, and producers read only through
-  `runtime.consume.accepted_upstream` against the typed `Job.contract` and the claim's admitted
-  `upstream_handoffs` pins, retaining actual read receipts. `CONSUMES` is derived from that
-  contract; `consumable_handoffs` and topology ancestry describe availability/scheduling, never
-  permission or evidence of consumption. Keep availability, supply, read and citation distinct.
-  Never read another job's
-  `latest.json` directly, never add a word to `terminal_status`, and never add a job to the legacy
-  free-text gap list in `tests/test_gap_contract.py`. Referenced payload files keep their own
-  formats; the records that reference them do not.
+- The job control and interchange layer is standardized and validated
+  ([`docs/architecture/job-interchange.md`](docs/architecture/job-interchange.md),
+  [`docs/architecture/job-input-contracts.md`](docs/architecture/job-input-contracts.md)):
+  producers declare `PRODUCES: tuple[Artifact, ...]` (`Job.produces`) and consumers import the
+  exact `Artifact` Python objects (`src/appsec_review/runtime/artifacts.py`,
+  `src/appsec_review/jobs/artifacts.py`) in `CONSUMES: tuple[Artifact, ...]` (`Job.consumes`).
+  `runtime/registry.py` validates exact producer/consumer membership at import/build time, and
+  `orchestration/topology.py` plus Dagster derive the execution DAG directly from
+  `{a.job for a in job.consumes}` and explicit `schedule_after`. Each instance writes under
+  `runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` (`out/<artifact_name>/`, streaming
+  `gaps.jsonl` with `appsec-review/producer-gap/1` via `JobContext.record_gap` and
+  `interchange.producer_gap`, and `<16 KB` `status.json` with `appsec-review/instance-status/1`
+  and `terminal_status` only from `interchange.ProducerStatus`), `fsync`s, seals published files
+  read-only (`chmod a-w`), and atomically flips `jobs/<job_id>/<instance>/current -> attempt_<NNNN>`
+  only on clean completion. Downstream jobs read only through `JobContext` consumer helpers
+  (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`, `iter_jsonl_inputs`,
+  `sqlite_inputs`, `dir_inputs`, `upstream_statuses`, `iter_upstream_gaps`) resolving
+  `jobs/<job_id>/*/current/out/<artifact_name>/`. Never read unsealed `attempt_*` directories
+  directly, never reintroduce retired `handoff.json`/`latest.json`/`datasets.py` manifests or
+  corpus-dropping `max_files`/`max_units` caps, never add a word to `terminal_status`, and run
+  `scripts/generate-docs.sh` when `Artifact` or job contracts change. Referenced payload files
+  keep their own formats; control records do not.
 - Retrieval facilities should query bounded indices rather than scan large target trees during
   inference. Every retrieved result retains source identity and resolving evidence.
 - Add tests for behavior that survives the refactor. Do not restore archived tests merely to retain

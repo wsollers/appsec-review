@@ -375,7 +375,7 @@ def test_encoding_value_bounds_powershell_and_deadlines():
         "catalog_handoff_sha256": "c" * 64,
         "files": [{"path": "setup.sh", "sha256": hashlib.sha256(b"A=1\nB=2\n").hexdigest(), "size_bytes": 8}],
     }
-    outer_times = iter((0, 31))
+    outer_times = iter((0, 601))
     outer = analyze_environment(
         catalog,
         lambda *_: pytest.fail("outer deadline must prevent read"),
@@ -385,7 +385,7 @@ def test_encoding_value_bounds_powershell_and_deadlines():
     assert outer["availability"] == "UNAVAILABLE"
     assert outer["gaps"] == ["internal_environment_deadline"]
 
-    inner_times = iter((0, 1, 31))
+    inner_times = iter((0, 1, 601))
     inner = analyze_environment(
         catalog,
         lambda *_: b"A=1\nB=2\n",
@@ -419,16 +419,16 @@ def test_source_corruption_reader_contract_and_unexpected_bugs_propagate():
 @pytest.mark.parametrize(
     "kind,key,value",
     [
-        ("environment", "max_scripts", 2049),
+        ("environment", "max_scripts", 100_001),
         ("environment", "max_script_bytes", 16777217),
-        ("environment", "max_assignments", 65537),
-        ("environment", "max_depth", 17),
+        ("environment", "max_assignments", 1_000_001),
+        ("environment", "max_depth", 65),
         ("environment", "enabled", "true"),
-        ("feedback", "max_calls", 33),
-        ("feedback", "max_evidence_rounds", 17),
-        ("feedback", "max_documents", 129),
-        ("feedback", "max_request_bytes", 16_777_217),
-        ("feedback", "max_response_bytes", 8_388_609),
+        ("feedback", "max_calls", 65),
+        ("feedback", "max_evidence_rounds", 33),
+        ("feedback", "max_documents", 4097),
+        ("feedback", "max_request_bytes", 33_554_433),
+        ("feedback", "max_response_bytes", 16_777_217),
         ("feedback", "units_per_scope", 0),
         ("feedback", "max_scopes", True),
     ],
@@ -475,13 +475,20 @@ def test_validate_environment_and_offline_json_schema():
         {"setup.sh": "SDK=tools/sdk\n"},
         {"setup.sh": "source missing.sh\nSDK=tools/sdk\n"},
     ):
-        validator.validate(_static(files))
+        validate_environment(_static(files))
+        validator.validate(_static(
+            files,
+            max_scripts=64,
+            max_assignments=4096,
+            max_depth=8,
+            deadline_seconds=60,
+        ))
 
     for mutator, match in (
         (lambda v: v.update(extra=True), "invalid bounded environment schema"),
         (lambda v: v.update(gaps=["unexpected"]), "invalid bounded environment schema"),
         (lambda v: v["bounds"].update(extra=True), "invalid environment coverage bounds"),
-        (lambda v: v["bounds"].update(max_scripts=65), "max_scripts"),
+        (lambda v: v["bounds"].update(max_scripts=100_001), "max_scripts"),
         (lambda v: v["bounds"].update(inspected_scripts=True), "does not match its bounded outcome"),
         (lambda v: v.update(coverage="not_applicable"), "does not match its bounded outcome"),
         (lambda v: v["declarations"][0].update(path="dir\\setup.sh"), "invalid bounded environment declaration"),

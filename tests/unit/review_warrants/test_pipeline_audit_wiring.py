@@ -32,7 +32,8 @@ from appsec_review.review.warrants import (
 from tests.fixtures.inference_review.acceptance import JOB, ROOT
 from tests.unit.review_decision_audit_consumers import helpers as consumer_helpers
 from tests.unit.review_decision_audit_producer import helpers as audit_helpers
-from tests.unit.review_warrants.test_optin_wiring import wiring_core  # noqa: F401
+from tests.unit.review_warrants.test_optin_wiring import wiring_core
+_IMPORTED_FIXTURES = (wiring_core,)
 
 
 PREDICATE_WARRANT_SCHEMA = ROOT / "docs" / "schemas" / "predicate-warrant.schema.json"
@@ -234,7 +235,8 @@ def _run_synthetic_lane(wiring_core, attempt_root: Path, *, enabled: bool) -> Si
         ],
         gaps=[*red_gaps, *ver_gaps, *blue_gaps],
         counts={"cells_run": 3, "cells_reused": 0, "cells_memo_reused": 0,
-                "cells_not_launched": 0, "memo_cache_unavailable": 0},
+                "cells_not_launched": 0, "memo_cache_unavailable": 0,
+                "evidence_requests_fulfilled": 0, "evidence_requests_unfulfilled": 0},
     )
     ledger_path = attempt_root / "lead-ledger.jsonl"
     doc = _seal(ctx, Lane.LEAD, [team], {Lane.LEAD: 1, Lane.HUNT: 0}, ledger_path, "lead_review.teams")

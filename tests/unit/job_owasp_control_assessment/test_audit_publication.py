@@ -17,7 +17,7 @@ from appsec_review.owasp_workbench import (
 )
 from appsec_review.owasp_workbench.engine import extract_verified_control_gaps
 from appsec_review.owasp_workbench.evidence import component_evidence
-from tests.test_owasp_assessment_job import _base_app_config
+from tests.unit.job_owasp_control_assessment.support import _base_app_config
 from tests.test_owasp_workbench import WEB, citation, component
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, SQL, assessment_package, proposal_for,
@@ -42,9 +42,16 @@ def publish(tmp_path, *, classes, rows, results, configured, loaded_gaps=()):
         "publication.publish_indexes": {"manifest": {}},
         **{f"validation.{cell}": {"failed_batch_count": 0} for cell in job.CELLS},
     }
+    def _output_file(artifact, name=""):
+        out = tmp_path / "jobs" / "job_owasp_control_assessment" / "default" / "attempt_0001" / "out" / artifact.name
+        out.mkdir(parents=True, exist_ok=True)
+        return out / name if name else out
+
     unit = SimpleNamespace(
         job=SimpleNamespace(config=SimpleNamespace(settings=configured), repository_root=ROOT,
-                            run_root=tmp_path, run_id="unit-run", attempt_root=tmp_path / "attempt",
+                            run_root=tmp_path, run_id="unit-run", attempt_id="attempt_0001",
+                            attempt_root=tmp_path / "jobs" / "job_owasp_control_assessment" / "default" / "attempt_0001",
+                            output_file=_output_file,
                             events=SimpleNamespace(write=lambda *args, **kwargs: None)),
         unit_id="join.deterministic_join", output=outputs.__getitem__)
     handlers = {item.unit_id: item.handler for item in job.build_job().units}

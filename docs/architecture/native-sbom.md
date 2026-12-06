@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "historical"
 jobs: ["job_artifact_indexing", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_target_catalog"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Native vendored dependency discovery and SPDX enrichment
 

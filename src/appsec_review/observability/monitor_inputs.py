@@ -15,6 +15,9 @@ from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import canonical_json
 
 CONFIGURATION_SCHEMA = "appsec-review/run-configuration/2"
+CONFIGURATION_SCHEMA_V3 = "appsec-review/run-configuration/3"
+_CONFIGURATION_SCHEMAS = {CONFIGURATION_SCHEMA, CONFIGURATION_SCHEMA_V3}
+RUN_METADATA_SCHEMA = "appsec-review/run-metadata/1"
 REVISION_SCHEMA = "appsec-review/operational-configuration/1"
 BINDING_SCHEMA = "appsec-review/implementation-binding/1"
 REPAIR_SCHEMA = "appsec-review/repair-admission/1"
@@ -131,7 +134,11 @@ def _verify_snapshot_sources(root: Path, relative_dir: str,
     if source_sha is not None:
         if not isinstance(source_sha, str) or not _SHA256.fullmatch(source_sha):
             raise ValueError("invalid configuration source hash")
-        read_bytes(root, f"{relative_dir}/appsec-review.toml", expected=source_sha)
+        if (
+            manifest.get("schema") != CONFIGURATION_SCHEMA_V3
+            or _has_relative_artifact(root, f"{relative_dir}/appsec-review.toml")
+        ):
+            read_bytes(root, f"{relative_dir}/appsec-review.toml", expected=source_sha)
     layers = manifest.get("source_layers", ())
     if not isinstance(layers, (list, tuple)):
         raise ValueError("invalid configuration source layers")
@@ -185,7 +192,7 @@ def admitted_run_configuration(
     base_manifest, _ = read_json(root, "data/configuration/manifest.json")
     base_sha = base_manifest.get("resolved_sha256")
     base_schema = base_manifest.get("schema")
-    if ((require_base_schema or base_schema is not None) and base_schema != CONFIGURATION_SCHEMA
+    if ((require_base_schema or base_schema is not None) and base_schema not in _CONFIGURATION_SCHEMAS
             or not isinstance(base_sha, str) or not _SHA256.fullmatch(base_sha)):
         raise ValueError("invalid frozen configuration manifest")
     base_config = _read_resolved_snapshot(
@@ -227,8 +234,8 @@ def admitted_run_configuration(
             raise ValueError("repair configuration reference does not match its admitted identity")
     if admitted_sha == base_sha:
         return base_config, base_sha, base_manifest
-    if base_schema != CONFIGURATION_SCHEMA:
-        raise ValueError("operational configuration revision requires v2 base manifest")
+    if base_schema not in _CONFIGURATION_SCHEMAS:
+        raise ValueError("operational configuration revision requires v2+ base manifest")
     rev_dir = f"data/configuration/revisions/{admitted_sha}"
     rev_manifest = referenced_manifest if referenced_manifest is not None else read_json(
         root, f"{rev_dir}/manifest.json")[0]
@@ -342,16 +349,39 @@ def frozen_inputs(root: Path, events: Sequence[Mapping[str, Any]], *, max_rows: 
         gaps.append("actual_run_graph_unavailable_or_invalid")
     source_sha = None
     try:
-        binding, _ = read_json(root, "data/recovery/current.json")
-        if binding.get("schema") != "appsec-review/implementation-binding/1":
-            raise ValueError("invalid implementation binding")
-        ref = binding["release"]
-        release, _ = _reference(root, ref)
-        from appsec_review.runtime.release import validate_release
-        release = validate_release(release)
-        if release["sha256"] != binding["release_sha256"]:
-            raise ValueError("source identity mismatch")
-        source_sha = release["sha256"]
+        if _has_relative_artifact(root, "data/recovery/current.json"):
+            binding, _ = read_json(root, "data/recovery/current.json")
+            if binding.get("schema") != "appsec-review/implementation-binding/1":
+                raise ValueError("invalid implementation binding")
+            ref = binding["release"]
+            release, _ = _reference(root, ref)
+            from appsec_review.runtime.release import validate_release
+            release = validate_release(release)
+            if release["sha256"] != binding["release_sha256"]:
+                raise ValueError("source identity mismatch")
+            source_sha = release["sha256"]
+        elif _has_relative_artifact(root, "run.json"):
+            run_meta, _ = read_json(root, "run.json")
+            if run_meta.get("schema") != RUN_METADATA_SCHEMA or run_meta.get("run_id") != root.name:
+                raise ValueError("invalid run metadata")
+            if config_sha is not None and run_meta.get("resolved_config_sha256") not in (None, "", config_sha):
+                raise ValueError("run metadata configuration mismatch")
+            if profile is None and isinstance(run_meta.get("profile"), str):
+                profile = label(run_meta["profile"])
+            if graph is not None and isinstance(graph.get("source_sha256"), str) and _SHA256.fullmatch(graph["source_sha256"]):
+                source_sha = graph["source_sha256"]
+            else:
+                for candidate_key in ("release_sha256", "source_fingerprint", "resolved_config_sha256"):
+                    cand = run_meta.get(candidate_key)
+                    if isinstance(cand, str) and _SHA256.fullmatch(cand):
+                        source_sha = cand
+                        break
+                if source_sha is None and graph is not None and graph.get("source_sha256") is None:
+                    source_sha = None
+                elif source_sha is None:
+                    raise ValueError("run metadata lacks source identity")
+        else:
+            raise FileNotFoundError("no frozen source identity")
     except (OSError, ValueError, TypeError, KeyError):
         gaps.append("frozen_source_identity_unavailable_or_invalid")
     if graph and ((graph["profile"] is not None and label(graph["profile"]) != profile)

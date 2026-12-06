@@ -7,31 +7,73 @@ index and target catalog are independently verified before any candidate bytes a
 
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    BUILD_ACTIONS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+    TEST_COVERAGE,
+    TEST_COVERAGE_HANDOFF,
+)
 from appsec_review.jobs.engineering_contracts import TEST_COVERAGE_HANDOFF_SCHEMA
 from appsec_review.jobs.job_artifact_indexing import load_accepted_artifact_index
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_language_build.node import is_coverage_exchange_path
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, index_fingerprint,
     write_manifest,
 )
 from appsec_review.retrieval.index import load_verified_manifest
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.shared import safe_path
 
-from .datasets import CONTRACT, DATASETS
 from .parsers import CoverageDocument, CoverageFile, CoverageTotals, parse_coverage
+
+PRODUCES = (TEST_COVERAGE, TEST_COVERAGE_HANDOFF)
+
+CONSUMES = (
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+)
 
 
 TOPOLOGY = {
@@ -43,6 +85,8 @@ TOPOLOGY = {
 PARSER_IDENTITY = "appsec-review/test-coverage-parsers/1"
 NORMALIZER_IDENTITY = "appsec-review/test-coverage-normalizer/1"
 MAPPING_IDENTITY = "appsec-review/test-coverage-source-binding/1"
+
+
 class CoverageIntegrityError(ValueError):
     """An accepted identity changed or escaped the run boundary."""
 
@@ -65,51 +109,39 @@ class CoverageBounds:
 
 
 def _safe_file(run_root: Path, identity: Mapping[str, Any], label: str) -> Path:
-    path = (run_root / str(identity.get("path", ""))).resolve()
-    if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
+    try:
+        path = safe_path(run_root, str(identity.get("path", "")))
+    except ValueError as exc:
+        raise CoverageIntegrityError(f"{label} is unavailable or outside the run") from exc
+    if run_root.resolve() not in path.resolve().parents or not path.is_file() or path.is_symlink():
         raise CoverageIntegrityError(f"{label} is unavailable or outside the run")
     if file_sha256(path) != identity.get("sha256"):
         raise CoverageIntegrityError(f"{label} identity changed")
     return path
 
 
-def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Mapping[str, Any], str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    try:
-        return accepted_upstream(run_root, job_id).as_tuple()
-    except ValueError as exc:
-        raise CoverageIntegrityError(f"accepted {job_id} handoff is required: {exc}") from exc
+def _has_language_build(run_root: Path) -> bool:
+    return (
+        accepted_handoff(run_root, "job_language_build") is not None
+        or bool(resolve_artifact_inputs(run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True)))
+    )
+
+
+def _has_artifact_indexing(run_root: Path) -> bool:
+    return (
+        accepted_handoff(run_root, "job_artifact_indexing") is not None
+        or bool(resolve_artifact_inputs(run_root, replace(ARTIFACT_INDEX_SUMMARY, optional=True)))
+    )
 
 
 def _load_catalog_files(
     run_root: Path,
 ) -> tuple[list[Mapping[str, Any]], str, Mapping[str, str], str | None, Mapping[str, Any] | None]:
-    handoff, handoff_sha = _accepted_handoff(run_root, "job_target_catalog")
-    published = handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
-    identity = published.get("artifact") if isinstance(published, Mapping) else None
-    if not isinstance(identity, Mapping):
-        raise CoverageIntegrityError("target catalog publication is unavailable")
-    if not any(item.get("path") == identity.get("path") and item.get("sha256") == identity.get("sha256")
-               for item in handoff.get("artifacts", ()) if isinstance(item, Mapping)):
-        raise CoverageIntegrityError("target catalog publication is not bound to its handoff")
-    catalog = json.loads(_safe_file(run_root, identity, "target catalog").read_text(encoding="utf-8"))
-    if catalog.get("schema") != "appsec-review/target-catalog/1":
-        raise CoverageIntegrityError("target catalog schema is unsupported")
-    raw_manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
-    catalog_manifest = (
-        raw_manifest if isinstance(raw_manifest, Mapping) and any(
-            item.get("path") == raw_manifest.get("path") and item.get("sha256") == raw_manifest.get("sha256")
-            for item in handoff.get("artifacts", ()) if isinstance(item, Mapping))
-        else None
-    )
-    fingerprint = catalog.get("source_fingerprint")
-    partition_identity = catalog.get("artifacts", {}).get("repository_discovery.partition_repository")
-    if not isinstance(partition_identity, Mapping):
-        raise CoverageIntegrityError("target catalog source inventory is unavailable")
-    partition = json.loads(_safe_file(run_root, partition_identity, "target source inventory").read_text(encoding="utf-8"))
-    files = partition.get("files")
-    if not isinstance(files, list):
-        raise CoverageIntegrityError("target source inventory is invalid")
+    try:
+        catalog_data = load_accepted_catalog(run_root)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise CoverageIntegrityError(f"accepted job_target_catalog output is invalid: {exc}") from exc
+    files = list(catalog_data.get("files", ()))
     hashes: dict[str, str] = {}
     for item in files:
         if (not isinstance(item, Mapping) or not isinstance(item.get("path"), str) or
@@ -118,7 +150,39 @@ def _load_catalog_files(
         if item["path"] in hashes:
             raise CoverageIntegrityError("target source inventory contains a duplicate path")
         hashes[item["path"]] = str(item["sha256"])
-    return files, handoff_sha, hashes, (str(fingerprint) if fingerprint is not None else None), catalog_manifest
+    catalog_manifest: Mapping[str, Any] | None = None
+    pointer = accepted_handoff(run_root, "job_target_catalog")
+    if pointer is not None:
+        published = pointer.handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
+        raw_manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
+        if isinstance(raw_manifest, Mapping) and (
+            not pointer.handoff.get("artifacts")
+            or any(
+                item.get("path") == raw_manifest.get("path") and item.get("sha256") == raw_manifest.get("sha256")
+                for item in pointer.handoff.get("artifacts", ()) if isinstance(item, Mapping)
+            )
+        ):
+            catalog_manifest = raw_manifest
+    if catalog_manifest is None:
+        manifest_entry = next(
+            (item for item in resolve_artifact_inputs(run_root, replace(CATALOG_DOCUMENTS, optional=True))
+             if item.path.name == "index-manifest.json"),
+            None,
+        )
+        if manifest_entry is not None:
+            catalog_manifest = {
+                "path": manifest_entry.path.relative_to(run_root).as_posix(),
+                "sha256": file_sha256(manifest_entry.path),
+                "size_bytes": manifest_entry.path.stat().st_size,
+            }
+    fingerprint = catalog_data.get("source_fingerprint")
+    return (
+        files,
+        str(catalog_data["catalog_handoff_sha256"]),
+        hashes,
+        (str(fingerprint) if fingerprint is not None else None),
+        catalog_manifest,
+    )
 
 
 def _fallback_upstream_manifest(unit: UnitContext, catalog_manifest: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -392,17 +456,75 @@ def _validate_config(context, _result) -> None:
             raise ValueError(f"test-coverage {key} is invalid")
 
 
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_write_json(job_ctx: Any, artifact_spec: Any, filename: str, payload: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_json"):
+        return job_ctx.write_json(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_json
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_json(target, payload)
+    return target
+
+
+def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: bytes, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_bytes"):
+        return job_ctx.write_bytes(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_bytes
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_bytes(target, payload)
+    return target
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
 def build_job() -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
-        from appsec_review.runtime.consume import has_accepted_upstream
         _files, catalog_handoff_sha, hashes, catalog_fingerprint, catalog_manifest = _load_catalog_files(
             unit.job.run_root)
         if catalog_fingerprint is not None and catalog_fingerprint != unit.job.source_fingerprint:
             raise CoverageIntegrityError("coverage inputs disagree with the accepted target snapshot")
         language = (load_accepted_language_build(unit.job.run_root)
-                    if has_accepted_upstream(unit.job.run_root, "job_language_build") else None)
+                    if _has_language_build(unit.job.run_root) else None)
         artifacts = (load_accepted_artifact_index(unit.job.run_root)
-                     if has_accepted_upstream(unit.job.run_root, "job_artifact_indexing") else None)
+                     if _has_artifact_indexing(unit.job.run_root) else None)
         if ((language is not None and language.get("source_fingerprint") != unit.job.source_fingerprint) or
                 (artifacts is not None and artifacts.get("source_fingerprint") != unit.job.source_fingerprint)):
             raise CoverageIntegrityError("coverage inputs disagree with the accepted target snapshot")
@@ -447,7 +569,7 @@ def build_job() -> Job:
                 normalizer_identity=NORMALIZER_IDENTITY, mapping_identity=MAPPING_IDENTITY,
                 upstream_manifests=(str(upstream_identity["sha256"]),))
             shard_id = f"test-coverage-{value['build_unit_id']}"
-            path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+            path = _job_open_sqlite(unit.job, TEST_COVERAGE, f"{fingerprint}.sqlite")
             if path.exists():
                 sha = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                                    target_snapshot=unit.job.source_fingerprint, shard_id=shard_id).attest_existing()
@@ -478,9 +600,9 @@ def build_job() -> Job:
                 {"job": "job_test_coverage", "unit": unit.unit_id,
                  "parser_identity": PARSER_IDENTITY, "normalizer_identity": NORMALIZER_IDENTITY,
                  "mapping_identity": MAPPING_IDENTITY}, tuple(value["gaps"]), shard_id))
-        manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / f"test-coverage-{unit.job.attempt_id}.json"
-        write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                       target_root=unit.job.target_root or unit.job.repository_root,
+        manifest_path = _job_output_file(unit.job, TEST_COVERAGE_HANDOFF, "index-manifest.json")
+        write_manifest(manifest_path, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+                       target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(),
                        indexes=(*existing, *current), upstream_manifests=(upstream_identity,))
         load_verified_manifest(unit.job.run_root, manifest_path, file_sha256(manifest_path))
         gaps = list(dict.fromkeys([*loaded.get("gaps", ()), *normalized["gaps"]]))
@@ -505,8 +627,10 @@ def build_job() -> Job:
                     "mapping_identity": MAPPING_IDENTITY,
                     "build_units": normalized["units"], "totals": totals.as_dict(),
                     "gaps": gaps, "index_manifest": indexed["index_manifest"]}
-        path = unit.job.attempt_root / "artifacts" / "test-coverage" / "accepted-test-coverage.json"
-        artifact = _artifact(unit, path, document)
+        path = _job_write_json(unit.job, TEST_COVERAGE_HANDOFF, "accepted-test-coverage.json", document)
+        artifact = _artifact(unit, path)
+        for gap in gaps:
+            _job_record_gap(unit.job, {"code": "test_coverage_gap", "message": str(gap)}, unit_id=unit.unit_id)
         return {"schema": TEST_COVERAGE_HANDOFF_SCHEMA, "artifact": artifact,
                 "index_manifest": indexed["index_manifest"], "item_count": len(normalized["units"]),
                 "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else
@@ -522,25 +646,44 @@ def build_job() -> Job:
     return Job("job_test_coverage", "test_coverage", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=TEST_COVERAGE_HANDOFF_SCHEMA,
                implementation_identity=implementation, validation_identity=implementation,
-               units=units, datasets=DATASETS, contract=CONTRACT)
+               units=units, produces=PRODUCES,
+        strict_gaps=False, consumes=CONSUMES,
+               target_access=TargetAccess.CHECKOUT,
+               schedule_after=("job_artifact_indexing",))
 
 
 def load_accepted_test_coverage(run_root: Path) -> Mapping[str, Any]:
     """Load and verify the immutable accepted coverage document and its full manifest."""
-    handoff, handoff_sha = _accepted_handoff(Path(run_root), "job_test_coverage")
-    published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
-    identity = published.get("artifact") if isinstance(published, Mapping) else None
-    manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
-    if not isinstance(identity, Mapping) or not isinstance(manifest, Mapping):
-        raise CoverageIntegrityError("test-coverage publication is unavailable")
-    artifacts = handoff.get("artifacts", ())
-    for expected in (identity, manifest):
-        if not any(item.get("path") == expected.get("path") and item.get("sha256") == expected.get("sha256")
-                   for item in artifacts if isinstance(item, Mapping)):
-            raise CoverageIntegrityError("test-coverage publication is not bound to its handoff")
-    document = json.loads(_safe_file(Path(run_root), identity, "test-coverage handoff").read_text(encoding="utf-8"))
+    root = Path(run_root)
+    summary_inputs = [
+        item for item in resolve_artifact_inputs(root, replace(TEST_COVERAGE_HANDOFF, optional=True))
+        if item.path.name != "index-manifest.json"
+    ]
+    if summary_inputs:
+        summary_path = summary_inputs[-1].path
+        handoff_sha = file_sha256(summary_path)
+        document = json.loads(summary_path.read_text(encoding="utf-8"))
+        manifest = document.get("index_manifest")
+        if not isinstance(manifest, Mapping):
+            raise CoverageIntegrityError("test-coverage publication is unavailable")
+    else:
+        pointer = accepted_handoff(root, "job_test_coverage")
+        if pointer is None:
+            raise CoverageIntegrityError("accepted job_test_coverage handoff is required")
+        handoff, handoff_sha = pointer.handoff, pointer.sha256
+        published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
+        identity = published.get("artifact") if isinstance(published, Mapping) else None
+        manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
+        if not isinstance(identity, Mapping) or not isinstance(manifest, Mapping):
+            raise CoverageIntegrityError("test-coverage publication is unavailable")
+        artifacts = handoff.get("artifacts", ())
+        for expected in (identity, manifest):
+            if not any(item.get("path") == expected.get("path") and item.get("sha256") == expected.get("sha256")
+                       for item in artifacts if isinstance(item, Mapping)):
+                raise CoverageIntegrityError("test-coverage publication is not bound to its handoff")
+        document = json.loads(_safe_file(root, identity, "test-coverage handoff").read_text(encoding="utf-8"))
     if document.get("schema") != TEST_COVERAGE_HANDOFF_SCHEMA:
         raise CoverageIntegrityError("test-coverage handoff schema is unsupported")
-    load_verified_manifest(Path(run_root), _safe_file(Path(run_root), manifest, "test-coverage manifest"),
+    load_verified_manifest(root, _safe_file(root, manifest, "test-coverage manifest"),
                            str(manifest["sha256"]))
     return {**document, "handoff_sha256": handoff_sha}

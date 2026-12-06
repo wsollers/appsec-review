@@ -72,17 +72,34 @@ def _fixture(tmp_path, *, build=True, target_source=False, dependency_rows=False
         "schema": "appsec-review/review-intake/1", "fingerprint": {"sha256": SNAPSHOT},
     })
     _accepted(run, "job_review_intake", {"publish_intake.publish_handoff": {"artifact": intake}})
-    partition = _json(run, "fixture/partition.json", {"files": files, "gaps": []})
+    partition = _json(run, "fixture/partition.json", {
+        "schema": "appsec-review/repository-partition/1", "source_fingerprint": SNAPSHOT,
+        "files": files, "gaps": [],
+    })
+    projects = _json(run, "fixture/projects.json", {
+        "schema": "appsec-review/project-catalog/1", "projects": [], "gaps": [],
+    })
     components = _json(run, "fixture/components.json", {
-        "components": [{"component_id": "fixture-component", "root": "."}],
+        "schema": "appsec-review/component-catalog/1",
+        "components": [{"component_id": "fixture-component", "root": "."}], "gaps": [],
+    })
+    build_systems = _json(run, "fixture/build-systems.json", {
+        "schema": "appsec-review/build-systems/4", "systems": [], "gaps": [],
+    })
+    compile_commands = _json(run, "fixture/compile-commands.json", {
+        "schema": "appsec-review/compile-commands/1", "databases": [], "gaps": [],
     })
     builds = _json(run, "fixture/builds.json", {
-        "targets": [{"build_unit_id": "fixture-build", "root": "."}] if build else [],
+        "schema": "appsec-review/build-targets/2",
+        "targets": [{"build_unit_id": "fixture-build", "root": "."}] if build else [], "gaps": [],
     })
     catalog = _json(run, "fixture/catalog.json", {
         "schema": "appsec-review/target-catalog/1", "source_fingerprint": SNAPSHOT,
         "artifacts": {"repository_discovery.partition_repository": partition,
+                      "repository_discovery.discover_projects": projects,
                       "component_discovery.catalog_components": components,
+                      "build_discovery.discover_build_systems": build_systems,
+                      "build_discovery.discover_compile_commands": compile_commands,
                       "build_discovery.catalog_build_targets": builds},
     })
     index = run / "data/indices/source/fixture.sqlite"
@@ -183,12 +200,28 @@ class FakeParser:
 
 
 def _execute_units(config, run, target, job, *, initial=None):
+    from appsec_review.runtime.job import JobContext
+
     outputs = dict(initial or {})
-    context = SimpleNamespace(
-        config=config.job(job.job_id), run_root=run, run_id=run.name, target_root=target,
-        source_fingerprint=SNAPSHOT, repository_root=config.runtime.repository_root, attempt_id="fixture",
-        tools=config.tools, events=SimpleNamespace(write=lambda *args, **kwargs: None),
-        review_policy=config.review_policy, metadata_root=run.parent / "metadata",
+    attempt_root = run / f"jobs/{job.job_id}/default/attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    context = JobContext(
+        run_id=run.name,
+        attempt_id="attempt_0001",
+        trigger="test",
+        repository_root=config.runtime.repository_root,
+        run_root=run,
+        attempt_root=attempt_root,
+        metadata_root=run.parent / "metadata",
+        orchestration={},
+        config=config.job(job.job_id),
+        events=SimpleNamespace(write=lambda *args, **kwargs: None),
+        tools=config.tools,
+        target_root=target,
+        source_fingerprint=SNAPSHOT,
+        review_policy=config.review_policy,
+        produces=job.produces,
+        consumes=job.consumes,
     )
     for task in job.units:
         root = run / f"data/jobs/{job.job_id}/attempts/fixture/units/{task.unit_id}"
@@ -216,7 +249,7 @@ def test_generated_only_source_reaches_ast_priority_and_resolving_excerpts(tmp_p
     assert len(generated) == 3
     assert {row["scope_role"] for row in generated} == {"deliverable", "shipped_dependency", "unknown"}
     assert all(row["canonical_artifact_identity"] and row["build_unit_id"] == "fixture-build" for row in generated)
-    assert any("delivery status is unknown" in gap for gap in outputs["parse.dynamic_scopes"]["gaps"])
+    assert any("delivery status is unknown" in gap for gap in outputs["parse.dynamic_scopes"]["gap_messages"])
     assert not any(target.rglob("*.js"))
     shutil.rmtree(workspace)
     manifest = outputs["acceptance.publish_handoff"]["index_manifest"]
@@ -310,6 +343,7 @@ def test_generated_lane_reports_missing_producer_and_bounds(tmp_path):
                                          max_files=1, max_file_bytes=4096, max_total_bytes=4096)
     assert len(rows) == 1 and any(row["reason"] == "generated_source_lane_bound" for row in gaps)
     (run / "data/jobs/job_language_build/latest.json").unlink()
+    (run / "jobs/job_language_build/default/current").unlink(missing_ok=True)
     rows, gaps, producer = load_generated_sources(run, target_snapshot=SNAPSHOT, relevant=True,
                                                   max_files=10, max_file_bytes=4096, max_total_bytes=4096)
     assert rows == [] and producer is None
@@ -331,12 +365,51 @@ def test_source_backing_rejects_malformed_provenance(tmp_path, native):
                           sha256="f" * 64, native=native)
 
 
+def _fast_wave1_dependencies(registered):
+    from appsec_review.orchestration.topology import WAVE1_REQUIRED, upstream_closure
+    from appsec_review.runtime.contracts import DispatchClass
+    from appsec_review.runtime.registry import builtin_jobs
+
+    if not WAVE1_REQUIRED <= registered:
+        return None
+    graph = {n: j for n, j in builtin_jobs().items() if j.dispatch is DispatchClass.REVIEW_GRAPH}
+    edges = {n: tuple(dict.fromkeys((*j.schedule_after, *j.consumed_jobs))) for n, j in graph.items()}
+    result = {}
+    memo = {}
+    visiting = set()
+
+    def visit(name):
+        if name in visiting:
+            raise ValueError(f"job contract dependency cycle: {name}")
+        if name in memo:
+            return memo[name]
+        visiting.add(name)
+        parents = tuple(dict.fromkeys(p for dep in edges[name] for p in visit(dep)))
+        visiting.remove(name)
+        if name in registered:
+            result[name] = parents
+            memo[name] = (name,)
+        else:
+            memo[name] = parents
+        return memo[name]
+
+    for name in graph:
+        visit(name)
+    return {
+        n: tuple(p for p in ps if not any(p in upstream_closure(o, result, set(result)) for o in ps if o != p))
+        for n, ps in result.items()
+    }
+
+
 @pytest.mark.parametrize("enabled", [False, True])
-def test_ast_topology_waits_only_for_enabled_language_build(enabled):
+def test_ast_topology_waits_only_for_enabled_language_build(enabled, monkeypatch):
+    import appsec_review.orchestration.topology as topo_mod
+
+    monkeypatch.setattr(topo_mod, "wave1_dependencies", _fast_wave1_dependencies)
     registered = {*WAVE1_REQUIRED, "job_tree_sitter_ast"}
     if enabled:
         registered.update({"job_project_build", "job_language_build"})
-    dependencies = wave1_dependencies(registered)
+    dependencies = topo_mod.wave1_dependencies(registered)
     assert dependencies["job_tree_sitter_ast"] == (
         ("job_language_build",) if enabled else ("job_target_analysis_plan",))
     seen = set()

@@ -15,7 +15,23 @@ from typing import Any
 import xml.etree.ElementTree as ET
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount, load_catalog
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff, feed_input_identity
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    CORROBORATED_SAST_EVIDENCE,
+    DECLARATION_SYMBOLS,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.provenance import (
     consume_native_references, retain_native_output, select_native, validate_observation_provenance,
     verify_native_reference,
@@ -38,14 +54,14 @@ from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
     RelationRecord, SourceLocation, index_fingerprint, write_manifest,
 )
-from appsec_review.retrieval.core import resolve_context_manifest
+from appsec_review.retrieval.core import RetrievalGap, resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, tool_input_json
 from appsec_review.jobs.job_third_party_data_sync.steps.osv_sync import feed as osv_feed
 from appsec_review.jobs.job_third_party_data_sync.steps.grype_db_sync import feed as grype_feed
 from appsec_review.rulepacks.sei_cert.pack import PackError, PackIdentity, verify_pack
-from appsec_review.jobs.job_evidence_collection.datasets import CONTRACT, DATASETS
 from appsec_review.applicability import ReasonCode
 from appsec_review.config.evidence_collection import (
     EvidenceCollectionSettings, parse_evidence_collection_settings,
@@ -64,6 +80,45 @@ from appsec_review.swift_policy import (
     swift_inventory_count,
 )
 
+
+PRODUCES = (
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    CORROBORATED_SAST_EVIDENCE,
+    STATIC_TOOL_IO,
+)
+CONSUMES = (
+    REVIEW_INTAKE,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+)
+SCHEDULE_AFTER = (
+    "job_review_intake",
+    "job_target_catalog",
+    "job_target_analysis_plan",
+)
+DEFAULT_SCANNER_BATCH_SIZE = 500
+_ARGV_BATCHED_TOOLS = frozenset({
+    "tool-semgrep",
+    "tool-opengrep",
+    "tool-mobsfscan",
+    "tool-shellcheck",
+    "tool-phpcs",
+    "tool-phpstan",
+    "tool-psalm",
+    "tool-spotbugs",
+    "tool-hadolint",
+    "tool-checkov",
+    "tool-zizmor",
+    "tool-blint",
+})
 
 CAPABILITIES: Mapping[str, tuple[str, ...]] = {
     "secrets": ("tool-gitleaks",),
@@ -176,12 +231,29 @@ def load_target_catalog(run_root: Path, *, intake_target_root: bool = True) -> S
     that does not declare ``job_review_intake`` inputs must pass ``False``, because every runtime
     read is checked against the consumer's declared contract.
     """
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, "job_target_catalog")
+    accepted = accepted_handoff(run_root, "job_target_catalog")
+    if accepted is None:
+        raise ValueError("accepted job_target_catalog output is unavailable")
     handoff = accepted.handoff
     latest = {"handoff_sha256": accepted.sha256}
     published = handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
-    catalog_doc = _read_artifact(run_root, published["artifact"])
+    if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
+        catalog_doc = _read_artifact(run_root, published["artifact"])
+    else:
+        resolved_docs = (
+            resolve_artifact_inputs(run_root, CATALOG_DOCUMENTS)
+            if completed_instances(run_root, "job_target_catalog")
+            else []
+        )
+        catalog_doc = None
+        for entry in resolved_docs:
+            if entry.path.suffix == ".json":
+                candidate = entry.read_json()
+                if isinstance(candidate, Mapping) and candidate.get("schema") == "appsec-review/target-catalog/1":
+                    catalog_doc = candidate
+                    break
+        if catalog_doc is None:
+            raise ValueError("accepted target catalog document is unavailable")
     if catalog_doc.get("schema") != "appsec-review/target-catalog/1":
         raise ValueError("target catalog schema mismatch")
     partition = _read_artifact(run_root, catalog_doc["artifacts"]["repository_discovery.partition_repository"])
@@ -191,14 +263,28 @@ def load_target_catalog(run_root: Path, *, intake_target_root: bool = True) -> S
         run_root, catalog_doc["artifacts"]["build_discovery.discover_compile_commands"])
     artifacts = tuple(item for item in builds.get("targets", []) if item.get("artifact_kind") == "built")
     target_root = None
-    intake_accepted = (accepted_upstream(run_root, "job_review_intake", required=False)
-                       if intake_target_root else None)
+    intake_accepted = accepted_handoff(run_root, "job_review_intake") if intake_target_root else None
     if intake_accepted is not None:
         intake_handoff = intake_accepted.handoff
         intake_artifact = intake_handoff.get("outputs", {}).get("publish_intake.publish_handoff", {}).get("artifact")
+        intake: Mapping[str, Any] | None = None
         if isinstance(intake_artifact, Mapping):
             intake = _read_artifact(run_root, intake_artifact)
-            target_root = Path(str(intake.get("target", {}).get("path", ""))).resolve()
+        elif completed_instances(run_root, "job_review_intake"):
+            for entry in resolve_artifact_inputs(run_root, REVIEW_INTAKE):
+                if entry.path.suffix == ".json":
+                    candidate = entry.read_json()
+                    if isinstance(candidate, Mapping) and isinstance(candidate.get("target"), Mapping):
+                        intake = candidate
+                        break
+        if isinstance(intake, Mapping):
+            raw_target = str(intake.get("target", {}).get("path", "")).strip()
+            if raw_target:
+                target_root = Path(raw_target).resolve()
+    if intake_target_root and target_root is None and (run_root / "run.json").is_file():
+        run_meta = json.loads((run_root / "run.json").read_text(encoding="utf-8"))
+        if isinstance(run_meta, Mapping) and isinstance(run_meta.get("target_root"), str) and run_meta["target_root"]:
+            target_root = Path(run_meta["target_root"]).resolve()
     return ScanCatalog(
         source_fingerprint=str(catalog_doc["source_fingerprint"]),
         handoff_sha256=str(latest["handoff_sha256"]), files=tuple(partition.get("files", [])),
@@ -486,8 +572,8 @@ def _write_evidence(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                     include_limitations: bool = True,
                     source_inventory: Path | None = None,
                     native_observation_sources: tuple[Mapping[str, Any], ...] = ()) -> tuple[dict[str, Any], Path]:
-    destination = unit.unit_root / "evidence.json"
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    stem = adapter.tool_id.removeprefix("tool-").replace("-", "_")
+    destination = unit.job.output_file(STATIC_TOOL_EVIDENCE, f"{stem}-evidence.json")
     envelope = build_envelope(
         tool={**tool_identity, **_rule_pack_identity(unit, adapter)}, target_fingerprint=catalog.source_fingerprint,
         applicability=selection.as_dict(), coverage_scope={
@@ -575,7 +661,8 @@ def osv_project_groups(paths: Iterable[str],
 def _plan_invocations(adapter: ToolAdapter, catalog: ScanCatalog, selection: Applicability,
                       mounts: tuple[Mount, ...], max_lockfiles: int,
                       max_cppcheck_files: int = 160,
-                      *, target_root: Path | None = None) -> list[_Invocation]:
+                      *, target_root: Path | None = None,
+                      batch_size: int = DEFAULT_SCANNER_BATCH_SIZE) -> list[_Invocation]:
     """One launch for most tools; bounded chunks for osv-scanner projects and Cppcheck source trees.
 
     osv-scanner's offline mode loads each mounted ecosystem database whole, so each launch mounts
@@ -629,6 +716,48 @@ def _plan_invocations(adapter: ToolAdapter, catalog: ScanCatalog, selection: App
             )
             for number, (chunk, families) in enumerate(chunk_specs, start=1)
         ]
+    if adapter.tool_id == "tool-gosec" and selection.files:
+        by_dir: dict[str, list[str]] = {}
+        for path in selection.files:
+            by_dir.setdefault(PurePosixPath(path).parent.as_posix(), []).append(path)
+        pkg_dirs = sorted(by_dir)
+        if batch_size > 0 and len(pkg_dirs) > batch_size:
+            dir_batches = [pkg_dirs[idx:idx + batch_size] for idx in range(0, len(pkg_dirs), batch_size)]
+            return [
+                _Invocation(
+                    Applicability(
+                        True,
+                        selection.reason,
+                        tuple(path for pkg in dir_batch for path in by_dir[pkg]),
+                        selection.coverage_kind,
+                        selection.gaps,
+                        selection.families,
+                    ),
+                    mounts,
+                    chunk_index=number,
+                    subject=f" for package batch {number}/{len(dir_batches)} ({len(dir_batch)} package(s))",
+                )
+                for number, dir_batch in enumerate(dir_batches, start=1)
+            ]
+        return [_Invocation(selection, mounts)]
+    if adapter.tool_id in _ARGV_BATCHED_TOOLS and batch_size > 0 and len(selection.files) > batch_size:
+        chunks = [selection.files[idx:idx + batch_size] for idx in range(0, len(selection.files), batch_size)]
+        return [
+            _Invocation(
+                Applicability(
+                    True,
+                    selection.reason,
+                    chunk,
+                    selection.coverage_kind,
+                    selection.gaps,
+                    selection.families,
+                ),
+                mounts,
+                chunk_index=number,
+                subject=f" for source batch {number}/{len(chunks)} ({len(chunk)} file(s))",
+            )
+            for number, chunk in enumerate(chunks, start=1)
+        ]
     if adapter.tool_id != "tool-osv-scanner":
         return [_Invocation(selection, mounts)]
     database_targets = {mount.target for mount in mounts
@@ -672,11 +801,12 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
         outcome.attempt = attempt
         outcome.observations = []
         outcome.observation_source = None
+        io_root = unit.job.output_dir(STATIC_TOOL_IO) / adapter.tool_id
         if not invocation.partitioned:
-            scratch = unit.unit_root / "scratch" / f"attempt_{attempt + 1:02d}"
+            scratch = io_root / "scratch" / f"attempt_{attempt + 1:02d}"
             invocation_key = f"{attempt + 1}"
         else:
-            scratch = unit.unit_root / "scratch" / f"invocation_{index + 1:03d}" / f"attempt_{attempt + 1:02d}"
+            scratch = io_root / "scratch" / f"invocation_{index + 1:03d}" / f"attempt_{attempt + 1:02d}"
             invocation_key = f"invocation-{index + 1}:{attempt + 1}"
         invocation_id = hashlib.sha256(
             f"{unit.job.run_id}:{unit.job.attempt_id}:{unit.unit_id}:{invocation_key}".encode()).hexdigest()
@@ -951,7 +1081,8 @@ def _merge_osv_outputs(unit: UnitContext, invocations: list[_Invocation],
         sources.append({"project_root": invocation.project_root,
                         "lockfiles": list(invocation.selection.files),
                         "output": _artifact(unit.job.run_root, outcome.output)})
-    destination = unit.unit_root / "osv-scanner-merged.json"
+    destination = unit.job.output_dir(STATIC_TOOL_IO) / "tool-osv-scanner" / "osv-scanner-merged.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(destination, {"schema": "appsec-review/osv-scanner-merged-output/1",
                               "results": results, "invocations": sources})
     return destination
@@ -976,9 +1107,33 @@ def _merge_cppcheck_outputs(unit: UnitContext, outcomes: list[_InvocationOutcome
                 errors_elem.append(copy.deepcopy(err))
     if cppcheck_elem is not None:
         merged_root.insert(0, cppcheck_elem)
-    destination = unit.unit_root / "scratch" / "cppcheck-merged.xml"
+    destination = unit.job.output_dir(STATIC_TOOL_IO) / "tool-cppcheck" / "cppcheck-merged.xml"
+    destination.parent.mkdir(parents=True, exist_ok=True)
     payload = b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(merged_root, encoding="utf-8") + b"\n"
     atomic_bytes(destination, payload)
+    return destination
+
+
+def _merge_chunk_outputs(unit: UnitContext, adapter: ToolAdapter, invocations: list[_Invocation],
+                         outcomes: list[_InvocationOutcome]) -> Path:
+    """Record per-batch raw outputs for chunked positional-argv scanner runs."""
+    sources = [
+        {
+            "chunk_index": invocation.chunk_index,
+            "file_count": len(invocation.selection.files),
+            "output": _artifact(unit.job.run_root, outcome.output),
+        }
+        for invocation, outcome in zip(invocations, outcomes)
+        if outcome.output is not None
+    ]
+    stem = adapter.tool_id.removeprefix("tool-").replace("-", "_")
+    destination = unit.job.output_dir(STATIC_TOOL_IO) / adapter.tool_id / f"{stem}-merged.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(destination, {
+        "schema": "appsec-review/scanner-chunked-output/1",
+        "tool_id": adapter.tool_id,
+        "invocations": sources,
+    })
     return destination
 
 
@@ -1069,7 +1224,7 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
                 "execution": None, "record_count": 0, "gaps": envelope["exclusions_and_gaps"],
                 "retry_count": 0}
     identity = _checkpoint_identity(unit, adapter, catalog, selection, image_id, mounts)
-    checkpoint_root = unit.job.run_root / "data" / "task-checkpoints" / "job_evidence_collection" / "attempts" / unit.job.attempt_id / adapter.tool_id / identity[:24]
+    checkpoint_root = unit.unit_root
     checkpoint_path = checkpoint_root / "checkpoint.json"
     settings = _settings(unit)
     configured_retries = settings.tool_retries
@@ -1078,6 +1233,7 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         settings.osv_max_lockfiles_per_invocation,
         settings.cppcheck_max_files_per_invocation,
         target_root=catalog.target_root or unit.job.target_root,
+        batch_size=int(getattr(settings, "batch_size", DEFAULT_SCANNER_BATCH_SIZE)),
     )
     input_identities = _extra_identity(mounts)
     memory = settings.osv_memory if adapter.tool_id == "tool-osv-scanner" else None
@@ -1103,12 +1259,14 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
     result = results[-1] if results else None
     outputs = [outcome.output for outcome in outcomes if outcome.output is not None]
     osv_partitioned = any(invocation.project_root is not None for invocation in invocations)
-    cppcheck_partitioned = any(invocation.chunk_index is not None for invocation in invocations)
-    partitioned = osv_partitioned or cppcheck_partitioned
+    chunk_partitioned = any(invocation.chunk_index is not None for invocation in invocations)
+    partitioned = osv_partitioned or chunk_partitioned
     if osv_partitioned and outputs:
         output = _merge_osv_outputs(unit, invocations, outcomes)
-    elif cppcheck_partitioned and outputs:
+    elif adapter.tool_id == "tool-cppcheck" and chunk_partitioned and outputs:
         output = _merge_cppcheck_outputs(unit, outcomes)
+    elif partitioned and outputs:
+        output = _merge_chunk_outputs(unit, adapter, invocations, outcomes)
     else:
         output = outputs[-1] if outputs else None
     tool_identity: dict[str, Any] = {
@@ -1239,8 +1397,7 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
         normalizer_identity=NORMALIZER_IDENTITY,
         mapping_identity="source-sast-location-and-coverage/2" if source_sast else "native-location/1",
     )
-    index_path = (unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / shard_id /
-                  f"{fingerprint}.sqlite")
+    index_path = unit.job.output_file(STATIC_TOOL_OBSERVATIONS, f"{shard_id}-{fingerprint}.sqlite")
     builder = IndexBuilder(index_path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
     indexed_artifact = output["normalized_artifact"]
@@ -1377,8 +1534,15 @@ def _corroboration_envelope(unit: UnitContext, adapter: ToolAdapter, catalog: Sc
 
 
 def _assemble_manifest(unit: UnitContext, index_units: tuple[str, ...]) -> Mapping[str, Any]:
-    manifest_path, manifest_sha = resolve_context_manifest(unit.job)
-    upstream, _ = load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
+    try:
+        manifest_path, manifest_sha = resolve_context_manifest(unit.job)
+        upstream, _ = load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
+        upstream_manifests: tuple[dict[str, str], ...] = (
+            {"path": manifest_path.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha},
+        )
+    except RetrievalGap:
+        upstream = {"indexes": []}
+        upstream_manifests = ()
     gaps: list[str] = []
     dispositions: list[dict[str, Any]] = []
     shards: list[IndexIdentity] = []
@@ -1409,8 +1573,9 @@ def _assemble_manifest(unit: UnitContext, index_units: tuple[str, ...]) -> Mappi
     corroborated = corroborate_sast_records(
         sast_envelopes, target_fingerprint=unit.job.source_fingerprint, max_findings_per_scope=max_per_scope
     )
-    corroborated_path = unit.unit_root / "corroborated-sast-evidence.json"
-    corroborated_path.parent.mkdir(parents=True, exist_ok=True)
+    corroborated_path = unit.job.output_file(
+        CORROBORATED_SAST_EVIDENCE, "corroborated-sast-evidence.json",
+    )
     atomic_json(corroborated_path, corroborated)
     corroborated_artifact = _artifact(unit.job.run_root, corroborated_path)
     telemetry = dict(corroborated["telemetry"])
@@ -1426,11 +1591,12 @@ def _assemble_manifest(unit: UnitContext, index_units: tuple[str, ...]) -> Mappi
                 for item in upstream["indexes"]
                 if item.get("producer", {}).get("job") != "job_evidence_collection"]
     combined = existing + shards
-    combined_manifest = unit.job.run_root / "data" / "indices" / "manifests" / f"evidence-{unit.job.attempt_id}.json"
+    combined_manifest = unit.job.output_file(
+        STATIC_TOOL_EVIDENCE, f"evidence-{unit.job.attempt_id}.json",
+    )
     write_manifest(combined_manifest, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                    target_root=unit.job.target_root or Path(), indexes=combined,
-                   upstream_manifests=({"path": manifest_path.relative_to(unit.job.run_root).as_posix(),
-                                        "sha256": manifest_sha},))
+                   upstream_manifests=upstream_manifests)
     load_verified_manifest(unit.job.run_root, combined_manifest, file_sha256(combined_manifest))
     return {"index_manifest": _artifact(unit.job.run_root, combined_manifest),
             "corroborated_sast_evidence": corroborated_artifact,
@@ -1532,8 +1698,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
             "corroborated_sast_evidence": index.get("corroborated_sast_evidence"),
             "telemetry": telemetry,
         }
-        path = unit.unit_root / "handoff.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path = unit.job.output_file(STATIC_TOOL_EVIDENCE, "handoff.json")
         atomic_json(path, document)
         return {"schema": document["schema"], "artifact": _artifact(unit.job.run_root, path),
                 "index_manifest": index["index_manifest"],
@@ -1546,13 +1711,17 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
 
     units.append(Unit("evidence_publication.publish_handoff", publish,
                       ("evidence_publication.assemble_manifest",)))
-    source_files = (Path(__file__), Path(__file__).with_name("adapters.py"), Path(__file__).with_name("evidence.py"))
-    implementation = None
-
-
-    return Job("job_evidence_collection", "evidence_collection", UnitExecutor(tuple(units)).execute,
-               input_validators=(validate,), schema_identity="appsec-review/evidence-collection-job/1",
-               implementation_identity=implementation,
-               validation_identity=None,
-               runtime_identity=None, units=tuple(units),
-               datasets=DATASETS, contract=CONTRACT, external_input_identity=feed_input_identity)
+    return Job(
+        "job_evidence_collection",
+        "evidence_collection",
+        UnitExecutor(tuple(units)).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=SCHEDULE_AFTER,
+        input_validators=(validate,),
+        schema_identity="appsec-review/evidence-collection-job/1",
+        implementation_identity=None,
+        validation_identity=None,
+        runtime_identity=None,
+        units=tuple(units),
+    )

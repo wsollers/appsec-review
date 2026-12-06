@@ -179,6 +179,27 @@ def discover_matching_smoke_key(
 
 
 def _read_optional_job_json(run_root: Path, job_id: str, suffixes: Sequence[str]) -> Any:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    clean_suffixes = tuple(s.lstrip("/") for s in suffixes if s)
+    suffix_names = {Path(s).name for s in clean_suffixes}
+    immutable_attempts = [attempt_dir for _, attempt_dir, _ in completed_instances(run_root, job_id)]
+    if not immutable_attempts and (run_root / "jobs" / job_id).is_dir():
+        immutable_attempts = sorted(
+            p for p in (run_root / "jobs" / job_id).glob("*/attempt_*") if p.is_dir() and not p.is_symlink()
+        )
+    for attempt_dir in reversed(immutable_attempts):
+        for search_root in (attempt_dir / "out", attempt_dir):
+            if not search_root.is_dir():
+                continue
+            for candidate in sorted(p for p in search_root.rglob("*.json") if p.is_file()):
+                rel = candidate.relative_to(attempt_dir).as_posix()
+                if candidate.name in suffix_names or any(rel.endswith(sfx) for sfx in clean_suffixes):
+                    try:
+                        return json.loads(candidate.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+
     job_dir = run_root / "data" / "jobs" / job_id
     if not job_dir.is_dir():
         return None

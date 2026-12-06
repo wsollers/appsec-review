@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_project_build"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Performance and customer-evidence assurance
 
@@ -39,17 +39,18 @@ checks, and `first_party_managed` is not an unchecked mode.
 
 | Check | What would be lost by skipping it |
 | --- | --- |
-| [`verify_attempt_provenance` and `verify_receipt`](../../src/appsec_review/storage/shared.py) | The handoff must pin the full receipt closure. Receipt validation binds objects and dependencies to exact bytes and, for a reader with an input policy, checks the grant against the original producer. |
-| [`validate_claim_release`](../../src/appsec_review/runtime/release.py) | Handoff verification checks the claim's component and script identities against the pinned release. [Repair admission](../../src/appsec_review/runtime/repair.py) relies on that binding to decide whether a prior computation may be reused. |
+| [`seal_immutable_directory` and `promote_instance_attempt`](../../src/appsec_review/runtime/artifacts.py) | Every completed attempt under `jobs/<job-id>/<instance>/attempt_<NNNN>/` is sealed read-only (`0555` directories, `0444` files; `appsec-review/immutable-directory/1`) before `current` is atomically pointed at it with `status.json` (`appsec-review/instance-status/1`). Downstream consumers read only declared `Job.consumes` `Artifact` outputs from `current/out/<artifact_name>/`. |
+| [`validate_claim_release`](../../src/appsec_review/runtime/release.py) | Release verification checks component and script identities against the pinned release. [Topological restart](../../src/appsec_review/runtime/repair.py) and `runs/<run-id>/run.json` (`appsec-review/run-metadata/1`) preserve configuration and upstream reuse boundaries. |
 | [`validate_observation_provenance`](../../src/appsec_review/provenance.py) | Before publishing a validation receipt, the producer checks that each observation cites retained evidence or declares a gap, and that its selectors resolve. A well-formed JSON pointer to a nonexistent finding is not valid output. |
 
-To inspect an attempt, open `runs/<run-id>/data/jobs/<job-id>/attempts/<attempt-id>/`,
-not a mutable latest pointer. In `claim.json`, `resolved_config_sha256` identifies the frozen
-configuration, `job_config_sha256` identifies the job configuration, and `implementation_release`
-references the measured release when available. In an accepted `handoff.json`, `execution_status`
-describes task execution, `status` records acceptance, and `coverage` and `outcomes` describe
-what was covered or missed. None is a per-check verification log; there are no requested-mode
-or skipped-check fields. Do not infer that a particular check ran from `SUCCEEDED` alone.
+To inspect an attempt, open `runs/<run-id>/jobs/<job-id>/<instance>/attempt_<NNNN>/` (or the
+promoted `current/` symlink), alongside `runs/<run-id>/run.json` (`appsec-review/run-metadata/1`).
+In `run.json` and `current/status.json` (`appsec-review/instance-status/1`), frozen configuration
+digests identify the run and job settings, `status` records the instance terminal outcome, and
+`current/gaps.jsonl` plus `current/out/<artifact_name>/` carry structured gaps and declared
+`Artifact` outputs (`src/appsec_review/jobs/artifacts.py`). None is a per-check verification log;
+there are no requested-mode or skipped-check fields. Do not infer that a particular check ran from
+`SUCCEEDED` alone.
 
 For the contract that distinguishes a valid reference from accepted evidence, see
 [job interchange](../architecture/job-interchange.md#native-result-and-common-observation).
@@ -57,12 +58,13 @@ For the contract that distinguishes a valid reference from accepted evidence, se
 ## Streaming project discovery
 
 Intake and cataloging enumerate eligible target paths with a deterministic streaming walk, not
-a whole-tree filename list or a model-assisted listing task. Filename filters select build/project
-markers and their build context before the ordinary content inventory's shared file/byte limits.
-Consequently a late `.vcxproj`, legacy `.vcproj`, lowercase `makefile`, or `GNUmakefile` is not
-lost because earlier unrelated assets exhausted the 10,000-entry content budget. FASTBuild and
-Windows build-script context is retained; that does not establish a supported FASTBuild executor.
-Project markers are declarations, not evidence of a successful compilation.
+a whole-tree filename list or a model-assisted listing task, scaling to unbounded AAA corpora
+without artificial file-count, build-unit, or artifact-count truncation
+caps. Filename filters select build/project markers and their build context cleanly across large
+monorepos so a late `.vcxproj`, legacy `.vcproj`, lowercase `makefile`, or `GNUmakefile` is never
+dropped behind asset directories. FASTBuild and Windows build-script context is retained; that does
+not establish a supported FASTBuild executor. Project markers are declarations, not evidence of a
+successful compilation.
 
 Configured exclusions, symlink restrictions, path-length limits and per-file byte limits still
 apply and are reported explicitly. Source/SLOC and ordinary artifact/content coverage remain
@@ -173,56 +175,45 @@ gap truncation or resource-limit increase is introduced. Lifetime regressions co
 publications and check both handoff and gap-tree release, exact metrics and between-event tampering.
 Publication acceptance remains distinct from Dagster graph success; the failed graph is not promoted.
 
-Managed publication still verifies new evidence. It detaches private builder files from writable
-aliases, requires application-owned POSIX custody, removes accepted payload write permissions,
-and issues an authenticated admission record outside the review run's mounts, under
+Managed publication still verifies new evidence. Each completed job instance writes its declared
+`Job.produces` `Artifact` outputs (`src/appsec_review/jobs/artifacts.py`) into a private
+`jobs/<job-id>/<instance>/attempt_<NNNN>/out/<artifact_name>/` tree, fsyncs newly written payloads
+and directory entries, seals files (`0444`) and directories (`0555`) read-only under
+`appsec-review/immutable-directory/1`, writes `status.json` (`appsec-review/instance-status/1`), and
+atomically promotes the `current` symlink. Directory-clump `Artifact` outputs (`kind="dir"`)—such
+as `CODEQL_DATABASE` (`codeql_database`, `appsec-review/codeql-database-dir/1`), `BUILD_WORKSPACES`
+(`build_workspaces`), and `SANITIZER_BUILD_WORKSPACES` (`sanitizer_build_workspaces`)—are sealed in
+place without per-file directory-manifest hashing, per-job glob-claim walks, or whole-database
+directory copies, and without database file-count or byte-size caps. Indexed SQLite shards
+such as `SANITIZER_BUILD_INDEX` (`sanitizer_build_index`, `appsec-review/retrieval-index/2`) are
+consolidated into `INDEX_MANIFEST` (`index_manifest`, `appsec-review/retrieval-manifest/2`) by
+`job_review_data_indexing`. When `first_party_managed` admission is enabled, an authenticated
+admission record (`appsec-review/admission/2`) is also issued outside the review run's mounts under
 `runs/metadata/evidence-admission/`. The local authentication key is private to the application;
 it is not target evidence and must never be exported to workers or committed.
-Admission schema `appsec-review/admission/2` binds authenticated shard and manifest summaries.
-Handoffs also publish each configured unit's terminal status and result receipts, so managed
-inventory can account for completed steps without scanning task directories. These are customer-run
-execution records, not fingerprints of supplied runtime code.
 Target-independent metadata is not managed evidence; its publication reports
 `ADMISSION_NOT_APPLICABLE` and retains strict verification.
 
 Managed consumers authenticate the record, check run/producer/target/configuration bindings and
-accepted-output availability, and use admitted shard/receipt summaries instead of repeating
-whole-payload hashes and SQLite validation. This deliberately does not detect every same-size
-post-publication mutation by the application owner. Writable accepted payloads, unavailable
+`current/out/` output availability, and use admitted shard/receipt summaries instead of repeating
+whole-payload hashes and SQLite validation. Writable accepted payloads, unavailable
 outputs, authentication failures and changed bindings fail consumption. Legacy evidence without
 a record remains strict; managed inventory requires explicit re-admission of legacy producers.
 Within one operation, exact unchanged configuration bytes may reuse their decoded policy and
 digest, and the latest exact admission bytes plus the current authentication key may reuse HMAC
 validation. Each cache retains at most 1 MiB of document bytes. Current bytes, configuration pins,
-private-key custody, handoff bindings and output availability/permissions are still checked;
+private-key custody, and output availability/permissions are still checked;
 returned policy and record objects cannot mutate the cached proof. Independent operations start
-without either cache. This does not remove detached-custody copies or new-output verification.
-New payloads with identical verified content within one publication share a freshly detached
-inode when their read-only modes and destination device/group match. Every original path is
-validated before any detachment; one private temporary copy is fsynced, independently hashed,
-closed and made read-only before any alias is replaced. No original producer inode is reused,
-so existing writable handles remain detached. Incompatible destinations receive separate copies,
-and failed links fail publication rather than authenticating partial custody. This grouping is
-publication-local, not a persistent content cache or a shortcut for new-output validation.
-Before admission is issued, every newly trusted artifact is fsynced in its final state, including
-non-detached JSON and terminal receipts. Every destination-directory chain through the run parent
-is then fsynced; distinct-device copies receive their own inode barrier. This orders durable data,
-read-only modes and alias/rename entries before the authenticated admission record. New key and
-record directory entries are also synced. Barrier failure aborts admission. Records lacking the
-`fsync-inodes-and-parents/1` custody proof cannot enable managed bypass and require fresh admission;
-older records are not silently upgraded. These additional barriers have not been benchmarked.
-Unit execution restores only claim-pinned authenticated upstream admissions before input validators
-and the handler read accepted evidence. Fresh-process finalization restores the same bindings before
-collecting or validating outputs. It does not detach those admitted payloads again.
-Attempt input preparation also authenticates the explicitly selected upstream handoffs before
-merging their manifests, under `attempt.prepare_inputs`. Preparation cannot publish shared objects
-against a provisional claim; a successful claim is written only after its input pin is known.
-Job-level input validators restore the same authenticated upstream bindings.
+without either cache.
+Unit execution resolves only declared `Job.consumes` `Artifact` inputs from upstream `current/out/`
+instances (`resolve_artifact_inputs` in `src/appsec_review/runtime/artifacts.py`) and restores
+authenticated upstream admissions before input validators and the handler read accepted evidence.
 Named shard consumption carries its known content pin through provenance recording instead of
 rediscovering it by hashing. A pin alone never grants managed trust. Inventory keeps one validation
 scope through authenticated enumeration and artifact checks; strict mismatches remain named audit
 violations.
-Standalone retrieval keeps one validation scope across accepted-handoff resolution and manifest loading;
+Standalone retrieval keeps one validation scope across `INDEX_MANIFEST`
+(`appsec-review/retrieval-manifest/2`) resolution and shard loading;
 that scope ends with construction rather than becoming a global trust cache.
 Each retrieval query also has an operation scope, so multi-depth graph traversal does not hash
 the same shard again at each depth. Queries inside an authenticated producer/consumer operation
@@ -561,10 +552,12 @@ commissioning workload fitting the envelope does not establish compiled-review r
 
 ## Explicit predecessor database reuse
 
-`review_policy.predecessor_databases` is an opt-in, DB-only import from an exact accepted
-CodeQL handoff in the same operator-owned run store. The selected handoff binds its original claim,
-which must name the selected source run; an optional envelope run ID must agree when present.
-Both frozen configurations must authorize
+`review_policy.predecessor_databases` is an opt-in, DB-only import from a completed
+`job_codeql_analysis` run in the same operator-owned run store (`src/appsec_review/codeql/predecessor.py`,
+schema `appsec-review/codeql-predecessor-import/1`). `locate_predecessor_databases` resolves
+`CODEQL_DATABASE` (`codeql_database`, `kind="dir"`, `appsec-review/codeql-database-dir/1`) directory
+clumps under `jobs/job_codeql_analysis/<instance>/current/out/codeql_database`. Both frozen
+configurations must authorize
 the same tenant and approved first-party project, assurance mode and target snapshot. Current
 scope material, execution limits, environment and required component release declarations must
 produce the same database identity. A missing declaration or incompatible selected scope fails
@@ -572,18 +565,18 @@ before scheduling; it never silently substitutes a fresh database build.
 
 Configure `review_policy.store_authorization` with `tenant_id` and absolute `runs_root` in both
 runs. In the new run, `predecessor_databases` requires the prior `run_id`, exact
-`handoff_sha256` and an explicit `scope_ids` array. Its default bounds are 100,000 files,
-1 GiB total DB bytes, 4 MiB aggregate metadata and a 600-second operation timeout. Metadata
-bounds must fit the configured staging-memory reservation with parsing overhead. This is not
-a global or cross-tenant database cache.
+`handoff_sha256` and an explicit `scope_ids` array, with a 4 MiB aggregate metadata bound and a
+600-second operation timeout (artificial per-database file and byte caps are retired for AAA scale).
+Metadata bounds must fit the configured staging-memory reservation with parsing overhead. This is
+not a global or cross-tenant database cache.
 
-The ready coordinator verifies the original claim, frozen configuration, accepted result and
-selected database manifests, then strictly verifies all selected DB bytes. A shared CPU,
-staging-memory and I/O reservation covers import. Detached, read-only copies are staged before
-publication under current-run scope paths; compatible existing destinations are recopied, not
-trusted as potentially writable hardlinks. Copy failures remove staging. A retry verifies the
-source and every destination again; an incomplete selected checkpoint cannot trigger a fresh
-producer. `data/codeql/predecessor-import.json` binds both configurations, source handoff,
+The ready coordinator verifies the source run's frozen configuration, accepted summary and
+selected `CODEQL_DATABASE` clumps. A shared CPU, staging-memory and I/O reservation covers import.
+Detached, read-only copies are staged before publication under current-run scope paths; compatible
+existing destinations are recopied, not trusted as potentially writable hardlinks. Copy failures
+remove staging. A retry verifies the source and every destination again; an incomplete selected
+checkpoint cannot trigger a fresh producer. The `CODEQL_PREDECESSOR_IMPORT` artifact
+(`appsec-review/codeql-predecessor-import/1`) binds both configurations, source summary,
 project/tenant, target and selected material identities, and is retained in the new result.
 
 No prior queries, SARIF, exports, guidance or platform payloads are imported. Queries execute
@@ -609,9 +602,13 @@ describe instrumented boundaries, not an inferred whole-host total.
 `platform_work` distinguishes explicitly recorded zeros from absent instrumentation: absent
 platform hash/scan counters are null with `platform_counters_not_emitted`, not assumed zero.
 This is separate from the unconditional exclusion policy and from fixture deny-guard evidence.
-CodeQL target staging, query database copying and export preparation have separate correlated
-preparation spans before execution. Their copy counters count completed customer-material file
-copies, including private database copies; they do not walk or fingerprint supplied export packs.
+CodeQL target staging, zero-copy read-only database mounting (`database_source` via
+`_stage_readonly_database_mounts`, recording `database_storage = "readonly-clump-bind"` without
+whole-database directory copies) and export preparation have separate correlated preparation spans
+before execution. Their counters record only small metadata wrapper copies; heavy `src.zip` and
+`db-<lang>/default/*` relation directories are bind-mounted read-only from the scope's immutable
+`CODEQL_DATABASE` (`codeql_database`) clump, and supplied export packs are neither walked nor
+fingerprinted.
 Preparation records bind the exact `scope_id`, query profile where applicable and
 `tool_invocation_id`. Nested preparation inherits its action's `resource_lease_id`, linking the
 work to eligibility/admission/release records without relying on concurrent log order.

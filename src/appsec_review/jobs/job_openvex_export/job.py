@@ -9,8 +9,34 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Mapping
 
+from appsec_review.jobs.accepted_review import AUDIT_SOURCE_ARTIFACTS, dedup_artifacts
+from appsec_review.jobs.artifacts import (
+    ATTACK_CHAINS,
+    CLAIM_LEDGER,
+    INFERENCE_REVIEW_PACKAGES,
+    LEAD_TRIAGE,
+    OPENVEX_DEPENDENCY_ACCOUNTING,
+    OPENVEX_DEPENDENCY_DOCUMENTS,
+    OPENVEX_DOCUMENTS,
+    OPENVEX_EXPORT_ACCOUNTING,
+    OPENVEX_VERIFIED_INPUTS,
+    PUBLICATION_GATE_DECISIONS,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_AUDIT_CONTINUATIONS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_CELLS,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISION_BASES,
+    REVIEW_DECISIONS,
+    REVIEW_INTAKE,
+    REVIEW_VERIFICATION_COVERAGE,
+    SCA_REACHABILITY,
+    SCORES_AND_FINDINGS,
+)
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 
 from .contracts import (
     ArtifactRef, DOCUMENT_NAME, ExportError, ExportFailureReason as Reason, ExportPhase,
@@ -18,7 +44,6 @@ from .contracts import (
     SizedArtifactRef, UPSTREAM_LICENSE_SHA256, UPSTREAM_LOCK_SHA256, VERIFIED_INPUTS_NAME,
     VerifiedInputs, canonical_bytes, json_body, normalize_timestamp, parse_json_bytes,
 )
-from .datasets import CONTRACT, DATASETS
 from . import dependencies
 from .inputs import BoundedInputReader, deadline_scope, reprove_inputs, verify_inputs
 from .projection import assemble_export
@@ -28,6 +53,34 @@ from .validation import schema_registry, schema_resource_root, schema_validator,
 
 TOPOLOGY = {"load": ("verify_inputs",), "export": ("assemble",), "acceptance": ("publish_handoff",)}
 _SCHEMA_DIRECTORY = "steps/load/tasks/verify_inputs/schemas/openvex-export"
+
+PRODUCES: tuple[Artifact, ...] = (
+    OPENVEX_DEPENDENCY_DOCUMENTS,
+    OPENVEX_DEPENDENCY_ACCOUNTING,
+    OPENVEX_VERIFIED_INPUTS,
+    OPENVEX_DOCUMENTS,
+    OPENVEX_EXPORT_ACCOUNTING,
+)
+
+CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
+    REVIEW_INTAKE,
+    SCA_REACHABILITY,
+    PUBLICATION_GATE_DECISIONS,
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    SCORES_AND_FINDINGS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    REVIEW_DECISION_BASES,
+    REVIEW_AUDIT_CONTINUATIONS,
+    *AUDIT_SOURCE_ARTIFACTS,
+)
 
 
 def _settings(unit: UnitContext) -> OpenVexExportSettings:
@@ -136,7 +189,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             ),
             create=True,
         )
-        reference = _write(unit, unit.unit_root / VERIFIED_INPUTS_NAME, canonical_bytes(verified.to_json()))
+        verified_out = unit.job.output_dir(OPENVEX_VERIFIED_INPUTS) / VERIFIED_INPUTS_NAME
+        reference = _write(unit, verified_out, canonical_bytes(verified.to_json()))
         dependency_result, _ = dependencies.dependency_projection(
             unit.job.run_root, verified, _settings(unit), repo(unit), _release(unit),
             already_reproved=True)
@@ -155,8 +209,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         settings = _settings(unit)
         verified = loaded(unit)
         reprove(unit, verified)
-        bundle = assemble_export(verified, settings, _release(unit),
-                                 output_prefix=unit.unit_root.relative_to(unit.job.run_root).as_posix())
+        output_prefix = unit.job.output_dir(OPENVEX_DOCUMENTS).relative_to(unit.job.run_root).as_posix()
+        bundle = assemble_export(verified, settings, _release(unit), output_prefix=output_prefix)
         with operation_span(unit.job.events, "openvex.validate", unit_id=unit.unit_id):
             validate_export(bundle, verified, settings)
         for reference, payload in ((bundle.document_ref, bundle.document_bytes),
@@ -180,8 +234,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         if unit.output("export.assemble").get("dependencies") != dependency:
             raise ExportError("dependency export identity changed", reason=Reason.IDENTITY_CONFLICT,
                               phase=ExportPhase.ACCEPT)
-        prefix = (unit.job.attempt_root / "steps" / "export" / "tasks" / "assemble").relative_to(
-            unit.job.run_root).as_posix()
+        prefix = unit.job.output_dir(OPENVEX_DOCUMENTS).relative_to(unit.job.run_root).as_posix()
         expected = assemble_export(verified, settings, _release(unit), output_prefix=prefix)
         validate_export(expected, verified, settings)
         if unit.output("export.assemble")["artifact"] != expected.result_ref.reference.to_json():
@@ -219,14 +272,15 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             raise ExportError("admitted dependency input changed", reason=Reason.INPUT_STALE, phase=ExportPhase.ACCEPT)
         if result is None:
             return None
-        prefix = unit.job.attempt_root / "steps" / "export" / "tasks" / "assemble"
+        doc_dir = unit.job.output_dir(OPENVEX_DEPENDENCY_DOCUMENTS)
+        acc_dir = unit.job.output_dir(OPENVEX_DEPENDENCY_ACCOUNTING)
 
-        def persist(name: str, data: bytes, *, max_bytes: int) -> dict[str, str]:
+        def persist(directory: Path, name: str, data: bytes, *, max_bytes: int) -> dict[str, str]:
             if len(data) > max_bytes:
                 raise ExportError("dependency export artifact exceeds its byte bound",
                                   reason=Reason.BOUND_EXCEEDED,
                                   phase=ExportPhase.ASSEMBLE if create else ExportPhase.ACCEPT)
-            path = prefix / name
+            path = directory / name
             ref = ArtifactRef(path.relative_to(unit.job.run_root).as_posix(), hashlib.sha256(data).hexdigest())
             if create:
                 _write(unit, path, data)
@@ -235,10 +289,10 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             return ref.to_json()
 
         document_ref = None if payload is None else persist(
-            dependencies.DOCUMENT_NAME, payload, max_bytes=settings.max_document_bytes)
+            doc_dir, dependencies.DOCUMENT_NAME, payload, max_bytes=settings.max_document_bytes)
         result["document"] = document_ref
         schema_validator("openvex-dependencies.schema.json", repository_root=repo(unit)).validate(result)
-        result_ref = persist(dependencies.RESULT_NAME, canonical_bytes(result), max_bytes=MAX_RESULT_BYTES)
+        result_ref = persist(acc_dir, dependencies.RESULT_NAME, canonical_bytes(result), max_bytes=MAX_RESULT_BYTES)
         return {"artifact": result_ref, "document": document_ref, "gaps": result["gaps"],
                 "statements_by_status": result["statements_by_status"]}
 
@@ -289,5 +343,17 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         Unit("acceptance.publish_handoff", measured(publish, ExportPhase.ACCEPT, "openvex.accept"),
              ("load.verify_inputs", "export.assemble")),
     )
-    return Job(JOB_ID, "openvex_export", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=OPENVEX_EXPORT_HANDOFF_SCHEMA, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "openvex_export",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=OPENVEX_EXPORT_HANDOFF_SCHEMA,
+        units=units,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=("job_final_publication_gate",),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        propagate_handoff=True,
+    )

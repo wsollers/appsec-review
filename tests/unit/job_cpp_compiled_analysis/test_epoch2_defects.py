@@ -15,7 +15,7 @@ from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.jobs.job_cpp_compiled_analysis import build_job, job as cpp_job
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.runtime import UnitExecutor
-from appsec_review.runtime.handoff import build_outcomes
+from appsec_review.runtime.artifacts import GapStreamWriter, unit_step_dir
 from appsec_review.storage import atomic_json, file_sha256
 from tests.unit.job_cpp_compiled_analysis.test_job_pipeline import (
     ROOT,
@@ -631,9 +631,14 @@ def test_item8_publish_handoff_does_not_duplicate_earlier_unit_gaps_in_build_out
     assert summary_doc["gaps"] == ["ir_gap_once"]
     assert summary_doc["completion_status"] == "COMPLETED_WITH_GAPS"
 
-    # Execute through UnitExecutor + build_outcomes to verify job-level outcomes.json has zero duplicate gaps!
+    # Execute through UnitExecutor + GapStreamWriter to verify unit results do not re-declare branch gaps!
     unit.job.attempt_root = (
-        unit.job.run_root / "data" / "jobs" / unit.job.job_id / "attempts" / unit.job.attempt_id
+        unit.job.run_root / "jobs" / unit.job.job_id / "default" / unit.job.attempt_id
+    )
+    gaps_path = unit.job.attempt_root / "gaps.jsonl"
+    writer = GapStreamWriter(gaps_path, job_id="job_cpp_compiled_analysis")
+    unit.job.record_gap = lambda item, *, unit_id="job.execute", **kw: writer.write(
+        item, unit_id=unit_id, code=kw.get("code"),
     )
     mini_units = (
         cpp_job.Unit("plan.accepted_cpp_plan", lambda _u: unit._store["plan.accepted_cpp_plan"]),
@@ -649,24 +654,23 @@ def test_item8_publish_handoff_does_not_duplicate_earlier_unit_gaps_in_build_out
             ("plan.accepted_cpp_plan", "catalog.projects", "compiled.projects", "ir.projects", "ast.projects", "infer.projects", "binary.projects"),
         ),
     )
-    UnitExecutor(mini_units).execute(unit.job)
-    for u in mini_units:
-        step_id, task_id = u.unit_id.split(".")
-        task_dir = unit.job.attempt_root / "steps" / step_id / "tasks" / task_id
-        status_doc = json.loads((task_dir / "status.json").read_text(encoding="utf-8"))
-        status_doc["result_sha256"] = file_sha256(task_dir / "result.json")
-        atomic_json(task_dir / "status.json", status_doc)
-    outcomes = build_outcomes(
-        unit.job.run_root,
-        run_id=unit.job.run_id,
-        job_id="job_cpp_compiled_analysis",
-        attempt_id=unit.job.attempt_id,
-        target_snapshot=unit.job.source_fingerprint,
-        unit_ids=[u.unit_id for u in mini_units],
+    summary = UnitExecutor(mini_units).execute(unit.job)
+    writer.close()
+    unit_result_gaps = sorted(
+        (u.unit_id, reason)
+        for u in mini_units
+        for reason in json.loads(
+            (unit_step_dir(unit.job.attempt_root, u.unit_id) / "result.json").read_text(encoding="utf-8")
+        ).get("gaps", [])
     )
-    producers_by_msg = sorted((g["unit_id"], g["reason"]) for g in outcomes["gaps"])
-    assert producers_by_msg == [
+    assert unit_result_gaps == [
         ("catalog.projects", "catalog_gap_once"),
         ("ir.projects", "ir_gap_once"),
     ]
-    assert outcomes["coverage"]["disposition"] == "partial"
+    gap_rows = [json.loads(line) for line in gaps_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [(g["unit_id"], g["code"], g["reason"]) for g in gap_rows] == [
+        ("catalog.projects", "producer_reported_gap", "catalog_gap_once"),
+        ("ir.projects", "producer_reported_gap", "ir_gap_once"),
+        ("acceptance.publish_handoff", "producer_reported_gap", "ir_gap_once"),
+    ]
+    assert summary["status"] == "COMPLETED_WITH_GAPS"

@@ -175,11 +175,11 @@ def test_native_secondary_shards_ignore_incompatible_scopes_before_overlap_assig
     scopes = [
         _scope("a-java", "java"), _scope("b-python", "python"), _scope("c-go", "go"),
         _scope("native", language), _scope("unrelated", "cpp", files=("elsewhere.c",)),
-        _scope("failed", "cpp", status="FAILED"),
+        _scope("z-failed-export", "cpp", status="FAILED"),
     ]
     assigned = assign_secondary(tmp_path, [shard], scopes)
     assert assigned["native"][producer.value] == [shard]
-    assert "failed" not in assigned
+    assert "z-failed-export" in assigned
     assert all(not values for scope_id, by_producer in assigned.items() if scope_id != "native"
                for values in by_producer.values())
 

@@ -13,20 +13,44 @@ from typing import Any
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    CI_DOCUMENTS,
+    CI_FINDINGS,
+    CI_OBSERVATIONS,
+    CI_TOOL_IO,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
-    RelationRecord, SourceLocation, index_fingerprint, write_manifest,
+    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity,
+    SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.tool_inputs import not_applicable_summary, partition_paths
 
 from .discovery import PROVIDERS, discover
 from .static_rules import RULESET_IDENTITY, classify_ci_lead_promotion, hierarchy, scan_text
-from appsec_review.jobs.job_ci_configuration_analysis.datasets import CONTRACT, DATASETS
+
+PRODUCES = (CI_OBSERVATIONS, CI_FINDINGS, CI_DOCUMENTS, CI_TOOL_IO)
+CONSUMES = (
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,10 +131,10 @@ def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
 
 
 def _write(unit: UnitContext, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
-    task_key = hashlib.sha256(unit.unit_id.encode()).hexdigest()[:12]
-    path = unit.job.attempt_root / "artifacts" / "ci" / task_key / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json(path, value)
+    filename = name if name in {"handoff.json", "index-manifest.json"} else (
+        f"{hashlib.sha256(unit.unit_id.encode()).hexdigest()[:12]}-{name}"
+    )
+    path = unit.job.write_json(CI_DOCUMENTS, filename, value)
     return _artifact(unit.job.run_root, path)
 
 
@@ -541,7 +565,7 @@ def _scan(unit: UnitContext, spec: ToolSpec, executor_factory: ExecutorFactory,
                                      f"{spec.tool_id}: pinned offline image unavailable ({type(exc).__name__}: {exc})",
                                      unit.unit_id, retryable=True))
                     break
-            scratch = unit.unit_root / "scratch" / f"file_{index:04d}"
+            scratch = unit.job.output_dir(CI_TOOL_IO) / spec.key / f"file_{index:04d}"
             try:
                 if fail_tool in {spec.tool_id, spec.key}:
                     raise RuntimeError(f"injected bounded failure: {fail_tool}")
@@ -728,7 +752,7 @@ def _index(unit: UnitContext, spec: ToolSpec, normalize_id: str) -> Mapping[str,
         mapping_identity="ci-static-source-span/1",
     )
     shard_id = f"ci_{spec.key}"
-    path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / shard_id / f"{fingerprint}.sqlite"
+    path = unit.job.open_sqlite_output(CI_OBSERVATIONS, f"{shard_id}-{fingerprint}.sqlite")
     builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
     for record in records:
@@ -801,7 +825,7 @@ def _correlate(unit: UnitContext, index_ids: tuple[str, ...]) -> Mapping[str, An
         parser_identity="canonical-ci-findings/1", normalizer_identity="ci-normalizer/1",
         mapping_identity="ci-static-source-span/1",
     )
-    path = unit.job.run_root / "data" / "indices" / "evidence" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / "ci_findings" / f"{fingerprint}.sqlite"
+    path = unit.job.open_sqlite_output(CI_FINDINGS, f"ci_findings-{fingerprint}.sqlite")
     builder = IndexBuilder(path, name="evidence", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id="ci_findings")
     for finding in findings:
@@ -867,8 +891,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
             if tuple(context.config.step(step).tasks) != tasks:
                 raise ValueError(f"CI configuration task order mismatch: {step}")
         _ci_settings(context.config.settings)
-        catalog = load_target_catalog(context.run_root, intake_target_root=False)
-        if catalog.source_fingerprint != context.source_fingerprint:
+        catalog = load_accepted_catalog(context.run_root)
+        if catalog["source_fingerprint"] != context.source_fingerprint:
             raise ValueError("CI target fingerprint does not match the accepted target catalog")
 
     def factory(unit: UnitContext) -> ContainerExecutor:
@@ -876,12 +900,12 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
             load_catalog(unit.job.repository_root), unit.job.run_root)
 
     def discover_handler(unit: UnitContext) -> Mapping[str, Any]:
-        catalog = load_target_catalog(unit.job.run_root, intake_target_root=False)
+        catalog = load_accepted_catalog(unit.job.run_root)
         max_files, _, _ = _bounds(unit)
-        definitions, reasons = discover_ci_definitions(catalog.files, max_files=max_files)
+        definitions, reasons = discover_ci_definitions(catalog["files"], max_files=max_files)
         gaps = [_gap(GapCode.TRUNCATED, reason, unit.unit_id) for reason in reasons]
         document = {"schema": "appsec-review/ci-definition-catalog/1", "definitions": definitions,
-                    "gaps": reasons, "catalog_handoff_sha256": catalog.handoff_sha256}
+                    "gaps": reasons, "catalog_handoff_sha256": catalog["catalog_handoff_sha256"]}
         by_provider = {provider: sum(1 for item in definitions if item["provider"] == provider) for provider in PROVIDERS}
         unit.job.events.write("CI_DEFINITIONS_DISCOVERED", unit_id=unit.unit_id, definition_count=len(definitions),
                               by_provider=by_provider, max_files=max_files, gap_count=len(gaps))
@@ -933,7 +957,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
         correlation = unit.output("ci_correlation.correlate_findings")
         identities.append(IndexIdentity(**{**correlation["index_identity"],
                                            "gaps": tuple(correlation["index_identity"].get("gaps", ())) }))
-        combined = unit.job.run_root / "data" / "indices" / "manifests" / f"ci-{unit.job.attempt_id}.json"
+        combined = unit.job.output_file(CI_DOCUMENTS, "index-manifest.json")
         write_manifest(combined, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                        target_root=unit.job.target_root or Path(), indexes=identities,
                        upstream_manifests=({"path": _rel(unit.job.run_root, manifest_path),
@@ -958,13 +982,14 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
 
     units.append(Unit("ci_coverage.publish_handoff", publish,
                       ("ci_coverage.join_coverage", "ci_correlation.correlate_findings", *tuple(index_ids))))
-    source_files = (Path(__file__), Path(__file__).with_name("discovery.py"), Path(__file__).with_name("static_rules.py"))
     implementation = None
 
-
     return Job(JOB_ID, "ci_configuration_analysis", UnitExecutor(tuple(units)).execute,
+               produces=PRODUCES, consumes=CONSUMES,
+               dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
+               always_execute=False, propagate_handoff=True,
                input_validators=(validate,), schema_identity="appsec-review/ci-configuration-analysis-job/1",
                implementation_identity=implementation,
                validation_identity=None,
                runtime_identity=None, units=tuple(units),
-               datasets=DATASETS, contract=CONTRACT, strict_gaps=True)
+               strict_gaps=True)

@@ -19,6 +19,34 @@ from appsec_review.container_runtime import (
     ToolImage, derived_base_image_id, ensure_retained_project_image, load_catalog,
 )
 from appsec_review.container_runtime.executor import SignatureVerificationError, default_image_verifier
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BUILD_ACTIONS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    COMPONENTS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    INFER_OBSERVATIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    LLVM_IR,
+    PLANNING_FEEDBACK_CACHE,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
 from appsec_review.jobs.build_outcome import build_succeeded
@@ -34,9 +62,49 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.storage import atomic_json, canonical_json, file_sha256, protected_json, tool_input_json
-from appsec_review.jobs.job_cpp_compiled_analysis.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_cpp_compiled_analysis import seeded
+
+PRODUCES = (
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+)
+
+CONSUMES = (
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    PLANNING_FEEDBACK_CACHE,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+_BRANCH_ARTIFACTS = {
+    ("build", "compiled"): CPP_BUILD_GRAPH,
+    ("analysis", "ast"): CLANG_AST,
+    ("analysis", "ir"): LLVM_IR,
+    ("observations", "infer"): INFER_OBSERVATIONS,
+    ("compiled", "binary"): CPP_BINARY_SYMBOLS,
+}
 
 SCHEMA = "appsec-review/cpp-compiled-analysis/2"
 PROJECT_TASKS = ("projects",)
@@ -51,7 +119,7 @@ BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/5", "ast": "clang-ast/8",
                    "infer": "infer-cpp-adapter/4",
                    "binary": "elf-symbols/5"}
 BINARY_SYMBOL_LIMIT = 250_000
-BINARY_RECORDS_MAX_BYTES = 128 * 1024 * 1024
+BINARY_RECORDS_MAX_BYTES = 512 * 1024 * 1024
 NATIVE_CPP_CPUS = "4"
 NATIVE_CPP_MEMORY = "4g"
 NATIVE_CPP_TIMEOUT_SECONDS = 1800
@@ -78,8 +146,47 @@ def _project_key(root: PurePosixPath) -> str:
     return "project-" + hashlib.sha256(root.as_posix().encode()).hexdigest()[:16]
 
 
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
 def _case_root(unit: UnitContext, case_id: str) -> Path:
-    return unit.job.run_root / "data" / "cpp" / "attempts" / unit.job.attempt_id / "projects" / case_id
+    return _job_output_dir(unit.job, CPP_CASE_MATERIAL) / case_id
 
 
 def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
@@ -317,25 +424,29 @@ def _reuse_prior_attempt_sysroot(
     if run_root is None or not language_build_handoff_sha256:
         return None
     case_id = case_root.name
-    cpp_attempts = run_root / "data" / "cpp" / "attempts"
-    job_attempts = run_root / "data" / "jobs" / "job_cpp_compiled_analysis" / "attempts"
-    if not cpp_attempts.is_dir() or not job_attempts.is_dir():
+    instance_dir = run_root / "jobs" / "job_cpp_compiled_analysis" / "default"
+    if not instance_dir.is_dir():
         return None
-    for prior_dir in sorted(cpp_attempts.iterdir(), reverse=True):
+    for prior_dir in sorted(instance_dir.glob("attempt_*"), reverse=True):
         if not prior_dir.is_dir() or prior_dir.is_symlink():
             continue
-        prior_sysroot = prior_dir / "projects" / case_id / "sysroot"
+        prior_sysroot = prior_dir / "out" / CPP_CASE_MATERIAL.name / case_id / "sysroot"
         if prior_sysroot == case_root / "sysroot" or not prior_sysroot.is_dir() or prior_sysroot.is_symlink():
             continue
-        claim_path = job_attempts / prior_dir.name / "claim.json"
-        if not claim_path.is_file() or claim_path.is_symlink():
+        plan_path = prior_dir / "out" / CPP_PLAN_AND_SUMMARY.name / "accepted-cpp-plan.json"
+        if not plan_path.is_file() or plan_path.is_symlink():
             continue
         try:
-            claim = json.loads(claim_path.read_text(encoding="utf-8"))
+            plan_doc = json.loads(plan_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        handoffs = claim.get("consumable_handoffs") if isinstance(claim, Mapping) else None
-        if not isinstance(handoffs, Mapping) or handoffs.get("job_language_build") != language_build_handoff_sha256:
+        actions = plan_doc.get("actions") if isinstance(plan_doc, Mapping) else None
+        if not isinstance(actions, list) or not any(
+            isinstance(item, Mapping)
+            and item.get("project_key") == case_id
+            and item.get("language_build_handoff_sha256") == language_build_handoff_sha256
+            for item in actions
+        ):
             continue
         dst = case_root / "sysroot"
         shutil.rmtree(dst, ignore_errors=True)
@@ -1039,7 +1150,7 @@ def _output_path(row: Mapping[str, Any], root: Path, target_root: str = "",
 
 def normalize_link_commands(value: Any, outputs: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Retain only bounded link edges between cataloged build artifacts."""
-    if not isinstance(value, list) or len(value) > 4096:
+    if not isinstance(value, list) or len(value) > 250_000:
         return []
     known = {str(item["path"]) for item in outputs}
     result = []
@@ -1064,10 +1175,10 @@ def _accepted_links(unit: UnitContext, receipt: Mapping[str, Any]) -> tuple[list
     if (path.is_symlink() or unit.job.run_root.resolve() not in path.resolve().parents or not path.is_file()
             or file_sha256(path) != identity.get("sha256")):
         raise ValueError("accepted link database identity changed")
-    if path.stat().st_size > 4 * 1024 * 1024:
+    if path.stat().st_size > 256 * 1024 * 1024:
         raise ValueError("accepted link database exceeds bound")
     rows = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(rows, list) or len(rows) > 4096 or
+    if (not isinstance(rows, list) or len(rows) > 250_000 or
             identity.get("relationship_count") != len(rows) or any(
                 not isinstance(row, Mapping) or not isinstance(row.get("output_path"), str) or
                 not isinstance(row.get("input_paths"), list) or
@@ -1101,11 +1212,11 @@ def _is_generated_build_source(raw_file: str, scratch_any: str, root: Path,
 
 def _normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     raw_path = _raw_compile_db(root)
-    if raw_path.stat().st_size > 16 * 1024 * 1024:
-        raise ValueError("compile database exceeds the 16 MiB bound")
+    if raw_path.stat().st_size > 512 * 1024 * 1024:
+        raise ValueError("compile database exceeds the 512 MiB bound")
     rows = json.loads(raw_path.read_text(encoding="utf-8"))
-    if not isinstance(rows, list) or not rows or len(rows) > 4096:
-        raise ValueError("compile database must contain 1..4096 entries")
+    if not isinstance(rows, list) or not rows or len(rows) > 250_000:
+        raise ValueError("compile database must contain 1..250000 entries")
     target_root = str(mapping["root"])
     sources_by_scratch: dict[str, list[Mapping[str, Any]]] = {}
     for item in mapping.get("files", ()):
@@ -1166,13 +1277,13 @@ def _restore_replay_commands(unit: UnitContext, case_id: str, catalog: Mapping[s
     identity = catalog["compile_database"]
     path = unit.job.run_root / str(identity.get("path", ""))
     if (path.is_symlink() or unit.job.run_root.resolve() not in path.resolve().parents
-            or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024):
+            or not path.is_file() or path.stat().st_size > 512 * 1024 * 1024):
         raise ValueError("accepted compile database is unavailable or unsafe")
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != identity.get("sha256"):
         raise ValueError("accepted compile database identity changed")
     commands = json.loads(data)
-    if not isinstance(commands, list) or len(commands) > 4096 or commands != catalog["compile_commands"]:
+    if not isinstance(commands, list) or len(commands) > 250_000 or commands != catalog["compile_commands"]:
         raise ValueError("accepted compile database command context changed")
     destination = _case_root(unit, case_id) / "normalized-compile-commands.json"
     # Historical catalogs can pin this same file. Verify their bytes, never rewrite their authority.
@@ -1202,7 +1313,7 @@ def replay_failures(root: Path, mode: str, commands: list[Mapping[str, Any]],
     """
     from appsec_review.runtime import execution_safety as safety
     path = root / "analysis" / mode / "receipt.json"
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > 64 * 1024 * 1024:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 256 * 1024 * 1024:
         safety.fail("required replay receipt is missing or unsafe", action=f"compiled.{mode}")
         return None
     try:
@@ -1285,7 +1396,7 @@ def _new_builder(unit: UnitContext, name: str, case_id: str, branch: str,
         paths = sorted((root / "analysis" / mode).glob("*"))
         paths += [root / f"replay-{mode}.json"]
         for source in paths:
-            if not source.is_file() or source.is_symlink() or source.stat().st_size > 64 * 1024 * 1024:
+            if not source.is_file() or source.is_symlink() or source.stat().st_size > 256 * 1024 * 1024:
                 continue
             digest = file_sha256(source)
             retained = root / "evidence" / mode / f"{digest}-{source.name}"
@@ -1303,8 +1414,12 @@ def _new_builder(unit: UnitContext, name: str, case_id: str, branch: str,
         normalizer_identity=f"cpp-{branch}-normalizer/5", mapping_identity="cpp-source-mapping/4")
     shard = f"cpp-{case_id}-{branch}"
     physical_shard = hashlib.sha256(shard.encode()).hexdigest()[:16]
-    job_id = getattr(unit.job.config, "job_id", None) or getattr(unit.job, "job_id", "job_cpp_compiled_analysis")
-    path = unit.job.run_root / "data" / "indices" / name / "attempts" / job_id / unit.job.attempt_id / f"{fingerprint}-{physical_shard}.sqlite"
+    target_artifact = (
+        CPP_BLOCKED_BRANCHES
+        if tool.get("status") == "blocked-by-build"
+        else _BRANCH_ARTIFACTS.get((name, branch), CPP_BLOCKED_BRANCHES)
+    )
+    path = _job_open_sqlite(unit.job, target_artifact, f"{fingerprint}-{physical_shard}.sqlite")
     builder = IndexBuilder(path, name=name, fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     builder.cpp_evidence = evidence
@@ -1436,7 +1551,7 @@ def _walk_ast(value: Any, *, limit: int | None = 20000):
 
 
 def _load_ast_document(path: Path) -> Mapping[str, Any]:
-    if path.is_symlink() or path.stat().st_size > 64 * 1024 * 1024:
+    if path.is_symlink() or path.stat().st_size > 512 * 1024 * 1024:
         raise ValueError("Clang AST output is unsafe or over bound")
     text = path.read_text(encoding="utf-8")
     decoder = json.JSONDecoder()
@@ -1453,7 +1568,7 @@ def _load_ast_document(path: Path) -> Mapping[str, Any]:
         if not isinstance(value.get("kind"), str) or not value["kind"]:
             raise ValueError("Clang AST record has no node kind")
         documents.append(value)
-        if len(documents) > 65536:
+        if len(documents) > 500_000:
             raise ValueError("Clang AST declaration count exceeds bound")
     if not documents:
         raise ValueError("Clang AST output is empty")
@@ -2228,14 +2343,14 @@ def _binary_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], e
             and bookkeeping_reason(record["path"]) is not None
         )
     ]
-    if len(filtered_records) > 4096:
-        gaps.append("binary record set truncated at 4096 artifacts")
+    if len(filtered_records) > 100_000:
+        gaps.append("binary record set truncated at 100000 artifacts")
     builder, path, fingerprint, shard = _new_builder(unit, "compiled", case_id, "binary",
         [execution["execution"], catalog["artifact_catalog"]], gaps,
         {"tool": "binutils-2.42", "image": execution["image_id"]}, catalog["mapping"]["case_snapshot"])
     symbols = 0
     seen_entities: set[str] = set()
-    for record_index, record in enumerate(filtered_records[:4096]):
+    for record_index, record in enumerate(filtered_records[:100_000]):
         if (not isinstance(record.get("path"), str) or not isinstance(record.get("sha256"), str)
                 or not isinstance(record.get("symbols"), list) or
                 any(not isinstance(line, str) for line in record["symbols"])):
@@ -2488,14 +2603,14 @@ def build_job(*, executor_factory=None) -> Job:
                         "topology": {"cmake": 0, "make": 0, "autotools": 0, "meson": 0, "msbuild": 0}, "actions": [],
                         **({"not_applicable_units": skipped_units} if skipped_units else {}),
                         "source_fingerprint": unit.job.source_fingerprint}
-            artifact = _json_artifact(unit, unit.unit_root / "accepted-cpp-plan.json", document)
+            artifact = _json_artifact(unit, _job_output_file(unit.job, CPP_PLAN_AND_SUMMARY, "accepted-cpp-plan.json"), document)
             return {"artifact": artifact, "plan": document, "terminal_status": "NOT_APPLICABLE",
                     "gaps": []}
         document = {"schema": SCHEMA, "lane": "cpp", "project_count": len(actions),
                     "topology": counts, "actions": actions,
                     **({"not_applicable_units": skipped_units} if skipped_units else {}),
                     "source_fingerprint": unit.job.source_fingerprint}
-        artifact = _json_artifact(unit, unit.unit_root / "accepted-cpp-plan.json", document)
+        artifact = _json_artifact(unit, _job_output_file(unit.job, CPP_PLAN_AND_SUMMARY, "accepted-cpp-plan.json"), document)
         return {"artifact": artifact, "plan": document, "terminal_status": "SUCCEEDED"}
 
     def prepare(unit: UnitContext) -> Mapping[str, Any]:
@@ -2886,13 +3001,15 @@ def build_job(*, executor_factory=None) -> Job:
         current_keys = {(item.name, item.shard_id) for item in current_identities}
         identities = [item for item in prior_identities if (item.name, item.shard_id) not in current_keys]
         identities.extend(current_identities)
-        destination = unit.job.run_root / "data" / "indices" / "manifests" / f"cpp-compiled-{unit.job.attempt_id}.json"
-        write_manifest(destination, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                       target_root=unit.job.target_root or Path(), indexes=identities,
+        destination = _job_output_file(unit.job, CPP_PLAN_AND_SUMMARY, "index-manifest.json")
+        write_manifest(destination, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+                       target_root=getattr(unit.job, "target_root", None) or Path(), indexes=identities,
                        upstream_manifests=({"path": manifest_path.relative_to(unit.job.run_root).as_posix(),
                                             "sha256": manifest_sha},))
         load_verified_manifest(unit.job.run_root, destination, file_sha256(destination))
         unique_gaps = list(dict.fromkeys(gaps))
+        for gap in unique_gaps:
+            _job_record_gap(unit.job, {"code": "cpp_compiled_gap", "message": str(gap)}, unit_id=unit.unit_id)
         project_count = unit.output("plan.accepted_cpp_plan")["plan"]["project_count"]
         completion_status = (
             "NOT_APPLICABLE" if project_count == 0
@@ -2903,7 +3020,11 @@ def build_job(*, executor_factory=None) -> Job:
                    "physical_shard_count": len(identities), "gaps": unique_gaps,
                    "dispositions": dispositions, "branch_dispositions": handoff_dispositions,
                    "completion_status": completion_status}
-        summary_artifact = _json_artifact(unit, unit.unit_root / "cpp-compiled-summary.json", summary)
+        summary_artifact = _json_artifact(
+            unit,
+            _job_output_file(unit.job, CPP_PLAN_AND_SUMMARY, "cpp-compiled-summary.json"),
+            summary,
+        )
         unit.job.events.write("CPP_COMPILED_ANALYSIS_COMPLETED", project_count=project_count,
                               shard_count=len(identities), gap_count=len(unique_gaps))
         # Publication itself succeeded; job-level outcomes.json already aggregates gaps and
@@ -2926,8 +3047,18 @@ def build_job(*, executor_factory=None) -> Job:
     units.append(Unit("acceptance.publish_handoff", publish, dependencies))
     values = tuple(units)
     implementation = None
-    return Job("job_cpp_compiled_analysis", "cpp_compiled_analysis", UnitExecutor(values).execute,
-               input_validators=(_validate_config,), schema_identity=SCHEMA,
-               implementation_identity=implementation, validation_identity=implementation,
-               units=values,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        "job_cpp_compiled_analysis",
+        "cpp_compiled_analysis",
+        UnitExecutor(values).execute,
+        input_validators=(_validate_config,),
+        schema_identity=SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=values,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.CHECKOUT,
+        schedule_after=("job_language_build", "job_evidence_collection"),
+    )

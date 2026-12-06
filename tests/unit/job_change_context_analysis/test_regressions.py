@@ -11,10 +11,8 @@ from appsec_review.jobs.job_change_context_analysis import job, metrics
 from appsec_review.jobs.job_change_context_analysis.settings import PRIORITY_SIGNALS
 from appsec_review.jobs.job_change_context_analysis.sources import REVIEW_EXPORT_SCHEMA, normalize_review_record
 from appsec_review.jobs.job_review_prioritization import composite, scoring
-from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT as PRIORITY_CONTRACT
 from appsec_review.jobs.job_source_history_analysis.sources import GitSource
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 from .support import (
     HEAD, PARENT, PRIOR, SOURCE, T0, artifact, change_entry, context, default_settings,
@@ -264,10 +262,7 @@ def test_real_function_priority_publication_boosts_only_the_matching_callable(tm
         "job_id": job.PRODUCER, "attempt_id": unit.job.attempt_id, "target_snapshot": "snapshot",
         "outputs": {"publish.publish_handoff": published},
     })
-    sha = file_sha256(handoff)
-    atomic_json(unit.job.run_root / f"data/jobs/{job.PRODUCER}/latest.json", {
-        "handoff_path": handoff.relative_to(unit.job.run_root).as_posix(), "handoff_sha256": sha,
-    })
+
     functions = [
         {"item_id": name, "path": path, "name": "check", "start_line": start, "end_line": end,
          "start_byte": offset, "end_byte": len(SOURCE), "features": {"public_api": 1}}
@@ -286,11 +281,10 @@ def test_real_function_priority_publication_boosts_only_the_matching_callable(tm
         {"public_api": 1}, ("public_api",), population="all",
     )
     ranked_functions = scoring.rank(functions, {"public_api": 1}, ("public_api",), population="all")
-    with upstream_scope(unit.job.run_root, "job_review_prioritization", {job.PRODUCER: sha}, contract=PRIORITY_CONTRACT):
-        files, functions, _ = composite.apply_composite_prioritization(
-            unit.job.run_root, target_snapshot="snapshot", settings=settings, semantic_doc={},
-            ranked_files=ranked_files, ranked_functions=ranked_functions,
-        )
+    files, functions, _ = composite.apply_composite_prioritization(
+        unit.job.run_root, target_snapshot="snapshot", settings=settings, semantic_doc={},
+        ranked_files=ranked_files, ranked_functions=ranked_functions,
+    )
     boosts = {item["item_id"]: item["composite_modifiers"]["change_context_boost"] for item in functions}
     assert boosts == {"hot": .15, "same-name": 0, "enclosing": 0, "other-source": 0, "same-lines": 0}
     assert files[0]["composite_modifiers"]["change_context_boost"] == 0
@@ -324,18 +318,19 @@ def test_whole_job_retry_isolates_history_shard_per_attempt(tmp_path: Path, monk
     )
     idx1 = handler(idx_unit1)(idx_unit1)
     rel1 = idx1["index_identity"]["relative_path"]
-    assert rel1.startswith("data/indices/history/attempts/job_change_context_analysis/attempt_0001/")
+    assert rel1.startswith("jobs/job_change_context_analysis/default/attempt_0001/out/change_context/")
+    (run_root / rel1).chmod(0o644)
     (run_root / rel1).write_bytes(b"corrupt-attempt-1-shard")
 
-    attempt2_root = run_root / f"data/jobs/{job.PRODUCER}/attempts/attempt_0002"
+    attempt2_root = run_root / f"jobs/{job.PRODUCER}/default/attempt_0002"
     idx_unit2 = replace(
         idx_unit1,
         job=replace(idx_unit1.job, attempt_id="attempt_0002", attempt_root=attempt2_root),
-        unit_root=attempt2_root / "steps/publish/tasks/index_change_context",
+        unit_root=attempt2_root / "publish/index_change_context",
     )
     idx2 = handler(idx_unit2)(idx_unit2)
     rel2 = idx2["index_identity"]["relative_path"]
-    assert rel2.startswith("data/indices/history/attempts/job_change_context_analysis/attempt_0002/")
+    assert rel2.startswith("jobs/job_change_context_analysis/default/attempt_0002/out/change_context/")
     assert rel2 != rel1
     manifest2, _ = load_verified_manifest(run_root, run_root / idx2["manifest"]["path"], idx2["manifest"]["sha256"])
     assert [entry["relative_path"] for entry in manifest2["indexes"]] == [rel2]

@@ -348,8 +348,14 @@ def test_generated_source_is_scored_from_fake_accepted_ast(tmp_path, monkeypatch
         "state_mutation_min_operations": 1,
         "syntax_metrics_reservation": {"cpu": 1, "memory_mb": 64, "io_slots": 0, "admission_timeout_seconds": 5},
     })
+    def _out_file(_artifact, name, **_kw):
+        target_path = tmp_path / "unit" / "artifacts" / name
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        return target_path
+
     unit = SimpleNamespace(job=SimpleNamespace(run_root=tmp_path, target_root=tmp_path,
                                                metadata_root=tmp_path / "metadata", review_policy=ReviewPolicy(),
+                                               output_file=_out_file,
                                                events=SimpleNamespace(write=lambda *args, **kwargs: None)),
                            unit_id="extract.syntax_metrics", unit_root=tmp_path / "unit", output=lambda _: loaded)
     task = next(item for item in priority.build_job().units if item.unit_id == "extract.syntax_metrics")

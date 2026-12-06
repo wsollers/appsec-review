@@ -136,54 +136,78 @@ def _read_verified_json(run_root: Path, rel_path: Any, expected_sha256: Any) -> 
 
 def _extract_independent_club_accounting(run_root: Path) -> dict[str, Any] | None:
     """Hash-verified deployment-profile metadata from ``job_independent_review_club`` accounting when published."""
-    latest = _read_bounded_json(run_root / "data" / "jobs" / INDEPENDENT_CLUB_JOB / "latest.json")
-    if not isinstance(latest, Mapping):
-        return None
-    handoff = _read_verified_json(run_root, latest.get("handoff_path"), latest.get("handoff_sha256"))
-    if (
-        handoff is None
-        or handoff.get("job_id") != INDEPENDENT_CLUB_JOB
-        or handoff.get("status") != "ACCEPTED"
-        or handoff.get("attempt_id") != latest.get("attempt_id")
-        or handoff.get("run_id", run_root.name) != run_root.name
-    ):
-        return None
-    artifacts = handoff.get("artifacts")
-    pinned = (
-        {
-            str(entry["path"]): str(entry["sha256"])
-            for entry in artifacts
-            if isinstance(entry, Mapping) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha256"), str)
-        }
-        if isinstance(artifacts, list)
-        else None
-    )
-    outputs = handoff.get("outputs") if isinstance(handoff.get("outputs"), Mapping) else {}
-    pub_unit = outputs.get("publication.publish_handoff") if isinstance(outputs, Mapping) else None
-    pub_ref = pub_unit.get("artifact") if isinstance(pub_unit, Mapping) else None
-    if not isinstance(pub_ref, Mapping):
-        return None
-    if pinned is not None and pinned.get(str(pub_ref.get("path"))) != pub_ref.get("sha256"):
-        return None
-    published = _read_verified_json(run_root, pub_ref.get("path"), pub_ref.get("sha256"))
-    if (
-        published is None
-        or published.get("schema") != INDEPENDENT_CLUB_HANDOFF_SCHEMA
-        or published.get("run_id") != run_root.name
-    ):
-        return None
-    acct_ref = published.get("accounting")
-    if not isinstance(acct_ref, Mapping):
-        return None
-    if pinned is not None and pinned.get(str(acct_ref.get("path"))) != acct_ref.get("sha256"):
-        return None
-    acct = _read_verified_json(run_root, acct_ref.get("path"), acct_ref.get("sha256"))
-    if (
-        acct is None
-        or acct.get("schema") != INDEPENDENT_CLUB_ACCOUNTING_SCHEMA
-        or acct.get("run_id") != run_root.name
-    ):
-        return None
+    from appsec_review.runtime.artifacts import completed_instances
+
+    acct: Mapping[str, Any] | None = None
+    for _, attempt_dir, _ in reversed(completed_instances(run_root, INDEPENDENT_CLUB_JOB)):
+        candidates: list[Path] = []
+        acct_dir = attempt_dir / "out" / "club_accounting_and_metrics"
+        if acct_dir.is_dir():
+            candidates.extend(sorted(p for p in acct_dir.glob("*.json") if p.is_file()))
+        out_dir = attempt_dir / "out"
+        if out_dir.is_dir():
+            candidates.extend(sorted(p for p in out_dir.rglob("*.json") if p.is_file() and p not in candidates))
+        for candidate in candidates:
+            doc = _read_bounded_json(candidate)
+            if (
+                isinstance(doc, Mapping)
+                and doc.get("schema") == INDEPENDENT_CLUB_ACCOUNTING_SCHEMA
+                and doc.get("run_id", run_root.name) == run_root.name
+            ):
+                acct = doc
+                break
+        if acct is not None:
+            break
+
+    if acct is None:
+        latest = _read_bounded_json(run_root / "data" / "jobs" / INDEPENDENT_CLUB_JOB / "latest.json")
+        if not isinstance(latest, Mapping):
+            return None
+        handoff = _read_verified_json(run_root, latest.get("handoff_path"), latest.get("handoff_sha256"))
+        if (
+            handoff is None
+            or handoff.get("job_id") != INDEPENDENT_CLUB_JOB
+            or handoff.get("status") != "ACCEPTED"
+            or handoff.get("attempt_id") != latest.get("attempt_id")
+            or handoff.get("run_id", run_root.name) != run_root.name
+        ):
+            return None
+        artifacts = handoff.get("artifacts")
+        pinned = (
+            {
+                str(entry["path"]): str(entry["sha256"])
+                for entry in artifacts
+                if isinstance(entry, Mapping) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha256"), str)
+            }
+            if isinstance(artifacts, list)
+            else None
+        )
+        outputs = handoff.get("outputs") if isinstance(handoff.get("outputs"), Mapping) else {}
+        pub_unit = outputs.get("publication.publish_handoff") if isinstance(outputs, Mapping) else None
+        pub_ref = pub_unit.get("artifact") if isinstance(pub_unit, Mapping) else None
+        if not isinstance(pub_ref, Mapping):
+            return None
+        if pinned is not None and pinned.get(str(pub_ref.get("path"))) != pub_ref.get("sha256"):
+            return None
+        published = _read_verified_json(run_root, pub_ref.get("path"), pub_ref.get("sha256"))
+        if (
+            published is None
+            or published.get("schema") != INDEPENDENT_CLUB_HANDOFF_SCHEMA
+            or published.get("run_id") != run_root.name
+        ):
+            return None
+        acct_ref = published.get("accounting")
+        if not isinstance(acct_ref, Mapping):
+            return None
+        if pinned is not None and pinned.get(str(acct_ref.get("path"))) != acct_ref.get("sha256"):
+            return None
+        acct = _read_verified_json(run_root, acct_ref.get("path"), acct_ref.get("sha256"))
+        if (
+            acct is None
+            or acct.get("schema") != INDEPENDENT_CLUB_ACCOUNTING_SCHEMA
+            or acct.get("run_id") != run_root.name
+        ):
+            return None
 
     def _int_opt(val: Any) -> int | None:
         return int(val) if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else None
@@ -844,6 +868,32 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
     total_tok_sum = (in_tok_sum + out_tok_sum) if (in_tok_sum is not None and out_tok_sum is not None) else None
 
     def _accepted_or_span_job_wall_ms(job_id: str) -> int | None:
+        from appsec_review.runtime.artifacts import completed_instances
+
+        completed = completed_instances(run, job_id)
+        if completed:
+            starts: list[datetime] = []
+            ends: list[datetime] = []
+            durations: list[int] = []
+            for _, _, st in completed:
+                st_raw = st.get("started_at")
+                ed_raw = st.get("completed_at")
+                if isinstance(st_raw, str) and st_raw:
+                    try:
+                        starts.append(datetime.fromisoformat(st_raw.replace("Z", "+00:00")))
+                    except ValueError:
+                        pass
+                if isinstance(ed_raw, str) and ed_raw:
+                    try:
+                        ends.append(datetime.fromisoformat(ed_raw.replace("Z", "+00:00")))
+                    except ValueError:
+                        pass
+                if isinstance(st.get("duration_ms"), int):
+                    durations.append(int(st["duration_ms"]))
+            if starts and ends and max(ends) >= min(starts):
+                return max(0, int((max(ends) - min(starts)).total_seconds() * 1000))
+            if durations:
+                return max(0, max(durations))
         lat = _read_bounded_json(run / "data" / "jobs" / job_id / "latest.json")
         if isinstance(lat, Mapping) and isinstance(lat.get("handoff_path"), str):
             handoff = _read_bounded_json(run / lat["handoff_path"])

@@ -1,4 +1,4 @@
-"""Contract, dataset, topology, registry, and config validation tests for job_document_issue_analysis."""
+"""Contract, artifact, topology, registry, and config validation tests for job_document_issue_analysis."""
 
 from __future__ import annotations
 
@@ -9,10 +9,17 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import (
+    ASSEMBLED_REVIEW_PACKAGES,
+    DOCUMENT_DRIFT_ISSUES,
+    DOCUMENT_ISSUE_LEDGER,
+    DOCUMENT_NAVIGATION,
+)
 from appsec_review.jobs.job_document_issue_analysis import build_job as package_build_job
-from appsec_review.jobs.job_document_issue_analysis.datasets import CONSUMES, CONTRACT, DATASETS
 from appsec_review.jobs.job_document_issue_analysis.job import (
+    CONSUMES,
     JOB_ID,
+    PRODUCES,
     SCHEMA,
     UNADJUDICATED_GAP,
     _schema_path,
@@ -20,12 +27,9 @@ from appsec_review.jobs.job_document_issue_analysis.job import (
     build_job,
 )
 from appsec_review.runtime.contracts import (
-    Availability,
     DispatchClass,
-    EvidenceAuthority,
-    InputChannel,
-    MissingPolicy,
     TargetAccess,
+    validate_job_artifacts,
 )
 from appsec_review.runtime.registry import builtin_registry
 
@@ -43,60 +47,51 @@ def test_job_contract_datasets_and_registry_parity() -> None:
     assert _schema_path().is_file()
     assert "not adjudicated" in UNADJUDICATED_GAP
 
-    assert len(DATASETS) == 3
-    assert {item.output_kind for item in DATASETS} == {
-        "document_issue_ledger", "document_drift_issues", "document_navigation"}
-    ds = next(item for item in DATASETS if item.output_kind == "document_issue_ledger")
-    assert ds.output_kind == "document_issue_ledger"
-    assert ds.step == "analysis"
-    assert ds.family == "documents"
-    assert ds.disposition == "artifact_only"
-    assert ds.authority is EvidenceAuthority.PROVISIONAL
-    assert ds.artifacts == (
-        "data/document-issues/*/ledger.json",
-        "data/jobs/job_document_issue_analysis/attempts/*/shared/document-issues/*.json",
-    )
-    navigation = next(item for item in DATASETS if item.output_kind == "document_navigation")
-    assert navigation.disposition == "indexed"
-    assert navigation.authority is EvidenceAuthority.PROVISIONAL
-    assert navigation.shard_prefixes == ("document-issues",)
+    assert PRODUCES == (DOCUMENT_NAVIGATION, DOCUMENT_ISSUE_LEDGER, DOCUMENT_DRIFT_ISSUES)
+    assert {item.name for item in PRODUCES} == {
+        "document_issue_ledger",
+        "document_drift_issues",
+        "document_navigation",
+    }
+    assert DOCUMENT_ISSUE_LEDGER.step == "analysis"
+    assert DOCUMENT_ISSUE_LEDGER.family == "documents"
+    assert DOCUMENT_ISSUE_LEDGER.disposition == "artifact_only"
+    assert DOCUMENT_ISSUE_LEDGER.authority == "provisional"
+    assert DOCUMENT_ISSUE_LEDGER.kind == "json"
 
-    CONTRACT.validate(JOB_ID)
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.CHECKOUT
-    assert CONTRACT.schedule_after == ("job_review_package_assembly",)
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-    assert job.consumes == CONSUMES == CONTRACT.consumes
+    assert DOCUMENT_NAVIGATION.disposition == "indexed"
+    assert DOCUMENT_NAVIGATION.authority == "provisional"
+    assert DOCUMENT_NAVIGATION.kind == "sqlite"
 
-    pkg_req = next(
-        req
-        for req in CONTRACT.inputs
-        if req.producer == "job_review_package_assembly" and req.output_kind == "handoff"
-    )
-    assert pkg_req.channel is InputChannel.HANDOFF
-    assert pkg_req.availability is Availability.REQUIRED
-    assert pkg_req.missing is MissingPolicy.REJECT
-    assert pkg_req.authority is EvidenceAuthority.PRODUCER_EVIDENCE
+    validate_job_artifacts(job)
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.CHECKOUT
+    assert job.schedule_after == ("job_review_package_assembly",)
+    assert job.always_execute is False
+    assert job.propagate_handoff is True
+    assert ASSEMBLED_REVIEW_PACKAGES in CONSUMES
 
     reg = builtin_registry()
     built = reg.build(JOB_ID)
     assert built.job_id == JOB_ID
-    assert built.datasets == DATASETS
-    assert built.contract == CONTRACT
+    assert built.produces == PRODUCES
+    assert built.consumes == CONSUMES
+    assert built.schedule_after == ("job_review_package_assembly",)
 
 
 def test_central_config_matches_validator() -> None:
     cfg = load_config(REPO_ROOT / "appsec-review.toml")
     job_cfg = cfg.job(JOB_ID)
     assert dict(job_cfg.settings) == {
-        "max_source_files": 20000,
+        "max_source_files": 200000,
         "max_source_file_bytes": 1048576,
         "max_comments_per_file": 4000,
         "max_comment_bytes": 32768,
-        "max_prose_records": 40000,
+        "max_prose_records": 200000,
         "max_prose_bytes": 32768,
-        "max_issue_records": 40000,
+        "max_issue_records": 200000,
     }
     _validate_config(SimpleNamespace(config=job_cfg), None)
 

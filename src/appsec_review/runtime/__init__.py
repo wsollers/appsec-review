@@ -1,17 +1,42 @@
-"""Composable job execution runtime."""
+"""Composable job execution runtime over immutable attempt directories."""
 
-from .datasets import DatasetDeclaration
-from .job import Job, JobContext, JobHandler, JobValidator
+from .artifacts import Artifact, GapStreamWriter, ResolvedInput
+from .contracts import DispatchClass, TargetAccess
 from .graph import GraphRunner
-from .runner import JobRunner
-from .resume import ResumeDecision, ResumePlanner
-from .units import Unit, UnitContext, UnitExecutor, UnitHandler, UnitValidator
+from .job import Job, JobContext, JobHandler, JobValidator
 from .plan import ExecutionPlan, PlanNode, plan_jobs
+from .registry import JobRegistry, builtin_jobs, builtin_registry
+from .repair import prepare_topological_restart, transitive_descendants
+from .resume import ResumeDecision, ResumePlanner
+from .runner import JobRunner
 from .selection import active_job_ids, job_is_enabled, resolved_job_is_enabled
+from .units import Unit, UnitContext, UnitExecutor, UnitHandler, UnitValidator
 
 __all__ = [
-    "DatasetDeclaration", "GraphRunner", "Job", "JobContext", "JobHandler", "JobRunner", "JobValidator", "Unit", "UnitContext",
-    "ResumeDecision", "ResumePlanner", "UnitExecutor", "UnitHandler", "UnitValidator",
-    "ExecutionPlan", "PlanNode", "plan_jobs",
-    "active_job_ids", "job_is_enabled", "resolved_job_is_enabled",
+    "Artifact",
+    "DispatchClass",
+    "ExecutionPlan",
+    "GapStreamWriter",
+    "GraphRunner",
+    "Job",
+    "JobContext",
+    "JobHandler",
+    "JobRunner",
+    "JobValidator",
+    "PlanNode",
+    "ResolvedInput",
+    "ResumeDecision",
+    "ResumePlanner",
+    "TargetAccess",
+    "Unit",
+    "UnitContext",
+    "UnitExecutor",
+    "UnitHandler",
+    "UnitValidator",
+    "active_job_ids",
+    "job_is_enabled",
+    "plan_jobs",
+    "prepare_topological_restart",
+    "resolved_job_is_enabled",
+    "transitive_descendants",
 ]

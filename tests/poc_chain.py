@@ -18,18 +18,21 @@ from pathlib import Path
 import re
 import shutil
 from types import SimpleNamespace
-from typing import Any, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from appsec_review.inference import ModelResult
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
 from appsec_review.jobs.job_poc_generation import build_job as build_poc_job
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer, assemble
+from appsec_review.runtime.artifacts import resolve_current_attempt, unit_step_dir, unseal_tree
 from appsec_review.storage import canonical_json
 from tests import poc_support
 from tests.final_report_support import (
-    GATE, REPORT, environment, job_tables, repin, report_job, review_job, run_job,
+    GATE, JOB, REPORT, ROOT, environment, job_tables, repin, report_job, review_job, run_job,
 )
-from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config, write_overlay, write_scenario
-from tests.fixtures.inference_review.builder import FixtureRun, build_accepted_index_set
+
+if TYPE_CHECKING:
+    from tests.fixtures.inference_review.builder import FixtureRun
 from tests.fixtures.poc_generation import relay
 
 POC = "job_poc_generation"
@@ -115,20 +118,31 @@ class PocChain:
 
     def restore(self) -> None:
         gc.collect()
-        shutil.rmtree(self.base)
-        shutil.copytree(self.snapshot, self.base)
+        if self.base.exists():
+            unseal_tree(self.base)
+            shutil.rmtree(self.base)
+        shutil.copytree(self.snapshot, self.base, symlinks=True)
 
     def pointer(self, job_id: str) -> dict[str, str]:
-        return json.loads((self.run_root / "data" / "jobs" / job_id / "latest.json").read_text(encoding="utf-8"))
+        bound = accepted_handoff_binding(self.run_root, job_id)
+        if bound is None:
+            raise FileNotFoundError(f"no accepted handoff for {job_id}")
+        return {"handoff_path": bound[1]["path"], "handoff_sha256": bound[1]["sha256"]}
 
     def handoff(self, job_id: str) -> dict[str, Any]:
-        return json.loads((self.run_root / self.pointer(job_id)["handoff_path"]).read_text(encoding="utf-8"))
+        bound = accepted_handoff_binding(self.run_root, job_id)
+        if bound is None:
+            raise FileNotFoundError(f"no accepted handoff for {job_id}")
+        return dict(bound[0].handoff)
 
     def upstream(self, job_id: str) -> dict[str, str]:
-        return {job_id: self.pointer(job_id)["handoff_sha256"]} if (
-            self.run_root / "data" / "jobs" / job_id / "latest.json").exists() else {}
+        bound = accepted_handoff_binding(self.run_root, job_id)
+        return {job_id: bound[1]["sha256"]} if bound is not None else {}
 
     def unit_file(self, job_id: str, unit: str, name: str) -> Path:
+        cur = resolve_current_attempt(self.run_root, job_id, "default")
+        if cur is not None:
+            return unit_step_dir(cur, unit) / name
         attempts = self.run_root / "data" / "jobs" / job_id / "attempts"
         step, task = unit.split(".")
         return sorted(attempts.iterdir())[-1] / "steps" / step / "tasks" / task / name
@@ -157,20 +171,24 @@ class PocChain:
             self.inject(candidates)
 
     def inject(self, candidates: Sequence[Mapping[str, Any]] | None) -> None:
-        pointer_path = self.run_root / "data" / "jobs" / JOB / "latest.json"
-        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-        handoff_path = self.run_root / pointer["handoff_path"]
-        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        cur = resolve_current_attempt(self.run_root, JOB, "default")
+        assert cur is not None
+        handoff = self.handoff(JOB)
         artifact = handoff["outputs"]["publication.publish_handoff"]["artifact"]
         review_path = self.run_root / artifact["path"]
         review = json.loads(review_path.read_text(encoding="utf-8"))
         if candidates is None:
-            review.pop("poc_candidates")
+            review.pop("poc_candidates", None)
         else:
             review["poc_candidates"] = [dict(item) for item in candidates]
-        repin(handoff_path.parent, {review_path: canonical_json(review)})
-        pointer["handoff_sha256"] = hashlib.sha256(handoff_path.read_bytes()).hexdigest()
-        pointer_path.write_text(json.dumps(pointer, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        payload = canonical_json(review)
+        updates: dict[Path, bytes] = {review_path: payload}
+        out_dir = cur / "out"
+        if out_dir.is_dir():
+            for candidate_file in out_dir.rglob(review_path.name):
+                if candidate_file.is_file():
+                    updates[candidate_file] = payload
+        repin(cur, updates)
 
     # -- the job -----------------------------------------------------------------------------------------
     def job(self, writer: Callable[..., Any] | None = None, executor: Any = None, *, unit_kwargs=None,
@@ -231,6 +249,7 @@ def build_chain(base: Path, logs: Path, **settings: int) -> PocChain:
 
 
 def load_chain(base: Path, meta: Path) -> PocChain:
+    from tests.fixtures.inference_review.builder import FixtureRun
     record = json.loads(meta.read_text(encoding="utf-8"))
     types = {item.name: item.type for item in dataclasses.fields(FixtureRun)}
     fixture = FixtureRun(**{name: (Path(value) if "Path" in str(types[name]) else value)
@@ -242,6 +261,11 @@ def load_chain(base: Path, meta: Path) -> PocChain:
 
 
 def _build_chain(base: Path, logs: Path, **settings: int) -> PocChain:
+    from tests.fixtures.inference_review.acceptance import write_config, write_overlay, write_scenario
+    from tests.fixtures.inference_review.builder import build_accepted_index_set
+
+    if base.exists():
+        unseal_tree(base)
     shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True)
     logs.mkdir(parents=True, exist_ok=True)
@@ -272,7 +296,10 @@ def _build_chain(base: Path, logs: Path, **settings: int) -> PocChain:
             "artifact"]["path"]).read_text(encoding="utf-8"))
         packages.extend(record["package_id"] for record in document["packages"])
     chain.packages = sorted(packages)
-    shutil.copytree(base, chain.snapshot)
+    if chain.snapshot.exists():
+        unseal_tree(chain.snapshot)
+        shutil.rmtree(chain.snapshot, ignore_errors=True)
+    shutil.copytree(base, chain.snapshot, symlinks=True)
     return chain
 
 

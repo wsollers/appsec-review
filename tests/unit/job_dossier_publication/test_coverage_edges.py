@@ -100,11 +100,12 @@ def _seed_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
 
 def _ctx(root: Path, name: str = "att-1", **overrides) -> JobContext:
     cfg = SimpleNamespace(
+        job_id=JOB_ID,
         settings=settings(**{"render_pdf": False, **overrides}).identity(),
         steps=dossier_job.TOPOLOGY,
         step=lambda key: SimpleNamespace(tasks=dossier_job.TOPOLOGY[key]),
     )
-    attempt = root / "data" / "jobs" / JOB_ID / "attempts" / name
+    attempt = root / "jobs" / JOB_ID / "default" / name
     attempt.mkdir(parents=True, exist_ok=True)
     return JobContext(
         run_id=root.name,
@@ -117,6 +118,8 @@ def _ctx(root: Path, name: str = "att-1", **overrides) -> JobContext:
         orchestration={},
         config=cfg,
         events=EventLog(attempt / "events.jsonl"),
+        produces=dossier_job.PRODUCES,
+        consumes=dossier_job.CONSUMES,
     )
 
 

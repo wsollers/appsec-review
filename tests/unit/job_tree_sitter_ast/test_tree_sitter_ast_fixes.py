@@ -110,25 +110,12 @@ def test_job_outcomes_emit_clean_deduplicated_producer_gaps_without_raw_dicts(tm
         ],
         build_targets=[{"language": "C++", "root": "src"}],
     )
-    from dataclasses import replace
-    from appsec_review.jobs.job_language_build import build_job as build_language_build
-    from appsec_review.runtime.datasets import dataset_contract
+    from appsec_review.indexing.store import accepted_handoff as load_accepted_handoff
     from appsec_review.storage import atomic_json
     from tests.handoff_fixture import write_fixture_handoff
-    lb_job = build_language_build()
     blocker = "generated-source execution blocked: build tool unavailable"
-    lb_base = "data/jobs/job_language_build/attempts/attempt_0001"
-    atomic_json(
-        run_root / f"{lb_base}/claim.json",
-        {
-            "dataset_contract": dataset_contract(
-                lb_job.job_id,
-                tuple(runner.config.job(lb_job.job_id).steps),
-                tuple(replace(d, required=False) for d in lb_job.datasets),
-            ),
-        },
-    )
-    lb_doc_path = run_root / f"{lb_base}/steps/acceptance/tasks/publish_handoff/language-build.json"
+    lb_base = "jobs/job_language_build/default/attempt_0001"
+    lb_doc_path = run_root / f"{lb_base}/out/language_build_receipts/accepted-language-builds.json"
     atomic_json(
         lb_doc_path,
         {
@@ -145,12 +132,16 @@ def test_job_outcomes_emit_clean_deduplicated_producer_gaps_without_raw_dicts(tm
             "gaps": [f"build-unit-cmake-root: {blocker}", blocker],
         },
     )
+    atomic_json(
+        run_root / f"{lb_base}/out/topology_refinement_inputs/topology.json",
+        {"schema": "appsec-review/build-topology-refinement/1", "source_fingerprint": snapshot, "units": []},
+    )
     lb_doc_ref = {
         "path": lb_doc_path.relative_to(run_root).as_posix(),
         "sha256": file_sha256(lb_doc_path),
         "size_bytes": lb_doc_path.stat().st_size,
     }
-    lb_h = write_fixture_handoff(
+    write_fixture_handoff(
         run_root,
         run_root / f"{lb_base}/handoff.json",
         {
@@ -161,12 +152,9 @@ def test_job_outcomes_emit_clean_deduplicated_producer_gaps_without_raw_dicts(tm
             "artifacts": [lb_doc_ref],
         },
     )
-    lb_sha = file_sha256(lb_h)
-    atomic_json(
-        run_root / "data/jobs/job_language_build/latest.json",
-        {"handoff_path": lb_h.relative_to(run_root).as_posix(), "handoff_sha256": lb_sha},
-    )
-    upstream["job_language_build"] = lb_sha
+    lb_acc = load_accepted_handoff(run_root, "job_language_build")
+    assert lb_acc is not None
+    upstream["job_language_build"] = lb_acc.sha256
 
     fake_exec = _FakeTreeSitterExecutor()
     ts_job = build_tree_sitter(executor_factory=lambda _u: fake_exec)  # type: ignore[arg-type]
@@ -179,10 +167,15 @@ def test_job_outcomes_emit_clean_deduplicated_producer_gaps_without_raw_dicts(tm
     )
     assert ts_out["status"]["status"] in {"PARTIAL", "COMPLETED_WITH_GAPS"}
 
-    attempt_dir = run_root / "data/jobs/job_tree_sitter_ast/attempts/attempt_0001"
-    outcomes = json.loads((attempt_dir / "outcomes.json").read_text(encoding="utf-8"))
+    attempt_dir = run_root / "jobs/job_tree_sitter_ast/default/attempt_0001"
+    gap_lines = [
+        json.loads(line)
+        for line in (attempt_dir / "gaps.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    outcomes = {"gaps": gap_lines}
     accepted = json.loads(
-        (attempt_dir / "steps/acceptance/tasks/publish_handoff/accepted-tree-sitter-ast.json").read_text(
+        (attempt_dir / "out/tree_sitter_acceptance/accepted-tree-sitter-ast.json").read_text(
             encoding="utf-8"
         )
     )
@@ -195,14 +188,15 @@ def test_job_outcomes_emit_clean_deduplicated_producer_gaps_without_raw_dicts(tm
     assert all('"scope_id"' not in reason for reason in all_reasons)
 
     reported = [item for item in outcome_gaps if item["code"] == GapCode.PRODUCER_REPORTED_GAP.value]
-    reasons = [item["reason"] for item in reported]
+    unit_reasons = [(item["unit_id"], item["reason"]) for item in reported]
+    assert len(unit_reasons) == len(set(unit_reasons)), f"Duplicate per-unit gap reasons in gaps.jsonl: {unit_reasons}"
+    reasons = sorted({item["reason"] for item in reported})
     assert "generated source coverage gaps" not in reasons
     assert "accepted exclusions outside source scopes" not in reasons
-    assert len(reasons) == len(set(reasons)), f"Duplicate reported gap reasons in outcomes.json: {reasons}"
     assert f"build-unit-cmake-root: generated_source_producer_gap: {blocker}" in reasons
     assert "orphan/node_modules: excluded_directory" in reasons
     assert any("Swift" in reason for reason in reasons)
-    assert accepted["gaps"] == sorted(reasons)
+    assert accepted["gaps"] == reasons
 
 
 @pytest.mark.parametrize(

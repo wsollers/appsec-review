@@ -331,14 +331,21 @@ def test_builder_contract_is_frozen_in_configuration_and_claim(tmp_path, backend
     config = load_config(path)
     runner = JobRunner(config)
     job = Job("job_fixture", "fixture", lambda context: {}, units=(Unit("work.only", lambda unit: {}),))
-    claim = runner.begin_attempt(job)
-    frozen = json.loads((config.runtime.runs_dir / claim["run_id"] / "data/configuration/resolved.json").read_text())
+    from appsec_review.runtime.resume import ResumePlanner
+
+    outcome = runner.run(job)
+    run_root = config.runtime.runs_dir / outcome["run_id"]
+    claim = json.loads((Path(outcome["attempt_root"]) / "claim.json").read_text())
+    frozen = json.loads((run_root / "data/configuration/resolved.json").read_text())
     assert frozen["review_policy"]["image_builder"] == config.review_policy.image_builder.view()
-    assert claim["review_policy"] == config.review_policy.view()
-    changed = deepcopy(claim)
-    changed["review_policy"]["image_builder"]["tenant_id"] = "other"
-    with pytest.raises(ValueError, match="policy"):
-        runner._context_from_claim(job, changed)
+    assert claim["resolved_config_sha256"] == config.resolved_sha256
+    alt_path = tmp_path / "alt.toml"
+    alt_path.write_text(path.read_text().replace('tenant_id="fixture-tenant"', 'tenant_id="other"'))
+    alt_config = load_config(alt_path)
+    assert alt_config.resolved_sha256 != config.resolved_sha256
+    JobRunner(alt_config)._bind_configuration(run_root)
+    still_frozen = json.loads((run_root / "data/configuration/resolved.json").read_text())
+    assert still_frozen["review_policy"]["image_builder"]["tenant_id"] == "fixture-tenant"
     assert backend.calls == []
 
 

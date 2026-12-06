@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_analysis_plan"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # target_analysis_plan
@@ -21,7 +21,7 @@ a deterministic admission decision. No generated command or solution filename ca
 Windows daemon, authorize a custom MSBuild task, or replace the frozen operator profile.
 
 <!-- generated:begin job=job_target_analysis_plan -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 target_analysis_plan
@@ -33,37 +33,30 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `analysis_decisions` | `analysis_decisions.apply_deterministic_rules` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L259) |
-| `analysis_decisions` | `analysis_decisions.resolve_ambiguity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L287) |
-| `catalog_summary` | `catalog_summary.load_accepted_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L228) |
-| `catalog_summary` | `catalog_summary.summarize_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L243) |
-| `plan_acceptance` | `plan_acceptance.index_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L502) |
-| `plan_acceptance` | `plan_acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L594) |
-| `plan_acceptance` | `plan_acceptance.validate_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L488) |
+| `analysis_decisions` | `analysis_decisions.apply_deterministic_rules` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L351) |
+| `analysis_decisions` | `analysis_decisions.resolve_ambiguity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L379) |
+| `catalog_summary` | `catalog_summary.load_accepted_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L320) |
+| `catalog_summary` | `catalog_summary.summarize_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L335) |
+| `plan_acceptance` | `plan_acceptance.index_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L600) |
+| `plan_acceptance` | `plan_acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L704) |
+| `plan_acceptance` | `plan_acceptance.validate_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L586) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_build_environment_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | when_producer_enabled | gap |
-| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | handoff | optional | gap |
-| `job_review_intake` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | handoff | optional | gap |
-| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | handoff | optional | gap |
-| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | handoff | optional | gap |
-| `job_source_history_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_source_history_analysis` | `history_signals` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_source_history_analysis` | `history_documents` | `appsec-review/source-history-analysis/2` | handoff | optional | gap |
-| `job_source_history_analysis` | `raw_git_history` | `application/octet-stream` | handoff | optional | gap |
-| `job_source_history_analysis` | `history_tool_io` | `appsec-review/container-execution/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
+| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | current_out | required | reject |
+| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | current_out | required | reject |
+| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | current_out | optional | gap |
+| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
+| `job_source_history_analysis` | `history_documents` | `appsec-review/source-history-analysis/2` | current_out | required | reject |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -107,13 +100,13 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | `tests/integration/job_target_analysis_plan/test_target_analysis_plan_graph.py` |
 | live | None declared |
-| unit | `tests/unit/job_build_environment_analysis/test_catalog_inputs.py`<br>`tests/unit/job_target_analysis_plan/test_contract.py`<br>`tests/unit/job_target_analysis_plan/test_partitioning.py`<br>`tests/unit/job_target_analysis_plan/test_planning.py`<br>`tests/unit/job_target_analysis_plan/test_feedback.py`<br>`tests/unit/job_target_analysis_plan/test_handlers.py`<br>`tests/unit/runtime/test_wave4_contracts.py` |
+| unit | `tests/unit/job_build_environment_analysis/test_catalog_inputs.py`<br>`tests/unit/job_target_analysis_plan/test_contract.py`<br>`tests/unit/job_target_analysis_plan/test_partitioning.py`<br>`tests/unit/job_target_analysis_plan/test_planning.py`<br>`tests/unit/job_target_analysis_plan/test_feedback.py`<br>`tests/unit/job_target_analysis_plan/test_handlers.py` |
 
 ### Dagster placement
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_ci_configuration_analysis`, `job_source_history_analysis`, `job_build_environment_analysis`.
+Declared predecessors: `job_ci_configuration_analysis`, `job_build_environment_analysis`, `job_source_history_analysis`.
 
 ### Declared dataflow
 
@@ -121,100 +114,65 @@ Declared predecessors: `job_ci_configuration_analysis`, `job_source_history_anal
 flowchart LR
   job["job_target_analysis_plan"]
   producer0["job_build_environment_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["build_environment"]
+  input_schema0["appsec-review/build-environment-analysis/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_build_environment_analysis"]
-  input1["build_environment"]
-  input_schema1["appsec-review/build-environment-analysis/1"]
+  producer1["job_review_intake"]
+  input1["model_preflight"]
+  input_schema1["appsec-review/model-preflight/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_review_intake"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  input2["binary_evidence"]
+  input_schema2["appsec-review/binary-evidence-intake/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_review_intake"]
-  input3["model_preflight"]
-  input_schema3["appsec-review/model-preflight/1"]
+  input3["review_intake"]
+  input_schema3["appsec-review/review-intake/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_review_intake"]
-  input4["binary_evidence"]
-  input_schema4["appsec-review/binary-evidence-intake/1"]
+  producer4["job_source_history_analysis"]
+  input4["history_documents"]
+  input_schema4["appsec-review/source-history-analysis/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_review_intake"]
-  input5["review_intake"]
-  input_schema5["appsec-review/review-intake/1"]
+  producer5["job_target_catalog"]
+  input5["target_artifact_inputs"]
+  input_schema5["appsec-review/target-artifact-intake/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
-  producer6["job_source_history_analysis"]
-  input6["handoff"]
-  input_schema6["appsec-review/job-handoff/2"]
+  producer6["job_target_catalog"]
+  input6["source_files"]
+  input_schema6["appsec-review/retrieval-index/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_source_history_analysis"]
-  input7["history_signals"]
+  producer7["job_target_catalog"]
+  input7["declaration_symbols"]
   input_schema7["appsec-review/retrieval-index/2"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_source_history_analysis"]
-  input8["history_documents"]
-  input_schema8["appsec-review/source-history-analysis/2"]
+  producer8["job_target_catalog"]
+  input8["components"]
+  input_schema8["appsec-review/retrieval-index/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_source_history_analysis"]
-  input9["raw_git_history"]
-  input_schema9["application/octet-stream"]
+  producer9["job_target_catalog"]
+  input9["target_documents"]
+  input_schema9["appsec-review/retrieval-index/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_source_history_analysis"]
-  input10["history_tool_io"]
-  input_schema10["appsec-review/container-execution/1"]
+  producer10["job_target_catalog"]
+  input10["build_units"]
+  input_schema10["appsec-review/retrieval-index/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_target_catalog"]
-  input11["handoff"]
-  input_schema11["appsec-review/job-handoff/2"]
+  input11["catalog_documents"]
+  input_schema11["appsec-review/target-catalog/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_target_catalog"]
-  input12["target_artifact_inputs"]
-  input_schema12["appsec-review/target-artifact-intake/1"]
-  producer12 --> input12 --> job
-  input12 -. schema .-> input_schema12
-  producer13["job_target_catalog"]
-  input13["source_files"]
-  input_schema13["appsec-review/retrieval-index/2"]
-  producer13 --> input13 --> job
-  input13 -. schema .-> input_schema13
-  producer14["job_target_catalog"]
-  input14["declaration_symbols"]
-  input_schema14["appsec-review/retrieval-index/2"]
-  producer14 --> input14 --> job
-  input14 -. schema .-> input_schema14
-  producer15["job_target_catalog"]
-  input15["components"]
-  input_schema15["appsec-review/retrieval-index/2"]
-  producer15 --> input15 --> job
-  input15 -. schema .-> input_schema15
-  producer16["job_target_catalog"]
-  input16["target_documents"]
-  input_schema16["appsec-review/retrieval-index/2"]
-  producer16 --> input16 --> job
-  input16 -. schema .-> input_schema16
-  producer17["job_target_catalog"]
-  input17["build_units"]
-  input_schema17["appsec-review/retrieval-index/2"]
-  producer17 --> input17 --> job
-  input17 -. schema .-> input_schema17
-  producer18["job_target_catalog"]
-  input18["catalog_documents"]
-  input_schema18["appsec-review/target-catalog/1"]
-  producer18 --> input18 --> job
-  input18 -. schema .-> input_schema18
   output0["analysis_plan"]
   output_schema0["appsec-review/retrieval-index/2"]
   job --> output0
@@ -240,126 +198,139 @@ the [topology architecture](../architecture/build-topology-and-iterations.md) ow
 
 ### `catalog_summary`
 
-1. Read the accepted catalog and hash-verify its child documents and schemas. Require the
-   catalog snapshot to equal the claim, not just a plausible target path.
-   The early descriptor helper's type filter at depth three and deeper is not full-schema
-   certification; downstream descriptor and proposal validation still decide admission.
-2. Read available accepted source history as routing context; explicitly mark another snapshot
-   stale. Load the signed environment availability contract; missing expected-current evidence
-   blocks instead of silently becoming optional.
+1. Resolve `CATALOG_DOCUMENTS`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `COMPONENTS`,
+   `TARGET_DOCUMENTS`, `BUILD_UNITS`, and `TARGET_ARTIFACT_INPUTS` from
+   `jobs/job_target_catalog/*/current/out/` alongside `REVIEW_INTAKE` / `MODEL_PREFLIGHT`, and
+   hash-verify child documents and schemas. Require the catalog snapshot to equal the job
+   fingerprint, not just a plausible target path. The early descriptor helper's type filter at
+   depth three and deeper is not full-schema certification; downstream descriptor and proposal
+   validation still decide admission.
+2. Read `HISTORY_DOCUMENTS` from `jobs/job_source_history_analysis/*/current/out/` as routing
+   context; explicitly mark another snapshot stale. Load `BUILD_ENVIRONMENT` from
+   `jobs/job_build_environment_analysis/*/current/out/`; missing expected-current evidence blocks
+   instead of silently becoming optional.
 3. Apply Swift execution policy to planning inputs. Summarize components, files, descriptors,
-   build units and compile databases under configured item/byte/prefix bounds.
-4. Publish `catalog-summary.json` and a truncation reason if the summary was bounded. The
-   summary is model context, not a replacement for full accepted descriptor authority.
-   Counts and serialized byte totals describe the final bounded summary. Trim illustrative
-   context before descriptor documents; never drop required build-unit identities to fit.
-   An item/byte budget too small for those identities fails rather than inventing a complete summary.
+   build units, and compile databases under configured AAA-scale item/byte/prefix bounds
+   (`summary_max_items = 10000`, `summary_max_bytes = 4194304`, `summary_sample_per_prefix = 100`).
+4. Write `catalog-summary.json` under `ANALYSIS_PLAN_DOCUMENTS` (`out/analysis_plan_documents/`)
+   and record a truncation reason if the summary was bounded. The summary is model context, not a
+   replacement for full catalog descriptor authority. Trim illustrative context before descriptor
+   documents; never drop required build-unit identities to fit.
 
 ### `analysis_decisions`
 
-1. Derive scanner scopes and mandatory non-selections deterministically from exact accepted
-   paths/hashes. Account for each build unit once, initially without a recipe, and retain
-   source-only scopes, compile-database availability and history priority.
-2. Compile `build_topology.executable_graph`, its evidence bundle and planning refinement from
-   accepted declarations. Keep actions `executable=False`; the graph describes relationships,
+1. Derive scanner scopes and mandatory non-selections deterministically from exact cataloged
+   paths/hashes (`proposal_bounds.max_scope_files = 500000`). Account for each build unit once,
+   initially without a recipe, and retain source-only scopes, compile-database availability, and
+   history priority.
+2. Compile `build_topology.executable_graph`, its evidence bundle, and planning refinement from
+   cataloged declarations. Keep actions `executable=False`; the graph describes relationships,
    not a launch permit.
 3. If there are no ambiguities, keep the deterministic plan. If the configured model is
    disabled or unwired, publish a named model-assistance gap without dropping baseline scanners.
-4. Otherwise partition non-Unity units by family, build system and required image profile;
-   enforce scope/unit bounds and recursively bisect oversized multi-unit requests. An
+4. Otherwise partition non-Unity units by family, build system, and required image profile;
+   enforce AAA-scale scope/unit bounds (`feedback.max_scopes = 20000`,
+   `feedback.units_per_scope = 2048`) and recursively bisect oversized multi-unit requests. An
    oversized singleton gets a bounded-feedback gap, not a larger allowance.
 5. Assemble hash-pinned guidance and closed allowlists. Run `bounded_feedback` with one shared
-   per-scope call/deadline/byte budget for initial responses, repairs and evidence rounds.
+   per-scope call/deadline/byte budget for initial responses, repairs, and evidence rounds.
    `need_evidence` may request only allowed inventory paths and exact raw hashes: selected
-   unit roots plus their exact accepted descriptors, including a descriptor outside its unit
+   unit roots plus their exact cataloged descriptors, including a descriptor outside its unit
    root. Descriptors trimmed from the summary can be offered again; unrelated siblings cannot.
-   Verify bytes, withhold sensitive content and reject nonprogressing or unsupported requests.
-6. Validate `final` recipes or explicit abstentions against accepted units and image/command
-   policy. Merge accepted recipes, record contradictions and omissions, and recompile the
-   whole graph; a model hint cannot become scheduling or compiler authority.
-   Nested response types are checked before descriptor normalization; malformed shapes consume
-   bounded repair opportunities rather than escaping as incidental Python type errors.
-7. Cache only a complete validated final without abstentions. Recognized response/provider/
-   timeout failures consume the finite budget and yield named exhaustion; unexpected
-   application/integrity errors propagate.
+   Verify bytes, withhold sensitive content, and reject nonprogressing or unsupported requests.
+6. Validate `final` recipes or explicit abstentions against cataloged units and image/command
+   policy (`proposal_bounds.max_proposals = 4096`). Merge validated recipes, record contradictions
+   and omissions, and recompile the whole graph; a model hint cannot become scheduling or compiler
+   authority. Nested response types are checked before descriptor normalization; malformed shapes
+   consume bounded repair opportunities rather than escaping as incidental Python type errors.
+7. Persist validated proposals to `PLANNING_FEEDBACK_CACHE` (`out/planning_feedback_cache/`,
+   `appsec-review/target-analysis-proposal/3`) only when complete without abstentions. Recognized
+   response/provider/timeout failures consume the finite budget and yield named exhaustion;
+   unexpected application/integrity errors propagate.
 
 ### `plan_acceptance`
 
-1. Validate source identity, exact scanner scopes, mandatory baseline accounting, accepted
-   components/history paths, one action per build unit and unmodified descriptor facts.
+1. Validate source identity, exact scanner scopes, mandatory baseline accounting, cataloged
+   components/history paths, one action per build unit, and unmodified descriptor facts.
 2. Validate every recipe, reject inferred Unity recipes, and reproduce the graph from the
-   whole accepted declaration set. Reject foreign identities or a different graph.
-3. Write `accepted-analysis-plan.json`; index components, selections, build actions and
-   source-backed topology facts in the `target-analysis-plan` shard of `analysis`.
-4. Verify the composed manifest and publish counts, gaps, plan identity and topology identity.
-   Preserve unrelated upstream shards; an invalid index or plan prevents accepted publication.
+   whole cataloged declaration set. Reject foreign identities or a different graph.
+3. Write `accepted-analysis-plan.json` under `ANALYSIS_PLAN_DOCUMENTS`
+   (`out/analysis_plan_documents/`, `appsec-review/target-analysis-plan/1`) and index components,
+   selections, build actions, and source-backed topology facts in `ANALYSIS_PLAN`
+   (`out/analysis_plan/*.sqlite`, `appsec-review/retrieval-index/2`).
+4. Seal `jobs/job_target_analysis_plan/default/attempt_<NNNN>/` read-only (`chmod a-w`), write
+   compact `<16 KB` `status.json` (`appsec-review/instance-status/1`) plus streaming `gaps.jsonl`
+   (`appsec-review/producer-gap/1`), and atomically flip `current -> attempt_<NNNN>`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  catalog["catalog_documents"] --> job["job_target_analysis_plan"]
-  history["history_documents"] --> load["catalog_summary.load_accepted_catalog"]
-  environment["build_environment"] --> load
+  catalog["job_target_catalog/*/current/out/catalog_documents"] --> job["job_target_analysis_plan"]
+  history["job_source_history_analysis/*/current/out/history_documents"] --> load["catalog_summary.load_accepted_catalog"]
+  environment["job_build_environment_analysis/*/current/out/build_environment"] --> load
   job --> load
   load --> summary["catalog_summary.summarize_components"]
   summary --> rules["analysis_decisions.apply_deterministic_rules"]
   rules --> resolve["analysis_decisions.resolve_ambiguity"]
-  feedback["bounded_feedback + planning_feedback_cache"] <--> resolve
+  feedback["bounded_feedback + out/planning_feedback_cache"] <--> resolve
   resolve --> validate["plan_acceptance.validate_plan"]
   validate --> index["plan_acceptance.index_plan"]
-  index --> output["analysis_plan + analysis_plan_documents"]
-  feedback -. "bounds / abstention / invalid response" .-> gaps["coverage_gaps"]
+  index --> output["current/out/analysis_plan + analysis_plan_documents"]
+  feedback -. "bounds / abstention / invalid response" .-> gaps["gaps.jsonl"]
   rules -. "unresolved topology" .-> gaps
 ```
 
 ## Gaps
 
-This pinned job returns legacy strings in unit `gaps`; canonical outcomes convert them to
-`producer_reported_gap`, `retryable=False`. They are not dedicated registered codes named
-after feedback errors, and false is not an advisory waiver.
+Unit gap strings are streamed as `appsec-review/producer-gap/1` records to `gaps.jsonl`
+(`producer_reported_gap`, `retryable=False`); false is not an advisory waiver.
 
 | Where | Causes retained in the plan or unit |
 | --- | --- |
 | Summary/deterministic rules | Summary truncation, inherited catalog omissions, disabled Swift, unavailable/stale history context, missing recognized build systems or compile databases, and the distinction between descriptor targets and compiled link outputs. |
-| Environment/topology compilation | Partial/unavailable environment context; compiler-produced graph reasons for unsupported/unresolved ownership/products, cycles, dynamic declarations and incomplete dependency discovery. |
-| Ambiguity resolution | Disabled/unavailable model, omitted bounded scopes, explicit model abstentions and bounded-feedback exhaustion. |
-| `bounded_feedback` | Internal deadline, request/response byte bounds, call/evidence-round exhaustion, timeout/provider/output/schema errors, sensitive output rejection, invalid/out-of-scope/hash-mismatched evidence requests, repeated requests, document/additive byte bounds, unsupported encoding and sensitive evidence withheld. |
+| Environment/topology compilation | Partial/unavailable environment context; compiler-produced graph reasons for unsupported/unresolved ownership/products, cycles, dynamic declarations, and incomplete dependency discovery. |
+| Ambiguity resolution | Disabled/unavailable model, omitted bounded scopes, explicit model abstentions, and bounded-feedback exhaustion. |
+| `bounded_feedback` | Internal deadline, request/response byte bounds, call/evidence-round exhaustion, timeout/provider/output/schema errors, sensitive output rejection, invalid/out-of-scope/hash-mismatched evidence requests, repeated requests, document/additive byte bounds, unsupported encoding, and sensitive evidence withheld. |
 
-These are coverage reasons; a malformed cache, changed accepted evidence, escaped path,
-invalid mandatory coverage or graph that fails reproduction raises instead of becoming a
-safe fallback. Unexpected provider/application errors and external cancellation are not a
-successful bounded exhaustion. A walk must establish every cause against source and its
-approved expected-gaps list; deterministic unknowns still have a review cost.
-Canonical outcome semantics are in [job interchange](../architecture/job-interchange.md).
+Malformed cache data, changed upstream evidence, escaped paths, invalid mandatory coverage, or a
+graph that fails reproduction raises before `current` moves instead of becoming a safe fallback.
+Unexpected provider/application errors and external cancellation are not a successful bounded
+exhaustion. A walk must establish every cause against source and its approved expected-gaps list;
+deterministic unknowns still have a review cost. See
+[job interchange](../architecture/job-interchange.md).
 
 ## Acceptance
 
-1. **A. Inputs:** Match catalog, history and environment read receipts to admitted handoff pins.
-   Verify summary provenance, environment mode/reference and every additional evidence hash.
+1. **A. Inputs:** Match resolved `jobs/<upstream>/*/current/out/<artifact>/` catalog, history, and
+   environment digests to `status.json` and `accepted-analysis-plan.json`. Verify summary
+   provenance, environment mode/reference, and every additional evidence hash.
 2. **B. Independent comparison:** Compare the plan's build-unit IDs/count against catalog
-   descriptors, scanner scopes against independent applicability checks and graph edges
-   against source declaration lines. Reproduce the deterministic graph from its evidence
-   bundle; inspect selected recipe cwd/inputs/outputs without executing them.
-3. **C. Gaps:** Group verified outcomes and inspect topology/feedback reasons, omitted scopes,
-   null recipes and abstentions. A model-disabled run is not complete recipe coverage.
-   Stop for any cause not authorized by the walk.
+   descriptors, scanner scopes against independent applicability checks, and graph edges against
+   source declaration lines. Reproduce the deterministic graph from its evidence bundle; inspect
+   selected recipe cwd/inputs/outputs without executing them.
+3. **C. Gaps:** Group `gaps.jsonl` records and inspect topology/feedback reasons, omitted scopes,
+   null recipes, and abstentions. A model-disabled run is not complete recipe coverage. Stop for
+   any cause not authorized by the walk.
 4. **D. Baseline:** After those checks, use `stepwise.py accept`; record corpus namespace and
-   saved baseline of scoped units, selections, graph identity, recipe dispositions and gaps.
+   saved baseline of scoped units, selections, graph identity, recipe dispositions, and gaps.
 
 ## Resume and invalidation
 
-Whole-job admission binds accepted catalog/history/environment handoffs, target, configuration (up
-to compatible `[operational.*]` tuning), dataset contract, and implementation/schema/validation
-identities, additionally comparing current environment availability with the stored plan; any
-failed, invalidated, or forced job re-executes planning and indexing as a whole in a fresh
-`attempts/<attempt_id>/` workspace without salvaging partial or failed `bounded_feedback` unit
-conversations across attempts. Within an attempt, complete `bounded_feedback` verification binds
-request/allowlists, accepted units, source, guidance/model identity, evidence bundle, environment,
-profiles, rules, feedback limits and call timeout, revalidating evidence, scopes, redaction and
-proposal; the analysis shard binds the accepted plan artifact plus parser/normalizer/mapping
-identities. See [Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability),
-[job-local operational tuning](job-tuning.md) and [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_analysis_plan).
+Instances write to `jobs/job_target_analysis_plan/default/attempt_<NNNN>/out/` and atomically flip
+`current -> attempt_<NNNN>` once sealed read-only (`chmod a-w`). Reruns reuse `current` when
+upstream `*/current` targets, environment availability, and configuration match; failed or
+invalidated reruns execute in a fresh `attempt_<NNNN>` directory without salvaging partial
+`bounded_feedback` conversations across attempts. Running
+`--restart-from-job job_target_analysis_plan` (or any upstream producer) topologically unlinks
+`current` on `job_target_analysis_plan` and its transitive descendants (`job_project_build`,
+`job_language_build`, `job_codeql_analysis`, `job_security_tagging`, etc.) while keeping historical
+`attempt_<NNNN>` directories and upstream `*/current` intact. Within an attempt, `ANALYSIS_PLAN`
+SQLite shard fingerprints bind `accepted-analysis-plan.json` plus parser/normalizer/mapping
+identities. See [jobs and runtime](../architecture/jobs-and-runtime.md),
+[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
+[target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_analysis_plan).
+
 ## Model usage
 
 `build_planning` selects the [DevOps persona](../generated/guidance.md#personas-devops_engineer)

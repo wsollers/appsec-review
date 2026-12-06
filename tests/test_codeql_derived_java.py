@@ -214,7 +214,8 @@ class StopAfterResolution(Exception):
 def java_unit(shipped, tmp_path, policy):
     events = Events()
     job = SimpleNamespace(events=events, repository_root=ROOT, metadata_root=tmp_path / "metadata",
-                          run_root=tmp_path / "run", config=SimpleNamespace(
+                          run_root=tmp_path / "run", attempt_root=tmp_path / "run" / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001",
+                          config=SimpleNamespace(
                               typed_settings=codeql_settings(shipped, policy)),
                           review_policy=shipped.review_policy)
     return SimpleNamespace(unit_id="codeql-java-fixture", job=job), events
@@ -247,9 +248,11 @@ def test_database_job_derives_runtime_on_the_receipt_image(monkeypatch, shipped,
 
     [(request, derived)] = resolved
     # A customized project image is derived and unsigned; its pinned base carries the signature.
-    assert request == {"build_image_tag": image["image_tag"], "build_image_id": image["image_id"],
-                       "runtime_user": image["user"], "scope_id": scope.scope_id,
-                       "build_image_derived_from": image["base_image_id"] if customized else None}
+    assert {k: v for k, v in request.items() if k != "build_image_metadata"} == {
+        "build_image_tag": image["image_tag"], "build_image_id": image["image_id"],
+        "runtime_user": image["user"], "scope_id": scope.scope_id,
+        "build_image_derived_from": image["base_image_id"] if customized else None}
+    assert isinstance(request["build_image_metadata"], dict)
     identity = resolver(shipped, "derive", tmp_path).declared_identity(
         build_image_id=image["image_id"], runtime_user=image["user"])
     assert (derived.schema, derived.identity, derived.preinstalled) == (runtime.IMAGE_SCHEMA, identity, False)

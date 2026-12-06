@@ -49,6 +49,7 @@ SECTIONS = (
     "Functional system pieces",
     "Candidate threats",
     "STRIDE threat catalog",
+    "Scoped control assessments",
     "Unknowns",
     "Gaps",
 )

@@ -21,6 +21,7 @@ from appsec_review.container_runtime.executor import (
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
 from appsec_review.debug_symbols._container_export import ARGUMENTS
 from appsec_review.debug_symbols.contract import SymbolIntegrityError
+from appsec_review.jobs.artifacts import DEBUG_READER_EXECUTIONS
 from appsec_review.jobs.job_review_intake.job import resolved_configuration
 from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.shared import safe_path
@@ -87,6 +88,21 @@ def execution_plan(repository_root: Path, run_root: Path) -> dict[str, Any]:
             "fallback": {"image_id": tool.expected_image_id, "user": tool.user}}
 
 
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
 class ContainerExporter:
     def __init__(self, unit: UnitContext, plan: Mapping[str, Any],
                  build_image: Mapping[str, Any] | None, key: str, *,
@@ -107,7 +123,16 @@ class ContainerExporter:
             if not self.launcher.is_file() or self.launcher.read_bytes() != self.payload:
                 atomic_bytes(self.launcher, self.payload)
                 self.launcher.chmod(0o444)
-        self.scratch = unit.job.attempt_root / "artifacts" / "debug-symbols" / "executions" / key
+        produces = getattr(unit.job, "produces", ()) or ()
+        job_id = getattr(getattr(unit.job, "config", None), "job_id", None)
+        if DEBUG_READER_EXECUTIONS in produces or (not produces and job_id == DEBUG_READER_EXECUTIONS.job):
+            self.scratch = _job_output_dir(unit.job, DEBUG_READER_EXECUTIONS) / key
+        else:
+            attempt_root = getattr(unit.job, "attempt_root", None)
+            if not isinstance(attempt_root, Path):
+                attempt_id = str(getattr(unit.job, "attempt_id", None) or "attempt_0001")
+                attempt_root = Path(unit.job.run_root) / "jobs" / str(job_id or "job_debug_symbol_indexing") / "default" / attempt_id
+            self.scratch = attempt_root / "artifacts" / "debug-symbols" / "executions" / key
         self.factory = executor_factory or ContainerExecutor
         self.attempts: list[dict[str, Any]] = []
         self.identity = ""

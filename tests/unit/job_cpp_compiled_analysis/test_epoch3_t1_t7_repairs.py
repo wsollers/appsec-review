@@ -284,13 +284,20 @@ def test_t5_ensure_retained_project_image_rematerializes_after_epoch_cleanup_and
 
 def test_t5_prior_attempt_sysroot_reused_only_when_language_build_handoff_matches(tmp_path: Path) -> None:
     run_root = tmp_path / "run"
-    prior_sysroot = run_root / "data" / "cpp" / "attempts" / "attempt_0003" / "projects" / "unit-1" / "sysroot"
+    prior_dir = run_root / "jobs" / "job_cpp_compiled_analysis" / "default" / "attempt_0003"
+    prior_sysroot = prior_dir / "out" / "cpp_case_material" / "unit-1" / "sysroot"
     (prior_sysroot / "usr" / "include" / "curl").mkdir(parents=True)
     (prior_sysroot / "usr" / "include" / "curl" / "curl.h").write_text("/* curl */\n", encoding="utf-8")
-    prior_claim = run_root / "data" / "jobs" / "job_cpp_compiled_analysis" / "attempts" / "attempt_0003" / "claim.json"
-    atomic_json(prior_claim, {"consumable_handoffs": {"job_language_build": "f" * 64}})
+    prior_plan = prior_dir / "out" / "cpp_plan_and_summary" / "accepted-cpp-plan.json"
+    atomic_json(
+        prior_plan,
+        {"actions": [{"project_key": "unit-1", "language_build_handoff_sha256": "f" * 64}]},
+    )
 
-    cur_case = run_root / "data" / "cpp" / "attempts" / "attempt_0004" / "projects" / "unit-1"
+    cur_case = (
+        run_root / "jobs" / "job_cpp_compiled_analysis" / "default" / "attempt_0004"
+        / "out" / "cpp_case_material" / "unit-1"
+    )
     cur_case.mkdir(parents=True)
     # Mismatched handoff rejected.
     assert cpp_job._reuse_prior_attempt_sysroot(

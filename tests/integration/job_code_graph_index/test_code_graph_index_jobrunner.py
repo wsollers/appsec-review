@@ -18,8 +18,8 @@ from appsec_review.indexing import matrix
 from appsec_review.indexing.inventory import InventoryInputs, build_inventory
 from appsec_review.indexing.store import ShardSet, accepted_handoff
 from appsec_review.jobs.job_code_graph_index import JOB_ID, build_job
-from appsec_review.jobs.job_code_graph_index.datasets import CONSUMES, DATASETS
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS as CODEQL_DATASETS
+from appsec_review.jobs.job_code_graph_index.job import CONSUMES, PRODUCES
+from appsec_review.jobs.job_codeql_analysis.job import PRODUCES as CODEQL_PRODUCES
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
@@ -38,8 +38,21 @@ UNAVAILABLE_SCOPES = (FAILED, GO)
 
 
 def _run(staged: Staged, job=None) -> dict[str, Any]:
+    from appsec_review.storage import atomic_json
     outcome = JobRunner(staged.config).run(job or build_job(), run_id=staged.run_id, target_root=staged.target,
                                            source_fingerprint=SNAPSHOT)
+    accepted = accepted_handoff(staged.run_root, JOB_ID)
+    manifest_ref = _outputs(outcome)["acceptance.publish_handoff"]["index_manifest"]
+    if accepted is not None:
+        atomic_json(staged.run_root / "data" / "indices" / "accepted.json", {
+            "schema": "appsec-review/accepted-index-set/1",
+            "run_id": staged.run_id,
+            "target_snapshot": SNAPSHOT,
+            "handoff_path": accepted.path,
+            "handoff_sha256": accepted.sha256,
+            "manifest_path": manifest_ref["path"],
+            "manifest_sha256": manifest_ref["sha256"],
+        })
     return dict(outcome)
 
 
@@ -83,22 +96,63 @@ def published(staged: Staged) -> tuple[Staged, dict[str, Any]]:
 
 
 def test_graph_reads_export_reference_published_by_real_job_runner(staged):
+    import shutil
     from appsec_review.jobs.job_code_graph_index.scopes import load_codeql_inputs
 
-    accepted = accepted_handoff(staged.run_root, "job_codeql_analysis")
-    result = json.loads((staged.run_root / accepted.handoff["resolving_paths"]["result"]).read_bytes())
-    units = tuple(Unit(unit_id, lambda unit, output=output: output)
-                  for unit_id, output in result["outputs"].items())
-    job = Job("job_codeql_analysis", "codeql_analysis", UnitExecutor(units).execute, units=units)
+    prior_accepted = accepted_handoff(staged.run_root, "job_codeql_analysis")
+    prior_attempt = staged.run_root / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001"
+    result = json.loads((staged.run_root / prior_accepted.handoff["resolving_paths"]["result"]).read_bytes())
+    unit_items = list(result["outputs"].items())
+
+    def _rewrite_refs(node, attempt_id: str):
+        if isinstance(node, dict):
+            updated = {k: _rewrite_refs(v, attempt_id) for k, v in node.items()}
+            if "path" in updated and isinstance(updated["path"], str) and "attempt_0001/" in updated["path"]:
+                rel = updated["path"].replace("attempt_0001/", f"{attempt_id}/")
+                updated["path"] = rel
+                candidate = staged.run_root / rel
+                if candidate.is_file() and "sha256" in updated:
+                    updated["sha256"] = file_sha256(candidate)
+                    if "size_bytes" in updated:
+                        updated["size_bytes"] = candidate.stat().st_size
+            return updated
+        if isinstance(node, list):
+            return [_rewrite_refs(v, attempt_id) for v in node]
+        return node
+
+    def _make_handler(idx: int, raw_output: dict[str, Any]):
+        def _handler(unit):
+            attempt_id = unit.job.attempt_id
+            if idx == 0:
+                dst_out = unit.job.attempt_root / "out"
+                if dst_out.exists():
+                    shutil.rmtree(dst_out)
+                shutil.copytree(prior_attempt / "out", dst_out)
+                # Update JSON files inside out/ whose embedded paths reference attempt_0001
+                for _ in range(2):
+                    for json_file in sorted(dst_out.rglob("*.json")):
+                        doc = json.loads(json_file.read_text(encoding="utf-8"))
+                        rewritten = _rewrite_refs(doc, attempt_id)
+                        if rewritten != doc:
+                            json_file.write_text(json.dumps(rewritten, indent=2, sort_keys=True), encoding="utf-8")
+            return _rewrite_refs(raw_output, attempt_id)
+        return _handler
+
+    units = tuple(Unit(unit_id, _make_handler(idx, output)) for idx, (unit_id, output) in enumerate(unit_items))
+    job = Job("job_codeql_analysis", "codeql_analysis", UnitExecutor(units).execute,
+              units=units, produces=CODEQL_PRODUCES)
     outcome = JobRunner(staged.config).run(
         job, run_id=staged.run_id, target_root=staged.target, source_fingerprint=SNAPSHOT)
 
-    reference = outcome["handoff"]["outputs"]["execution.scopes"]["graph_export_artifact"]
+    republished = accepted_handoff(staged.run_root, "job_codeql_analysis")
+    assert republished is not None
+    reference = outcome["result"]["outputs"]["execution.scopes"]["graph_export_artifact"]
     assert any(item["path"] == reference["path"] and item["sha256"] == reference["sha256"]
-               for item in outcome["handoff"]["artifacts"])
+               for item in republished.handoff["artifacts"])
     inputs = load_codeql_inputs(staged.run_root, SNAPSHOT)
     assert {scope["scope_id"] for scope in inputs["scopes"]} == {SYNTHETIC, NATIVE, FAILED, GO}
-    assert inputs["handoff"]["sha256"] == outcome["handoff_sha256"]
+    assert inputs["handoff"]["path"] == republished.path
+    assert inputs["handoff"]["sha256"] == file_sha256(staged.run_root / republished.path)
 
 
 def test_catalog_release_changes_graph_scope_identity_without_changing_database(published):
@@ -267,11 +321,12 @@ def test_a_catalog_declaration_other_than_the_frozen_release_fails_the_load_unit
     changed = replace(load_catalog(), release_id="different-release")
     monkeypatch.setattr("appsec_review.jobs.job_code_graph_index.job.load_catalog",
                         lambda *args, **kwargs: changed)
-    with pytest.raises(RuntimeError, match="partial failure"):
+    with pytest.raises(RuntimeError, match="partial failure") as exc_info:
         _run(staged, build_job(catalog_path=_changed_catalog(tmp_path)))
-    attempt = next((staged.run_root / "data" / "jobs" / JOB_ID / "attempts").iterdir())
-    status = json.loads((attempt / "steps" / "load" / "tasks" / "accepted_inputs" / "status.json").read_text())
-    assert status["status"] == "FAILED" and status["error"]["type"] == "IntegrityError"
+    assert type(exc_info.value.__cause__).__name__ == "IntegrityError"
+    attempt = staged.run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
+    status = json.loads((attempt / "status.json").read_text(encoding="utf-8"))
+    assert status["terminal_status"] == "FAILED"
     assert accepted_handoff(staged.run_root, JOB_ID) is None
 
 
@@ -359,20 +414,21 @@ def test_dataset_declarations_pass_the_inventory_audit_including_unavailable_sha
                 "job_codeql_analysis": accepted_handoff(staged.run_root, "job_codeql_analysis")}
     inventory = build_inventory(InventoryInputs(
         run_root=staged.run_root, run_id=staged.run_id, target_snapshot=SNAPSHOT, job_steps=steps,
-        declarations={JOB_ID: DATASETS, "job_codeql_analysis": CODEQL_DATASETS},
-        consumes={JOB_ID: CONSUMES}, handoffs=handoffs, unit_statuses={}, shards=graph))
+        artifacts={JOB_ID: PRODUCES, "job_codeql_analysis": CODEQL_PRODUCES},
+        consumes={JOB_ID: tuple(sorted({art.job for art in CONSUMES}))},
+        handoffs=handoffs, unit_statuses={}, shards=graph))
     violations = [item for item in inventory["audit"]["violations"]
                   if item["job_id"] == JOB_ID or "code-graph" in item["subject"] or JOB_ID in item["subject"]]
     assert violations == []
     rows = [row for row in inventory["rows"] if row["job_id"] == JOB_ID]
-    facts = {row["scope"]: row["disposition"] for row in rows if row["output_kind"] == "code_graph_facts"}
+    facts = {row["scope"]: row["disposition"] for row in rows if row["output_kind"] == "index_graph"}
     assert len(facts) == 32
     assert {facts[f"graph-{scope}-{family}"] for scope in UNAVAILABLE_SCOPES for family in FAMILIES} == {"unavailable"}
     assert {facts[f"graph-{NATIVE}-{family}"] for family in FAMILIES} == {"indexed"}
-    kinds = {row["output_kind"]: row["disposition"] for row in rows if row["output_kind"].startswith("code_graph_")
-             and row["output_kind"] != "code_graph_facts"}
-    assert kinds == {"code_graph_stages": "artifact_only", "code_graph_checkpoints": "artifact_only",
-                     "code_graph_summary": "artifact_only", "code_graph_scorecard": "artifact_only"}
+    kinds = {row["output_kind"]: row["disposition"] for row in rows if row["output_kind"].startswith("code_graph_")}
+    assert kinds == {"code_graph_facts": "artifact_only", "code_graph_stages": "artifact_only",
+                     "code_graph_checkpoints": "artifact_only", "code_graph_summary": "artifact_only",
+                     "code_graph_scorecard": "artifact_only"}
 
 
 def test_dagster_ops_and_wave_dependencies_match_the_configured_topology() -> None:

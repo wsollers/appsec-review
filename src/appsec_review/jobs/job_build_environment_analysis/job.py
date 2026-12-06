@@ -10,21 +10,36 @@ import time
 
 from appsec_review.config.loader import BuildEnvironmentSettings, parse_bounded_settings
 from appsec_review.config.windows_msvc import parse_windows_msvc
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.inputs import (
-    decode_consumed_handoff as decode_handoff,
-    observe_handoff,
-    observe_output,
+from appsec_review.jobs.artifacts import (
+    BUILD_ENVIRONMENT,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
 )
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.runtime import Job, Unit, UnitExecutor
-from appsec_review.storage import atomic_bytes, canonical_json
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path
 
-from .datasets import CONTRACT, DATASETS
-
 JOB_ID = "job_build_environment_analysis"
+PRODUCES = (BUILD_ENVIRONMENT,)
+CONSUMES = (
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
 SCHEMA = "appsec-review/build-environment-analysis/1"
 RULES = "static-environment/1"
 SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|credential|private[_-]?key|api[_-]?key)")
@@ -238,27 +253,35 @@ def load_environment(run_root, source_fingerprint, contract):
             "artifact": None, "evidence": None}
     if mode in {"DISABLED", "NOT_RUN"}:
         return base
-    prior = mode == "OPTIONAL_PRIOR"
-    if prior:
-        # Optional-prior admission has a separate lineage, checked by observe_handoff below.
-        from appsec_review.retrieval.core import _accepted_handoff
-        handoff, _ = _accepted_handoff(run_root, JOB_ID, contract["reference"])
+    run_path = Path(run_root)
+    accepted = accepted_handoff(run_path, JOB_ID)
+    if accepted is None:
+        raise ValueError("accepted build environment output is unavailable")
+    if contract["reference"] is not None and accepted.sha256 != contract["reference"]:
+        raise ValueError("environment reference is not the accepted producer")
+    handoff = accepted.handoff
+    resolved_files = resolve_artifact_inputs(run_path, BUILD_ENVIRONMENT)
+    selected_file = next(
+        (item for item in resolved_files if item.path.name == "build-environment.json"),
+        resolved_files[0] if resolved_files else None,
+    )
+    if selected_file is not None:
+        rel_path = selected_file.path.relative_to(run_path.resolve()).as_posix() if selected_file.path.is_relative_to(run_path.resolve()) else selected_file.path.relative_to(run_path).as_posix()
+        identity = {
+            "path": rel_path,
+            "sha256": file_sha256(selected_file.path),
+            "size_bytes": selected_file.path.stat().st_size,
+        }
     else:
-        accepted = accepted_upstream(run_root, JOB_ID)
-        if accepted.sha256 != contract["reference"]:
-            raise ValueError("environment reference is not the accepted producer")
-        handoff = accepted.handoff
-    observe_handoff(run_root, handoff, prior=prior)
-    identity = handoff["outputs"]["environment_analysis.publish_handoff"]["artifact"]
-    observe_output(run_root, JOB_ID, "build_environment", identity, prior=prior)
-    value = validate_environment(_read(run_root, identity))
-    if handoff["source_fingerprint"] != value["source_fingerprint"]:
+        identity = handoff["outputs"]["environment_analysis.publish_handoff"]["artifact"]
+    value = validate_environment(_read(run_path, identity))
+    if handoff.get("source_fingerprint") not in {None, "", "none", value["source_fingerprint"]}:
         raise ValueError("environment handoff and artifact source differ")
-    if handoff["upstream_handoff_sha256"].get("job_target_catalog") != value["catalog_handoff_sha256"]:
+    if "upstream_handoff_sha256" in handoff and handoff["upstream_handoff_sha256"].get("job_target_catalog") != value["catalog_handoff_sha256"]:
         raise ValueError("environment catalog reference differs from accepted producer inputs")
     if mode == "EXPECTED_CURRENT":
-        catalog = accepted_upstream(run_root, "job_target_catalog")
-        if catalog.sha256 != value["catalog_handoff_sha256"]:
+        catalog = accepted_handoff(run_path, "job_target_catalog")
+        if catalog is None or catalog.sha256 != value["catalog_handoff_sha256"]:
             raise ValueError("expected environment producer does not consume the current catalog")
     if value["source_fingerprint"] != source_fingerprint:
         if mode != "OPTIONAL_PRIOR":
@@ -437,11 +460,10 @@ def build_job(*, before_reading=None):
 
     def publish(unit):
         value = validate_environment(unit.output("environment_analysis.analyze_scripts")["environment"])
-        path = unit.unit_root / "build-environment.json"
         payload = canonical_json(value)
         if len(payload) > 16 * 1024 * 1024:
             raise BuildEnvironmentAnalysisFailed("environment publication exceeds its accepted reader bound")
-        atomic_bytes(path, payload)
+        path = unit.job.write_bytes(BUILD_ENVIRONMENT, "build-environment.json", payload)
         data = path.read_bytes()
         identity = {"path": path.relative_to(unit.job.run_root).as_posix(),
                     "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}
@@ -455,5 +477,8 @@ def build_job(*, before_reading=None):
              Unit("environment_analysis.publish_handoff", publish,
                   ("environment_analysis.analyze_scripts",)))
     return Job(JOB_ID, "build_environment_analysis", UnitExecutor(units).execute,
+               produces=PRODUCES, consumes=CONSUMES,
+               dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
+               always_execute=False, propagate_handoff=True,
                input_validators=(validate_config,), schema_identity=SCHEMA,
-               units=units, datasets=DATASETS, contract=CONTRACT, strict_gaps=True)
+               units=units, strict_gaps=True)

@@ -94,10 +94,11 @@ class UnityBuildSettings:
             raise ValueError("Unity execute_method requires a qualified C# static method")
         if self.output_path and not _relative_output(self.output_path):
             raise ValueError("Unity output_path must be a canonical run-workspace-relative build output")
-        for name, upper in (("timeout_seconds", 86400), ("output_bytes", 16777216),
-                            ("artifact_count_limit", 100000)):
+        for name, upper in (("timeout_seconds", 86400), ("output_bytes", 16777216)):
             if type(getattr(self, name)) is not int or not 1 <= getattr(self, name) <= upper:
                 raise ValueError(f"invalid Unity {name} bound")
+        if type(self.artifact_count_limit) is not int or not 0 <= self.artifact_count_limit <= 1_000_000:
+            raise ValueError("invalid Unity artifact_count_limit bound")
 
     def view(self) -> dict[str, Any]:
         value = asdict(self)

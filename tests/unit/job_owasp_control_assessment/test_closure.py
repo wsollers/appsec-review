@@ -14,14 +14,19 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.interchange import ProducerStatus, validate_unit_output
 from appsec_review.jobs.job_owasp_control_assessment import build_job
 from appsec_review.storage import canonical_json
-from tests.test_owasp_assessment_job import (
-    ScriptedAssessment, accepted_fixture, execute,
-)
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.storage import atomic_json
 from tests.test_owasp_downstream import (
-    _fixture, _publish, _record, _references, project_and_assemble,
+    _fixture, _record, _references,
+)
+from tests.unit.job_owasp_control_assessment.support import (
+    project_and_assemble,
+    publish_owasp_records as _publish,
 )
 from tests.test_owasp_indexes import _accept, _publish as publish_shard
-from tests.test_owasp_assessment_job import ROOT
+from tests.unit.job_owasp_control_assessment.support import (
+    ROOT, ScriptedAssessment, _publish_accepted_handoff, accepted_fixture, context_for, execute, publication_scope,
+)
 
 
 @pytest.mark.parametrize("filters", [
@@ -72,8 +77,9 @@ def test_strict_control_gaps_survive_accepted_publication(tmp_path):
     report = json.loads((fixture.run_root / result["artifact"]["path"]).read_text())
     assert {gap["reason"] for gap in result["gaps"]} == set(report["gaps"])
     assert result["gap_count"] == len(result["gaps"])
-    pointer = json.loads((fixture.run_root / "data/jobs/job_owasp_control_assessment/latest.json").read_text())
-    handoff = json.loads((fixture.run_root / pointer["handoff_path"]).read_text())
+    accepted = accepted_handoff(fixture.run_root, "job_owasp_control_assessment")
+    assert accepted is not None
+    handoff = accepted.handoff
     assert handoff["outputs"]["publication.publish_handoff"]["gaps"] == result["gaps"]
 
 
@@ -178,8 +184,7 @@ def test_unassessed_coverage_is_not_projected_or_attached_to_unrelated_sources(t
 
 def test_whole_job_retry_isolates_receipts_and_shards_by_attempt(tmp_path, monkeypatch):
     import appsec_review.jobs.job_owasp_control_assessment.job as owasp_job
-    from appsec_review.runtime.runner import publication_scope
-    from tests.test_owasp_assessment_job import _publish_accepted_handoff, atomic_json, context_for
+    # Uses publication_scope, _publish_accepted_handoff, atomic_json, context_for from support
 
     fixture = accepted_fixture(tmp_path)
     orig_artifact = owasp_job._artifact

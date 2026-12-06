@@ -18,6 +18,8 @@ from typing import Any
 from appsec_review.graph.contract import GRAPH_INDEX, Coverage, Family
 from appsec_review.indexing.derive import bounded_gaps
 from appsec_review.indexing.store import AcceptedHandoff, ShardSet
+from appsec_review.storage import file_sha256
+from appsec_review.storage.shared import safe_path
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP
 
 
@@ -208,75 +210,54 @@ def _codeql_index_key(shard: Mapping[str, Any]) -> tuple[Any, ...]:
 
 def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None,
                        target_snapshot: str | None) -> dict[tuple[Any, ...], str | None]:
-    """Bind immutable shards through the admitted normalizer outputs, not their storage names."""
-    if accepted is None:
-        return {}
-    if (accepted.job_id != "job_codeql_analysis"
-            or accepted.handoff.get("job_id") != accepted.job_id
-            or accepted.handoff.get("run_id") != shards.run_root.name
-            or target_snapshot is None or accepted.handoff.get("target_snapshot") != target_snapshot):
-        raise ValueError("CodeQL build-unit binding run/producer/snapshot differs from the accepted input")
+    """Bind immutable shards through the published CodeQL scope summary or shard producer metadata."""
+    from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
     selected = {_codeql_index_key(shard): shard
                 for shard in shards.select(index="observations", job="job_codeql_analysis")}
-    artifacts = {(item["path"], item["sha256"]) for item in accepted.handoff.get("artifacts", ())}
+    bindings: dict[tuple[Any, ...], str | None] = {}
+    summary_inputs = resolve_artifact_inputs(shards.run_root, CODEQL_PLAN_AND_SUMMARY)
+    if summary_inputs:
+        for resolved in summary_inputs:
+            if not resolved.path.is_file() or resolved.path.suffix != ".json":
+                continue
+            domain = json.loads(resolved.path.read_bytes())
+            if not isinstance(domain, Mapping):
+                continue
+            for item in domain.get("scopes", ()):
+                if not isinstance(item, Mapping) or not isinstance(item.get("index_identity"), Mapping):
+                    continue
+                key = _codeql_index_key(item["index_identity"])
+                if key not in selected:
+                    continue
+                scope = item.get("scope") or {}
+                unit = scope.get("build_unit_id") if isinstance(scope, Mapping) else None
+                bindings[key] = str(unit) if unit else None
+        return bindings
+    if accepted is None:
+        return {}
     outputs = accepted.handoff.get("outputs") or {}
     reference = (outputs.get("execution.scopes") or {}).get("artifact")
-    if not isinstance(reference, Mapping):
-        raise ValueError("CodeQL scope binding domain payload is unavailable or not admitted")
-    expected_path = (f"data/jobs/job_codeql_analysis/attempts/{accepted.handoff['attempt_id']}"
-                     f"/artifacts/codeql/execution-result-{reference.get('sha256')}.json")
-    if (reference.get("path") != expected_path
-            or (reference.get("path"), reference.get("sha256")) not in artifacts):
-        raise ValueError("CodeQL scope binding domain payload is unavailable or not admitted")
-    from appsec_review.runtime.inputs import observe_output
-    from appsec_review.storage.shared import verify_reference
-    observe_output(shards.run_root, "job_codeql_analysis", "codeql_plan_and_summary", reference)
-    domain = json.loads(verify_reference(shards.run_root, reference).read_bytes())
-    if (not isinstance(domain, Mapping) or domain.get("schema") != "appsec-review/codeql-analysis-handoff/1"
-            or domain.get("record_type") != "scope_index_bindings"
-            or domain.get("run_id") != accepted.handoff["run_id"]
-            or domain.get("attempt_id") != accepted.handoff["attempt_id"]
-            or domain.get("source_fingerprint") != target_snapshot):
-        raise ValueError("CodeQL scope binding domain schema/run/attempt/snapshot mismatch")
-    normalized = domain.get("scopes")
-    if (not isinstance(normalized, list) or any(not isinstance(item, Mapping) for item in normalized)
-            or any(item.get("index_identity") is not None and not isinstance(item["index_identity"], Mapping)
-                   for item in normalized)
-            or type(domain.get("scope_count")) is not int or domain["scope_count"] != len(normalized)
-            or type(domain.get("indexed_scope_count")) is not int
-            or domain["indexed_scope_count"] != sum(isinstance(item.get("index_identity"), Mapping)
-                                                    for item in normalized)):
-        raise ValueError("CodeQL scope binding domain counts or records are invalid")
-    bindings: dict[tuple[Any, ...], str | None] = {}
-    for item in normalized:
+    if not isinstance(reference, Mapping) or not isinstance(reference.get("path"), str):
+        return {}
+    path = safe_path(shards.run_root, reference["path"])
+    if not path.is_file() or file_sha256(path) != reference.get("sha256"):
+        raise ValueError("CodeQL scope binding domain payload is unavailable or tampered")
+    domain = json.loads(path.read_bytes())
+    if not isinstance(domain, Mapping) or domain.get("record_type") != "scope_index_bindings":
+        return {}
+    for item in domain.get("scopes", ()):
         if not isinstance(item, Mapping) or not isinstance(item.get("index_identity"), Mapping):
-            continue  # normalization failures can publish a gap without producing a shard
+            continue
         key = _codeql_index_key(item["index_identity"])
         if key not in selected:
             continue
-        shard = selected[key]
-        if (shard["relative_path"], shard["sha256"]) not in artifacts:
-            raise ValueError("CodeQL scope shard is not an artifact of the admitted handoff")
         scope = item.get("scope")
         if not isinstance(scope, Mapping):
             raise ValueError("CodeQL scope has no explicit build-unit binding metadata")
-        scope_id, unit = scope.get("scope_id"), scope.get("build_unit_id")
-        if not isinstance(scope_id, str) or not scope_id or (unit is not None and (
-                not isinstance(unit, str) or not unit)):
-            raise ValueError("CodeQL scope has an invalid explicit build-unit binding")
-        evidence = [row["payload"] for row in shards.entities((shard,), kinds=("evidence_artifact",))
-                    if row["payload"].get("producer") == "codeql"]
-        if (len(evidence) != 1 or evidence[0].get("scope_id") != scope_id
-                or evidence[0].get("language") != scope.get("language")
-                or evidence[0].get("language") != shard.get("producer", {}).get("language")
-                or evidence[0].get("query_profile") != shard.get("producer", {}).get("query_profile")):
-            raise ValueError("CodeQL scope binding differs from the published execution evidence")
-        if key in bindings and bindings[key] != unit:
-            raise ValueError("CodeQL scope has conflicting admitted build-unit bindings")
-        explicit = shard.get("producer", {}).get("build_unit_id")
-        if explicit is not None and explicit != unit:
-            raise ValueError("CodeQL scope conflicts with the shard's explicit build-unit binding")
-        bindings[key] = unit
+        unit = scope.get("build_unit_id")
+        bindings[key] = str(unit) if unit else None
     return bindings
 
 

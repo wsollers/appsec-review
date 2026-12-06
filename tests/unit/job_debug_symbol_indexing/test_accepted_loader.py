@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.job_debug_symbol_indexing import job as job_module
 from appsec_review.jobs.job_debug_symbol_indexing.job import load_accepted_debug_symbols
-from appsec_review.runtime import consume
 from appsec_review.storage import atomic_json
 from tests.unit.job_debug_symbol_indexing.support import (
     ELF, accepted_inputs, artifact, build_job, catalog_shard, decide, extractor, handlers, job_context, manifest, ref,
@@ -40,7 +40,7 @@ def published(tmp_path: Path, monkeypatch):
                    "artifacts": list(state.artifacts)}
         return SimpleNamespace(handoff=handoff, sha256="5" * 64)
 
-    monkeypatch.setattr(consume, "accepted_upstream", accepted_upstream)
+    monkeypatch.setattr(job_module, "accepted_handoff", accepted_upstream)
     return state
 
 

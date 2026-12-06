@@ -486,18 +486,18 @@ def test_buildcheck_and_buildctx_error_and_edge_branches(tmp_path: Path) -> None
 def test_writer_answer_request_preserves_window_lines_and_declaration_rows_without_byte_truncation(tmp_path: Path) -> None:
     src = tmp_path / "src" / "huge.cpp"
     src.parent.mkdir(parents=True, exist_ok=True)
-    long_lines = [f"int v_{i} = /* {'x' * 250} */ {i};" for i in range(140)]
+    long_lines = [f"int v_{i} = /* {'x' * 250} */ {i};" for i in range(writer.MAX_WINDOW_LINES + 20)]
     src.write_text("\n".join(long_lines) + "\n", encoding="utf-8")
-    decls = [{"name": "Header", "doc": "y" * 4000, "idx": idx} for idx in range(10)]
+    decls = [{"name": "Header", "doc": "y" * 4000, "idx": idx} for idx in range(writer.MAX_DECLARATION_ROWS + 4)]
     reader = writer.WorkspaceReader(tmp_path, manifest_of(tmp_path), ("src",), lambda _n: decls)
     attempt = writer.Attempt(1)
 
     read_out, denial = writer._answer_request(
-        attempt, {"tool": "read_source", "parameters": {"path": "src/huge.cpp", "start_line": 1, "end_line": 120}}, reader
+        attempt, {"tool": "read_source", "parameters": {"path": "src/huge.cpp", "start_line": 1, "end_line": writer.MAX_WINDOW_LINES}}, reader
     )
     assert denial is None and read_out["status"] == "ok"
     assert read_out.get("truncated") is None
-    assert read_out["lines"] == "1-120" and len(read_out["text"]) == writer.MAX_WINDOW_LINES
+    assert read_out["lines"] == f"1-{writer.MAX_WINDOW_LINES}" and len(read_out["text"]) == writer.MAX_WINDOW_LINES
     assert len(json.dumps(read_out)) > 25_000
 
     decl_out, denial = writer._answer_request(
@@ -505,7 +505,7 @@ def test_writer_answer_request_preserves_window_lines_and_declaration_rows_witho
     )
     assert denial is None and decl_out["status"] == "ok"
     assert decl_out.get("truncated") is None
-    assert decl_out["rows"] == decls[:8]
+    assert decl_out["rows"] == decls[:writer.MAX_DECLARATION_ROWS]
 
 
 def test_policy_ast_edge_branches() -> None:

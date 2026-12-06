@@ -23,14 +23,14 @@ SII_METRICS = ("relative_churn", "revision_frequency", "author_entropy", "comple
 COMPLEXITY_METRICS = ("cyclomatic", "cognitive")
 FILTER_CATEGORIES = ("generated", "lockfile", "fixture", "documentation", "vendored")
 _INTEGERS = {
-    "history_window_months": (1, 120), "hotspot_count": (1, 100), "max_changes": (1, 200_000),
-    "bulk_change_file_threshold": (1, 100_000), "recency_half_life_days": (1, 3650), "young_line_days": (1, 3650),
-    "co_change_top_k": (1, 100), "co_change_min_support": (1, 10_000), "blame_max_files": (0, 10_000),
-    "blame_max_file_bytes": (1, 16 * 1024 * 1024), "ranking_top_n": (1, 10_000),
+    "history_window_months": (1, 120), "hotspot_count": (1, 1000), "max_changes": (1, 2_000_000),
+    "bulk_change_file_threshold": (1, 1_000_000), "recency_half_life_days": (1, 3650), "young_line_days": (1, 3650),
+    "co_change_top_k": (1, 1000), "co_change_min_support": (1, 100_000), "blame_max_files": (0, 1_000_000),
+    "blame_max_file_bytes": (1, 64 * 1024 * 1024), "ranking_top_n": (1, 100_000),
 }
 _TABLES = {"fix_on_fix", "line_history", "symbols", "sii", "filters", "git", "github", "changelog"}
 _CHANGELOG_BOUNDS = {
-    "max_files": (1, 256), "max_file_bytes": (1024, 64 * 1024 * 1024), "max_entries": (1, 1_000_000),
+    "max_files": (1, 10_000), "max_file_bytes": (1024, 64 * 1024 * 1024), "max_entries": (1, 1_000_000),
     "max_line_bytes": (64, 65_536), "max_paths_per_entry": (1, 100_000),
 }
 _LISTS = {"fix_labels", "security_labels"}
@@ -204,11 +204,11 @@ def parse_settings(settings: Mapping[str, Any]) -> HistorySettings:
         proportional_ratio=prop_ratio, min_hotspots=min_hs, max_hotspots=max_hs,
         **integers, minor_author_share=share, fix_labels=labels["fix_labels"],
         security_labels=labels["security_labels"], fix_on_fix_interval_days=interval,
-        line_history_max_files=_integer(lines["max_files"], "line_history.max_files", 0, 10_000),
-        line_history_max_file_bytes=_integer(lines["max_file_bytes"], "line_history.max_file_bytes", 1, 16 * 1024 * 1024),
+        line_history_max_files=_integer(lines["max_files"], "line_history.max_files", 0, 500_000),
+        line_history_max_file_bytes=_integer(lines["max_file_bytes"], "line_history.max_file_bytes", 1, 64 * 1024 * 1024),
         symbols_enabled=symbols["enabled"],
-        symbols_max_files=_integer(symbols["max_files"], "symbols.max_files", 0, 10_000),
-        symbols_max_file_bytes=_integer(symbols["max_file_bytes"], "symbols.max_file_bytes", 1, 16 * 1024 * 1024),
+        symbols_max_files=_integer(symbols["max_files"], "symbols.max_files", 0, 500_000),
+        symbols_max_file_bytes=_integer(symbols["max_file_bytes"], "symbols.max_file_bytes", 1, 64 * 1024 * 1024),
         symbols_max_nodes_per_file=_integer(symbols["max_nodes_per_file"], "symbols.max_nodes_per_file", 1, 500_000),
         sii=SiiSettings(parsed_weights, str(sii["complexity_metric"]), tier_1, tier_2),
         filters=FilterRules(**{name: _patterns(filters[name], f"filters.{name}") for name in (*FILTER_CATEGORIES, "test")},

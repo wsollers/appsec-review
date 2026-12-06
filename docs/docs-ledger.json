@@ -681,6 +681,14 @@
       "subsystem": "images and deployment"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/independent-review-club.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
@@ -1012,6 +1020,14 @@
       "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
+      "path": "docs/assets/control-crosswalk.svg",
+      "reason": "Preserve deterministic script-rendered architecture flow SVG asset.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
       "path": "docs/assets/dossier-samples/confirmed-finding-cover.png",
       "reason": "Preserve this synthetic rendered example as a derived review artifact, not an authored architecture source or real-run evidence.",
       "subsystem": "reporting and metrics"
@@ -1039,6 +1055,22 @@
       "path": "docs/assets/dossier-samples/poc-cover.png",
       "reason": "Preserve this synthetic rendered example as a derived review artifact, not an authored architecture source or real-run evidence.",
       "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/assets/independent-review-club-flow.svg",
+      "reason": "Preserve deterministic script-rendered architecture flow SVG asset.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/assets/review-evidence-flow.svg",
+      "reason": "Preserve deterministic script-rendered architecture flow SVG asset.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
@@ -1404,6 +1436,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/independent-review-club.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/inference-security-review.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "review inference and guidance"
@@ -1612,6 +1652,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_independent_review_club.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_inference_security_review.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "review inference and guidance"
@@ -1807,6 +1855,14 @@
       "path": "docs/operations/job_threat_model_generation.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_threat_model_report.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "reporting and metrics"
     },
     {
       "decision_record": false,
@@ -2177,6 +2233,14 @@
       "subsystem": "testing and operations"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/windows-msvc-build.md",
+      "reason": "Document private provisioning, frozen host binding, selection and acceptance for native MSVC.",
+      "subsystem": "target acquisition and build"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "operations",
@@ -2203,22 +2267,6 @@
     {
       "decision_record": true,
       "disposition": "keep",
-      "kind": "architecture",
-      "path": "docs/plans/windows-msvc-build.md",
-      "reason": "Record the isolated Windows build contract, first milestone and evidence boundaries.",
-      "subsystem": "target acquisition and build"
-    },
-    {
-      "decision_record": false,
-      "disposition": "keep",
-      "kind": "operations",
-      "path": "docs/operations/windows-msvc-build.md",
-      "reason": "Document private provisioning, frozen host binding, selection and acceptance for native MSVC.",
-      "subsystem": "target acquisition and build"
-    },
-    {
-      "decision_record": true,
-      "disposition": "keep",
       "kind": "history",
       "path": "docs/plans/job-catalog-and-interchange-audit-2026-11-07.md",
       "reason": "Preserve Job catalog, information flow, interchange JSON and raw-tool-output audit (2026-11-07) as a planning and decision record linked from the current subsystem view.",
@@ -2230,6 +2278,14 @@
       "kind": "history",
       "path": "docs/plans/native-compiler-profiles.md",
       "reason": "Preserve Native admission from builder-image compiler profiles as a planning and decision record linked from the current subsystem view.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/plans/windows-msvc-build.md",
+      "reason": "Record the isolated Windows build contract, first milestone and evidence boundaries.",
       "subsystem": "target acquisition and build"
     },
     {
@@ -2388,6 +2444,62 @@
       "decision_record": true,
       "disposition": "keep",
       "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/README.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/implementation-plan.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/operating-model.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/responses/5978c678-dd20-4b93-a255-a676b3c9b3db.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/responses/c7307fa2-86dc-4d89-bca9-68833603ad24.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/responses/d7f26908-b030-465b-ad55-8a02991dc569.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/bounded-hunt-club/responses/e42749e9-131c-45bb-9c1d-793f2105337c.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
       "path": "docs/reviews/castle-style-detector-scoring.md",
       "reason": "Preserve CASTLE-style detector scoring, negative controls and the CASTLE regression corpus as review history and retain its original decisions and verification limits.",
       "subsystem": "testing and operations"
@@ -2471,6 +2583,14 @@
       "path": "docs/reviews/fix-pair-corpus-shortlist.md",
       "reason": "Preserve T-067: ten game and engine CVE fix-pair candidates as review history and retain its original decisions and verification limits.",
       "subsystem": "testing and operations"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "review",
+      "path": "docs/reviews/independent-review-club/implementation-plan.md",
+      "reason": "Retain reconciled documentation and design/contract records at the docs-sync boundary.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": true,
@@ -2884,6 +3004,46 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/independent-review-club/blue-challenge.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/independent-review-club/handoff.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/independent-review-club/lead-reconciliation.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/independent-review-club/lead-selection.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/independent-review-club/reviewer-observation.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/indexing/threat-boundary-index.schema.json",
       "reason": "Keep threat-boundary-index.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "code intelligence"
@@ -2926,6 +3086,14 @@
       "kind": "schema",
       "path": "docs/schemas/inference-security-review/blue-result.schema.json",
       "reason": "Keep blue-result.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/inference-security-review/bounded-comparison-answer.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
       "subsystem": "review inference and guidance"
     },
     {
@@ -3519,6 +3687,38 @@
       "path": "docs/schemas/target-analysis-proposal.schema.json",
       "reason": "Keep target-analysis-proposal.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/threat-model-report/v1/threat-model-report-handoff.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/threat-model-report/v1/threat-model-report.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/threat-model-report/v2/threat-model-report-handoff.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/threat-model-report/v2/threat-model-report.schema.json",
+      "reason": "Retain canonical JSON Schema contract referenced by runtime and generated documentation.",
+      "subsystem": "reporting and metrics"
     },
     {
       "decision_record": false,

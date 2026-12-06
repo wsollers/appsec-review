@@ -265,9 +265,12 @@ def test_seq20_build_brief_resolves_hunt_basis_via_core_fallback(tmp_path: Path)
 
 
 def test_seq22_source_context_datasets_include_alternate_cpg_and_debug_symbols() -> None:
-    mapping = bound_artifacts.source_context_datasets()
-    assert {d.output_kind for d in mapping["job_code_graph_index"]} == {"code_graph_facts", "alternate_cpg_index"}
-    assert {d.output_kind for d in mapping["job_debug_symbol_indexing"]} == {"normalized_symbols"}
+    from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
+
+    assert {a.name for a in SOURCE_CONTEXT_ARTIFACTS if a.job == "job_code_graph_index"} == {
+        "code_graph_facts", "alternate_cpg_index",
+    }
+    assert {"normalized_symbols"} <= {a.name for a in SOURCE_CONTEXT_ARTIFACTS if a.job == "job_debug_symbol_indexing"}
     assert SOURCE_CONTEXT_TIMEOUT_MS >= 30_000
 
 

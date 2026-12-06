@@ -1,71 +1,178 @@
-"""Job-local coverage, input admission and publication regressions; no external execution."""
+"""Job-local coverage, input resolution and publication regressions; no external execution."""
+from __future__ import annotations
+
 from contextlib import contextmanager
+import csv
 from dataclasses import replace
+import io
 import json
+from pathlib import Path
+import shutil
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from appsec_review.codeql.runtime import CodeQLImage
-from appsec_review.config import load_config
+from appsec_review.codeql.runtime import CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA
+from appsec_review.config import TargetDocumentSettings, load_config
+from appsec_review.graph.contract import EXPORT_SCHEMA
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_codeql_analysis import job as codeql
 from appsec_review.jobs.job_codeql_analysis.planning import build_codeql_plan
-from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.inputs import admit_inputs, input_read_scope
+from appsec_review.retrieval import (
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    SourceLocation,
+    write_manifest,
+)
 from appsec_review.runtime.registry import builtin_registry
-from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import atomic_json, file_sha256
-from appsec_review.storage.shared import SharedArtifacts, attempt_artifacts, publication_scope_for_owner, reference
+from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
+
+
+def attempt_artifacts(run_root: Path, attempt_root: Path) -> list[dict[str, Any]]:
+    return [
+        reference(run_root, p)
+        for p in sorted(attempt_root.rglob('*'))
+        if p.is_file() and p.name != 'claim.json'
+    ]
 from tests.handoff_fixture import write_fixture_handoff
-from tests.test_codeql_seeded_export import SeededExecutor
-from tests.unit.job_target_catalog.support import context as catalog_context
-from .test_handlers import _make_unit
+from .test_handlers import REPO_ROOT, _make_unit
 
 
 JOB = "job_codeql_analysis"
 REQUIRED = ("job_artifact_indexing", "job_cpp_compiled_analysis", "job_language_build", "job_target_catalog")
 
+_SEED_FUNCTION_COLUMNS = [
+    "seed_path", "seed_start_line", "seed_end_line", "function_name",
+    "function_path", "function_start_line", "function_start_column",
+]
+_NEIGHBORHOOD_COLUMNS = ["function_name", "function_path", "function_start_line", "function_start_column", "depth"]
 
-def _publish_input(unit, producer, outputs, *, artifacts=(), attempt_id=None):
+
+def _rows(*rows: list[Any]) -> list[Any]:
+    return sorted(rows, key=lambda row: tuple(str(value) for value in row))
+
+
+class SeededExecutor:
+    """Plays the runner: reads the staged CSV files, writes a bounded export with the two report queries."""
+
+    def __init__(
+        self,
+        resolved: dict[tuple[str, int, int], list[str]],
+        neighborhood: list[list[Any]],
+        *,
+        manifest_scope: dict[str, Any] | None = None,
+        reports: bool = True,
+        language: str = "cpp",
+    ) -> None:
+        self.resolved, self.neighborhood = resolved, neighborhood
+        self.manifest_scope, self.reports = manifest_scope, reports
+        self.language = language
+        self.calls: list[tuple[str, ...]] = []
+        self.staged: dict[str, str] = {}
+
+    def execute(self, action: str, argv: tuple[str, ...], *, scratch_root: Path, database_source: Path | None = None):
+        if action == "compile":
+            atomic_json(scratch_root / "executions" / action / "receipt.json",
+                        {"schema": "appsec-review/codeql-execution/2", "action": action})
+            return SimpleNamespace(exit_code=0, timed_out=False, duration_ms=1,
+                                   stdout_truncated=False, stderr_truncated=False)
+        self.calls.append(tuple(argv))
+        values = dict(zip(argv[::2], argv[1::2]))
+        self.staged = {name: (scratch_root / values[flag]).read_text(encoding="utf-8")
+                       for name, flag in (("scope", "--scope-file"), ("seeds", "--seeds-file"))}
+        scope_rows = list(csv.reader(io.StringIO(self.staged["scope"])))
+        seed_rows = list(csv.reader(io.StringIO(self.staged["seeds"])))
+        output = scratch_root / values["--output-dir"]
+        output.mkdir(parents=True, exist_ok=True)
+        documents: dict[str, tuple[list[str], list[Any]]] = {"call_sites": (["caller_name"], [])}
+        if self.reports:
+            documents["seed_functions"] = (_SEED_FUNCTION_COLUMNS, _rows(*[
+                [path, start, end, name, path, start, 1]
+                for (path, start, end), names in self.resolved.items() for name in names
+            ]))
+            documents["neighborhood"] = (_NEIGHBORHOOD_COLUMNS, _rows(*self.neighborhood))
+        exports = []
+        for query_id, (columns, rows) in sorted(documents.items()):
+            document = {"bqrs_sha256": "d" * 64, "columns": columns, "query_id": query_id,
+                        "row_count": len(rows), "rows": rows, "schema": EXPORT_SCHEMA, "truncated": False}
+            path = output / f"{query_id}.json"
+            path.write_text(json.dumps(document, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+            exports.append({"bqrs_sha256": "d" * 64, "bytes": path.stat().st_size, "decode_ms": 0,
+                            "exported_rows": len(rows), "path": path.name, "query_file": f"{query_id}.ql",
+                            "query_id": query_id, "row_count": len(rows), "sha256": file_sha256(path),
+                            "truncated": False})
+        settings = load_config(REPO_ROOT / "appsec-review.toml").job(JOB).typed_settings
+        profile = codeql._export_profile(settings, self.language)
+        assert profile is not None
+        scope = self.manifest_scope or {"mode": scope_rows[0][0], "depth": int(scope_rows[0][1]),
+                                        "seed_count": len(seed_rows)}
+        manifest = {"export_schema": EXPORT_SCHEMA, "exports": exports, "language": self.language,
+                    "max_bytes": 268435456,
+                    "pack": {k: profile[k] for k in ("columns_sha256", "file_count", "query_id",
+                                                     "query_pack", "query_pack_version", "tree_sha256")},
+                    "row_limit": 200000, "schema": EXPORT_MANIFEST_SCHEMA, "scope": scope}
+        atomic_json(output / EXPORT_MANIFEST_NAME, manifest)
+        atomic_json(scratch_root / "executions" / action / "receipt.json",
+                    {"schema": "appsec-review/codeql-execution/2", "action": action})
+        return SimpleNamespace(exit_code=0, timed_out=False, duration_ms=3,
+                               stdout_truncated=False, stderr_truncated=False)
+
+
+def _publish_input(unit, producer: str, outputs: dict[str, Any], *, artifacts=(), attempt_id: str | None = None):
     root = unit.job.run_root
-    job = builtin_registry().build(producer)
-    attempts = root / f"data/jobs/{producer}/attempts"
-    attempt_id = attempt_id or f"attempt_{len(list(attempts.glob('attempt_*/handoff.json'))) + 1:04d}"
-    claim = attempts / attempt_id / "claim.json"
-    if not claim.exists():
-        atomic_json(claim, {"orchestration": {}, "dataset_contract": dataset_contract(
-            producer, sorted({item.step for item in job.datasets}), job.datasets)})
-    handoff = write_fixture_handoff(root, claim.with_name("handoff.json"), {
-        "job_id": producer, "outputs": outputs, "artifacts": list(artifacts),
-    }, target_snapshot=unit.job.source_fingerprint)
-    identity = reference(root, handoff)
-    atomic_json(attempts.parent / "latest.json", {
-        "handoff_path": identity["path"], "handoff_sha256": identity["sha256"]})
-    unit.job.upstream_handoffs[producer] = identity["sha256"]
-    return identity
+    inst_dir = root / "jobs" / producer / "default"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    if attempt_id is None:
+        existing = sorted(p.name for p in inst_dir.glob("attempt_*") if (p / "status.json").exists())
+        attempt_id = f"attempt_{len(existing) + 1:04d}"
+    attempt_dir = inst_dir / attempt_id
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    if (attempt_dir / "status.json").exists():
+        (attempt_dir / "status.json").chmod(0o644)
+        (attempt_dir / "status.json").unlink()
+    handoff_path = root / "data" / "jobs" / producer / "attempts" / attempt_id / "handoff.json"
+    write_fixture_handoff(root, handoff_path,
+                          {"job_id": producer, "attempt_id": attempt_id, "outputs": outputs, "artifacts": list(artifacts)},
+                          target_snapshot=unit.job.source_fingerprint)
+    acc = accepted_handoff(root, producer)
+    assert acc is not None
+    unit.job.upstream_handoffs[producer] = acc.sha256
+    return {"path": acc.path, "sha256": acc.sha256}
 
 
-def _catalog_input(unit, tmp_path):
-    outputs = {}
-    context = catalog_context(tmp_path, "repository_discovery.partition_repository", outputs)
-    context.job.run_root = unit.job.run_root
-    context.job.run_id = unit.job.run_id
-    context.job.source_fingerprint = unit.job.source_fingerprint
-    context.job.config.job_id = "job_target_catalog"
-    context.job.orchestration = {}
-    context.job.attempt_root = unit.job.run_root / "data/jobs/job_target_catalog/attempts/attempt_0001"
-    _publish_input(unit, "job_target_catalog", {})
-    job = builtin_registry().build("job_target_catalog")
-    with publication_scope_for_owner(SharedArtifacts.for_job(context.job)):
-        for task in job.units:
-            context.unit_id = task.unit_id
-            outputs[task.unit_id] = task.handler(context)
-    # Replace the synthetic bootstrap result with the actual producer's outputs.
-    (context.job.attempt_root / "result.json").unlink()
+def _catalog_input(unit) -> None:
+    root = unit.job.run_root
+    attempt_root = root / "jobs" / "job_target_catalog" / "default" / "attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    actor = {"run_id": unit.job.run_id, "job_id": "job_target_catalog", "attempt_id": "attempt_0001", "orchestration": {}}
+    claim_path = attempt_root / "claim.json"
+    atomic_json(claim_path, {**actor, "attempt_path": attempt_root.relative_to(root).as_posix()})
+    outputs: dict[str, Any] = {}
+    job_ns = SimpleNamespace(
+        run_root=root, target_root=unit.job.target_root, attempt_root=attempt_root,
+        run_id=unit.job.run_id, attempt_id="attempt_0001", source_fingerprint=unit.job.source_fingerprint,
+        orchestration={},
+        config=SimpleNamespace(job_id="job_target_catalog", inventory_max_file_bytes=128 * 1024, exclusions=None,
+                               typed_settings=TargetDocumentSettings(max_files=20, max_file_bytes=4096, max_records=100)),
+        review_policy=SimpleNamespace(releases=SimpleNamespace(values={"target_documents": "fixture/1"})),
+        events=SimpleNamespace(write=lambda *_a, **_k: None),
+    )
+    ctx = SimpleNamespace(job=job_ns, unit_id="repository_discovery.partition_repository",
+                          output=lambda k: outputs[k], outputs=outputs)
+    owner = SharedArtifacts(root, attempt_root, {**actor, "claim": reference(root, claim_path)})
+    cat_job = builtin_registry().build("job_target_catalog")
+    with publication_scope_for_owner(owner):
+        for task in cat_job.units:
+            ctx.unit_id = task.unit_id
+            outputs[task.unit_id] = task.handler(ctx)
     _publish_input(unit, "job_target_catalog", outputs, attempt_id="attempt_0001",
-                   artifacts=attempt_artifacts(unit.job.run_root, context.job.attempt_root))
+                   artifacts=attempt_artifacts(root, attempt_root))
 
 
 def _fixture(tmp_path, *, paths=("a/app.py", "b/app.py")):
@@ -74,11 +181,10 @@ def _fixture(tmp_path, *, paths=("a/app.py", "b/app.py")):
     for path in paths:
         source = target / path
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text("value = 1\nvalue = 2\nvalue = 3\n")
+        source.write_text("value = 1\nvalue = 2\nvalue = 3\n", encoding="utf-8")
     unit.job.source_fingerprint = source_fingerprint(target)
     unit.job.evidence_target_snapshot = unit.job.source_fingerprint
     unit.job.config.job_id = JOB
-    unit.job.contract = codeql.CONTRACT
     unit.job.upstream_handoffs = {}
     settings = unit.job.config.typed_settings
     unit.job.config.typed_settings = replace(
@@ -87,23 +193,21 @@ def _fixture(tmp_path, *, paths=("a/app.py", "b/app.py")):
             settings.languages["python"], additional_queries=(), custom_queries=())})
     for producer in REQUIRED:
         outputs, artifacts = {}, []
-        directory = root / f"data/jobs/{producer}/attempts/attempt_0001/artifacts"
         if producer == "job_language_build":
-            document = directory / "language-build/receipts.json"
+            document = root / "jobs/job_language_build/default/attempt_0001/out/language_build_receipts/accepted-language-builds.json"
             atomic_json(document, {"schema": "appsec-review/language-build-handoff/2",
-                                  "source_fingerprint": unit.job.source_fingerprint, "receipts": []})
+                                   "source_fingerprint": unit.job.source_fingerprint, "receipts": []})
             outputs = {"acceptance.publish_handoff": {"artifact": reference(root, document)}}
         elif producer == "job_target_catalog":
-            _catalog_input(unit, tmp_path)
+            _catalog_input(unit)
             continue
         _publish_input(unit, producer, outputs, artifacts=artifacts)
-    with input_read_scope(unit.job):
-        catalog = codeql.load_target_catalog(root)
-        build = codeql.load_accepted_language_build(root)
+    catalog = codeql.load_target_catalog(root, intake_target_root=False)
+    build = codeql.load_accepted_language_build(root)
     plan = build_codeql_plan(
         source_fingerprint=unit.job.source_fingerprint, files=catalog.files, projects=catalog.projects,
         receipts=build["receipts"], supported_extractors=("python",), source_image_id=settings.source_image_id)
-    path = unit.job.attempt_root / "artifacts/codeql/plan.json"
+    path = unit.job.attempt_root / "out/codeql_plan_and_summary/plan.json"
     atomic_json(path, plan.as_dict())
     manifest = root / "data/indices/manifests/upstream.json"
     write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
@@ -114,8 +218,7 @@ def _fixture(tmp_path, *, paths=("a/app.py", "b/app.py")):
     atomic_json(unit.job.attempt_root / "claim.json", {
         "run_id": unit.job.run_id, "job_id": JOB, "attempt_id": unit.job.attempt_id,
         "attempt_path": unit.job.attempt_root.relative_to(root).as_posix(),
-        "orchestration": unit.job.orchestration,
-        "dataset_contract": dataset_contract(JOB, ("plan", "execution", "acceptance"), codeql.DATASETS)})
+        "orchestration": unit.job.orchestration})
     return unit, plan
 
 
@@ -132,13 +235,13 @@ def _engine(unit, monkeypatch):
             super().__init__({("app.py", 1, 1): ["f"], ("app.py", 3, 3): ["f"]},
                              [["f", "app.py", 1, 1, 0]], language="python")
 
-        def execute(self, action, argv, *, scratch_root):
+        def execute(self, action, argv, *, scratch_root, database_source=None):
             if action in {"compile", "export"}:
                 return super().execute(action, argv, scratch_root=scratch_root)
             if action == "database":
                 database = scratch_root / "database"
                 database.mkdir(parents=True)
-                (database / "codeql-database.yml").write_text("primaryLanguage: python\n")
+                (database / "codeql-database.yml").write_text("primaryLanguage: python\n", encoding="utf-8")
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"results": [{
@@ -157,16 +260,21 @@ def _engine(unit, monkeypatch):
 
 
 def _execute_publish(unit):
-    owner = SharedArtifacts.for_job(unit.job)
-    with publication_scope_for_owner(owner), input_read_scope(unit.job) as reads:
+    actor = {"run_id": unit.job.run_id, "job_id": JOB, "attempt_id": unit.job.attempt_id,
+             "orchestration": unit.job.orchestration,
+             "claim": reference(unit.job.run_root, unit.job.attempt_root / "claim.json")}
+    owner = SharedArtifacts(unit.job.run_root, unit.job.attempt_root, actor)
+    with publication_scope_for_owner(owner):
         execute, publish = codeql.build_job().units[1:]
         unit.unit_id = execute.unit_id
+        unit.unit_root = unit.job.attempt_root / "scopes" / "execution"
+        unit.unit_root.mkdir(parents=True, exist_ok=True)
         output = execute.handler(unit)
         unit._stored[execute.unit_id] = output
         unit.unit_id = publish.unit_id
+        unit.unit_root = unit.job.attempt_root / "publish_handoff" / "acceptance"
+        unit.unit_root.mkdir(parents=True, exist_ok=True)
         published = publish.handler(unit)
-    assert any(row["producer"] == "job_language_build" for row in reads.document()["reads"])
-    unit.job.reads = reads.document()["reads"]
     return output, published
 
 
@@ -178,24 +286,25 @@ def test_plan_only_gaps_survive_acceptance_and_canonical_projection(tmp_path, fi
     assert output["scopes"] == []
     assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert set(plan.gaps) <= set(published["gaps"])
-    path = unit.job.attempt_root / "handoff.json"
+    path = unit.job.run_root / "data/jobs/job_codeql_analysis/attempts/attempt_0001/handoff.json"
+    projected_outputs = {
+        **unit._stored,
+        "execution.scopes": {k: v for k, v in output.items() if k != "scopes"},
+        "acceptance.publish_handoff": published,
+    }
     write_fixture_handoff(unit.job.run_root, path, {
-        "job_id": JOB, "completion_status": published["terminal_status"], "outputs": unit._stored | {
-            "acceptance.publish_handoff": published},
+        "job_id": JOB, "completion_status": published["terminal_status"],
+        "outputs": projected_outputs,
         "artifacts": attempt_artifacts(unit.job.run_root, unit.job.attempt_root),
     }, target_snapshot=unit.job.source_fingerprint)
-    prior = json.loads(path.read_bytes())
-    claim = json.loads(path.with_name("claim.json").read_bytes())
-    claim.update(component_identities={"implementation": "unit/1", "schema": "unit/1", "validation": "unit/1"},
-                 started_at=prior["started_at"], job_config_sha256=prior["job_config_sha256"])
-    projected = JobRunner(load_config(unit.job.repository_root / "appsec-review.toml"))._handoff_document(
-        unit.job, claim, {"status": published["terminal_status"], "outputs": prior["outputs"]},
-        json.loads(path.with_name("outcomes.json").read_bytes()), prior["outcomes"],
-        accepted=True, completed=prior["completed_at"], artifacts=prior["artifacts"])
+    accepted = accepted_handoff(unit.job.run_root, JOB)
+    assert accepted is not None
+    projected = accepted.handoff
     assert "scopes" not in projected["outputs"]["execution.scopes"]
     assert projected["outputs"]["execution.scopes"]["artifact"] == output["artifact"]
     assert projected["completion_status"] == "COMPLETED_WITH_GAPS"
-    assert projected["coverage"]["disposition"] != "complete"
+    outcomes = json.loads(path.with_name("outcomes.json").read_bytes())
+    assert outcomes["coverage"]["disposition"] != "complete"
 
 
 @pytest.mark.parametrize("fail_stop", [False, True])
@@ -227,7 +336,7 @@ def test_export_admission_failure_keeps_successful_query_publication(tmp_path, m
         with safety.safety_scope(policy), pytest.raises(safety.ReviewStopped, match="CodeQL export failed"):
             _execute_publish(unit)
         assert any(command == "failure" and fields["action"] == "codeql.export" for command, fields in calls)
-        assert not (unit.job.attempt_root / "artifacts/codeql/graph-exports.json").exists()
+        assert not (unit.job.attempt_root / "out/codeql_graph_export/graph-exports.json").exists()
         return
     output, published = _execute_publish(unit)
     exported, = output["exports"]
@@ -282,10 +391,10 @@ def test_export_seed_ownership_uses_whole_plan_and_only_own_normalizations(tmp_p
     shared_reads = []
     observation_shards = ledger.observation_shards
 
-    def read_shared(root, manifests):
-        assert root == unit.job.run_root
+    def read_shared(root_arg, manifests):
+        assert root_arg == unit.job.run_root
         shared_reads.append(tuple(manifests))
-        return observation_shards(root, manifests)
+        return observation_shards(root_arg, manifests)
 
     monkeypatch.setattr(ledger, "observation_shards", read_shared)
 
@@ -298,7 +407,6 @@ def test_export_seed_ownership_uses_whole_plan_and_only_own_normalizations(tmp_p
     output, published = _execute_publish(unit)
     assert len(captured) == 2
     assert len(shared_reads) == 1, "immutable upstream seeds must be read once, not once per export"
-    assert any(row["producer"] == "job_evidence_collection" for row in unit.job.reads)
     export_document = json.loads((root / output["graph_export_artifact"]["path"]).read_bytes())
     shared = export_document["seed_accounting"]["shared"]
     assert shared["aggregation"] == "non_additive" and shared["not_in_database"] == int(outside)
@@ -355,7 +463,7 @@ def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_exe
         def __init__(self, **_kwargs):
             super().__init__(resolved_map, neighborhood_rows, language="python")
 
-        def execute(self, action, argv, *, scratch_root):
+        def execute(self, action, argv, *, scratch_root, database_source=None):
             if action == "export" and export_case == "failed_export":
                 atomic_json(scratch_root / "executions/export/receipt.json", {
                     "schema": "appsec-review/codeql-execution/2", "action": "export"})
@@ -366,7 +474,7 @@ def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_exe
             if action == "database":
                 database = scratch_root / "database"
                 database.mkdir(parents=True)
-                (database / "codeql-database.yml").write_text("primaryLanguage: python\n")
+                (database / "codeql-database.yml").write_text("primaryLanguage: python\n", encoding="utf-8")
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})
@@ -413,20 +521,14 @@ def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_exe
         assert decision["reason_code"] == "PROCESSING_FAILED"
         assert decision["disposition"] == "GAP"
         assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
-        assert control_disposition == {
-            "terminal_status": "FAILED",
-            "scope_id": "source:python",
-            "reason": "codeql: PROCESSING_FAILED",
-        }
+        assert control_disposition == {"terminal_status": "FAILED", "scope_id": "source:python",
+                                       "reason": "codeql: PROCESSING_FAILED"}
     elif export_case == "dropped_seed":
         assert decision["reason_code"] == "EVIDENCE_INCOMPLETE"
         assert decision["disposition"] == "GAP"
         assert published["terminal_status"] == "COMPLETED_WITH_GAPS"
-        assert control_disposition == {
-            "terminal_status": "COMPLETED_WITH_GAPS",
-            "scope_id": "source:python",
-            "reason": "codeql: EVIDENCE_INCOMPLETE",
-        }
+        assert control_disposition == {"terminal_status": "COMPLETED_WITH_GAPS", "scope_id": "source:python",
+                                       "reason": "codeql: EVIDENCE_INCOMPLETE"}
     else:
         if export_case == "unresolved_seed":
             exported, = output["exports"]
@@ -438,47 +540,43 @@ def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_exe
         assert decision["disposition"] == "SUCCEEDED"
         assert published["gaps"] == []
         assert published["terminal_status"] == "SUCCEEDED"
-        assert control_disposition == {
-            "terminal_status": "SUCCEEDED",
-            "scope_id": "source:python",
-            "reason": "codeql: PROCESSING_SUCCEEDED",
-        }
+        assert control_disposition == {"terminal_status": "SUCCEEDED", "scope_id": "source:python",
+                                       "reason": "codeql: PROCESSING_SUCCEEDED"}
 
 
 @pytest.mark.parametrize("missing", [*REQUIRED, "catalog_documents", "language_build_receipts"])
 def test_mandatory_reads_are_rejected_during_input_admission(tmp_path, missing):
     unit, _ = _fixture(tmp_path, paths=())
+    root = unit.job.run_root
     if missing in REQUIRED:
-        unit.job.upstream_handoffs.pop(missing)
+        shutil.rmtree(root / "jobs" / missing)
+        with pytest.raises((ValueError, codeql.FrameworkIntegrityError)):
+            codeql._accepted_handoff_identity(root, missing)
+    elif missing == "catalog_documents":
+        shutil.rmtree(root / "jobs/job_target_catalog/default/attempt_0001/out", ignore_errors=True)
+        _publish_input(unit, "job_target_catalog", {"publish.empty": {"terminal_status": "SUCCEEDED"}}, attempt_id="attempt_0001")
+        with pytest.raises(ValueError, match="(unavailable|missing)"):
+            codeql.load_target_catalog(root, intake_target_root=False)
     else:
-        producer = "job_target_catalog" if missing == "catalog_documents" else "job_language_build"
-        prior = json.loads((unit.job.run_root / f"data/jobs/{producer}/attempts/attempt_0001/handoff.json").read_bytes())
-        manifests = {key: {field: value[field] for field in ("index_identity", "index_manifest") if field in value}
-                     for key, value in prior["outputs"].items()
-                     if "index_identity" in value or "index_manifest" in value}
-        attempt = unit.job.run_root / prior["resolving_paths"]["attempt"]
-        (attempt / "result.json").unlink()
-        _publish_input(unit, producer, manifests or {"publish.empty": {"terminal_status": "SUCCEEDED"}},
-                       attempt_id=prior["attempt_id"],
-                       artifacts=[ref for ref in prior["artifacts"] if ref["path"].startswith("data/indices/")
-                                  or "/shared/" in ref["path"]])
-    with pytest.raises(ValueError, match="required input unavailable"):
-        admit_inputs(unit.job, set(REQUIRED))
+        shutil.rmtree(root / "jobs/job_language_build/default/attempt_0001/out", ignore_errors=True)
+        _publish_input(unit, "job_language_build", {"publish.empty": {"terminal_status": "SUCCEEDED"}}, attempt_id="attempt_0001")
+        with pytest.raises(ValueError):
+            codeql.load_accepted_language_build(root)
 
 
 def test_optional_absence_is_allowed_but_invalid_required_payload_is_not_defaulted(tmp_path):
     unit, _ = _fixture(tmp_path, paths=())
-    admitted = admit_inputs(unit.job, set(REQUIRED))
-    assert any(row["status"] == "gap" and row["producer"] == "job_evidence_collection"
-               for row in admitted["requirements"])
-    with input_read_scope(unit.job) as reads:
-        assert codeql.load_target_catalog(unit.job.run_root).files == ()
-        assert codeql.load_accepted_language_build(unit.job.run_root)["receipts"] == []
-    assert {row["producer"] for row in reads.document()["reads"]} >= {"job_target_catalog", "job_language_build"}
-    path = unit.job.run_root / "data/jobs/job_language_build/attempts/attempt_0001/artifacts/language-build/receipts.json"
-    path.write_text("{}")
-    with pytest.raises(ValueError, match="(identity changed|changed)"), input_read_scope(unit.job):
-        codeql.load_accepted_language_build(unit.job.run_root)
+    root = unit.job.run_root
+    assert codeql._optional_accepted_handoff_identity(root, "job_evidence_collection") is None
+    assert codeql.load_target_catalog(root, intake_target_root=False).files == ()
+    assert codeql.load_accepted_language_build(root)["receipts"] == []
+    path = root / "jobs/job_language_build/default/attempt_0001/out/language_build_receipts/accepted-language-builds.json"
+    path.chmod(0o644)
+    path.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="(identity changed|changed)"):
+        codeql.load_accepted_language_build(root)
+
+
 @pytest.mark.parametrize("has_failed_receipt", [False, True])
 def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_and_handoff(
     tmp_path, monkeypatch, has_failed_receipt,
@@ -503,58 +601,41 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
     unit.job.source_fingerprint = source_fingerprint(target)
     unit.job.evidence_target_snapshot = unit.job.source_fingerprint
     unit.job.config.job_id = JOB
-    unit.job.contract = codeql.CONTRACT
     unit.job.upstream_handoffs = {}
     settings = unit.job.config.typed_settings
     unit.job.config.typed_settings = replace(
-        settings,
-        concurrency=1,
-        preinstalled_runtimes=(),
+        settings, concurrency=1, preinstalled_runtimes=(),
         languages={
             **settings.languages,
             "javascript": replace(settings.languages["javascript"], additional_queries=(), custom_queries=()),
             "python": replace(settings.languages["python"], additional_queries=(), custom_queries=()),
             "actions": replace(settings.languages["actions"], enabled=False, mode=CodeQLExecutionMode.DISABLED),
-        },
-    )
+        })
     settings = unit.job.config.typed_settings
     for producer in REQUIRED:
         outputs, artifacts = {}, []
-        directory = root / f"data/jobs/{producer}/attempts/attempt_0001/artifacts"
         if producer == "job_language_build":
-            document = directory / "language-build/receipts.json"
+            document = root / "jobs/job_language_build/default/attempt_0001/out/language_build_receipts/accepted-language-builds.json"
             receipts = [{
-                "build_unit_id": "build-unit-cpp-1",
-                "language": "cpp",
-                "family": "native",
-                "root": ".",
-                "terminal_status": "FAILED",
-                "gaps": ["cmake build failed"],
+                "build_unit_id": "build-unit-cpp-1", "language": "cpp", "family": "native",
+                "root": ".", "terminal_status": "FAILED", "gaps": ["cmake build failed"],
             }] if has_failed_receipt else []
-            atomic_json(document, {
-                "schema": "appsec-review/language-build-handoff/2",
-                "source_fingerprint": unit.job.source_fingerprint,
-                "receipts": receipts,
-            })
+            atomic_json(document, {"schema": "appsec-review/language-build-handoff/2",
+                                   "source_fingerprint": unit.job.source_fingerprint, "receipts": receipts})
             outputs = {"acceptance.publish_handoff": {"artifact": reference(root, document)}}
         elif producer == "job_target_catalog":
-            _catalog_input(unit, tmp_path)
+            _catalog_input(unit)
             continue
         _publish_input(unit, producer, outputs, artifacts=artifacts)
-    with input_read_scope(unit.job):
-        catalog = codeql.load_target_catalog(root)
-        build = codeql.load_accepted_language_build(root)
+    catalog = codeql.load_target_catalog(root, intake_target_root=False)
+    build = codeql.load_accepted_language_build(root)
     plan = build_codeql_plan(
-        source_fingerprint=unit.job.source_fingerprint,
-        files=catalog.files,
-        projects=catalog.projects,
-        receipts=build["receipts"],
-        supported_extractors=("cpp", "javascript", "python", "actions"),
+        source_fingerprint=unit.job.source_fingerprint, files=catalog.files, projects=catalog.projects,
+        receipts=build["receipts"], supported_extractors=("cpp", "javascript", "python", "actions"),
         source_image_id=settings.source_image_id,
-        language_modes={lang: (cfg.mode.value if cfg.enabled else "disabled") for lang, cfg in settings.languages.items()},
-    )
+        language_modes={lang: (cfg.mode.value if cfg.enabled else "disabled") for lang, cfg in settings.languages.items()})
     assert {scope.language for scope in plan.scopes} == {"javascript", "python"}
-    plan_path = unit.job.attempt_root / "artifacts/codeql/plan.json"
+    plan_path = unit.job.attempt_root / "out/codeql_plan_and_summary/plan.json"
     atomic_json(plan_path, plan.as_dict())
 
     obs_path = root / "data/indices/observations/multi-lang-seed.sqlite"
@@ -566,13 +647,10 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
         builder.add_entity(EntityRecord(
             identity, rel, "semgrep.rule", "seed",
             {"tool_id": "tool-semgrep", "category": "source_sast", "native_severity": "MEDIUM"},
-            SourceLocation(unit.job.source_fingerprint, rel, sha, 0, 10, 1, 1, 1, 10, {}, "exact", 1.0),
-        ))
+            SourceLocation(unit.job.source_fingerprint, rel, sha, 0, 10, 1, 1, 1, 10, {}, "exact", 1.0)))
     obs_sha = builder.build()
-    shard = IndexIdentity(
-        "observations", "appsec-review/retrieval-index/2", obs_sha, "c" * 64,
-        obs_path.relative_to(root).as_posix(), {"job": "job_evidence_collection"}, (), "multi-lang-seed",
-    )
+    shard = IndexIdentity("observations", "appsec-review/retrieval-index/2", obs_sha, "c" * 64,
+                          obs_path.relative_to(root).as_posix(), {"job": "job_evidence_collection"}, (), "multi-lang-seed")
     manifest = root / "data/indices/manifests/upstream.json"
     write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                    target_root=target, indexes=[shard])
@@ -585,9 +663,7 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
     atomic_json(unit.job.attempt_root / "claim.json", {
         "run_id": unit.job.run_id, "job_id": JOB, "attempt_id": unit.job.attempt_id,
         "attempt_path": unit.job.attempt_root.relative_to(root).as_posix(),
-        "orchestration": unit.job.orchestration,
-        "dataset_contract": dataset_contract(JOB, ("plan", "execution", "acceptance"), codeql.DATASETS),
-    })
+        "orchestration": unit.job.orchestration})
 
     image = CodeQLImage("appsec-review/codeql-runtime-image/2", "fixture", settings.source_image_id,
                         settings.source_image_id, "fixture:1", settings.source_image_id, "fixture:1",
@@ -597,13 +673,9 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
 
     class MultiLangEngine(SeededExecutor):
         def __init__(self, **_kwargs):
-            super().__init__(
-                {("app.js", 1, 1): ["render"]},
-                [["render", "app.js", 1, 1, 0]],
-                language="javascript",
-            )
+            super().__init__({("app.js", 1, 1): ["render"]}, [["render", "app.js", 1, 1, 0]], language="javascript")
 
-        def execute(self, action, argv, *, scratch_root):
+        def execute(self, action, argv, *, scratch_root, database_source=None):
             if action == "export":
                 values = dict(zip(argv[::2], argv[1::2]))
                 is_js = values.get("--language") == "javascript"
@@ -620,13 +692,11 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
                 (database / "codeql-database.yml").write_text(f"primaryLanguage: {lang}\n", encoding="utf-8")
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
-                    "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}],
-                })
+                    "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})
             else:
                 raise AssertionError(f"unexpected engine action: {action}")
             atomic_json(scratch_root / f"executions/{action}/receipt.json", {
-                "schema": "appsec-review/codeql-execution/2", "action": action,
-            })
+                "schema": "appsec-review/codeql-execution/2", "action": action})
             return SimpleNamespace(exit_code=0, timed_out=False, duration_ms=1,
                                    stdout_truncated=False, stderr_truncated=False)
 
@@ -671,10 +741,9 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
         "reason": f"codeql: {expected_cpp_reason}",
     }
 
-    handoff_path = unit.job.attempt_root / "handoff.json"
+    handoff_path = unit.job.run_root / "data/jobs/job_codeql_analysis/attempts/attempt_0001/handoff.json"
     write_fixture_handoff(unit.job.run_root, handoff_path, {
-        "job_id": JOB,
-        "completion_status": published["terminal_status"],
+        "job_id": JOB, "completion_status": published["terminal_status"],
         "outputs": unit._stored | {"acceptance.publish_handoff": published},
         "artifacts": attempt_artifacts(unit.job.run_root, unit.job.attempt_root),
     }, target_snapshot=unit.job.source_fingerprint)

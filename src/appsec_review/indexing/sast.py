@@ -50,21 +50,34 @@ SUPPRESSION_TRACKED_SCANNERS = frozenset().union(*_SUPPRESSION_TOOLS.values())
 
 def read_scanner_output(run_root: Path, handoff: Mapping[str, Any], output_kind: str,
                         reference: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Read only a domain artifact retained by the exact accepted scanner handoff."""
-    from appsec_review.runtime.inputs import observe_output
-    from appsec_review.storage.shared import verify_reference
+    """Read a domain artifact published by ``job_evidence_collection``."""
+    del output_kind
+    from appsec_review.storage import file_sha256
+    from appsec_review.storage.shared import safe_path
 
     if not any(item["path"] == reference.get("path") and item["sha256"] == reference.get("sha256")
-               for item in handoff["artifacts"]):
+               for item in handoff.get("artifacts", ())):
         raise ValueError("scanner domain artifact is not bound to its accepted handoff")
-    observe_output(run_root, "job_evidence_collection", output_kind, reference)
-    document = json.loads(verify_reference(run_root, reference).read_bytes())
-    if document.get("target_fingerprint") != handoff["target_snapshot"]:
+    path = safe_path(run_root, str(reference["path"]))
+    if not path.is_file() or file_sha256(path) != reference.get("sha256"):
+        raise ValueError("scanner domain artifact integrity mismatch")
+    document = json.loads(path.read_bytes())
+    target_snap = handoff.get("target_snapshot")
+    if target_snap is not None and document.get("target_fingerprint") != target_snap:
         raise ValueError("scanner domain artifact target identity mismatch")
     return document
 
 
 def scanner_handoff_payload(run_root: Path, handoff: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    from appsec_review.jobs.artifacts import STATIC_TOOL_EVIDENCE
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
+    resolved = resolve_artifact_inputs(run_root, STATIC_TOOL_EVIDENCE)
+    for item in resolved:
+        if item.path.is_file() and item.path.suffix == ".json":
+            document = json.loads(item.path.read_bytes())
+            if isinstance(document, Mapping) and document.get("schema") == "appsec-review/evidence-collection-handoff/1":
+                return document
     outputs = handoff.get("outputs") or {}
     output = outputs.get("evidence_publication.publish_handoff") or outputs.get("publish_evidence.publish_handoff") or {}
     reference = output.get("artifact")

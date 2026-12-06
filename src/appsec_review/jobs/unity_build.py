@@ -209,7 +209,7 @@ def _stream(run_root: Path, path: Path, result: Any, name: str, limit: int) -> d
             or count > limit, "redacted": clean != raw[:limit]}
 
 
-def _manifest(workspace: Path, limit: int, *, gaps: list[str] | None = None) -> dict[str, str]:
+def _manifest(workspace: Path, limit: int | None = None, *, gaps: list[str] | None = None) -> dict[str, str]:
     files = {}
     def unreadable(error: OSError) -> None:
         raise error
@@ -225,7 +225,7 @@ def _manifest(workspace: Path, limit: int, *, gaps: list[str] | None = None) -> 
                     gaps.append("Unity workspace excludes symlink or nonregular output")
                 continue
             if stat.S_ISREG(mode):
-                if len(files) >= limit:
+                if limit is not None and len(files) >= limit:
                     if gaps is None:
                         raise _UnityError("Unity workspace file-count bound exceeded")
                     gaps.append("Unity workspace manifest file-count bound exceeded")
@@ -293,7 +293,7 @@ def _managed_dll(path: Path) -> bool:
         return 0 < version_size <= min(1024, metadata_size - 20)
 
 
-def _outputs(run_root: Path, workspace: Path, output: Path, limit: int, *,
+def _outputs(run_root: Path, workspace: Path, output: Path, limit: int | None = None, *,
              target: str, scripting_backend: str) -> list[dict[str, Any]]:
     if not output.exists() or output.is_symlink() or not output.resolve().is_relative_to(workspace.resolve()):
         raise _UnityError("Unity configured build output is missing or escaped the workspace")
@@ -309,7 +309,7 @@ def _outputs(run_root: Path, workspace: Path, output: Path, limit: int, *,
         with os.scandir(pending.pop()) as entries:
             for entry in entries:
                 examined += 1
-                if examined > limit * 10:
+                if limit is not None and examined > limit * 10:
                     raise _UnityError("Unity output directory-entry bound exceeded")
                 path = Path(entry.path)
                 mode = entry.stat(follow_symlinks=False).st_mode
@@ -320,7 +320,7 @@ def _outputs(run_root: Path, workspace: Path, output: Path, limit: int, *,
                     continue
                 if not stat.S_ISREG(mode):
                     raise _UnityError("Unity build output is not a regular file")
-                if len(artifacts) >= limit:
+                if limit is not None and len(artifacts) >= limit:
                     raise _UnityError("Unity output artifact-count bound exceeded")
                 kind, container = binary_role(path)
                 if path.suffix.lower() == ".dll" and _managed_dll(path):
@@ -410,7 +410,15 @@ def execute_unity_build(unit: UnitContext, action: Mapping[str, Any], settings: 
     if receipt["gaps"]:
         receipt["terminal_status"] = "BLOCKED"
         return receipt
-    root = unit.job.run_root / "data" / "build" / "probes" / identifier / "attempts" / unit.job.attempt_id / "unity"
+    from appsec_review.jobs.artifacts import PROBE_WORKSPACES
+    from appsec_review.runtime.artifacts import sanitize_instance_slug
+    slug = sanitize_instance_slug(identifier)
+    base = (
+        unit.job.output_dir(PROBE_WORKSPACES, instance=slug)
+        if PROBE_WORKSPACES in unit.job.produces
+        else unit.job.run_root / "jobs" / "job_project_build" / slug / unit.job.attempt_id / "out" / PROBE_WORKSPACES.name
+    )
+    root = base / "unity"
     workspace = root / "workspace"
     commands = receipt["commands"]
     started_execution = False
@@ -480,7 +488,7 @@ def execute_unity_build(unit: UnitContext, action: Mapping[str, Any], settings: 
         receipt["prepared_inputs"] = [
             {**_identity(unit.job.run_root, path), "purpose": "reviewed-run-owned-unity-build-bridge"}
             for path in (bridge, assembly)]
-        _manifest(workspace, settings.artifact_count_limit * 10)
+        _manifest(workspace, None)
         profile = BuildProfile("unity", settings.tag, settings.image_id, settings.user)
         stage = "image"
         executor = executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
@@ -583,7 +591,7 @@ def execute_unity_build(unit: UnitContext, action: Mapping[str, Any], settings: 
         invoke("build", (*common, "-executeMethod", settings.execute_method or bridge_class + ".Build"))
         stage = "outputs"
         receipt["artifacts"] = _outputs(
-            unit.job.run_root, workspace, output, settings.artifact_count_limit,
+            unit.job.run_root, workspace, output, None,
             target=settings.target, scripting_backend=settings.scripting_backend)
         for artifact in receipt["artifacts"]:
             artifact["build_unit_id"] = identifier
@@ -611,7 +619,7 @@ def execute_unity_build(unit: UnitContext, action: Mapping[str, Any], settings: 
             try:
                 manifest = root / "workspace-manifest.json"
                 manifest_gaps: list[str] = []
-                files = _manifest(workspace, settings.artifact_count_limit * 10, gaps=manifest_gaps)
+                files = _manifest(workspace, None, gaps=manifest_gaps)
                 atomic_json(manifest, {"schema": "appsec-review/build-workspace-manifest/1",
                                       "build_unit_id": identifier, "files": files,
                                       "complete": not manifest_gaps, "gaps": manifest_gaps})

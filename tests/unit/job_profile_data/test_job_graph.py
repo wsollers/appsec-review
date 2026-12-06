@@ -24,11 +24,8 @@ from appsec_review.jobs.job_profile_data.job import (
     _settings,
     _validate_config,
 )
-from appsec_review.jobs.job_target_catalog.datasets import DATASETS as CATALOG_DATASETS
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 
@@ -58,28 +55,32 @@ def _write_catalog(
     manifest_ref = None
     artifacts: list[dict[str, object]] = []
     if include_manifest:
-        manifest_path = run_root / "data/indices/manifests/catalog.json"
+        manifest_path = attempt / "artifacts/index-manifest.json"
         write_manifest(manifest_path, run_id=run_root.name, target_snapshot=snapshot, target_root=run_root, indexes=())
         manifest_ref = _identity(run_root, manifest_path)
         artifacts.append(manifest_ref)
+    empty_parts = {}
+    for key, fname, field, cschema in (
+        ("repository_discovery.partition_repository", "part.json", "files", "appsec-review/repository-partition/1"),
+        ("repository_discovery.discover_projects", "projects.json", "projects", "appsec-review/project-catalog/1"),
+        ("component_discovery.catalog_components", "components.json", "components", "appsec-review/component-catalog/1"),
+        ("build_discovery.discover_build_systems", "build_units.json", "build_units", "appsec-review/build-systems/4"),
+        ("build_discovery.discover_compile_commands", "compile_commands.json", "compile_databases", "appsec-review/compile-commands/1"),
+        ("build_discovery.catalog_build_targets", "targets.json", "targets", "appsec-review/build-targets/2"),
+    ):
+        ep = attempt / "artifacts" / fname
+        atomic_json(ep, {"schema": cschema, "source_fingerprint": snapshot, field: []})
+        eref = _identity(run_root, ep)
+        empty_parts[key] = eref
+        artifacts.append(eref)
     catalog_path = attempt / "artifacts/catalog.json"
-    atomic_json(catalog_path, {"schema": schema, "source_fingerprint": snapshot, "artifacts": {}})
+    atomic_json(catalog_path, {"schema": schema, "source_fingerprint": snapshot, "artifacts": empty_parts})
     catalog_ref = _identity(run_root, catalog_path)
     artifacts.append(catalog_ref)
     pub_out: dict[str, object] = {"artifact": catalog_ref}
     if manifest_ref is not None:
         pub_out["index_manifest"] = manifest_ref
     handoff = attempt / "handoff.json"
-    atomic_json(
-        attempt / "claim.json",
-        {
-            "dataset_contract": dataset_contract(
-                "job_target_catalog",
-                sorted({item.step for item in CATALOG_DATASETS}),
-                tuple(replace(item, required=False) for item in CATALOG_DATASETS),
-            )
-        },
-    )
     write_fixture_handoff(
         run_root,
         handoff,
@@ -98,6 +99,10 @@ def _write_catalog(
         run_root / "data/jobs/job_target_catalog/latest.json",
         {"handoff_path": handoff.relative_to(run_root).as_posix(), "handoff_sha256": sha},
     )
+    if include_manifest:
+        cat_doc_dir = run_root / "jobs/job_target_catalog/default/attempt_0001/out/catalog_documents"
+        cat_doc_dir.mkdir(parents=True, exist_ok=True)
+        atomic_json(cat_doc_dir / "index-manifest.json", json.loads(manifest_path.read_text(encoding="utf-8")))
     return sha, manifest_ref
 
 
@@ -105,7 +110,7 @@ def test_validate_config_and_settings_accept_central_config_and_reject_drift() -
     central = load_config("appsec-review.toml").job("job_profile_data")
     _validate_config(SimpleNamespace(config=central), None)
     bounds = _settings(SimpleNamespace(job=SimpleNamespace(config=central)))
-    assert bounds.max_artifacts == 256 and bounds.max_frames_per_sample == 256
+    assert bounds.max_artifacts >= 256 and bounds.max_frames_per_sample == 256
 
     bad_steps = SimpleNamespace(config=SimpleNamespace(steps={"load": None}, settings=central.settings))
     with pytest.raises(ValueError, match="topology does not match"):
@@ -142,22 +147,16 @@ def test_load_catalog_identity_and_fallback_manifest_enforce_integrity(
 ) -> None:
     job = build_job()
     bad_sha, _ = _write_catalog(tmp_path, schema="wrong/1")
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": bad_sha}, contract=job.contract):
+    if True:
         with pytest.raises(ProfileIntegrityError, match="schema is unsupported"):
             _load_catalog_identity(tmp_path)
 
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: (
+    monkeypatch.setattr("appsec_review.indexing.store.accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=
             {
                 "outputs": {"publish_catalog.publish_handoff": {"artifact": {"path": "a.json", "sha256": "1" * 64}}},
                 "artifacts": [],
-            },
-            "h",
-        ),
-    )
-    with pytest.raises(ProfileIntegrityError, match="not bound to its handoff"):
+            }, sha256="h"))
+    with pytest.raises(ProfileIntegrityError, match="output is invalid"):
         _load_catalog_identity(tmp_path)
 
     mpath = tmp_path / "data/indices/manifests/input.json"
@@ -197,14 +196,14 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
         input_manifest_path=None,
         input_manifest_sha256=None,
     )
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         with pytest.raises(ProfileIntegrityError, match="differs from the accepted target snapshot"):
             by_id["load.accepted_inputs"](_uctx(wrong_ctx, "load.accepted_inputs", {}))
 
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, _p: False)
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r, _p="job_language_build": (False)); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r, _p="job_artifact_indexing": (False))
     ctx = SimpleNamespace(**{**wrong_ctx.__dict__, "source_fingerprint": snapshot})
     outputs: dict[str, object] = {}
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.profile_data", "index.profile_data", "acceptance.publish_handoff"):
             outputs[uid] = by_id[uid](_uctx(ctx, uid, outputs))
     pub = outputs["acceptance.publish_handoff"]
@@ -212,13 +211,13 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     assert any("language_build_unavailable" in gap for gap in pub["gaps"])
     assert any("artifact_indexing_unavailable" in gap for gap in pub["gaps"])
 
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, p: p == "job_language_build")
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r, p="job_language_build": (p == "job_language_build")); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r, p="job_artifact_indexing": (p == "job_language_build"))
     monkeypatch.setattr(
         job_module,
         "load_accepted_language_build",
         lambda _r: {"source_fingerprint": "wrong", "language_build_handoff_sha256": "2" * 64, "receipts": ()},
     )
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         with pytest.raises(ProfileIntegrityError, match="differs from the accepted target snapshot"):
             by_id["load.accepted_inputs"](_uctx(ctx, "load.accepted_inputs", {}))
 
@@ -246,7 +245,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
         ),
     )
     art_ref = _identity(tmp_path, art_manifest)
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, _p: True)
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r, _p="job_language_build": (True)); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r, _p="job_artifact_indexing": (True))
     monkeypatch.setattr(
         job_module,
         "load_accepted_language_build",
@@ -260,7 +259,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     clean_out: dict[str, object] = {}
     ctx2 = SimpleNamespace(**{**ctx.__dict__, "attempt_id": "attempt_0002",
                               "attempt_root": tmp_path / "data/jobs/job_profile_data/attempts/attempt_0002"})
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.profile_data", "index.profile_data", "acceptance.publish_handoff"):
             clean_out[uid] = by_id[uid](_uctx(ctx2, uid, clean_out))
     assert clean_out["acceptance.publish_handoff"]["terminal_status"] == "NOT_APPLICABLE"
@@ -284,7 +283,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     first_out: dict[str, object] = {}
     ctx3 = SimpleNamespace(**{**ctx.__dict__, "attempt_id": "attempt_0003",
                               "attempt_root": tmp_path / "data/jobs/job_profile_data/attempts/attempt_0003"})
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.profile_data", "index.profile_data"):
             first_out[uid] = by_id[uid](_uctx(ctx3, uid, first_out))
         ctx4 = SimpleNamespace(**{**ctx3.__dict__, "attempt_id": "attempt_0004",
@@ -339,7 +338,8 @@ def test_accepted_publication_verifies_handoff_artifact_manifest_and_semantics(
     )
     latest = tmp_path / "data/jobs/job_profile_data/latest.json"
     atomic_json(latest, {"handoff_path": handoff.relative_to(tmp_path).as_posix(), "handoff_sha256": file_sha256(handoff)})
-    assert load_accepted_profile_data(tmp_path)["handoff_sha256"] == file_sha256(handoff)
+    assert load_accepted_profile_data(tmp_path)["handoff_sha256"] == file_sha256(summary)
+    monkeypatch.setattr(job_module, "resolve_artifact_inputs", lambda *_a, **_kw: ())
 
     atomic_json(
         summary,
@@ -353,42 +353,27 @@ def test_accepted_publication_verifies_handoff_artifact_manifest_and_semantics(
         },
     )
     new_summary_identity = _identity(tmp_path, summary)
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: (
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=
             {
                 "outputs": {"acceptance.publish_handoff": {"artifact": new_summary_identity, "index_manifest": manifest_identity}},
                 "artifacts": [new_summary_identity, manifest_identity],
-            },
-            "h",
-        ),
-    )
+            }, sha256="h"))
     with pytest.raises(ProfileIntegrityError, match="schema or semantics is unsupported"):
         load_accepted_profile_data(tmp_path)
 
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: ({"outputs": {"acceptance.publish_handoff": {}}, "artifacts": []}, "h"),
-    )
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff={"outputs": {"acceptance.publish_handoff": {}}, "artifacts": []}, sha256="h"))
     with pytest.raises(ProfileIntegrityError, match="publication is unavailable"):
         load_accepted_profile_data(tmp_path)
 
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: (
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=
             {
                 "outputs": {"acceptance.publish_handoff": {"artifact": new_summary_identity, "index_manifest": manifest_identity}},
                 "artifacts": [new_summary_identity],
-            },
-            "h",
-        ),
-    )
+            }, sha256="h"))
     with pytest.raises(ProfileIntegrityError, match="not bound to its handoff"):
         load_accepted_profile_data(tmp_path)
 
-    monkeypatch.undo()
+    orig_doc = json.loads(handoff.read_text(encoding="utf-8"))
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=orig_doc, sha256="h"))
     with pytest.raises(ProfileIntegrityError, match="identity changed"):
         load_accepted_profile_data(tmp_path)

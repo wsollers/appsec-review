@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.jobs.job_tree_sitter_ast.datasets import DATASETS
 from appsec_review.jobs.job_tree_sitter_ast.generated_sources import load_generated_sources
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
 from tests.handoff_fixture import write_fixture_handoff
@@ -39,6 +37,7 @@ def _seed_language_build(
     })
     outputs = {"acceptance.publish_handoff": {"artifact": doc_ref}}
     relative = "data/jobs/job_language_build/attempts/fixture/handoff.json"
+    from appsec_review.indexing.store import accepted_handoff as load_accepted_handoff
     path = write_fixture_handoff(run, run / relative, {
         "source_fingerprint": source_fingerprint,
         "status": "ACCEPTED",
@@ -46,7 +45,9 @@ def _seed_language_build(
         "outputs": outputs,
         "artifacts": [doc_ref],
     })
-    ref = {"path": relative, "sha256": file_sha256(path), "size_bytes": path.stat().st_size}
+    acc = load_accepted_handoff(run, "job_language_build")
+    assert acc is not None
+    ref = {"path": relative, "sha256": acc.sha256, "size_bytes": path.stat().st_size}
     _json_ref(run, "data/jobs/job_language_build/latest.json", {
         "handoff_path": ref["path"],
         "handoff_sha256": ref["sha256"],
@@ -65,9 +66,6 @@ def _owner(run: Path) -> SharedArtifacts:
     atomic_json(attempt_root / "claim.json", {
         **actor,
         "attempt_path": attempt_root.relative_to(run).as_posix(),
-        "dataset_contract": dataset_contract(
-            "job_tree_sitter_ast", ("load", "plan", "parse", "acceptance"), DATASETS
-        ),
     })
     return SharedArtifacts(run, attempt_root, {**actor, "claim": reference(run, attempt_root / "claim.json")})
 
@@ -279,9 +277,10 @@ def test_load_generated_sources_reports_unsuccessful_empty_receipt_and_rejects_b
         )
 
     # Non-mapping receipt (monkeypatch load_accepted_language_build to test direct guard)
+    from types import SimpleNamespace
     monkeypatch.setattr(
-        "appsec_review.runtime.consume.has_accepted_upstream",
-        lambda *_a: True,
+        "appsec_review.indexing.store.accepted_handoff",
+        lambda *_a: SimpleNamespace(sha256="c" * 64, handoff={}),
     )
     monkeypatch.setattr(
         "appsec_review.jobs.job_tree_sitter_ast.generated_sources.load_accepted_language_build",

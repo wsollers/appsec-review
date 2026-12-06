@@ -17,10 +17,10 @@ from __future__ import annotations
 from appsec_review.interchange import bounded_gap_messages
 
 from collections import defaultdict
-import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -33,6 +33,33 @@ from appsec_review.guidance.coverage import crosswalk_tags
 from appsec_review.guidance.compose import pin_bundle
 from appsec_review.guidance.routing import unit_sources
 from appsec_review.indexing.store import open_shard
+from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
+from appsec_review.jobs.artifacts import (
+    ASSEMBLED_REVIEW_PACKAGES,
+    ATTACK_CHAINS,
+    AUTONOMOUS_FOLLOWUP_LEDGER,
+    BOUNDED_CLUB_RECORDS,
+    BOUNDED_CLUB_REPORT,
+    CLAIM_LEDGER,
+    CLUB_ACCOUNTING_AND_METRICS,
+    CLUB_BOARD_AND_COVERAGE,
+    DOCUMENT_DRIFT_ISSUES,
+    DOCUMENT_ISSUE_LEDGER,
+    DOCUMENT_NAVIGATION,
+    INDEPENDENT_CLUB_VERIFICATION,
+    INFERENCE_REVIEW_PACKAGES,
+    LEAD_TRIAGE,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_AUDIT_CONTINUATIONS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_CELLS,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISION_BASES,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    SCORES_AND_FINDINGS,
+    VERIFIER_HANDOFFS,
+)
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
 from appsec_review.retrieval.core import (
@@ -55,7 +82,7 @@ from appsec_review.review.lead_triage import (
     run_triage,
 )
 from appsec_review.review.ledger import LedgerWriter, project
-from appsec_review.review.models import CellStatus, ChainStatus, ClaimState, IntegrityError, Lane, Predicate
+from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, PackageSettings, assemble_packages, publish_packages, resolve_package_document,
     verify_package_manifest,
@@ -69,15 +96,45 @@ from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
-from appsec_review.runtime import Job, Unit, UnitExecutor
+from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 from . import audit, bounded_publication, chains, stages
-from .datasets import CONTRACT, DATASETS
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA, PackageWork, ReviewContext, lane_failure, run_lane, validated_lead_severity,
+)
+
+PRODUCES: tuple[Artifact, ...] = (
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    REVIEW_AUDIT_METADATA,
+    BOUNDED_CLUB_REPORT,
+    BOUNDED_CLUB_RECORDS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    REVIEW_DECISION_BASES,
+    REVIEW_AUDIT_CONTINUATIONS,
+    SCORES_AND_FINDINGS,
+)
+
+CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
+    *SOURCE_CONTEXT_ARTIFACTS,
+    ASSEMBLED_REVIEW_PACKAGES,
+    DOCUMENT_ISSUE_LEDGER,
+    DOCUMENT_DRIFT_ISSUES,
+    DOCUMENT_NAVIGATION,
+    CLUB_BOARD_AND_COVERAGE,
+    AUTONOMOUS_FOLLOWUP_LEDGER,
+    VERIFIER_HANDOFFS,
+    CLUB_ACCOUNTING_AND_METRICS,
 )
 
 SCHEMA = "appsec-review/inference-security-review/1"
@@ -123,10 +180,34 @@ def _read(run_root: Path, reference: Mapping[str, Any]) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _write(unit: UnitContext, name: str, document: Any) -> dict[str, Any]:
-    path = unit.unit_root / name
+def _write(unit: UnitContext, name: str, document: Any, *, artifact: Artifact | None = None) -> dict[str, Any]:
+    path = (unit.job.output_dir(artifact) if artifact is not None else unit.unit_root) / name
     atomic_json(path, document)
     return _artifact(unit.job.run_root, path)
+
+
+def _mirror_decision_audit_outputs(unit: UnitContext) -> None:
+    audit_src = unit.job.attempt_root / "artifacts" / "decision-audit"
+    pub_file = audit_src / "publication.json"
+    if pub_file.is_file():
+        shutil.copyfile(pub_file, unit.job.output_dir(REVIEW_AUDIT_METADATA) / "publication.json")
+    manifest_file = audit_src / "manifest.json"
+    if manifest_file.is_file():
+        shutil.copyfile(manifest_file, unit.job.output_dir(REVIEW_DECISION_AUDIT) / "manifest.json")
+    subdir_targets = (
+        ("decision", REVIEW_DECISIONS),
+        ("verification_coverage", REVIEW_VERIFICATION_COVERAGE),
+        ("decision_basis", REVIEW_DECISION_BASES),
+        ("continuations", REVIEW_AUDIT_CONTINUATIONS),
+    )
+    for subdir_name, target_artifact in subdir_targets:
+        src_dir = audit_src / subdir_name
+        if not src_dir.is_dir():
+            continue
+        dst_dir = unit.job.output_dir(target_artifact)
+        for shard_file in sorted(src_dir.glob("*.jsonl")):
+            if shard_file.is_file():
+                shutil.copyfile(shard_file, dst_dir / shard_file.name)
 
 
 def _settings(unit: UnitContext) -> InferenceSecurityReviewSettings:
@@ -321,7 +402,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                 "sha256": str(shard["sha256"])} for shard in scope.shards]}
         unit.job.events.write("INFERENCE_REVIEW_SCOPE_ACCEPTED", manifest_sha256=scope.manifest_sha256,
                               shard_count=len(scope.shards))
-        return {"artifact": _write(unit, "accepted-scope.json", document),
+        return {"artifact": _write(unit, "accepted-scope.json", document, artifact=REVIEW_ACCEPTED_SCOPE),
                 "manifest_path": document["manifest_path"], "manifest_sha256": scope.manifest_sha256,
                 "shard_count": len(scope.shards), "gaps": [], "terminal_status": "SUCCEEDED"}
 
@@ -329,7 +410,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         scope = _scope(unit)
         evidence_map = scope.evidence_map()
         gaps = [f"{gap.producer}:{gap.scope}: {gap.state}" for gap in scope.gaps]
-        return {"artifact": _write(unit, "evidence-map.json", evidence_map),
+        return {"artifact": _write(unit, "evidence-map.json", evidence_map, artifact=REVIEW_ACCEPTED_SCOPE),
                 "evidence_map_sha256": sha256_hex(evidence_map),
                 "components": sorted(item.identity for item in scope.components),
                 "source_languages": {item.identity: item.language for item in scope.source_files if item.language},
@@ -346,7 +427,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         settings = _settings(unit)
         if not settings.triage.enabled:
             document = disabled_document(settings.triage)
-            return {"artifact": _write(unit, "lead-triage.json", document), "enabled": False,
+            return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
                     "counts": document["counts"], "gaps": [], "terminal_status": "SUCCEEDED"}
         scope = _scope(unit)
         collection = collect_leads(scope, filters=settings.lead_filters)
@@ -376,7 +457,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 if counts["unresolved"] else [])
         unit.job.events.write("INFERENCE_REVIEW_LEADS_TRIAGED", **{key: value for key, value in counts.items()
                                                                   if isinstance(value, int)})
-        return {"artifact": _write(unit, "lead-triage.json", document), "enabled": True, "counts": counts,
+        return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE),
+                "enabled": True, "counts": counts,
                 "gaps": gaps, "terminal_status": _status(gaps)}
 
     def triaged_collection(unit: UnitContext, scope: AcceptedScope):
@@ -397,7 +479,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         settings = _settings(unit)
         if not settings.hunting.enabled:
             document = hunt_plan.disabled_document(settings.hunting)
-            return {"artifact": _write(unit, "hunt-plan.json", document), "enabled": False,
+            return {"artifact": _write(unit, "hunt-plan.json", document, artifact=INFERENCE_REVIEW_PACKAGES),
+                    "enabled": False,
                     "status": document["status"], "plan_id": None, "summary": document["summary"],
                     "gaps": [], "terminal_status": "SUCCEEDED"}
         scope = _scope(unit)
@@ -429,7 +512,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         brief = hunt_plan.build_brief(inputs, settings.hunting.brief_bounds, agents=settings.hunting.agents,
                                       max_areas=settings.hunting.max_areas,
                                       hunt_max_units=settings.lanes.hunt_max_units)
-        brief_artifact = _write(unit, "hunt-brief.json", dict(brief.document))
+        brief_artifact = _write(unit, "hunt-brief.json", dict(brief.document), artifact=INFERENCE_REVIEW_PACKAGES)
         guidance = hunt_plan.load_planner_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
         outcome = hunt_plan.run_planner(
@@ -442,7 +525,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         gaps = [document["gap"]] if document["gap"] else []
         unit.job.events.write("INFERENCE_REVIEW_HUNT_PLANNED", status=document["status"],
                               model_calls=outcome.model_calls, gap=document["gap"], **document["summary"])
-        return {"artifact": _write(unit, "hunt-plan.json", document), "enabled": True,
+        return {"artifact": _write(unit, "hunt-plan.json", document, artifact=INFERENCE_REVIEW_PACKAGES),
+                "enabled": True,
                 "status": document["status"], "plan_id": document["plan_id"], "summary": document["summary"],
                 "brief_artifact": brief_artifact, "gaps": gaps, "terminal_status": _status(gaps)}
 
@@ -469,7 +553,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                              slice_sources=AcceptedSliceSources(scope, core=core), behavior_core=core,
                                              hunt_selection=hunt_plan.selection_from_document(plan_doc),
                                              document_navigation=True)
-            manifest_path = publish_packages(assembly, unit.unit_root / "assembly", run_root=unit.job.run_root)
+            manifest_path = publish_packages(
+                assembly,
+                unit.job.output_dir(INFERENCE_REVIEW_PACKAGES) / f"{lane.value}_assembly",
+                run_root=unit.job.run_root,
+            )
             excluded = _excluded(scope)
             mine = [package for package in assembly.packages if package.lane == lane.value]
             # The grant is the resolved package's identities: a hunt body's own plus its unit context's (T-5000).
@@ -532,7 +620,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 gaps.insert(0, f"cwe_reference: {reference.gap}; claim CWEs validate against the "
                                f"{len(cwe_ids)} rule/crosswalk CWE ids only")
             unit.job.events.write("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", lane=lane.value, package_count=len(records))
-            result = {"artifact": _write(unit, f"{lane.value}-packages.json", document),
+            result = {"artifact": _write(unit, f"{lane.value}-packages.json", document,
+                                         artifact=INFERENCE_REVIEW_PACKAGES),
                       "package_count": len(records), "gaps": bounded_gap_messages(gaps, 200), "terminal_status": _status(gaps)}
             if lane is Lane.LEAD:
                 # Every lead lane A leaves out, with its reason, in one readable artifact (T-5029).
@@ -545,7 +634,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                             "lead_admission_kev": settings.lanes.lead_admission_kev,
                             "exploration_enabled": settings.lanes.exploration_enabled,
                             "exploration_reserve": settings.lanes.exploration_reserve})
-                result["excluded_leads"] = _write(unit, "excluded-leads.json", excluded_doc)
+                result["excluded_leads"] = _write(
+                    unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES
+                )
                 manifest_doc = _read(unit.job.run_root, document["package_manifest"])
                 sast_initial_doc = build_sast_alert_accounting(
                     manifest=manifest_doc,
@@ -553,7 +644,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     lead_packages_doc=document,
                     excluded_leads_doc=excluded_doc,
                 )
-                result["sast_alert_accounting"] = _write(unit, "sast-alert-accounting.json", sast_initial_doc)
+                result["sast_alert_accounting"] = _write(
+                    unit, "sast-alert-accounting-initial.json", sast_initial_doc,
+                    artifact=INFERENCE_REVIEW_PACKAGES,
+                )
             return result
         return handler
 
@@ -605,7 +699,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.events.write("INFERENCE_REVIEW_LANE_COMPLETED", lane=lane.value, **{
                 key: value for key, value in document["counts"].items()})
             lane_out: dict[str, Any] = {
-                "artifact": _write(unit, "lane.json", document),
+                "artifact": _write(unit, f"{lane.value}-lane.json", document, artifact=REVIEW_CELLS),
                 "ledger_shard": _artifact(run_root, ledger_path),
                 "counts": document["counts"],
                 "gaps": gaps,
@@ -648,7 +742,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     incomplete_units=incomplete_pairs,
                     leaked_scanner_fields=leaked_fields,
                 )
-                lane_out["hunt_scope_accounting"] = _write(unit, "hunt-scope-accounting.json", hunt_acct.to_json())
+                lane_out["hunt_scope_accounting"] = _write(
+                    unit, "hunt-scope-accounting.json", hunt_acct.to_json(), artifact=CLAIM_LEDGER
+                )
             return lane_out
         return handler
 
@@ -712,7 +808,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 entity_paths = {entity: stages.locate_entity_path(core, entity) for entity in affected}
         merged = stages.merge_claims(lanes, shards, entities, unit.output("scope.assemble_scope")["components"],
                                      entity_paths=entity_paths, package_paths=package_paths)
-        return {"artifact": _write(unit, "merge.json", merged), "claim_count": len(merged["claims"]),
+        return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
+                "claim_count": len(merged["claims"]),
                 "duplicate_proposal_count": sum(sum(item.values()) for item in merged["duplicate_proposals"].values()),
                 "rehomed_claim_count": len(merged["rehoming"]),
                 "gaps": [], "terminal_status": "SUCCEEDED"}
@@ -727,8 +824,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         document = stages.apply_policy(merged, projection, ledger_path, unit.unit_id,
                                        warrants=warrants, warrant_policy_enabled=warrants is not None)
         blue_summary = summarize_blue_adjudication(projection, document["adjudications"])
-        blue_summary_ref = _write(unit, "blue-adjudication-summary.json", blue_summary)
-        return {"artifact": _write(unit, "adjudications.json", document),
+        blue_summary_ref = _write(unit, "blue-adjudication-summary.json", blue_summary, artifact=REVIEW_DECISIONS)
+        return {"artifact": _write(unit, "adjudications.json", document, artifact=REVIEW_DECISIONS),
                 "blue_adjudication_summary": blue_summary_ref,
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "states": document["states"],
                 "gaps": [], "terminal_status": "SUCCEEDED"}
@@ -758,15 +855,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         # impact_class is derived from the run-pinned MITRE CWE catalog (decision 11); an unpinned or
         # mismatched catalog derives nothing, and a stale one derives with the stale gap recorded.
         catalog = ImpactCatalog.from_reference(load_cwe_reference(unit.job.run_root))
+        scores_dir = unit.job.output_dir(SCORES_AND_FINDINGS) / "scores"
         with retrieval_caller(job_id=JOB_ID, caller_kind="claim_scoring", if_unset=True):
             document = stages.score_claims(adjudications["adjudications"], projection,
-                                           settings.scoring.cwe_impact_overrides, unit.unit_root / "scores", ledger_path,
+                                           settings.scoring.cwe_impact_overrides, scores_dir, ledger_path,
                                            unit.unit_id, SchemaSet(repo(unit) / SCHEMA_DIRECTORY),
                                            references=stages.claim_references(merged, documents),
                                            scoring=settings.scoring, evidence=evidence, cwe_catalog=catalog,
                                            warrants=lane_warrants(unit))
         gaps: list[str] = []
-        return {"artifact": _write(unit, "scores.json", document),
+        return {"artifact": _write(unit, "scores.json", document, artifact=SCORES_AND_FINDINGS),
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "score_count": len(document["scores"]),
                 "gaps": gaps, "terminal_status": "SUCCEEDED"}
 
@@ -793,7 +891,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                               **document["accounting"], expanded=document["exploration"]["expanded"],
                               frontier_truncated=document["exploration"]["frontier_truncated"],
                               gaps=len(document["gaps"]), duration_ms=max(0, int((time.monotonic() - started) * 1000)))
-        return {"artifact": _write(unit, "composition.json", document),
+        return {"artifact": _write(unit, "composition.json", document, artifact=ATTACK_CHAINS),
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "gaps": document["gaps"],
                 "terminal_status": _status(document["gaps"])}
 
@@ -805,8 +903,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         if kind == "weakest_link_verifier" else None)
             ledger_path = unit.unit_root / "ledger.jsonl"
             document = chains.challenge(chain_context(unit), composition, previous, kind=kind,
-                                        out_dir=unit.unit_root / "chains", ledger_path=ledger_path, stream=unit.unit_id)
-            result = {"artifact": _write(unit, "challenges.json", document),
+                                        out_dir=unit.job.output_dir(ATTACK_CHAINS),
+                                        ledger_path=ledger_path, stream=unit.unit_id)
+            result = {"artifact": _write(unit, f"{kind}-challenges.json", document, artifact=ATTACK_CHAINS),
                       "ledger_shard": _artifact(unit.job.run_root, ledger_path), "gaps": document.get("gaps", []),
                       "terminal_status": _status(document.get("gaps", []))}
             status_counts = {status.value: sum(item["status"] == status.value for item in document["challenges"])
@@ -855,7 +954,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root, projection, unit.output("attack_chains.verify_weakest_links")["attack_chain_manifest"],
             SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id)
         matrix = stages.coverage_matrix(lanes[1], packages["units"])
-        matrix_ref = _write(unit, "coverage-matrix.json", matrix)
+        matrix_ref = _write(unit, "coverage-matrix.json", matrix, artifact=CLAIM_LEDGER)
         document = {"schema": "appsec-review/inference-review-completeness/1", "ledger_head_sha256": merged.head,
                     "projection_sha256": projection.sha256(), "accounting": accounting.to_json(),
                     "status": stages.handoff_status(accounting), "coverage_matrix": matrix_ref,
@@ -867,7 +966,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                     for package_id, record in lane.get("exploration", {}).items()}}
         gaps = ([f"review_incomplete: gap ratio {accounting.gap_ratio:.3f}"] if accounting.review_incomplete else []) + (
             [f"accounting violation: {gap.reason}" for gap in accounting.violations])
-        return {"artifact": _write(unit, "completeness.json", document),
+        return {"artifact": _write(unit, "completeness.json", document, artifact=CLAIM_LEDGER),
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "status": document["status"],
                 "review_incomplete": accounting.review_incomplete, "gaps": bounded_gap_messages(gaps, 50),
                 "terminal_status": "SUCCEEDED" if document["status"] == "COMPLETE" else "COMPLETED_WITH_GAPS"}
@@ -890,10 +989,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         chains.verify_publication(
             unit.job.run_root, projection, unit.output("attack_chains.verify_weakest_links")["attack_chain_manifest"],
             SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id)
-        head = stages.write_ledger(merged, projection, unit.unit_root)
-        return {"artifact": _write(unit, "ledger-head-receipt.json", {**head, "receipts_verified": checked}),
-                "ledger": _artifact(unit.job.run_root, unit.unit_root / "claim-ledger.jsonl"),
-                "projection": _artifact(unit.job.run_root, unit.unit_root / "projection.json"),
+        claim_ledger_dir = unit.job.output_dir(CLAIM_LEDGER)
+        head = stages.write_ledger(merged, projection, claim_ledger_dir)
+        return {"artifact": _write(unit, "ledger-head-receipt.json", {**head, "receipts_verified": checked},
+                                   artifact=CLAIM_LEDGER),
+                "ledger": _artifact(unit.job.run_root, claim_ledger_dir / "claim-ledger.jsonl"),
+                "projection": _artifact(unit.job.run_root, claim_ledger_dir / "projection.json"),
                 "ledger_head_sha256": merged.head, "gaps": [], "terminal_status": "SUCCEEDED"}
 
     def compare_approved_questions(unit: UnitContext) -> Mapping[str, Any]:
@@ -919,7 +1020,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
         report, counts, members = bounded_publication.publish_club(
             scope=scope, ctx=ctx, works=works, register=register,
-            root=unit.job.attempt_root / "artifacts" / "bounded-club", ledger_head=ledger["ledger_head_sha256"],
+            root=unit.job.output_dir(BOUNDED_CLUB_RECORDS),
+            report_dir=unit.job.output_dir(BOUNDED_CLUB_REPORT),
+            ledger_head=ledger["ledger_head_sha256"],
             claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare_question)
         gaps = (["bounded_club: unsettled questions or unmapped nominations; see the protected report"]
                 if counts["decided"] != counts["questions"] or counts["intake_statuses"].get("unmapped", 0) else [])
@@ -956,7 +1059,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         require_distinct = settings.verification.require_distinct_model_for_ship_blocking
         findings = stages.finding_packages(projection, adjudications, merged_doc, scores,
                                            manifest_sha256=accepted["manifest_sha256"],
-                                           out_dir=unit.unit_root / "findings", schemas=schemas,
+                                           out_dir=unit.job.output_dir(SCORES_AND_FINDINGS) / "findings",
+                                           schemas=schemas,
                                            references=stages.claim_references(merged_doc, documents),
                                            lead_families=stages.claim_lead_families(merged_doc, documents),
                                            lead_severities=stages.claim_lead_severities(merged_doc, documents),
@@ -992,7 +1096,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             projection_doc=projection.to_json(),
             excluded_leads_doc=excluded_doc,
         )
-        sast_terminal_ref = _write(unit, "sast-alert-accounting.json", sast_terminal_doc)
+        sast_terminal_ref = _write(
+            unit, "sast-alert-accounting.json", sast_terminal_doc, artifact=SCORES_AND_FINDINGS
+        )
         hunt_scope_ref = unit.output("hunt_review.teams").get("hunt_scope_accounting")
         blue_summary_ref = unit.output("adjudicate.apply_policy").get("blue_adjudication_summary")
         club_ref = None
@@ -1034,7 +1140,19 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             irc_gap = bool(irc_verification.gaps)
             unit.job.events.write("INFERENCE_INDEPENDENT_CLUB_VERIFIED", **irc_verification.counts,
                                   gaps=len(irc_verification.gaps))
-        artifact = _write(unit, "inference-review-handoff.json", handoff)
+        artifact = _write(unit, "inference-review-handoff.json", handoff, artifact=SCORES_AND_FINDINGS)
+        if projection.cells:
+            _write(
+                unit,
+                "cells-index.json",
+                {
+                    "schema": "appsec-review/review-cells-index/1",
+                    "run_id": unit.job.run_id,
+                    "cell_count": len(projection.cells),
+                    "cell_ids": sorted(projection.cells),
+                },
+                artifact=REVIEW_CELLS,
+            )
         gaps = [f"status {handoff['status']}"] if handoff["status"] != "COMPLETE" else []
         if accounting.review_incomplete:
             gaps.append("review_incomplete: no consumer may present this review as complete")
@@ -1067,6 +1185,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 gaps.append(f"decision_audit_{exc.reason}: protected audit unavailable ({str(exc)[:200]})")
             unit.job.events.write("INFERENCE_REVIEW_DECISION_AUDIT_UNAVAILABLE",
                                   reason=exc.reason, detail=str(exc)[:200])
+        _mirror_decision_audit_outputs(unit)
         unit.job.events.write("INFERENCE_REVIEW_PUBLISHED", status=handoff["status"],
                               review_incomplete=accounting.review_incomplete, claim_count=accounting.claims_total,
                               finding_count=len(findings), ledger_head_sha256=projection.head)
@@ -1109,6 +1228,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if not isinstance(context.config.typed_settings, InferenceSecurityReviewSettings):
             raise ValueError("job_inference_security_review settings are not typed")
 
-    return Job(JOB_ID, "inference_security_review", UnitExecutor(units).execute, input_validators=(validate,),
-               schema_identity=SCHEMA, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "inference_security_review",
+        UnitExecutor(units).execute,
+        input_validators=(validate,),
+        schema_identity=SCHEMA,
+        units=units,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=("job_document_issue_analysis",),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        always_execute=False,
+        propagate_handoff=True,
+    )

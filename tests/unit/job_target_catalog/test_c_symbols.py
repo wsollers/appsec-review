@@ -166,7 +166,7 @@ def test_symbol_index_exact_50000_cpp_boundary_complete(tmp_path, monkeypatch):
         INDEX_UNITS, PARTITION, capture_indexes, context, handler, partition, source,
     )
 
-    assert catalog_job.MAX_CPP_SYMBOLS == 500_000
+    assert catalog_job.MAX_CPP_SYMBOLS == 5_000_000
     monkeypatch.setattr(catalog_job, "MAX_CPP_SYMBOLS", 1_000)
     builders_ok = capture_indexes(monkeypatch)
     unit_ok = context(tmp_path, INDEX_UNITS[1])
@@ -190,7 +190,7 @@ def test_symbol_index_exact_50000_cpp_boundary_with_remaining_file_partial(tmp_p
         INDEX_UNITS, PARTITION, capture_indexes, context, handler, partition, source,
     )
 
-    assert catalog_job.MAX_CPP_SYMBOLS == 500_000
+    assert catalog_job.MAX_CPP_SYMBOLS == 5_000_000
     monkeypatch.setattr(catalog_job, "MAX_CPP_SYMBOLS", 1_000)
     builders_trunc = capture_indexes(monkeypatch)
     unit_trunc = context(tmp_path, INDEX_UNITS[1])

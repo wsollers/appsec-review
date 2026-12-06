@@ -25,7 +25,7 @@ from appsec_review.jobs.job_target_catalog import build_job as build_catalog
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.runtime import GraphRunner
-from tests.capture_fakes import capturing_fake
+from tests.capture_fakes import capturing_fake, minimal_elf
 
 
 ROOT = Path(__file__).parents[3]
@@ -46,17 +46,17 @@ class _NodeRecipeModel:
                 "expected_outputs": [f"{root}/dist"], "network_required": True,
                 "reason": "lockfile-bound Node fixture",
             })
-        return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [],
+        return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "hints": [], "abstentions": [], "component_proposals": [],
                             "build_recipes": recipes})
 
 
 class _ImageResolver:
-    def __init__(self, target: Path):
-        self.target = target
+    def __init__(self, target: Path, releases=None):
+        self.target, self.releases = target, releases
 
     def resolve(self, recipe, profile):
         hashes = dependency_hashes(self.target, recipe)
-        identity = project_recipe_identity(recipe, profile, hashes)
+        identity = project_recipe_identity(recipe, profile, hashes, releases=self.releases)
         image_id = "sha256:" + "d" * 64
         return ProjectImage("appsec-review/project-build-image/1", identity, profile.name,
             profile.image_id, "derived-node:local", image_id, "f" * 64, True, False, hashes), b"", b""
@@ -82,7 +82,7 @@ class _NodeExecutor:
         (dist / "bundle.js.map").write_text(json.dumps({
             "version": 3, "file": "bundle.js", "sources": ["../src/index.ts"],
         }), encoding="utf-8")
-        (dist / "addon.node").write_bytes(b"native-addon")
+        (dist / "addon.node").write_bytes(minimal_elf())
         dist.chmod(0o555)  # A container-created output tree is not writable by the host UID.
         stdout = b"webpack --mode production\n"
         return BuildCommandResult(tuple(argv), 0, stdout, b"warning\n", False,
@@ -111,7 +111,7 @@ def test_node_build_publishes_protected_provenance_and_sanitized_mcp_evidence(tm
     calls: list[tuple[str, ...]] = []
     GraphRunner(config, [build_projects(
         executor_factory=lambda unit, profile: capturing_fake(profile, _NodeExecutor(calls)),
-        image_resolver_factory=lambda unit: _ImageResolver(target))]).run(
+        image_resolver_factory=lambda unit: _ImageResolver(target, config.review_policy.releases))]).run(
             target_root=target, source_fingerprint=fingerprint, run_id=upstream["run_id"])
     outcome = GraphRunner(config, [build_language(
         executor_factory=lambda unit, profile: capturing_fake(profile, _NodeExecutor(calls)))]).run(
@@ -210,7 +210,7 @@ def test_recipe_installer_owns_node_modules_in_probe_and_language_build(tmp_path
     calls: list[tuple[str, ...]] = []
     GraphRunner(config, [build_projects(
         executor_factory=lambda unit, profile: capturing_fake(profile, _NodeExecutor(calls)),
-        image_resolver_factory=lambda unit: _ImageResolver(target))]).run(
+        image_resolver_factory=lambda unit: _ImageResolver(target, config.review_policy.releases))]).run(
             target_root=target, source_fingerprint=fingerprint, run_id=upstream["run_id"])
     outcome = GraphRunner(config, [build_language(
         executor_factory=lambda unit, profile: capturing_fake(profile, _NodeExecutor(calls)))]).run(

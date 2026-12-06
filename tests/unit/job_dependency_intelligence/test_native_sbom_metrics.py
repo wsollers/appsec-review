@@ -113,10 +113,17 @@ def _accept(root: Path, case: dict, *, sbom: object = ...) -> dict:
     path = root / case["base"] / "handoff.json"
     write_fixture_handoff(root, path, handoff)
     case["handoff"] = json.loads(path.read_text(encoding="utf-8"))
-    return _save_handoff(root, case)
+    _save_handoff(root, case, drop_immutable=False)
+    status_path = root / "jobs" / JOB / "default" / case["document"]["attempt_id"] / "status.json"
+    return _ref(root, status_path)
 
 
-def _save_handoff(root: Path, case: dict) -> dict:
+def _save_handoff(root: Path, case: dict, *, drop_immutable: bool = True) -> dict:
+    if drop_immutable and (root / "jobs" / JOB).exists():
+        import shutil
+        from appsec_review.runtime.artifacts import unseal_tree
+        unseal_tree(root / "jobs" / JOB)
+        shutil.rmtree(root / "jobs" / JOB)
     handoff_ref = _write(root, f"{case['base']}/handoff.json", case["handoff"])
     _write(root, f"data/jobs/{JOB}/latest.json", {
         "schema": "appsec-review/latest-handoff/1",
@@ -446,6 +453,7 @@ def test_missing_reused_handoff_is_an_accounting_gap_not_legacy(run_root: Path) 
 def test_historical_reuse_can_resolve_handoff_without_latest_pointer(run_root: Path) -> None:
     case = _case(run_root)
     handoff = _accept(run_root, case)
+    (run_root / "jobs" / JOB / "default" / "current").unlink()
     (run_root / "data" / "jobs" / JOB / "latest.json").unlink()
     PipelineLog(run_root).write("JOB_REUSED", run_id=run_root.name, job_id=JOB,
         attempt_id="attempt_0001", details={"handoff_sha256": handoff["sha256"]})
@@ -515,6 +523,7 @@ def test_accepted_artifact_tampering_is_not_silently_zero_inventory(
         run_root: Path, member: str) -> None:
     case = _case(run_root)
     _accept(run_root, case)
+    _save_handoff(run_root, case, drop_immutable=True)
     ref = (case["handoff"]["outputs"]["acceptance.publish_handoff"]["artifact"]
            if member == "publication" else case[member])
     (run_root / ref["path"]).write_bytes(b"changed")

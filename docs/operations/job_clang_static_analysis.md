@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_clang_static_analysis"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # clang_static_analysis
@@ -17,7 +17,7 @@ review and graph corroboration, not confirmed vulnerabilities. Seeded mode cover
 translation units and explicitly labels diagnostics relative to seeds and their known neighborhood.
 
 <!-- generated:begin job=job_clang_static_analysis -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 clang_static_analysis
@@ -29,35 +29,32 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_clang_static_analysis/job.py#L794) |
-| `analyze` | `analyze.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_clang_static_analysis/job.py#L768) |
-| `load` | `load.accepted_cpp` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_clang_static_analysis/job.py#L760) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_clang_static_analysis/job.py#L978) |
+| `analyze` | `analyze.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_clang_static_analysis/job.py#L952) |
+| `load` | `load.accepted_cpp` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_clang_static_analysis/job.py#L944) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_cpp_compiled_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `clang_ast` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `llvm_ir` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `binary_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_blocked_branches` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | handoff | optional | gap |
-| `job_evidence_collection` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_evidence` | `appsec-review/static-tool-evidence/2` | handoff | optional | gap |
-| `job_evidence_collection` | `static_tool_io` | `appsec-review/container-execution/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `clang_ast` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `llvm_ir` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `binary_symbols` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_blocked_branches` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
+| `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_evidence_collection` | `static_tool_evidence` | `appsec-review/static-tool-evidence/2` | current_out | required | reject |
+| `job_evidence_collection` | `static_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -95,110 +92,95 @@ Declared predecessors: `job_cpp_compiled_analysis`.
 flowchart LR
   job["job_clang_static_analysis"]
   producer0["job_cpp_compiled_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["cpp_build_graph"]
+  input_schema0["appsec-review/retrieval-index/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
   producer1["job_cpp_compiled_analysis"]
-  input1["cpp_build_graph"]
+  input1["clang_ast"]
   input_schema1["appsec-review/retrieval-index/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_cpp_compiled_analysis"]
-  input2["clang_ast"]
+  input2["llvm_ir"]
   input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_cpp_compiled_analysis"]
-  input3["llvm_ir"]
+  input3["infer_observations"]
   input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_cpp_compiled_analysis"]
-  input4["infer_observations"]
+  input4["binary_symbols"]
   input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_cpp_compiled_analysis"]
-  input5["binary_symbols"]
+  input5["cpp_blocked_branches"]
   input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_cpp_compiled_analysis"]
-  input6["cpp_blocked_branches"]
-  input_schema6["appsec-review/retrieval-index/2"]
+  input6["cpp_plan_and_summary"]
+  input_schema6["appsec-review/cpp-compiled-analysis/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
   producer7["job_cpp_compiled_analysis"]
-  input7["cpp_plan_and_summary"]
-  input_schema7["appsec-review/cpp-compiled-analysis/2"]
+  input7["cpp_case_material"]
+  input_schema7["application/octet-stream"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_cpp_compiled_analysis"]
-  input8["cpp_case_material"]
-  input_schema8["application/octet-stream"]
+  producer8["job_evidence_collection"]
+  input8["static_tool_observations"]
+  input_schema8["appsec-review/retrieval-index/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_evidence_collection"]
-  input9["handoff"]
-  input_schema9["appsec-review/job-handoff/2"]
+  input9["static_tool_evidence"]
+  input_schema9["appsec-review/static-tool-evidence/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_evidence_collection"]
-  input10["static_tool_observations"]
-  input_schema10["appsec-review/retrieval-index/2"]
+  input10["static_tool_io"]
+  input_schema10["appsec-review/container-execution/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_evidence_collection"]
-  input11["static_tool_evidence"]
-  input_schema11["appsec-review/static-tool-evidence/2"]
+  producer11["job_target_catalog"]
+  input11["target_artifact_inputs"]
+  input_schema11["appsec-review/target-artifact-intake/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_evidence_collection"]
-  input12["static_tool_io"]
-  input_schema12["appsec-review/container-execution/1"]
+  producer12["job_target_catalog"]
+  input12["source_files"]
+  input_schema12["appsec-review/retrieval-index/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_target_catalog"]
-  input13["handoff"]
-  input_schema13["appsec-review/job-handoff/2"]
+  input13["declaration_symbols"]
+  input_schema13["appsec-review/retrieval-index/2"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
   producer14["job_target_catalog"]
-  input14["target_artifact_inputs"]
-  input_schema14["appsec-review/target-artifact-intake/1"]
+  input14["components"]
+  input_schema14["appsec-review/retrieval-index/2"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
   producer15["job_target_catalog"]
-  input15["source_files"]
+  input15["target_documents"]
   input_schema15["appsec-review/retrieval-index/2"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
   producer16["job_target_catalog"]
-  input16["declaration_symbols"]
+  input16["build_units"]
   input_schema16["appsec-review/retrieval-index/2"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
   producer17["job_target_catalog"]
-  input17["components"]
-  input_schema17["appsec-review/retrieval-index/2"]
+  input17["catalog_documents"]
+  input_schema17["appsec-review/target-catalog/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_target_catalog"]
-  input18["target_documents"]
-  input_schema18["appsec-review/retrieval-index/2"]
-  producer18 --> input18 --> job
-  input18 -. schema .-> input_schema18
-  producer19["job_target_catalog"]
-  input19["build_units"]
-  input_schema19["appsec-review/retrieval-index/2"]
-  producer19 --> input19 --> job
-  input19 -. schema .-> input_schema19
-  producer20["job_target_catalog"]
-  input20["catalog_documents"]
-  input_schema20["appsec-review/target-catalog/1"]
-  producer20 --> input20 --> job
-  input20 -. schema .-> input_schema20
   output0["clang_static_observations"]
   output_schema0["appsec-review/retrieval-index/2"]
   job --> output0
@@ -227,9 +209,14 @@ Source: [handler and diagnostic adapter](../../src/appsec_review/jobs/job_clang_
 
 ### `load`
 
-1. Read accepted compiled-analysis catalogs and verify their manifest, compile databases, source
-   mappings and target snapshot. Preserve failed or commandless projects as unavailable cases.
-2. Freeze planned scope identities; no build is repeated by this job.
+1. Resolve `cpp_case_material` (`kind="dir"`), `cpp_plan_and_summary`, `catalog_documents`, and
+   optional scanner seed `Artifact`s via `Job.consumes` (`ctx.inputs(...)`, `ctx.dir_inputs(...)`,
+   `ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/`. Verify compile
+   databases, source mappings and target snapshot; preserve failed or commandless projects as
+   unavailable cases.
+2. Freeze planned scope identities; no build is repeated by this job. Seeded translation-unit
+   selection uses the AAA-scale `seeded_bounds.unit_limit = 50000` default ([T-5275](../TODO.md))
+   so multi-project C/C++ builds are not silently truncated at small-repo unit caps.
 
 Every normalized compile command already requires exactly one source entry in the compiled
 producer's accepted mapping (`normalize_compile_db`). `prepare.projects` constructs that mapping
@@ -315,36 +302,42 @@ previous wrapper, stream and ledger bytes even when incomplete outcomes are retr
 
 ### `acceptance`
 
-1. Compose scope shards and unavailable-scope coverage under the
-   [retrieval manifest contract](../architecture/python-and-retrieval.md#accepted-index-sets).
-2. Publish `clang-static-analysis-summary.json` with upstream identity, per-scope results,
-   observation counts and reasons. Summary counts distinguish analyzed and not-applicable scopes.
+1. Verify per-scope SQLite shards under `out/clang_static_observations/` and unavailable-scope
+   coverage under `out/clang_static_scope_coverage/` alongside raw tool outputs in
+   `out/clang_static_raw/` ([python and retrieval](../architecture/python-and-retrieval.md)).
+2. Write `clang-static-analysis-summary.json` under `out/clang_static_summary/` with upstream
+   attempt bindings, per-scope results, observation counts and reasons, stream canonical
+   `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
+   (`appsec-review/instance-status/1`), seal
+   `jobs/job_clang_static_analysis/default/attempt_<NNNN>/` read-only (`chmod a-w`), and atomically
+   flip `current -> attempt_<NNNN>`. Summary counts distinguish analyzed and not-applicable scopes.
    Unsupported-only scopes retain `SKIPPED_NA`, identity and input decisions in the summary and an
    empty scope shard's producer metadata. They create neither an unavailable-input row nor a
-   fictitious complete-analysis row. No runnable scopes and no unavailable cases is not-applicable.
+   fictitious complete-analysis row. No runnable scopes and no unavailable cases is `NOT_APPLICABLE`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  cpp["accepted compile scopes"] --> job["job_clang_static_analysis"]
-  seeds["optional admitted seeds + neighborhood"] --> analyze["analyze.scopes"]
+  cpp["jobs/job_cpp_compiled_analysis/*/current/out/cpp_case_material/"] --> job["job_clang_static_analysis"]
+  seeds["optional scanner seeds + neighborhood"] --> analyze["analyze.scopes (unit_limit=50000)"]
   job --> analyze
-  analyze --> engines["clang-tidy + clang --analyze"]
+  analyze --> engines["clang-tidy + clang --analyze -> out/clang_static_raw/"]
   engines --> mapping["bounded diagnostics + accepted source mapping"]
-  mapping --> shard["observations + seeded ledger"]
-  shard --> publish["acceptance.publish_handoff"]
-  engines -. "failure / bounds" .-> gaps["partial or unavailable coverage"]
+  mapping --> shard["out/{clang_static_observations,clang_static_scope_coverage}/"]
+  shard --> publish["acceptance -> out/clang_static_summary/"]
+  publish --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
+  engines -. "failure / bounds" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
   mapping -. "unresolved diagnostic" .-> gaps
-  gaps --> publish
+  gaps --> current
   cpp -. "changed source or checkpoint evidence" .-> stop["integrity exception"]
 ```
 
 ## Gaps
 
-This producer's text reasons become `producer_reported_gap` through
-[interchange](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope). Their
-default non-retryable metadata is not advisory classification.
+This producer's text reasons stream to `gaps.jsonl` as `appsec-review/producer-gap/1`
+(`producer_reported_gap`) through [interchange](../architecture/job-interchange.md). Their default
+non-retryable metadata is not advisory classification.
 
 - Input absent/failed: unavailable compiled catalog, missing commands or upstream failure.
   Unsupported units are `SKIPPED_NA`, not failed Clang coverage.
@@ -357,35 +350,37 @@ default non-retryable metadata is not advisory classification.
 - Changed accepted mappings/database or matching checkpoint artifacts raises an integrity error.
   The execution-safety policy may stop at a tool failure before the fallback gap is published.
 
-Read [per-input support](../architecture/jobs-and-runtime.md#per-input-tool-support) separately from
-coverage. None of these reasons is automatically expected in a walk.
+Read [jobs and runtime](../architecture/jobs-and-runtime.md) separately from coverage. None of
+these reasons is automatically expected in a walk.
 
 ## Acceptance
 
-1. **A. Inputs:** Compare consumed compiled handoff and source/compile hashes, supported command
-   set, and, for seeded mode, seed identities and neighborhood provenance.
-2. **B. Independent comparison:** Count diagnostics in each raw engine JSON before normalization;
-   reconcile accepted versus dropped locations against source bytes, traces and fix-it flags.
-   Compare executed translation-unit lists and per-seed placement with the input plan.
-3. **C. Gaps:** Group verified canonical outcomes by code and retained reason; compare failures to
-   receipts and parser outputs, and seeded omissions to the ledger. Record the cost of any
-   user-approved expected cause.
+1. **A. Inputs:** Compare consumed `job_cpp_compiled_analysis` and `job_target_catalog` `current`
+   attempt bindings and source/compile hashes, supported command set, and, for seeded mode, seed
+   identities and neighborhood provenance.
+2. **B. Independent comparison:** Count diagnostics in each raw engine JSON under
+   `out/clang_static_raw/` before normalization; reconcile accepted versus dropped locations against
+   source bytes, traces and fix-it flags. Compare executed translation-unit lists and per-seed
+   placement with the input plan.
+3. **C. Gaps:** Group streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) outcomes by code and
+   retained reason; compare failures to receipts and parser outputs, and seeded omissions to the
+   ledger. Record the cost of any user-approved expected cause.
 4. **D. Baseline:** At authorized acceptance, save `stepwise.py accept`, corpus namespace and baseline
    with per-engine diagnostic/coverage counts and seed disposition counts. No live engine run is
    claimed here.
 
 ## Resume and invalidation
 
-Job is the atomic recovery boundary: accepted upstream handoffs allow reusing the entire accepted
-job when inputs, configuration (up to compatible `[operational.*]` tuning), dataset contract, and
-implementation/schema/validation identities match, whereas any failed, invalidated, or forced job
-re-executes all selected scopes inside attempt-local directories
-(`data/clang-static/<scope-id>/attempts/<attempt-id>/`) without reading another attempt's or a
-run-wide scope checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)). Within-attempt
-scope verification still binds accepted source/compile identities, adapter version, central
-settings, tool identity, seeded identities, raw wrapper documents/streams, and detached native
-provenance; missing or changed native evidence fails closed without overwriting prior attempt
-bytes. Generated task/tool bindings remain [T-147](../TODO.md); this is deterministic tool
-execution, not model inference. See
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability),
-[job-local operational tuning](job-tuning.md) and [clang-static-analysis](clang-static-analysis.md#tuning-and-whole-job-recovery-job_clang_static_analysis).
+`ResumePlanner` reuses `jobs/job_clang_static_analysis/default/current` when its `<16 KB`
+`status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
+`job_config_sha256` (up to compatible `[operational.*]` tuning), `input_identity`, and upstream
+`current` attempt bindings match. Topological `--restart-from-job` unlinks `current` on
+`job_clang_static_analysis` and all transitive descendants while keeping valid upstream `*/current`
+symlinks and historical `attempt_<NNNN>` directories intact; any rerun executes all selected scopes
+inside a fresh `jobs/job_clang_static_analysis/default/attempt_<NNNN>/` directory without reading
+another attempt's scope checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)), seals
+`out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`. Generated
+task/tool bindings remain [T-147](../TODO.md); this is deterministic tool execution, not model
+inference. See [jobs and runtime](../architecture/jobs-and-runtime.md),
+[job-local operational tuning](job-tuning.md) and
+[clang-static-analysis](clang-static-analysis.md#tuning-and-whole-job-recovery-job_clang_static_analysis).

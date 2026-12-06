@@ -721,7 +721,24 @@ def test_receipt_hashes_ignore_response_wall_clock_fields(tmp_path: Path) -> Non
     for name, core in (("fast", FakeCore()), ("slow", SlowCore())):
         infer = ScriptedInfer(retrieve({"tool": "search", "parameters": {"query": "memcpy"}}), final(SPAN))
         outcome = run(tmp_path / name, infer, core=core)
-        receipts.append(outcome.receipt_paths[0].read_bytes())
+        doc = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
+        for turn in doc.get("turns", ()):
+            if isinstance(turn.get("hunter_dispatch"), dict):
+                turn["hunter_dispatch"] = {
+                    **turn["hunter_dispatch"],
+                    "execution_id": "<per-invocation>",
+                    "invocation_id": "<per-invocation>",
+                }
+            for item in turn.get("retrievals", ()):
+                if isinstance(item, dict) and "duration_ms" in item:
+                    item["duration_ms"] = 0
+        receipts.append(doc)
+    assert receipts[0]["result_sha256"] == receipts[1]["result_sha256"]
+    assert (receipts[0]["turns"][0]["retrievals"][0]["activity"]["return_sha256"]
+            == receipts[1]["turns"][0]["retrievals"][0]["activity"]["return_sha256"])
+    assert (receipts[0]["turns"][0]["retrievals"][0]["response_sha256"]
+            == receipts[1]["turns"][0]["retrievals"][0]["response_sha256"])
+    assert receipts[0]["turns"][-1]["transcript_sha256"] == receipts[1]["turns"][-1]["transcript_sha256"]
     assert receipts[0] == receipts[1]
 
 

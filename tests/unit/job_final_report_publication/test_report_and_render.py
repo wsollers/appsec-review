@@ -674,7 +674,7 @@ def _candidate_job_fixture(
     from tests.unit.review_decision_audit_wiring.helpers import events, put
 
     gate_job = "job_final_publication_gate"
-    attempt = f"data/jobs/{JOB_ID}/attempts/attempt_0001"
+    attempt = f"jobs/{JOB_ID}/default/attempt_0001"
     image_tag = "appsec-review/tool-report-latex:1.0.0"
     image_id = "sha256:" + "ab" * 32
     raw_excerpt = "SECRET_SOURCE_EXCERPT_strcpy(stack_buf, user_hdr);"
@@ -802,31 +802,21 @@ def _candidate_job_fixture(
         "render_timeout_seconds": 600,
         "max_pdf_bytes": 16777216,
     }
+    from appsec_review.jobs.job_final_report_publication import job as report_job_mod
+    from appsec_review.runtime.artifacts import unit_step_dir
+    from tests.unit.job_final_report_publication.test_job_units import _PinnedJobContext
+    (root / attempt).mkdir(parents=True, exist_ok=True)
     cfg = JobConfig(JOB_ID, "final_report_publication", 1, None, settings, {})
-    job_ctx = JobContext(
-        root.name,
-        "attempt_0001",
-        "unit-fixture",
-        ROOT,
-        root,
-        root / attempt,
-        root / "metadata",
-        {},
-        cfg,
-        events(),
-        upstream_handoffs={gate_job: accepted.sha256},
+    job_ctx = _PinnedJobContext(
+        root.name, "attempt_0001", "unit-fixture", ROOT, root, root / attempt, root / "metadata", {}, cfg, events(),
+        produces=report_job_mod.PRODUCES, consumes=report_job_mod.CONSUMES, upstream_handoffs={gate_job: accepted.sha256},
     )
 
     def mk_unit(unit_id: str, outputs: dict[str, Any] | None = None) -> UnitContext:
         step, task = unit_id.split(".")
-        return UnitContext(
-            job_ctx,
-            unit_id,
-            step,
-            task,
-            root / attempt / "steps" / step / "tasks" / task,
-            outputs or {},
-        )
+        step_p = unit_step_dir(root / attempt, unit_id)
+        step_p.mkdir(parents=True, exist_ok=True)
+        return UnitContext(job_ctx, unit_id, step, task, step_p, outputs or {})
 
     fx = SimpleNamespace(
         root=root,
@@ -875,10 +865,9 @@ def _candidate_executor(*, fail_on_run_index: int | None = None):
 def test_final_report_job_publishes_executive_candidates_and_claims_all_datasets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
     from appsec_review.jobs.bound_artifacts import read_bound, read_bound_json
     from appsec_review.jobs.job_final_report_publication import JOB_ID, build_job
-    from appsec_review.jobs.job_final_report_publication.datasets import DATASETS
+    from appsec_review.jobs.job_final_report_publication.job import PRODUCES
     from appsec_review.reporting.executive_candidates import CANDIDATE_IDS, CANDIDATE_LABELS, CANDIDATE_TITLES
 
     fx, _dossier = _candidate_job_fixture(tmp_path, monkeypatch, render_pdf=True)
@@ -895,24 +884,23 @@ def test_final_report_job_publishes_executive_candidates_and_claims_all_datasets
     assert set(pdf_out["executive_candidates"]) == set(CANDIDATE_IDS)
     assert set(published["executive_candidates"]) == set(CANDIDATE_IDS)
 
-    render_dir = fx.root / fx.attempt / "steps/report/tasks/render"
-    pdf_dir = fx.root / fx.attempt / "steps/report/tasks/render_pdf"
-    assert (render_dir / "final-report.md").is_file()
-    assert (render_dir / "final-report.html").is_file()
-    assert (pdf_dir / "final-report.tex").is_file()
-    assert (pdf_dir / "final-report.pdf").is_file()
-    assert (pdf_dir / "receipt.json").is_file()
+    pub_dir = fx.root / fx.attempt / "out/final_report_publications"
+    assert (pub_dir / "final-report.md").is_file()
+    assert (pub_dir / "final-report.html").is_file()
+    assert (pub_dir / "final-report.tex").is_file()
+    assert (pub_dir / "final-report.pdf").is_file()
+    assert (pub_dir / "receipt.json").is_file()
 
     for cid in CANDIDATE_IDS:
         entry = published["executive_candidates"][cid]
         assert entry["label"] == CANDIDATE_LABELS[cid]
         assert entry["title"] == CANDIDATE_TITLES[cid]
-        assert entry["markdown"]["path"].endswith(f"steps/report/tasks/render/executive-report-candidate-{cid}.md")
-        assert entry["html"]["path"].endswith(f"steps/report/tasks/render/executive-report-candidate-{cid}.html")
+        assert entry["markdown"]["path"].endswith(f"out/final_report_publications/executive-report-candidate-{cid}.md")
+        assert entry["html"]["path"].endswith(f"out/final_report_publications/executive-report-candidate-{cid}.html")
         assert entry["pdf"]["state"] == "rendered"
-        assert entry["pdf"]["latex"]["path"].endswith(f"steps/report/tasks/render_pdf/executive-report-candidate-{cid}.tex")
-        assert entry["pdf"]["file"]["path"].endswith(f"steps/report/tasks/render_pdf/executive-report-candidate-{cid}.pdf")
-        assert entry["pdf"]["receipt"]["path"].endswith(f"steps/report/tasks/render_pdf/receipt-candidate-{cid}.json")
+        assert entry["pdf"]["latex"]["path"].endswith(f"out/final_report_publications/executive-report-candidate-{cid}.tex")
+        assert entry["pdf"]["file"]["path"].endswith(f"out/final_report_publications/executive-report-candidate-{cid}.pdf")
+        assert entry["pdf"]["receipt"]["path"].endswith(f"out/final_report_publications/receipt-candidate-{cid}.json")
         receipt = read_bound_json(fx.root, entry["pdf"]["receipt"])
         _validator("final-report-pdf-receipt").validate(receipt)
         for ref in (entry["markdown"], entry["html"], entry["pdf"]["latex"]):
@@ -921,12 +909,9 @@ def test_final_report_job_publishes_executive_candidates_and_claims_all_datasets
             assert "SECRET_SOURCE_EXCERPT" not in body
             assert "<redacted:" not in body.lower()
 
-    claims = runtime_claims({JOB_ID: ("load", "report", "acceptance")}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    tree = scan_run_tree(fx.root, FileClaims(claims), max_files=10_000)
-    unaccounted = [p for p in tree.unaccounted if p.startswith(f"data/jobs/{JOB_ID}")]
-    assert unaccounted == []
+    for art in PRODUCES:
+        art_dir = fx.root / fx.attempt / "out" / art.name
+        assert art_dir.is_dir() and any(art_dir.iterdir())
 
 
 def test_final_report_executive_candidate_pdf_failure_and_tamper_custody(

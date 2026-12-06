@@ -70,9 +70,27 @@ def publish_descriptor(*, run_root: Path, attempt_root: Path, origin: c.Origin,
 
 def audit_directory(run_root: Path, attempt_root: Path, origin: c.Origin) -> str:
     root = Path(run_root).absolute()
-    expected = f"data/jobs/job_inference_security_review/attempts/{origin.review_attempt_id}"
-    if root.name != origin.run_id or Path(attempt_root).absolute() != root / expected or root != root.resolve():
+    legacy_expected = f"data/jobs/job_inference_security_review/attempts/{origin.review_attempt_id}"
+    abs_attempt = Path(attempt_root).absolute()
+    if root.name != origin.run_id or root != root.resolve():
         raise IntegrityError("decision audit has a foreign run or attempt")
+    expected = legacy_expected
+    if abs_attempt != root / legacy_expected:
+        try:
+            rel = abs_attempt.relative_to(root).as_posix()
+        except ValueError as exc:
+            raise IntegrityError("decision audit has a foreign run or attempt") from exc
+        parts = rel.split("/")
+        if (
+            len(parts) == 4
+            and parts[0] == "jobs"
+            and parts[1] == "job_inference_security_review"
+            and parts[2] not in ("", ".", "..")
+            and parts[3] == origin.review_attempt_id
+        ):
+            expected = rel
+        else:
+            raise IntegrityError("decision audit has a foreign run or attempt")
     try:
         safe_path(root, expected)
     except ValueError as exc:

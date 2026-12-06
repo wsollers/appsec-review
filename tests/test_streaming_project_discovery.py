@@ -60,14 +60,16 @@ def test_all_project_names_survive_unrelated_content_inventory_limits(tmp_path: 
 
 
 def test_default_ten_thousand_entry_boundary_cannot_hide_late_native_project(tmp_path: Path) -> None:
+    assert Bounds().max_files is None
+    bounded = Bounds(max_files=10_000)
     noise = tmp_path / "a-content"
     noise.mkdir()
-    for index in range(Bounds().max_files + 1):
+    for index in range(bounded.max_files + 1):
         (noise / f"{index:05}.txt").touch()
     project = tmp_path / "z-server" / "login.vcxproj"
     project.parent.mkdir()
     project.write_text("<Project />\n", encoding="utf-8")
-    result = inventory(tmp_path)
+    result = inventory(tmp_path, bounded)
     assert result["file_discovery"]["file_paths_examined"] == 10_002
     assert result["file_discovery"]["content_files_retained"] == 10_000
     assert result["file_discovery"]["content_files_omitted"] == 1
@@ -176,7 +178,7 @@ def test_intake_catalog_and_metrics_share_verified_full_tree_discovery(tmp_path:
     monkeypatch.setattr(catalog_module, "inventory", bounded_inventory)
     run_root = tmp_path / "run"
     outputs = {}
-    job = SimpleNamespace(target_root=target, config=SimpleNamespace(exclusions=None),
+    job = SimpleNamespace(target_root=target, config=SimpleNamespace(exclusions=None, inventory_max_file_bytes=Bounds().max_file_bytes),
                           events=SimpleNamespace(write=lambda *args, **kwargs: None),
                           source_fingerprint=raw_snapshot(target)["sha256"], run_root=run_root,
                           attempt_root=run_root / "data" / "jobs" / "job_target_catalog" / "attempts" / "attempt_0001")

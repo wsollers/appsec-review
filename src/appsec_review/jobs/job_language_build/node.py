@@ -158,7 +158,7 @@ def artifact_kind(path: Path) -> str | None:
     return None
 
 
-def _catalog_files(workspace: Path, limit: int) -> tuple[list[Path], list[str]]:
+def _catalog_files(workspace: Path, limit: int | None = None) -> tuple[list[Path], list[str]]:
     """Bound discovery, not delivery, by entry count; never infer scope from a directory."""
     files: list[Path] = []
     gaps: list[str] = []
@@ -166,7 +166,7 @@ def _catalog_files(workspace: Path, limit: int) -> tuple[list[Path], list[str]]:
     for raw_root, directories, names in os.walk(workspace, followlinks=False):
         root = Path(raw_root)
         entries += len(directories) + len(names)
-        if entries > limit:
+        if limit is not None and entries > limit:
             gaps.append("Node workspace discovery bound reached; delivery coverage incomplete")
             break
         for name in sorted([*directories, *names]):
@@ -382,8 +382,8 @@ def _pack_members(workspace: Path, package_facts: Sequence[Mapping[str, Any]]) -
     return members
 
 
-def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int,
-            build_unit_id: str, *,
+def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int | None = None,
+            build_unit_id: str = "", *,
             package_facts: Sequence[Mapping[str, Any]] = (),
             dispositions: BuildOutputDispositions | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Catalog Node build rows; installer-verified dependency trees become package rows.
@@ -395,7 +395,7 @@ def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: i
     if dispositions is None:
         dispositions = BuildOutputDispositions(family="node")
     artifacts: list[dict[str, Any]] = []
-    candidates, gaps = _catalog_files(workspace, max(1, limit) * 10)
+    candidates, gaps = _catalog_files(workspace, None if limit is None else max(1, limit) * 10)
     coverage = _InstalledCoverage(workspace)
     gaps.extend(coverage.gaps)
     kept = _pack_members(workspace, package_facts)
@@ -550,7 +550,7 @@ def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: i
                 total[0] += 1
                 total[1] += size
         artifacts.append(value)
-        if len(artifacts) >= limit:
+        if limit is not None and len(artifacts) >= limit:
             gaps.append("Node artifact catalog truncated at configured count bound")
             break
     gaps.extend(_installed_summary(coverage, registered, dispositions.roots(), retained_totals,

@@ -10,17 +10,22 @@ every answer, the required/not-required split and the gap records.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
+from appsec_review.jobs.artifacts import Artifact, MODEL_CONNECTIVITY
 from appsec_review.jobs.cataloging import write_json
 from appsec_review.jobs.job_review_intake.job import (
     PREFLIGHT_SCHEMA, required_models, resolved_configuration, verify_configured_models)
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.jobs.job_model_connectivity.datasets import CONTRACT, DATASETS
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import file_sha256
 
 
 ModelCheck = Callable[..., Mapping[str, Any]]
 JOB_ID = "job_model_connectivity"
+PRODUCES = (MODEL_CONNECTIVITY,)
+CONSUMES = ()
 TOPOLOGY = {
     "connectivity": ("resolve_models", "verify_models"),
     "publication": ("publish_handoff",),
@@ -34,6 +39,20 @@ class ModelConnectivityBlocked(RuntimeError):
 
 def _pairs(items: list[Mapping[str, Any]]) -> set[tuple[str, str]]:
     return {(str(item["provider"]), str(item["model"])) for item in items}
+
+
+def _write_artifact(unit: UnitContext, artifact: Artifact, name: str,
+                    document: Mapping[str, Any]) -> dict[str, Any]:
+    if hasattr(unit.job, "write_json"):
+        path = unit.job.write_json(artifact, name, document)
+    else:
+        path = Path(unit.job.attempt_root) / "out" / artifact.name / name
+        write_json(path, document)
+    return {
+        "path": path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
 
 
 def build_job(*, check_models: ModelCheck | None = None) -> Job:
@@ -62,9 +81,7 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
         document = verify_configured_models(
             check_models, resolved["required"], resolved["not_required"],
             timeout_seconds=int(unit.job.config.settings["timeout_seconds"]), unit_id=unit.unit_id)
-        path = unit.unit_root / "model-connectivity.json"
-        identity = write_json(path, document)
-        identity["path"] = path.relative_to(unit.job.run_root).as_posix()
+        identity = _write_artifact(unit, MODEL_CONNECTIVITY, "model-connectivity.json", document)
         unit.job.events.write(
             "MODEL_CONNECTIVITY_COMPLETED", unit_id=unit.unit_id,
             provider_count=len(document["providers"]),
@@ -73,6 +90,9 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
             unavailable_not_required_count=len(document["unavailable_not_required"]),
         )
         if document["unavailable"]:
+            if hasattr(unit.job, "record_gap"):
+                for gap in document["gaps"]:
+                    unit.job.record_gap(gap, unit_id=unit.unit_id)
             raise ModelConnectivityBlocked("model connectivity blocked the review: " + "; ".join(
                 f"{item['provider']}/{item['model']} ({item['detail']})"
                 for item in document["unavailable"]))
@@ -92,9 +112,7 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                     "providers": verified["providers"], "verified": verified["verified"],
                     "not_required": verified["not_required"],
                     "unavailable_not_required": verified["unavailable_not_required"]}
-        path = unit.unit_root / "model-connectivity-handoff.json"
-        identity = write_json(path, document)
-        identity["path"] = path.relative_to(unit.job.run_root).as_posix()
+        identity = _write_artifact(unit, MODEL_CONNECTIVITY, "model-connectivity-handoff.json", document)
         # The gap records stay on the unit that observed them (connectivity.verify_models); the
         # runner aggregates them into the attempt's outcomes. Publication itself has none.
         return {"schema": PREFLIGHT_SCHEMA, "artifact": identity,
@@ -112,6 +130,7 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
         JOB_ID, "model_connectivity", UnitExecutor(units).execute,
         input_validators=(validate,), schema_identity="appsec-review/model-connectivity-job/2",
         implementation_identity=implementation, validation_identity=implementation,
-        units=units, datasets=DATASETS, contract=CONTRACT,
+        units=units, produces=PRODUCES, consumes=CONSUMES, schedule_after=(),
+        dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE,
         always_execute=True, propagate_handoff=False, strict_gaps=True,
     )

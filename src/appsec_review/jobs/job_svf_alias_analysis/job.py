@@ -19,22 +19,203 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    COMPONENTS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    INFER_OBSERVATIONS,
+    LLVM_IR,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    SVF_ALIAS_RAW,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    SVF_ALIAS_SETS,
+    SVF_ALIAS_SUMMARY,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.cpp_index_scopes import (
-    IndexScope, accepted_cpp_scopes, artifact, checkpoint_identity, execute_scope_tool,
-    partition_compile_commands, publish_scope_indexes, save_scope_checkpoint, scope_checkpoint, tool_identity,
+    IndexScope,
+    accepted_cpp_scopes,
+    artifact,
+    checkpoint_identity,
+    execute_scope_tool,
+    partition_compile_commands,
+    save_scope_checkpoint,
+    scope_checkpoint,
+    tool_identity,
 )
 from appsec_review.jobs.engineering_contracts import SVF_ALIAS_HANDOFF_SCHEMA
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
-    SourceLocation, index_fingerprint,
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    RelationKind,
+    RelationRecord,
+    SourceLocation,
+    index_fingerprint,
+    write_manifest,
 )
+from appsec_review.retrieval.core import resolve_context_manifest
+from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json
-from .datasets import CONTRACT, DATASETS
+from appsec_review.runtime.contracts import TargetAccess
+from appsec_review.storage import atomic_json, file_sha256
 from .planning import MODULE_LINK, PlannedModule, plan_modules
 
 
 JOB_ID = "job_svf_alias_analysis"
+PRODUCES = (
+    SVF_ALIAS_SETS,
+    SVF_ALIAS_SCOPE_COVERAGE,
+    SVF_ALIAS_SUMMARY,
+    SVF_ALIAS_RAW,
+)
+CONSUMES = (
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _publish_scope_artifacts(
+    unit: UnitContext,
+    *,
+    results: list[Mapping[str, Any]],
+    unavailable: Mapping[str, str],
+    gaps: list[str],
+    upstream_manifest: Mapping[str, Any] | None = None,
+    empty_reason: str = "no accepted C/C++ scopes",
+) -> dict[str, Any]:
+    run_root = unit.job.run_root
+    indexes = [
+        IndexIdentity(**{**item["index_identity"], "gaps": tuple(item["index_identity"]["gaps"])})
+        for item in results
+    ]
+    shard = f"{SHARD_PREFIX}-coverage-{unit.job.attempt_id}"
+    fingerprint = checkpoint_identity(
+        {
+            "schema": "appsec-review/cpp-index-coverage/1",
+            "shard": shard,
+            "scopes": sorted(item["scope_id"] for item in results),
+            "unavailable": dict(sorted(unavailable.items())),
+        }
+    )
+    coverage_path = _job_open_sqlite(
+        unit.job,
+        SVF_ALIAS_SCOPE_COVERAGE,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
+    coverage = IndexBuilder(
+        coverage_path,
+        name="analysis",
+        fingerprint=fingerprint,
+        target_snapshot=unit.job.source_fingerprint,
+        shard_id=shard,
+    )
+    for case_id, reason in sorted(unavailable.items()):
+        coverage.add_coverage(f"{SHARD_PREFIX}:{case_id}", "unavailable", reason)
+    if not unavailable and not results:
+        coverage.add_coverage(SHARD_PREFIX, "unavailable", empty_reason)
+    coverage_sha = coverage.build()
+    indexes.append(
+        IndexIdentity(
+            "analysis",
+            "appsec-review/retrieval-index/2",
+            coverage_sha,
+            fingerprint,
+            coverage_path.relative_to(run_root).as_posix(),
+            {"job": JOB_ID, "unit": unit.unit_id},
+            tuple(gaps),
+            shard,
+        )
+    )
+    try:
+        upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+    except Exception:
+        if not isinstance(upstream_manifest, Mapping):
+            raise
+        upstream_path = (run_root / str(upstream_manifest["path"])).resolve()
+        upstream_sha = str(upstream_manifest["sha256"])
+    upstream, _ = load_verified_manifest(run_root, upstream_path, upstream_sha)
+    base = [
+        IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+        for item in upstream["indexes"]
+        if item.get("producer", {}).get("job") != JOB_ID
+    ]
+    manifest_path = _job_output_file(unit.job, SVF_ALIAS_SUMMARY, "index-manifest.json")
+    write_manifest(
+        manifest_path,
+        run_id=str(getattr(unit.job, "run_id", None) or run_root.name),
+        target_snapshot=unit.job.source_fingerprint,
+        target_root=getattr(unit.job, "target_root", None) or Path(),
+        indexes=[*base, *indexes],
+        upstream_manifests=(
+            {"path": upstream_path.relative_to(run_root).as_posix(), "sha256": upstream_sha},
+        ),
+    )
+    load_verified_manifest(run_root, manifest_path, file_sha256(manifest_path))
+    return artifact(run_root, manifest_path)
 TOOL_ID = "tool-svf"
 RETIREMENT_REASON = "retired_by_policy_oom_replaced_by_alternate_cpg"
 PLAN_SCHEMA = "appsec-review/svf-plan/1"
@@ -402,7 +583,7 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, link_commands: list[Map
     settings = _settings(unit)
     supported, _ = partition_compile_commands(scope.compile_commands)
     plan = plan_modules(supported, link_commands, max_modules=settings["max_modules_per_scope"])
-    root = unit.job.run_root / "data" / "svf" / "attempts" / unit.job.attempt_id / scope.scope_id
+    root = _job_output_dir(unit.job, SVF_ALIAS_RAW) / scope.scope_id
     identity = checkpoint_identity({
         "schema": SVF_ALIAS_HANDOFF_SCHEMA, "adapter": ADAPTER, "scope": scope.as_dict(),
         "link_commands": link_commands, "settings": settings,
@@ -557,8 +738,11 @@ def _analyze_scope(unit: UnitContext, scope: IndexScope, link_commands: list[Map
         tool_identity={"tool": TOOL_ID, "image": execution.get("image_digest"), "tool_version": tool_version},
         parser_identity=ADAPTER, normalizer_identity=ADAPTER, mapping_identity=MAPPING_METHOD + "/1",
     )
-    path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / \
-        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite"
+    path = _job_open_sqlite(
+        unit.job,
+        SVF_ALIAS_SETS,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
     builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     for record in records:
@@ -638,16 +822,21 @@ def build_job(*, executor_factory: Any = None) -> Job:
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         loaded, analyzed = unit.output("load.accepted_cpp"), unit.output("analyze.scopes")
-        manifest = publish_scope_indexes(
-            unit, job_id=JOB_ID, index_name="analysis", prefix=SHARD_PREFIX,
-            results=analyzed["scopes"], unavailable=loaded["unavailable"], gaps=analyzed["gaps"],
+        manifest = _publish_scope_artifacts(
+            unit,
+            results=analyzed["scopes"],
+            unavailable=loaded["unavailable"],
+            gaps=analyzed["gaps"],
+            upstream_manifest=loaded["upstream"].get("manifest"),
         )
+        for gap in analyzed["gaps"]:
+            _job_record_gap(unit.job, {"code": "svf_alias_gap", "message": str(gap)}, unit_id=unit.unit_id)
         counts = {"scopes": len(analyzed["scopes"]),
                   "records": sum(item["record_count"] for item in analyzed["scopes"]),
                   "modules": sum(item["counts"]["modules"] for item in analyzed["scopes"]),
                   "closed_world_modules": sum(item["counts"]["closed_world"] for item in analyzed["scopes"]),
                   "gap_count": len(analyzed["gaps"])}
-        summary = unit.unit_root / "svf-alias-analysis-summary.json"
+        summary = _job_output_file(unit.job, SVF_ALIAS_SUMMARY, "svf-alias-analysis-summary.json")
         atomic_json(summary, {"schema": SVF_ALIAS_HANDOFF_SCHEMA, "upstream": loaded["upstream"], "counts": counts,
                               "retirement": retirement_metadata(),
                               "scopes": analyzed["scopes"], "unavailable": loaded["unavailable"],
@@ -662,7 +851,18 @@ def build_job(*, executor_factory: Any = None) -> Job:
         Unit("acceptance.publish_handoff", publish, ("load.accepted_cpp", "analyze.scopes")),
     )
     implementation = None
-    return Job(JOB_ID, "svf_alias_analysis", UnitExecutor(units).execute,
-               input_validators=(_validate,), schema_identity=SVF_ALIAS_HANDOFF_SCHEMA,
-               implementation_identity=implementation, validation_identity=implementation,
-               units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "svf_alias_analysis",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=SVF_ALIAS_HANDOFF_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.CHECKOUT,
+        schedule_after=("job_cpp_compiled_analysis",),
+    )

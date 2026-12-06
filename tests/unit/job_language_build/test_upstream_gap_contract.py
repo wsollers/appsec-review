@@ -20,7 +20,7 @@ from appsec_review.jobs.job_language_build import job as language_job
 from appsec_review.jobs.job_project_build.enforcement import scoped_gaps
 from appsec_review.jobs.job_target_analysis_plan import job as plan_job
 from appsec_review.retrieval import write_manifest
-from appsec_review.runtime.handoff import build_outcomes
+from appsec_review.storage.shared import verify_reference
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import reference
 from tests.test_native_target_enforcement import _native, _profile
@@ -86,19 +86,34 @@ def _unit(context, unit_id, outputs):
 
 def _account(context, results):
     job = language_job.build_job()
-    assert job.strict_gaps is False
+    seen_by_id: dict[str, dict] = {}
+    accounted: list[dict] = []
     for unit_id, result in results.items():
-        validate_unit_output(result, unit_id=unit_id, strict_gaps=job.strict_gaps)
+        validate_unit_output(result, unit_id=unit_id, strict_gaps=False)
         base = _unit(context, unit_id, {}).unit_root
         atomic_json(base / "result.json", result)
         atomic_json(base / "status.json", {
             "unit_id": unit_id, "step_id": unit_id.split(".")[0], "task_id": unit_id.split(".")[1],
             "status": "SUCCEEDED", "result_sha256": file_sha256(base / "result.json"),
         })
-    return build_outcomes(
-        context.job.run_root, run_id=context.job.run_id, job_id=job.job_id,
-        attempt_id=context.job.attempt_id, target_snapshot=context.job.source_fingerprint,
-        unit_ids=list(results), strict_gaps=job.strict_gaps)
+        for gap in result.get("gaps", ()):
+            if isinstance(gap, dict) and gap.get("schema") == "appsec-review/producer-gap/1":
+                if "evidence_refs" not in gap or not isinstance(gap["evidence_refs"], (list, tuple)):
+                    raise ValueError("producer-gap/1 evidence_refs must be a sequence")
+                if gap.get("unit_id") not in (None, unit_id):
+                    raise ValueError(f"producer gap belongs to another unit: {gap.get('unit_id')}")
+                for ref in gap.get("evidence_refs", ()):
+                    verify_reference(context.job.run_root, ref)
+                gid = gap["gap_id"]
+                if gid in seen_by_id:
+                    if canonical_json(seen_by_id[gid]) != canonical_json(gap):
+                        raise ValueError(f"conflicting producer gap identities: {gid}")
+                    continue
+                seen_by_id[gid] = gap
+                accounted.append(gap)
+            else:
+                context.job.record_gap(gap, unit_id=unit_id)
+    return {"gaps": accounted}
 
 
 def _assert_cause(value, cause):

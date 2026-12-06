@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_model_connectivity"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Operator scripts
 
@@ -369,7 +369,7 @@ them; it never changes a running stack. Profile and capacity overlay can instead
 
 | Script | Purpose |
 | --- | --- |
-| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--run-id ID] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (it must exist under `runs/`) and cannot be combined with first-error mode. Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
+| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with first-error mode; pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
 | `review-watch [--run ID] [--once] [--interval S]` | Poll the GraphQL API. Prints one line when each job starts (`[ 12.3 min] started codeql_analysis (14/33 jobs)`), one line per failed step, and a final line. Works for any run, whoever started it; `--run` takes a Dagster uuid or an application run id; without it the active run (else the latest). Exit 0 for `SUCCESS`, 1 for `FAILURE`/`CANCELED`. `--once` prints a snapshot and exits. |
 | `review-status [--limit N]` | Recent runs with status, application run id, start and duration, and for each active run its started and finished jobs and current steps. |
 | `review-stop [--now] [--yes] [--reason TEXT] [--dry-run]` | End the current review: lists every non-terminal run, then terminates them through `recover_runs.py`. Default policy `SAFE_TERMINATE`; `--now` uses `MARK_AS_CANCELED_IMMEDIATELY`, which marks runs canceled without waiting (their tool containers may keep running). Needs `--yes` when more than one run is affected. Nothing active is a no-op, exit 0. |
@@ -394,34 +394,54 @@ scripts/review-recover.sh 2026-11-11-0001
 
 ### Recovering a failed run
 
-`review-recover <run-id>` runs, for one application run, the steps that
-[recovery and repair admission](recovery-repair.md) documents as single commands. It adds no
+Topological directory recovery ([recovery and restart](recovery-repair.md)) operates directly on
+each job instance's `current` symlink under `runs/<run-id>/jobs/<job_id>/<instance>/`:
+
+```bash
+scripts/review-start.sh --run-id 2026-11-11-0001 \
+  --parent-run-id <dagster_uuid> --restart-from-job <job_id>
+```
+
+For direct CLI execution without Dagster, run
+`appsec-review start --run-id <run-id> --restart-from-job <job_id> --target <path>`. Upstream of
+`<job_id>`, existing `jobs/<upstream>/*/current` symlinks are kept intact (`REUSE`) when
+`current/status.json` (`appsec-review/instance-status/1`) has a reusable terminal status
+(`SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`). At `<job_id>` and its transitive DAG
+descendants (derived from `Job.consumes` and `schedule_after`), `current` symlinks are unlinked
+(`RUN`) while leaving historical `attempt_0001`, `attempt_0002`, ... directories intact on disk for
+forensics, preventing downstream jobs from reading stale outputs.
+
+Read-only monitoring and reporting entrypoints (`appsec-review monitor`, `scripts/smoke-score.py`,
+`scripts/cell-outcomes.py`, and `scripts/live-run-report.py`) inspect `runs/<run-id>/run.json`
+(`appsec-review/run-metadata/1`) and
+`runs/<run-id>/jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl,out/<artifact_name>/}`
+(`appsec-review/instance-status/1`) directly.
+
+`review-recover <run-id>` is the wrapper around stop verification and whole-run resume. It adds no
 authority: each step is the existing check, it refuses for the existing reasons, and the first
 refusal ends the sequence with that step's own message (exit 3). Nothing is retried, skipped or
 forced past a refusal, and no step is implied by an earlier one succeeding.
 
 | Step | What runs | Refuses when |
 | --- | --- | --- |
-| 1 | Lists the run's recorded Dagster dispatches (runs tagged with the application run, plus the dispatch each attempt `claim.json` names), then the active-run guard. | A dispatch of this run is not terminal (never overridden by `--force`), a claimed dispatch is unknown to Dagster, Dagster cannot be queried, or another review is active (`--force` overrides only that last case, as on `review-start`). |
+| 1 | Lists the run's recorded Dagster dispatches (runs tagged with the application run, plus any recorded attempt dispatches), then the active-run guard. | A dispatch of this run is not terminal (never overridden by `--force`), a recorded dispatch is unknown to Dagster, Dagster cannot be queried, or another review is active (`--force` overrides only that last case, as on `review-start`). |
 | 2 | `review_run.py reconcile` logic for this run's `SUBMITTED` submission intent. | The intent is `UNCERTAIN`, belongs to a dispatch that is not this run's, or reconciliation itself refuses (not terminal, identity mismatch, endpoint). The intent is retained; an unreconciled submission still blocks every launch. |
-| 3 | The stop-verification probe of `stepwise.py recover`, inside the code-location container, for every dispatch, under the run's resume and admission locks. | Any dispatch is absent, foreign, non-terminal or has a live or unknown worker; a registered worker or retained lease remains; the probe fails or does not cover a dispatch. A failed step is not proof that a worker stopped. |
-| 4 | `appsec-review plan-repair` in the code-location container (it holds the measured release and deployment identity), under the run's recorded profile and overlay. The plan is saved under `runs/metadata/review-recover/<run-id>/repair-plan-<plan_sha256>.json` and summarized: jobs reused, jobs revalidated at dispatch (`REVALIDATE`), jobs re-run with their reasons, refusal reasons. | The plan is not admissible or `plan-repair` fails. |
-| 5 | One confirmation, then `appsec-review admit-repair --plan <that file>` in the container, then `review-start --run-id <run-id>` with all of its guards (submission identity, image pins, resource budget, model login). | The confirmation is declined or absent, admission refuses (for example the plan changed), or `review-start` refuses. |
+| 3 | The stop-verification probe inside the code-location container, for every dispatch, under the run's resume lock. | Any dispatch is absent, foreign, non-terminal or has a live or unknown worker; a registered worker or retained lease remains; the probe fails or does not cover a dispatch. A failed step is not proof that a worker stopped. |
+| 4 | Recovery planning in the code-location container under the run's recorded profile and overlay, summarizing reusable completed `jobs/<job_id>/*/current` instances (`REUSE`), jobs scheduled to execute (`RUN`), and any refusal reasons. | Recovery planning refuses or finds an inadmissible configuration change. |
+| 5 | One confirmation, then `review-start --run-id <run-id>` with all of its guards (submission identity, image pins, resource budget, model login). | The confirmation is declined or absent, or `review-start` refuses. |
 
 - `--yes` (`-Yes`) pre-confirms step 5. `--force` never confirms anything.
 - `--dry-run` performs the read-only part of steps 1 and 2 (it can refuse), prints the ordered
-  commands of steps 2 to 5 and executes none of them: no reconcile, no container command, no plan
-  file, no launch.
+  commands of steps 2 to 5 and executes none of them: no reconcile, no container command, no
+  launch.
 - `--no-probe` and `--id-wait` are passed to the resume (`review-start`).
-- When no job of the run has an accepted handoff (no `data/jobs/<job>/latest.json`), a repair would
+- When no job of the run has a reusable completed `current/status.json` instance, resuming would
   reuse nothing. After steps 1 and 2 the script says so, prints the `review-start` command for a
-  fresh review and exits 0 without launching it or planning a repair.
+  fresh review and exits 0 without launching it.
 - A stepwise walk (`runs/metadata/stepwise/<run-id>/state.json`) is refused: recover it serially
   with `stepwise.py recover`, because a whole-graph resume would bypass its job-by-job acceptance.
-- A refusal after step 2 leaves the submission reconciled, after step 3 leaves the stop receipts,
-  and after step 4 leaves the plan file; each is the same evidence the single commands leave, and
-  running the script again repeats every check. If the resume in step 5 refuses after admission,
-  fix the cause and run the script again; it plans and admits against the then-current binding.
+- A refusal after step 2 leaves the submission reconciled and after step 3 leaves the stop receipts;
+  running the script again repeats every check.
 
 ## clean-temp
 
@@ -656,8 +676,8 @@ parser when those tools exist, the help and error output, the arguments each scr
 `lifecycle.py` and `docker exec`, the active-run guard, the stop policies and confirmations, and the
 `clean-temp` and `run-tests` rules. For `review-start` they script the model probe's answer and
 check that an unanswered probe leaves no submission intent and no launch; for `review-recover` they
-script the container's stop-verification, `plan-repair` and `admit-repair` answers and check the
+script the container's stop-verification and recovery-step answers and check the
 order of the container and Dagster calls, each refusal stopping the sequence, the confirmation and
 the dry run. The tests never touch the real stack, and they do not exercise the real
-`plan-repair`, `admit-repair` or stop verifier, which have their own unit tests
+recovery planner or stop verifier, which have their own unit tests
 (`tests/test_repair_admission.py`, `tests/test_stepwise_rewind.py`).

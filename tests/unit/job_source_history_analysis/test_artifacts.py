@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.jobs.job_source_history_analysis import job
-from appsec_review.runtime import consume
 from .support import artifact, context
 
 
@@ -88,14 +87,14 @@ def test_changelog_bounded_reader_integrity_refusals(tmp_path, damage):
 def test_accepted_upstream_helpers_and_input_identity(tmp_path, monkeypatch):
     unit = context(tmp_path, "publish.publish_handoff")
     calls = []
-    monkeypatch.setattr(consume, "accepted_upstream", lambda root, key, **kwargs:
-                        calls.append((root, key, kwargs)) or SimpleNamespace(as_tuple=lambda: ({"ok": 1}, "pin")))
+    monkeypatch.setattr(job, "accepted_handoff", lambda root, key:
+                        calls.append((root, key)) or SimpleNamespace(as_tuple=lambda: ({"ok": 1}, "pin")))
     assert job._accepted_handoff(tmp_path, "job_target_catalog") == ({"ok": 1}, "pin")
-    assert calls == [(tmp_path, "job_target_catalog", {})]
-    monkeypatch.setattr(consume, "has_accepted_upstream", lambda *args: False)
+    assert calls == [(tmp_path, "job_target_catalog")]
+    monkeypatch.setattr(job, "accepted_handoff", lambda *args: None)
     monkeypatch.setattr(job, "history_identity", lambda *args: ("identity", args))
     assert job._run_history_identity(tmp_path, unit.job.run_root) == ("identity", (tmp_path,))
-    monkeypatch.setattr(consume, "has_accepted_upstream", lambda *args: True)
+    monkeypatch.setattr(job, "accepted_handoff", lambda *args: SimpleNamespace())
     monkeypatch.setattr(job, "_load_inputs", lambda root: {"components": [{"root": "nested"}]})
     assert job._run_history_identity(tmp_path, unit.job.run_root) == ("identity", (tmp_path, ("nested",)))
 
@@ -112,7 +111,7 @@ def test_load_accepted_history_and_hotspots_verify_schema_and_snapshot(tmp_path,
         "hotspots": {} if kind == "missing-hotspots" else {"artifact": hotspots},
         "sources": {"git": {"reason": "no_bound_history"}}})
     handoff = {"outputs": {"publish.publish_handoff": {"artifact": history}}}
-    monkeypatch.setattr(consume, "accepted_upstream", lambda *args, **kwargs:
+    monkeypatch.setattr(job, "accepted_handoff", lambda *args, **kwargs:
                         None if kind == "absent" else SimpleNamespace(as_tuple=lambda: (handoff, "pin")))
     monkeypatch.setattr(job, "swift_enabled_from_run", lambda root: False)
     if kind in {"wrong-history", "wrong-hotspots", "stale"}:

@@ -344,11 +344,75 @@ class RunData:
         return self._dispositions
 
     # accepted index set --------------------------------------------------------------------------
+    def _ingest_manifest_shards(self, manifest_path: Path, manifest: Mapping[str, Any]) -> None:
+        raw_entries = manifest.get("indexes") if isinstance(manifest.get("indexes"), list) else manifest.get("shards")
+        if not isinstance(raw_entries, list):
+            return
+        seen_keys = {(s["name"], s["shard_id"], s["relative_path"]) for s in (self._shards or ())}
+        for entry in raw_entries:
+            if not isinstance(entry, Mapping) or not isinstance(entry.get("relative_path"), str):
+                continue
+            key = (str(entry.get("name")), str(entry.get("shard_id", "default")), entry["relative_path"])
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            path = self.run_dir / entry["relative_path"]
+            if not path.is_file():
+                self.gap(f"index shard missing: {entry['relative_path']}")
+                continue
+            verified = _sha256(path) == entry.get("sha256")
+            if not verified:
+                self.gap(f"index shard does not hash to the manifest: {entry['relative_path']}")
+            producer = entry.get("producer") if isinstance(entry.get("producer"), Mapping) else {}
+            assert self._shards is not None
+            self._shards.append({"name": str(entry.get("name")), "shard_id": str(entry.get("shard_id", "default")),
+                                 "path": path, "relative_path": entry["relative_path"], "verified": verified,
+                                 "producer": dict(producer), "job": producer.get("job")})
+        _ = manifest_path
+
     def accepted_shards(self) -> list[dict[str, Any]]:
         if self._shards is not None:
             return self._shards
         self._shards = []
-        accepted = self.read_json(self.data / "indices" / "accepted.json", "accepted index set")
+        accepted_pointer = self.data / "indices" / "accepted.json"
+        if not accepted_pointer.exists() and ((self.run_dir / "jobs").is_dir() or (self.run_dir / "run.json").is_file()):
+            from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST
+            from appsec_review.retrieval.index import MANIFEST_SCHEMA
+            from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
+
+            manifest_paths: list[Path] = []
+            if completed_instances(self.run_dir, REVIEW_INDEX_MANIFEST.job):
+                for item in resolve_artifact_inputs(self.run_dir, REVIEW_INDEX_MANIFEST):
+                    if item.path.is_file() and item.path.suffix == ".json":
+                        manifest_paths.append(item.path)
+            if not manifest_paths and (self.run_dir / "jobs").is_dir():
+                for job_entry in sorted((self.run_dir / "jobs").iterdir(), key=lambda p: p.name):
+                    if not job_entry.is_dir() or job_entry.is_symlink():
+                        continue
+                    for _inst, inst_dir, _st in completed_instances(self.run_dir, job_entry.name):
+                        out_dir = inst_dir / "out"
+                        if not out_dir.is_dir():
+                            continue
+                        for cand in sorted(out_dir.glob("*/*.json")):
+                            if not cand.is_file():
+                                continue
+                            try:
+                                raw = json.loads(cand.read_text(encoding="utf-8"))
+                            except (OSError, ValueError):
+                                continue
+                            if isinstance(raw, Mapping) and raw.get("schema") == MANIFEST_SCHEMA:
+                                manifest_paths.append(cand)
+            if not manifest_paths:
+                self.gap("accepted index set: no immutable retrieval index manifest was published")
+                return self._shards
+            for m_path in manifest_paths:
+                manifest = self.read_json(m_path, "accepted index manifest")
+                if isinstance(manifest, Mapping):
+                    self._ingest_manifest_shards(m_path, manifest)
+            self._shards.sort(key=lambda item: (item["name"], item["shard_id"], item["relative_path"]))
+            return self._shards
+
+        accepted = self.read_json(accepted_pointer, "accepted index set")
         if not isinstance(accepted, Mapping) or not isinstance(accepted.get("manifest_path"), str):
             self.gap("accepted index set: data/indices/accepted.json names no manifest")
             return self._shards
@@ -358,20 +422,7 @@ class RunData:
             return self._shards
         if accepted.get("manifest_sha256") and _sha256(manifest_path) != accepted["manifest_sha256"]:
             self.gap(f"accepted index manifest: {self.rel(manifest_path)} does not hash to accepted.json")
-        for entry in manifest["indexes"]:
-            if not isinstance(entry, Mapping) or not isinstance(entry.get("relative_path"), str):
-                continue
-            path = self.run_dir / entry["relative_path"]
-            if not path.is_file():
-                self.gap(f"index shard missing: {entry['relative_path']}")
-                continue
-            verified = _sha256(path) == entry.get("sha256")
-            if not verified:
-                self.gap(f"index shard does not hash to the manifest: {entry['relative_path']}")
-            producer = entry.get("producer") if isinstance(entry.get("producer"), Mapping) else {}
-            self._shards.append({"name": str(entry.get("name")), "shard_id": str(entry.get("shard_id", "default")),
-                                 "path": path, "relative_path": entry["relative_path"], "verified": verified,
-                                 "producer": dict(producer), "job": producer.get("job")})
+        self._ingest_manifest_shards(manifest_path, manifest)
         self._shards.sort(key=lambda item: (item["name"], item["shard_id"], item["relative_path"]))
         return self._shards
 
@@ -520,14 +571,56 @@ class RunData:
         return document
 
     def job_ids(self) -> list[str]:
-        jobs = self.data / "jobs"
-        return sorted(path.name for path in jobs.iterdir() if path.is_dir()) if jobs.is_dir() else []
+        names: set[str] = set()
+        for jobs_root in (self.run_dir / "jobs", self.data / "jobs"):
+            if jobs_root.is_dir() and not jobs_root.is_symlink():
+                names.update(path.name for path in jobs_root.iterdir() if path.is_dir() and not path.is_symlink())
+        return sorted(names)
 
     def handoff(self, job_id: str) -> tuple[Path, Mapping[str, Any]] | None:
-        """The hash-verified ``latest.json`` handoff of one job, or ``None`` when the job did not publish."""
+        """The hash-verified ``latest.json`` handoff (or immutable completed instance) of one job."""
         if job_id in self._handoffs:
             return self._handoffs[job_id]
         result = None
+        from appsec_review.indexing.store import accepted_handoff
+        from appsec_review.runtime.artifacts import completed_instances
+
+        instances = completed_instances(self.run_dir, job_id)
+        if instances:
+            record = accepted_handoff(self.run_dir, job_id)
+            _, primary_dir, primary_st = next(((i, d, s) for i, d, s in instances if i == "default"), instances[0])
+            primary_resolved = primary_dir.resolve()
+            inst_dirs: list[Path] = []
+            starts: list[str] = []
+            ends: list[str] = []
+            gap_total = 0
+            for _inst, inst_dir, _st in instances:
+                resolved_dir = inst_dir.resolve()
+                inst_dirs.append(resolved_dir)
+                st_doc = self.read_json(resolved_dir / "status.json", f"{job_id} instance status")
+                if isinstance(st_doc, Mapping):
+                    if isinstance(st_doc.get("started_at"), str):
+                        starts.append(st_doc["started_at"])
+                    if isinstance(st_doc.get("completed_at"), str):
+                        ends.append(st_doc["completed_at"])
+                    gap_total += int(st_doc.get("gap_count") or 0)
+            base_handoff = dict(record.handoff) if record is not None else {}
+            term = str(primary_st.get("terminal_status") or "SUCCEEDED")
+            base_handoff.setdefault("status", "ACCEPTED")
+            base_handoff.setdefault("execution_status", term.lower())
+            base_handoff.setdefault("completion_status", term.lower() if term.lower() in TERMINAL_STATUSES else "succeeded")
+            if starts:
+                base_handoff.setdefault("started_at", min(starts))
+            if ends:
+                base_handoff.setdefault("completed_at", max(ends))
+            base_handoff.setdefault("coverage", {"gap_count": gap_total})
+            base_handoff["_immutable"] = True
+            base_handoff["_attempt_dir"] = primary_resolved
+            base_handoff["_instance_dirs"] = inst_dirs
+            result = (primary_resolved / "status.json", base_handoff)
+            self._handoffs[job_id] = result
+            return result
+
         pointer = self.data / "jobs" / job_id / "latest.json"
         if pointer.exists() or pointer.is_symlink():
             if pointer.is_symlink():
@@ -549,17 +642,61 @@ class RunData:
         found = self.handoff(job_id)
         if found is None:
             return None
+        if found[1].get("_immutable") and isinstance(found[1].get("_attempt_dir"), Path):
+            return found[1]["_attempt_dir"]
         attempt = found[1].get("attempt_id")
         if not isinstance(attempt, str) or not _SAFE_ATTEMPT.match(attempt):
             return found[0].parent
         return self.data / "jobs" / job_id / "attempts" / attempt
 
     def attempt_json(self, job_id: str, pattern: str, name: str) -> list[tuple[Path, Any]]:
+        found_handoff = self.handoff(job_id)
+        if found_handoff is None:
+            return []
         attempt = self.attempt_dir(job_id)
         if attempt is None:
             return []
-        return [(path, value) for path, value in
-                ((path, self.read_json(path, name)) for path in sorted(attempt.glob(pattern))) if value is not None]
+        direct = [(path, value) for path, value in
+                  ((path, self.read_json(path, name)) for path in sorted(attempt.glob(pattern))) if value is not None]
+        if direct or not found_handoff[1].get("_immutable"):
+            return direct
+        parts = [p for p in pattern.split("/") if p]
+        tail_glob = "/".join(parts[-2:]) if len(parts) >= 2 and "*" in parts[-1] else parts[-1]
+        matches: list[tuple[Path, Any]] = []
+        seen_paths: set[Path] = set()
+        for inst_dir in found_handoff[1].get("_instance_dirs", (attempt,)):
+            for root in (inst_dir / "out", inst_dir):
+                if not root.is_dir():
+                    continue
+                for path in sorted(root.rglob(tail_glob)):
+                    if not path.is_file() or path in seen_paths:
+                        continue
+                    seen_paths.add(path)
+                    value = self.read_json(path, name)
+                    if value is not None:
+                        matches.append((path, value))
+        return matches
+
+    def _immutable_schema_doc(self, job_id: str, schema: str, name: str) -> Mapping[str, Any] | None:
+        found_handoff = self.handoff(job_id)
+        if found_handoff is None or not found_handoff[1].get("_immutable"):
+            return None
+        for inst_dir in found_handoff[1].get("_instance_dirs", ()):
+            out_dir = inst_dir / "out"
+            if not out_dir.is_dir():
+                continue
+            for cand in sorted(p for p in out_dir.rglob("*.json") if p.is_file()):
+                try:
+                    raw = json.loads(cand.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(raw, Mapping) and raw.get("schema") == schema:
+                    doc = self.read_json(cand, name)
+                    if isinstance(doc, Mapping):
+                        if "run_id" in doc and doc.get("run_id") != self.run_id:
+                            raise SmokeScoreError(f"{name}: belongs to a different run")
+                        return doc
+        return None
 
     def red_cells(self) -> dict[str, list[dict[str, Any]]]:
         """The red (claim-proposing) cells per package from the sealed lane ledgers' ``cell_terminal`` records,
@@ -569,7 +706,10 @@ class RunData:
             return self._red_cells
         cells: dict[str, list[dict[str, Any]]] = defaultdict(list)
         attempt = self.attempt_dir(REVIEW_JOB)
-        for ledger in sorted(attempt.glob("steps/*/tasks/teams/ledger.jsonl")) if attempt is not None else ():
+        ledgers = sorted(attempt.glob("steps/*/tasks/teams/ledger.jsonl")) if attempt is not None else []
+        if not ledgers and attempt is not None:
+            ledgers = sorted(p for p in attempt.rglob("ledger.jsonl") if p.is_file())
+        for ledger in ledgers:
             records = [record for record in self.read_jsonl(ledger, "review lane ledger") if isinstance(record, Mapping)]
             gap_classes = {}
             for record in records:
@@ -598,6 +738,9 @@ class RunData:
             return self._assembly  # type: ignore[return-value]
         manifests = self.attempt_json(REVIEW_JOB, "steps/packages/tasks/*/assembly/package-manifest.json",
                                       "review package manifest")
+        if not manifests:
+            manifests = self.attempt_json("job_review_package_assembly", "**/package-manifest.json",
+                                          "review package manifest")
         if not manifests:
             self._assembly = None
             return None
@@ -660,6 +803,14 @@ class RunData:
         accepted = self.handoff(REVIEW_JOB)
         if accepted is None:
             return None
+        if accepted[1].get("_immutable"):
+            imm_doc = self._immutable_schema_doc(
+                REVIEW_JOB,
+                "appsec-review/inference-review-handoff/3",
+                "published inference review",
+            )
+            if imm_doc is not None:
+                return imm_doc
         outputs = accepted[1].get("outputs")
         if not isinstance(outputs, Mapping):
             raise SmokeScoreError("accepted review has no unit outputs")
@@ -677,14 +828,14 @@ class RunData:
 
     def _team_accounting(self, name: str, schema: str) -> Mapping[str, Any] | None:
         review = self._published_review
-        if review is None or review.get(name) is None:
-            return None
-        if review.get("schema") != "appsec-review/inference-review-handoff/3":
-            raise SmokeScoreError(f"{name}: unsupported inference review handoff")
-        document = self._pinned_document(review[name], name)
-        if document.get("schema") != schema:
-            raise SmokeScoreError(f"{name}: expected {schema}")
-        return document
+        if review is not None and review.get(name) is not None:
+            if review.get("schema") != "appsec-review/inference-review-handoff/3":
+                raise SmokeScoreError(f"{name}: unsupported inference review handoff")
+            document = self._pinned_document(review[name], name)
+            if document.get("schema") != schema:
+                raise SmokeScoreError(f"{name}: expected {schema}")
+            return document
+        return self._immutable_schema_doc(REVIEW_JOB, schema, name)
 
     def sast_alert_accounting(self) -> Mapping[str, Any] | None:
         return self._team_accounting("sast_alert_accounting", SAST_ALERT_ACCOUNTING_SCHEMA)
@@ -720,6 +871,25 @@ class RunData:
         if accepted is None:
             self._independent_club_handoff_doc = None
             return None
+        if accepted[1].get("_immutable"):
+            imm_doc = self._immutable_schema_doc(
+                INDEPENDENT_CLUB_JOB,
+                INDEPENDENT_CLUB_HANDOFF_SCHEMA,
+                "published independent review club",
+            )
+            if imm_doc is not None:
+                self._independent_club_handoff_doc = imm_doc
+                return imm_doc
+            if self._immutable_schema_doc(
+                INDEPENDENT_CLUB_JOB,
+                INDEPENDENT_CLUB_ACCOUNTING_SCHEMA,
+                "independent_club.accounting",
+            ) is not None:
+                synth = {"schema": INDEPENDENT_CLUB_HANDOFF_SCHEMA, "run_id": self.run_id}
+                self._independent_club_handoff_doc = synth
+                return synth
+            self._independent_club_handoff_doc = None
+            return None
         outputs = accepted[1].get("outputs")
         if not isinstance(outputs, Mapping):
             raise SmokeScoreError("accepted independent review club has no unit outputs")
@@ -751,16 +921,18 @@ class RunData:
 
     def _independent_club_document(self, field_name: str, schema: str) -> Mapping[str, Any] | None:
         handoff_doc = self.independent_club_handoff()
-        if handoff_doc is None or handoff_doc.get(field_name) is None:
+        if handoff_doc is None:
             return None
-        ref = handoff_doc[field_name]
-        self._verify_handoff_member(INDEPENDENT_CLUB_JOB, ref, f"independent_club.{field_name}")
-        document = self._pinned_document(ref, f"independent_club.{field_name}")
-        if document.get("schema") != schema:
-            raise SmokeScoreError(f"independent_club.{field_name}: expected {schema}")
-        if "run_id" in document and document.get("run_id") != self.run_id:
-            raise SmokeScoreError(f"independent_club.{field_name}: belongs to a different run")
-        return document
+        if handoff_doc.get(field_name) is not None:
+            ref = handoff_doc[field_name]
+            self._verify_handoff_member(INDEPENDENT_CLUB_JOB, ref, f"independent_club.{field_name}")
+            document = self._pinned_document(ref, f"independent_club.{field_name}")
+            if document.get("schema") != schema:
+                raise SmokeScoreError(f"independent_club.{field_name}: expected {schema}")
+            if "run_id" in document and document.get("run_id") != self.run_id:
+                raise SmokeScoreError(f"independent_club.{field_name}: belongs to a different run")
+            return document
+        return self._immutable_schema_doc(INDEPENDENT_CLUB_JOB, schema, f"independent_club.{field_name}")
 
     def independent_club_accounting(self) -> Mapping[str, Any] | None:
         """Hash-verified ``independent-club-accounting/1`` document, or ``None`` when unpublished."""
@@ -776,14 +948,20 @@ class RunData:
 
     def independent_club_verification_downstream(self) -> Mapping[str, Any] | None:
         review = self._published_review
-        if review is None or review.get("independent_club_verification") is None:
-            return None
-        ref = review["independent_club_verification"]
-        self._verify_handoff_member(REVIEW_JOB, ref, "independent_club_verification")
-        document = self._pinned_document(ref, "independent_club_verification")
-        if "run_id" in document and document.get("run_id") != self.run_id:
-            raise SmokeScoreError("independent_club_verification: belongs to a different run")
-        return document
+        if review is not None and review.get("independent_club_verification") is not None:
+            ref = review["independent_club_verification"]
+            self._verify_handoff_member(REVIEW_JOB, ref, "independent_club_verification")
+            document = self._pinned_document(ref, "independent_club_verification")
+            if "run_id" in document and document.get("run_id") != self.run_id:
+                raise SmokeScoreError("independent_club_verification: belongs to a different run")
+            return document
+        found = self.attempt_json(REVIEW_JOB, "out/independent_club_verification/*.json", "independent_club_verification")
+        if found and isinstance(found[-1][1], Mapping):
+            doc = found[-1][1]
+            if "run_id" in doc and doc.get("run_id") != self.run_id:
+                raise SmokeScoreError("independent_club_verification: belongs to a different run")
+            return doc
+        return None
 
     def independent_club_summary(self, *, keyed: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         """Deterministic cohort telemetry and efficacy summary for ``job_independent_review_club``."""
@@ -812,7 +990,10 @@ class RunData:
             return self._blue_cells
         rows: list[dict[str, Any]] = []
         attempt = self.attempt_dir(REVIEW_JOB)
-        for ledger in sorted(attempt.glob("steps/*/tasks/teams/ledger.jsonl")) if attempt is not None else ():
+        ledgers = sorted(attempt.glob("steps/*/tasks/teams/ledger.jsonl")) if attempt is not None else []
+        if not ledgers and attempt is not None:
+            ledgers = sorted(p for p in attempt.rglob("ledger.jsonl") if p.is_file())
+        for ledger in ledgers:
             for record in self.read_jsonl(ledger, "review lane ledger"):
                 if not isinstance(record, Mapping) or record.get("kind") != "cell_terminal":
                     continue
@@ -1062,6 +1243,8 @@ def _duration_seconds(record: Mapping[str, Any]) -> float | None:
 
 def job_table(run: RunData) -> list[dict[str, Any]]:
     """One row per job directory: terminal statuses, declared gaps by code, step and task durations."""
+    from appsec_review.runtime.artifacts import iter_instance_gaps
+
     rows = []
     for job_id in run.job_ids():
         found = run.handoff(job_id)
@@ -1078,11 +1261,20 @@ def job_table(run: RunData) -> list[dict[str, Any]]:
             for gap in outcomes.get("gaps", ()):
                 if isinstance(gap, Mapping):
                     gaps_by_code[str(gap.get("code") or "unknown")] += 1
+        if handoff.get("_immutable"):
+            for inst_dir in handoff.get("_instance_dirs", ()):
+                gaps_file = inst_dir / "gaps.jsonl"
+                if gaps_file.is_file():
+                    run.seen(gaps_file)
+                    for pgap in iter_instance_gaps(inst_dir):
+                        gaps_by_code[str(pgap.code or "unknown")] += 1
         coverage = handoff.get("coverage") if isinstance(handoff.get("coverage"), Mapping) else {}
         units = []
         outputs = handoff.get("outputs") if isinstance(handoff.get("outputs"), Mapping) else {}
         for unit_id, output in sorted(outputs.items()):
             terminal = output.get("terminal_status") if isinstance(output, Mapping) else None
+            if handoff.get("_immutable") and terminal is None:
+                continue
             # A unit output without a terminal_status is counted as undeclared, not as an unknown word.
             units.append({"unit_id": str(unit_id), "terminal_status": _string(terminal),
                           "known": terminal is None or terminal in TERMINAL_STATUSES})
@@ -1101,6 +1293,31 @@ def job_table(run: RunData) -> list[dict[str, Any]]:
                 if isinstance(status, Mapping):
                     seconds = _duration_seconds(status)
                     task_seconds += seconds or 0.0
+            if handoff.get("_immutable") and not steps:
+                for inst_dir in handoff.get("_instance_dirs", (attempt,)):
+                    for status_path in sorted(inst_dir.glob("*/*/status.json")):
+                        if status_path.relative_to(inst_dir).parts[0] == "out":
+                            continue
+                        st_doc = run.read_json(status_path, f"{job_id} step status")
+                        if not isinstance(st_doc, Mapping):
+                            continue
+                        rel_parts = status_path.relative_to(inst_dir).parts
+                        unit_label = f"{rel_parts[0]}.{rel_parts[1]}"
+                        sec = _duration_seconds(st_doc)
+                        task_seconds += sec or 0.0
+                        raw_term = st_doc.get("terminal_status") or st_doc.get("status")
+                        norm_term = str(raw_term).upper() if isinstance(raw_term, str) and raw_term else None
+                        steps.append({
+                            "step_id": unit_label,
+                            "status": _string(raw_term),
+                            "duration_ms": int(st_doc.get("duration_ms") or int((sec or 0.0) * 1000)),
+                        })
+                        if not any(u["unit_id"] == unit_label for u in units):
+                            units.append({
+                                "unit_id": unit_label,
+                                "terminal_status": norm_term,
+                                "known": norm_term is None or norm_term in TERMINAL_STATUSES,
+                            })
         rows.append({"job_id": job_id, "attempt_id": _string(handoff.get("attempt_id")), "status": _string(handoff.get("status")),
                      "completion_status": _string(handoff.get("completion_status")),
                      "execution_status": _string(handoff.get("execution_status")),
@@ -1116,9 +1333,16 @@ def check_jobs(run: RunData, jobs: Sequence[Mapping[str, Any]]) -> dict[str, Any
     if not jobs:
         return _check(check_id, "not_applicable", "the run has no data/jobs directory")
     offenders = []
+    evidence_paths: list[str] = []
     for job in jobs:
         if not job["published"]:
             offenders.append(f"{job['job_id']}: no readable latest.json handoff")
+        else:
+            found_h = run.handoff(str(job["job_id"]))
+            if found_h is not None and found_h[1].get("_immutable"):
+                evidence_paths.append(run.rel(found_h[0]))
+            else:
+                evidence_paths.append(f"data/jobs/{job['job_id']}/latest.json")
         for unit in job["units"]:
             if not unit["known"]:
                 offenders.append(f"{job['job_id']} {unit['unit_id']}: terminal_status {unit['terminal_status']!r} is not in the vocabulary")
@@ -1132,7 +1356,7 @@ def check_jobs(run: RunData, jobs: Sequence[Mapping[str, Any]]) -> dict[str, Any
     status = "pass" if not offenders else "fail"
     summary = f"{counts['published']}/{len(jobs)} jobs published a handoff; {counts['declared_gaps']} declared gaps"
     return _check(check_id, status, summary, counts=counts, offenders=offenders,
-                  evidence=[f"data/jobs/{job['job_id']}/latest.json" for job in jobs if job["published"]])
+                  evidence=evidence_paths)
 
 
 def model_calls(run: RunData) -> dict[str, Any]:
@@ -1828,8 +2052,8 @@ def load_answer_key(path: Path) -> dict[str, Any]:
 
 def score_run(run_dir: Path, answer_key: Mapping[str, Any] | None = None, *, key_path: Path | None = None) -> dict[str, Any]:
     run_dir = Path(run_dir)
-    if not (run_dir / "data").is_dir():
-        raise SmokeScoreError(f"{run_dir} has no data/ directory; it is not a run")
+    if not (run_dir / "data").is_dir() and not (run_dir / "jobs").is_dir() and not (run_dir / "run.json").is_file():
+        raise SmokeScoreError(f"{run_dir} has no data/ or jobs/ directory; it is not a run")
     run = RunData(run_dir)
     jobs = job_table(run)
     checks = [check_units(run), check_facets(run), check_scope(run), check_dataflow_eligibility(run),

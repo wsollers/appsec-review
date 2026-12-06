@@ -14,9 +14,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.container_runtime.executor import ExecutionResult
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
 from appsec_review.jobs.cpp_index_scopes import IndexScope, SCOPE_SCHEMA
-from appsec_review.jobs.job_cpp_symbol_index.datasets import DATASETS
 import appsec_review.jobs.job_cpp_symbol_index.job as job_mod
 from appsec_review.jobs.job_cpp_symbol_index.job import (
     JOB_ID,
@@ -115,7 +113,7 @@ def _make_scope_and_unit(
     )
     events_log: list[tuple[str, dict[str, Any]]] = []
     events = SimpleNamespace(write=lambda name, **kw: events_log.append((name, kw)), log=events_log)
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001"
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     unit_root = attempt_root / "steps" / "acceptance" / "tasks" / "publish_handoff"
     unit_root.mkdir(parents=True, exist_ok=True)
     job_ctx = SimpleNamespace(
@@ -684,51 +682,10 @@ def test_build_job_units_skipped_na_unavailable_and_inventory_claims(
     assert published["gaps"] == []
     assert published["item_count"] == published["counts"]["symbols"] == 2
     assert any(ev[0] == "CPP_SYMBOL_INDEX_COMPLETED" for ev in unit.job.events.log)
-    from appsec_review.runtime.handoff import build_outcomes
-    from appsec_review.storage import canonical_json
-    for u_id, res in (
-        ("load.accepted_cpp", unit.outputs["load.accepted_cpp"]),
-        ("index.scopes", gap_indexed),
-        ("acceptance.publish_handoff", published),
-    ):
-        step_name, task_name = u_id.split(".")
-        t_dir = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001" / "steps" / step_name / "tasks" / task_name
-        t_dir.mkdir(parents=True, exist_ok=True)
-        res_path = t_dir / "result.json"
-        res_path.write_bytes(canonical_json(res))
-        (t_dir / "status.json").write_bytes(
-            canonical_json(
-                {
-                    "unit_id": u_id,
-                    "step_id": step_name,
-                    "task_id": task_name,
-                    "status": "SUCCEEDED",
-                    "result_sha256": file_sha256(res_path),
-                }
-            )
-        )
-    outcomes = build_outcomes(
-        run_root,
-        run_id=unit.job.run_id,
-        job_id=JOB_ID,
-        attempt_id="attempt_0001",
-        target_snapshot=unit.job.source_fingerprint,
-        unit_ids=("load.accepted_cpp", "index.scopes", "acceptance.publish_handoff"),
-    )
-    assert outcomes["coverage"]["disposition"] == "partial"
-    assert len(outcomes["gaps"]) == len(gap_indexed["gaps"])
-
-    steps = tuple(unit.job.config.steps)
-    claims = runtime_claims({JOB_ID: steps}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    tree = scan_run_tree(run_root, FileClaims(claims), max_files=100_000)
-    mine = [
-        p
-        for p in tree.unaccounted
-        if p.startswith(("data/code-index/clangd", f"data/jobs/{JOB_ID}"))
-    ]
-    assert mine == []
+    out_root = unit.job.attempt_root / "out"
+    assert (run_root / published["artifact"]["path"]).is_file()
+    assert list((out_root / "clangd_symbols").glob("*.sqlite"))
+    assert list((out_root / "clangd_coverage").glob("*.sqlite"))
 
 
 def _symbol_document(identifier: str, *, start: tuple[int, int] = (0, 4),
@@ -778,8 +735,7 @@ def test_checkpoint_rechecks_receipt_streams_without_rerunning(
     first = _index_scope(unit, scope, lambda _u: executor)
     receipt = run_root / first["execution"]["receipt"]["path"]
     receipt_bytes = receipt.read_bytes()
-    checkpoint = (run_root / "data" / "code-index" / "clangd" / scope.scope_id /
-                  "attempts" / unit.job.attempt_id / "checkpoint.json")
+    checkpoint = job_mod._job_output_dir(unit.job, job_mod.CLANGD_TOOL_IO) / scope.scope_id / "checkpoint.json"
     cached = json.loads(checkpoint.read_bytes())
     cached["result"]["execution"].pop("raw_artifacts", None)
     checkpoint.write_text(json.dumps(cached), encoding="utf-8")
@@ -822,7 +778,6 @@ def test_published_applicability_retains_known_scopes(
 ) -> None:
     from appsec_review.jobs.cpp_index_scopes import _scope
     from appsec_review.retrieval.index import load_verified_manifest
-    from appsec_review.runtime.consume import upstream_scope
     from appsec_review.storage import atomic_json
     from tests.handoff_fixture import write_fixture_handoff
 
@@ -856,11 +811,15 @@ def test_published_applicability_retains_known_scopes(
     atomic_json(attempt / "result.json", {"schema": "appsec-review/unit-execution/1", "outputs": outputs})
     handoff = write_fixture_handoff(run_root, attempt / "handoff.json", {
         "job_id": producer, "source_fingerprint": unit.job.source_fingerprint, "outputs": outputs})
+    res_file = (run_root / "jobs" / producer / "default" / "current" / "result.json").resolve()
+    res_doc = json.loads(res_file.read_text(encoding="utf-8"))
+    res_doc["schema"] = "appsec-review/unit-execution/2"
+    res_doc.get("outputs", {}).pop("acceptance.publish_handoff", None)
+    atomic_json(res_file, res_doc)
     executor = FakeClangdExecutor(run_root, yaml_text=_symbol_document("1111111111111111"))
     job = build_job(executor_factory=lambda _u: executor)
-    with upstream_scope(run_root, JOB_ID, {producer: file_sha256(handoff)}, contract=job.contract):
-        for step in job.units:
-            unit.outputs[step.unit_id] = step.handler(unit)
+    for step in job.units:
+        unit.outputs[step.unit_id] = step.handler(unit)
     published = unit.outputs["acceptance.publish_handoff"]
     summary = json.loads((run_root / published["artifact"]["path"]).read_bytes())
     skipped = summary["not_applicable_scopes"]
@@ -874,7 +833,7 @@ def test_published_applicability_retains_known_scopes(
         with sqlite3.connect(run_root / index["relative_path"]) as db:
             coverage.extend(db.execute("SELECT status, gap FROM coverage").fetchall())
     if mode == "absent":
-        assert coverage == [("unavailable", "no accepted C/C++ project scopes")]
+        assert coverage == [("unavailable", "no accepted C/C++ scopes")]
     else:
         assert skipped[0]["scope_id"] == asm_scope.scope_id
         assert skipped[0]["not_applicable_inputs"]["count"] == 1

@@ -13,8 +13,9 @@ import pytest
 from appsec_review.jobs.job_owasp_control_assessment import job
 from appsec_review.observability.events import EventLog, MAX_RECORD_BYTES, PipelineLog
 from appsec_review.runtime import JobContext, Unit, UnitExecutor
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.storage import canonical_json
-from tests.test_owasp_assessment_job import _base_app_config
+from tests.unit.job_owasp_control_assessment.support import _base_app_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -248,7 +249,7 @@ def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metri
     outputs = execution['outputs']
     receipts = execution['units']
     assert receipts["validation.cell_03"]["status"] == "SUCCEEDED"
-    assert not (attempt_root / "steps" / "validation" / "tasks" / "cell_03" / "traceback.txt").exists()
+    assert not (unit_step_dir(attempt_root, "validation.cell_03") / "traceback.txt").exists()
 
     pipeline_path = run_root / "data" / "logs" / "pipeline.jsonl"
     raw_lines = pipeline_path.read_bytes().splitlines(keepends=True)
@@ -303,7 +304,7 @@ def test_cell_03_bounds_worker_completed_event_and_preserves_full_artifact_metri
 
     # Full rich metrics (including all 96 verbose attempts and retrieval events) remain intact in cell output and result.json.
     assert outputs["validation.cell_03"]["batch_results"][0]["metrics"] == expected_metrics
-    persisted_result_path = attempt_root / "steps" / "validation" / "tasks" / "cell_03" / "result.json"
+    persisted_result_path = unit_step_dir(attempt_root, "validation.cell_03") / "result.json"
     persisted_cell_output = json.loads(persisted_result_path.read_text(encoding="utf-8"))
     assert persisted_cell_output["batch_results"][0]["metrics"] == expected_metrics
     assert persisted_cell_output["batch_results"][0]["results"] == verbose_result["results"]

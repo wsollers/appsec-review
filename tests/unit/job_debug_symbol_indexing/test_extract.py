@@ -108,7 +108,7 @@ def test_extraction_publishes_normalized_records_without_private_or_asserted_ide
 def test_extraction_writes_protected_raw_refs_and_coverage_beside_the_decision(tmp_path, monkeypatch):
     run = _run(tmp_path, monkeypatch, gaps=["catalog gap"])
     raw = json.loads((run.context.run_root / run.result["artifact"]["path"]).read_text())
-    assert run.result["artifact"]["path"].endswith("/artifacts/debug-symbols/raw-refs.json")
+    assert run.result["artifact"]["path"].endswith("/out/raw_artifact_refs/raw-refs.json")
     assert raw["schema"] == "appsec-review/debug-symbol-inputs/1" and raw["compiler_target"] == "clang"
     (entry,) = raw["artifacts"]
     assert entry["artifact_identity"] == run.items[0]["artifact_identity"] and entry["binary"] == run.items[0]["reference"]
@@ -116,7 +116,7 @@ def test_extraction_writes_protected_raw_refs_and_coverage_beside_the_decision(t
     assert [record["key"] for record in entry["reader_records"]] == ["cu:1", "fn:1", "type:1"]
     assert "private-function" in json.dumps(entry["reader_records"]), "protected raw refs keep the reader's names"
     coverage = json.loads((run.context.run_root / run.result["coverage"]["path"]).read_text())
-    assert run.result["coverage"]["path"].endswith("/artifacts/debug-symbols/coverage.json")
+    assert run.result["coverage"]["path"].endswith("/out/symbol_coverage/coverage.json")
     assert coverage == {"schema": "appsec-review/debug-symbol-coverage/1", "compiler_target": "clang",
                         "coverage": [{"artifact_identity": run.items[0]["artifact_identity"], "status": "complete", "gap": None}]}
     assert run.result["gaps"] == ["catalog gap"] and run.result["terminal_status"] == "COMPLETED_WITH_GAPS"
@@ -329,7 +329,7 @@ def test_immutable_shard_is_reused_for_identical_inputs_and_differs_per_target_o
                                                             {"decide.target": first.decision}))
     assert again["indexes"] == first.result["indexes"], "a second extraction over the same run reuses the shard"
     assert again["input_fingerprint"] == first.result["input_fingerprint"]
-    assert len(list((first.context.run_root / "data" / "indices" / "debug_symbols").rglob("*.sqlite"))) == 1
+    assert len(list((first.context.attempt_root / "out" / "normalized_symbols").rglob("*.sqlite"))) == 1
     # the decision fingerprint binds the upstream manifest bytes, so another run root is another shard identity
     second = _run(tmp_path / "second", monkeypatch, reader=reader)
     assert second.result["indexes"][0]["fingerprint"] != first.result["indexes"][0]["fingerprint"]

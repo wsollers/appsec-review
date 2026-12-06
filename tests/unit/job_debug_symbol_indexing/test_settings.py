@@ -11,7 +11,7 @@ BUILD_IMAGE = "sha256:" + "d" * 64
 
 
 @pytest.mark.parametrize("settings", [
-    {"unknown": True}, {"compiler_target": "gcc"}, {"max_artifacts": 0}, {"max_artifacts": 4097},
+    {"unknown": True}, {"compiler_target": "gcc"}, {"max_artifacts": 0}, {"max_artifacts": 1_000_001},
     {"enabled": "true"}, {"reader": {"max_records": True}},
     {"reader": {"timeout_seconds": float("inf")}}, {"reader": {"unknown": 1}},
     {"reader": {"max_records": 10**400}}, {"reader": {"max_records": 1000001}}, {"reader": {"max_depth": 0}},
@@ -30,7 +30,7 @@ def test_host_path_settings_are_rejected_instead_of_ignored() -> None:
 
 def test_settings_defaults_match_the_shipped_reader_bounds() -> None:
     settings = parse_debug_symbol_settings({})
-    assert settings == {"enabled": True, "max_artifacts": 1024, "compiler_target": "clang",
+    assert settings == {"enabled": True, "max_artifacts": 50_000, "compiler_target": "clang",
                         "reader": {"max_input_bytes": 536870912, "max_output_bytes": 268435456,
                                    "max_records": 750000, "max_depth": 128, "timeout_seconds": 300}}
     assert parse_debug_symbol_settings({"compiler_target": "msvc", "reader": {"timeout_seconds": 2.5}})["reader"][

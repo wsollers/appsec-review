@@ -57,8 +57,8 @@ _REMEDIATION_REQUIRED_BOUNDS = {
     "max_workspace_bytes",
 }
 _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
-    "max_candidates": (16, 1, 1000),
-    "max_packages": (10_000, 1, 100_000),
+    "max_candidates": (256, 1, 100_000),
+    "max_packages": (100_000, 1, 1_000_000),
     "max_source_files": (32, 1, 512),
     "max_source_bytes": (64_000, 1, 2**20),
     "max_patch_files": (4, 1, 32),

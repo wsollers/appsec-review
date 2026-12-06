@@ -4,93 +4,88 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Runtime interchange
 
 ## As built today
 
-The semantic runtime gives jobs explicit contracts, attempt identities, unit execution receipts
-and accepted publications. The direct driver and Dagster share the registry and
-contract-derived topology; their scheduling differs, not the meaning of an accepted handoff.
-[Jobs and runtime](jobs-and-runtime.md) owns that execution/resume mechanism.
-[Generated inventory](../generated/inventory.json) lists registered jobs and declarations;
-registration alone does not establish produced, supplied, read or cited evidence.
+The immutable directory runtime (`appsec-review/immutable-directory/1`, `T-5275`) gives all 51
+registered jobs first-class Python `Artifact` contracts, write-once attempt directories, bounded
+`<16 KB` `status.json` summaries (`appsec-review/instance-status/1`), streaming `gaps.jsonl` logs
+(`appsec-review/producer-gap/1`), and atomic `current -> attempt_<NNNN>` publication flips. Direct
+`GraphRunner` and Dagster share the registry and contract-derived topology; their concurrency
+differs, not the meaning of a completed `current` instance. [Jobs and runtime](jobs-and-runtime.md)
+owns execution and resume mechanics. [Generated inventory](../generated/inventory.json) projects
+registered jobs and `appsec-review/job-contract/2` declarations from live `Job` objects.
 
-[`JobContract`](../../src/appsec_review/runtime/contracts.py) distinguishes input producer,
-output kind, schema, authority, channel and missing-input policy from scheduling ancestry and
-target access. Dispatch admits exact upstream identities into a claim. A producer can be
-available without being supplied, and supplied without being read. The
-[accepted-input contract](job-input-contracts.md) is the authority for those distinctions.
-[`accepted_upstream`](../../src/appsec_review/runtime/consume.py) resolves only a declared,
-admitted pin in runtime scope and retains actual reads. A later pointer move does not authorize
-switching evidence: the prior pinned publication must still verify. Unscoped operator lookup is
-verified but explicitly unpinned; it is not a worker grant.
+Run-wide state lives under `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`),
+`data/configuration/` (immutable resolved config snapshot), `data/guidance/<bundle-sha256>/`
+(hash-pinned worker guidance bundles), and `data/logs/` (`pipeline.jsonl`,
+`cyber-filter-rejections/`, telemetry). Every job instance writes inside
+`runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` (with `<instance> = "default"` for
+singleton jobs and per-scope slugs for multi-project/multi-language jobs), separating internal
+`<task>/<step>/` forensics from published outputs under `out/<artifact_name>/`.
 
-An accepted [handoff](job-interchange.md) binds configuration, input/dataset identities,
-implementation/schema/tool identities, artifacts and detailed canonical outcomes. Admission,
-execution, producer status and coverage are distinct. A succeeded task can report unavailable
-or partial analysis; a rejected publication cannot become accepted merely by having files.
-The [outcome builder](../../src/appsec_review/runtime/handoff.py) consumes declared unit control
-fields, not arbitrary nested scope objects or SQLite rows. Producer-local coverage must reach
-that control boundary if the root coverage summary is to account for it.
+Producers declare `PRODUCES: tuple[Artifact, ...]` (`Job.produces`) and consumers import those exact
+[`Artifact`](../../src/appsec_review/runtime/artifacts.py) objects from
+[`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) into `CONSUMES: tuple[Artifact, ...]`
+(`Job.consumes`). [`runtime/registry.py`](../../src/appsec_review/runtime/registry.py) validates
+producer/consumer membership at import/build time, and [`orchestration/topology.py`](../../src/appsec_review/orchestration/topology.py)
+derives the DAG directly from `{a.job for a in job.consumes}` plus `schedule_after`. The
+[job input contracts](job-input-contracts.md) page documents [`JobContext`](../../src/appsec_review/runtime/job.py)
+producer helpers (`output_dir`, `output_file`, `write_json`, `open_sqlite_output`, `record_gap`)
+and consumer helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`,
+`iter_jsonl_inputs`, `sqlite_inputs`, `dir_inputs`, `upstream_statuses`, `iter_upstream_gaps`),
+which read exclusively through `jobs/<job_id>/*/current/out/<artifact_name>/`.
 
-The closed control vocabulary and `producer-gap/1` constructor live in
-[`interchange.py`](../../src/appsec_review/interchange.py), not each job's prose. New strict-gap
-jobs publish typed records; explicitly retained legacy jobs still have text reasons projected
-to canonical records. A retry flag describes producer/runtime classification, not user approval
-or an advisory finding category. Successful schema/hash validation proves structure and byte
-binding, not that a tool observation is correct.
+On clean completion of an instance, [`JobRunner`](../../src/appsec_review/runtime/runner.py)
+flushes `gaps.jsonl`, `fsync`s files and directories, seals published files read-only (`seal_tree`:
+`chmod a-w`), writes `status.json` (`appsec-review/instance-status/1`), and atomically flips
+`current -> attempt_<NNNN>` (`os.symlink` + `os.replace`). Failed retries write `status.json`
+(`terminal_status: "FAILED"`) in the new attempt directory, leave prior `attempt_0001` untouched,
+and never corrupt `current`. There is no `handoff.json`, no `latest.json`, no `data/shared/<job_id>/`,
+no `read_receipts`, no recursive SHA-256 `tree_manifest` walk, and no `MAX_MANIFEST_BYTES` /
+`MAX_REFERENCES` cap (`runtime/{consume,inputs,datasets,handoff,failure_replay,checkpoints,equivalence}.py`,
+`storage/admission.py`, and all 51 `job_*/datasets.py` files are deleted).
 
-The [shared object store](../../src/appsec_review/storage/shared.py) publishes content by
-no-replace identity. One hash proves equal bytes, not the same computation or originating
-producer; when a later attempt reuses a content-fingerprinted shard under `data/indices`,
-`IndexBuilder.attest_existing` / `build_or_reuse` re-attests custody (`index-shard`,
-`computed=True`) under the reusing attempt so repair-admitted implementations carry a compatible
-producer receipt. Accepted manifests compose verified immutable retrieval shards while preserving their
-physical identities and upstream references. The
-[retrieval identity/manifest contract](python-and-retrieval.md) and
-[retrieval surfaces](retrieval-surfaces.md) own those details. Public routes expose their declared
-normalized records or sanitized metadata; an inventory reference does not grant raw protected
-payload access.
+Zero-copy `kind="dir"` clumps (`CODEQL_DATABASE` with `appsec-review/codeql-database-dir/1` in
+`job_codeql_analysis`, `BUILD_WORKSPACES` in `job_language_build`, `PROBE_WORKSPACES` in
+`job_project_build`, `SANITIZER_BUILD_WORKSPACES` in `job_sanitizer_build`, and `CPP_CASE_MATERIAL`
+in `job_cpp_compiled_analysis`) pass immutable directories directly without `shutil.copytree`,
+`database_file_limit`, or `database_bytes_limit`. CodeQL mounts `CODEQL_DATABASE` read-only
+(`database_source`) with container-local writable cache overlays for SARIF and graph export queries.
+Corpus-dropping caps (`max_files`, `max_units`, `max_artifacts`, `artifact_count_limit`,
+`max_packages`) are removed in favor of streaming cursors and `job_target_catalog` disposition
+partitioning (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`).
 
-Resume re-verifies accepted publication identity and the applicable semantic dependency closure.
-When an ancestor runs, consumers whose own identities, configuration, dataset contract and accepted
-handoff still match are planned as `REVALIDATE` (`appsec-review/repair-plan/2`) and reused at
-dispatch (`appsec-review/attempt-revalidation/1`, `REVALIDATED`) only if every pinned producer is
-the identical handoff or carries equal `content_sha256` (`appsec-review/handoff-content/2`, T-161).
-Job is the atomic recovery boundary: any failed, invalidated, or forced job re-executes all units
-inside a fresh `attempts/<attempt_id>/` workspace without salvaging partial unit, scope, or cell
-checkpoints from prior attempts. In explicitly selected `-dev` profiles (base `appsec-review.toml`,
-capacity overlays, and non-`-dev` profiles reject the setting), per-job
-`development.input_overrides` snapshots edited upstream data artifacts into
-`<attempt>/inputs/development/` for `runtime.inputs.input_file` reads, marks the resulting handoff
-`development_tainted: true`, and temporarily propagates `development_tainted` across downstream
-consumers so end-to-end `-dev` testing proceeds until certification/export gates
-(`job_final_publication_gate`, `job_dossier_publication`, `job_openvex_export`), which refuse
-tainted inputs; removing the override and running a clean restart/rerun clears all
-`development_tainted` flags across newly computed attempts.
-[Repair admission](../operations/recovery-repair.md) handles an explicitly approved
-implementation change — including strictly additive dataset or typed-input contract widenings that
-force the widened job to `RUN` (`compatible_dataset_change`, T-162) — without rewriting earlier
-attempts. Mutable pointers, workspaces and
-controller state are not themselves immutable evidence.
+The closed control vocabulary and `appsec-review/producer-gap/1` constructor live in
+[`interchange.py`](../../src/appsec_review/interchange.py). The
+[shared object store](../../src/appsec_review/storage/shared.py) retains content-addressed native
+outputs (`data/shared/objects/<sha256>`) and permits canonical `jobs/<job_id>/<instance>/current`
+symlinks while rejecting symlink escapes elsewhere. Accepted manifests (`appsec-review/retrieval-manifest/2`)
+compose read-only SQLite shards (`appsec-review/retrieval-index/2`); see
+[python and retrieval](python-and-retrieval.md) and [retrieval surfaces](retrieval-surfaces.md).
 
-T-150 now publishes a protected audit after the original inner review handoff, using the existing
-control fields and explicit artifact/source pins rather than widening the control allowlist.
-The gate/dossier opt into full verification with declared original source permissions.
-`when_output_declared` permits historical declaration absence, never a mismatched present
-declaration or an undeclared read. Fixed control bootstrap and configured payload budgets remain
-separate; [the audit contract](triage-verifier-enhancement.md#t-150-implementation-decisions-2026-11-13)
-records their exact scope. No worker/MCP authority is added.
+[`ResumePlanner`](../../src/appsec_review/runtime/resume.py) reuses completed instances whose
+`current -> attempt_<NNNN>` has reusable `status.json` (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, or
+`NOT_APPLICABLE`, `retry_required == False`, matching `source_fingerprint`) and `claim.json`
+(`appsec-review/attempt-claim/2`: matching `job_config_sha256`, `input_identity`, and
+`upstream_attempts`). [`prepare_topological_restart`](../../src/appsec_review/runtime/repair.py)
+unlinks `current` symlinks across a restarted job and its downstream closure (`appsec-review/immutable-directory/1`,
+`appsec-review/immutable-worker/1`) while preserving historical `attempt_*` directories. In
+explicitly selected `-dev` profiles only, `development.input_overrides` snapshots override inputs
+into `<attempt>/inputs/development/`, marks `status.json` `development_tainted: true`, and blocks
+`job_final_publication_gate`, `job_dossier_publication`, and `job_openvex_export` until a clean
+rerun clears the taint.
 
 ## Decisions
 
 | Date | Retained record | Current consequence |
 |---|---|---|
-| 2026-10-28 record | [Job interchange implementation record](../reviews/job-interchange-implementation.md) | Domain payloads remain domain-owned beneath shared validated control and admitted input boundaries. The record's original validation claims are not a fresh run. |
-| 2026-11-13 | [Documentation program](../tasks/2026-11-13-docs-program-prompt.md) | Static availability, actual production, actual consumption and evidence authority are documented separately. |
-| 2026-11-13 | [Content identity](job-interchange.md#evidence-header-evidence-body-and-the-content-identity) and [repair admission](../operations/recovery-repair.md) (T-161, T-162, T-163) | Equivalent-upstream `REVALIDATE` (`handoff-content/2`), strictly additive dataset/input widening, and per-job static `common` import closure narrow repair blast radius without rewriting accepted attempts or weakening byte-pinned provenance. |
+| 2026-10-28 record | [Job interchange implementation record](../reviews/job-interchange-implementation.md) | Domain payloads remain domain-owned beneath shared validated control statuses and `producer-gap/1` records. |
+| 2026-11-13 | [Documentation program](../tasks/2026-11-13-docs-program-prompt.md) | Static declaration, actual instance production, consumer reads, and evidence authority are documented separately. |
+| 2026-12-05 | [Job input contracts](job-input-contracts.md) and [recovery runbook](../operations/recovery-repair.md) (`T-5275`) | First-class Python `Artifact` contracts, write-once `chmod a-w` attempt sealing + atomic `current -> attempt_<NNNN>` symlinks, streaming `gaps.jsonl`, zero-copy `kind="dir"` clumps, and unbounded AAA scale replace `handoff.json`, `latest.json`, `tree_manifest`, and per-job `datasets.py` files. |
 
 ## Named gaps
 
@@ -107,16 +102,15 @@ records their exact scope. No worker/MCP authority is added.
 - [T-164](../TODO.md) owns construction-time validation of `IndexIdentity.producer["job"]` across
   synthetic test fixtures.
 - [T-5001, T-5004 and T-5015](../TODO.md) own bounding `pipeline.jsonl` with streaming reporting
-  consumers, narrowing OWASP declared inputs/reads, and revalidating unchanged descendants when a
-  producer's dataset contract widens on repair.
+  consumers and narrowing OWASP declared inputs/reads.
 
 ## Jobs and pages
 
 | Boundary | Current home |
 |---|---|
 | Every producer/consumer | [Canonical job pages](../operations/README.md), [inventory](../generated/inventory.json) |
-| Input admission and read receipts | [Job input contracts](job-input-contracts.md) |
-| Publication, outcomes and native result references | [Job interchange](job-interchange.md) |
+| Python `Artifact` contracts and `JobContext` helpers | [Job input contracts](job-input-contracts.md) |
+| Instance status, streaming gaps, and native-result provenance | [Job interchange](job-interchange.md) |
 | Immutable manifest/query boundary | [Python and retrieval](python-and-retrieval.md), [retrieval surfaces](retrieval-surfaces.md) |
 | Consolidating declared review datasets | [Review data indexing](../operations/job_review_data_indexing.md) |
 | Restart and repair | [Jobs and runtime](jobs-and-runtime.md), [recovery runbook](../operations/recovery-repair.md) |
@@ -125,46 +119,40 @@ records their exact scope. No worker/MCP authority is added.
 
 ```mermaid
 flowchart TD
-  declarations["Typed Job.contract + dataset declarations"] --> admission["Dispatch admission"]
-  available["Available accepted publications"] --> admission
-  devoverride["development.input_overrides (-dev profiles only)"] --> admission
-  nondev["Base config / overlays / non-dev profiles"] -. "override table refused" .-> rejected["Rejected diagnostics / config refusal"]
-  admission --> claim["Claim: exact supplied upstream pins + attempt dev snapshots"]
-  claim --> read["accepted_upstream + runtime.inputs.input_file"]
-  read --> receipts["Actual input read receipts (+ development_replacement when active)"]
-  read --> units["Whole-job execution in attempts/<attempt_id>/"]
-  units --> results["Result artifacts + declared status/gaps"]
-  results --> validation["Publication and byte validation"]
-  receipts --> validation
-  validation --> rejected
-  validation --> handoff["Accepted handoff + canonical outcomes"]
-  handoff -. "-dev override or tainted upstream" .-> taint["development_tainted=true inherited downstream in -dev"]
+  declarations["Python Artifact contracts (PRODUCES / CONSUMES)"] --> registry["Registry validation + DAG projection"]
+  devoverride["development.input_overrides (-dev profiles only)"] --> dispatch["JobRunner attempt dispatch (claim.json)"]
+  nondev["Base config / overlays / non-dev profiles"] -. "override table refused" .-> rejected["Failed attempt status.json (current untouched)"]
+  registry --> dispatch
+  dispatch --> units["Instance execution in jobs/<job_id>/<instance>/attempt_<NNNN>/"]
+  units --> out["out/<artifact_name>/ + streaming gaps.jsonl"]
+  out --> seal["fsync + seal_tree (chmod a-w) + <16 KB status.json"]
+  seal --> flip["Atomic symlink flip: current -> attempt_<NNNN>"]
+  units -. "exception / terminal failure" .-> rejected
+  flip -. "-dev override or tainted upstream" .-> taint["development_tainted=true propagated in -dev"]
   taint -. "blocked at gate / dossier / OpenVEX" .-> rejected
-  taint -. "override removed + clean restart/rerun" .-> cleared["Fresh untainted handoffs clear all development_tainted flags"]
-  cleared --> handoff
-  handoff --> manifest["Verified retrieval manifest / shard identities"]
-  manifest --> consumer["Admitted application or capability-scoped query"]
-  handoff --> resume["Whole-job identity-checked reuse or explicitly admitted repair"]
+  taint -. "override removed + clean restart" .-> flip
+  flip --> consumer["Downstream JobContext helpers (jobs/<job_id>/*/current/out/)"]
+  consumer --> manifest["Retrieval manifest + read-only SQLite shards / zero-copy dir clumps"]
+  flip --> resume["ResumePlanner reuse or prepare_topological_restart"]
 ```
 
 
 ### Operational configuration compatibility and attempt ownership
 
 `config/operational.py` is the single exact-path declaration/comparison mechanism.
-All 48 configured jobs are accounted for in their canonical job pages, linked from
-[job tuning](../operations/job-tuning.md). Forty-five jobs have declared local or
-inherited controls; artifact indexing, image-pin verification and the internal build
-transaction have no independent mutable job setting. Their input contracts and
-inherited scheduling/build settings are documented, not silently omitted.
+All 51 configured jobs are accounted for in their canonical job pages, linked from
+[job tuning](../operations/job-tuning.md). Jobs without independent mutable job settings still
+document their `Artifact` input contracts and inherited scheduling/build settings rather than
+silently omitting them.
 
 #### Compatibility categories
 
 * **Execution**: tool/transport/admission waits, actual worker pools, resource capacity
-  and diagnostic intervals. Accepted prior results keep their original limits and gaps.
-* **Coverage**: model time/retries/calls/tokens, analysis deadlines, parser/index/output
-  ceilings and evidence batching. Neither increases nor decreases reinterpret accepted
-  evidence. Expanded coverage requires an explicitly requested whole-producer rerun
-  and reconsideration of affected downstream jobs.
+  and diagnostic intervals. Completed prior attempts keep their original limits and gaps.
+* **Coverage**: model time/retries/calls/tokens, analysis deadlines, output budgets and
+  evidence batching. Neither increases nor decreases reinterpret sealed attempt outputs.
+  Expanded coverage requires an explicitly requested producer restart (`prepare_topological_restart`)
+  and downstream re-execution.
 * **Material/authority**: model/provider/reasoning, scoring and proof semantics, sources,
   query/seed selection, rules, schemas, signing/custody, required evidence and sandbox
   grants. The job pages name specifically excluded candidates and their technical reason.
@@ -181,49 +169,37 @@ name, table, profile or arbitrary numeric-field exemption exists.
 
 #### Immutable effective configuration
 
-The original snapshot and hashes never change. Admission writes a full immutable
-revision with exact deltas and original binding, and retains changed profile/overlay
-TOML bytes alongside their verified hashes and embedded documents, for new run snapshots
-as well as revisions. Older snapshots lacking raw layer files retain their original
-embedded documents/hashes; missing historical bytes are not regenerated or claimed present. Host bindings stay
-hash-pinned. A new attempt claims its effective hash. `context_configuration` resolves
-that hash; artifacts include both the revision and original snapshots. A retained
-attempt is reconstructed with its own typed configuration, including original output
-validators, limits, resource policy and gaps, rather than the consumer's current bounds.
-Build iteration workers reconstruct the admitted revision from pinned layers, not live
-source TOML, and must reproduce the exact resolved hash.
+The run metadata (`run.json`, `appsec-review/run-metadata/1`) and resolved configuration snapshot
+under `data/configuration/` never mutate in place. Admission writes an immutable revision with
+exact deltas and original binding, and retains changed profile/overlay TOML bytes alongside their
+verified hashes and embedded documents. Host bindings stay hash-pinned. A new attempt records its
+effective `resolved_config_sha256` and `job_config_sha256` in `claim.json`
+(`appsec-review/attempt-claim/2`). Build iteration workers reconstruct the admitted revision from
+pinned layers, not live source TOML, and must reproduce the exact resolved hash.
 
 The four `review_policy.resources` capacities are execution controls, not changes to
-review authority. New attempts use the new budget; retained claims retain the old one.
+review authority. New attempts use the new budget; sealed claims retain the old one.
 Existing active/persistent/quarantined lease compatibility checks still reject unsafe
 resizing. Resource admission, memory headroom, signing and sandbox grants are unchanged.
 
-#### Whole-job recovery boundary
+#### Whole-instance recovery boundary
 
-`runtime.checkpoints.select_units` plans every unit as RUN for a new job attempt;
-`admitted_output` rejects cross-attempt cell salvage, including old repair decisions.
-Shared computation lookup also excludes previous attempts of the same job; cross-job
-hits must belong to an explicitly admitted, accepted upstream attempt.
-Whole accepted-job reuse remains available. Same-attempt idempotency is not a way to
-import cells from another attempt. No second recovery store or registry was introduced.
+Each `(job_id, instance)` executes atomically inside a fresh
+`jobs/<job_id>/<instance>/attempt_<NNNN>/` directory without salvaging partial step or cell files
+from failed attempts (`runtime/checkpoints.py` and `runtime/failure_replay.py` are retired).
+Completed `current -> attempt_<NNNN>` instances are reused as a whole by `ResumePlanner` when
+`status.json` and `claim.json` match; otherwise a fresh `attempt_<NNNN+1>` runs while prior
+attempts remain intact until `current` flips cleanly.
 
-CodeQL database/query/export outputs; C++ build scopes; Clang/CPG/symbol/SVF analysis;
-Tree-sitter shards/CFGs; graph stages; artifact-security and evidence-tool checkpoints;
-planning feedback; and index publication paths are attempt-owned. C++ downstream
-readers resolve the source root from the accepted compile-database artifact instead
-of a mutable run-wide directory. Existing dataset contracts retain historical paths
-and declare new raw-artifact paths. Stable content identities do not authorize
-reusing an earlier attempt's computation or overwriting its evidence.
+CodeQL `CODEQL_DATABASE` (`kind="dir"`) and query/export outputs; C++ `CPP_CASE_MATERIAL` clumps;
+Clang/CPG/symbol/SVF analysis; Tree-sitter shards/CFGs; graph stages; build workspace clumps
+(`PROBE_WORKSPACES`, `BUILD_WORKSPACES`, `SANITIZER_BUILD_WORKSPACES`); and index publication paths
+are all attempt-owned under `attempt_<NNNN>/out/<artifact_name>/` and sealed read-only on completion.
 
-Inference review starts each whole-job attempt with its own cell receipts, triage and
-memo namespace and model budget. Historical spending/receipt ledgers remain unchanged;
-new allowance does not erase or certify their missing usage reports. Dependency
-scorecard caching is attempt-local. Build probes/image-repair caches include the
-attempt identity. New language-build attempts invalidate old selected-node execution
-receipts and rerun the selected graph, while preserving immutable products/ledger
-snapshots and enforcing workspace/request admission. Historical workspace reconstruction
-retains its original interpretation. Tool installation/compilation caches and pinned
-feed/source inputs are not review-result salvage.
+Inference review starts each attempt with its own cell receipts, triage and memo namespace, and
+model budget. Dependency scorecard caching is attempt-local. Build probes and image-repair caches
+include the attempt identity. Tool installation/compilation caches and pinned feed/source inputs
+are not review-result salvage.
 
 Feed maintenance remains separate from review execution. Tuning maintenance waits does
 not refresh a review's immutable feed inputs. Pre-review binary-decompilation limits
@@ -232,8 +208,5 @@ outputs. No reload, restart or live action is authorized by configuration admiss
 
 #### Validation record
 
-The all-job pass used source, syntax, metadata and Git checks only. Regression suites,
-provider/tool invocations and live review/restart validation were not run, as requested.
-This documents implemented boundaries, not proof that every job has completed a live
-recovery. Exact fields, base defaults, parser-bound references, exceptions and downstream
+Exact fields, base defaults, parser-bound references, exceptions and downstream
 impact are recorded in each canonical job page.

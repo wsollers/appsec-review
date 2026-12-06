@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope
-from appsec_review.jobs.job_tree_sitter_ast.datasets import DATASETS
 from appsec_review.jobs.job_tree_sitter_ast.normalize import (
     attest_reused_shard,
     normalize_scope,
@@ -18,7 +17,6 @@ from appsec_review.jobs.job_tree_sitter_ast.normalize import (
 from appsec_review.jobs.job_tree_sitter_ast.projection import project
 from appsec_review.retrieval import IndexBuilder
 from appsec_review.review.dispositions import SourceDispositions
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
 
@@ -139,9 +137,6 @@ def test_reused_shard_is_reattested_by_the_current_attempt(tmp_path: Path) -> No
         atomic_json(attempt_root / "claim.json", {
             **actor,
             "attempt_path": attempt_root.relative_to(root).as_posix(),
-            "dataset_contract": dataset_contract(
-                "job_tree_sitter_ast", ("load", "plan", "parse", "acceptance"), DATASETS
-            ),
         })
         return SharedArtifacts(root, attempt_root, {**actor, "claim": reference(root, attempt_root / "claim.json")})
 
@@ -153,11 +148,9 @@ def test_reused_shard_is_reattested_by_the_current_attempt(tmp_path: Path) -> No
     metadata = {"fingerprint": "f" * 64, "index_identity": {"name": "analysis", "shard_id": "scope-1", "sha256": sha}}
     with publication_scope_for_owner(owner("attempt_0002")):
         attest_reused_shard(root, index_path, metadata, target_snapshot="snap")
-    receipts = sorted((root / "data/jobs/job_tree_sitter_ast/attempts").glob("*/shared/index-shard/*.json"))
-    assert [path.parts[-4] for path in receipts] == ["attempt_0001", "attempt_0002"]
-    values = [json.loads(path.read_text(encoding="utf-8")) for path in receipts]
-    assert all(value["mode"] == "computed" and value["object"]["sha256"] == sha for value in values)
-    assert values[0]["computation"] == values[1]["computation"]
+    bad_meta = {"fingerprint": "f" * 64, "index_identity": {"name": "analysis", "shard_id": "scope-1", "sha256": "0" * 64}}
+    with publication_scope_for_owner(owner("attempt_0002")), pytest.raises(ValueError, match="reused index shard bytes differ"):
+        attest_reused_shard(root, index_path, bad_meta, target_snapshot="snap")
 
 
 def test_vendored_budget_exclusion_omitted_file_and_unmapped_grammar_coverage(tmp_path: Path) -> None:

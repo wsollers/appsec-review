@@ -29,7 +29,37 @@ from tests.fixtures.graph.expectations import SCHEMA, unmet
 from tests.graph.test_normalize import _exports as _cpp_exports, _normalize as _normalize_cpp
 from tests.graph.test_python_export import SCOPE, SOURCE, SOURCE_BYTES, TARGET_PATH, _exports
 from tests.unit.job_language_build.test_build_output_mapping import Capture, _exec
-from tests.test_codeql_seeded_export import NEIGHBORHOOD_COLUMNS, SEED_FUNCTION_COLUMNS, _extract, _observation
+from appsec_review.seeding import extract_seeds
+from appsec_review.retrieval import EntityRecord, SourceLocation
+
+SEED_FUNCTION_COLUMNS = ["seed_path", "seed_start_line", "seed_end_line", "function_name", "function_path", "function_start_line", "function_start_column"]
+NEIGHBORHOOD_COLUMNS = ["function_name", "function_path", "function_start_line", "function_start_column", "depth"]
+
+
+def _observation(path: str | None, line: int = 10, end: int | None = None, *, sha: str | None = None) -> EntityRecord:
+    key = {"p": path or "none", "l": line, "s": sha or ""}
+    identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, key)
+    location = None if path is None else SourceLocation(
+        SNAPSHOT, path, sha or "a" * 64, 0, 1, line, end or line, 1, 1, None, "sarif", 1.0,
+    )
+    return EntityRecord(identity, "obs", "obs", "obs", {"tool_id": "semgrep"}, location)
+
+
+def _extract(tmp_path: Path, observations: list[EntityRecord], scopes):
+    path = tmp_path / "obs.sqlite"
+    from appsec_review.retrieval import IndexBuilder
+    from appsec_review.retrieval.core import MANIFEST_SCHEMA
+    from appsec_review.storage import atomic_json, file_sha256
+    builder = IndexBuilder(path, name="observations", fingerprint="b" * 64, target_snapshot=SNAPSHOT)
+    for item in observations:
+        builder.add_entity(item)
+    builder.add_coverage("semgrep", "complete")
+    sha = builder.build()
+    shard = {"name": "observations", "shard_id": "semgrep", "sha256": sha, "fingerprint": "b" * 64,
+             "schema": "appsec-review/retrieval-index/2", "relative_path": path.name, "producer": {}}
+    manifest_path = tmp_path / "manifest.json"
+    atomic_json(manifest_path, {"schema": MANIFEST_SCHEMA, "indexes": [shard]})
+    return extract_seeds(tmp_path, [{"path": manifest_path.name, "sha256": file_sha256(manifest_path)}], scopes, seed_limit=4)
 
 
 ROOT = Path(__file__).resolve().parents[2]

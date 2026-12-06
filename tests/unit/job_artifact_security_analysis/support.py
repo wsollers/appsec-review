@@ -6,17 +6,25 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from appsec_review.config import load_config
+from appsec_review.config.host_pins import HostPins, host_pins_path, serialize_host_pins
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.delivery_scope import scope_fields
 from appsec_review.jobs.job_artifact_security_analysis import build_job
 from appsec_review.jobs.job_artifact_security_analysis import job as security
 from appsec_review.jobs.job_artifact_security_analysis.scanners import ADAPTERS
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.retrieval.index import INDEX_SCHEMA
-from appsec_review.runtime import JobRunner
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter,
+    flip_current_symlink,
+    write_instance_status,
+)
 from appsec_review.storage import RunStore, atomic_json, file_sha256
 from tests.artifact_input_support import recorded_job
+from tests.host_pins_support import fixture_bindings, fixture_preinstalled
 from tests.release_support import declare_releases
 
 
@@ -52,6 +60,64 @@ def _upstream_gaps(no_artifacts: bool, gap_records: bool) -> list:
     return ["no produced artifacts"]
 
 
+def _artifact_ref(run_root: Path, path: Path) -> dict[str, Any]:
+    return {
+        "path": path.relative_to(run_root).as_posix(),
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
+
+
+def _stage_completed_instance(
+    run_root: Path,
+    job_id: str,
+    attempt_dir: Path,
+    *,
+    artifact_ref: dict[str, Any],
+    manifest_ref: dict[str, Any],
+    gaps: list[Any],
+    fingerprint: str,
+) -> str:
+    terminal_status = "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"
+    writer = GapStreamWriter(attempt_dir / "gaps.jsonl", job_id=job_id)
+    for gap in gaps:
+        writer.write(gap, unit_id="acceptance.publish_handoff")
+    writer.close()
+    atomic_json(
+        attempt_dir / "result.json",
+        {
+            "status": terminal_status,
+            "outputs": {
+                "acceptance.publish_handoff": {
+                    "artifact": artifact_ref,
+                    "index_manifest": manifest_ref,
+                    "gaps": list(gaps),
+                    "terminal_status": terminal_status,
+                }
+            },
+        },
+    )
+    write_instance_status(
+        attempt_dir,
+        run_id=run_root.name,
+        job_id=job_id,
+        instance=attempt_dir.parent.name,
+        attempt_id=attempt_dir.name,
+        terminal_status=terminal_status,
+        source_fingerprint=fingerprint,
+        started_at="2026-10-28T00:00:00Z",
+        completed_at="2026-10-28T00:00:01Z",
+        duration_ms=0,
+        gap_count=writer.gap_count,
+        retryable_gap_count=writer.retryable_gap_count,
+        retry_required=False,
+    )
+    flip_current_symlink(attempt_dir.parent, attempt_dir.name)
+    accepted = accepted_handoff(run_root, job_id)
+    assert accepted is not None
+    return accepted.sha256
+
+
 def _fixture(
     tmp_path: Path,
     payload: bytes = b"\0asm\x01\0\0\0",
@@ -78,12 +144,23 @@ def _fixture(
     if not disable_grype:
         text = text.replace("disable_grype = true", "disable_grype = false")
     config_path.write_text(text, encoding="utf-8")
-    config = load_config(config_path)
+    pins_file = host_pins_path(tmp_path)
+    pins = None if pins_file.is_file() else HostPins(pins_file, serialize_host_pins(fixture_bindings(), fixture_preinstalled()))
+    config = load_config(config_path, host_pins=pins)
     run_id, run_root = RunStore(config.runtime.runs_dir).create(datetime.now(timezone.utc))
     target = tmp_path / "target"
     target.mkdir()
-    produced = run_root / "data" / "build" / "wasm" / name
-    produced.parent.mkdir(parents=True)
+    workspace_out = (
+        run_root
+        / "jobs"
+        / "job_language_build"
+        / "build-unit-fixture"
+        / "attempt_0001"
+        / "out"
+        / "build_workspaces"
+    )
+    produced = workspace_out / name
+    produced.parent.mkdir(parents=True, exist_ok=True)
     produced.write_bytes(payload)
     artifact = {
         "path": produced.relative_to(run_root).as_posix(),
@@ -99,7 +176,7 @@ def _fixture(
     if artifacts_factory is not None:
         artifacts = artifacts_factory(run_root)
     if duplicate_artifact:
-        duplicate = run_root / "data" / "build" / "wasm" / "module-copy.wasm"
+        duplicate = workspace_out / "module-copy.wasm"
         duplicate.write_bytes(payload)
         artifacts.append(
             {
@@ -109,7 +186,12 @@ def _fixture(
             }
         )
     fingerprint = "a" * 64
-    index_path = run_root / "data" / "indices" / "artifacts" / "catalog-fixture.sqlite"
+    idx_instance = "default" if seed_accepted else "fixture"
+    lang_instance = "default" if seed_accepted else "fixture"
+    idx_attempt = run_root / "jobs" / "job_artifact_indexing" / idx_instance / "attempt_0001"
+    lang_attempt = run_root / "jobs" / "job_language_build" / lang_instance / "attempt_0001"
+
+    index_path = idx_attempt / "out" / "artifact_catalog" / "catalog-fixture.sqlite"
     builder = IndexBuilder(
         index_path,
         name="artifacts",
@@ -124,11 +206,11 @@ def _fixture(
         index_sha,
         "b" * 64,
         index_path.relative_to(run_root).as_posix(),
-        {"job": "job_artifact_indexing", "unit": "index.fixture"},
+        {"job": "job_artifact_indexing", "instance": idx_instance},
         (),
         "catalog-fixture",
     )
-    manifest_path = run_root / "data" / "indices" / "manifests" / "artifact-fixture.json"
+    manifest_path = idx_attempt / "out" / "artifact_index_summary" / "index-manifest.json"
     write_manifest(
         manifest_path,
         run_id=run_id,
@@ -136,12 +218,8 @@ def _fixture(
         target_root=target,
         indexes=[] if no_artifacts else [index_identity],
     )
-    manifest = {
-        "path": manifest_path.relative_to(run_root).as_posix(),
-        "sha256": file_sha256(manifest_path),
-        "size_bytes": manifest_path.stat().st_size,
-    }
-    language_manifest_path = manifest_path.with_name("language-fixture.json")
+    manifest = _artifact_ref(run_root, manifest_path)
+    language_manifest_path = lang_attempt / "out" / "language_build_receipts" / "index-manifest.json"
     write_manifest(
         language_manifest_path,
         run_id=run_id,
@@ -149,6 +227,8 @@ def _fixture(
         target_root=target,
         indexes=[],
     )
+    language_manifest = _artifact_ref(run_root, language_manifest_path)
+    language_gaps = _upstream_gaps(no_artifacts, gap_records)
     language_document = {
         "schema": "appsec-review/language-build-handoff/2",
         "source_fingerprint": fingerprint,
@@ -165,15 +245,16 @@ def _fixture(
                 "artifacts": artifacts,
             }
         ],
-        "gaps": _upstream_gaps(no_artifacts, gap_records),
+        "gaps": language_gaps,
     }
+    indexing_gaps = ["no produced artifacts"] if no_artifacts else []
     indexing_document = {
         "schema": "appsec-review/artifact-indexing/1",
         "source_fingerprint": fingerprint,
         "artifact_shard_count": 0 if no_artifacts else 1,
         "reused_shard_count": 0,
         "artifact_count": len(artifacts),
-        "gaps": ["no produced artifacts"] if no_artifacts else [],
+        "gaps": indexing_gaps,
         "index_manifest": manifest,
     }
     seeds = run_root / "data/inputs/artifact-fixture"
@@ -182,8 +263,8 @@ def _fixture(
         {
             "document": language_document,
             "manifest": {
-                "path": language_manifest_path.relative_to(run_root).as_posix(),
-                "sha256": file_sha256(language_manifest_path),
+                "path": language_manifest["path"],
+                "sha256": language_manifest["sha256"],
             },
         },
     )
@@ -192,24 +273,68 @@ def _fixture(
         {"document": indexing_document, "manifest": manifest},
     )
     if seed_accepted:
-        runner = JobRunner(config)
-        language = runner.run(
-            recorded_job(run_root, "job_language_build"),
+        cat_attempt = run_root / "jobs" / "job_target_catalog" / "default" / "attempt_0001"
+        (cat_attempt / "out" / "target_artifact_inputs").mkdir(parents=True, exist_ok=True)
+        cat_manifest_path = cat_attempt / "out" / "catalog_documents" / "index-manifest.json"
+        write_manifest(
+            cat_manifest_path,
             run_id=run_id,
+            target_snapshot=fingerprint,
             target_root=target,
-            source_fingerprint=fingerprint,
+            indexes=[],
         )
-        runner.run(
-            recorded_job(run_root, "job_artifact_indexing"),
-            run_id=run_id,
-            target_root=target,
-            source_fingerprint=fingerprint,
-            upstream_handoffs={"job_language_build": language["handoff_sha256"]},
+        cat_doc_path = cat_attempt / "out" / "catalog_documents" / "accepted-catalog.json"
+        atomic_json(
+            cat_doc_path,
+            {
+                "schema": "appsec-review/target-catalog/1",
+                "source_fingerprint": fingerprint,
+                "target_artifacts": [],
+            },
+        )
+        cat_handoff_sha = _stage_completed_instance(
+            run_root,
+            "job_target_catalog",
+            cat_attempt,
+            artifact_ref=_artifact_ref(run_root, cat_doc_path),
+            manifest_ref=_artifact_ref(run_root, cat_manifest_path),
+            gaps=[],
+            fingerprint=fingerprint,
+        )
+        lang_doc_path = lang_attempt / "out" / "language_build_receipts" / "accepted-language-builds.json"
+        atomic_json(lang_doc_path, language_document)
+        lang_handoff_sha = _stage_completed_instance(
+            run_root,
+            "job_language_build",
+            lang_attempt,
+            artifact_ref=_artifact_ref(run_root, lang_doc_path),
+            manifest_ref=language_manifest,
+            gaps=language_gaps,
+            fingerprint=fingerprint,
+        )
+        bound_indexing_doc = {
+            **indexing_document,
+            "target_catalog_handoff_sha256": cat_handoff_sha,
+            "language_build_handoff_sha256": lang_handoff_sha,
+        }
+        idx_doc_path = idx_attempt / "out" / "artifact_index_summary" / "accepted-index.json"
+        atomic_json(idx_doc_path, bound_indexing_doc)
+        _stage_completed_instance(
+            run_root,
+            "job_artifact_indexing",
+            idx_attempt,
+            artifact_ref=_artifact_ref(run_root, idx_doc_path),
+            manifest_ref=manifest,
+            gaps=indexing_gaps,
+            fingerprint=fingerprint,
         )
     return config, run_id, run_root, target, fingerprint, produced
 
 
-def _installed_rows(root: Path, prefix: str = "data/build/node") -> list[dict]:
+def _installed_rows(
+    root: Path,
+    prefix: str = "jobs/job_language_build/build-unit-fixture/attempt_0001/out/build_workspaces",
+) -> list[dict]:
     """An npm installer record row and the verified anchor rows it records."""
     record_file = root / prefix / RECORD
     record_file.parent.mkdir(parents=True, exist_ok=True)
@@ -308,8 +433,15 @@ def _record_handlers(
         return {"artifact": artifact, "gaps": [], "observation": {}, "terminal_status": "SUCCEEDED"}
 
     monkeypatch.setattr(security, "_scan_one", fake_scan)
+    attempt_root = root / "jobs" / "job_artifact_security_analysis" / "default" / "attempt_0001"
     unit = SimpleNamespace(
-        job=SimpleNamespace(run_root=root, tools=SimpleNamespace(disable_grype=False, enable_cve_bin_tool=True)),
+        job=SimpleNamespace(
+            run_root=root,
+            run_id=root.name,
+            attempt_id="attempt_0001",
+            attempt_root=attempt_root,
+            tools=SimpleNamespace(disable_grype=False, enable_cve_bin_tool=True),
+        ),
         output=lambda _: {"artifacts": artifacts},
     )
     units = {item.unit_id: item for item in build_job(scanner_runner=lambda *args: None).units}

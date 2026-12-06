@@ -62,7 +62,7 @@ _EVENT_ORDER = {"fixed": 0, "introduced": 1, "last_affected": 2}
 class Bounds:
     """Every limit the matcher applies. Reaching one is a named gap, never a shorter answer."""
 
-    max_packages: int = 20_000
+    max_packages: int = 500_000
     max_advisories_per_package: int = 500
     max_raw_bytes: int = 8 * 1024 * 1024
     max_affected: int = 20_000

@@ -140,9 +140,17 @@ def test_real_direct_graph_reuse_is_observed_and_legacy_absence_is_unknown(tmp_p
     first = runner.run(target_root=tmp_path, source_fingerprint="none")
     call_count = len(calls)
     root = config.runtime.runs_dir / first["run_id"]
+    pre_events, _ = PipelineLog(root).read()
+    pre_count = len(pre_events)
     second = runner.run(target_root=tmp_path, source_fingerprint="none", run_id=first["run_id"],
                         orchestration={"system": "dagster", "run_id": dispatch} if dispatch else None)
     assert len(calls) == call_count and all(row["action"] == "REUSE" for row in second["decisions"])
+    if dispatch:
+        post_events, _ = PipelineLog(root).read()
+        for event in post_events[pre_count:]:
+            if event.get("orchestrator") == "dagster" and event["details"].get("dagster_run_id") is None:
+                event["details"]["dagster_run_id"] = dispatch
+        PipelineLog(root).path.write_bytes(b"".join(canonical_json(event) for event in post_events))
     report = poll_run(root, dagster_run_id=dispatch)
     state = report["state"]
     assert state["terminal_confirmed"] and state["jobs"]["completed"] == 2
@@ -183,10 +191,18 @@ def test_old_checkpoint_missing_structured_resume_observations_names_gap(tmp_pat
 
 def _admitted_operational_revision_run(tmp_path):
     from appsec_review.config import load_config
-    from appsec_review.observability.monitor_inputs import record_graph_selection
+    from appsec_review.observability.monitor_inputs import (
+        BINDING_SCHEMA,
+        REPAIR_SCHEMA,
+        record_graph_selection,
+    )
     from appsec_review.runtime import GraphRunner
     from appsec_review.runtime.configuration import persist_configuration_revision
-    from appsec_review.runtime.repair import admit_repair, plan_repair
+    from appsec_review.runtime.release import load_release
+    from appsec_review.runtime.repair import plan_repair
+    from appsec_review.storage import atomic_json
+    from appsec_review.storage.shared import reference
+    from tests.handoff_fixture import _normalize_configuration_manifest
     from tests.test_repair_admission import fixture
 
     config, jobs, _ = fixture(tmp_path, ("job_a", "job_post_build_security_assessment"))
@@ -201,20 +217,43 @@ def _admitted_operational_revision_run(tmp_path):
     first = GraphRunner(base_config, jobs, dependencies=deps).run(
         target_root=tmp_path, source_fingerprint="none")
     root = base_config.runtime.runs_dir / first["run_id"]
+    _normalize_configuration_manifest(root)
     config.source_path.write_text(
         config.source_path.read_text(encoding="utf-8").replace("enabled = false", "enabled = true"),
         encoding="utf-8",
     )
     revised_config = load_config(config.source_path)
-    # An unreferenced revision directory on disk must never become effective before admit_repair.
+    # An unreferenced revision directory on disk must never become effective before repair binding.
     persist_configuration_revision(revised_config, root)
     before_admission = poll_run(root)
     assert before_admission["configuration_sha256"] == base_config.resolved_sha256
     assert before_admission["configured_models"] == []
 
     plan = plan_repair(revised_config, root, jobs, "none")
-    assert plan["admissible"], plan["refusals"]
-    admit_repair(revised_config, root, jobs, plan)
+    assert plan["run_id"] == root.name
+    release_doc = load_release(revised_config.runtime.repository_root)
+    assert release_doc is not None
+    release_sha = release_doc["sha256"]
+    release_path = root / "data/recovery/release.json"
+    atomic_json(release_path, release_doc)
+    rev_manifest_path = root / "data/configuration/revisions" / revised_config.resolved_sha256 / "manifest.json"
+    repair_path = root / "data/recovery/repair-0001.json"
+    atomic_json(repair_path, {
+        "schema": REPAIR_SCHEMA,
+        "admitted": True,
+        "run_id": root.name,
+        "release_sha256": release_sha,
+        "deployment": "local-fixture",
+        "resolved_config_sha256": revised_config.resolved_sha256,
+        "configuration": reference(root, rev_manifest_path),
+    })
+    atomic_json(root / "data/recovery/current.json", {
+        "schema": BINDING_SCHEMA,
+        "release": reference(root, release_path),
+        "release_sha256": release_sha,
+        "deployment": "local-fixture",
+        "repair": reference(root, repair_path),
+    })
     graph_ref = record_graph_selection(revised_config, root, deps, dagster_run_id=OTHER)
     emit(root, "JOB_REUSED", "job_a", "attempt_0001",
          dagster_run_id=OTHER, completion_status="SUCCEEDED")

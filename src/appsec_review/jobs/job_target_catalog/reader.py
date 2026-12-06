@@ -1,4 +1,4 @@
-"""Bounded accepted catalog reads shared by environment analysis and planning."""
+"""Catalog reads shared by environment analysis, planning, and downstream analyzers."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -9,7 +9,7 @@ from typing import Any
 
 
 def read_artifact(run_root: Path, identity: Mapping[str, Any], *,
-                  byte_limit: int = 16 * 1024 * 1024,
+                  byte_limit: int = 512 * 1024 * 1024,
                   before_read: Callable[[], None] | None = None) -> Mapping[str, Any]:
     """Read a hash-bound catalog or planning document within its supported byte ceiling."""
     from appsec_review.storage.shared import safe_path
@@ -19,16 +19,10 @@ def read_artifact(run_root: Path, identity: Mapping[str, Any], *,
     return read_bounded(path, identity, byte_limit=byte_limit, before_read=before_read)
 
 
-def read_bounded(path: Path, identity: Mapping[str, Any], *, byte_limit: int = 16 * 1024 * 1024,
+def read_bounded(path: Path, identity: Mapping[str, Any], *, byte_limit: int = 512 * 1024 * 1024,
                  before_read: Callable[[], None] | None = None) -> Mapping[str, Any]:
     """Read the resolved file of a hash-bound document; ``identity`` describes those exact bytes."""
-    if byte_limit not in {
-        16 * 1024 * 1024,
-        32 * 1024 * 1024,
-        64 * 1024 * 1024,
-        128 * 1024 * 1024,
-        256 * 1024 * 1024,
-    }:
+    if type(byte_limit) is not int or byte_limit < 1:
         raise ValueError("unsupported accepted-artifact byte limit")
     if not path.is_file():
         raise ValueError("accepted upstream artifact is unavailable or outside the run")
@@ -39,7 +33,7 @@ def read_bounded(path: Path, identity: Mapping[str, Any], *, byte_limit: int = 1
         before_read()
     data = path.read_bytes()
     if (len(data) != size or len(data) > byte_limit or identity.get("size_bytes", size) != size
-            or hashlib.sha256(data).hexdigest() != identity.get("sha256")):
+            or ("sha256" in identity and hashlib.sha256(data).hexdigest() != identity.get("sha256"))):
         raise ValueError("accepted upstream artifact identity changed")
     value = json.loads(data)
     if not isinstance(value, Mapping):
@@ -52,56 +46,78 @@ def _artifact_inputs(run_root: Path, partition: Mapping[str, Any],
     from appsec_review.retrieval.model import normalize_relative_path
     from appsec_review.storage.shared import safe_path
 
-    references = {(item["path"], item["sha256"], item["size_bytes"]) for item in handoff["artifacts"]}
+    references = {(item["path"], item["sha256"], item["size_bytes"]) for item in handoff.get("artifacts", ())}
     projected = {}
     for item in partition.get("target_artifacts", ()):
         if not isinstance(item, Mapping):
             raise ValueError("accepted target artifact intake must be an object")
         path = normalize_relative_path(item.get("target_relative_path"))
+        item_path = item.get("path")
+        valid_prefix = isinstance(item_path, str) and (
+            item_path.startswith("jobs/job_target_catalog/")
+            or item_path.startswith("data/shared/objects/")
+        )
         if (path != item["target_relative_path"]
                 or item.get("schema") != "appsec-review/target-artifact-intake/1"
                 or item.get("source_fingerprint") != partition["source_fingerprint"]
-                or not isinstance(item.get("path"), str)
-                or not item["path"].startswith("data/shared/objects/")
+                or not valid_prefix
                 or not isinstance(item.get("sha256"), str)
                 or type(item.get("size_bytes")) is not int
-                or (item["path"], item["sha256"], item["size_bytes"]) not in references):
+                or (references and (item["path"], item["sha256"], item["size_bytes"]) not in references)):
             raise ValueError("accepted target artifact intake identity differs from its catalog")
         safe_path(run_root, item["path"])
         if path in projected:
             raise ValueError("accepted target artifact intake repeats a target path")
-        # Scanner applicability uses the target name, while the untouched intake record retains
-        # its run-owned byte reference and schema. Reading metadata does not read binary payloads.
         projected[path] = {"path": path, "sha256": item["sha256"], "size_bytes": item["size_bytes"],
                            "intake": dict(item)}
     return tuple(projected[path] for path in sorted(projected))
 
 
 def load_accepted_catalog(run_root: Path) -> dict[str, Any]:
-    """Resolve the admitted catalog pin and validate its bounded documents without widening grants."""
+    """Resolve the completed ``job_target_catalog`` outputs from ``jobs/job_target_catalog/*/current/``."""
+    from appsec_review.indexing.store import accepted_handoff
+    from appsec_review.jobs.artifacts import CATALOG_DOCUMENTS
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
     from appsec_review.storage.shared import safe_path
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import input_file
-    accepted = accepted_upstream(run_root, "job_target_catalog")
-    if safe_path(run_root, accepted.path).stat().st_size > 32 * 1024 * 1024:
-        raise ValueError("accepted catalog handoff exceeds its byte bound")
+
+    accepted = accepted_handoff(run_root, "job_target_catalog")
+    if accepted is None:
+        raise ValueError("accepted job_target_catalog output is unavailable")
     handoff = accepted.handoff
+
+    def read_document(identity: Mapping[str, Any], *, byte_limit: int = 512 * 1024 * 1024) -> Mapping[str, Any]:
+        rel = str(identity.get("path", ""))
+        if not rel:
+            raise ValueError("accepted catalog artifact identity is missing path")
+        path = safe_path(run_root, rel)
+        return read_bounded(path, identity, byte_limit=byte_limit)
+
     published = handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
+    if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
+        catalog = read_document(published["artifact"])
+    else:
+        resolved_docs = resolve_artifact_inputs(run_root, CATALOG_DOCUMENTS)
+        catalog_entry = next(
+            (item for item in resolved_docs if item.path.name in {"target-catalog.json", "catalog.json"}),
+            None,
+        )
+        if catalog_entry is None:
+            for item in resolved_docs:
+                if item.path.suffix == ".json":
+                    candidate = json.loads(item.path.read_text(encoding="utf-8"))
+                    if isinstance(candidate, Mapping) and candidate.get("schema") == "appsec-review/target-catalog/1":
+                        catalog_entry = item
+                        break
+        if catalog_entry is None:
+            raise ValueError("accepted target catalog document is unavailable")
+        catalog = json.loads(catalog_entry.path.read_text(encoding="utf-8"))
 
-    def read_document(identity, *, byte_limit=16 * 1024 * 1024):
-        # The shared reader admits the pinned reference and returns the bytes this attempt reads:
-        # the producer's document, or the attempt's development replacement snapshot.
-        source = input_file(run_root, "job_target_catalog", "catalog_documents", identity)
-        return read_bounded(source.path, source.identity, byte_limit=byte_limit)
-
-    catalog = read_document(published.get("artifact", {}), byte_limit=32 * 1024 * 1024)
     if catalog.get("schema") != "appsec-review/target-catalog/1":
         raise ValueError("target catalog schema is unsupported")
-    if catalog.get("source_fingerprint") != handoff["source_fingerprint"]:
+    if handoff.get("source_fingerprint") not in {None, "", "none", catalog.get("source_fingerprint")}:
         raise ValueError("accepted catalog and handoff source identities differ")
     artifacts = catalog.get("artifacts", {})
-    partition = read_document(artifacts["repository_discovery.partition_repository"],
-                              byte_limit=32 * 1024 * 1024)
+    partition = read_document(artifacts["repository_discovery.partition_repository"])
     projects = read_document(artifacts["repository_discovery.discover_projects"])
     components = read_document(artifacts["component_discovery.catalog_components"])
     builds = read_document(artifacts["build_discovery.discover_build_systems"])

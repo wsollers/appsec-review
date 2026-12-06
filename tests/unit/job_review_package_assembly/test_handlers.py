@@ -13,15 +13,18 @@ import pytest
 
 from appsec_review.config import ToolCapabilityConfig, load_config
 from appsec_review.config.assurance import ReviewPolicy
-from appsec_review.jobs.job_review_package_assembly.datasets import CONTRACT, DATASETS
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.job_review_package_assembly.job import (
+    CONSUMES,
     JOB_ID,
+    PRODUCES,
     SCHEMA,
     TOPOLOGY,
     _core,
     _validate_output,
     build_job,
 )
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.observability import EventLog
 from appsec_review.retrieval import (
     EntityKind,
@@ -36,7 +39,6 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.precomputed import FACT_SCHEMA
 from appsec_review.review_packages import ReviewPackageBounds, assemble_review_packages, verify_review_packages
 from appsec_review.runtime import JobContext, UnitContext
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.validation import validation_scope
 from tests.fixtures.inference_review.builder import build_accepted_index_set
@@ -58,21 +60,9 @@ def _make_job_context(
 ) -> JobContext:
     base_cfg = load_config(REPO_ROOT / "appsec-review.toml").job(JOB_ID)
     job_cfg = replace(base_cfg, settings=MappingProxyType({"max_page_size": max_page_size}))
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
+    attempt_root.mkdir(parents=True, exist_ok=True)
     orchestration = {"system": "unit", "run_id": f"pkg-{attempt_id}"}
-    atomic_json(
-        attempt_root / "claim.json",
-        {
-            "schema": "appsec-review/attempt-claim/1",
-            "run_id": run_root.name,
-            "job_id": JOB_ID,
-            "attempt_id": attempt_id,
-            "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-            "source_fingerprint": source_fingerprint,
-            "orchestration": orchestration,
-            "dataset_contract": dataset_contract(JOB_ID, tuple(TOPOLOGY), DATASETS),
-        },
-    )
     return JobContext(
         run_id=run_root.name,
         attempt_id=attempt_id,
@@ -90,12 +80,13 @@ def _make_job_context(
         input_manifest_path=manifest_path,
         input_manifest_sha256=manifest_sha,
         review_policy=ReviewPolicy(),
-        contract=CONTRACT,
+        produces=PRODUCES,
+        consumes=CONSUMES,
     )
 
 
 def _make_unit_context(ctx: JobContext) -> UnitContext:
-    unit_dir = ctx.attempt_root / "steps" / "publication" / "tasks" / "publish_packages"
+    unit_dir = unit_step_dir(ctx.attempt_root, "publication.publish_packages")
     unit_dir.mkdir(parents=True, exist_ok=True)
     return UnitContext(
         job=ctx,
@@ -347,7 +338,7 @@ def _seed_zero_gap_run(tmp_path: Path) -> tuple[Path, Path, str, Path, str, list
         producer_extra={"query_set": "scanner_correlation"},
     )
 
-    manifest_path = run_root / "data" / "indices" / "manifests" / "review-data-indexing-0001.json"
+    manifest_path = run_root / "jobs" / "job_review_data_indexing" / "default" / "attempt_0001" / "out" / "index_manifest" / "review-data-indexing-0001.json"
     write_manifest(manifest_path, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=shards)
     manifest_sha = file_sha256(manifest_path)
     manifest_ref = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha}
@@ -425,12 +416,11 @@ def test_core_caches_within_validation_scope_and_works_without_scope(tmp_path: P
 
 def test_publish_handler_executes_with_gaps_and_lineage_manifest(tmp_path: Path) -> None:
     fixture = build_accepted_index_set(tmp_path, publish_v1_packages=False)
-    indexing_pointer = json.loads(
-        (fixture.run_root / "data" / "jobs" / "job_review_data_indexing" / "latest.json").read_text(encoding="utf-8")
-    )
-    indexing_handoff = json.loads((fixture.run_root / indexing_pointer["handoff_path"]).read_text(encoding="utf-8"))
+    indexing_acc = accepted_handoff(fixture.run_root, "job_review_data_indexing")
+    assert indexing_acc is not None
+    indexing_handoff = indexing_acc.handoff
     upstream_manifest_ref = next(
-        item for item in indexing_handoff["artifacts"] if str(item["path"]).startswith("data/indices/manifests/")
+        item for item in indexing_handoff["artifacts"] if "/out/index_manifest/" in str(item["path"])
     )
     upstream_manifest = json.loads((fixture.run_root / upstream_manifest_ref["path"]).read_text(encoding="utf-8"))
     upstream_shards = [
@@ -586,7 +576,8 @@ def test_publish_handler_rejects_snapshot_mismatch_missing_handoff_and_unbound_m
         unit_def.handler(_make_unit_context(unbound_ctx))
 
     # 3. Missing job_review_data_indexing handoff
-    (run_root / "data" / "jobs" / "job_review_data_indexing" / "latest.json").unlink()
+    (run_root / "jobs" / "job_review_data_indexing" / "default" / "current").unlink()
+    (run_root / "data" / "jobs" / "job_review_data_indexing" / "latest.json").unlink(missing_ok=True)
     missing_handoff_ctx = _make_job_context(
         run_root,
         target,
@@ -841,7 +832,7 @@ def test_publish_handler_accepts_hunt_menu_with_88_tags_and_44_artifacts_under_l
         producer_extra={"query_set": "scanner_correlation"},
     )
 
-    manifest_path = run_root / "data" / "indices" / "manifests" / "review-data-indexing-0001.json"
+    manifest_path = run_root / "jobs" / "job_review_data_indexing" / "default" / "attempt_0001" / "out" / "index_manifest" / "review-data-indexing-0001.json"
     write_manifest(manifest_path, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=shards)
     manifest_sha = file_sha256(manifest_path)
     manifest_ref = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha}

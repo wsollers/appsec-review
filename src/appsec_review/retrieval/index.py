@@ -83,160 +83,6 @@ class SelectedShardFacts:
     custody: tuple[tuple[str, str, bytes], ...]
 
 
-@dataclass
-class _SelectedReceiptPolicy:
-    selection: IndexSelection
-    manifest: Mapping[str, Any]
-    requested: Mapping[str, Any]
-    capture: dict[bytes, SelectedShardFacts] | None = None
-    replay: Mapping[bytes, SelectedShardFacts] | None = None
-    _stack: ContextVar[tuple[Mapping[str, Any], ...]] = field(
-        default_factory=lambda: ContextVar("selected_receipt_payloads", default=()))
-    _summaries: ContextVar[Mapping[tuple[str, str], Any]] = field(
-        default_factory=lambda: ContextVar("selected_receipt_summaries", default={}))
-
-    @property
-    def stack(self) -> tuple[Mapping[str, Any], ...]:
-        return self._stack.get()
-
-    @property
-    def active(self) -> set[tuple[str, str]]:
-        return {(raw["relative_path"], raw["sha256"]) for raw in self.stack}
-
-    @cached_property
-    def identity(self) -> str:
-        return hashlib.sha256(canonical_json({
-            "selection": self.selection.sha256, "manifest": self.manifest})).hexdigest()
-
-    def _plan(self, root: Path, ref: Mapping[str, Any]):
-        from appsec_review.runtime.consume import accepted_upstream, current_pins
-        from appsec_review.runtime.inputs import producer_contract
-        from appsec_review.runtime.datasets import shard_owner
-        from appsec_review.indexing.inventory import compile_glob
-        matches = [raw for raw in self.manifest["indexes"] if raw["relative_path"] == ref["path"]]
-        for raw in matches:
-            if ref.get("sha256") not in (None, raw["sha256"]):
-                continue
-            if self.selection.includes(raw):
-                return "shard", raw
-            producer = raw["producer"]["job"]
-            if not any(job == producer for job, _ in self.selection.custody_outputs):
-                continue
-            accepted = accepted_upstream(root, producer)
-            owned = shard_owner(producer_contract(root, accepted.handoff), raw["name"], raw["shard_id"])
-            if (producer, owned.output_kind) in self.selection.custody_outputs:
-                return "shard", raw
-        if not matches:
-            pins = current_pins(root)
-            for producer, output in self.selection.custody_outputs:
-                if pins is not None and producer not in pins:
-                    continue
-                accepted = accepted_upstream(root, producer, required=False)
-                if accepted is None:
-                    continue
-                declarations = producer_contract(root, accepted.handoff)
-                owned = next((item for item in declarations if item.output_kind == output), None)
-                if owned is None or not any(compile_glob(pattern).fullmatch(ref["path"]) for pattern in owned.artifacts):
-                    continue
-                bound = next((item for item in accepted.handoff["artifacts"]
-                              if item["path"] == ref["path"] and ref.get("sha256") in (None, item["sha256"])), None)
-                if bound is not None:
-                    return "output", (producer, output, bound)
-        raise ValueError(f"receipt dependency is not selected or declared as custody: {ref['path']}")
-
-    def _execute(self, root: Path, plan) -> None:
-        from appsec_review.runtime.inputs import observe_output, observe_shard
-        kind, value = plan
-        if kind == "output":
-            observe_output(root, *value)
-            return
-        observe_shard(root, value)
-        if (value["relative_path"], value["sha256"]) not in self.active:
-            if self.replay is not None:
-                _preflight_payload(root, value, self)
-            else:
-                database, _ = _selected_payload(root, value, self)
-                database.close()
-
-    def admit_reference(self, root: Path, ref: Mapping[str, Any]) -> None:
-        self._execute(root, self._plan(root, ref))
-
-    def admit_metadata(self, root: Path, ref: Mapping[str, Any]) -> None:
-        if any(raw["relative_path"] == ref["path"] or raw["sha256"] == ref.get("sha256")
-               for raw in self.manifest["indexes"]):
-            raise ValueError("indexed payload cannot be consumed as receipt control metadata")
-
-    def metadata_reference(self, root: Path, relative: str) -> Mapping[str, Any] | None:
-        from appsec_review.runtime.consume import accepted_upstream
-        from appsec_review.storage.shared import REQUEST_SCHEMA, canonical_json as control_json
-        source = self.stack[-1] if self.stack else self.requested
-        accepted = accepted_upstream(root, source["producer"]["job"], required=False)
-        if accepted is None:
-            return None
-        refs = accepted.handoff["artifacts"]
-        exact = [ref for ref in refs if ref["path"] == relative]
-        if len(exact) == 1:
-            return exact[0]
-        request = re.fullmatch(
-            r"data/shared/requests/([a-zA-Z0-9_-]+)/([0-9a-f]{64})/([0-9a-f]{64})\.json", relative)
-        if request is None:
-            return None
-        namespace, fingerprint, receipt_sha = request.groups()
-        receipts = [ref for ref in refs if ref["sha256"] == receipt_sha and re.fullmatch(
-            rf"data/jobs/[^/]+/attempts/[^/]+/shared/{re.escape(namespace)}/{fingerprint}\.json", ref["path"])]
-        if len(receipts) != 1:
-            return None
-        payload = control_json({"schema": REQUEST_SCHEMA, "receipt": receipts[0]})
-        return {"path": relative, "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": len(payload)}
-
-    def admit_receipt(self, root: Path, value: Mapping[str, Any], *,
-                      origin: Mapping[str, Any], origin_claim: Mapping[str, Any],
-                      origin_ref: Mapping[str, Any]) -> None:
-        from appsec_review.runtime.datasets import read_dataset_contract
-        from appsec_review.indexing.inventory import compile_glob
-        from appsec_review.indexing.derive import DERIVED_SCHEMA
-        from appsec_review.storage.shared import _read
-        declarations = (read_dataset_contract(origin_claim["dataset_contract"], origin["actor"]["job_id"])[1]
-                        if origin["namespace"] == "derived-index" else ())
-        metadata_object = (
-            origin["namespace"] == "derived-index"
-            and any(item.schema == DERIVED_SCHEMA and any(
-                compile_glob(pattern).fullmatch(origin_ref["path"]) for pattern in item.artifacts)
-                for item in declarations)
-        )
-        if metadata_object:
-            self.admit_metadata(root, value["object"])
-        plans = []
-        for position, ref in enumerate((value["object"], *value["dependencies"])):
-            if position == 0 and metadata_object:
-                continue
-            if (origin.get("layout") == "named-immutable"
-                    and ref["path"] == f"data/shared/objects/{origin['object']['sha256']}"
-                    and ref["sha256"] == origin["object"]["sha256"]):
-                plans.append(self._plan(root, origin["object"]))
-            else:
-                plans.append(self._plan(root, ref))
-        # Resolve all dependency permissions before any dependency payload is opened.
-        for plan in plans:
-            self._execute(root, plan)
-        if metadata_object:
-            document = _read(root, value["object"])
-            expected = self.stack[-1] if self.stack else self.requested
-
-            def identity(raw):
-                if not isinstance(raw, Mapping) or not isinstance(raw.get("producer"), Mapping):
-                    return None
-                result = dict(raw)
-                result["producer"] = {key: item for key, item in result["producer"].items()
-                                      if key != "shared_receipt"}
-                return canonical_json(result)
-
-            if (document.get("schema") != DERIVED_SCHEMA
-                    or document.get("fingerprint") != expected["fingerprint"]
-                    or identity(document.get("index_identity", {})) != identity(expected)):
-                raise ValueError("derived publication metadata does not bind the selected shard")
-
-
 @dataclass(frozen=True, slots=True)
 class IndexIdentity:
     name: str
@@ -378,19 +224,9 @@ class IndexBuilder:
         return [unique[key] for key in sorted(unique)], len(self.relations) - len(unique)
 
     def build(self) -> str:
-        """Build, make durable, hash once and publish one complete immutable shard.
-
-        Phases, in order: write (private temp file, no journal/sync) -> fsync (the single
-        durability point) -> hash -> adopt (hard-link into the content store) -> link (named
-        path) -> custody (binding/receipt/request records). Returns only after custody.
-        """
+        """Build, make durable, hash once and publish one complete immutable shard."""
         from appsec_review.observability.spans import count_work, operation_phase
         from appsec_review.storage.atomic import timed_fsync
-        from appsec_review.storage.shared import adopt_private_file, current, safe_path
-        from appsec_review.storage.validation import remember_digest, validation_scope, verified_digest
-        owner = current()
-        if owner is not None:
-            safe_path(owner.run_root, self.path.relative_to(owner.run_root).as_posix())
         self.max_live_entity_batch = 0
         self.max_live_relation_batch = 0
         has_streams = bool(self._entity_streams or self._relation_streams)
@@ -402,7 +238,6 @@ class IndexBuilder:
                 entities = self._unique_entities()
                 relations, merged_relations = self._unique_relations()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        custody = owner is not None and self.path.is_relative_to(owner.run_root / "data" / "indices")
         with TemporaryDirectory(prefix=".building-", dir=self.path.parent) as directory:
             temporary = Path(directory) / "shard.sqlite"
             if has_streams:
@@ -416,9 +251,7 @@ class IndexBuilder:
             count_work("shards_built")
             count_work("entities_written", entities_written)
             count_work("relations_written", relations_written)
-            if custody:
-                # Same private mode as the copying content-store path it replaces.
-                os.chmod(temporary, 0o600)
+            os.chmod(temporary, 0o444)
             descriptor = os.open(temporary, os.O_RDONLY)
             try:
                 timed_fsync(descriptor)
@@ -426,51 +259,16 @@ class IndexBuilder:
                 os.close(descriptor)
             with operation_phase("index.digest"):
                 digest = file_sha256(temporary)
-            if not custody:
-                self._place(temporary, digest, None)
-                return digest
-            root = owner.run_root
-            with validation_scope(root):
-                remember_digest(root, temporary, digest)
-                with operation_phase("index.publish"):
-                    content = adopt_private_file(root, temporary, digest)
-                self._place(safe_path(root, content["path"]), digest,
-                            lambda: verified_digest(root, self.path, digest))
-                with operation_phase("index.custody_bind"):
-                    owner.named("index-shard", self.path, computed=True, expected_sha256=digest,
-                                computation={
-                                    "fingerprint": self.fingerprint, "name": self.name,
-                                    "shard_id": self.shard_id, "target_snapshot": self.target_snapshot,
-                                    "schema": INDEX_SCHEMA})
+            self._place(temporary, digest, None)
             return digest
 
     def attest_existing(self, expected_sha256: str | None = None) -> str:
-        """Record custody of the already-built shard at ``self.path`` for the current attempt.
-
-        A shard reused by its content-fingerprinted path was written by an earlier attempt (or a
-        sibling unit of this dispatch). The reusing attempt verifies the bytes and records the same
-        computed receipt ``build()`` records, so the shard has a producer receipt that is
-        compatible with the current implementation. Without it, a repair admitted after an
-        implementation change finds only the original attempt's receipt, which it holds
-        incompatible, and consuming the shard through a manifest refuses. Outside an attempt (no
-        shared-store owner) or outside ``data/indices`` this only verifies the digest.
-        """
-        from appsec_review.storage.shared import current
+        """Verify the already-built immutable shard at ``self.path``."""
         if self.path.is_symlink() or not self.path.is_file():
             raise ValueError(f"index shard to reuse is unavailable: {self.name}/{self.shard_id}")
         digest = file_sha256(self.path)
         if expected_sha256 is not None and digest != expected_sha256:
             raise ValueError(f"reused index shard bytes differ from the recorded identity: {self.name}/{self.shard_id}")
-        owner = current()
-        if owner is None or not self.path.is_relative_to(owner.run_root / "data" / "indices"):
-            return digest
-        from appsec_review.observability.spans import operation_phase
-        with operation_phase("index.custody_bind"):
-            owner.named("index-shard", self.path, computed=True, expected_sha256=digest,
-                        computation={
-                            "fingerprint": self.fingerprint, "name": self.name,
-                            "shard_id": self.shard_id, "target_snapshot": self.target_snapshot,
-                            "schema": INDEX_SCHEMA})
         return digest
 
     def build_or_reuse(self) -> tuple[str, bool]:
@@ -942,15 +740,6 @@ def write_manifest(
     values = sorted(indexes, key=lambda item: (item.name, item.shard_id))
     if len(values) != len({(item.name, item.shard_id) for item in values}):
         raise ValueError("manifest contains duplicate index shard identities")
-    from appsec_review.storage.shared import current, consume_named
-    owner = current()
-    if owner is not None:
-        for item in values:
-            if item.relative_path.startswith("data/indices/"):
-                consume_named(owner.run_root, owner.run_root / item.relative_path, namespace="index-shard",
-                              expected_sha256=item.sha256)
-            elif item.producer.get("shared_receipt") is not None:
-                owner.consume_receipt(item.producer["shared_receipt"])
     document = {
         "schema": MANIFEST_SCHEMA, "run_id": run_id, "target_snapshot": target_snapshot,
         "target_root": str(Path(target_root).resolve()), "indexes": [asdict(item) for item in values],
@@ -967,11 +756,7 @@ def load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | No
                            verified: dict[tuple[Path, str], Mapping[str, Any]] | None = None,
                            *, selection: IndexSelection | None = None,
                            ) -> tuple[Mapping[str, Any], str]:
-    """Authenticate the original manifest, optionally reading only a trusted root payload view.
-
-    Ancestry envelopes and descriptors remain authenticated in selected views, but superseded
-    ancestor payloads are availability, not this view's reads. Default verification is unchanged.
-    """
+    """Authenticate the manifest, optionally reading only a trusted root payload view."""
     if selection is None:
         from appsec_review.storage.validation import current_validation, validation_scope
         if current_validation(Path(run_root)) is None:
@@ -982,11 +767,29 @@ def load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | No
         raise ValueError("manifest selection must be a trusted IndexSelection")
     if expected_sha256 is None:
         raise ValueError("selected source views require an explicit manifest path and pin")
-    # Full/admitted contexts attest a different read surface. Selected verification starts with
-    # fresh digests and admission checks; only its own recursive ancestry shares validation state.
     from appsec_review.storage.validation import isolated_validation_scope
     with isolated_validation_scope(Path(run_root), policy_identity="index-selection:" + selection.sha256):
         return _load_verified_manifest(run_root, path, expected_sha256, _seen, {}, selection=selection)
+
+
+def _collect_ancestor_shard_paths(
+    run_root: Path,
+    document: Mapping[str, Any],
+    verified: Mapping[tuple[Path, str], Mapping[str, Any]],
+    out: dict[tuple[str, str], Path],
+) -> None:
+    from appsec_review.storage.shared import safe_path
+    for raw in document.get("indexes", ()):
+        if isinstance(raw, Mapping) and isinstance(raw.get("relative_path"), str) and isinstance(raw.get("sha256"), str):
+            key = (raw["relative_path"], raw["sha256"])
+            if key not in out:
+                out[key] = safe_path(run_root, raw["relative_path"])
+    for upstream in document.get("upstream_manifests", ()):
+        upstream_path = (run_root / str(upstream.get("path", ""))).resolve()
+        upstream_sha = str(upstream.get("sha256", ""))
+        parent = verified.get((upstream_path, upstream_sha))
+        if parent is not None:
+            _collect_ancestor_shard_paths(run_root, parent, verified, out)
 
 
 def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | None = None,
@@ -995,15 +798,10 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                             *, selection: IndexSelection | None = None,
                             _payloads: bool = True,
                             ) -> tuple[Mapping[str, Any], str]:
-    """Verify full manifests, or selected root payloads with authenticated ancestry envelopes.
-
-    ``verified`` memoizes manifests already verified in full, keyed by path and content hash, so
-    an ancestor shared by several upstream lineages is verified once per call. Selected views use
-    an isolated operation and local memo; they never inherit external full/admitted attestations.
-    """
+    """Verify full manifests, or selected root payloads with authenticated ancestry envelopes."""
+    from appsec_review.storage.shared import safe_path
     run_root = Path(run_root).resolve()
     if selection is not None:
-        from appsec_review.storage.shared import safe_path
         relative = Path(path).absolute().relative_to(run_root).as_posix()
         resolved = safe_path(run_root, relative)
     else:
@@ -1048,7 +846,6 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
         if admitted is not None and admitted["sha256"] == actual:
             if admitted["document"] != document:
                 raise ValueError("admitted manifest differs from its validated projection")
-            from appsec_review.storage.shared import safe_path
             for raw in document["indexes"]:
                 candidate = safe_path(run_root, raw["relative_path"])
                 if not candidate.is_file():
@@ -1056,6 +853,7 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
             validation.records[manifest_key] = document
             return document, actual
     swift_enabled = swift_enabled_from_run(run_root)
+    ancestor_shard_paths: dict[tuple[str, str], Path] = {}
     for upstream in document.get("upstream_manifests", []):
         upstream_path = run_root / str(upstream.get("path", ""))
         if selection is None:
@@ -1067,131 +865,128 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
         if selection is not None and (parent["run_id"], parent["target_snapshot"]) != (
                 document["run_id"], document["target_snapshot"]):
             raise ValueError("selected manifest ancestry run/target mismatch")
+        if selection is None:
+            _collect_ancestor_shard_paths(run_root, parent, verified, ancestor_shard_paths)
     seen: set[tuple[str, str]] = set()
-    admitted_shard_paths: dict[tuple[str, str], Path] = {}
+    admitted_shard_paths: dict[tuple[str, str], Path] = dict(ancestor_shard_paths)
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
-    from contextlib import nullcontext
-    from appsec_review.storage.validation import isolated_validation_scope
-    shared_policy_ctx = (
-        isolated_validation_scope(
-            run_root,
-            policy_identity="receipt-read:" + _SelectedReceiptPolicy(selection, document, {}).identity,
-        )
-        if selection is not None and _payloads
-        else nullcontext()
-    )
-    with shared_policy_ctx:
-        for raw in document.get("indexes", []):
-            count_work("shard_references")
-            if selection is not None and (not isinstance(raw, Mapping)
-                                          or not isinstance(raw.get("producer"), Mapping)):
-                raise ValueError("selected manifest shard descriptor is invalid")
-            identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
-            shard_key = (identity.name, identity.shard_id)
-            if shard_key in seen:
-                raise ValueError("duplicate index shard identity")
-            seen.add(shard_key)
-            from appsec_review.storage.shared import safe_path
-            candidate = safe_path(run_root, identity.relative_path)
-            if selection is not None:
-                if not isinstance(identity.producer.get("job"), str):
-                    raise ValueError("selected manifest descriptor has no producer identity")
-                if not _payloads or not selection.includes(raw):
-                    continue
-                from appsec_review.storage.shared import receipt_read_scope
-                policy = _SelectedReceiptPolicy(selection, document, raw)
-                with receipt_read_scope(run_root, policy):
-                    database, _ = _selected_payload(run_root, raw, policy)
-                    database.close()
-                for summary_shard_key, (admitted_path, shard_relations) in policy._summaries.get().items():
-                    if summary_shard_key not in admitted_shard_paths:
-                        admitted_shard_paths[summary_shard_key] = admitted_path
-                        external_relations.extend(shard_relations)
+    for raw in document.get("indexes", []):
+        count_work("shard_references")
+        if selection is not None and (not isinstance(raw, Mapping)
+                                      or not isinstance(raw.get("producer"), Mapping)):
+            raise ValueError("selected manifest shard descriptor is invalid")
+        identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+        shard_key = (identity.name, identity.shard_id)
+        if shard_key in seen:
+            raise ValueError("duplicate index shard identity")
+        seen.add(shard_key)
+        safe_path(run_root, identity.relative_path)
+        if selection is not None:
+            if not isinstance(identity.producer.get("job"), str):
+                raise ValueError("selected manifest descriptor has no producer identity")
+            if not _payloads or not selection.includes(raw):
                 continue
-            candidate = _verify_payload_publication(run_root, identity)
-            summary_shard_key = (identity.relative_path, identity.sha256)
-            summary_key = ("shard", canonical_json({
-                "identity": raw, "target_snapshot": document.get("target_snapshot"),
-                "swift_enabled": swift_enabled,
-                **({"selection_sha256": selection.sha256} if selection is not None else {}),
-            }).decode("utf-8"), identity.sha256)
-            if validation is not None and summary_key in validation.records:
-                cached_relations = validation.records[summary_key]
-                admitted_shard_paths[summary_shard_key] = candidate
-                external_relations.extend(cached_relations)
-                continue
-            count_work("shard_validations")
-            uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
-            with closing(connect_shard(uri)) as database:
-                shard_relations = _validate_payload_database(
-                    run_root, database, identity, document, swift_enabled=swift_enabled)
-                admitted_shard_paths[summary_shard_key] = candidate
-                external_relations.extend(shard_relations)
-                if validation is not None:
-                    validation.records[summary_key] = shard_relations
-    if external_relations:
+            database = open_selected_shard(run_root, raw, selection=selection, manifest=document)
+            database.close()
+            continue
+        candidate = _verify_payload_publication(run_root, identity)
+        summary_shard_key = (identity.relative_path, identity.sha256)
+        summary_key = ("shard", canonical_json({
+            "identity": raw, "target_snapshot": document.get("target_snapshot"),
+            "swift_enabled": swift_enabled,
+        }).decode("utf-8"), identity.sha256)
+        if validation is not None and summary_key in validation.records:
+            cached_relations = validation.records[summary_key]
+            admitted_shard_paths[summary_shard_key] = candidate
+            external_relations.extend(cached_relations)
+            continue
+        count_work("shard_validations")
+        uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
+        with closing(connect_shard(uri)) as database:
+            shard_relations = _validate_payload_database(
+                run_root, database, identity, document, swift_enabled=swift_enabled)
+            admitted_shard_paths[summary_shard_key] = candidate
+            external_relations.extend(shard_relations)
+            if validation is not None:
+                validation.records[summary_key] = shard_relations
+    if selection is None and external_relations:
         unresolved_endpoints = _resolve_external_endpoints(admitted_shard_paths.values(), external_relations)
         if unresolved_endpoints:
             for relation_id, missing_endpoints, shard_id in external_relations:
                 if any(endpoint in unresolved_endpoints for endpoint in missing_endpoints):
-                    label = (
-                        "selected relation endpoint unavailable or unadmitted"
-                        if selection is not None
-                        else "relation closure mismatch"
-                    )
-                    raise ValueError(f"{label}: {shard_id}/{relation_id}")
+                    raise ValueError(f"relation closure mismatch: {shard_id}/{relation_id}")
     verified[(resolved, cache_identity)] = document
     if validation is not None:
         validation.records[manifest_key] = document
     return document, actual
 
 
-def _selected_policy(run_root, shard, selection, manifest, **kwargs):
+def _selection_identity(selection: IndexSelection, manifest: Mapping[str, Any]) -> str:
+    return hashlib.sha256(canonical_json({
+        "selection": selection.sha256,
+        "manifest": manifest,
+    })).hexdigest()
+
+
+def _facts_key(raw: Mapping[str, Any], selection: IndexSelection, manifest: Mapping[str, Any]) -> bytes:
+    return hashlib.sha256(canonical_json([_selection_identity(selection, manifest), raw])).digest()
+
+
+def _check_selected_shard(run_root: Path, shard: Mapping[str, Any], selection: IndexSelection,
+                          manifest: Mapping[str, Any]) -> IndexIdentity:
     if not selection.includes(shard):
         raise ValueError("index is outside the selected source view")
     if manifest.get("run_id") != Path(run_root).name:
         raise ValueError("selected shard manifest belongs to another run")
-    return _SelectedReceiptPolicy(selection, manifest, shard, **kwargs)
+    return IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))})
 
 
 def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: IndexSelection,
                         manifest: Mapping[str, Any], capture: dict[bytes, SelectedShardFacts] | None = None
                         ) -> sqlite3.Connection:
-    """Open selected data under the current read scope, never a retained admission context."""
-    from appsec_review.storage.shared import receipt_read_scope
-    policy = _selected_policy(run_root, shard, selection, manifest, capture=capture)
-    with receipt_read_scope(run_root, policy):
-        database, _ = _selected_payload(run_root, shard, policy)
+    """Open selected shard in read-only immutable SQLite mode after verifying publication and source custody."""
+    from appsec_review.observability.spans import count_work
+    identity = _check_selected_shard(run_root, shard, selection, manifest)
+    path = _verify_payload_publication(run_root, identity)
+    database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
+    try:
+        database.row_factory = sqlite3.Row
+        database.execute("PRAGMA query_only=ON")
+        count_work("shard_validations")
+        swift_enabled = swift_enabled_from_run(run_root)
+        rows = _selected_custody_rows(database)
+        if capture is not None:
+            rows = tuple(dict.fromkeys(rows))
+        _validate_payload_database(
+            run_root, database, identity, manifest, swift_enabled=swift_enabled,
+            selection=selection, custody_rows=rows)
+        if capture is not None:
+            capture[_facts_key(shard, selection, manifest)] = SelectedShardFacts(swift_enabled, rows)
         return database
+    except BaseException:
+        database.close()
+        raise
 
 
 def _preflight_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: IndexSelection,
                              manifest: Mapping[str, Any], facts: Mapping[bytes, SelectedShardFacts]) -> None:
-    """Repeat the selected publication, dependency, source and grant checks without reading SQLite rows."""
-    from appsec_review.storage.shared import receipt_read_scope
-    policy = _selected_policy(run_root, shard, selection, manifest, replay=facts)
-    with receipt_read_scope(run_root, policy):
-        _preflight_payload(run_root, shard, policy)
+    """Repeat the selected publication and source checks without re-reading SQLite rows."""
+    identity = _check_selected_shard(run_root, shard, selection, manifest)
+    _verify_payload_publication(run_root, identity)
+    recorded = facts.get(_facts_key(shard, selection, manifest))
+    if recorded is None or recorded.swift_enabled != swift_enabled_from_run(run_root):
+        raise ValueError("selected shard has no verified SQL facts for the current view and policy")
+    _verify_selected_custody(run_root, manifest, recorded.custody, selection)
 
 
 def _verify_payload_publication(run_root: Path, identity: IndexIdentity) -> Path:
-    from appsec_review.storage.shared import safe_path, verify_receipt, consume_named, current
+    from appsec_review.storage.shared import safe_path
     from appsec_review.storage.validation import verified_digest
     candidate = safe_path(run_root, identity.relative_path)
-    if identity.relative_path.startswith("data/shared/"):
-        receipt = verify_receipt(run_root, identity.producer["shared_receipt"])
-        owner = current()
-        if owner is not None:
-            owner.consume_receipt(identity.producer["shared_receipt"])
-        if not any(item["path"] == identity.relative_path and item["sha256"] == identity.sha256
-                   for item in receipt["dependencies"]):
-            raise ValueError("shared index is not bound to its producing receipt")
     if not candidate.is_file():
         raise ValueError(f"index is unavailable: {identity.name}")
     if verified_digest(run_root, candidate, identity.sha256) != identity.sha256:
         raise ValueError(f"index integrity mismatch: {identity.name}")
-    if identity.relative_path.startswith("data/indices/"):
-        consume_named(run_root, candidate, namespace="index-shard", expected_sha256=identity.sha256)
     return candidate
 
 
@@ -1267,6 +1062,8 @@ def _resolve_external_endpoints(
     for candidate in admitted_paths:
         if not unresolved:
             break
+        if not candidate.is_file():
+            continue
         ordered = sorted(unresolved)
         uri = f"{candidate.as_uri()}?mode=ro&immutable=1"
         with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as database:
@@ -1286,56 +1083,6 @@ def _resolve_external_endpoints(
     return unresolved
 
 
-@contextmanager
-def _selected_publication(run_root: Path, raw: Mapping[str, Any], policy: _SelectedReceiptPolicy):
-    from appsec_review.runtime.inputs import observe_shard
-    identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
-    observe_shard(run_root, raw)
-    token = policy._stack.set((*policy.stack, raw))
-    try:
-        yield identity, _verify_payload_publication(run_root, identity)
-    finally:
-        policy._stack.reset(token)
-
-
-def _facts_key(raw, policy):
-    # Bind facts to the exact selection, manifest and entire descriptor, not a shared blob alone.
-    return hashlib.sha256(canonical_json([policy.identity, raw])).digest()
-
-
-def _preflight_payload(run_root: Path, raw: Mapping[str, Any], policy: _SelectedReceiptPolicy) -> None:
-    with _selected_publication(run_root, raw, policy):
-        facts = policy.replay.get(_facts_key(raw, policy))
-        if facts is None or facts.swift_enabled != swift_enabled_from_run(run_root):
-            raise ValueError("selected shard has no verified SQL facts for the current view and policy")
-        _verify_selected_custody(run_root, policy.manifest, facts.custody, policy.selection)
-
-
-def _selected_payload(run_root: Path, raw: Mapping[str, Any], policy: _SelectedReceiptPolicy):
-    from appsec_review.observability.spans import count_work
-    with _selected_publication(run_root, raw, policy) as (identity, path):
-        database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
-        try:
-            database.row_factory = sqlite3.Row
-            database.execute("PRAGMA query_only=ON")
-            count_work("shard_validations")
-            swift_enabled = swift_enabled_from_run(run_root)
-            rows = _selected_custody_rows(database)
-            if policy.capture is not None:
-                rows = tuple(dict.fromkeys(rows))
-            relations = _validate_payload_database(
-                run_root, database, identity, policy.manifest, swift_enabled=swift_enabled,
-                selection=policy.selection, custody_rows=rows)
-            if policy.capture is not None:
-                policy.capture[_facts_key(raw, policy)] = SelectedShardFacts(swift_enabled, rows)
-            policy._summaries.set({**policy._summaries.get(), (identity.relative_path, identity.sha256):
-                                   (path, relations)})
-            return database, relations
-        except BaseException:
-            database.close()
-            raise
-
-
 def _selected_custody_rows(database: sqlite3.Connection):
     from appsec_review.retrieval.source_resolution import source_native
     for path, sha256, raw in database.execute("SELECT path, file_sha256, producer_location_json FROM locations"):
@@ -1347,8 +1094,6 @@ def _selected_custody_rows(database: sqlite3.Connection):
 def _verify_selected_custody(run_root: Path, manifest: Mapping[str, Any],
                              rows: Iterable[tuple[str, str, bytes]], selection: IndexSelection) -> None:
     from appsec_review.retrieval.source_resolution import read_source_bytes
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import observe_output
     from appsec_review.storage.validation import current_validation
     validation = current_validation(run_root)
     for path, sha256, raw in rows:
@@ -1363,12 +1108,6 @@ def _verify_selected_custody(run_root: Path, manifest: Mapping[str, Any],
             "target_snapshot": manifest["target_snapshot"]})).hexdigest())
         if validation is not None and key in validation.records:
             continue
-        reference = native["source_backing"]
-        accepted = accepted_upstream(run_root, producer)
-        if not any(item["path"] == reference["path"] and item["sha256"] == reference["sha256"]
-                   for item in accepted.handoff["artifacts"]):
-            raise ValueError("selected source backing is not bound to its admitted producer")
-        observe_output(run_root, producer, output, reference)
         read_source_bytes(run_root, Path(manifest["target_root"]), target_snapshot=manifest["target_snapshot"],
                           path=path, sha256=sha256, native=native)
         if validation is not None:

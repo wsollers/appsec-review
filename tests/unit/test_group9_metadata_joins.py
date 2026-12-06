@@ -565,6 +565,19 @@ def test_owasp_publish_indexes_component_partition_oracle_and_work_bound(tmp_pat
         "join.deterministic_join": {"joined": {"results": [CountingDict(r, zc) for r in deepcopy(results)]}},
         "verification.independent_review": {"batch_results": []},
     }
+    attempt_root = run_root / "jobs" / "job_owasp_control_assessment" / "default" / "attempt_0001"
+
+    def _output_dir(art):
+        d = attempt_root / "out" / art.name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _output_file(art, rel=""):
+        base = attempt_root / "out" / art.name
+        out_p = (base / rel) if rel else base
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        return out_p
+
     unit = SimpleNamespace(
         unit_id="publication.publish_indexes",
         output=outs.__getitem__,
@@ -572,8 +585,11 @@ def test_owasp_publish_indexes_component_partition_oracle_and_work_bound(tmp_pat
             config=SimpleNamespace(settings=cfg),
             repository_root=ROOT,
             run_root=run_root,
+            attempt_root=attempt_root,
+            output_dir=_output_dir,
+            output_file=_output_file,
             run_id="r1",
-            attempt_id="a1",
+            attempt_id="attempt_0001",
             events=SimpleNamespace(write=lambda *_a, **_k: None),
         ),
     )

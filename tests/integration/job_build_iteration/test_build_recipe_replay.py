@@ -51,7 +51,7 @@ def _publish_source_plan(run, units, releases, *, config=None, legacy=False):
     from appsec_review.jobs.job_target_analysis_plan.planning import PLAN_SCHEMA
     from appsec_review.runtime import Job, JobRunner, Unit
 
-    config = config or load_config(Path(__file__).parents[1] / "appsec-review.toml")
+    config = config or load_config(Path(__file__).parents[3] / "appsec-review.toml")
     config = replace(config, runtime=replace(config.runtime, runs_dir=run.parent),
                      review_policy=replace(config.review_policy, releases=ComponentReleases(releases)))
     profile = _compiler_metadata("sha256:" + "1" * 64)
@@ -347,7 +347,7 @@ def test_full_context_detached_replay_promotes_recipe_only_then_reexecutes_b_wit
         (writer.paths.install / "bin/B").write_bytes(NATIVE_OUTPUT + b"production B; not trial bytes")
         writer.commit(build.context.products)
         assert (writer.paths.install / "lib/libA.a").read_bytes() == build.a_bytes
-    schema = json.loads((Path(__file__).parents[1] / "docs/schemas/build-recipe-replay.schema.json").read_bytes())
+    schema = json.loads((Path(__file__).parents[3] / "docs/schemas/build-recipe-replay.schema.json").read_bytes())
     jsonschema.Draft202012Validator.check_schema(schema)
     jsonschema.validate(trial, schema)
 

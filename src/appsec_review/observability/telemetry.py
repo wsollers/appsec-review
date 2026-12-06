@@ -806,7 +806,25 @@ def _interchange_document(run_root: Path, raw: Any) -> Mapping[str, Any]:
 def _interchange_metrics(run_root: Path, records: list[Mapping[str, Any]]) -> Mapping[str, Any]:
     """Receipt-authoritative, closed-dimension accounting, separate from scanner executions."""
     from appsec_review.runtime.registry import builtin_registry
-    from appsec_review.storage.shared import verify_receipt
+    from appsec_review.storage.shared import RECEIPT_SCHEMA, verify_reference
+
+    def _verify_shared_receipt(raw_ref: Any) -> Mapping[str, Any]:
+        if not isinstance(raw_ref, Mapping):
+            raise _InterchangeIntegrityError("malformed_receipt")
+        try:
+            receipt_path = verify_reference(run_root, raw_ref)
+            doc = _interchange_document(run_root, raw_ref)
+            if doc.get("schema") != RECEIPT_SCHEMA or not isinstance(doc.get("object"), Mapping):
+                raise _InterchangeIntegrityError("malformed_receipt")
+            verify_reference(run_root, doc["object"])
+            for dep in doc.get("dependencies", ()):
+                if not isinstance(dep, Mapping):
+                    raise _InterchangeIntegrityError("malformed_receipt")
+                verify_reference(run_root, dep)
+            _ = receipt_path
+            return doc
+        except (OSError, ValueError, KeyError) as exc:
+            raise _InterchangeIntegrityError("malformed_receipt") from exc
 
     kinds = {"HANDOFF_VALIDATED", "HANDOFF_ACCEPTED", "HANDOFF_REJECTED",
              "NATIVE_OUTPUT_RETAINED", "OBSERVATION_PROVENANCE_VALIDATED"}
@@ -845,7 +863,7 @@ def _interchange_metrics(run_root: Path, records: list[Mapping[str, Any]]) -> Ma
                 actor.get(key) != event.get(key) for key in ("run_id", "job_id", "attempt_id")):
             raise _InterchangeIntegrityError("identity_mismatch")
         # Verify the original claim, all shared dependencies, and reuse provenance too.
-        verify_receipt(run_root, raw)
+        _verify_shared_receipt(raw)
         computation = receipt.get("computation")
         if not isinstance(computation, Mapping) or computation.get("schema") != schema:
             raise _InterchangeIntegrityError("malformed_receipt")
@@ -864,18 +882,64 @@ def _interchange_metrics(run_root: Path, records: list[Mapping[str, Any]]) -> Ma
             raise _InterchangeIntegrityError("identity_mismatch")
         return computation, fingerprint, receipt
 
+    def _verify_outcomes(handoff: Mapping[str, Any]) -> Mapping[str, Any]:
+        ref = handoff.get("outcomes")
+        if not isinstance(ref, Mapping):
+            raise _InterchangeIntegrityError("malformed_receipt")
+        outcomes = _interchange_document(run_root, ref)
+        if (
+            outcomes.get("schema") != "appsec-review/producer-outcomes/1"
+            or outcomes.get("run_id") != handoff["run_id"]
+            or outcomes.get("job_id") != handoff["job_id"]
+            or outcomes.get("attempt_id") != handoff["attempt_id"]
+            or outcomes.get("target_snapshot") != handoff["target_snapshot"]
+            or outcomes.get("coverage") != handoff["coverage"]
+            or not isinstance(outcomes.get("units"), list)
+            or not isinstance(outcomes.get("gaps"), list)
+            or len(outcomes["gaps"]) != handoff["coverage"]["gap_count"]
+        ):
+            raise _InterchangeIntegrityError("identity_mismatch")
+        return outcomes
+
     def publication(raw: Mapping[str, Any], event: Mapping[str, Any], kind: str) -> dict[str, Any]:
         """Retain bounded accounting facts, not each publication's verified payload trees."""
-        from appsec_review.runtime.handoff import verify_outcomes
+        doc = _interchange_document(run_root, raw)
+        if doc.get("schema") == "appsec-review/instance-status/1":
+            from appsec_review.runtime.artifacts import iter_instance_gaps
 
-        handoff = decode_handoff(_interchange_document(run_root, raw),
-                                 run_id=run_root.name, job_id=str(event["job_id"]), accepted_only=False)
+            if (
+                doc.get("run_id") != run_root.name
+                or doc.get("job_id") != str(event["job_id"])
+                or doc.get("attempt_id") != event.get("attempt_id")
+            ):
+                raise _InterchangeIntegrityError("identity_mismatch")
+            term = str(doc.get("terminal_status") or "SUCCEEDED")
+            if (kind == "HANDOFF_REJECTED") != (term in {"FAILED", "REJECTED", "CANCELED", "CANCELLED"}):
+                raise _InterchangeIntegrityError("identity_mismatch")
+            status_path = _interchange_artifact(run_root, raw)
+            codes: Counter[str] = Counter()
+            retryable = 0
+            for gap in iter_instance_gaps(status_path.parent):
+                codes[GapCode(gap.code).value] += 1
+                retryable += bool(gap.retryable)
+            gap_count = int(doc.get("gap_count") or sum(codes.values()))
+            return {
+                "attempt_id": str(doc["attempt_id"]),
+                "status": "REJECTED" if kind == "HANDOFF_REJECTED" else "ACCEPTED",
+                "coverage_disposition": "partial" if gap_count > 0 or term == "COMPLETED_WITH_GAPS" else "complete",
+                "retry_required": retryable > 0,
+                "execution_status": term,
+                "units": int((doc.get("counts") or {}).get("steps", 1)),
+                "producer_gap_codes": dict(codes),
+                "retryable_gaps": retryable,
+            }
+        handoff = decode_handoff(doc, run_id=run_root.name, job_id=str(event["job_id"]), accepted_only=False)
         if handoff["attempt_id"] != event.get("attempt_id"):
             raise _InterchangeIntegrityError("identity_mismatch")
         if (kind == "HANDOFF_REJECTED") != (handoff["status"] == "REJECTED"):
             raise _InterchangeIntegrityError("identity_mismatch")
-        outcomes = verify_outcomes(run_root, handoff)
-        codes: Counter[str] = Counter()
+        outcomes = _verify_outcomes(handoff)
+        codes = Counter()
         retryable = 0
         for gap in outcomes["gaps"]:
             codes[GapCode(gap["code"]).value] += 1
@@ -1238,10 +1302,170 @@ def _native_sbom_receipt(run_root: Path, reference: object, *, attempt_id: str,
     return document
 
 
+def _native_sbom_attempt_fingerprint(run_root: Path, expected_run_id: str, attempt_id: str) -> object:
+    from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
+    from appsec_review.storage.shared import safe_path
+
+    jobs_dir = run_root / "jobs" / _NATIVE_SBOM_JOB
+    if jobs_dir.is_dir() and not jobs_dir.is_symlink():
+        for inst_entry in sorted(jobs_dir.iterdir(), key=lambda item: item.name):
+            if not inst_entry.is_dir() or inst_entry.is_symlink():
+                continue
+            rel = f"jobs/{_NATIVE_SBOM_JOB}/{inst_entry.name}/{attempt_id}/status.json"
+            if safe_path(run_root, rel).is_file():
+                status_doc = _native_sbom_json(run_root, rel)
+                if (
+                    status_doc.get("schema") != INSTANCE_STATUS_SCHEMA
+                    or status_doc.get("run_id") != expected_run_id
+                    or status_doc.get("job_id") != _NATIVE_SBOM_JOB
+                    or status_doc.get("attempt_id") != attempt_id
+                ):
+                    raise ValueError("native SBOM attempt status binding mismatch")
+                return status_doc.get("source_fingerprint")
+            claim_rel = f"jobs/{_NATIVE_SBOM_JOB}/{inst_entry.name}/{attempt_id}/claim.json"
+            if safe_path(run_root, claim_rel).is_file():
+                claim_doc = _native_sbom_json(run_root, claim_rel)
+                if (
+                    claim_doc.get("schema") not in {"appsec-review/attempt-claim/1", "appsec-review/attempt-claim/2"}
+                    or claim_doc.get("run_id") != expected_run_id
+                    or claim_doc.get("job_id") != _NATIVE_SBOM_JOB
+                    or claim_doc.get("attempt_id") != attempt_id
+                ):
+                    raise ValueError("native SBOM attempt claim binding mismatch")
+                return claim_doc.get("source_fingerprint")
+
+    claim = _native_sbom_json(
+        run_root, f"data/jobs/{_NATIVE_SBOM_JOB}/attempts/{attempt_id}/claim.json"
+    )
+    if (
+        claim.get("schema") != "appsec-review/attempt-claim/1"
+        or any(
+            claim.get(name) != value
+            for name, value in (
+                ("run_id", expected_run_id),
+                ("job_id", _NATIVE_SBOM_JOB),
+                ("attempt_id", attempt_id),
+            )
+        )
+    ):
+        raise ValueError("native SBOM attempt claim binding mismatch")
+    return claim.get("source_fingerprint")
+
+
+def _native_sbom_immutable_accepted(
+    run_root: Path,
+    *,
+    historical: tuple[str, str] | None = None,
+) -> tuple[bool, Mapping[str, Any] | None]:
+    import hashlib
+    from appsec_review.jobs.engineering_contracts import DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA
+    from appsec_review.jobs.job_dependency_intelligence.native_sbom_contracts import METRICS_SCHEMA
+    from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, completed_instances
+    from appsec_review.storage.shared import safe_path
+
+    attempt_dir: Path | None = None
+    status_doc: Mapping[str, Any] | None = None
+    status_sha: str | None = None
+
+    if historical is None:
+        instances = completed_instances(run_root, _NATIVE_SBOM_JOB)
+        if not instances:
+            return False, None
+        _inst, attempt_dir, status_doc = instances[0]
+        status_bytes = (attempt_dir / "status.json").read_bytes()
+        status_sha = hashlib.sha256(status_bytes).hexdigest()
+    else:
+        req_attempt, req_digest = historical
+        jobs_dir = run_root / "jobs" / _NATIVE_SBOM_JOB
+        if not jobs_dir.is_dir() or jobs_dir.is_symlink():
+            return False, None
+        for inst_entry in sorted(jobs_dir.iterdir(), key=lambda item: item.name):
+            if not inst_entry.is_dir() or inst_entry.is_symlink():
+                continue
+            cand = inst_entry / req_attempt / "status.json"
+            if cand.is_file() and not cand.is_symlink():
+                raw = cand.read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                doc = _native_sbom_json(run_root, cand.relative_to(run_root).as_posix())
+                if doc.get("schema") == INSTANCE_STATUS_SCHEMA and digest == req_digest:
+                    attempt_dir = cand.parent
+                    status_doc = doc
+                    status_sha = digest
+                    break
+        if attempt_dir is None or status_doc is None or status_sha is None:
+            return False, None
+
+    attempt_id = str(status_doc.get("attempt_id") or "")
+    source_fp = status_doc.get("source_fingerprint")
+    if not attempt_id or not _native_sbom_hash(source_fp):
+        raise ValueError("native SBOM instance status binding is invalid")
+
+    out_dir = attempt_dir / "out"
+    json_files = (
+        sorted(p for p in out_dir.rglob("*.json") if p.is_file() and not p.is_symlink())
+        if out_dir.is_dir()
+        else []
+    )
+    for f in json_files:
+        rel = f.relative_to(run_root).as_posix()
+        doc = _native_sbom_json(run_root, rel)
+        if doc.get("schema") == DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA:
+            if doc.get("source_fingerprint") != source_fp:
+                raise ValueError("native SBOM publication snapshot/schema mismatch")
+            if "sbom" not in doc:
+                return True, {"document": None, "reference": None, "handoff_sha256": status_sha}
+            sbom = doc["sbom"]
+            if not isinstance(sbom, Mapping) or sbom.get("format") != "spdx-json" or sbom.get("spec_version") != "2.3":
+                raise ValueError("native SBOM advertised publication is invalid")
+            metrics_ref = _native_sbom_ref(run_root, sbom.get("metrics"))
+            metrics_doc = _native_sbom_receipt(
+                run_root,
+                metrics_ref,
+                attempt_id=attempt_id,
+                source_fingerprint=source_fp,
+                input_fingerprint=sbom.get("input_fingerprint"),
+            )
+            return True, {
+                "document": metrics_doc,
+                "reference": metrics_ref,
+                "handoff_sha256": status_sha,
+                "inference_metrics": sbom.get("inference_metrics"),
+                "source_fingerprint": source_fp,
+                "attempt_id": attempt_id,
+            }
+        if doc.get("schema") == METRICS_SCHEMA:
+            raw_bytes = safe_path(run_root, rel).read_bytes()
+            metrics_ref = {
+                "path": rel,
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "size_bytes": len(raw_bytes),
+            }
+            metrics_doc = _native_sbom_receipt(
+                run_root,
+                metrics_ref,
+                attempt_id=attempt_id,
+                source_fingerprint=source_fp,
+                input_fingerprint=doc.get("input_fingerprint"),
+            )
+            return True, {
+                "document": metrics_doc,
+                "reference": metrics_ref,
+                "handoff_sha256": status_sha,
+                "inference_metrics": None,
+                "source_fingerprint": source_fp,
+                "attempt_id": attempt_id,
+            }
+
+    return True, {"document": None, "reference": None, "handoff_sha256": status_sha}
+
+
 def _native_sbom_accepted(run_root: Path, *,
                           historical: tuple[str, str] | None = None) -> Mapping[str, Any] | None:
     from appsec_review.jobs.engineering_contracts import DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA
     from appsec_review.storage.shared import safe_path
+    matched_immutable, immutable_pub = _native_sbom_immutable_accepted(run_root, historical=historical)
+    if matched_immutable:
+        return immutable_pub
     latest = f"data/jobs/{_NATIVE_SBOM_JOB}/latest.json"
     if historical is None:
         if not safe_path(run_root, latest).exists():
@@ -1368,19 +1592,14 @@ def _native_sbom_metrics(run_root: Path, records: list[Mapping[str, Any]]) -> Ma
         if source["invalid"]:
             continue
         try:
-            claim = _native_sbom_json(
-                run_root, f"data/jobs/{_NATIVE_SBOM_JOB}/attempts/{key[1]}/claim.json")
-            if (claim.get("schema") != "appsec-review/attempt-claim/1"
-                    or any(claim.get(name) != value for name, value in (
-                        ("run_id", key[0]), ("job_id", _NATIVE_SBOM_JOB), ("attempt_id", key[1])))):
-                raise ValueError("native SBOM attempt claim binding mismatch")
+            attempt_fp = _native_sbom_attempt_fingerprint(run_root, key[0], key[1])
             binding = source["binding"]
             if (binding["source_fingerprint"] is not None
-                    and binding["source_fingerprint"] != claim.get("source_fingerprint")):
+                    and binding["source_fingerprint"] != attempt_fp):
                 raise ValueError("native SBOM event snapshot mismatch")
             source["document"] = _native_sbom_receipt(
                 run_root, binding["metrics_receipt"], attempt_id=key[1],
-                source_fingerprint=claim.get("source_fingerprint"),
+                source_fingerprint=attempt_fp,
                 input_fingerprint=binding["input_fingerprint"])
             if binding["status"] is not None and binding["status"] != source["document"]["status"]:
                 raise ValueError("native SBOM event disposition mismatch")

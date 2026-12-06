@@ -54,9 +54,16 @@ from appsec_review.retrieval import (
     SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.precomputed import FACT_SCHEMA
-from appsec_review.storage import atomic_json, file_sha256
-from appsec_review.runtime.datasets import dataset_contract, shard_owner
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, Artifact
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter,
+    flip_current_symlink,
+    write_instance_status,
+    write_run_metadata,
+)
 from appsec_review.runtime.registry import builtin_registry
+from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
 from tests.fixtures import reference_feeds as feeds
 
 
@@ -156,13 +163,105 @@ class FixtureRun:
     @property
     def upstream_handoffs(self) -> dict[str, str]:
         """Exact accepted prerequisites; absent optional publications remain absent."""
-        pointer = json.loads((self.run_root / "data" / "jobs" / INDEXING_JOB / "latest.json").read_text(
-            encoding="utf-8"))
-        result = {INDEXING_JOB: pointer["handoff_sha256"]}
-        packages = self.run_root / "data/jobs/job_review_package_assembly/latest.json"
-        if packages.is_file():
-            result["job_review_package_assembly"] = json.loads(packages.read_bytes())["handoff_sha256"]
+        indexing = accepted_handoff(self.run_root, INDEXING_JOB)
+        assert indexing is not None, f"missing accepted {INDEXING_JOB} instance in {self.run_root}"
+        result = {INDEXING_JOB: indexing.sha256}
+        packages = accepted_handoff(self.run_root, "job_review_package_assembly")
+        if packages is not None:
+            result["job_review_package_assembly"] = packages.sha256
         return result
+
+
+_SHARD_ARTIFACT_MAP: dict[tuple[str, str], str] = {
+    ("job_target_catalog", "source"): "source_files",
+    ("job_target_catalog", "components"): "components",
+    ("job_target_catalog", "build"): "build_units",
+    ("job_evidence_collection", "observations"): "static_tool_observations",
+    ("job_codeql_analysis", "observations"): "codeql_observations",
+    ("job_ci_configuration_analysis", "observations"): "ci_observations",
+    ("job_review_prioritization", "priority"): "priority_items",
+    ("job_source_history_analysis", "history"): "history_signals",
+    ("job_security_tagging", "tags"): "tag_assignments",
+    ("job_review_data_indexing", "precomputed"): "precomputed_products",
+    ("job_review_data_indexing", "links"): "cross_domain_links",
+}
+
+_JOB_MANIFEST_ARTIFACT: dict[str, str] = {
+    "job_target_catalog": "catalog_documents",
+    "job_evidence_collection": "static_tool_evidence",
+    "job_codeql_analysis": "codeql_plan_and_summary",
+    "job_ci_configuration_analysis": "ci_documents",
+    "job_review_prioritization": "prioritization_documents",
+    "job_source_history_analysis": "history_documents",
+    "job_security_tagging": "tagging_documents",
+}
+
+
+def _shard_artifact(artifacts: tuple[Artifact, ...], owner: str, index_name: str, shard_id: str) -> Artifact:
+    mapped = _SHARD_ARTIFACT_MAP.get((owner, index_name))
+    if shard_id.startswith("fixture-unavailable-"):
+        art_name = shard_id.removeprefix("fixture-unavailable-")
+        for item in artifacts:
+            if item.name == art_name:
+                return item
+    if mapped is not None:
+        for item in artifacts:
+            if item.name == mapped:
+                return item
+    for item in artifacts:
+        if item.kind == "sqlite" and index_name in item.indexes:
+            return item
+    raise LookupError(f"no Artifact for {owner} {index_name}/{shard_id}")
+
+
+def _publish_instance(
+    run_root: Path,
+    job_id: str,
+    *,
+    outputs: dict[str, Any],
+    resolved_config_sha256: str = "",
+    upstream_attempts: dict[str, str] | None = None,
+    terminal_status: str = "SUCCEEDED",
+    attempt_id: str = "attempt_0001",
+) -> Path:
+    instance_dir = run_root / "jobs" / job_id / "default"
+    attempt_dir = instance_dir / attempt_id
+    (attempt_dir / "out").mkdir(parents=True, exist_ok=True)
+    atomic_json(attempt_dir / "claim.json", {
+        "schema": "appsec-review/attempt-claim/2",
+        "run_id": run_root.name,
+        "job_id": job_id,
+        "instance": "default",
+        "attempt_id": attempt_id,
+        "attempt_path": attempt_dir.relative_to(run_root).as_posix(),
+        "source_fingerprint": SNAPSHOT,
+        "evidence_target_snapshot": SNAPSHOT,
+        "resolved_config_sha256": resolved_config_sha256,
+        "job_config_sha256": "0" * 64,
+        "upstream_attempts": dict(upstream_attempts or {}),
+    })
+    GapStreamWriter(attempt_dir / "gaps.jsonl", job_id=job_id).close()
+    atomic_json(attempt_dir / "result.json", {
+        "schema": "appsec-review/unit-execution/2",
+        "status": terminal_status,
+        "outputs": dict(outputs),
+    })
+    write_instance_status(
+        attempt_dir,
+        run_id=run_root.name,
+        job_id=job_id,
+        instance="default",
+        attempt_id=attempt_id,
+        terminal_status=terminal_status,
+        source_fingerprint=SNAPSHOT,
+        job_config_sha256="0" * 64,
+        resolved_config_sha256=resolved_config_sha256,
+        started_at="2026-10-12T00:00:00Z",
+        completed_at="2026-10-12T00:00:01Z",
+        duration_ms=1000,
+    )
+    flip_current_symlink(instance_dir, attempt_id)
+    return attempt_dir
 
 
 def _identity(kind: EntityKind, native: Any) -> str:
@@ -239,8 +338,17 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
     runs_dir = Path(runs_dir) if runs_dir is not None else Path(base) / "runs"
     run_root = runs_dir / run_id
     from appsec_review.runtime.runner import JobRunner
-    JobRunner(_load_fixture_config(config))._bind_configuration(run_root)
+    loaded_cfg = _load_fixture_config(config)
+    JobRunner(loaded_cfg)._bind_configuration(run_root)
     target = Path(base) / "target"
+    write_run_metadata(
+        run_root,
+        run_id=run_id,
+        source_fingerprint=SNAPSHOT,
+        target_sha=SNAPSHOT,
+        resolved_config_sha256=loaded_cfg.resolved_sha256,
+        target_root=str(target),
+    )
     files = dict(FILES)
     if secrets:
         files[SECRET_FILE] = ("C++", SECRET_SOURCE)
@@ -266,7 +374,12 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
         fingerprint = index_fingerprint(name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": shard_id}],
                                         tool_identity=producer, parser_identity="fixture/1",
                                         normalizer_identity="fixture/1", mapping_identity="fixture/1")
-        path = run_root / "data" / "indices" / name / shard_id / f"{fingerprint}.sqlite"
+        owner_job = str(producer["job"])
+        artifact_name = _SHARD_ARTIFACT_MAP[(owner_job, name)]
+        path = (
+            run_root / "jobs" / owner_job / "default" / "attempt_0001"
+            / "out" / artifact_name / f"{shard_id}-{fingerprint[:16]}.sqlite"
+        )
         builder = IndexBuilder(path, name=name, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
         entities = list(entities)
         relations = list(relations)
@@ -504,6 +617,25 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
     pins = publish_feeds(base, omit_feeds=omit_feeds, stale_feeds=stale_feeds, kev_cves=kev_cves,
                          nvd_records=nvd_records, mitre_weaknesses=mitre_weaknesses)
 
+    idx_attempt = run_root / "jobs" / INDEXING_JOB / "default" / "attempt_0001"
+    derived_stage = idx_attempt / "_derived_stage"
+
+    def _stage_derived_doc(document: dict[str, Any]) -> IndexIdentity:
+        raw = dict(document["index_identity"])
+        fp = str(document["fingerprint"])
+        s_id = str(raw.get("shard_id", "default"))
+        idx_name = str(raw["name"])
+        src_sqlite = run_root / str(raw["relative_path"])
+        dest_sqlite = idx_attempt / "out" / "precomputed_products" / f"{s_id}-{fp[:16]}.sqlite"
+        atomic_bytes(dest_sqlite, src_sqlite.read_bytes())
+        src_ckpt = derived_stage / "checkpoints" / idx_name / s_id / f"{fp}.json"
+        if src_ckpt.is_file():
+            dest_ckpt = idx_attempt / "out" / "derived_checkpoints" / f"{idx_name}-{s_id}-{fp[:16]}.json"
+            atomic_bytes(dest_ckpt, src_ckpt.read_bytes())
+        raw["sha256"] = file_sha256(dest_sqlite)
+        raw["relative_path"] = dest_sqlite.relative_to(run_root).as_posix()
+        return IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+
     def product(key: str, query_set: str, shard_id: str) -> None:
         if key in omit:
             return
@@ -522,9 +654,9 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
             rule=query_set, rule_version=rule.version, snapshot=SNAPSHOT,
             inputs={"shards": ShardSet.identities(selected),
                     "feeds": {feed: pins[feed].get("manifest_sha256") for feed in rule.feeds}},
-            build=lambda: derived, producer={"query_set": query_set})
-        raw = document["index_identity"]
-        identities.append(IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}))
+            build=lambda: derived, producer={"query_set": query_set},
+            output_dir=derived_stage)
+        identities.append(_stage_derived_doc(document))
         published.append(key)
 
     product("dependency_advisories", "dependency_advisories", "dependency-advisories")
@@ -548,79 +680,107 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
             syntax_files["native/third_party/lz4/lz4.c"] = {"component_id": "component:0002", "language": "C",
                                                            "suppression_count": 0, "suppressions": []}
         accepted = AcceptedShards(run_root, [asdict(item) for item in identities], SNAPSHOT)
-        product = build_scanner_correlation(accepted, {"files": syntax_files}, [], {"menu_partition_size": 50})
-        derived = to_derived(product, SNAPSHOT, 10_000)
+        corr_product = build_scanner_correlation(accepted, {"files": syntax_files}, [], {"menu_partition_size": 50})
+        derived = to_derived(corr_product, SNAPSHOT, 10_000)
         document = publish_derived(
             run_root, index="precomputed", shard_id="qs-scanner-correlation", job_id="job_review_data_indexing",
-            unit_id="precompute.scanner_correlation", rule="scanner_correlation", rule_version=product.rule_version, snapshot=SNAPSHOT,
-            inputs={"shards": product.inputs}, build=lambda: derived, producer={"query_set": "scanner_correlation"})
-        raw = document["index_identity"]
-        identities.append(IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}))
+            unit_id="precompute.scanner_correlation", rule="scanner_correlation", rule_version=corr_product.rule_version,
+            snapshot=SNAPSHOT, inputs={"shards": corr_product.inputs}, build=lambda: derived,
+            producer={"query_set": "scanner_correlation"}, output_dir=derived_stage)
+        identities.append(_stage_derived_doc(document))
         published.append("scanner_correlation")
+
+    import shutil as _shutil
+    _shutil.rmtree(derived_stage, ignore_errors=True)
 
     registry = builtin_registry()
     built_jobs = {job_id: registry.build(job_id) for job_id in registry.job_ids()}
     owners = {str(item.producer["job"]) for item in identities} | {INDEXING_JOB}
     for owner in sorted(owners):
-        declarations = built_jobs[owner].datasets
+        declarations = built_jobs[owner].produces
         owned = [item for item in identities if item.producer["job"] == owner]
         for declaration in declarations:
-            if not declaration.required or any(
-                    shard_owner(declarations, item.name, item.shard_id) == declaration for item in owned):
+            if declaration.optional:
                 continue
-            # Missing fixture evidence stays unavailable, not a fabricated complete dataset.
-            index, = declaration.indexes
-            shard_id = "fixture-unavailable-" + declaration.output_kind
-            path = run_root / "data/indices" / index / (shard_id + ".sqlite")
-            empty = IndexBuilder(path, name=index, fingerprint="f" * 64, target_snapshot=SNAPSHOT,
-                                 shard_id=shard_id)
-            gap = "fixture does not supply " + declaration.output_kind
-            empty.add_coverage(declaration.output_kind, "unavailable", gap)
-            identities.append(IndexIdentity(index, "appsec-review/retrieval-index/2", empty.build(), "f" * 64,
-                path.relative_to(run_root).as_posix(), {"job": owner, "unit": declaration.step + ".fixture"},
-                (gap,), shard_id))
+            out_dir = run_root / "jobs" / owner / "default" / "attempt_0001" / "out" / declaration.name
+            if declaration.kind == "sqlite" and declaration.indexes:
+                prefix = f"jobs/{owner}/default/attempt_0001/out/{declaration.name}/"
+                if any(item.relative_path.startswith(prefix) for item in owned):
+                    continue
+                # Missing fixture evidence stays unavailable, not a fabricated complete dataset.
+                index = declaration.indexes[0]
+                shard_id = "fixture-unavailable-" + declaration.name
+                path = out_dir / (shard_id + ".sqlite")
+                empty = IndexBuilder(path, name=index, fingerprint="f" * 64, target_snapshot=SNAPSHOT,
+                                     shard_id=shard_id)
+                gap = "fixture does not supply " + declaration.name
+                empty.add_coverage(declaration.name, "unavailable", gap)
+                identities.append(IndexIdentity(index, "appsec-review/retrieval-index/2", empty.build(), "f" * 64,
+                    path.relative_to(run_root).as_posix(),
+                    {"job": owner, "unit": (declaration.step or "publish") + ".fixture"},
+                    (gap,), shard_id))
+            elif declaration.kind == "json" and owner != INDEXING_JOB:
+                if declaration.name != _JOB_MANIFEST_ARTIFACT.get(owner):
+                    atomic_json(out_dir / "inputs.json", {
+                        "schema": declaration.schema or "appsec-review/fixture-placeholder/1",
+                        "run_id": run_id,
+                        "source_fingerprint": SNAPSHOT,
+                    })
+
     identities = [IndexIdentity(**{**asdict(item), "producer": {
-        **item.producer, "unit": shard_owner(built_jobs[str(item.producer["job"])].datasets,
-                                            item.name, item.shard_id).step + ".fixture"}}) for item in identities]
-    manifest_path = run_root / "data" / "indices" / "manifests" / "fixture.json"
+        **item.producer,
+        "unit": (_shard_artifact(built_jobs[str(item.producer["job"])].produces,
+                                 str(item.producer["job"]), item.name, item.shard_id).step or "publish") + ".fixture",
+    }}) for item in identities]
+
+    manifest_path = idx_attempt / "out" / "index_manifest" / "index-manifest.json"
     write_manifest(manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target, indexes=identities)
+    atomic_bytes(idx_attempt / "out" / "accepted_index_manifest" / "index-manifest.json", manifest_path.read_bytes())
     manifest = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": file_sha256(manifest_path)}
-    attempt = run_root / "data" / "jobs" / "job_review_data_indexing" / "attempts" / "attempt_0001"
-    inputs_path = attempt / "steps" / "load" / "tasks" / "accepted_inputs" / "accepted-inputs.json"
+    inputs_path = idx_attempt / "out" / "accepted_input_summary" / "accepted-inputs.json"
+
     from appsec_review.storage.validation import validation_scope
-    from tests.handoff_fixture import write_fixture_handoff
     with validation_scope(run_root):
-        handoffs = {}
+        handoffs: dict[str, dict[str, Any]] = {}
         for owner in sorted(owners - {INDEXING_JOB}):
             owned = [item for item in identities if item.producer["job"] == owner]
-            producer_attempt = run_root / "data/jobs" / owner / "attempts/attempt_0001"
-            declarations = built_jobs[owner].datasets
-            atomic_json(producer_attempt / "claim.json", {"dataset_contract": dataset_contract(
-                owner, sorted({item.step for item in declarations}), declarations)})
-            path = producer_attempt / "handoff.json"
-            write_fixture_handoff(run_root, path, {
-                "job_id": owner, "source_fingerprint": SNAPSHOT,
-                "completion_status": "COMPLETED_WITH_GAPS" if any(item.gaps for item in owned) else "SUCCEEDED",
-                "outputs": {item.producer["unit"] + "_" + str(number): {
-                    "index_manifest": manifest, "index_identity": asdict(item), "gaps": list(item.gaps),
+            manifest_art = _JOB_MANIFEST_ARTIFACT[owner]
+            owner_manifest_path = (
+                run_root / "jobs" / owner / "default" / "attempt_0001" / "out" / manifest_art / "index-manifest.json"
+            )
+            write_manifest(owner_manifest_path, run_id=run_id, target_snapshot=SNAPSHOT,
+                           target_root=target, indexes=owned)
+            owner_manifest = {
+                "path": owner_manifest_path.relative_to(run_root).as_posix(),
+                "sha256": file_sha256(owner_manifest_path),
+            }
+            completion = "COMPLETED_WITH_GAPS" if any(item.gaps for item in owned) else "SUCCEEDED"
+            _publish_instance(
+                run_root,
+                owner,
+                outputs={item.producer["unit"] + "_" + str(number): {
+                    "index_manifest": owner_manifest, "index_identity": asdict(item), "gaps": list(item.gaps),
                     "terminal_status": "COMPLETED_WITH_GAPS" if item.gaps else "SUCCEEDED"}
                     for number, item in enumerate(owned)},
-                "artifacts": [{"path": item.relative_path, "sha256": item.sha256} for item in owned],
-            })
-            handoffs[owner] = {"sha256": file_sha256(path), "path": path.relative_to(run_root).as_posix(),
+                resolved_config_sha256=loaded_cfg.resolved_sha256,
+                terminal_status=completion,
+            )
+            acc = accepted_handoff(run_root, owner)
+            assert acc is not None
+            handoffs[owner] = {"sha256": acc.sha256, "path": acc.path,
                                "attempt_id": "attempt_0001",
-                               "completion_status": json.loads(path.read_bytes())["completion_status"]}
-            atomic_json(producer_attempt.parent.parent / "latest.json", {
-                "handoff_path": handoffs[owner]["path"], "handoff_sha256": handoffs[owner]["sha256"]})
+                               "completion_status": completion}
+
         resolved = json.loads((run_root / "data/configuration/resolved.json").read_bytes())
         job_steps = {name: sorted(value["steps"]) for name, value in resolved["jobs"].items()}
-        from appsec_review.jobs.job_review_data_indexing.job import downstream_jobs, _unit_statuses, owasp_status
+        from appsec_review.jobs.job_review_data_indexing.job import (
+            _unit_statuses, downstream_jobs, owasp_status, sanitizer_status, threat_model_status,
+        )
         from appsec_review.runtime.contracts import DispatchClass
         from appsec_review.runtime.selection import resolved_job_is_enabled
-        from appsec_review.indexing.store import accepted_handoff
         disabled = {key for key, value in resolved["jobs"].items() if not resolved_job_is_enabled(key, value)}
         active = {key for key in job_steps if key not in disabled
-                  and built_jobs[key].contract.dispatch is DispatchClass.REVIEW_GRAPH} - downstream_jobs()
+                  and built_jobs[key].dispatch is DispatchClass.REVIEW_GRAPH} - downstream_jobs()
         stage_handoffs = {key: handoffs.get(key) for key in sorted(active - {INDEXING_JOB})}
         atomic_json(inputs_path, {
             "schema": "appsec-review/review-data-indexing-inputs/2", "target_snapshot": SNAPSHOT,
@@ -629,89 +789,160 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
             "restored_shards": [], "shard_conflicts": [], "registry_jobs": sorted(active),
             "registry_configuration_mismatch": [], "job_steps": {key: job_steps[key] for key in sorted(active)},
             "registered_jobs": list(registry.job_ids()),
-            "dispatch_classes": {key: built_jobs[key].contract.dispatch.value for key in registry.job_ids()},
+            "dispatch_classes": {key: built_jobs[key].dispatch.value for key in registry.job_ids()},
             "file_job_steps": job_steps, "disabled_jobs": sorted(disabled),
-            "declarations": {key: [item.output_kind for item in built_jobs[key].datasets] for key in sorted(active)},
-            "consumes": {key: [name for name in built_jobs[key].consumes if name in active] for key in sorted(active)},
+            "declarations": {key: [item.name for item in built_jobs[key].produces] for key in sorted(active)},
+            "consumes": {key: [name for name in sorted(built_jobs[key].consumed_jobs) if name in active]
+                         for key in sorted(active)},
             "handoffs": stage_handoffs, "feeds": pins, "owasp": owasp_status(run_root),
+            "threat_model": threat_model_status(run_root),
+            "sanitizer": sanitizer_status(run_root, SNAPSHOT, disabled="job_sanitizer_build" in disabled),
             "unit_statuses": {key: _unit_statuses(run_root, accepted_handoff(run_root, key))
                               for key, value in stage_handoffs.items() if value is not None},
+            "source_dispositions": None,
         })
         inputs_artifact = {"path": inputs_path.relative_to(run_root).as_posix(), "sha256": file_sha256(inputs_path),
                            "size_bytes": inputs_path.stat().st_size}
-        handoff_path = attempt / "handoff.json"
-        declarations = built_jobs[INDEXING_JOB].datasets
-        atomic_json(attempt / "claim.json", {"dataset_contract": dataset_contract(
-            INDEXING_JOB, sorted({item.step for item in declarations}), declarations)})
-        write_fixture_handoff(run_root, handoff_path, {"job_id": INDEXING_JOB,
-                                   "attempt_id": "attempt_0001", "status": "ACCEPTED",
-                                   "completion_status": "COMPLETED_WITH_GAPS" if any(
-                                       item.gaps for item in identities if item.producer["job"] == INDEXING_JOB) else "SUCCEEDED",
-                                   "artifacts": [manifest, *(
-                                       {"path": item.relative_path, "sha256": item.sha256}
-                                       for item in identities if item.producer["job"] == INDEXING_JOB)], "outputs": {
-                                       "load.accepted_inputs": {"artifact": inputs_artifact},
-                                       "publish.inventory_index": {"index_manifest": manifest},
-                                       **{item.producer["unit"] + "_" + str(number): {
-                                           "index_manifest": manifest, "index_identity": asdict(item),
-                                           "gaps": list(item.gaps),
-                                           "terminal_status": "COMPLETED_WITH_GAPS" if item.gaps else "SUCCEEDED"}
-                                          for number, item in enumerate(identities) if item.producer["job"] == INDEXING_JOB}},
-                                   "upstream_handoff_sha256": {key: value["sha256"] for key, value in handoffs.items()},
-                                   "source_fingerprint": SNAPSHOT})
-        point_latest_handoff(run_root, handoff_path)
+        # Populate remaining non-optional JSON artifacts on job_review_data_indexing
+        for declaration in built_jobs[INDEXING_JOB].produces:
+            if declaration.optional or declaration.kind != "json":
+                continue
+            if declaration.name in {"index_manifest", "accepted_input_summary"}:
+                continue
+            atomic_json(idx_attempt / "out" / declaration.name / f"{declaration.name}.json", {
+                "schema": declaration.schema or "appsec-review/fixture-placeholder/1",
+                "run_id": run_id,
+                "target_snapshot": SNAPSHOT,
+            })
+
+        idx_completion = (
+            "COMPLETED_WITH_GAPS"
+            if any(item.gaps for item in identities if item.producer["job"] == INDEXING_JOB)
+            else "SUCCEEDED"
+        )
+        _publish_instance(
+            run_root,
+            INDEXING_JOB,
+            outputs={
+                "load.accepted_inputs": {"artifact": inputs_artifact},
+                "publish.inventory_index": {"index_manifest": manifest},
+                **{item.producer["unit"] + "_" + str(number): {
+                    "index_manifest": manifest, "index_identity": asdict(item),
+                    "gaps": list(item.gaps),
+                    "terminal_status": "COMPLETED_WITH_GAPS" if item.gaps else "SUCCEEDED"}
+                   for number, item in enumerate(identities) if item.producer["job"] == INDEXING_JOB},
+            },
+            resolved_config_sha256=loaded_cfg.resolved_sha256,
+            upstream_attempts={key: value["sha256"] for key, value in handoffs.items()},
+            terminal_status=idx_completion,
+        )
+        idx_acc = accepted_handoff(run_root, INDEXING_JOB)
+        assert idx_acc is not None
         atomic_json(run_root / "data" / "indices" / "accepted.json", {
             "schema": "appsec-review/accepted-index-set/1", "run_id": run_id,
-            "handoff_path": handoff_path.relative_to(run_root).as_posix(), "handoff_sha256": file_sha256(handoff_path),
+            "target_snapshot": SNAPSHOT,
+            "handoff_path": idx_acc.path, "handoff_sha256": idx_acc.sha256,
             "manifest_path": manifest["path"], "manifest_sha256": manifest["sha256"]})
         if publish_v1_packages and "scanner_correlation" in published:
-            _publish_packages(run_root, registry)
+            _publish_packages(
+                run_root,
+                manifest_path=manifest_path,
+                manifest_sha=manifest["sha256"],
+                resolved_config_sha256=loaded_cfg.resolved_sha256,
+                indexing_sha=idx_acc.sha256,
+            )
     return FixtureRun(runs_dir, run_root, run_id, target, SNAPSHOT, ids, tuple(published), pins)
 
 
-def _publish_packages(run_root, registry):
+def _publish_packages(
+    run_root: Path,
+    *,
+    manifest_path: Path,
+    manifest_sha: str,
+    resolved_config_sha256: str,
+    indexing_sha: str,
+) -> None:
     from appsec_review.retrieval import RetrievalCore
-    from appsec_review.review_packages import publish_review_packages, verify_review_packages
-    from tests.handoff_fixture import write_fixture_handoff
-    core = RetrievalCore(run_root.parent, run_root.name)
-    directory = publish_review_packages(core, max_page_size=100)
+    from appsec_review.review_packages import publish_review_packages_with_manifest, verify_review_packages
+    core = RetrievalCore(
+        run_root.parent,
+        run_root.name,
+        manifest_sha256=manifest_sha,
+        manifest_path=manifest_path,
+    )
+    pkg_job = "job_review_package_assembly"
+    pkg_attempt = run_root / "jobs" / pkg_job / "default" / "attempt_0001"
+    out_dir = pkg_attempt / "out" / "review_packages"
+    directory, _ = publish_review_packages_with_manifest(core, max_page_size=100, output_dir=out_dir)
     document = verify_review_packages(core, directory)
-    job = registry.build("job_review_package_assembly")
-    attempt = run_root / "data/jobs" / job.job_id / "attempts/attempt_0001"
-    atomic_json(attempt / "claim.json", {
-        "dataset_contract": dataset_contract(job.job_id, ("publication",), job.datasets)})
-    indexing = json.loads((run_root / "data/jobs/job_review_data_indexing/latest.json").read_bytes())
-    write_fixture_handoff(run_root, attempt / "handoff.json", {
-        "job_id": job.job_id, "source_fingerprint": core.manifest["target_snapshot"],
-        "upstream_handoff_sha256": {INDEXING_JOB: indexing["handoff_sha256"]},
-        "completion_status": "COMPLETED_WITH_GAPS" if document["coverage_gaps"] else "SUCCEEDED",
-        "outputs": {"publication.publish_packages": {
-            "schema": "appsec-review/review-package-assembly/1",
-            "accepted_manifest_sha256": core.manifest_sha256,
-            "package_directory": directory.relative_to(run_root).as_posix(),
-            "content_sha256": document["content_sha256"], "manifest_sha256": file_sha256(directory / "manifest.json"),
-            "counts": document["counts"], "package_count": len(document["packages"]),
-            "coverage_gap_count": len(document["coverage_gaps"]),
-            "gaps": [item["gap_id"] for item in document["coverage_gaps"]],
-        }},
-        "artifacts": [{"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path)}
-                      for path in sorted(directory.glob("*.json"))],
-    })
-    atomic_json(attempt.parent.parent / "latest.json", {
-        "handoff_path": (attempt / "handoff.json").relative_to(run_root).as_posix(),
-        "handoff_sha256": file_sha256(attempt / "handoff.json")})
+    receipt = {
+        "schema": "appsec-review/review-package-assembly/1",
+        "accepted_manifest_sha256": core.manifest_sha256,
+        "package_directory": directory.relative_to(run_root).as_posix(),
+        "content_sha256": document["content_sha256"],
+        "manifest_sha256": file_sha256(directory / "manifest.json"),
+        "counts": document["counts"],
+        "package_count": len(document["packages"]),
+        "coverage_gap_count": len(document["coverage_gaps"]),
+        "gaps": [item["gap_id"] for item in document["coverage_gaps"]],
+    }
+    # Top-level *.json inside out/review_packages/ satisfies ASSEMBLED_REVIEW_PACKAGES (*.json)
+    # without altering directory (<content_sha256>/) membership checked by verify_review_packages.
+    atomic_bytes(out_dir / "manifest.json", (directory / "manifest.json").read_bytes())
+    _publish_instance(
+        run_root,
+        pkg_job,
+        outputs={"publication.publish_packages": receipt},
+        resolved_config_sha256=resolved_config_sha256,
+        upstream_attempts={INDEXING_JOB: indexing_sha},
+        terminal_status="COMPLETED_WITH_GAPS" if document["coverage_gaps"] else "SUCCEEDED",
+    )
 
 
 def point_latest_handoff(run_root: Path, handoff_path: Path) -> None:
-    """Publish the accepted-handoff pointer a real indexing attempt leaves; call again after a rewrite."""
-    atomic_json(run_root / "data" / "jobs" / INDEXING_JOB / "latest.json", {
-        "schema": "appsec-review/latest-handoff/1", "attempt_id": handoff_path.parent.name,
-        "handoff_path": handoff_path.relative_to(run_root).as_posix(), "handoff_sha256": file_sha256(handoff_path)})
+    """Publish the accepted instance pointer a real indexing attempt leaves; call again after a rewrite."""
+    rel_parts = handoff_path.relative_to(run_root).parts
+    if len(rel_parts) >= 4 and rel_parts[0] == "jobs":
+        job_id, instance, attempt_id = rel_parts[1], rel_parts[2], rel_parts[3]
+        flip_current_symlink(run_root / "jobs" / job_id / instance, attempt_id)
+        return
+
+    doc = json.loads(handoff_path.read_text(encoding="utf-8"))
+    job_id = str(doc.get("job_id", INDEXING_JOB))
+    attempt_id = str(doc.get("attempt_id", handoff_path.parent.name))
+    outputs = dict(doc.get("result", doc).get("outputs", {}))
+    manifest_info = (
+        outputs.get("publish.inventory_index", {}).get("index_manifest")
+        or outputs.get("acceptance.publish_handoff", {}).get("index_manifest")
+    )
+    attempt_dir = run_root / "jobs" / job_id / "default" / attempt_id
+    if isinstance(manifest_info, dict) and "path" in manifest_info:
+        src_manifest = run_root / str(manifest_info["path"])
+        if src_manifest.is_file():
+            dest_manifest = attempt_dir / "out" / "index_manifest" / "index-manifest.json"
+            if src_manifest.resolve() != dest_manifest.resolve():
+                atomic_bytes(dest_manifest, src_manifest.read_bytes())
+    _publish_instance(
+        run_root,
+        job_id,
+        outputs=outputs,
+        terminal_status=str(doc.get("completion_status", "SUCCEEDED")),
+        attempt_id=attempt_id,
+    )
 
 
 def shard_path(fixture: FixtureRun, name: str, shard_id: str) -> Path:
     """Physical path of one accepted shard, for tamper tests."""
-    found = sorted((fixture.run_root / "data" / "indices" / name / shard_id).glob("*.sqlite"))
+    pointer_path = fixture.run_root / "data" / "indices" / "accepted.json"
+    if pointer_path.is_file():
+        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+        manifest_file = fixture.run_root / str(pointer["manifest_path"])
+        if manifest_file.is_file():
+            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            for entry in manifest.get("indexes", ()):
+                if entry.get("name") == name and entry.get("shard_id", "default") == shard_id:
+                    return fixture.run_root / str(entry["relative_path"])
+    found = sorted((fixture.run_root / "jobs").glob(f"*/default/*/out/*/{shard_id}-*.sqlite"))
     if len(found) != 1:
         raise LookupError(f"fixture shard not found: {name}/{shard_id}")
     return found[0]

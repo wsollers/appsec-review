@@ -34,8 +34,6 @@ SETTINGS = {
     "build_environment": {"ASAN_OPTIONS": "detect_leaks=0"},
     "command_timeout_seconds": 60,
     "output_bytes": 1_000_000,
-    "artifact_count_limit": 100,
-    "max_units": 4,
 }
 
 
@@ -63,7 +61,7 @@ def test_shipped_configuration_is_valid_and_declares_the_job() -> None:
     [
         ({"enabled": "yes"}, "enabled must be a boolean"),
         ({"workers": 0}, "workers must be a positive integer"),
-        ({"max_units": True}, "max_units must be a positive integer"),
+        ({"max_units": 4}, r"unknown: \['max_units'\]"),
         ({"sanitizers": []}, "sanitizers must be a non-empty"),
         ({"sanitizers": ["address", "thread"]}, "sanitizers must be a non-empty"),
         ({"sanitizers": ["address", "address"]}, "sanitizers must be a non-empty"),

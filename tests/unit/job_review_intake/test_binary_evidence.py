@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 
 import pytest
 
 from appsec_review import binary_decompilation
 from appsec_review.jobs.job_review_intake import job as intake
-from appsec_review.runtime import inputs
+from appsec_review.storage import canonical_json
 from appsec_review.target_acquisition import acquire
 from tests.unit.job_review_intake.support import artifact, configuration, context, dump, handler
 
@@ -139,26 +138,20 @@ def test_publications_handler_records_reads_artifact_scoped_gaps_and_event(tmp_p
     unit = context(tmp_path, "binary_evidence.resolve_publications")
     configuration(unit.job.run_root, binary_document())
     summary = publication(tmp_path)
-    calls = []
-
     def resolve(data, digest):
         if not available:
             raise binary_decompilation.PublicationError("no current publication")
         return summary
 
     monkeypatch.setattr(binary_decompilation, "resolve_current", resolve)
-    monkeypatch.setattr(inputs, "observe_external", lambda *args: calls.append(args))
     result = handler(unit.unit_id)(unit)
     document = artifact(unit, result)
     assert document["schema"] == result["schema"] == intake.BINARY_EVIDENCE_SCHEMA
     expected = {"binary_id": "vendor", "binary_sha256": "b" * 64, "required": False,
                 "status": "resolved" if available else "unavailable"}
-    identity = {"binary_id": "vendor", "binary_sha256": "b" * 64, "manifest_sha256": summary["manifest_sha256"]}
     if available:
         expected.update(identity="fixture-identity", manifest_sha256=summary["manifest_sha256"])
     assert result["binaries"] == [expected]
-    assert calls == ([(unit.job.run_root, "binary_publication", "decompilation",
-                      "appsec-review/binary-decompilation/1", identity)] if available else [])
     assert result["binary_gaps"] == document["gaps"]
     assert result["terminal_status"] == ("SUCCEEDED" if available else "COMPLETED_WITH_GAPS")
     assert [(g["code"], g["scope_id"], g["unit_id"], g["retryable"]) for g in result["gaps"]] == (
@@ -193,8 +186,7 @@ def test_external_identity_selects_exact_acquisition_bytes_and_binary_absence(tm
     monkeypatch.setattr(acquire, "find_acquisition",
                         lambda *args: calls.append(args) or (None if kind == "none" else path))
     target = None if kind == "no-target" else tmp_path / "target"
-    result = json.loads(intake.external_input_identity(target, run_root, tmp_path))
-    assert inputs.read_external_selection(result, intake.CONTRACT) == result
+    digest = intake.external_input_identity(target, run_root, tmp_path)
     assert calls == ([] if target is None else [(tmp_path, "records", target)])
     expected = []
     for output, expected_schema in [
@@ -210,7 +202,7 @@ def test_external_identity_selects_exact_acquisition_bytes_and_binary_absence(tm
         "producer": "binary_publication", "output_kind": "decompilation",
         "schema": "appsec-review/binary-decompilation/1", "selector": "none",
         "status": "not_applicable", "identity": None, "reason": "no configured binary publications"})
-    assert result == {"schema": "appsec-review/external-input-selection/1", "inputs": expected}
+    assert digest == hashlib.sha256(canonical_json(expected)).hexdigest()
 
 
 def test_external_identity_pins_resolved_binaries_and_retains_missing_binary_reason(tmp_path, monkeypatch):
@@ -223,9 +215,14 @@ def test_external_identity_pins_resolved_binaries_and_retains_missing_binary_rea
     seen = []
     monkeypatch.setattr(intake, "resolve_binary_evidence",
                         lambda document, root: seen.append((document, root)) or {"binaries": binaries})
-    result = json.loads(intake.external_input_identity(tmp_path / "target", tmp_path / "run", tmp_path))
-    assert inputs.read_external_selection(result, intake.CONTRACT) == result
-    assert result["inputs"][2:] == [
+    digest = intake.external_input_identity(tmp_path / "target", tmp_path / "run", tmp_path)
+    expected = [
+        {"producer": "job_target_acquisition", "output_kind": "target_acquisition",
+         "schema": "appsec-review/target-acquisition/1", "selector": "target",
+         "status": "not_applicable", "identity": None, "reason": "no matching acquisition manifest"},
+        {"producer": "job_target_acquisition", "output_kind": "system_acquisition",
+         "schema": "appsec-review/target-system-acquisition/1", "selector": "target",
+         "status": "not_applicable", "identity": None, "reason": "no matching acquisition manifest"},
         {"producer": "binary_publication", "output_kind": "decompilation",
          "schema": "appsec-review/binary-decompilation/1", "selector": "a", "status": "available",
          "identity": {"binary_id": "a", "binary_sha256": "a" * 64, "manifest_sha256": "b" * 64}, "reason": None},
@@ -233,4 +230,5 @@ def test_external_identity_pins_resolved_binaries_and_retains_missing_binary_rea
          "schema": "appsec-review/binary-decompilation/1", "selector": "z", "status": "unavailable",
          "identity": None, "reason": "missing publication"},
     ]
+    assert digest == hashlib.sha256(canonical_json(expected)).hexdigest()
     assert seen == [({"runtime": {"data_dir": "data"}}, tmp_path)]

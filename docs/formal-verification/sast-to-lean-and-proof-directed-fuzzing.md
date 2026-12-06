@@ -4,7 +4,7 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_poc_generation", "job_sanitizer_build"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Design: SAST-to-Lean Verification and Proof-Directed Fuzzing
 

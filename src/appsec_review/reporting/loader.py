@@ -248,8 +248,7 @@ def _all_receipts(reader: RunReader) -> list[dict[str, Any]]:
 
 
 def _recording_files(reader: RunReader):
-    directory = reader.data / "inference-recordings" / JOB
-    yield from sorted(directory.glob("*.json")) if directory.is_dir() else ()
+    yield from reader.recording_files()
 
 
 # -- packages ---------------------------------------------------------------------------------------

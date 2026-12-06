@@ -56,7 +56,7 @@ def test_repository_defaults_load_as_typed_frozen_settings() -> None:
     assert settings.lanes.lead_admission == ("critical", "high")
     assert settings.lanes.lead_admission_basis == "either"
     assert (settings.lanes.lead_max_claims_per_package, settings.lanes.hunt_max_units,
-            settings.lanes.hunt_max_claims_per_package) == (3, 10, 5)
+            settings.lanes.hunt_max_claims_per_package) == (3, 256, 5)
     assert settings.budgets.budget_team_packages == 200
     assert settings.budgets.max_model_turns == 12000
     assert (settings.budgets.max_input_tokens, settings.budgets.max_output_tokens) == (480_000_000, 48_000_000)
@@ -102,7 +102,7 @@ def test_registered_job_is_resolved_with_the_registry_set_and_package_bounds() -
     from appsec_review.review.packages import PackageSettings
     packages = PackageSettings.from_review_settings(_settings(config))
     assert packages.admit_severities == ("critical", "high")
-    assert (packages.hunt_max_units, packages.hunt_menu_partition_size, packages.max_package_bytes) == (10, 25, 65536)
+    assert (packages.hunt_max_units, packages.hunt_menu_partition_size, packages.max_package_bytes) == (256, 25, 65536)
 
 
 def test_all_package_budget_is_typed_serialized_and_semantic(tmp_path: Path) -> None:
@@ -375,36 +375,41 @@ def test_capacity_key_allowlist_is_exposed() -> None:
 
 
 def test_review_intake_records_the_overlay_layer(tmp_path: Path) -> None:
+    from appsec_review.runtime import JobRunner
+
     config = _variant(tmp_path, overlay=OVERLAY)
     target = tmp_path / "target"
     target.mkdir()
     (target / "main.py").write_text("def main():\n    return 1\n", encoding="utf-8")
-    outcome = GraphRunner(config, [build_intake()]).run(target_root=target,
-                                                        source_fingerprint=source_fingerprint(target))
-    assert outcome["status"] == "SUCCEEDED"
+    outcome = JobRunner(config).run(build_intake(), target_root=target,
+                                    source_fingerprint=source_fingerprint(target))
+    assert outcome["status"]["status"] == "SUCCEEDED"
     run_root = config.runtime.runs_dir / outcome["run_id"]
     manifest = json.loads((run_root / "data/configuration/manifest.json").read_text(encoding="utf-8"))
-    assert manifest["sources"] == [dict(layer) for layer in config.layers]
+    assert manifest["source_sha256"] == config.source_sha256
+    assert manifest["selection"]["overlay"] == str(config.overlay_path)
+    assert manifest["resolved_sha256"] == config.resolved_sha256
     intake = json.loads(next(run_root.rglob("review-intake.json")).read_text(encoding="utf-8"))
     layers = intake["configuration"]["layers"]
-    assert [layer.get("layer") for layer in layers] == [None, "capacity_overlay", HOST_PINS_LAYER]
+    assert [layer.get("layer") for layer in layers] == ["base", "capacity_overlay", HOST_PINS_LAYER]
     assert layers[1]["sha256"] == config.overlay_sha256
 
 
 def test_review_intake_without_overlay_keeps_a_single_layer(tmp_path: Path) -> None:
+    from appsec_review.runtime import JobRunner
+
     config = _variant(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
     (target / "main.py").write_text("x = 1\n", encoding="utf-8")
-    outcome = GraphRunner(config, [build_intake()]).run(target_root=target,
-                                                        source_fingerprint=source_fingerprint(target))
+    outcome = JobRunner(config).run(build_intake(), target_root=target,
+                                    source_fingerprint=source_fingerprint(target))
     run_root = config.runtime.runs_dir / outcome["run_id"]
     intake = json.loads(next(run_root.rglob("review-intake.json")).read_text(encoding="utf-8"))
     # No overlay layer: the base document, then the host image pins every run binds.
     layers = intake["configuration"]["layers"]
-    assert layers[0] == {"path": str(config.source_path), "sha256": config.source_sha256}
-    assert [layer.get("layer") for layer in layers] == [None, HOST_PINS_LAYER]
-    assert layers == [dict(layer) for layer in config.layers]
+    assert layers[0] == {"layer": "base", "path": "data/configuration/appsec-review.toml", "sha256": config.source_sha256}
+    assert [layer.get("layer") for layer in layers] == ["base", HOST_PINS_LAYER]
 
 
 # ---------------------------------------------------------------- semantic view
@@ -837,13 +842,13 @@ def test_hunting_settings_are_typed_semantic_and_bound_to_a_tool_free_planner_pr
     """settings.hunting (T-5030 first piece): the planner's budget, area cap, profile and brief bounds."""
     from appsec_review.review.hunt_plan_settings import HuntingSettings
     settings = _settings(load_config(ROOT / "appsec-review.toml"))
-    assert settings.hunting == HuntingSettings(enabled=True, agents=4, max_areas=8, planner_profile="planner")
+    assert settings.hunting == HuntingSettings(enabled=True, agents=4, max_areas=128, planner_profile="planner")
     assert (settings.hunting.brief_bounds.max_functions, settings.hunting.brief_bounds.max_files,
             settings.hunting.brief_bounds.max_leads) == (400, 120, 60)
     planner = settings.models["planner"]
     assert (planner.model, planner.max_queries, planner.max_turns) == ("claude-sonnet-5-5", 0, 2)
     assert settings.as_document()["hunting"]["brief_bounds"]["max_files"] == 120
-    fewer = _settings(_variant(tmp_path / "fewer", ("agents = 4\nmax_areas = 8", "agents = 2\nmax_areas = 8")))
+    fewer = _settings(_variant(tmp_path / "fewer", ("agents = 4\nmax_areas = 128", "agents = 2\nmax_areas = 128")))
     assert fewer.hunting.agents == 2
     assert semantic_settings_sha256(fewer) != semantic_settings_sha256(settings)
     omitted = _settings(_variant(tmp_path / "omitted", (
@@ -855,7 +860,7 @@ def test_hunting_settings_are_typed_semantic_and_bound_to_a_tool_free_planner_pr
         _variant(tmp_path / "queries", ("max_queries = 0\nmax_turns = 2\ntimeout_seconds = 900",
                                         "max_queries = 4\nmax_turns = 2\ntimeout_seconds = 900"))
     with pytest.raises(ValueError, match="hunting has unknown settings: deadline_minutes"):
-        _variant(tmp_path / "unknown", ("agents = 4\nmax_areas = 8", "agents = 4\nmax_areas = 8\ndeadline_minutes = 30"))
+        _variant(tmp_path / "unknown", ("agents = 4\nmax_areas = 128", "agents = 4\nmax_areas = 128\ndeadline_minutes = 30"))
     prod = load_config(ROOT / "appsec-review.toml", profile="prod")
     assert _settings(prod).models["planner"].model == "claude-fable-5-2"
     assert _settings(prod).models["planner"].max_queries == 0

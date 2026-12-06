@@ -62,8 +62,10 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
     monkeypatch.setattr(job, "collect_leads", collect)
     # The handler reads two upstream artifacts: the triage document and the hunting campaign plan (T-5030).
     def read(_root, ref):
-        if ref["name"] == "packages.plan_hunt_campaign":
+        if ref.get("name") == "packages.plan_hunt_campaign":
             return hunt_plan.disabled_document(settings.hunting)
+        if str(ref.get("path", "")).endswith("package-manifest.json"):
+            return manifest
         return {"enabled": False}
 
     monkeypatch.setattr(job, "_read", read)
@@ -72,9 +74,14 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
     monkeypatch.setattr(job, "_taxonomy", lambda _: (None, None))
     monkeypatch.setattr(job, "crosswalk_tags", lambda _: ())
     unit_id = f"packages.assemble_{lane}_packages"
+    def output_dir(artifact):
+        out = root / "out" / artifact.name
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+
     unit = SimpleNamespace(
         unit_id=unit_id, unit_root=unit_root,
-        job=SimpleNamespace(run_root=root, run_id="run", events=SimpleNamespace(
+        job=SimpleNamespace(run_root=root, run_id="run", output_dir=output_dir, events=SimpleNamespace(
             write=lambda name, **details: events.append((name, details)))),
         output=lambda name: {"artifact": {"name": name}, "manifest_path": "manifest.json", "manifest_sha256": "b" * 64})
     handler = next(item.handler for item in job.build_job(repository_root=ROOT).units if item.unit_id == unit_id)

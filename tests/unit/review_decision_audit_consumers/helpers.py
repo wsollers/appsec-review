@@ -2,20 +2,22 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 import hashlib
+import json
 from pathlib import Path
 import tomllib
+from typing import Any
 
 from appsec_review.config.inference_review import DecisionAuditSettings
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.review.decision_audit import contracts as c
-from appsec_review.review.decision_audit.metadata import POLICY_VERSION
-from appsec_review.review.decision_audit.metadata import build_publication
+from appsec_review.review.decision_audit.metadata import POLICY_VERSION, build_publication
 from appsec_review.review.decision_audit.reader import REVIEW_JOB, expected_origin, verify_decision_audit
 from appsec_review.review.models import Admissibility, CellStatus, Predicate, RelationKind, Role
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter, flip_current_symlink, write_instance_status, write_run_metadata,
+)
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
-from appsec_review.runtime.datasets import EvidenceAuthority, artifact_only, dataset_contract, protected
-from tests.handoff_fixture import write_fixture_handoff
 
 
 def digest(value: str) -> str:
@@ -30,6 +32,30 @@ def check(value: bool | None) -> c.Check:
     return c.Check(value, None if value is not None else c.AbsenceReason.LEGACY_UNRECORDED)
 
 
+def _remap_attempt_step_path(attempt: str, name: str) -> str:
+    prefix = f"{attempt}/steps/"
+    if not name.startswith(prefix):
+        return name
+    rest = name[len(prefix):]
+    if rest.startswith("scope/"):
+        return f"{attempt}/out/accepted_scope/{rest[len('scope/'):]}"
+    if rest.startswith("packages/"):
+        return f"{attempt}/out/review_packages/{rest[len('packages/'):]}"
+    if rest.startswith("lead_review/"):
+        return f"{attempt}/out/review_cells/lead_review/{rest[len('lead_review/'):]}"
+    if rest.startswith("hunt_review/"):
+        return f"{attempt}/out/review_cells/hunt_review/{rest[len('hunt_review/'):]}"
+    if rest.startswith("publication/ledger/"):
+        return f"{attempt}/out/claim_ledger/ledger/{rest[len('publication/ledger/'):]}"
+    if rest.startswith("adjudicate/"):
+        return f"{attempt}/out/claim_ledger/adjudicate/{rest[len('adjudicate/'):]}"
+    if rest.startswith("publication/handoff/"):
+        return f"{attempt}/out/scores_and_findings/handoff/{rest[len('publication/handoff/'):]}"
+    if rest.startswith("scoring/"):
+        return f"{attempt}/out/scores_and_findings/scoring/{rest[len('scoring/'):]}"
+    return f"{attempt}/out/accepted_scope/{rest}"
+
+
 class Fixture:
     """Tiny immutable files and a real common accepted envelope; never executes a job."""
 
@@ -39,11 +65,11 @@ class Fixture:
                  qualification_cell="blue-1", second_proposal_package="original-red-2", config_padding_bytes=0,
                  attempt_scoped_cells=False, hunter_record=None):
         self.root = base.resolve() / "run-1"
-        self.attempt = f"data/jobs/{REVIEW_JOB}/attempts/attempt_0001"
+        self.attempt = f"jobs/{REVIEW_JOB}/default/attempt_0001"
         cells_root = f"{self.attempt}/cells" if attempt_scoped_cells else f"data/jobs/{REVIEW_JOB}/cells"
-        self.audit_root = self.attempt + "/artifacts/decision-audit"
+        self.audit_root = f"{self.attempt}/out/review_decision_audit"
         self.settings = settings or DecisionAuditSettings(enabled=True)
-        self.artifacts = {}
+        self.artifacts: dict[str, dict[str, Any]] = {}
         self.declare_audit = True
         self.config = {"jobs": {REVIEW_JOB: {"settings": {"decision_audit": asdict(self.settings)},
                                           "steps": {}, "workers": 1, "name": REVIEW_JOB}}}
@@ -53,22 +79,34 @@ class Fixture:
             self.config["fixture_padding"] = "x" * config_padding_bytes
         config_ref = self.write("data/configuration/resolved.json", self.config, pin=False)
         self.write("data/configuration/manifest.json", {"resolved_sha256": config_ref["sha256"]}, pin=False)
+        write_run_metadata(
+            self.root,
+            run_id=self.root.name,
+            target_sha="target-1",
+            resolved_config_sha256=config_ref["sha256"],
+            profile="fixture",
+            target_root=str(self.root / "target"),
+        )
         self.policy = {"version": POLICY_VERSION, "settings": asdict(self.settings),
                        "sha256": digest(canonical_json({"version": POLICY_VERSION,
                                                        "settings": asdict(self.settings)}).decode())}
-        self.manifest_ref = self.write("data/indices/manifests/accepted.json",
-                                      {"run_id": self.root.name, "target_snapshot": "target-1", "indexes": []})
+        self.manifest_ref = self.write(
+            "jobs/job_review_data_indexing/default/attempt_0001/out/index_manifest/accepted.json",
+            {"run_id": self.root.name, "target_snapshot": "target-1", "indexes": []},
+            pin=False,
+        )
         self.scope = {"run_id": self.root.name, "target_snapshot": "target-1",
                       "manifest_path": self.manifest_ref["path"], "manifest_sha256": self.manifest_ref["sha256"],
                       "shards": []}
-        self.scope_ref = self.write(self.attempt + "/steps/scope/scope.json", self.scope)
+        self.scope_ref = self.write(f"{self.attempt}/out/accepted_scope/scope.json", self.scope)
         self.claim = {"claim_id": "claim-1", "package_id": "package-1", "state": "confirmed",
                       "statement": "accepted synthetic statement", "weakness_cwe": "CWE-20",
                       "security_predicate": "memory_corruption", "preconditions": [], "state_history": []}
         self.receipt_ref = self.write(f"{cells_root}/cell-1/attempt-1.json", {
             "schema": "appsec-review/cell-attempt-receipt/1", "cell_id": "cell-1", "attempt": 1,
             "status": "succeeded", "seen_identities": ["entity-support"],
-            "result": {"raw_private_payload": "DO_NOT_COPY_PRIVATE_WORKER_DICTIONARY"}, **(receipt_changes or {})})
+            "result": {"raw_private_payload": "DO_NOT_COPY_PRIVATE_WORKER_DICTIONARY"}, **(receipt_changes or {})},
+            pin=False)
         cells = {"cell-1": Role.INDEPENDENT_VERIFIER, "judge-1": Role.ADJUDICATION_JUDGE,
                  "blue-1": Role.BLUE_TEAM_REFUTER}
         if chain_cell:
@@ -94,7 +132,8 @@ class Fixture:
                 "schema": "appsec-review/cell-attempt-receipt/1", "cell_id": "red-1", "attempt": 1,
                 "status": discovery_status, "seen_identities": [],
                 "result": discovery_results[0] if discovery_results is not None else {
-                    "proposals": [{"local_id": "p1"}], "raw_private_payload": "ORIGINAL_PRIVATE_PROPOSAL"}})
+                    "proposals": [{"local_id": "p1"}], "raw_private_payload": "ORIGINAL_PRIVATE_PROPOSAL"}},
+                pin=False)
             self.projection["cells"]["red-1"][0].update(
                 claim_id=None, package_id="original-red-package", receipt_sha256=self.proposal_receipt["sha256"],
                 status=discovery_status)
@@ -102,7 +141,8 @@ class Fixture:
                 self.second_proposal_receipt = self.write(f"{cells_root}/red-2/attempt-1.json", {
                     "schema": "appsec-review/cell-attempt-receipt/1", "cell_id": "red-2", "attempt": 1,
                     "status": "succeeded", "seen_identities": [],
-                    "result": discovery_results[1] if discovery_results is not None else {"proposals": [{"local_id": "p1"}]}})
+                    "result": discovery_results[1] if discovery_results is not None else {"proposals": [{"local_id": "p1"}]}},
+                    pin=False)
                 self.projection["cells"]["red-2"][0].update(claim_id=None, package_id=second_proposal_package,
                     receipt_sha256=self.second_proposal_receipt["sha256"])
         self.projection["cells"]["cell-1"][0]["receipt_sha256"] = self.receipt_ref["sha256"]
@@ -120,27 +160,32 @@ class Fixture:
         if hunter_record is not None:
             from appsec_review.review.ledger import cell_json
             self.projection["cells"][hunter_record.cell_id] = [cell_json(hunter_record)]
-        self.projection_ref = self.write(self.attempt + "/steps/publication/ledger/projection.json", self.projection)
+        self.projection_ref = self.write(
+            f"{self.attempt}/out/claim_ledger/ledger/projection.json", self.projection)
         self.adjudications = {"adjudications": [{
             "adjudication_id": "adjudication-1", "claim_id": "claim-1", "state": "confirmed",
             "deciding_row": c.DecidingRow.CONFIRMED.value,
             "counted_relation_ids": ["support"], "predicates": [{"predicate": Predicate.AFFECTED_CONSTRUCT.value,
                                                                "required": True}]}]}
-        self.adjudication_ref = self.write(self.attempt + "/steps/adjudicate/decisions.json", self.adjudications)
-        self.scoring_ref = self.write(self.attempt + "/steps/scoring/scores.json", {"scores": [
-            {"score_id": "score-1", "claim_id": "claim-1"}] if scores else []})
+        self.adjudication_ref = self.write(
+            f"{self.attempt}/out/claim_ledger/adjudicate/decisions.json", self.adjudications)
+        self.scoring_ref = self.write(
+            f"{self.attempt}/out/scores_and_findings/scoring/scores.json",
+            {"scores": [{"score_id": "score-1", "claim_id": "claim-1"}] if scores else []})
         self.finding = {"claim_id": "claim-1", "finding_package_id": "finding-1", "adjudication_id": "adjudication-1",
                         "state": "confirmed", "scores": ["score-1"] if scores else [], "missing_predicates": [],
                         "direct_evidence": ["support"],
                         "analyst_assessed_evidence": [], "gap_ids": [], "title": "Synthetic finding", "lane": "lead",
                         "ship_block": {"policy": "ship-block-policy/1", "status": "not_ship_blocking",
                                        "technical_severity": "medium"}}
-        self.finding_ref = self.write(self.attempt + "/steps/publication/handoff/findings/finding-1.json", self.finding)
+        self.finding_ref = self.write(
+            f"{self.attempt}/out/scores_and_findings/handoff/findings/finding-1.json", self.finding)
         self.review = {"run_id": self.root.name, "accepted_manifest_sha256": self.scope["manifest_sha256"],
                        "configuration_sha256": digest("semantic-settings"), "ledger_head_sha256": digest("ledger"),
                        "projection_sha256": digest(canonical_json(self.projection).decode()),
                        "package_manifest_sha256": digest("packages"), "lead_package_manifest_sha256": digest("leads")}
-        self.review_ref = self.write(self.attempt + "/steps/publication/handoff/review.json", self.review)
+        self.review_ref = self.write(
+            f"{self.attempt}/out/scores_and_findings/handoff/review.json", self.review)
         self.published = {"schema": "appsec-review/inference-security-review/1", "artifact": self.review_ref}
         self.outputs = {"publication.publish_handoff": self.published,
                         "scope.accept_manifest": {"artifact": self.scope_ref},
@@ -166,7 +211,7 @@ class Fixture:
                     captures.append({**self.capture, **item, "package_id": cell["package_id"],
                                      "receipt_sha256": cell["receipt_sha256"]})
                 self.lane["proposal_audit"]["items"] = captures
-        self.lane_ref = self.write(self.attempt + "/steps/lead_review/lane.json", self.lane)
+        self.lane_ref = self.write(f"{self.attempt}/out/review_cells/lead_review/lane.json", self.lane)
         self.outputs["lead_review.teams"] = {"artifact": self.lane_ref}
         origin_anchor = {"run_id": self.root.name, "attempt_id": "attempt_0001", "target_snapshot": "target-1",
                          "resolved_config_sha256": file_sha256(self.root / "data/configuration/resolved.json")}
@@ -213,14 +258,15 @@ class Fixture:
         return c.SourceRef(self.root.name, ref["path"], ref["sha256"], link(identity), (c.EvidenceUse.READ,))
 
     def write(self, name, value, *, pin=True):
-        path = self.root / name
+        mapped = _remap_attempt_step_path(self.attempt, name)
+        path = self.root / mapped
         if isinstance(value, bytes):
             atomic_bytes(path, value)
         else:
             atomic_json(path, value)
         ref = artifact_ref(self.root, path)
         if pin:
-            self.artifacts[name] = ref
+            self.artifacts[mapped] = ref
         return ref
 
     def publish(self, products=None, *, continuations=None, reason=None, legacy=False, mutate_manifest=None,
@@ -260,21 +306,59 @@ class Fixture:
         return manifest
 
     def accept(self):
-        handoff = self.root / self.attempt / "handoff.json"
-        declarations = (*source_declarations(self.attempt),
-                        *(audit_declarations(self.attempt) if self.declare_audit else ()))
-        atomic_json(handoff.parent / "claim.json", {
-            "dataset_contract": dataset_contract(REVIEW_JOB, ("publication", "scope", "adjudicate", "lead_review"),
-                                                  declarations)})
-        # The fixture republisher changes only this test's synthetic accepted input.
-        (handoff.parent / "result.json").unlink(missing_ok=True)
-        write_fixture_handoff(self.root, handoff, {"job_id": REVIEW_JOB, "target_snapshot": "target-1",
-                                                 "outputs": self.outputs, "artifacts": list(self.artifacts.values())})
-        atomic_json(handoff.parent.parent.parent / "latest.json",
-                    {"handoff_path": handoff.relative_to(self.root).as_posix(), "handoff_sha256": file_sha256(handoff)})
+        attempt_dir = self.root / self.attempt
+        instance_dir = attempt_dir.parent
+        declarations = [
+            *source_declarations(self.attempt),
+            *(audit_declarations(self.attempt) if self.declare_audit else ()),
+        ]
+        config_sha = file_sha256(self.root / "data/configuration/resolved.json")
+        claim_doc = {
+            "schema": "appsec-review/attempt-claim/2",
+            "run_id": self.root.name,
+            "job_id": REVIEW_JOB,
+            "instance": "default",
+            "attempt_id": "attempt_0001",
+            "attempt_path": self.attempt,
+            "source_fingerprint": "target-1",
+            "evidence_target_snapshot": "target-1",
+            "resolved_config_sha256": config_sha,
+            "job_config_sha256": "0" * 64,
+            "upstream_attempts": {},
+            "dataset_contract": declarations,
+        }
+        atomic_json(attempt_dir / "claim.json", claim_doc)
+        atomic_json(self.root / f"data/jobs/{REVIEW_JOB}/attempts/attempt_0001/claim.json", claim_doc)
+        GapStreamWriter(attempt_dir / "gaps.jsonl", job_id=REVIEW_JOB).close()
+        atomic_json(attempt_dir / "result.json", {"status": "SUCCEEDED", "outputs": self.outputs})
+        write_instance_status(
+            attempt_dir,
+            run_id=self.root.name,
+            job_id=REVIEW_JOB,
+            instance="default",
+            attempt_id="attempt_0001",
+            terminal_status="SUCCEEDED",
+            source_fingerprint="target-1",
+            job_config_sha256="0" * 64,
+            resolved_config_sha256=config_sha,
+            started_at="2026-01-01T00:00:00Z",
+            completed_at="2026-01-01T00:00:01Z",
+            duration_ms=1000,
+        )
+        (self.root / "run.json").unlink(missing_ok=True)
+        write_run_metadata(
+            self.root,
+            run_id=self.root.name,
+            target_sha="target-1",
+            resolved_config_sha256=config_sha,
+            profile="fixture",
+            target_root=str(self.root / "target"),
+        )
+        flip_current_symlink(instance_dir, "attempt_0001")
 
     def load(self, *, hunter_cell=None):
         accepted = accepted_handoff(self.root, REVIEW_JOB)
+        assert accepted is not None
         published = accepted.handoff["outputs"]["publication.publish_handoff"]
         return verify_decision_audit(
             self.root, accepted=accepted, published=published,
@@ -291,35 +375,86 @@ class Fixture:
                                "ledger_head_sha256": self.origin.ledger_head_sha256}}
 
 
-def audit_declarations(attempt):
-    base = attempt + "/artifacts/decision-audit/"
-    return tuple(protected(kind, "publication", "inference_review", schema, "Synthetic protected audit",
-                           artifacts=(base + pattern,), reason="operator only", authority=EvidenceAuthority.OPERATIONAL)
-                 for kind, schema, pattern in (
-                     ("review_audit_metadata", "appsec-review/review-audit-publication/1", "publication.json"),
-                     ("review_decision_audit", c.MANIFEST_SCHEMA, "manifest.json"),
-                     ("review_decisions", c.DECISION_SCHEMA, "decision/*.jsonl"),
-                     ("review_verification_coverage", c.VERIFICATION_SCHEMA, "verification_coverage/*.jsonl"),
-                     ("review_decision_bases", c.BASIS_SCHEMA, "decision_basis/*.jsonl"),
-                     ("review_audit_continuations", "application/x-ndjson", "continuations/**/*.jsonl")))
+def audit_declarations(attempt: str) -> tuple[dict[str, Any], ...]:
+    base = f"{attempt}/out/review_decision_audit/"
+    return tuple(
+        {
+            "output_kind": kind,
+            "step": "publication",
+            "family": "inference_review",
+            "schema": schema,
+            "disposition": "protected",
+            "authority": "operational",
+            "artifacts": [base + pattern],
+            "reason": "operator only",
+        }
+        for kind, schema, pattern in (
+            ("review_audit_metadata", "appsec-review/review-audit-publication/1", "publication.json"),
+            ("review_decision_audit", c.MANIFEST_SCHEMA, "manifest.json"),
+            ("review_decisions", c.DECISION_SCHEMA, "decision/*.jsonl"),
+            ("review_verification_coverage", c.VERIFICATION_SCHEMA, "verification_coverage/*.jsonl"),
+            ("review_decision_bases", c.BASIS_SCHEMA, "decision_basis/*.jsonl"),
+            ("review_audit_continuations", "application/x-ndjson", "continuations/**/*.jsonl"),
+        )
+    )
 
 
-def source_declarations(attempt):
+def source_declarations(attempt: str) -> tuple[dict[str, Any], ...]:
     return (
-        artifact_only("accepted_scope", "scope", "inference_review", "appsec-review/inference-review-accepted-scope/1",
-                      "Synthetic accepted scope", artifacts=(attempt + "/steps/scope/**",), reason="fixture",
-                      authority=EvidenceAuthority.ROUTING_CONTEXT),
-        artifact_only("claim_ledger", "publication", "inference_review", "appsec-review/ledger-event/1",
-                      "Synthetic ledger", artifacts=(attempt + "/steps/publication/ledger/**",
-                                                     attempt + "/steps/adjudicate/**"), reason="fixture"),
-        artifact_only("scores_and_findings", "publication", "inference_review", "appsec-review/finding-package/2",
-                      "Synthetic findings", artifacts=(attempt + "/steps/publication/handoff/**",
-                                                       attempt + "/steps/scoring/**"), reason="fixture"),
-        protected("review_cells", "lead_review", "inference_review", "appsec-review/cell-attempt-receipt/1",
-                  "Synthetic cells", artifacts=(f"data/jobs/{REVIEW_JOB}/cells/**", attempt + "/cells/**",
-                                                 attempt + "/steps/lead_review/**", attempt + "/steps/hunt_review/**"),
-                  reason="fixture",
-                  authority=EvidenceAuthority.PROVISIONAL),
+        {
+            "output_kind": "accepted_scope",
+            "step": "scope",
+            "family": "inference_review",
+            "schema": "appsec-review/inference-review-accepted-scope/1",
+            "disposition": "artifact_only",
+            "authority": "routing_context",
+            "artifacts": [f"{attempt}/out/accepted_scope/**"],
+            "reason": "fixture",
+        },
+        {
+            "output_kind": "review_packages",
+            "step": "packages",
+            "family": "inference_review",
+            "schema": "appsec-review/review-package/7",
+            "disposition": "artifact_only",
+            "authority": "routing_context",
+            "artifacts": [f"{attempt}/out/review_packages/**"],
+            "reason": "fixture",
+        },
+        {
+            "output_kind": "claim_ledger",
+            "step": "publication",
+            "family": "inference_review",
+            "schema": "appsec-review/ledger-event/1",
+            "disposition": "artifact_only",
+            "authority": "producer_evidence",
+            "artifacts": [f"{attempt}/out/claim_ledger/**"],
+            "reason": "fixture",
+        },
+        {
+            "output_kind": "scores_and_findings",
+            "step": "publication",
+            "family": "inference_review",
+            "schema": "appsec-review/finding-package/2",
+            "disposition": "artifact_only",
+            "authority": "producer_evidence",
+            "artifacts": [f"{attempt}/out/scores_and_findings/**"],
+            "reason": "fixture",
+        },
+        {
+            "output_kind": "review_cells",
+            "step": "lead_review",
+            "family": "inference_review",
+            "schema": "appsec-review/cell-attempt-receipt/1",
+            "disposition": "protected",
+            "authority": "provisional",
+            "artifacts": [
+                f"data/jobs/{REVIEW_JOB}/cells/**",
+                f"{attempt}/cells/**",
+                f"{attempt}/out/review_cells/**",
+            ],
+            "reason": "fixture",
+        },
     )
 
 

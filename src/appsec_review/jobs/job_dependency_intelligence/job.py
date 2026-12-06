@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff, feed_input_identity
-
 from collections.abc import Mapping
 from dataclasses import asdict
 import hashlib
@@ -13,41 +11,162 @@ import sqlite3
 from typing import Any
 
 from appsec_review import osv_matching
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.inference import Infer
+from appsec_review.jobs.artifacts import (
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    BUILD_ACTIONS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    COMPONENTS,
+    CORROBORATED_SAST_EVIDENCE,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    DEPENDENCY_AUXILIARY_IO,
+    DEPENDENCY_CONTEXT,
+    DEPENDENCY_HANDOFF,
+    INFER_OBSERVATIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    LLVM_IR,
+    NATIVE_ADVISORY_LOOKUP,
+    NATIVE_ADVISORY_OBSERVATIONS,
+    NATIVE_COMPONENT_CURATION,
+    NATIVE_DISCOVERY,
+    NATIVE_INFERENCE_METRICS,
+    NATIVE_METADATA_INVESTIGATION,
+    NATIVE_SBOM_METRICS,
+    NATIVE_SBOM_PROVENANCE,
+    NATIVE_SPDX,
+    SCA_REACHABILITY,
+    SCORECARD_RESPONSES,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.engineering_contracts import DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA
-from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_artifact_indexing import load_accepted_artifact_index
-from appsec_review.retrieval import (EntityKind, EntityRecord, IndexBuilder, IndexIdentity,
-                                     LogicalIdentity, RelationKind, RelationRecord, index_fingerprint,
-                                     SourceLocation, write_manifest)
+from appsec_review.jobs.job_language_build import load_accepted_language_build
+from appsec_review.observability.spans import operation_span
+from appsec_review.retrieval import (
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    RelationKind,
+    RelationRecord,
+    SourceLocation,
+    index_fingerprint,
+    write_manifest,
+)
 from appsec_review.retrieval.index import INDEX_SCHEMA, load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path, verify_reference
-from appsec_review.observability.spans import operation_span
 
-from .datasets import CONTRACT, DATASETS
 from .inference import ResolutionBudget, resolve_with_inference
-from .native_inference_integration import inference_bounds, run_native_inference
 from .integration import (
-    Converter, collect_inputs, format_gap_reason, native_bounds,
-    normalize_upstream_producer_gaps, publish_sbom, read_native_file, sbom_bounds,
+    Converter,
+    collect_inputs,
+    format_gap_reason,
+    member,
+    native_bounds,
+    normalize_upstream_producer_gaps,
+    publish_sbom,
+    read_native_file,
+    sbom_bounds,
     validate_publication,
 )
 from .native_advisories import (
-    MAPPING_IDENTITY as ADVISORY_MAPPING_IDENTITY, MATCH_BASIS as ADVISORY_MATCH_BASIS,
-    NORMALIZER_IDENTITY as ADVISORY_NORMALIZER_IDENTITY, PARSER_IDENTITY as ADVISORY_PARSER_IDENTITY,
-    RESULT_SCHEMA as ADVISORY_RESULT_SCHEMA, SCANNER_IDENTITY as ADVISORY_SCANNER_IDENTITY,
-    TOOL_ID as ADVISORY_TOOL_ID, LookupBounds, SnapshotResolver, lookup as advisory_lookup,
-    observation_records, open_database, result_fingerprint, select_components, snapshot_provenance,
+    MAPPING_IDENTITY as ADVISORY_MAPPING_IDENTITY,
+    MATCH_BASIS as ADVISORY_MATCH_BASIS,
+    NORMALIZER_IDENTITY as ADVISORY_NORMALIZER_IDENTITY,
+    PARSER_IDENTITY as ADVISORY_PARSER_IDENTITY,
+    RESULT_SCHEMA as ADVISORY_RESULT_SCHEMA,
+    SCANNER_IDENTITY as ADVISORY_SCANNER_IDENTITY,
+    TOOL_ID as ADVISORY_TOOL_ID,
+    LookupBounds,
+    SnapshotResolver,
+    lookup as advisory_lookup,
+    observation_records,
+    open_database,
+    result_fingerprint,
+    select_components,
+    snapshot_provenance,
     verified_snapshot,
 )
+from .native_inference_integration import inference_bounds, run_native_inference
 from .reachability import DependencyIntelligenceSettings, OsvSnapshotSource, evaluate_sca_reachability
-from .resolution import deduplicate_repositories, normalize_dependencies, repository_identity
+from .resolution import deduplicate_repositories, normalize_dependencies
 from .scorecard import ScorecardClient, ScorecardError, Transport, https_get
 
 
 JOB_ID = "job_dependency_intelligence"
+DEPENDENCY_INTELLIGENCE_HANDOFF = DEPENDENCY_HANDOFF
+
+PRODUCES = (
+    NATIVE_DISCOVERY,
+    NATIVE_COMPONENT_CURATION,
+    NATIVE_METADATA_INVESTIGATION,
+    NATIVE_INFERENCE_METRICS,
+    NATIVE_SPDX,
+    NATIVE_SBOM_PROVENANCE,
+    NATIVE_SBOM_METRICS,
+    NATIVE_ADVISORY_OBSERVATIONS,
+    NATIVE_ADVISORY_LOOKUP,
+    SCA_REACHABILITY,
+    DEPENDENCY_CONTEXT,
+    SCORECARD_RESPONSES,
+    DEPENDENCY_HANDOFF,
+    DEPENDENCY_AUXILIARY_IO,
+)
+
+CONSUMES = (
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    CORROBORATED_SAST_EVIDENCE,
+    STATIC_TOOL_IO,
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+)
+
 TOPOLOGY = {
     "inputs": ("load_accepted",),
     "resolution": ("detect_dependencies", "curate_components", "investigate_components",
@@ -152,74 +271,112 @@ def _safe_read(run_root: Path, identity: Mapping[str, Any], *, max_bytes: int | 
 
 
 def _accepted_job(run_root: Path, job_id: str) -> tuple[dict[str, Any], str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, job_id)
+    accepted = accepted_handoff(run_root, job_id)
+    if accepted is None:
+        raise ValueError(f"accepted upstream output is unavailable: {job_id}")
     return dict(accepted.handoff), accepted.sha256
 
 
 def _optional_accepted_sha(
     run_root: Path, admitted_pins: Mapping[str, str], job_id: str,
 ) -> str | None:
-    from appsec_review.runtime.consume import accepted_upstream
     if admitted_pins and job_id not in admitted_pins:
         return None
-    accepted = accepted_upstream(run_root, job_id, required=False)
+    accepted = accepted_handoff(run_root, job_id)
     return accepted.sha256 if accepted is not None else None
 
 
 def _target_dependencies(run_root: Path) -> tuple[list[dict[str, Any]], str]:
     handoff, sha = _accepted_job(run_root, "job_target_catalog")
     published = handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
-    catalog = json.loads(_safe_read(run_root, published.get("artifact", {})).decode())
+    if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
+        catalog = json.loads(_safe_read(run_root, published["artifact"]).decode("utf-8"))
+    else:
+        catalog = None
+        for item in resolve_artifact_inputs(run_root, CATALOG_DOCUMENTS):
+            if item.path.suffix != ".json":
+                continue
+            cand = json.loads(item.path.read_text(encoding="utf-8"))
+            if isinstance(cand, Mapping) and cand.get("schema") == "appsec-review/target-catalog/1":
+                catalog = cand
+                break
+        if catalog is None:
+            raise ValueError("accepted target catalog document is unavailable")
     identity = catalog.get("artifacts", {}).get("component_discovery.catalog_dependencies", {})
-    document = json.loads(_safe_read(run_root, identity).decode())
+    document = json.loads(_safe_read(run_root, identity).decode("utf-8"))
     if document.get("schema") != "appsec-review/dependency-catalog/1":
         raise ValueError("accepted dependency catalog schema is unsupported")
     return [dict(item) for item in document.get("dependencies", ()) if isinstance(item, Mapping)], sha
 
 
+def _evidence_manifest_identity(handoff: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    outputs = handoff.get("outputs", {})
+    if not isinstance(outputs, Mapping):
+        return None
+    for key in ("evidence_publication.publish_handoff", "acceptance.publish_handoff"):
+        entry = outputs.get(key)
+        if isinstance(entry, Mapping) and isinstance(entry.get("index_manifest"), Mapping):
+            return entry["index_manifest"]
+    return None
+
+
 def _evidence_packages(run_root: Path) -> tuple[list[dict[str, Any]], str]:
     handoff, sha = _accepted_job(run_root, "job_evidence_collection")
-    output = handoff.get("outputs", {}).get("evidence_publication.publish_handoff", {})
-    manifest_identity = output.get("index_manifest")
-    if not isinstance(manifest_identity, Mapping):
-        return [], sha
-    path = (run_root / str(manifest_identity.get("path", ""))).resolve()
-    manifest, _ = load_verified_manifest(run_root, path, str(manifest_identity.get("sha256", "")))
+    manifest_identity = _evidence_manifest_identity(handoff)
     records: list[dict[str, Any]] = []
-    for shard in manifest.get("indexes", ()):
-        if (shard.get("name") != "observations" or
-                shard.get("producer", {}).get("producer") != "tool-syft"):
-            continue
-        database_path = (run_root / str(shard["relative_path"])).resolve()
+    if isinstance(manifest_identity, Mapping):
+        path = (run_root / str(manifest_identity.get("path", ""))).resolve()
+        manifest, _ = load_verified_manifest(run_root, path, str(manifest_identity.get("sha256", "")))
+        shard_paths = [
+            (run_root / str(shard["relative_path"])).resolve()
+            for shard in manifest.get("indexes", ())
+            if shard.get("name") == "observations"
+            and shard.get("producer", {}).get("producer") == "tool-syft"
+        ]
+        manifest_filtered = True
+    else:
+        shard_paths = [item.path.resolve() for item in resolve_artifact_inputs(run_root, STATIC_TOOL_OBSERVATIONS)]
+        manifest_filtered = False
+    for database_path in shard_paths:
         uri = f"file:{database_path.as_posix()}?mode=ro&immutable=1"
         with sqlite3.connect(uri, uri=True) as database:
             for identity, payload_json in database.execute(
-                    "SELECT identity, payload_json FROM entities WHERE kind = ?", (EntityKind.TOOL_OBSERVATION.value,)):
+                "SELECT identity, payload_json FROM entities WHERE kind = ?",
+                (EntityKind.TOOL_OBSERVATION.value,),
+            ):
                 payload = json.loads(payload_json)
+                if not manifest_filtered and payload.get("tool_id") not in {None, "tool-syft", "syft"}:
+                    continue
                 package = payload.get("package")
                 if package:
-                    records.append({"observation_id": identity, "name": str(package),
-                                    "version": payload.get("version"), "purl": payload.get("purl"),
-                                    "repository_url": payload.get("repository_url"),
-                                    "path": (payload.get("location") or {}).get("path")
-                                            if isinstance(payload.get("location"), Mapping) else None})
+                    records.append({
+                        "observation_id": identity,
+                        "name": str(package),
+                        "version": payload.get("version"),
+                        "purl": payload.get("purl"),
+                        "repository_url": payload.get("repository_url"),
+                        "path": (payload.get("location") or {}).get("path")
+                        if isinstance(payload.get("location"), Mapping)
+                        else None,
+                    })
     return records, sha
 
 
 def _evidence_advisories(run_root: Path) -> list[dict[str, Any]]:
     handoff, _ = _accepted_job(run_root, "job_evidence_collection")
-    output = handoff.get("outputs", {}).get("evidence_publication.publish_handoff", {})
-    manifest_identity = output.get("index_manifest")
-    if not isinstance(manifest_identity, Mapping):
-        return []
-    path = (run_root / str(manifest_identity.get("path", ""))).resolve()
-    manifest, _ = load_verified_manifest(run_root, path, str(manifest_identity.get("sha256", "")))
+    manifest_identity = _evidence_manifest_identity(handoff)
+    if isinstance(manifest_identity, Mapping):
+        path = (run_root / str(manifest_identity.get("path", ""))).resolve()
+        manifest, _ = load_verified_manifest(run_root, path, str(manifest_identity.get("sha256", "")))
+        shard_paths = [
+            (run_root / str(shard["relative_path"])).resolve()
+            for shard in manifest.get("indexes", ())
+            if shard.get("name") == "observations"
+        ]
+    else:
+        shard_paths = [item.path.resolve() for item in resolve_artifact_inputs(run_root, STATIC_TOOL_OBSERVATIONS)]
     advisories: list[dict[str, Any]] = []
-    for shard in manifest.get("indexes", ()):
-        if shard.get("name") != "observations":
-            continue
-        database_path = (run_root / str(shard["relative_path"])).resolve()
+    for database_path in shard_paths:
         uri = f"file:{database_path.as_posix()}?mode=ro&immutable=1"
         with sqlite3.connect(uri, uri=True) as database:
             for (_identity, payload_json) in database.execute(
@@ -327,19 +484,30 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
         language = load_accepted_language_build(unit.job.run_root)
         packages, evidence_sha = _evidence_packages(unit.job.run_root)
         artifact_index = load_accepted_artifact_index(unit.job.run_root)
-        artifact_sha = artifact_index["handoff_sha256"]
+        artifact_sha = str(
+            artifact_index.get("handoff_sha256")
+            or _accepted_job(unit.job.run_root, "job_artifact_indexing")[1]
+        )
+        language_sha = str(
+            language.get("language_build_handoff_sha256")
+            or language.get("handoff_sha256")
+            or _accepted_job(unit.job.run_root, "job_language_build")[1]
+        )
         if language.get("source_fingerprint") != unit.job.source_fingerprint:
             raise ValueError("dependency-intelligence target differs from accepted language builds")
         receipts = [dict(item) for item in language.get("receipts", ())]
         native_inputs = collect_inputs(unit, receipts)
         upstream_handoffs = {
             "job_target_catalog": catalog_sha,
-            "job_language_build": language["language_build_handoff_sha256"],
+            "job_language_build": language_sha,
             "job_artifact_indexing": artifact_sha,
             "job_evidence_collection": evidence_sha,
         }
+        admitted_pins = getattr(unit.job, "upstream_handoffs", None)
         cpp_compiled_sha = _optional_accepted_sha(
-            unit.job.run_root, unit.job.upstream_handoffs, "job_cpp_compiled_analysis"
+            unit.job.run_root,
+            admitted_pins if isinstance(admitted_pins, Mapping) else {},
+            "job_cpp_compiled_analysis",
         )
         if cpp_compiled_sha is not None:
             upstream_handoffs["job_cpp_compiled_analysis"] = cpp_compiled_sha
@@ -366,7 +534,11 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             discovery["source_fingerprint"] = unit.job.source_fingerprint
             if discovery["gaps"]:
                 span.status = "COMPLETED_WITH_GAPS"
-        path = unit.unit_root / "native-discovery.json"
+        path = (
+            unit.job.output_file(NATIVE_DISCOVERY, "native-discovery.json")
+            if hasattr(unit.job, "output_file")
+            else unit.unit_root / "native-discovery.json"
+        )
         if len(canonical_json(discovery)) > unit.job.config.settings["sbom_output_bytes"]:
             raise ValueError("native discovery exceeds its configured publication byte bound")
         atomic_json(path, discovery)
@@ -426,7 +598,11 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                                  timeout_seconds=int(settings["timeout_seconds"]), retries=int(settings["retries"]),
                                  transport=scorecard_transport)
         records, gaps = [], []
-        root = unit.unit_root / "artifacts" / "scorecards"
+        root = (
+            unit.job.output_dir(SCORECARD_RESPONSES)
+            if hasattr(unit.job, "output_dir")
+            else unit.unit_root / "artifacts" / "scorecards"
+        )
         for group in deduplicated["repositories"]:
             repository = group["repository"]
             try:
@@ -470,12 +646,43 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
         from contextlib import closing
         loaded, resolved = unit.output("inputs.load_accepted"), unit.output("resolution.infer_repositories")
         bounds = LookupBounds.from_settings(unit.job.config.settings.get("native_advisory_lookup"))
-        path = unit.unit_root / "native-advisory-lookup.json"
+        path = (
+            unit.job.output_file(NATIVE_ADVISORY_LOOKUP, "native-advisory-lookup.json")
+            if hasattr(unit.job, "output_file")
+            else unit.unit_root / "native-advisory-lookup.json"
+        )
         tool_identity = {"scanner": ADVISORY_TOOL_ID, "identity": ADVISORY_SCANNER_IDENTITY,
                          "match_basis": ADVISORY_MATCH_BASIS}
 
         def finish(document: Mapping[str, Any], gaps: list[Any], status: str, *, disposition: str,
                    index_identity: Mapping[str, Any] | None = None, **counts: int) -> dict[str, Any]:
+            if index_identity is None and hasattr(unit.job, "open_sqlite_output"):
+                empty_fp = index_fingerprint(
+                    name="observations",
+                    target_snapshot=unit.job.source_fingerprint,
+                    producer_artifacts=[{"disposition": disposition}],
+                    tool_identity=tool_identity,
+                    parser_identity=ADVISORY_PARSER_IDENTITY,
+                    normalizer_identity=ADVISORY_NORMALIZER_IDENTITY,
+                    mapping_identity=ADVISORY_MAPPING_IDENTITY,
+                )
+                empty_path = unit.job.open_sqlite_output(
+                    NATIVE_ADVISORY_OBSERVATIONS,
+                    f"{ADVISORY_SHARD_ID}-{empty_fp}.sqlite",
+                )
+                empty_builder = IndexBuilder(
+                    empty_path,
+                    name="observations",
+                    fingerprint=empty_fp,
+                    target_snapshot=unit.job.source_fingerprint,
+                    shard_id=ADVISORY_SHARD_ID,
+                )
+                empty_builder.add_coverage(
+                    "native-advisory-lookup",
+                    "partial",
+                    format_gap_reason(gaps[0])[:4096] if gaps else disposition,
+                )
+                empty_builder.build_or_reuse()
             atomic_json(path, {"schema": ADVISORY_RESULT_SCHEMA, "tool_identity": tool_identity,
                                "bounds": bounds.as_dict(), **document, "coverage_disposition": disposition,
                                "gaps": gaps})
@@ -509,8 +716,23 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             producer_artifacts=producer_artifacts, tool_identity={**tool_identity, **provenance},
             parser_identity=ADVISORY_PARSER_IDENTITY, normalizer_identity=ADVISORY_NORMALIZER_IDENTITY,
             mapping_identity=ADVISORY_MAPPING_IDENTITY)
-        shard_path = (unit.job.run_root / "data" / "indices" / "observations" / "attempts" / JOB_ID / unit.job.attempt_id
-                      / f"{ADVISORY_SHARD_ID}-{fingerprint}.sqlite")
+        shard_path = (
+            unit.job.open_sqlite_output(
+                NATIVE_ADVISORY_OBSERVATIONS,
+                f"{ADVISORY_SHARD_ID}-{fingerprint}.sqlite",
+            )
+            if hasattr(unit.job, "open_sqlite_output")
+            else (
+                unit.job.run_root
+                / "data"
+                / "indices"
+                / "observations"
+                / "attempts"
+                / JOB_ID
+                / unit.job.attempt_id
+                / f"{ADVISORY_SHARD_ID}-{fingerprint}.sqlite"
+            )
+        )
         builder = IndexBuilder(shard_path, name="observations", fingerprint=fingerprint,
                                target_snapshot=unit.job.source_fingerprint, shard_id=ADVISORY_SHARD_ID)
         identities = {str(row.get("dependency_id")): _dependency_identity(unit.job.source_fingerprint, row).value
@@ -572,7 +794,11 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             external_input_selection=getattr(unit.job, "external_input_selection", None),
         )
         gaps.extend(_gap("", "sca_reachability_gap", detail) for detail in reachability_doc["gaps"])
-        reachability_path = unit.unit_root / "sca-reachability.json"
+        reachability_path = (
+            unit.job.output_file(SCA_REACHABILITY, "sca-reachability.json")
+            if hasattr(unit.job, "output_file")
+            else unit.unit_root / "sca-reachability.json"
+        )
         atomic_json(reachability_path, reachability_doc)
         reachability_artifact = _artifact(unit.job.run_root, reachability_path)
         unit.job.events.write(
@@ -602,7 +828,20 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                            }},
             parser_identity=PARSER_IDENTITY, normalizer_identity=NORMALIZER_IDENTITY,
             mapping_identity=MAPPING_IDENTITY)
-        path = unit.job.run_root / "data" / "indices" / "inventory" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+        path = (
+            unit.job.open_sqlite_output(DEPENDENCY_CONTEXT, f"{fingerprint}.sqlite")
+            if hasattr(unit.job, "open_sqlite_output")
+            else (
+                unit.job.run_root
+                / "data"
+                / "indices"
+                / "inventory"
+                / "attempts"
+                / unit.job.config.job_id
+                / unit.job.attempt_id
+                / f"{fingerprint}.sqlite"
+            )
+        )
         builder = IndexBuilder(path, name="inventory", fingerprint=fingerprint,
                                target_snapshot=unit.job.source_fingerprint,
                                shard_id="dependency-intelligence")
@@ -675,8 +914,18 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                                  path.relative_to(unit.job.run_root).as_posix(),
                                  {"job": JOB_ID, "unit": unit.unit_id},
                                  tuple(format_gap_reason(gap)[:4096] for gap in gaps), "dependency-intelligence")
-        manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / \
-                        f"dependency-intelligence-{unit.job.attempt_id}.json"
+        manifest_path = (
+            unit.job.output_dir(DEPENDENCY_AUXILIARY_IO)
+            / f"dependency-intelligence-{unit.job.attempt_id}.json"
+            if hasattr(unit.job, "output_dir")
+            else (
+                unit.job.run_root
+                / "data"
+                / "indices"
+                / "manifests"
+                / f"dependency-intelligence-{unit.job.attempt_id}.json"
+            )
+        )
         indexes = [identity]
         if advisory.get("index_identity"):
             raw = dict(advisory["index_identity"])
@@ -717,7 +966,11 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                     "sca_reachability": context.get("sca_reachability"),
                     "telemetry": context.get("telemetry"),
                     "security_findings": [], "scorecard_semantics": "review-context-and-red-team-seed-only"}
-        path = unit.unit_root / "dependency-intelligence-handoff.json"
+        path = (
+            unit.job.output_file(DEPENDENCY_HANDOFF, "dependency-intelligence-handoff.json")
+            if hasattr(unit.job, "output_file")
+            else unit.unit_root / "dependency-intelligence-handoff.json"
+        )
         atomic_json(path, document)
         return {"schema": document["schema"], "artifact": _artifact(unit.job.run_root, path),
                 "index_manifest": context["index_manifest"],
@@ -755,32 +1008,59 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
               "resolution.investigate_components")),
     )
     implementation = None
-    return Job(JOB_ID, "dependency_intelligence", UnitExecutor(units).execute,
-               input_validators=(_validate_config,), schema_identity=DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA,
-               implementation_identity=implementation, validation_identity=implementation,
-               units=units, datasets=DATASETS, contract=CONTRACT, external_input_identity=feed_input_identity)
+    return Job(
+        JOB_ID,
+        "dependency_intelligence",
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        input_validators=(_validate_config,),
+        schema_identity=DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+    )
 
 
 def load_accepted_dependency_intelligence(run_root: Path) -> Mapping[str, Any]:
-    handoff, sha = _accepted_job(Path(run_root), JOB_ID)
+    resolved_run = Path(run_root)
+    handoff, sha = _accepted_job(resolved_run, JOB_ID)
     output = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
-    artifact = output.get("artifact", {})
-    if not any(item.get("path") == artifact.get("path") and item.get("sha256") == artifact.get("sha256")
-               for item in handoff.get("artifacts", ()) if isinstance(item, Mapping)):
-        raise ValueError("dependency-intelligence publication is not bound to its accepted handoff")
-    document = json.loads(_safe_read(Path(run_root), artifact).decode())
+    artifact = output.get("artifact") if isinstance(output, Mapping) else None
+    if not isinstance(artifact, Mapping) or not artifact.get("path"):
+        resolved_docs = resolve_artifact_inputs(resolved_run, DEPENDENCY_HANDOFF)
+        if not resolved_docs:
+            raise ValueError("dependency-intelligence publication is unavailable")
+        artifact = _artifact(resolved_run, resolved_docs[0].path)
+    try:
+        member(handoff, artifact, run_root=resolved_run)
+    except ValueError as exc:
+        raise ValueError("dependency-intelligence publication is not bound to its accepted handoff") from exc
+    document = json.loads(_safe_read(resolved_run, artifact).decode("utf-8"))
     if document.get("schema") != DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA:
         raise ValueError("dependency-intelligence publication schema is unsupported")
-    manifest_identity = document.get("index_manifest", {})
-    if not any(item.get("path") == manifest_identity.get("path") and
-               item.get("sha256") == manifest_identity.get("sha256")
-               for item in handoff.get("artifacts", ()) if isinstance(item, Mapping)):
-        raise ValueError("dependency-intelligence index manifest is not bound to its accepted handoff")
-    load_verified_manifest(Path(run_root), Path(run_root) / document["index_manifest"]["path"],
-                           document["index_manifest"]["sha256"])
+    manifest_identity = document.get("index_manifest")
+    if isinstance(manifest_identity, Mapping) and manifest_identity.get("path"):
+        try:
+            member(handoff, manifest_identity, run_root=resolved_run)
+        except ValueError as exc:
+            raise ValueError("dependency-intelligence index manifest is not bound to its accepted handoff") from exc
+        load_verified_manifest(
+            resolved_run,
+            resolved_run / str(manifest_identity["path"]),
+            str(manifest_identity["sha256"]),
+        )
     if "sbom" in document:
-        validate_publication(Path(run_root), handoff, document)
+        validate_publication(resolved_run, handoff, document)
     return {**document, "handoff_sha256": sha}
 
 
-__all__ = ["JOB_ID", "TOPOLOGY", "build_job", "load_accepted_dependency_intelligence"]
+__all__ = [
+    "CONSUMES",
+    "DEPENDENCY_INTELLIGENCE_HANDOFF",
+    "JOB_ID",
+    "PRODUCES",
+    "TOPOLOGY",
+    "build_job",
+    "load_accepted_dependency_intelligence",
+]

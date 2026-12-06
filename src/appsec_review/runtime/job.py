@@ -1,19 +1,47 @@
+"""Job and JobContext contracts for the immutable directory pipeline."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+import json
+import os
 from pathlib import Path, PurePosixPath
-import re
-from types import MappingProxyType
-from typing import Any, Callable, Mapping, Protocol, TYPE_CHECKING
+import tempfile
+import threading
+from typing import TYPE_CHECKING, Any, Protocol
 
 from appsec_review.config import JobConfig, ToolCapabilityConfig
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
+from appsec_review.interchange import ProducerGap
 from appsec_review.observability import EventLog
-from appsec_review.runtime.datasets import DatasetDeclaration, validate_declarations
-from appsec_review.runtime.contracts import JobContract
+from appsec_review.runtime.artifacts import (
+    Artifact,
+    GapStreamWriter,
+    ResolvedInput,
+    artifact_output_dir,
+    completed_instances,
+    iter_instance_gaps,
+    resolve_artifact_inputs,
+    step_dir as resolve_step_dir,
+    validate_instance_name,
+    validate_job_id,
+)
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
+from appsec_review.storage import atomic_bytes, atomic_json
+from appsec_review.storage.atomic import timed_fsync
 
 if TYPE_CHECKING:
     from appsec_review.runtime.units import Unit
+
+
+def _validate_relative_filename(filename: str) -> PurePosixPath:
+    raw = str(filename).strip()
+    if not raw or "\\" in raw or ":" in raw:
+        raise ValueError(f"invalid artifact relative filename: {filename!r}")
+    pure = PurePosixPath(raw)
+    if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
+        raise ValueError(f"artifact filename escapes output directory: {filename!r}")
+    return pure
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,59 +59,255 @@ class JobContext:
     tools: ToolCapabilityConfig = ToolCapabilityConfig()
     target_root: Path | None = None
     source_fingerprint: str = "none"
+    evidence_target_snapshot: str | None = None
     input_manifest_path: Path | None = None
     input_manifest_sha256: str | None = None
     review_policy: ReviewPolicy = ReviewPolicy()
-    # Authenticated evidence identity, not permission to read a target checkout.
-    evidence_target_snapshot: str | None = None
-    upstream_handoffs: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
-    optional_prior_handoffs: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
-    contract: JobContract | None = None
-    external_input_selection: Mapping[str, Any] | None = None
     resolved_config_sha256: str | None = None
-    # Development input overrides resolved once when this attempt was claimed (claim
-    # ``development_input_overrides``); every step and task reads these exact snapshot bytes.
+    produces: tuple[Artifact, ...] = ()
+    consumes: tuple[Artifact, ...] = ()
     development_inputs: tuple[Mapping[str, Any], ...] = ()
+    _gap_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _gap_writers: dict[str, GapStreamWriter] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
-    def development_input(self, producer: str, output_kind: str, path: str) -> Mapping[str, Any] | None:
-        return next((record for record in self.development_inputs
-                     if (record["producer"], record["output_kind"], record["original"]["path"])
-                     == (producer, output_kind, path)), None)
+    def _require_produced(self, artifact: Artifact) -> None:
+        if not isinstance(artifact, Artifact):
+            raise TypeError(f"expected Artifact, got {type(artifact)!r}")
+        if self.produces and artifact not in self.produces:
+            raise ValueError(
+                f"{self.config.job_id} attempted to write undeclared artifact "
+                f"{artifact.job}.{artifact.name}"
+            )
+        if artifact.job != self.config.job_id:
+            raise ValueError(
+                f"{self.config.job_id} cannot write artifact owned by {artifact.job!r} ({artifact.name})"
+            )
 
-    def input_file(self, producer: str, output_kind: str, reference: Mapping[str, Any], *,
-                   prior: bool = False) -> InputFile:
-        """The single decision of which bytes this attempt reads for one declared upstream output.
+    def instance_attempt_dir(self, instance: str = "default") -> Path:
+        validate_instance_name(instance)
+        if instance == "default":
+            self.attempt_root.mkdir(parents=True, exist_ok=True)
+            return self.attempt_root
+        path = Path(self.run_root) / "jobs" / self.config.job_id / instance / self.attempt_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
 
-        Ordinary attempts read the producer's accepted artifact. An attempt whose claim resolved a
-        development override reads its replacement snapshot instead; the original reference is kept
-        alongside it, and the producer's file, receipt and hash are never touched.
-        """
-        from appsec_review.storage import file_sha256
-        from appsec_review.storage.shared import safe_path
-        original = {key: reference[key] for key in ("path", "sha256", "size_bytes") if key in reference}
-        record = None if prior else self.development_input(producer, output_kind, str(reference.get("path")))
-        if record is None:
-            return InputFile(safe_path(self.run_root, str(reference.get("path", ""))), original, original, False)
-        if record["original"]["sha256"] != reference.get("sha256"):
-            raise ValueError(f"development override was resolved for other {producer} bytes: {reference.get('path')}")
-        replacement = record["replacement"]
-        # Claims only carry run-owned snapshots; a repository working copy is the pre-dispatch check.
-        base = self.run_root if replacement["root"] == "run" else self.repository_root
-        path = safe_path(base, replacement["path"])
-        if not path.is_file() or file_sha256(path) != replacement["sha256"]:
-            raise ValueError(f"development replacement changed after it was resolved: {replacement['path']}")
-        identity = {"path": replacement["path"], "sha256": replacement["sha256"],
-                    "size_bytes": replacement["size_bytes"]}
-        return InputFile(path, identity, original, True)
+    def step_dir(self, task: str, step: str, *, instance: str = "default") -> Path:
+        return resolve_step_dir(self.instance_attempt_dir(instance), task, step)
 
+    def output_dir(self, artifact: Artifact, *, instance: str = "default") -> Path:
+        self._require_produced(artifact)
+        return artifact_output_dir(self.instance_attempt_dir(instance), artifact)
 
-@dataclass(frozen=True, slots=True)
-class InputFile:
-    """The file a reader opens and the identity its bytes must have, with the original reference."""
-    path: Path
-    identity: Mapping[str, Any]
-    original: Mapping[str, Any]
-    replaced: bool
+    def output_file(self, artifact: Artifact, filename: str, *, instance: str = "default") -> Path:
+        out_root = self.output_dir(artifact, instance=instance)
+        rel = _validate_relative_filename(filename)
+        destination = out_root.joinpath(*rel.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        return destination
+
+    def write_bytes(
+        self,
+        artifact: Artifact,
+        filename: str,
+        payload: bytes,
+        *,
+        instance: str = "default",
+    ) -> Path:
+        destination = self.output_file(artifact, filename, instance=instance)
+        atomic_bytes(destination, payload)
+        return destination
+
+    def write_text(
+        self,
+        artifact: Artifact,
+        filename: str,
+        text: str,
+        *,
+        instance: str = "default",
+    ) -> Path:
+        return self.write_bytes(artifact, filename, text.encode("utf-8"), instance=instance)
+
+    def write_json(
+        self,
+        artifact: Artifact,
+        filename: str,
+        payload: Any,
+        *,
+        instance: str = "default",
+    ) -> Path:
+        destination = self.output_file(artifact, filename, instance=instance)
+        atomic_json(destination, payload)
+        return destination
+
+    def write_jsonl(
+        self,
+        artifact: Artifact,
+        filename: str,
+        records: Iterable[Mapping[str, Any]],
+        *,
+        instance: str = "default",
+    ) -> Path:
+        destination = self.output_file(artifact, filename, instance=instance)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                for record in records:
+                    line = json.dumps(dict(record), sort_keys=True, separators=(",", ":")) + "\n"
+                    stream.write(line.encode("utf-8"))
+                stream.flush()
+                timed_fsync(stream.fileno())
+            os.replace(tmp_path, destination)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+        return destination
+
+    def open_sqlite_output(
+        self,
+        artifact: Artifact,
+        filename: str = "index.sqlite",
+        *,
+        instance: str = "default",
+    ) -> Path:
+        self._require_produced(artifact)
+        if artifact.kind != "sqlite":
+            raise ValueError(
+                f"open_sqlite_output requires Artifact(kind='sqlite'), got kind={artifact.kind!r}"
+            )
+        return self.output_file(artifact, filename, instance=instance)
+
+    def record_gap(
+        self,
+        gap: ProducerGap | Mapping[str, Any] | str,
+        *,
+        instance: str = "default",
+        unit_id: str = "job.execute",
+        scope_id: str | None = None,
+        code: str = "producer_reported_gap",
+        category: str = "tool_unavailable",
+        retryable: bool = False,
+        classification: str | None = None,
+    ) -> ProducerGap:
+        """Stream one validated ``producer-gap/1`` record to ``<instance>/<attempt>/gaps.jsonl``."""
+        del category, classification
+        inst_dir = self.instance_attempt_dir(instance)
+        with self._gap_lock:
+            writer = self._gap_writers.get(instance)
+            if writer is None:
+                writer = GapStreamWriter(inst_dir / "gaps.jsonl", job_id=self.config.job_id)
+                self._gap_writers[instance] = writer
+            return writer.write(
+                gap,
+                unit_id=unit_id,
+                scope_id=scope_id,
+                code=code,
+                retryable=retryable,
+            )
+
+    def close_gap_streams(self) -> None:
+        """Flush and fsync all buffered ``gaps.jsonl`` streams for this attempt."""
+        with self._gap_lock:
+            for writer in self._gap_writers.values():
+                writer.close()
+            self._gap_writers.clear()
+
+    def _require_consumed(self, artifact: Artifact) -> None:
+        if not isinstance(artifact, Artifact):
+            raise TypeError(f"expected Artifact, got {type(artifact)!r}")
+        if self.consumes and artifact not in self.consumes:
+            raise ValueError(
+                f"{self.config.job_id} attempted to read undeclared upstream artifact "
+                f"{artifact.job}.{artifact.name}"
+            )
+
+    def _development_override_inputs(self, artifact: Artifact) -> list[ResolvedInput] | None:
+        for item in self.development_inputs:
+            if item.get("upstream_job") == artifact.job and (
+                item.get("artifact") in {None, artifact.name}
+            ):
+                source = Path(str(item["source_path"]))
+                if source.is_dir() and artifact.kind == "dir":
+                    return [ResolvedInput(artifact=artifact, instance="dev", path=source, relative_path=".")]
+                if source.is_dir():
+                    matched = sorted(p for p in source.glob(artifact.pattern) if p.is_file())
+                    return [
+                        ResolvedInput(
+                            artifact=artifact,
+                            instance="dev",
+                            path=p,
+                            relative_path=p.relative_to(source).as_posix(),
+                        )
+                        for p in matched
+                    ]
+                if source.is_file():
+                    return [
+                        ResolvedInput(
+                            artifact=artifact,
+                            instance="dev",
+                            path=source,
+                            relative_path=source.name,
+                        )
+                    ]
+        return None
+
+    def inputs(self, artifact: Artifact) -> list[ResolvedInput]:
+        self._require_consumed(artifact)
+        override = self._development_override_inputs(artifact)
+        if override is not None:
+            return override
+        return resolve_artifact_inputs(self.run_root, artifact)
+
+    def require_inputs(self, artifact: Artifact) -> list[ResolvedInput]:
+        resolved = self.inputs(artifact)
+        if not resolved and not artifact.optional:
+            raise FileNotFoundError(
+                f"{self.config.job_id} required upstream artifact "
+                f"{artifact.job}.{artifact.name}, but 0 files/directories matched"
+            )
+        return resolved
+
+    def read_json_inputs(self, artifact: Artifact) -> list[tuple[str, Any]]:
+        return [(item.instance, item.read_json()) for item in self.inputs(artifact)]
+
+    def read_first_json(self, artifact: Artifact) -> Any | None:
+        items = self.inputs(artifact)
+        if not items:
+            return None
+        return items[0].read_json()
+
+    def iter_jsonl_inputs(self, artifact: Artifact) -> Iterator[tuple[str, dict[str, Any]]]:
+        for item in self.inputs(artifact):
+            for record in item.iter_jsonl():
+                yield item.instance, record
+
+    def sqlite_inputs(self, artifact: Artifact) -> list[ResolvedInput]:
+        return self.inputs(artifact)
+
+    def dir_inputs(self, artifact: Artifact) -> list[ResolvedInput]:
+        return self.inputs(artifact)
+
+    def upstream_statuses(self, job_id: str) -> dict[str, dict[str, Any]]:
+        validate_job_id(job_id)
+        if self.consumes and all(a.job != job_id for a in self.consumes):
+            raise ValueError(f"{self.config.job_id} does not declare any Artifact from {job_id!r}")
+        return {
+            inst_name: status
+            for inst_name, _attempt_dir, status in completed_instances(self.run_root, job_id)
+        }
+
+    def iter_upstream_gaps(self, job_id: str) -> Iterator[tuple[str, ProducerGap]]:
+        validate_job_id(job_id)
+        if self.consumes and all(a.job != job_id for a in self.consumes):
+            raise ValueError(f"{self.config.job_id} does not declare any Artifact from {job_id!r}")
+        for inst_name, _attempt_dir, _status in completed_instances(self.run_root, job_id):
+            curr = Path(self.run_root) / "jobs" / job_id / inst_name / "current"
+            if curr.exists():
+                for record in iter_instance_gaps(curr):
+                    yield inst_name, record
 
 
 class JobHandler(Protocol):
@@ -96,176 +320,86 @@ class JobValidator(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class Job:
-    """A lifecycle assembled from one handler and explicit validator lists."""
-
     job_id: str
     name: str
     handler: JobHandler
+    produces: tuple[Artifact, ...] = ()
+    consumes: tuple[Artifact, ...] = ()
+    schedule_after: tuple[str, ...] = ()
+    dispatch: DispatchClass = DispatchClass.REVIEW_GRAPH
+    target_access: TargetAccess = TargetAccess.CHECKOUT
+    always_execute: bool = False
+    propagate_handoff: bool = True
+    strict_gaps: bool = True
     input_validators: tuple[JobValidator, ...] = ()
     output_validators: tuple[JobValidator, ...] = ()
     schema_identity: str = "appsec-review/job-result/1"
     implementation_identity: str | None = None
     validation_identity: str | None = None
-    # Legacy callbacks are not invoked; release manifests are computed at build time.
     runtime_identity: Callable[[Path], str] | None = None
     units: tuple["Unit", ...] = ()
     result_transform: Callable[[JobContext, Mapping[str, Any]], Mapping[str, Any]] | None = None
     worker_lookup: Callable[[str, str], int] | None = None
-    # Cheap deterministic identity of job inputs the target fingerprint does not cover, such as
-    # version-control history. Recorded in the handoff and re-probed by resume planning.
     input_identity: Callable[[Path | None], str] | None = None
-    # Source discovery may also need the accepted, bounded catalog of this run.
     run_input_identity: Callable[[Path | None, Path], str] | None = None
-    # A closed external-input-selection/1 document, frozen with its hash before execution.
     external_input_identity: Callable[[Path | None, Path, Path], str] | None = None
-    # Publication contract: every output kind this job may emit, and the accepted upstream jobs
-    # whose handoffs it reads. The dataset audit compares both with what a run actually produced.
-    datasets: tuple[DatasetDeclaration, ...] = ()
-    consumes: tuple[str, ...] = ()
-    # When set, every gap a unit reports must be a producer-gap/1 record (interchange.producer_gap);
-    # free text and ad-hoc records are rejected before the result is written. Jobs opt in as they
-    # migrate; tests/test_gap_contract.py keeps the list of jobs still allowed free-text gaps.
-    strict_gaps: bool = False
-    # Live readiness gates must execute for every graph dispatch, even when the application run
-    # can otherwise reuse accepted work.  A non-propagating gate orders downstream jobs without
-    # becoming part of their immutable input identity.
-    always_execute: bool = False
-    propagate_handoff: bool = True
-    contract: JobContract | None = None
 
     def __post_init__(self) -> None:
-        validate_declarations(self.job_id, self.datasets)
-        if self.contract is not None:
-            self.contract.validate(self.job_id)
-            if self.consumes and self.consumes != self.contract.consumes:
-                raise ValueError(f"legacy consumes differs from typed contract: {self.job_id}")
-            object.__setattr__(self, "consumes", self.contract.consumes)
-            object.__setattr__(self, "always_execute", self.contract.always_execute)
-            object.__setattr__(self, "propagate_handoff", self.contract.propagate_handoff)
-            if (any(item.channel.value != "handoff" for item in self.contract.inputs)
-                    and not self.always_execute and self.external_input_identity is None
-                    and self.run_input_identity is None and self.input_identity is None):
-                raise ValueError(f"external inputs require an identity probe or fresh execution: {self.job_id}")
-        if self.job_id in self.consumes or len(self.consumes) != len(set(self.consumes)):
-            raise ValueError(f"job consumes itself or repeats an upstream job: {self.job_id}")
+        validate_job_artifacts(self)
+        if sum(
+            item is not None
+            for item in (self.input_identity, self.run_input_identity, self.external_input_identity)
+        ) > 1:
+            raise ValueError(f"job defines multiple input_identity probes: {self.job_id}")
 
-    def probe_input_identity(self, target_root: Path | None, run_root: Path | None = None, *,
-                             repository_root: Path | None = None) -> str | None:
-        return self.bind_input_identity(target_root, run_root, repository_root=repository_root)[0]
+    @property
+    def upstream_jobs(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(artifact.job for artifact in self.consumes))
 
-    def bind_input_identity(self, target_root: Path | None, run_root: Path | None = None, *,
-                            repository_root: Path | None = None
-                            ) -> tuple[str | None, Mapping[str, Any] | None]:
-        """Probe once so the reuse identity and admitted external selections cannot diverge."""
-        identity = (self.run_input_identity(target_root, run_root)
-                    if self.run_input_identity is not None and run_root is not None else
-                    self.input_identity(target_root) if self.input_identity is not None else None)
-        if self.external_input_identity is not None:
-            if run_root is None or repository_root is None:
-                raise ValueError("external input identity requires the bound run and repository")
-            import json
-            from appsec_review.runtime.inputs import read_external_selection
-            from appsec_review.storage.atomic import canonical_json_sha256
-            selected = read_external_selection(json.loads(
-                self.external_input_identity(target_root, run_root, repository_root)), self.contract)
-            return canonical_json_sha256({
-                "schema": "appsec-review/job-external-inputs/1", "source": identity,
-                "external": selected}), selected
-        return identity, None
+    @property
+    def consumed_jobs(self) -> tuple[str, ...]:
+        return self.upstream_jobs
+
+    @property
+    def all_dependencies(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.schedule_after, *self.upstream_jobs)))
 
     def configured_workers(self, step_id: str, task_id: str) -> int:
         return self.worker_lookup(step_id, task_id) if self.worker_lookup is not None else 1
 
-    def resolve_development_inputs(self, context: JobContext, *,
-                                   snapshot: bool = True) -> tuple[dict[str, Any], ...]:
-        """Resolve this job's development input overrides once, for one fresh whole-job attempt.
+    def identities(
+        self,
+        repository_root: Path,
+        releases: ComponentReleases | None = None,
+    ) -> Mapping[str, str]:
+        from appsec_review.runtime.release import identities
 
-        Each override must name an artifact of a declared, supplied handoff input. A differing hash
-        is the point of the override and is recorded, not rejected. With ``snapshot`` the edited copy
-        is streamed once into the attempt; ``snapshot=False`` describes the working copy for the
-        pre-dispatch lookup check and writes nothing.
-        """
-        development = context.config.development
-        if development is None:
-            return ()
-        if self.contract is None:
-            raise ValueError(f"development input overrides require a typed input contract: {self.job_id}")
-        from appsec_review.indexing.inventory import compile_glob
-        from appsec_review.retrieval.core import _accepted_handoff
-        from appsec_review.runtime.contracts import InputChannel
-        from appsec_review.runtime.inputs import producer_contract
-        from appsec_review.storage import file_sha256
-        from appsec_review.storage.shared import safe_path
-        records = []
-        for index, item in enumerate(development.input_overrides):
-            requirement = next((value for value in self.contract.inputs
-                                if value.channel is InputChannel.HANDOFF and value.producer == item.producer
-                                and value.output_kind == item.output_kind), None)
-            if requirement is None:
-                raise ValueError(f"development override names an undeclared input of {self.job_id}: "
-                                 f"{item.producer}/{item.output_kind}")
-            digest = context.upstream_handoffs.get(item.producer)
-            if digest is None:
-                raise ValueError(f"development override producer is not supplied to this attempt: {item.producer}")
-            handoff, _ = _accepted_handoff(context.run_root, item.producer, digest)
-            declaration = next((value for value in producer_contract(context.run_root, handoff)
-                                if value.output_kind == item.output_kind), None)
-            declared = [ref for ref in handoff["artifacts"] if declaration is not None
-                        and any(compile_glob(pattern).fullmatch(ref["path"]) for pattern in declaration.artifacts)]
-            original = next((ref for ref in declared if ref["path"] == item.artifact), None)
-            if original is None:
-                raise ValueError(
-                    f"development override artifact is not a declared {item.producer}/{item.output_kind} "
-                    f"output of the supplied handoff: {item.artifact}; declared: "
-                    + (", ".join(sorted(ref["path"] for ref in declared)[:20]) or "none"))
-            source = safe_path(context.repository_root, item.replacement)
-            if not source.is_file():
-                raise ValueError(f"development replacement is missing: {item.replacement}")
-            if snapshot:
-                name = re.sub(r"[^A-Za-z0-9._-]", "_", PurePosixPath(item.artifact).name)
-                relative = (context.attempt_root.relative_to(context.run_root).as_posix()
-                            + f"/inputs/development/{index:02d}-{name}")
-                replacement = {"root": "run", **_snapshot_copy(context.run_root, relative, source)}
-            else:
-                replacement = {"root": "repository", "path": item.replacement,
-                               "sha256": file_sha256(source), "size_bytes": source.stat().st_size}
-            records.append({
-                "producer": item.producer, "output_kind": item.output_kind, "schema": requirement.schema,
-                "producer_handoff_sha256": digest,
-                "original": {key: original[key] for key in ("path", "sha256", "size_bytes")},
-                "source": item.replacement, "replacement": replacement,
-            })
-        return tuple(records)
+        return identities(
+            self.job_id,
+            self.schema_identity,
+            repository_root,
+            releases.values if releases is not None else {},
+        )
 
-    def development_reuse_reasons(self, config: JobConfig, repository_root: Path,
-                                  claim: Mapping[str, Any]) -> list[str]:
-        """Why an accepted attempt cannot stand for the current development setting.
-
-        A development result never stands in for an ordinary one (or the reverse), and an edited
-        copy that changed since the accepted attempt requires a fresh whole-job attempt.
-        """
-        from appsec_review.storage import file_sha256
-        from appsec_review.storage.shared import safe_path
-        recorded = sorted((item["producer"], item["output_kind"], item["original"]["path"], item["source"],
-                           item["replacement"]["sha256"])
-                          for item in claim.get("development_input_overrides", ()))
-        if config.development is None:
-            return ["accepted attempt read development input overrides"] if recorded else []
-        current = []
-        for item in config.development.input_overrides:
-            source = safe_path(repository_root, item.replacement)
-            if not source.is_file():
-                return [f"development replacement is missing: {item.replacement}"]
-            current.append((item.producer, item.output_kind, item.artifact, item.replacement, file_sha256(source)))
-        return [] if sorted(current) == recorded else ["development input overrides or their edited copies changed"]
+    def probe_input_identity(
+        self,
+        target_root: Path | None,
+        run_root: Path | None = None,
+        *,
+        repository_root: Path | None = None,
+    ) -> str | None:
+        if self.external_input_identity is not None:
+            if run_root is None or repository_root is None:
+                raise ValueError(f"external_input_identity requires run_root and repository_root: {self.job_id}")
+            return self.external_input_identity(target_root, run_root, repository_root)
+        if self.run_input_identity is not None and run_root is not None:
+            return self.run_input_identity(target_root, run_root)
+        if self.input_identity is not None:
+            return self.input_identity(target_root)
+        return None
 
     def finalize_result(self, context: JobContext, result: Mapping[str, Any]) -> Mapping[str, Any]:
         return self.result_transform(context, result) if self.result_transform is not None else result
-
-    def identities(self, repository_root: Path, releases: ComponentReleases | None = None) -> Mapping[str, str]:
-        from appsec_review.runtime.release import identities
-        return identities(self.job_id, self.schema_identity, repository_root,
-                          releases.values if releases is not None else {})
 
     def execute(self, context: JobContext) -> Mapping[str, Any]:
         for validator in self.input_validators:
@@ -274,26 +408,3 @@ class Job:
         for validator in self.output_validators:
             validator(context, result)
         return result
-
-
-def _snapshot_copy(run_root: Path, relative: str, source: Path) -> dict[str, Any]:
-    """Stream ``source`` once into a new run-owned file; the recorded hash is of the copied bytes."""
-    import hashlib
-    import os
-    import tempfile
-    from appsec_review.storage.shared import reference, safe_path
-    path = safe_path(run_root, relative)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256()
-    descriptor, temporary = tempfile.mkstemp(prefix=".snapshot-", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as target, source.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-                target.write(chunk)
-            target.flush()
-            os.fsync(target.fileno())
-        os.link(temporary, path)
-    finally:
-        os.unlink(temporary)
-    return reference(run_root, path, expected_sha256=digest.hexdigest())

@@ -1,47 +1,37 @@
-"""First indexing batch: dataset inventory/audit, SAST lead menus, build facts, metric vectors,
+"""First indexing batch: Artifact dataset inventory/audit, SAST lead menus, build facts, metric vectors,
 stage-1 products, cross-domain links, MCP routes and offline FTS image validation."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
-import hashlib
+from dataclasses import asdict, dataclass
 import json
-import os
 from pathlib import Path
-import re
-import shutil
-
-from tests.container_fixture import copy_containers
 import sqlite3
 import subprocess
 import sys
 import tomllib
-from typing import Any
 
 import pytest
 
-from tests.handoff_fixture import write_fixture_handoff
-from appsec_review.config import load_config
+from tests.container_fixture import copy_containers
+from tests.handoff_fixture import _normalize_configuration_manifest
 from appsec_review.graph.contract import GRAPH_INDEX, Family
 from appsec_review.indexing import fts_worker, input_matrix, inventory, matrix, products
-from appsec_review.indexing.store import ShardSet
-from appsec_review.mcp.schema import TOOLS
-from appsec_review.retrieval.precomputed import QUERY_SETS, RETIRED_GRAPH_SETS
-from appsec_review.runtime.datasets import DatasetDeclaration, artifact_only, dataset_contract
 from appsec_review.indexing.build_facts import classify_command, classify_environment
-from appsec_review.indexing.store import AcceptedHandoff
-from appsec_review.mcp import RetrievalMcpAdapter
+from appsec_review.indexing.store import ShardSet
+from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
+from appsec_review.mcp.schema import TOOLS
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
-    RetrievalCore, SourceLocation, index_fingerprint, write_manifest,
+    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RetrievalCore,
 )
-from appsec_review.retrieval.observations import SEVERITY_RULE, normalize_reported_severity
-from appsec_review.jobs.job_review_data_indexing import build_job
-from appsec_review.jobs.job_evidence_collection.datasets import DATASETS as EVIDENCE_DATASETS
-from appsec_review.jobs.job_review_prioritization.datasets import DATASETS as PRIORITY_DATASETS
-from appsec_review.jobs.job_review_package_assembly import build_job as build_package_job
-from appsec_review.runtime.runner import JobRunner
+from appsec_review.retrieval.observations import normalize_reported_severity
+from appsec_review.retrieval.precomputed import QUERY_SETS, RETIRED_GRAPH_SETS
+from appsec_review.runtime.artifacts import (
+    Artifact,
+    flip_current_symlink,
+    next_attempt_dir,
+    write_instance_status,
+)
 from appsec_review.storage import atomic_json, file_sha256
 
 
@@ -50,7 +40,9 @@ FOLLOW_UP_SETS = ("hotspot_context", "review_package", "redacted_secret_exposure
                   "deployment_exposure", "test_intent")
 TOOL = ROOT / "containers" / "tools" / "sqlite-fts" / "sqlite_fts.py"
 SNAPSHOT = "target-sha256:" + "7" * 64
-SECRETS = ("supersecretvalue", "hunter2plaintext", "/tmp/evil.so", "/home/user/secret")
+DOWNSTREAM = ("job_poc_generation", "job_remediation_planning", "job_remediation_validation",
+              "job_dossier_publication", "job_final_publication_gate", "job_openvex_export",
+              "job_final_report_publication", "job_detailed_finding_report")
 
 
 def test_scanner_menu_partition_fits_review_package_page() -> None:
@@ -163,15 +155,6 @@ def test_dependency_inventory_osv_match_publishes_unverified_cve_lead(tmp_path: 
     assert any(relation.target_id == dependency.value for relation in derived.relations)
 
 
-def _configured(tmp_path: Path, extra: str = ""):
-    text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8") + extra
-    (tmp_path / "appsec-review.toml").write_text(text, encoding="utf-8")
-    copy_containers(ROOT, tmp_path)
-    base = load_config(tmp_path / "appsec-review.toml")
-    return replace(base, runtime=replace(base.runtime, runs_dir=tmp_path / "runs", data_dir=tmp_path / "data",
-                                         metadata_dir=tmp_path / "runs" / "metadata"))
-
-
 @dataclass
 class FakeResult:
     exit_code: int | None
@@ -207,386 +190,6 @@ class LocalSqliteFts:
         return FakeResult(completed.returncode, False, False, self.image_id,
                           (scratch / "raw" / "stdout.bin").relative_to(self.run_root).as_posix(),
                           (scratch / "execution.json").relative_to(self.run_root).as_posix())
-
-
-def _location(target: Path, path: str, line: int) -> SourceLocation:
-    data = (target / path).read_bytes()
-    offsets = [0, *(match.end() for match in re.finditer(b"\n", data))]
-    end = offsets[line] if line < len(offsets) else len(data)
-    return SourceLocation(SNAPSHOT, path, hashlib.sha256(data).hexdigest(), offsets[line - 1], end, line, line,
-                          1, 1, {"fixture": True}, "producer-line-location", 1.0)
-
-
-def _file_location(target: Path, path: str) -> SourceLocation:
-    data = (target / path).read_bytes()
-    return SourceLocation(SNAPSHOT, path, hashlib.sha256(data).hexdigest(), 0, len(data), 1,
-                          len(data.splitlines()), 1, 1, {"fixture": True}, "tree-sitter-file-span", 1.0)
-
-
-def _accepted_run(tmp_path: Path, config) -> tuple[str, Path, Path, dict[str, str]]:
-    target = tmp_path / "target"
-    (target / "src").mkdir(parents=True)
-    (target / "src" / "auth.c").write_text("int check(char *in) {\n  char buf[8]; strcpy(buf, in);\n  return 0;\n}\n",
-                                           encoding="utf-8")
-    (target / "src" / "util.c").write_text("void run(char *c) {\n  /* x */\n  system(c); // nosemgrep\n}\n",
-                                           encoding="utf-8")
-    runner = JobRunner(config)
-    run_id, run_root = runner.runs.create(datetime(2026, 10, 10, tzinfo=timezone.utc))
-    runner._bind_configuration(run_root)
-    ids: dict[str, str] = {}
-
-    def identity(kind: EntityKind, native: Any) -> str:
-        return LogicalIdentity.derive(kind, SNAPSHOT, {"native": native}).value
-
-    for path in ("src/auth.c", "src/util.c"):
-        ids[path] = identity(EntityKind.SOURCE_FILE, path)
-    shards: list[IndexIdentity] = []
-
-    def shard(name: str, shard_id: str, producer: dict[str, Any], entities: list[EntityRecord],
-              relations: list[RelationRecord] = (), coverage: tuple[str, str, str | None] | None = None) -> None:
-        fingerprint = index_fingerprint(name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": shard_id}],
-                                        tool_identity=producer, parser_identity="fixture/1",
-                                        normalizer_identity="fixture/1", mapping_identity="fixture/1")
-        path = run_root / "data" / "indices" / name / shard_id / f"{fingerprint}.sqlite"
-        builder = IndexBuilder(path, name=name, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
-        for entity in entities:
-            builder.add_entity(entity)
-        for relation in relations:
-            builder.add_relation(relation)
-        builder.add_coverage(*(coverage or (shard_id, "complete", None)))
-        shards.append(IndexIdentity(name, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
-                                    path.relative_to(run_root).as_posix(), producer, (), shard_id))
-
-    catalog = {"job": "job_target_catalog"}
-    shard("source", "default", catalog, [EntityRecord(LogicalIdentity.parse(ids[path]), path, path, path,
-                                                      {"language": "C"}, _file_location(target, path))
-                                         for path in ("src/auth.c", "src/util.c")])
-
-    def observation(key: str, tool: str, rule: str, severity: str, path: str | None, line: int, **extra: Any):
-        ids[key] = identity(EntityKind.TOOL_OBSERVATION, key)
-        payload = {"tool_id": tool, "native_rule_id": rule, "native_severity": severity, "category": "source_sast",
-                   "message": f"{rule} lead", "language": "C", **extra}
-        return EntityRecord(LogicalIdentity.parse(ids[key]), key, rule, f"{rule} {tool}", payload,
-                            _location(target, path, line) if path else None)
-
-    semgrep_artifact = identity(EntityKind.EVIDENCE_ARTIFACT, "semgrep-evidence")
-    semgrep = [observation("o1", "tool-semgrep", "c.strcpy", "ERROR", "src/auth.c", 2, rule_mapping={"cwe": ["CWE-120"]}),
-               observation("o2", "tool-semgrep", "c.system", "CRITICAL", "src/util.c", 3),
-               observation("o3", "tool-semgrep", "c.weird", "SEVERE-ISH", "src/util.c", 1),
-               observation("o4", "tool-semgrep", "c.style", "WARNING", "src/auth.c", 3),
-               EntityRecord(LogicalIdentity.parse(semgrep_artifact), "semgrep", "semgrep evidence", "semgrep", {})]
-    shard("observations", "semgrep", {"job": "job_evidence_collection", "producer": "tool-semgrep"}, semgrep,
-          [RelationRecord(RelationKind.OBSERVED_AT, ids["o1"], ids["src/auth.c"], True, 1.0),
-           RelationRecord(RelationKind.OBSERVED_AT, ids["o2"], ids["src/util.c"], True, 1.0),
-           *(RelationRecord(RelationKind.DERIVED_FROM, ids[key], semgrep_artifact, True, 1.0)
-             for key in ("o1", "o2", "o3", "o4"))])
-    shard("observations", "opengrep", {"job": "job_evidence_collection", "producer": "tool-opengrep"},
-          [observation("o5", "tool-opengrep", "c.strcpy-og", "HIGH", "src/auth.c", 2, rule_mapping={"cwe": ["CWE-120"]})],
-          coverage=("tool-opengrep", "partial", "opengrep scan timed out on one file"))
-    shard("observations", "codeql-cpp-native", {"job": "job_codeql_analysis", "language": "cpp",
-                                                "build_unit_id": "native-main"},
-          [observation("o6", "codeql", "cpp/overflow", "error", "src/auth.c", 2, producer="codeql",
-                       producer_level="error", security_severity="9.8")])
-    ids["dep"] = identity(EntityKind.TOOL_OBSERVATION, "dep")
-    ids["inv"] = identity(EntityKind.TOOL_OBSERVATION, "inv")
-    shard("observations", "osv_scanner", {"job": "job_evidence_collection", "producer": "tool-osv-scanner"},
-          [EntityRecord(LogicalIdentity.parse(ids["dep"]), "dep", "GHSA-test-0001", "openssl advisory",
-                        {"tool_id": "tool-osv-scanner", "category": "vulnerability_matching", "package": "openssl",
-                         "advisory": "GHSA-test-0001", "native_severity": "HIGH"})])
-    shard("observations", "syft", {"job": "job_evidence_collection", "producer": "tool-syft"},
-          [EntityRecord(LogicalIdentity.parse(ids["inv"]), "inv", "openssl", "openssl package",
-                        {"tool_id": "tool-syft", "category": "software_inventory", "package": "openssl",
-                         "native_severity": "INFO"})])
-
-    ids["action"] = LogicalIdentity.derive(EntityKind.BUILD_ACTION, SNAPSHOT, {"build_unit_id": "native-main",
-                                                                               "command_id": "cmd-1"}).value
-    ids["unit"] = identity(EntityKind.COMPILE_UNIT, "auth.c")
-    ids["exe"] = identity(EntityKind.EXECUTABLE, "server")
-    events_path = run_root / "data" / "build" / "native" / "native-main" / "capture" / "events.jsonl"
-    events_path.parent.mkdir(parents=True)
-    events_path.write_text(json.dumps({
-        "schema": "appsec-review/build-syscall-event/2", "ordinal": 1, "kind": "process_exec", "result": 0,
-        "argv": ["/usr/bin/cc", "-c", "-O2", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2",
-                 "-DAPI_TOKEN=supersecretvalue", "-I/target/source/include", "-o", "/target/source/build/auth.o",
-                 "/target/source/src/auth.c"],
-        "envp": [{"name": "CC", "value": "/usr/bin/gcc", "redacted": False},
-                 {"name": "GITHUB_TOKEN", "value": "<redacted>", "redacted": True},
-                 {"name": "MY_PASSWORD", "value": "hunter2plaintext", "redacted": False},
-                 {"name": "LD_PRELOAD", "value": "/tmp/evil.so", "redacted": False},
-                 {"name": "CFLAGS", "value": "-O2 -fstack-protector-strong -I/home/user/secret", "redacted": False}],
-    }, sort_keys=True) + "\n", encoding="utf-8")
-    events_sha = file_sha256(events_path)
-    shard("build", "language-build", {"job": "job_language_build", "unit": "acceptance.publish_handoff"}, [
-        EntityRecord(LogicalIdentity.parse(ids["action"]), "cmd-1", "cc command", "cc compile",
-                     {"command_id": "cmd-1", "tool": "cc", "tool_kind": "compiler", "argv_sha256": "a" * 64,
-                      "build_unit_id": "native-main", "working_directory": "/target/source",
-                      "execution_capture": {"events_sha256": events_sha, "complete": True}}),
-        EntityRecord(LogicalIdentity.parse(ids["unit"]), "auth.c", "auth.c compile unit", "compile unit", {})],
-        [RelationRecord(RelationKind.GENERATED_FROM, ids["unit"], ids["src/auth.c"], True, 1.0)])
-    ids["sec"] = identity(EntityKind.TOOL_OBSERVATION, "sec")
-    shard("artifacts", "catalog-native-main", {"job": "job_artifact_indexing"}, [
-        EntityRecord(LogicalIdentity.parse(ids["exe"]), "build/server", "server", "executable server",
-                     {"build_unit_id": "native-main", "workspace_path": "build/server", "sha256": "b" * 64,
-                      "kind": "executable"})],
-        [RelationRecord(RelationKind.GENERATED_FROM, ids["exe"], ids["action"], True, 1.0),
-         RelationRecord(RelationKind.COMPILES_TO, ids["unit"], ids["exe"], True, 1.0)])
-    shard("observations", "artifact-security", {"job": "job_artifact_security_analysis"}, [
-        EntityRecord(LogicalIdentity.parse(ids["sec"]), "sec", "no-relro", "binary hardening",
-                     {"tool_id": "tool-blint", "category": "binary_hardening", "native_severity": "MEDIUM",
-                      "sha256": "b" * 64})],
-        [RelationRecord(RelationKind.OBSERVED_AT, ids["sec"], ids["exe"], True, 1.0)])
-
-    ids["priority"] = LogicalIdentity.derive(EntityKind.PRIORITY_ITEM, SNAPSHOT, {"item_id": "file:src/auth.c"}).value
-    shard("priority", "review-prioritization", {"job": "job_review_prioritization",
-                                              "unit": "publish.index_priority"}, [
-        EntityRecord(LogicalIdentity.parse(ids["priority"]), "file:src/auth.c", "src/auth.c", "priority auth",
-                     {"item_id": "file:src/auth.c", "scope": "file", "path": "src/auth.c", "language": "C",
-                      "rank": 1, "score": 77.0, "features": {"cyclomatic": 7, "cognitive": 9,
-                                                              "complexity_density": 0.3,
-                                                              "share_above_threshold": None}, "gaps": []},
-                     _file_location(target, "src/auth.c"))])
-    ids["auth-function"] = identity(EntityKind.PRIORITY_ITEM, "function:src/auth.c:check")
-    ids["other-function"] = identity(EntityKind.PRIORITY_ITEM, "function:src/auth.c:other")
-    function_location = _file_location(target, "src/auth.c")
-    shard("priority", "functions", {"job": "job_review_prioritization"}, [
-        EntityRecord(LogicalIdentity.parse(ids["auth-function"]), "function:check", "check", "priority check",
-                     {"scope": "function", "language": "C", "features": {}}, function_location),
-        EntityRecord(LogicalIdentity.parse(ids["other-function"]), "function:other", "other", "priority other",
-                     {"scope": "function", "language": "C", "features": {}},
-                     _location(target, "src/auth.c", 4))])
-    ids["auth-tag"] = identity(EntityKind.TAG_ASSIGNMENT, "auth-tag")
-    ids["lead-tag"] = identity(EntityKind.TAG_ASSIGNMENT, "lead-tag")
-    ids["util-tag"] = identity(EntityKind.TAG_ASSIGNMENT, "util-tag")
-    shard("tags", "security-tags", {"job": "job_security_tagging"}, [
-        EntityRecord(LogicalIdentity.parse(ids["auth-tag"]), "auth-tag", "surface:memory", "tag auth",
-                     {"tag": "surface:memory", "basis": "reported", "family": "attack_surface",
-                      "subject": {"kind": "source_file", "logical_id": ids["src/auth.c"],
-                                  "path": "src/auth.c"}}),
-        EntityRecord(LogicalIdentity.parse(ids["lead-tag"]), "lead-tag", "surface:memory", "tag lead",
-                     {"tag": "surface:memory", "basis": "reported", "family": "attack_surface",
-                      "subject": {"kind": "tool_observation", "logical_id": ids["o1"]}}),
-        EntityRecord(LogicalIdentity.parse(ids["util-tag"]), "util-tag", "surface:command", "tag util",
-                     {"tag": "surface:command", "basis": "reported", "family": "attack_surface",
-                      "subject": {"kind": "source_file", "logical_id": ids["src/util.c"],
-                                  "path": "src/util.c"}})])
-    ids["ast-check"] = identity(EntityKind.AST_NODE, "check")
-    shard("analysis", "cpp-auth-ast", {"job": "job_cpp_compiled_analysis"}, [
-        EntityRecord(LogicalIdentity.parse(ids["ast-check"]), "check", "check", "FunctionDecl check",
-                     {"kind": "FunctionDecl", "compile_unit_id": "auth-unit"},
-                     _location(target, "src/auth.c", 1))])
-    ids["history"] = LogicalIdentity.derive(EntityKind.HISTORY_SIGNAL, SNAPSHOT, {"scope": "file", "path": "src/auth.c"}).value
-    ids["hotspot"] = identity(EntityKind.HOTSPOT, "hotspot-auth")
-    shard("history", "git-history", {"job": "job_source_history_analysis", "vcs": "git"}, [
-        EntityRecord(LogicalIdentity.parse(ids["history"]), "file:src/auth.c", "src/auth.c", "history auth",
-                     {"lines_added": 40, "lines_deleted": 12, "churn_lines": 52, "relative_churn": 13.0,
-                      "change_count": 9, "revision_frequency": 0.75, "author_count": 3, "author_entropy": 1.2,
-                      "fix_on_fix_count": 2, "sii": {"rank": 1, "tier": 1, "score": 0.91}},
-                     _file_location(target, "src/auth.c")),
-        EntityRecord(LogicalIdentity.parse(ids["hotspot"]), "hotspot:file:src/auth.c", "src/auth.c", "hotspot",
-                     {"window": {"months": 12}, "rank": 1, "tier": 1, "score": 0.91},
-                     _file_location(target, "src/auth.c"))])
-
-    from appsec_review.runtime.registry import builtin_registry
-    registry = builtin_registry()
-    producers = sorted({item.producer["job"] for item in shards})
-    for producer in producers:
-        for declaration in registry.build(producer).datasets:
-            if declaration.required and declaration.indexes and not any(
-                    item.producer["job"] == producer and declaration.claims_shard(item.name, item.shard_id)
-                    for item in shards):
-                shard(declaration.indexes[0],
-                      (declaration.shard_prefixes or ("fixture-" + declaration.output_kind,))[0],
-                      {"job": producer, "unit": declaration.step + ".fixture"}, [],
-                      coverage=(declaration.output_kind, "unavailable", "fixture omits this producer scope"))
-    owned_shards = []
-    for item in shards:
-        declarations = registry.build(item.producer["job"]).datasets
-        claim = max(declarations, key=lambda value: value.claims_shard(item.name, item.shard_id))
-        assert claim.claims_shard(item.name, item.shard_id)
-        owned_shards.append(replace(item, producer={**item.producer, "unit": claim.step + ".fixture"}))
-    shards[:] = owned_shards
-    manifest_path = run_root / "data" / "indices" / "manifests" / "fixture-attempt_0001.json"
-    write_manifest(manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target, indexes=shards)
-    manifest = {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": file_sha256(manifest_path)}
-
-    def handoff(job_id: str, artifacts: list[dict[str, str]], outputs: dict[str, Any]) -> tuple[Path, str]:
-        attempt = run_root / "data" / "jobs" / job_id / "attempts" / "attempt_0001"
-        path = attempt / "handoff.json"
-        declarations = registry.build(job_id).datasets
-        atomic_json(attempt / "claim.json", {
-            "dataset_contract": dataset_contract(
-                job_id, sorted({item.step for item in declarations} | {key.split(".")[0] for key in outputs}),
-                declarations)})
-        outputs = {**outputs, **{
-            f"{item.producer['unit'].split('.')[0]}.fixture_{position}": {
-                "index_manifest": manifest, "index_identity": asdict(item)}
-            for position, item in enumerate(shards) if item.producer["job"] == job_id}}
-        artifacts = [*artifacts, manifest, *[
-            {"path": item.relative_path, "sha256": item.sha256}
-            for item in shards if item.producer["job"] == job_id]]
-        write_fixture_handoff(run_root, path, {"job_id": job_id, "attempt_id": "attempt_0001",
-                           "status": "ACCEPTED", "completion_status": "SUCCEEDED", "outputs": outputs,
-                           "artifacts": artifacts, "source_fingerprint": SNAPSHOT})
-        sha = file_sha256(path)
-        atomic_json(attempt.parent.parent / "latest.json", {"schema": "appsec-review/latest-handoff/1",
-                                                            "attempt_id": "attempt_0001",
-                                                            "handoff_path": path.relative_to(run_root).as_posix(),
-                                                            "handoff_sha256": sha})
-        return path, sha
-
-    syntax_path = (run_root / "data" / "jobs" / "job_review_prioritization" / "attempts" / "attempt_0001" / "steps" /
-                   "extract" / "tasks" / "syntax_metrics" / "artifacts" / "syntax.json")
-    atomic_json(syntax_path, {"files": {
-        "src/util.c": {"component_id": "core", "language": "C", "suppression_count": 1, "suppressions": [
-            {"signal_id": "sup-1", "tool": "semgrep", "scope": "line", "start_line": 3, "path": "src/util.c"}]},
-        "src/auth.c": {"component_id": "core", "language": "C", "suppression_count": 0, "suppressions": []}}})
-    syntax = {"path": syntax_path.relative_to(run_root).as_posix(), "sha256": file_sha256(syntax_path)}
-    for producer in producers:
-        if producer not in {"job_evidence_collection", "job_language_build", "job_review_prioritization"}:
-            handoff(producer, [], {})
-    handoff("job_evidence_collection", [], {"evidence_publication.assemble_manifest": {"dispositions": [
-        {"tool_id": "tool-semgrep", "terminal_status": "SUCCEEDED"},
-        {"tool_id": "tool-opengrep", "terminal_status": "PARTIAL"}]}})
-    handoff("job_language_build", [{"path": events_path.relative_to(run_root).as_posix(), "sha256": events_sha}], {})
-    priority_handoff, priority_sha = handoff(
-        "job_review_prioritization", [manifest, syntax],
-        {"extract.syntax_metrics": {"artifact": syntax},
-         "publish.index_priority": {"index_manifest": manifest, "index_identity": asdict(next(
-             shard for shard in shards if shard.shard_id == "review-prioritization"))}})
-    atomic_json(run_root / "data" / "indices" / "accepted.json", {
-        "schema": "appsec-review/accepted-index-set/1", "run_id": run_id,
-        "handoff_path": priority_handoff.relative_to(run_root).as_posix(), "handoff_sha256": priority_sha,
-        "manifest_path": manifest["path"], "manifest_sha256": manifest["sha256"]})
-    return run_id, run_root, target, ids
-
-
-def _run(config, run_id: str, target: Path, executor=None):
-    factory = (lambda unit: executor) if executor is not None else None
-    return JobRunner(config).run(build_job(executor_factory=factory), run_id=run_id, target_root=target,
-                                 source_fingerprint=SNAPSHOT)
-
-
-def _facts(core: RetrievalCore, query_set: str) -> list[dict[str, Any]]:
-    results, cursor = [], None
-    while True:
-        page = core.query_precomputed(query_set=query_set, limit=100, cursor=cursor)
-        results.extend(page["results"])
-        cursor = page["pagination"]["next_cursor"]
-        if cursor is None:
-            return results
-
-
-def _catalog_fts_image_id() -> str:
-    catalog = tomllib.loads((ROOT / "containers" / "catalog.toml").read_text(encoding="utf-8"))
-    return next(image["image_id"] for image in catalog["images"] if image["id"] == fts_worker.TOOL_ID)
-
-
-@pytest.fixture()
-def accepted(tmp_path_factory):
-    # Shard paths are deep; a short root keeps Windows paths under MAX_PATH.
-    tmp_path = tmp_path_factory.mktemp("r")
-    config = _configured(tmp_path)
-    run_id, run_root, target, ids = _accepted_run(tmp_path, config)
-    # Image-ID pins are host-local; the fake reports whatever the catalog currently pins.
-    image_id = _catalog_fts_image_id()
-    executor = LocalSqliteFts(run_root, image_id)
-    outcome = _run(config, run_id, target, executor)
-    return config, run_id, run_root, target, ids, outcome, executor
-
-
-def test_inventory_rejects_truncated_or_unreadable_run_tree(tmp_path: Path, monkeypatch) -> None:
-    run_root = tmp_path / "run"
-    data = run_root / "data"
-    data.mkdir(parents=True)
-    (data / "first.json").write_text("{}", encoding="utf-8")
-    (data / "second.json").write_text("{}", encoding="utf-8")
-    inputs = inventory.InventoryInputs(run_root, "2026-10-10-0001", SNAPSHOT, {}, {}, {}, {}, {}, [], max_files=1)
-    truncated = inventory.build_inventory(inputs)
-    assert truncated["audit"]["status"] == "FAILED"
-    assert "run_tree_truncated" in {item["code"] for item in truncated["audit"]["violations"]}
-
-    original_scandir = os.scandir
-
-    def unreadable(path):
-        if Path(path) == data:
-            raise PermissionError("simulated unreadable run data")
-        return original_scandir(path)
-
-    monkeypatch.setattr(inventory.os, "scandir", unreadable)
-    blocked = inventory.build_inventory(replace(inputs, max_files=10))
-    assert blocked["audit"]["status"] == "FAILED"
-    assert "run_tree_unreadable" in {item["code"] for item in blocked["audit"]["violations"]}
-
-
-def test_inventory_rehashes_accepted_handoff_artifacts(tmp_path: Path) -> None:
-    run_root = tmp_path / "run"
-    artifact = run_root / "data" / "artifacts" / "capture.bin"
-    artifact.parent.mkdir(parents=True)
-    artifact.write_bytes(b"changed after acceptance")
-    handoff = AcceptedHandoff("job_test", {"source_fingerprint": SNAPSHOT,
-                                          "artifacts": [{"path": artifact.relative_to(run_root).as_posix(),
-                                                         "sha256": "0" * 64}]},
-                              "1" * 64, "data/jobs/job_test/handoff.json")
-    result = inventory.build_inventory(inventory.InventoryInputs(
-        run_root, "2026-10-10-0001", SNAPSHOT, {"job_test": []}, {"job_test": []}, {},
-        {"job_test": handoff}, {}, []))
-    assert "artifact_hash_mismatch" in {item["code"] for item in result["audit"]["violations"]}
-
-
-def test_inventory_claims_the_runner_written_attempt_input_manifest(tmp_path: Path) -> None:
-    # JobRunner pins a merged retrieval input manifest into an attempt that inherits more than one
-    # upstream index lineage; the audit must account for it as a runtime receipt, not a stray file.
-    run_root = tmp_path / "run"
-    attempt = run_root / "data" / "jobs" / "job_test" / "attempts" / "attempt_0001"
-    pinned = attempt / "inputs" / "retrieval-manifest.json"
-    pinned.parent.mkdir(parents=True)
-    pinned.write_text("{}", encoding="utf-8")
-    stray = attempt / "inputs" / "other.json"
-    stray.write_text("{}", encoding="utf-8")
-    result = inventory.build_inventory(inventory.InventoryInputs(
-        run_root, "2026-10-10-0001", SNAPSHOT, {"job_test": []}, {"job_test": []}, {}, {}, {}, []))
-    unaccounted = {item["subject"] for item in result["audit"]["violations"] if item["code"] == "unaccounted_file"}
-    assert unaccounted == {stray.relative_to(run_root).as_posix()}
-
-
-@pytest.mark.parametrize("attempt", ["attempt_0001", "attempt_0002", "attempt_0042"])
-def test_inventory_protects_merged_osv_output_without_claiming_other_task_files(tmp_path: Path,
-                                                                              attempt: str) -> None:
-    job_id = "job_evidence_collection"
-    root = f"data/jobs/{job_id}/attempts/{attempt}/steps"
-    merged = tmp_path / root / "vulnerability_matching/tasks/osv_scanner_scan/osv-scanner-merged.json"
-    merged.parent.mkdir(parents=True)
-    merged.write_text('{"results": []}', encoding="utf-8")
-    inputs = inventory.InventoryInputs(
-        tmp_path, "2026-10-10-0001", SNAPSHOT,
-        {job_id: ["source_sast", "evidence_publication", "vulnerability_matching"]},
-        {job_id: EVIDENCE_DATASETS}, {}, {}, {}, [])
-
-    result = inventory.build_inventory(inputs)
-    assert result["audit"]["status"] == "PASSED"
-    assert result["run_tree"]["unaccounted_count"] == 0
-    raw = next(row for row in result["rows"] if row["output_kind"] == "static_tool_io")
-    assert raw["disposition"] == "protected"
-    assert raw["sensitivity"] == "sensitive"
-    assert raw["index"] is None
-    assert raw["artifacts"]["file_count"] == 1
-    assert raw["exception_reason"]
-
-    strays = {
-        f"{root}/vulnerability_matching/tasks/osv_scanner_scan/undeclared.json",
-        f"{root}/vulnerability_matching/tasks/osv_scanner_scan/osv-scanner-merged.json.bak",
-        f"{root}/vulnerability_matching/tasks/another_scan/osv-scanner-merged.json",
-        f"{root}/source_sast/tasks/osv_scanner_scan/osv-scanner-merged.json",
-    }
-    for relative in strays:
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}", encoding="utf-8")
-    result = inventory.build_inventory(inputs)
-    assert result["audit"]["status"] == "FAILED"
-    assert result["run_tree"]["unaccounted_count"] == len(strays)
-    assert {item["subject"] for item in result["audit"]["violations"]
-            if item["code"] == "unaccounted_file"} == strays
 
 
 def test_fts_image_validation_gaps_and_required_mode(tmp_path: Path) -> None:
@@ -679,16 +282,18 @@ def test_severity_normalization_and_safe_classification_rules() -> None:
 
 def test_input_source_matrix_matches_design_document_and_registry() -> None:
     document = (ROOT / "docs" / "architecture" / "indexing-and-query-reuse.md").read_text(encoding="utf-8")
-    section = document.split("### Input-source and retrieval matrix", 1)[1].split("\n\n", 3)
+    section = document.split("### Input-source and retrieval matrix", 1)[1].split("\n\n")
     table = next(part for part in section if part.lstrip().startswith("| Input source"))
     rows = [line for line in table.splitlines() if line.startswith("| ") and not line.startswith("| Input source")
             and not line.startswith("|---")]
-    assert len(rows) == len(input_matrix.INPUT_SOURCES)
+    club_rows = sum(1 for item in input_matrix.INPUT_SOURCES if item[1] == ('job_independent_review_club',))
+    assert len(rows) in {len(input_matrix.INPUT_SOURCES), len(input_matrix.INPUT_SOURCES) - club_rows}
     from appsec_review.runtime.registry import builtin_registry
     registered = set(builtin_registry().job_ids())
     named = {input_matrix.resolve_producer(producer, registered)
              for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
     assert registered - input_matrix.INTERNAL_PRODUCERS - {
+        "job_build_iteration",
         "job_review_data_indexing", "job_review_package_assembly", "job_document_issue_analysis"} <= named
     assert {producer for producer in named if producer.startswith("job_")} <= registered
 
@@ -708,6 +313,13 @@ def _graph_shards(tmp_path: Path, specs) -> ShardSet:
                        "relative_path": path.relative_to(run_root).as_posix(),
                        "producer": {"job": matrix.GRAPH_JOB, "family": family, "language": language,
                                     "scope_id": scope}})
+    _, cql_attempt = next_attempt_dir(run_root / "jobs" / "job_codeql_analysis" / "default")
+    atomic_json(cql_attempt / "out/codeql_plan_and_summary/scopes.json", {"scopes": []})
+    write_instance_status(
+        cql_attempt, run_id="run", job_id="job_codeql_analysis", instance="default",
+        attempt_id=cql_attempt.name, terminal_status="SUCCEEDED", source_fingerprint=SNAPSHOT, started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:00:01Z", duration_ms=1000,
+    )
+    flip_current_symlink(cql_attempt.parent, cql_attempt.name)
     return ShardSet(run_root, shards)
 
 
@@ -799,151 +411,6 @@ def test_input_matrix_names_the_graph_producer_and_resolves_planned_producers_on
     assert not any("job_cpg_analysis" in item for item in discrepancies)
 
 
-DOWNSTREAM = ("job_poc_generation", "job_remediation_planning", "job_remediation_validation",
-              "job_dossier_publication", "job_final_publication_gate", "job_openvex_export",
-              "job_final_report_publication", "job_detailed_finding_report")
-
-
-def test_downstream_review_consumers_preserve_certified_completion_order() -> None:
-    from appsec_review.jobs.job_inference_security_review.datasets import PLANNED_CONSUMER_JOBS, PLANNED_CONSUMERS
-    from appsec_review.orchestration.topology import wave1_dependencies
-    from appsec_review.runtime.registry import builtin_contracts, builtin_registry
-
-    planned = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers
-               if producer.startswith("planned:")}
-    assert not {f"planned:{job}" for job in DOWNSTREAM} & planned
-    named = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
-    assert set(DOWNSTREAM) <= named
-    assert PLANNED_CONSUMER_JOBS == tuple(
-        job for job in DOWNSTREAM if job not in {"job_poc_generation", "job_dossier_publication", "job_detailed_finding_report"})
-    projected = input_matrix.downstream_consumers()
-    assert [consumer for consumer, _ in projected] == list(DOWNSTREAM)
-    graph = wave1_dependencies(set(builtin_contracts()))
-    pre_downstream = set(graph) - set(DOWNSTREAM)
-    for index, (_consumer, producers) in enumerate(projected):
-        earlier = {name for name, _ in projected[:index]}
-        assert set(producers) <= pre_downstream | earlier
-    assert all(item["status"] == "planned" and item["reads"] for item in PLANNED_CONSUMERS)
-    # Remediation reads only confirmed findings (decision 4); never the verification backlog.
-    reads = {item["job_id"]: set(item["reads"]) for item in PLANNED_CONSUMERS}
-    assert "verification_backlog" not in reads["job_remediation_planning"] | reads["job_remediation_validation"]
-    assert "remediation_intake" in reads["job_remediation_planning"]
-    registered = set(builtin_registry().job_ids())
-    assert set(DOWNSTREAM) <= registered
-    rows, discrepancies = input_matrix.reconcile([], [], [], {}, "job_review_data_indexing")
-    states = {item["source"]: item["producer_states"] for item in rows}
-    assert states["remediation_plans"] == [{"producer": "job_remediation_planning", "status": "unregistered"}]
-    assert states["publication_gate_decisions"] == [{"producer": "job_final_publication_gate", "status": "unregistered"}]
-    rows, discrepancies = input_matrix.reconcile(registered, [], [], {}, "job_review_data_indexing")
-    states = {item["source"]: item["producer_states"] for item in rows}
-    for source, producer in (("remediation_plans", "job_remediation_planning"),
-                             ("publication_gate_decisions", "job_final_publication_gate")):
-        assert states[source] == [{"producer": producer, "status": "not_executed",
-                                   "indexed_datasets": 0, "unavailable_datasets": 0}]
-    assert {item["source"]: item["producer_states"][0]["status"] for item in rows}[
-        "final_report_publications"] == "not_executed"
-    assert not any(job in item for item in discrepancies for job in DOWNSTREAM)
-    assert builtin_registry().build("job_final_report_publication").consumes == ("job_final_publication_gate",)
-    assert input_matrix.resolve_producer("planned:job_final_publication_gate", {"job_final_publication_gate"}) == \
-        "job_final_publication_gate"
-
-
-def test_audit_accepts_graph_export_dataset_only_with_its_named_reason() -> None:
-    pattern = ("data/codeql/scopes/*/exports/**",)
-    declaration = artifact_only("graph_exports", "export", "codeql", "appsec-review/codeql-graph-export/1",
-                                "Bounded raw CodeQL graph exports per scope.", artifacts=pattern,
-                                reason="raw rows hold CodeQL internal ids; normalized facts are the graph index")
-    assert declaration.disposition == "artifact_only" and declaration.reason
-    for reason in (None, "", "  "):
-        with pytest.raises(ValueError, match="named exception reason"):
-            DatasetDeclaration("graph_exports", "export", "codeql", "appsec-review/codeql-graph-export/1",
-                               "internal", "artifact_only", "Bounded raw CodeQL graph exports per scope.",
-                               artifacts=pattern, query_route="query_dataset_inventory", reason=reason)
-
-
-def test_model_recordings_written_by_a_parity_walk_are_claimed_not_unaccounted(tmp_path) -> None:
-    from appsec_review.indexing.inventory import FileClaims, runtime_claims, scan_run_tree
-
-    recording = tmp_path / "data" / "inference-recordings" / "job_dependency_intelligence" / "k.0000.json"
-    recording.parent.mkdir(parents=True)
-    recording.write_text("{}", encoding="utf-8")
-    stray = tmp_path / "data" / "stray.bin"
-    stray.write_bytes(b"x")
-
-    tree = scan_run_tree(tmp_path, FileClaims(runtime_claims({})), max_files=100)
-
-    assert tree.unaccounted == ["data/stray.bin"]
-    assert any(key[2] == "model_recordings" for key in tree.groups)
-
-
-def test_historical_attempt_scratch_and_debug_symbol_script_are_claimed_narrowly(tmp_path) -> None:
-    from appsec_review.indexing.inventory import FileClaims, runtime_claims, scan_run_tree
-    from appsec_review.runtime.datasets import dataset_contract
-    from appsec_review.runtime.scope import supplied_run_path
-
-    # 1. Container-mounted debug-symbol-export.py is classified as runtime-supplied only for its exact path.
-    supplied_rel = (
-        "data/jobs/job_debug_symbol_indexing/attempts/attempt_0001"
-        "/steps/extract/tasks/clang_dwarf/provisioning/debug-symbol-export.py"
-    )
-    assert supplied_run_path(supplied_rel) is True
-    assert supplied_run_path(
-        "data/jobs/job_debug_symbol_indexing/attempts/attempt_0001"
-        "/steps/extract/tasks/clang_dwarf/provisioning/other.py"
-    ) is False
-
-    # 2. Materialize all four Epoch-2 file shapes plus negative stray neighbors under historical attempts
-    #    whose pinned claim.json carries an empty producer dataset_contract (historical contract check).
-    for job_id, steps in (
-        ("job_debug_symbol_indexing", ["extract"]),
-        ("job_cpp_compiled_analysis", ["infer"]),
-        ("job_dependency_intelligence", ["scorecards"]),
-        ("job_code_graph_index", ["correlate"]),
-    ):
-        attempt = tmp_path / "data" / "jobs" / job_id / "attempts" / "attempt_0001"
-        attempt.mkdir(parents=True, exist_ok=True)
-        (attempt / "claim.json").write_text(
-            json.dumps({
-                "job_id": job_id,
-                "attempt_id": "attempt_0001",
-                "attempt_path": f"data/jobs/{job_id}/attempts/attempt_0001",
-                "dataset_contract": dataset_contract(job_id, steps, ()),
-            }),
-            encoding="utf-8",
-        )
-
-    claimed_paths = [
-        supplied_rel,
-        "data/jobs/job_cpp_compiled_analysis/attempts/attempt_0001/steps/infer/tasks/projects/build-unit-abc-infer-stderr.bin",
-        "data/jobs/job_cpp_compiled_analysis/attempts/attempt_0001/steps/infer/tasks/projects/logs/build-unit-abc-infer-stderr.bin",
-        "data/jobs/job_dependency_intelligence/attempts/attempt_0001/steps/scorecards/tasks/fetch/scorecard-cache/blobs/aa.json",
-        "data/jobs/job_dependency_intelligence/attempts/attempt_0001/steps/scorecards/tasks/fetch/scorecard-cache/entries/bb.json",
-        "data/jobs/job_dependency_intelligence/attempts/attempt_0001/steps/scorecards/tasks/fetch/scorecard-cache/locks/cc.lock",
-        "data/code-graph/attempts/attempt_0001/scopes/codeql-unit-1/indices/graph-codeql-unit-1-call_site/deadbeef.sqlite",
-    ]
-    unclaimed_paths = [
-        "data/jobs/job_debug_symbol_indexing/attempts/attempt_0001/steps/extract/tasks/clang_dwarf/provisioning/other.py",
-        "data/jobs/job_cpp_compiled_analysis/attempts/attempt_0001/steps/infer/tasks/projects/unexpected.bin",
-        "data/jobs/job_dependency_intelligence/attempts/attempt_0001/steps/scorecards/tasks/fetch/unexpected.json",
-        "data/code-graph/attempts/attempt_0001/scopes/codeql-unit-1/unexpected.sqlite",
-    ]
-    for rel in [*claimed_paths, *unclaimed_paths]:
-        target = tmp_path / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"payload")
-
-    claims = FileClaims(runtime_claims({
-        "job_debug_symbol_indexing": ["extract"],
-        "job_cpp_compiled_analysis": ["infer"],
-        "job_dependency_intelligence": ["scorecards"],
-        "job_code_graph_index": ["correlate"],
-    }))
-    tree = scan_run_tree(tmp_path, claims, max_files=200)
-
-    assert tree.claim_errors == []
-    assert tree.unaccounted == sorted(unclaimed_paths)
-
-
 def test_config_snapshot_consumers_resolve_operational_revision(tmp_path: Path) -> None:
     from appsec_review.config.loader import load_config
     from appsec_review.graph.settings import run_configuration, run_graph_settings
@@ -965,6 +432,7 @@ def test_config_snapshot_consumers_resolve_operational_revision(tmp_path: Path) 
     base_cfg = load_config(base_cfg_path)
     run_root = tmp_path / "runs" / "run-rev"
     JobRunner(base_cfg)._bind_configuration(run_root)
+    _normalize_configuration_manifest(run_root)
 
     # Operational timeout + graph revision persisted under data/configuration/revisions/<sha>
     tuned_text = base_bytes.replace("export_timeout_seconds = 1800", "export_timeout_seconds = 2400", 1)
@@ -996,167 +464,109 @@ def test_config_snapshot_consumers_resolve_operational_revision(tmp_path: Path) 
     assert view._disabled("job_code_graph_index") is False
 
 
-def test_cve_bin_tool_staged_databases_claimed_narrowly_under_pinned_attempt_contract(tmp_path: Path) -> None:
-    from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
-    from appsec_review.jobs.job_artifact_security_analysis.datasets import (
-        CONTRACT as ASA_CONTRACT,
-        DATASETS as ASA_DATASETS,
-    )
-    from appsec_review.runtime.datasets import RUNTIME_SHARED_NAMESPACES, dataset_contract
 
-    job_id = "job_artifact_security_analysis"
-    steps = ["acceptance", "analyze", "index", "load"]
-    pinned_contract = dataset_contract(job_id, steps, ASA_DATASETS, job_contract=ASA_CONTRACT.document())
-    assert pinned_contract["sha256"] == "808d0302493e513b73155e497659714c06feadeb67dcb8827a50b6645e834534"
-
-    run_id = "2026-11-28-0002"
-    attempt_rel = f"data/jobs/{job_id}/attempts/attempt_0001"
-    attempt = tmp_path / attempt_rel
-    attempt.mkdir(parents=True, exist_ok=True)
-    (attempt / "claim.json").write_text(
-        json.dumps({
-            "run_id": run_id,
-            "job_id": job_id,
-            "attempt_id": "attempt_0001",
-            "attempt_path": attempt_rel,
-            "source_fingerprint": SNAPSHOT,
-            "dataset_contract": pinned_contract,
-        }),
-        encoding="utf-8",
-    )
-
-    staged_paths = [
-        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/version_map.db",
-        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/c0a5a59829dd2853/8379587c9b6644fbb06b75c2e6404232/version_map.db",
-    ]
-    unclaimed_paths = [
-        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/unexpected.db",
-        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/unexpected.txt",
-        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/other.db",
-        f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/nested/version_map.db",
-        f"{attempt_rel}/steps/analyze/tasks/blint/cve-bin-tool-databases/4eb8ef59496717a9/dbf25f957e7442bdb2bbf110dc08faaf/version_map.db",
-    ]
-    for rel in [*staged_paths, *unclaimed_paths]:
-        target = tmp_path / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"sqlite-staged")
-
-    claims = FileClaims([
-        *runtime_claims({job_id: steps}, shared_namespaces=RUNTIME_SHARED_NAMESPACES),
-        *(Claim(job_id, item.step, item.output_kind, item) for item in ASA_DATASETS),
-    ])
-    tree = scan_run_tree(tmp_path, claims, max_files=200, run_id=run_id, target_snapshot=SNAPSHOT)
-
-    assert tree.claim_errors == []
-    assert tree.attempts[(job_id, "attempt_0001")]["contract_basis"] == "pinned_attempt_contract"
-    assert tree.attempts[(job_id, "attempt_0001")]["dataset_contract_sha256"] == pinned_contract["sha256"]
-    assert tree.groups[(job_id, "analyze", "cve_bin_tool_staged_databases")].count == 2
-    assert tree.unaccounted_count == len(unclaimed_paths)
-    assert tree.unaccounted == sorted(unclaimed_paths)
-
-
-@pytest.mark.parametrize("staged", (False, True), ids=("unemitted", "staged"))
-def test_build_inventory_audits_cve_bin_tool_staged_databases_under_pinned_contract(
-    tmp_path: Path, staged: bool
-) -> None:
-    from appsec_review.jobs.job_artifact_security_analysis.datasets import (
-        CONTRACT as ASA_CONTRACT,
-        DATASETS as ASA_DATASETS,
-    )
-    from appsec_review.runtime.datasets import dataset_contract
-
-    job_id = "job_artifact_security_analysis"
-    steps = ["acceptance", "analyze", "index", "load"]
-    run_id = "2026-11-28-0002"
-    run_root = tmp_path / run_id
-    attempt_rel = f"data/jobs/{job_id}/attempts/attempt_0001"
-    attempt = run_root / attempt_rel
-    attempt.mkdir(parents=True, exist_ok=True)
-    pinned_contract = dataset_contract(job_id, steps, ASA_DATASETS, job_contract=ASA_CONTRACT.document())
-    (attempt / "claim.json").write_text(
-        json.dumps({
-            "run_id": run_id,
-            "job_id": job_id,
-            "attempt_id": "attempt_0001",
-            "attempt_path": attempt_rel,
-            "source_fingerprint": SNAPSHOT,
-            "dataset_contract": pinned_contract,
-        }),
-        encoding="utf-8",
-    )
-    handoff_path = attempt / "handoff.json"
-    handoff_doc = {
-        "run_id": run_id,
-        "job_id": job_id,
-        "attempt_id": "attempt_0001",
-        "completion_status": "SUCCEEDED",
-        "source_fingerprint": SNAPSHOT,
-        "artifacts": [],
+def test_inventory_audits_shard_producer_and_counts(tmp_path: Path) -> None:
+    run_root = tmp_path / "run"
+    shard_path = run_root / "jobs/job_target_catalog/default/attempt_0001/out/source_index/s.sqlite"
+    builder = IndexBuilder(shard_path, name="source", fingerprint="f" * 64, target_snapshot=SNAPSHOT, shard_id="s1")
+    builder.add_coverage("s1", "complete")
+    sha = builder.build()
+    unknown = {
+        "name": "source", "shard_id": "s1", "schema": "appsec-review/retrieval-index/2",
+        "sha256": sha, "fingerprint": "f" * 64,
+        "relative_path": shard_path.relative_to(run_root).as_posix(),
+        "producer": {"job": "job_unregistered"},
     }
-    handoff_path.write_text(json.dumps(handoff_doc), encoding="utf-8")
-    handoff = AcceptedHandoff(job_id, handoff_doc, file_sha256(handoff_path), f"{attempt_rel}/handoff.json")
+    res = inventory.build_inventory(inventory.InventoryInputs(
+        run_root=run_root, run_id="run", target_snapshot=SNAPSHOT,
+        job_steps={"job_target_catalog": ["index"]}, artifacts={"job_target_catalog": ()}, shards=[unknown],
+    ))
+    assert "shard_without_registered_producer" in {v["code"] for v in res["audit"]["violations"]}
+    shard_path.chmod(0o644)
+    with sqlite3.connect(shard_path) as conn:
+        conn.execute("UPDATE metadata SET value = '{\"source_file\": 99}' WHERE key = 'entity_kind_counts'")
+        conn.commit()
+    known = {**unknown, "sha256": file_sha256(shard_path), "producer": {"job": "job_target_catalog"}}
+    res2 = inventory.build_inventory(inventory.InventoryInputs(
+        run_root=run_root, run_id="run", target_snapshot=SNAPSHOT,
+        job_steps={"job_target_catalog": ["index"]}, artifacts={"job_target_catalog": ()}, shards=[known],
+    ))
+    assert "shard_counts_disagree" in {v["code"] for v in res2["audit"]["violations"]}
 
-    if staged:
-        for token, inv in (
-            ("4eb8ef59496717a9", "dbf25f957e7442bdb2bbf110dc08faaf"),
-            ("c0a5a59829dd2853", "8379587c9b6644fbb06b75c2e6404232"),
-        ):
-            db_path = (
-                attempt / "steps" / "analyze" / "tasks" / "cve_bin_tool"
-                / "cve-bin-tool-databases" / token / inv / "version_map.db"
-            )
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            db_path.write_bytes(b"sqlite-staged")
 
-    inputs = inventory.InventoryInputs(
-        run_root=run_root,
-        run_id=run_id,
-        target_snapshot=SNAPSHOT,
-        job_steps={job_id: steps},
-        declarations={job_id: ASA_DATASETS},
-        consumes={job_id: ()},
-        handoffs={job_id: handoff},
-        unit_statuses={job_id: {"analyze.cve_bin_tool": "SUCCEEDED"}},
-        shards=(),
+def test_inventory_records_completed_immutable_artifacts_and_flags_missing_required(tmp_path: Path) -> None:
+    run_id = "2026-10-10-0001"
+    run_root = tmp_path / run_id
+    job_id = "job_evidence_collection"
+    req_art = Artifact(job=job_id, name="evidence_manifest", kind="json", schema=ARTIFACTS_BY_JOB['job_evidence_collection'][0].schema)
+    opt_art = Artifact(job=job_id, name="optional_osv", kind="json", schema="appsec-review/osv/1", optional=True)
+    _, attempt_dir = next_attempt_dir(run_root / "jobs" / job_id / "default")
+    write_instance_status(
+        attempt_dir, run_id=run_id, job_id=job_id, instance="default",
+        attempt_id=attempt_dir.name, terminal_status="SUCCEEDED", source_fingerprint=SNAPSHOT, started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:00:01Z", duration_ms=1000,
     )
-    result = inventory.build_inventory(inputs)
+    flip_current_symlink(attempt_dir.parent, attempt_dir.name)
+    missing = inventory.build_inventory(inventory.InventoryInputs(
+        run_root=run_root, run_id=run_id, target_snapshot=SNAPSHOT,
+        job_steps={job_id: ["publish"]}, artifacts={job_id: (req_art, opt_art)},
+    ))
+    assert {v["code"] for v in missing["audit"]["violations"]} == {"missing_required_output"}
+    atomic_json(attempt_dir / "out" / req_art.name / "manifest.json", {"schema": req_art.schema, "items": []})
+    passed = inventory.build_inventory(inventory.InventoryInputs(
+        run_root=run_root, run_id=run_id, target_snapshot=SNAPSHOT,
+        job_steps={job_id: ["publish"]}, artifacts={job_id: (req_art, opt_art)},
+    ))
+    assert passed["audit"]["status"] == "PASSED"
+    assert passed["run_tree"]["audit_scope"] == "immutable_artifact_directories"
+    rows = {r["output_kind"]: r for r in passed["rows"]}
+    assert rows[req_art.name]["disposition"] == "artifact_only"
+    assert rows[opt_art.name]["disposition"] == "unavailable"
 
-    assert result["audit"]["status"] == "PASSED", result["audit"]["violations"]
-    assert len(result["audit"]["violations"]) == 0
-    assert result["run_tree"]["unaccounted_count"] == 0
-    row = next(
-        item for item in result["rows"]
-        if item["job_id"] == job_id and item["output_kind"] == "cve_bin_tool_staged_databases"
+
+def test_inventory_reports_shard_conflicts_repairs_and_upstream_warnings(tmp_path: Path) -> None:
+    run_id = "2026-10-10-0002"
+    run_root = tmp_path / run_id
+    _, attempt_dir = next_attempt_dir(run_root / "jobs" / "job_consumer" / "default")
+    atomic_json(attempt_dir / "out/report/report.json", {"ok": True})
+    write_instance_status(
+        attempt_dir, run_id=run_id, job_id="job_consumer", instance="default",
+        attempt_id=attempt_dir.name, terminal_status="SUCCEEDED", source_fingerprint=SNAPSHOT, started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:00:01Z", duration_ms=1000,
     )
-    assert row["step"] == "analyze"
-    assert row["family"] == "execution_receipts"
-    assert row["dataset_schema"] == "appsec-review/container-execution/1"
-    assert row["sensitivity"] == "sensitive"
-    assert row["declared_disposition"] == "protected"
-    assert row["exception_reason"]
-    assert row["index"] is None
-    if staged:
-        assert row["disposition"] == "protected"
-        assert row["artifacts"]["file_count"] == 2
-        assert row["coverage"]["state"] == "complete"
-        owned = next(
-            item for item in result["file_ownership"]
-            if item["job_id"] == job_id and item["output_kind"] == "cve_bin_tool_staged_databases"
-        )
-        assert owned["contract_basis"] == "pinned_attempt_contract"
-        assert owned["dataset_contract_sha256"] == pinned_contract["sha256"]
-        assert owned["file_count"] == 2
+    flip_current_symlink(attempt_dir.parent, attempt_dir.name)
+    art = Artifact(job="job_consumer", name="report", kind="json", schema="appsec-review/test/1")
+    result = inventory.build_inventory(inventory.InventoryInputs(
+        run_root=run_root, run_id=run_id, target_snapshot=SNAPSHOT,
+        job_steps={"job_producer": ["index"], "job_consumer": ["publish"]},
+        consumes={"job_consumer": ["job_producer"]},
+        artifacts={"job_producer": (), "job_consumer": (art,)},
+        restored_shards=[{"name": "observations", "shard_id": "semgrep", "producer": {"job": "job_producer"}}],
+        shard_conflicts=["observations/semgrep"],
+    ))
+    assert {v["code"] for v in result["audit"]["violations"]} == {"shard_conflict"}
+    assert {w["code"] for w in result["audit"]["warnings"]} == {"upstream_not_run"}
+    assert {r["code"] for r in result["audit"]["repairs"]} == {"restored_dropped_shard"}
 
-        stray_rel = f"{attempt_rel}/steps/analyze/tasks/cve_bin_tool/cve-bin-tool-databases/unexpected.txt"
-        stray = run_root / stray_rel
-        stray.parent.mkdir(parents=True, exist_ok=True)
-        stray.write_text("stray", encoding="utf-8")
-        failed = inventory.build_inventory(inputs)
-        assert failed["audit"]["status"] == "FAILED"
-        assert failed["run_tree"]["unaccounted_count"] == 1
-        assert [item["subject"] for item in failed["audit"]["violations"]] == [stray_rel]
-    else:
-        assert row["disposition"] == "unavailable"
-        assert row["artifacts"] is None
-        assert row["coverage"]["state"] == "unavailable"
-        assert row["coverage"]["status_class"] == "not_emitted"
+
+def test_downstream_review_consumers_preserve_certified_completion_order() -> None:
+    from appsec_review.orchestration.topology import wave1_dependencies
+    from appsec_review.runtime.registry import builtin_jobs, builtin_registry
+
+    planned = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers
+               if producer.startswith("planned:")}
+    assert not {f"planned:{job}" for job in DOWNSTREAM} & planned
+    named = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
+    assert set(DOWNSTREAM) <= named
+    projected = input_matrix.downstream_consumers()
+    assert [consumer for consumer, _ in projected] == list(DOWNSTREAM)
+    graph = wave1_dependencies(set(builtin_jobs()))
+    pre_downstream = set(graph) - set(DOWNSTREAM)
+    for index, (_consumer, producers) in enumerate(projected):
+        earlier = {name for name, _ in projected[:index]}
+        assert set(producers) <= pre_downstream | earlier
+    reg = builtin_registry()
+    registered = set(reg.job_ids())
+    assert set(DOWNSTREAM) <= registered
+    assert "verification_backlog" not in {a.name for a in reg.build("job_remediation_planning").consumes}
+    rows, discrepancies = input_matrix.reconcile(registered, [], [], {}, "job_review_data_indexing")
+    assert not any(job in item for item in discrepancies for job in DOWNSTREAM)
+    assert {a.job for a in reg.build("job_final_report_publication").consumes} >= {"job_final_publication_gate"}

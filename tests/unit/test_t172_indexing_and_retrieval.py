@@ -17,8 +17,7 @@ from appsec_review.document_issues import (
 )
 from appsec_review.indexing import input_matrix, products
 from appsec_review.indexing.store import ShardSet
-from appsec_review.jobs.job_review_data_indexing.datasets import CONTRACT as INDEXING_CONTRACT
-from appsec_review.jobs.job_review_data_indexing.job import PRODUCT_SETS, threat_model_status
+from appsec_review.jobs.job_review_data_indexing.job import CONSUMES as INDEXING_CONSUMES, PRODUCT_SETS, threat_model_status
 from appsec_review.mcp import RetrievalMcpAdapter
 from appsec_review.owasp_workbench.engine import OWASP_GAP_SCHEMA, extract_verified_control_gaps
 from appsec_review.retrieval import (
@@ -214,7 +213,7 @@ def test_t172_threat_boundaries_product_and_indexing_contract(tmp_path: Path) ->
     tb_schema = _load_schema("docs/schemas/indexing/threat-boundary-index.schema.json")
     assert "threat_boundaries" in QUERY_SETS
     assert "threat_boundaries" in PRODUCT_SETS
-    upstream_jobs = {(req.producer, req.output_kind) for req in INDEXING_CONTRACT.inputs}
+    upstream_jobs = {(art.job, art.name) for art in INDEXING_CONSUMES}
     assert ("job_threat_model_generation", "generated_dfd") in upstream_jobs
     assert ("job_threat_model_generation", "generated_threat_model") in upstream_jobs
     assert ("job_tree_sitter_ast", "tree_sitter_cfg") in upstream_jobs

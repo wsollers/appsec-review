@@ -37,14 +37,14 @@ class CbmcSettings:
         if not isinstance(self.image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.image_id):
             raise ValueError("CBMC requires an immutable host image binding")
         upper = {
-            "max_scopes": 64, "max_seeds_per_scope": 256, "max_translation_units": 64,
-            "max_functions": 256, "max_output_bytes": 16777216, "max_goto_bytes": 268435456,
-            "max_source_bytes": 1073741824, "max_source_files": 100000,
-            "max_instructions": 1000000, "max_properties": 10000,
-            "max_property_summaries": 64,
-            "max_trace_steps": 128, "max_trace_value_chars": 1024,
+            "max_scopes": 10000, "max_seeds_per_scope": 10000, "max_translation_units": 10000,
+            "max_functions": 10000, "max_output_bytes": 67108864, "max_goto_bytes": 536870912,
+            "max_source_bytes": 2147483648, "max_source_files": 1000000,
+            "max_instructions": 10000000, "max_properties": 100000,
+            "max_property_summaries": 256,
+            "max_trace_steps": 256, "max_trace_value_chars": 2048,
             "command_timeout_seconds": 600, "total_timeout_seconds": 3600,
-            "max_proof_runs": 4096,
+            "max_proof_runs": 100000,
         }
         for name, maximum in upper.items():
             value = getattr(self, name)

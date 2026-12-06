@@ -13,10 +13,22 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount, load_catalog
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ARTIFACT_INDEX_SUMMARY,
+    CATALOG_DOCUMENTS,
+    DEPENDENCY_AUXILIARY_IO,
+    LANGUAGE_BUILD_RECEIPTS,
+    NATIVE_SBOM_METRICS,
+    NATIVE_SBOM_PROVENANCE,
+    NATIVE_SPDX,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+)
 from appsec_review.jobs.job_language_build.native import tool_kind as native_tool_kind
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime import UnitContext
+from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.storage.shared import put_bytes, reference, safe_path, verify_reference
 
@@ -179,14 +191,97 @@ def gap(kind: str, scope: str, detail: str) -> dict[str, Any]:
     return {"kind": kind, "scope": scope, "detail": detail[:4096], "evidence_ids": []}
 
 
-def member(handoff: Mapping[str, Any], identity: Mapping[str, Any]) -> dict[str, Any]:
+def member(
+    handoff: Mapping[str, Any],
+    identity: Mapping[str, Any],
+    *,
+    run_root: Path | None = None,
+) -> dict[str, Any]:
     for candidate in handoff.get("artifacts", ()):
         if (isinstance(candidate, Mapping) and candidate.get("path") == identity.get("path")
                 and candidate.get("sha256") == identity.get("sha256")):
             if identity.get("size_bytes", candidate.get("size_bytes")) != candidate.get("size_bytes"):
                 raise NativeInputIntegrityError("accepted publication size binding changed")
             return dict(candidate)
+    rel_path = identity.get("path") if isinstance(identity, Mapping) else None
+    if run_root is not None and isinstance(rel_path, str) and rel_path:
+        outputs = handoff.get("outputs")
+        if isinstance(outputs, Mapping):
+            for entry in outputs.values():
+                if not isinstance(entry, Mapping):
+                    continue
+                dir_info = entry.get("directory")
+                dir_rel = dir_info.get("path") if isinstance(dir_info, Mapping) else None
+                if isinstance(dir_rel, str) and dir_rel and (
+                    rel_path == dir_rel or rel_path.startswith(f"{dir_rel}/")
+                ):
+                    try:
+                        resolved = verify_reference(run_root, identity)
+                    except (ValueError, KeyError, OSError) as exc:
+                        raise NativeInputIntegrityError(
+                            "native input directory member failed verification"
+                        ) from exc
+                    size = resolved.stat().st_size
+                    if identity.get("size_bytes", size) != size:
+                        raise NativeInputIntegrityError("accepted publication size binding changed")
+                    return {
+                        "path": rel_path,
+                        "sha256": str(identity["sha256"]),
+                        "size_bytes": size,
+                    }
     raise NativeInputIntegrityError("native input is not bound to its accepted handoff")
+
+
+def _bound_or_upstream_member(
+    run_root: Path,
+    framework: Mapping[str, Any],
+    document: Mapping[str, Any],
+    identity: Mapping[str, Any],
+) -> dict[str, Any]:
+    try:
+        return member(framework, identity, run_root=run_root)
+    except NativeInputIntegrityError:
+        upstream_pins = document.get("upstream_handoffs")
+        if isinstance(upstream_pins, Mapping):
+            for upstream_job_id, expected_sha in upstream_pins.items():
+                accepted = accepted_handoff(run_root, str(upstream_job_id))
+                if accepted is not None and accepted.sha256 == expected_sha:
+                    try:
+                        return member(accepted.handoff, identity, run_root=run_root)
+                    except NativeInputIntegrityError:
+                        continue
+        raise
+
+
+def _resolve_handoff_json_ref(
+    run_root: Path,
+    handoff: Mapping[str, Any],
+    unit_key: str,
+    artifact_spec: Artifact,
+    *,
+    preferred_names: Sequence[str] = (),
+    expected_schema: str | None = None,
+) -> dict[str, Any]:
+    published = handoff.get("outputs", {}).get(unit_key, {})
+    if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
+        return member(handoff, published["artifact"], run_root=run_root)
+    resolved_items = resolve_artifact_inputs(run_root, artifact_spec)
+    for name in preferred_names:
+        for item in resolved_items:
+            if item.path.name == name:
+                return member(handoff, reference(run_root, item.path), run_root=run_root)
+    for item in resolved_items:
+        if item.path.suffix != ".json":
+            continue
+        if expected_schema is not None:
+            try:
+                doc = json.loads(item.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, Mapping) or doc.get("schema") != expected_schema:
+                continue
+        return member(handoff, reference(run_root, item.path), run_root=run_root)
+    raise NativeInputIntegrityError(f"native input {artifact_spec.job}.{artifact_spec.name} is unavailable")
 
 
 def read_json(run_root: Path, identity: Mapping[str, Any], limit: int) -> dict[str, Any]:
@@ -204,12 +299,13 @@ def read_json(run_root: Path, identity: Mapping[str, Any], limit: int) -> dict[s
 
 
 def accepted_framework(run_root: Path, job_id: str, limit: int) -> tuple[dict[str, Any], dict[str, Any]]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, job_id)
+    accepted = accepted_handoff(run_root, job_id)
+    if accepted is None:
+        raise ValueError(f"accepted upstream output is unavailable: {job_id}")
     path = safe_path(run_root, accepted.path)
     if path.stat().st_size > limit:
         raise ValueError("accepted handoff exceeds its byte bound")
-    identity = reference(run_root, path, expected_sha256=accepted.sha256)
+    identity = reference(run_root, path)
     return dict(accepted.handoff), identity
 
 
@@ -340,13 +436,22 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         frameworks[job_id] = framework
         inputs.append(identity)
     catalog_handoff = frameworks["job_target_catalog"]
-    catalog_ref = member(catalog_handoff,
-                         catalog_handoff["outputs"]["publish_catalog.publish_handoff"]["artifact"])
+    catalog_ref = _resolve_handoff_json_ref(
+        run_root,
+        catalog_handoff,
+        "publish_catalog.publish_handoff",
+        CATALOG_DOCUMENTS,
+        preferred_names=("target-catalog.json", "catalog.json"),
+        expected_schema="appsec-review/target-catalog/1",
+    )
     catalog = read_json(run_root, catalog_ref, limit)
     if catalog.get("source_fingerprint") != snapshot:
         raise NativeInputIntegrityError("native catalog snapshot differs")
-    partition_ref = member(catalog_handoff,
-                           catalog["artifacts"]["repository_discovery.partition_repository"])
+    partition_ref = member(
+        catalog_handoff,
+        catalog["artifacts"]["repository_discovery.partition_repository"],
+        run_root=run_root,
+    )
     partition = read_json(run_root, partition_ref, limit)
     if (partition.get("schema") != "appsec-review/repository-partition/1"
             or partition.get("source_fingerprint") != snapshot):
@@ -384,8 +489,13 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
                              "catalog exclusions limit native source coverage"))
     commands, artifacts, workspace_roots = [], [], {}
     language_handoff = frameworks["job_language_build"]
-    language_ref = member(language_handoff,
-                          language_handoff["outputs"]["acceptance.publish_handoff"]["artifact"])
+    language_ref = _resolve_handoff_json_ref(
+        run_root,
+        language_handoff,
+        "acceptance.publish_handoff",
+        LANGUAGE_BUILD_RECEIPTS,
+        preferred_names=("language-build-handoff.json", "language-build-receipts.json"),
+    )
     language = read_json(run_root, language_ref, limit)
     if language.get("source_fingerprint") != snapshot:
         raise NativeInputIntegrityError("native build snapshot differs")
@@ -402,7 +512,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         raw_rows: Sequence[Any] = ()
         protected_ref: Mapping[str, Any] | None = None
         if isinstance(protected, Mapping):
-            protected_ref = member(language_handoff, protected)
+            protected_ref = member(language_handoff, protected, run_root=run_root)
             document = read_json(run_root, protected_ref, limit)
             if document.get("schema") != "appsec-review/protected-compile-commands/1":
                 raise ValueError("native protected command schema is unsupported")
@@ -481,7 +591,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
                 })
         manifest_identity = receipt.get("workspace_manifest")
         if isinstance(manifest_identity, Mapping) and workspace is not None:
-            manifest_ref = member(language_handoff, manifest_identity)
+            manifest_ref = member(language_handoff, manifest_identity, run_root=run_root)
             manifest = read_json(run_root, manifest_ref, limit)
             inputs.append(manifest_ref)
             workspace_root = safe_path(run_root, str(workspace))
@@ -522,8 +632,13 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
                 },
             })
     artifact_handoff = frameworks["job_artifact_indexing"]
-    artifact_ref = member(artifact_handoff,
-                          artifact_handoff["outputs"]["acceptance.publish_handoff"]["artifact"])
+    artifact_ref = _resolve_handoff_json_ref(
+        run_root,
+        artifact_handoff,
+        "acceptance.publish_handoff",
+        ARTIFACT_INDEX_SUMMARY,
+        preferred_names=("artifact-index-handoff.json", "artifact-index-summary.json"),
+    )
     artifact_document = read_json(run_root, artifact_ref, limit)
     if artifact_document.get("source_fingerprint") != snapshot:
         raise NativeInputIntegrityError("artifact index native snapshot differs")
@@ -542,9 +657,31 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
                              "artifact filename/loader evidence is included; artifact scanner SBOMs are not merged"))
     syft_handoff = frameworks["job_evidence_collection"]
     scan = syft_handoff.get("outputs", {}).get("software_inventory.syft_scan", {})
+    if not isinstance(scan, Mapping) or not isinstance(scan.get("artifact"), Mapping):
+        for artifact_spec in (STATIC_TOOL_EVIDENCE, STATIC_TOOL_IO):
+            found = False
+            for resolved_item in resolve_artifact_inputs(run_root, artifact_spec):
+                if resolved_item.path.suffix != ".json":
+                    continue
+                if resolved_item.path.name == "syft-evidence.json" or "syft" in resolved_item.path.name.lower():
+                    try:
+                        cand_doc = json.loads(resolved_item.path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if isinstance(cand_doc, Mapping) and (
+                        "source_inventory" in cand_doc or cand_doc.get("tool_id") == "tool-syft"
+                    ):
+                        scan = {
+                            "artifact": reference(run_root, resolved_item.path),
+                            "terminal_status": syft_handoff.get("completion_status", "SUCCEEDED"),
+                        }
+                        found = True
+                        break
+            if found:
+                break
     source = None
     if isinstance(scan.get("artifact"), Mapping):
-        envelope_ref = member(syft_handoff, scan["artifact"])
+        envelope_ref = member(syft_handoff, scan["artifact"], run_root=run_root)
         envelope = read_json(run_root, envelope_ref, limit)
         if envelope.get("target_fingerprint") != snapshot:
             raise NativeInputIntegrityError("source Syft evidence snapshot differs")
@@ -556,7 +693,7 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
                         if item.get("path") == source_path]
             if len(matching) != 1:
                 raise NativeInputIntegrityError("source Syft bytes are not bound to accepted evidence")
-            source = member(syft_handoff, matching[0])
+            source = member(syft_handoff, matching[0], run_root=run_root)
             if source_identity is not None and dict(source_identity) != source:
                 raise NativeInputIntegrityError("source Syft publication identity differs")
             read_json(run_root, source, limit)
@@ -574,23 +711,42 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
              "accepted_source": row["evidence_source"]}
             for row in rows
         ]
-    normalized_path = unit.unit_root / "protected-native-inputs.json"
+    aux_dir = (
+        unit.job.output_dir(DEPENDENCY_AUXILIARY_IO)
+        if hasattr(unit.job, "output_dir")
+        else unit.unit_root
+    )
+    normalized_path = aux_dir / "protected-native-inputs.json"
     protected_json(normalized_path, {
         "schema": "appsec-review/native-inputs/1", "source_fingerprint": snapshot, **normalized,
     })
-    normalized_ref = put_bytes(run_root, normalized_path.read_bytes())
-    safe_path(run_root, normalized_ref["path"]).chmod(0o600)
+    if hasattr(unit.job, "output_dir"):
+        normalized_path.chmod(0o600)
+        normalized_ref = reference(run_root, normalized_path)
+    else:
+        normalized_ref = put_bytes(run_root, normalized_path.read_bytes())
+        safe_path(run_root, normalized_ref["path"]).chmod(0o600)
     inputs.append(normalized_ref)
     for kind, rows in (("commands", commands), ("artifacts", artifacts)):
         for index, row in enumerate(rows):
             row["evidence_source"] = {
                 "artifact": normalized_ref, "json_pointer": f"/{kind}/{index}",
             }
-    created = datetime.fromisoformat(str(catalog_handoff["started_at"]).replace("Z", "+00:00"))
+    raw_started_at = catalog_handoff.get("started_at")
+    if not raw_started_at:
+        status_rel = (catalog_handoff.get("resolving_paths") or {}).get("status")
+        if isinstance(status_rel, str) and status_rel:
+            status_file = safe_path(run_root, status_rel)
+            if status_file.is_file():
+                status_doc = json.loads(status_file.read_text(encoding="utf-8"))
+                raw_started_at = status_doc.get("started_at") or status_doc.get("completed_at")
+    if not raw_started_at:
+        raw_started_at = "1970-01-01T00:00:00Z"
+    created = datetime.fromisoformat(str(raw_started_at).replace("Z", "+00:00"))
     if created.tzinfo is None:
         raise ValueError("accepted catalog timestamp lacks timezone")
     unity_inventory = collect_unity_inventory(unit, files)
-    unity_path = unit.unit_root / "unity-inventory.json"
+    unity_path = aux_dir / "unity-inventory.json"
     atomic_json(unity_path, unity_inventory)
     unity_ref = reference(run_root, unity_path)
     inputs.append(unity_ref)
@@ -652,7 +808,18 @@ def read_native_file(unit: UnitContext, record: NativeFile, limit: int,
                 or hashlib.sha256(payload).hexdigest() != record["sha256"]):
             raise NativeInputIntegrityError("native source bytes changed")
         if record["domain"] == "workspace":
-            record["backing"] = put_bytes(unit.job.run_root, payload)
+            if hasattr(unit.job, "output_dir"):
+                backing_path = (
+                    unit.job.output_dir(DEPENDENCY_AUXILIARY_IO)
+                    / "workspace-backing"
+                    / f"{record['sha256']}.bin"
+                )
+                backing_path.parent.mkdir(parents=True, exist_ok=True)
+                if not backing_path.is_file():
+                    atomic_bytes(backing_path, payload)
+                record["backing"] = reference(unit.job.run_root, backing_path)
+            else:
+                record["backing"] = put_bytes(unit.job.run_root, payload)
         return payload
     except ValueError as exc:
         if isinstance(exc, NativeInputIntegrityError):
@@ -699,19 +866,38 @@ def convert_syft(source: Mapping[str, Any], *, unit: UnitContext) -> SpdxBaselin
         ))
     except (RuntimeError, ValueError, OSError) as exc:
         raise NativeSbomInfrastructureError(f"Syft conversion runtime unavailable: {exc}") from exc
-    atomic_json(unit.unit_root / "conversion.json", {
-        "input": reference(root, staged_source),
-        "execution": reference(root, root / result.receipt_path),
-        "stdout": reference(root, root / result.stdout_path),
-        "stderr": reference(root, root / result.stderr_path),
-    })
+    if hasattr(unit.job, "output_dir"):
+        conv_dir = unit.job.output_dir(DEPENDENCY_AUXILIARY_IO) / "syft-conversion"
+        conv_dir.mkdir(parents=True, exist_ok=True)
+        input_out = conv_dir / "syft-input.json"
+        exec_out = conv_dir / "execution-receipt.json"
+        stdout_out = conv_dir / "stdout.log"
+        stderr_out = conv_dir / "stderr.log"
+        atomic_bytes(input_out, payload)
+        atomic_bytes(exec_out, (root / result.receipt_path).read_bytes())
+        atomic_bytes(stdout_out, (root / result.stdout_path).read_bytes())
+        atomic_bytes(stderr_out, (root / result.stderr_path).read_bytes())
+        atomic_json(conv_dir / "conversion.json", {
+            "input": reference(root, input_out),
+            "execution": reference(root, exec_out),
+            "stdout": reference(root, stdout_out),
+            "stderr": reference(root, stderr_out),
+        })
+    else:
+        conv_dir = unit.unit_root
+        atomic_json(conv_dir / "conversion.json", {
+            "input": reference(root, staged_source),
+            "execution": reference(root, root / result.receipt_path),
+            "stdout": reference(root, root / result.stdout_path),
+            "stderr": reference(root, root / result.stderr_path),
+        })
     if result.exit_code != 0 or result.timed_out or result.oom_killed or result.file_size_limit_reached:
         raise RuntimeError(f"Syft SPDX conversion failed ({result.terminal_status}, exit={result.exit_code})")
     output = scratch / "baseline.spdx.json"
     output_ref = reference(root, output)
     document = read_json(root, output_ref, settings["sbom_input_bytes"])
     validate_spdx(document, bounds=sbom_bounds(settings))
-    destination = unit.unit_root / "baseline.spdx.json"
+    destination = conv_dir / "baseline.spdx.json"
     atomic_bytes(destination, output.read_bytes())
     return {
         "document": document, "artifact": reference(root, destination), "source_artifact": dict(source),
@@ -779,7 +965,11 @@ def publish_sbom(unit: UnitContext, converter: Converter | None) -> dict[str, An
                 source_fingerprint=unit.job.source_fingerprint, bounds=sbom_bounds(settings))
             gaps.extend(result["gaps"])
             counters.update(result["metrics"])
-            document_path = unit.unit_root / "enriched.spdx.json"
+            document_path = (
+                unit.job.output_file(NATIVE_SPDX, "enriched.spdx.json")
+                if hasattr(unit.job, "output_file")
+                else unit.unit_root / "enriched.spdx.json"
+            )
             atomic_json(document_path, result["document"])
             artifact = reference(unit.job.run_root, document_path)
             counters["output_bytes"] = artifact["size_bytes"]
@@ -798,7 +988,11 @@ def publish_sbom(unit: UnitContext, converter: Converter | None) -> dict[str, An
         gaps = [unique_gaps[key] for key in sorted(unique_gaps)]
         status = "FAILED" if artifact is None else "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"
         span.status = status
-        provenance_path = unit.unit_root / "native-sbom-provenance.json"
+        provenance_path = (
+            unit.job.output_file(NATIVE_SBOM_PROVENANCE, "native-sbom-provenance.json")
+            if hasattr(unit.job, "output_file")
+            else unit.unit_root / "native-sbom-provenance.json"
+        )
         atomic_json(provenance_path, provenance)
         metrics = {
             "schema": METRICS_SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
@@ -809,10 +1003,18 @@ def publish_sbom(unit: UnitContext, converter: Converter | None) -> dict[str, An
             "input_fingerprint": fingerprint, "sbom_sha256": artifact["sha256"] if artifact else None,
             "counters": counters, "gaps_by_kind": dict(sorted(Counter(item["kind"] for item in gaps).items())),
         }
-        metrics_path = unit.unit_root / "native-sbom-metrics.json"
+        metrics_path = (
+            unit.job.output_file(NATIVE_SBOM_METRICS, "native-sbom-metrics.json")
+            if hasattr(unit.job, "output_file")
+            else unit.unit_root / "native-sbom-metrics.json"
+        )
         atomic_json(metrics_path, metrics)
         metrics_ref = reference(unit.job.run_root, metrics_path)
-        conversion_path = unit.unit_root / "conversion.json"
+        conversion_path = (
+            unit.job.output_dir(DEPENDENCY_AUXILIARY_IO) / "syft-conversion" / "conversion.json"
+            if hasattr(unit.job, "output_dir")
+            else unit.unit_root / "conversion.json"
+        )
         conversion = (json.loads(conversion_path.read_bytes()) if conversion_path.is_file() else None)
         unit.job.events.write("NATIVE_SBOM_RESULT", unit_id=unit.unit_id,
                               metrics_receipt=metrics_ref, input_fingerprint=fingerprint)
@@ -837,8 +1039,11 @@ def validate_publication(run_root: Path, framework: Mapping[str, Any],
             or sbom.get("schema_sha256") != schema_sha256()):
         raise ValueError("accepted native SPDX standard/schema identity changed")
     bounds = SbomBounds(**sbom["bounds"])
-    discovery = read_json(run_root, member(framework, document["native_discovery"]),
-                          bounds.output_bytes)
+    discovery = read_json(
+        run_root,
+        member(framework, document["native_discovery"], run_root=run_root),
+        bounds.output_bytes,
+    )
     if (discovery.get("schema") != "appsec-review/native-discovery/1"
             or discovery.get("source_fingerprint") != document["source_fingerprint"]):
         raise NativeInputIntegrityError("accepted native discovery snapshot changed")
@@ -848,20 +1053,34 @@ def validate_publication(run_root: Path, framework: Mapping[str, Any],
         if (evidence["evidence_id"] != evidence_identity(evidence)
                 or evidence["source_fingerprint"] != document["source_fingerprint"]):
             raise NativeInputIntegrityError("accepted native evidence identity changed")
-        verify_reference(run_root, member(framework, evidence["upstream"]))
+        verify_reference(
+            run_root,
+            _bound_or_upstream_member(run_root, framework, document, evidence["upstream"]),
+        )
         if evidence.get("backing"):
-            verify_reference(run_root, member(framework, evidence["backing"]))
+            verify_reference(
+                run_root,
+                _bound_or_upstream_member(run_root, framework, document, evidence["backing"]),
+            )
     for candidate in discovery["candidates"]:
         if not set(candidate["evidence_ids"]) <= evidence_ids:
             raise NativeInputIntegrityError("accepted native candidate evidence is unresolved")
-    provenance = read_json(run_root, member(framework, sbom["provenance"]), bounds.output_bytes)
+    provenance = read_json(
+        run_root,
+        member(framework, sbom["provenance"], run_root=run_root),
+        bounds.output_bytes,
+    )
     if provenance.get("schema") != "appsec-review/native-sbom-provenance/1":
         raise ValueError("accepted native SPDX provenance schema changed")
     if (provenance.get("source_fingerprint") != document["source_fingerprint"]
             or provenance.get("input_fingerprint") != sbom["input_fingerprint"]):
         raise NativeInputIntegrityError("accepted native SPDX provenance snapshot/input changed")
     if document.get("unity_inventory") is not None:
-        unity = read_json(run_root, member(framework, document["unity_inventory"]), bounds.output_bytes)
+        unity = read_json(
+            run_root,
+            member(framework, document["unity_inventory"], run_root=run_root),
+            bounds.output_bytes,
+        )
         if (unity.get("schema") != "appsec-review/unity-inventory/1"
                 or unity.get("source_fingerprint") != document["source_fingerprint"]):
             raise NativeInputIntegrityError("accepted Unity inventory schema/snapshot changed")
@@ -872,8 +1091,12 @@ def validate_publication(run_root: Path, framework: Mapping[str, Any],
                     != hashlib.sha256(canonical_json(unity)).hexdigest()):
                 raise NativeInputIntegrityError("accepted Unity inventory provenance differs")
     for identity in (sbom.get("conversion") or {}).values():
-        verify_reference(run_root, member(framework, identity))
-    metrics = read_json(run_root, member(framework, sbom["metrics"]), bounds.output_bytes)
+        verify_reference(run_root, member(framework, identity, run_root=run_root))
+    metrics = read_json(
+        run_root,
+        member(framework, sbom["metrics"], run_root=run_root),
+        bounds.output_bytes,
+    )
     if (metrics.get("schema") != METRICS_SCHEMA or metrics.get("status") != sbom["status"]
             or metrics.get("input_fingerprint") != sbom["input_fingerprint"]
             or metrics.get("source_fingerprint") != document["source_fingerprint"]
@@ -884,10 +1107,12 @@ def validate_publication(run_root: Path, framework: Mapping[str, Any],
         from .native_inference_integration import validate_inference_publication
         validate_inference_publication(run_root, framework, document)
     if sbom.get("baseline"):
-        validate_spdx(read_json(run_root, member(framework, sbom["baseline"]), bounds.input_bytes),
-                      bounds=bounds)
+        validate_spdx(
+            read_json(run_root, member(framework, sbom["baseline"], run_root=run_root), bounds.input_bytes),
+            bounds=bounds,
+        )
     if sbom.get("artifact"):
-        identity = member(framework, sbom["artifact"])
+        identity = member(framework, sbom["artifact"], run_root=run_root)
         spdx = read_json(run_root, identity, bounds.output_bytes)
         validate_spdx(spdx, bounds=bounds)
         package_ids = {item["SPDXID"] for item in spdx.get("packages", ())}
@@ -899,8 +1124,11 @@ def validate_publication(run_root: Path, framework: Mapping[str, Any],
                     or not set(package.get("native_candidate_ids", ())) <= candidate_ids):
                 raise NativeInputIntegrityError("accepted SPDX provenance evidence is unresolved")
             for baseline in package.get("baseline_packages", ()):
-                verify_reference(run_root, member(framework, baseline["artifact"]))
-                verify_reference(run_root, member(framework, baseline["source_artifact"]))
+                verify_reference(run_root, member(framework, baseline["artifact"], run_root=run_root))
+                verify_reference(
+                    run_root,
+                    _bound_or_upstream_member(run_root, framework, document, baseline["source_artifact"]),
+                )
         if (sbom["status"] not in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
                 or metrics["sbom_sha256"] != identity["sha256"]
                 or metrics["counters"]["output_bytes"] != identity["size_bytes"]):

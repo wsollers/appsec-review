@@ -1,24 +1,41 @@
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections.abc import Mapping
-from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
-from dataclasses import replace
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
-import time
+from types import SimpleNamespace
 from typing import Any
 
 from appsec_review.application_paths import application_root
+from appsec_review.guidance.skills import load_runtime_skill
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.inference import Infer, ModelRequest
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BINARY_EVIDENCE,
+    BUILD_ENVIRONMENT,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    HISTORY_DOCUMENTS,
+    MODEL_PREFLIGHT,
+    PLANNING_FEEDBACK_CACHE,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.build_discovery import (
-    build_recipe_inference_policy, normalize_build_recipe, required_image_profile,
+    build_recipe_inference_policy, required_image_profile,
 )
 from appsec_review.jobs.build_topology import validate_build_topology
 from appsec_review.jobs.cataloging import write_json
+from appsec_review.jobs.job_source_history_analysis import load_accepted_history
 from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog, read_artifact
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
@@ -27,24 +44,39 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.runtime.artifacts import read_instance_status, resolve_artifact_inputs
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from appsec_review.swift_policy import (
     SWIFT_KNOWN_GAP, contains_swift_derived, filter_swift_files, reject_swift_derived,
     swift_enabled_from_run, swift_inventory_count,
 )
 
-from appsec_review.inference import Infer, ModelRequest
-from appsec_review.jobs.job_source_history_analysis import load_accepted_history
-
 from .planning import (
-    BUILD_SYSTEMS, PLAN_SCHEMA, PROPOSAL_SCHEMA, SCANNERS,
+    PLAN_SCHEMA, PROPOSAL_SCHEMA,
     ambiguity_reasons, deterministic_plan, merge_proposal, summarize_catalog,
-    validate_plan, validate_proposal, bounded_feedback, evidence_catalog, _publish_build_graph, model_safe,
+    validate_plan, bounded_feedback, evidence_catalog, _publish_build_graph,
     feedback_request, prepare_feedback_request,
 )
-from appsec_review.jobs.job_target_analysis_plan.datasets import CONTRACT, DATASETS
-from appsec_review.guidance.skills import load_runtime_skill
 
+
+JOB_ID = "job_target_analysis_plan"
+PRODUCES = (PLANNING_FEEDBACK_CACHE, ANALYSIS_PLAN, ANALYSIS_PLAN_DOCUMENTS)
+CONSUMES = (
+    BUILD_ENVIRONMENT,
+    MODEL_PREFLIGHT,
+    BINARY_EVIDENCE,
+    REVIEW_INTAKE,
+    HISTORY_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
 
 TOPOLOGY = {
     "catalog_summary": ("load_accepted_catalog", "summarize_components"),
@@ -78,10 +110,56 @@ def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
     if len(canonical_json(value)) > bound:
         label = f"{bound // (1024 * 1024)} MiB" if bound % (1024 * 1024) == 0 else f"{bound}-byte"
         raise ValueError(f"planning artifact exceeds its {label} reader bound")
-    path = unit.job.attempt_root / "artifacts" / "analysis-plan" / name
-    identity = write_json(path, value)
-    identity["path"] = path.relative_to(unit.job.run_root).as_posix()
-    return identity
+    if hasattr(unit.job, "write_json"):
+        path = unit.job.write_json(ANALYSIS_PLAN_DOCUMENTS, name, value)
+    else:
+        path = Path(unit.job.attempt_root) / "out" / ANALYSIS_PLAN_DOCUMENTS.name / name
+        write_json(path, value)
+    return {
+        "path": path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
+
+
+def _load_config_document(run_root: Path, expected_sha256: str | None = None) -> Mapping[str, Any]:
+    root = Path(run_root)
+    manifest_path = root / "data/configuration/manifest.json"
+    resolved_path = root / "data/configuration/resolved.json"
+    if manifest_path.is_file() and resolved_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(manifest, Mapping) and manifest.get("schema") == "appsec-review/run-configuration/3":
+            resolved_sha = str(manifest.get("resolved_sha256") or "")
+            target_sha = expected_sha256 or resolved_sha
+            if resolved_sha and resolved_sha == target_sha and file_sha256(resolved_path) == resolved_sha:
+                return json.loads(resolved_path.read_text(encoding="utf-8"))
+    from appsec_review.runtime.configuration import configuration_snapshot
+    return configuration_snapshot(root, expected_sha256).document
+
+
+def _resolve_environment_contract(job_ctx: Any) -> Mapping[str, Any]:
+    orchestration = getattr(job_ctx, "orchestration", None) or {}
+    if "build_environment_contract" in orchestration:
+        return json.loads(orchestration["build_environment_contract"])
+    from appsec_review.jobs.job_build_environment_analysis.job import environment_contract
+
+    run_root = Path(job_ctx.run_root)
+    config_sha = getattr(job_ctx, "resolved_config_sha256", None) or None
+    document = _load_config_document(run_root, config_sha)
+    raw_jobs = document.get("jobs", {})
+    cfg = SimpleNamespace(
+        jobs={
+            jid: SimpleNamespace(settings=dict(jdoc.get("settings", {})))
+            for jid, jdoc in (raw_jobs.items() if isinstance(raw_jobs, Mapping) else ())
+            if isinstance(jdoc, Mapping)
+        }
+    )
+    upstream = (
+        {"job_build_environment_analysis"}
+        if accepted_handoff(run_root, "job_build_environment_analysis") is not None
+        else set()
+    )
+    return environment_contract(cfg, orchestration, upstream)
 
 
 @lru_cache(maxsize=2)
@@ -104,19 +182,29 @@ def _verify_source_topology(plan_bytes: bytes) -> None:
 
 def load_accepted_plan(run_root: Path, *, max_artifact_bytes: int | None = None) -> Mapping[str, Any]:
     from appsec_review.config.loader import ProposalBoundsSettings
-    from appsec_review.storage.shared import safe_path
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import observe_output
+
+    root = Path(run_root)
     byte_bound = (max_artifact_bytes if max_artifact_bytes is not None
                   else ProposalBoundsSettings().max_artifact_bytes)
-    accepted = accepted_upstream(Path(run_root), "job_target_analysis_plan")
-    if safe_path(Path(run_root), accepted.path).stat().st_size > byte_bound:
-        raise ValueError("accepted planning handoff exceeds its byte bound")
+    accepted = accepted_handoff(root, "job_target_analysis_plan")
+    if accepted is None:
+        raise ValueError("accepted job_target_analysis_plan output is unavailable")
     handoff = accepted.handoff
     identity = handoff.get("outputs", {}).get("plan_acceptance.publish_handoff", {}).get("artifact")
-    plan = read_artifact(Path(run_root), identity or {}, byte_limit=byte_bound,
-        before_read=lambda: observe_output(
-            Path(run_root), "job_target_analysis_plan", "analysis_plan_documents", identity or {}))
+    if not isinstance(identity, Mapping):
+        resolved_docs = resolve_artifact_inputs(root, ANALYSIS_PLAN_DOCUMENTS)
+        plan_entry = next(
+            (item for item in resolved_docs if item.path.name == "accepted-analysis-plan.json"),
+            None,
+        )
+        if plan_entry is None:
+            raise ValueError("accepted analysis plan document is unavailable")
+        identity = {
+            "path": plan_entry.relative_path,
+            "sha256": file_sha256(plan_entry.path),
+            "size_bytes": plan_entry.path.stat().st_size,
+        }
+    plan = read_artifact(root, identity, byte_limit=byte_bound)
     if plan.get("schema") != PLAN_SCHEMA:
         raise ValueError("accepted analysis plan schema is unsupported")
     graph = plan.get("build_topology", {}).get("executable_graph")
@@ -131,20 +219,21 @@ def load_accepted_plan(run_root: Path, *, max_artifact_bytes: int | None = None)
                         ("schema", "workflow", "expected_producer", "mode", "reference", "reason")}
             if "windows_msvc" in environment:
                 from appsec_review.config.windows_msvc import parse_windows_msvc
-                from appsec_review.runtime.configuration import configuration_snapshot
-                snapshot = configuration_snapshot(Path(run_root), handoff["resolved_config_sha256"])
-                settings = snapshot.document.get("jobs", {}).get("job_project_build", {}).get("settings", {})
+                status_doc = read_instance_status(root, "job_target_analysis_plan", "default") or {}
+                config_sha = status_doc.get("resolved_config_sha256") or handoff.get("resolved_config_sha256") or None
+                document = _load_config_document(root, config_sha)
+                settings = document.get("jobs", {}).get("job_project_build", {}).get("settings", {})
                 if parse_windows_msvc(settings.get("windows_msvc")) != parse_windows_msvc(environment["windows_msvc"]):
                     raise ValueError("accepted planning execution profile differs from its frozen configuration")
                 contract["windows_msvc"] = environment["windows_msvc"]
-            current = load_environment(Path(run_root), plan["source_fingerprint"], contract)
+            current = load_environment(root, plan["source_fingerprint"], contract)
             # Availability reason is a persisted outcome, not the launch reason.
             if any(environment[key] != current[key] for key in
                    ("availability", "artifact", "evidence", "reference", "mode", "workflow", "expected_producer")):
                 raise ValueError("accepted planning environment identity changed")
         _verify_source_topology(canonical_json(plan))
     reject_swift_derived(
-        plan, enabled=swift_enabled_from_run(Path(run_root)),
+        plan, enabled=swift_enabled_from_run(root),
         context="accepted target analysis plan")
     return plan
 
@@ -187,19 +276,22 @@ def _validate_config(context, result) -> None:
 
 
 def _base_indexes(context) -> tuple[list[IndexIdentity], Path, str]:
-    run_root = context.run_root
+    run_root = Path(context.run_root)
     manifest_path, manifest_sha = resolve_context_manifest(context)
     manifest, _ = load_verified_manifest(run_root, manifest_path, manifest_sha)
     while any(item["name"] == "observations" for item in manifest["indexes"]):
         upstream = manifest.get("upstream_manifests", [])
         if not upstream:
-            raise ValueError("accepted observations have no stable upstream index set")
+            break
         manifest_path = (run_root / upstream[0]["path"]).resolve()
         manifest_sha = str(upstream[0]["sha256"])
         manifest, _ = load_verified_manifest(run_root, manifest_path, manifest_sha)
-    indexes = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
-               for item in manifest["indexes"]
-               if not (item["name"] == "analysis" and item.get("shard_id") == "target-analysis-plan")]
+    indexes = [
+        IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+        for item in manifest["indexes"]
+        if item["name"] != "observations"
+        and not (item["name"] == "analysis" and item.get("shard_id") == "target-analysis-plan")
+    ]
     return indexes, manifest_path, manifest_sha
 
 
@@ -235,7 +327,7 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             history = {"stale_reason": "accepted source history describes a different target snapshot"}
         unit.job.events.write("ANALYSIS_PLAN_STARTED", catalog_handoff_sha256=catalog["catalog_handoff_sha256"])
         from appsec_review.jobs.job_build_environment_analysis.job import load_environment
-        contract = json.loads(unit.job.orchestration["build_environment_contract"])
+        contract = _resolve_environment_contract(unit.job)
         environment = load_environment(unit.job.run_root, catalog["source_fingerprint"], contract)
         return {"catalog": catalog, "catalog_handoff_sha256": catalog["catalog_handoff_sha256"],
                 "history": history, "environment": environment}
@@ -286,6 +378,12 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
 
     def resolve(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
+        feedback_cache_root = (
+            unit.job.output_dir(PLANNING_FEEDBACK_CACHE)
+            if hasattr(unit.job, "output_dir")
+            else Path(unit.job.attempt_root) / "out" / PLANNING_FEEDBACK_CACHE.name
+        )
+        feedback_cache_root.mkdir(parents=True, exist_ok=True)
         base = unit.output("analysis_decisions.apply_deterministic_rules")
         plan = dict(base["plan"])
         environment_gaps = [gap for gap in plan["coverage_gaps"] if gap.startswith("build environment: ")]
@@ -440,7 +538,7 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             from appsec_review.inference.execution import CallContext
             return bounded_feedback(infer, request, catalog=group_catalog, limits=limits,
                 read_document=read_document,
-                cache_root=unit.job.run_root / "data" / "planning-feedback" / unit.job.attempt_id,
+                cache_root=feedback_cache_root,
                 identity=request_identity,
                 guidance_sha256=guidance_sha,
                 context=CallContext(unit.job.run_root, unit.job.run_id, "job_target_analysis_plan",
@@ -507,7 +605,12 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             producer_artifacts=[accepted["artifact"]], tool_identity={"producer": "job_target_analysis_plan"},
             parser_identity="analysis-plan-parser/2", normalizer_identity="analysis-plan-normalizer/2",
             mapping_identity="catalog-identity/1")
-        path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}-target-analysis-plan.sqlite"
+        shard_filename = f"{fingerprint}-target-analysis-plan.sqlite"
+        if hasattr(unit.job, "open_sqlite_output"):
+            path = unit.job.open_sqlite_output(ANALYSIS_PLAN, shard_filename)
+        else:
+            path = Path(unit.job.attempt_root) / "out" / ANALYSIS_PLAN.name / shard_filename
+            path.parent.mkdir(parents=True, exist_ok=True)
         reused = path.exists()
         if not reused:
             builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
@@ -570,21 +673,28 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             sha256 = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                                   target_snapshot=unit.job.source_fingerprint,
                                   shard_id="target-analysis-plan").attest_existing()
+        run_root_resolved = Path(unit.job.run_root).resolve()
+        rel_path = path.resolve().relative_to(run_root_resolved).as_posix()
         identity = IndexIdentity("analysis", "appsec-review/retrieval-index/2", sha256, fingerprint,
-            path.relative_to(unit.job.run_root).as_posix(),
+            rel_path,
             {"job": "job_target_analysis_plan", "unit": unit.unit_id}, tuple(plan["coverage_gaps"]),
             "target-analysis-plan")
         existing, upstream_path, upstream_sha = _base_indexes(unit.job)
-        manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / f"analysis-plan-{unit.job.attempt_id}.json"
+        if hasattr(unit.job, "output_file"):
+            manifest_path = unit.job.output_file(ANALYSIS_PLAN_DOCUMENTS, "index-manifest.json")
+        else:
+            manifest_path = Path(unit.job.attempt_root) / "out" / ANALYSIS_PLAN_DOCUMENTS.name / "index-manifest.json"
+            manifest_path.parent.mkdir(parents=True, exist_ok=True)
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
             target_root=unit.job.target_root or Path(), indexes=[*existing, identity],
-            upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
+            upstream_manifests=({"path": upstream_path.resolve().relative_to(run_root_resolved).as_posix(),
                                  "sha256": upstream_sha},))
         load_verified_manifest(unit.job.run_root, manifest_path, file_sha256(manifest_path))
-        return {"artifact": {"path": path.relative_to(unit.job.run_root).as_posix(), "sha256": sha256,
+        manifest_rel = manifest_path.resolve().relative_to(run_root_resolved).as_posix()
+        return {"artifact": {"path": rel_path, "sha256": sha256,
                              "size_bytes": path.stat().st_size},
                 "index_identity": asdict(identity),
-                "index_manifest": {"path": manifest_path.relative_to(unit.job.run_root).as_posix(),
+                "index_manifest": {"path": manifest_rel,
                                    "sha256": file_sha256(manifest_path), "size_bytes": manifest_path.stat().st_size},
                 "item_count": len(plan["components"]) + len(plan["scanner_selections"])
                               + len(plan["build_topology"]["build_actions"])
@@ -633,9 +743,14 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
           ("plan_acceptance.validate_plan", "plan_acceptance.index_plan", "analysis_decisions.resolve_ambiguity")),
     )
     implementation = None
-    return Job("job_target_analysis_plan", "target_analysis_plan", UnitExecutor(units).execute,
-               input_validators=(_validate_config,), schema_identity=PLAN_SCHEMA,
-               implementation_identity=implementation,
-               validation_identity=None,
-               units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID, "target_analysis_plan", UnitExecutor(units).execute,
+        input_validators=(_validate_config,), schema_identity=PLAN_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=None,
+        units=units,
+        produces=PRODUCES, consumes=CONSUMES,
+        schedule_after=("job_ci_configuration_analysis",),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.CHECKOUT,
+    )

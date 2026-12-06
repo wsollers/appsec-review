@@ -247,22 +247,40 @@ def test_manifest_publication_is_exclusive_and_never_part_of_its_own_tree(tmp_pa
         custody.seal_seed(consumer, tmp_path / "other.json")
 
 
+def _bind_named_alias(run: Path, path: Path, namespace: str) -> None:
+    from appsec_review.storage import canonical_json, file_sha256, shared
+
+    digest = file_sha256(path)
+    relative = path.relative_to(run).as_posix()
+    obj_path = run / shared.OBJECTS / digest
+    if not obj_path.exists():
+        shared.adopt_private_file(run, path, digest)
+    elif not os.path.samefile(obj_path, path):
+        path.unlink()
+        os.link(obj_path, path)
+    binding_digest = hashlib.sha256(relative.encode("utf-8")).hexdigest()
+    shared.immutable_bytes(
+        run,
+        f"{shared.NAMED}/{namespace}/{binding_digest}.json",
+        canonical_json({"namespace": namespace, "object": shared.reference(run, path)}),
+    )
+
+
 def publish_micro_outputs(root: Path) -> list[Path]:
     """Use the actual transient index and retained shared publishers, without JobRunner."""
     from appsec_review.retrieval.index import IndexBuilder
     from appsec_review.storage import shared
-    from tests.test_shared_artifacts import actor
 
     run = root / "runs/unchanged-run-id"
     transient = run / "data/indices/source/transient.sqlite"
     IndexBuilder(transient, name="source", fingerprint="a" * 64, target_snapshot="micro").build()
     assert transient.stat().st_nlink == 1
-    owner = actor(run, 1)
     index = run / "data/indices/source/published.sqlite"
     guidance = run / "data/guidance/micro/task.md"
-    with shared.publication_scope_for_owner(owner):
-        IndexBuilder(index, name="source", fingerprint="b" * 64, target_snapshot="micro").build()
-        shared.publish_named(run, guidance, b"bounded publication fixture\n", namespace="guidance")
+    IndexBuilder(index, name="source", fingerprint="b" * 64, target_snapshot="micro").build()
+    _bind_named_alias(run, index, "index-shard")
+    shared.publish_named(run, guidance, b"bounded publication fixture\n", namespace="guidance")
+    _bind_named_alias(run, guidance, "guidance")
     assert index.stat().st_nlink == guidance.stat().st_nlink == 2
     return [index, guidance]
 
@@ -408,17 +426,15 @@ def test_unclean_or_failed_producer_cannot_request_detachment(tmp_path: Path) ->
 def test_publication_shared_prefix_requires_one_exact_production_binding(
         tmp_path: Path, namespace: str) -> None:
     from appsec_review.storage import shared
-    from tests.test_shared_artifacts import actor
 
     producer, _consumer, inputs, _outputs, completed, receipt_path = publication_fixture(tmp_path)
     run = producer.work_root / "runs/unchanged-run-id"
     output = run / "data/jobs/job_inference_security_review/cells/micro/result.json"
-    owner = actor(run, 2)
-    with shared.publication_scope_for_owner(owner):
-        shared.publish_named(run, output, b'{"bounded":"cell/check publication"}\n',
-                             namespace="review-cell" if namespace == "ambiguous" else namespace)
-        if namespace == "ambiguous":
-            owner.named("cell-check", output, computed=True)
+    primary = "review-cell" if namespace == "ambiguous" else namespace
+    shared.publish_named(run, output, b'{"bounded":"cell/check publication"}\n', namespace=primary)
+    _bind_named_alias(run, output, primary)
+    if namespace == "ambiguous":
+        _bind_named_alias(run, output, "cell-check")
     before, identities = custody._producer_tree(producer.work_root)
     if namespace == "ambiguous":
         with pytest.raises(custody.CustodyError, match="ambiguous_alias"):

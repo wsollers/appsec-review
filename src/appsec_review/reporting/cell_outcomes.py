@@ -22,8 +22,11 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from appsec_review.runtime.artifacts import completed_instances
+
 SCHEMA = "appsec-review/cell-outcomes/1"
 REVIEW_JOB = "job_inference_security_review"
+PACKAGE_ASSEMBLY_JOB = "job_review_package_assembly"
 UNATTRIBUTED = "unattributed"
 
 
@@ -36,9 +39,31 @@ def _quantiles(values: Sequence[float]) -> dict[str, float]:
             "sum": round(sum(ordered), 3)}
 
 
+def _resolve_review_attempt(run_root: Path, attempt_id: str) -> tuple[Path, Path, str]:
+    immutable_job = run_root / "jobs" / REVIEW_JOB
+    if immutable_job.is_dir():
+        for inst_dir in sorted(p for p in immutable_job.iterdir() if p.is_dir() and not p.is_symlink()):
+            explicit = inst_dir / attempt_id
+            if explicit.is_dir():
+                return explicit, inst_dir, attempt_id
+        completed = completed_instances(run_root, REVIEW_JOB)
+        if completed:
+            _, attempt_dir, _ = completed[-1]
+            return attempt_dir, attempt_dir.parent, attempt_dir.name
+        for inst_dir in sorted(p for p in immutable_job.iterdir() if p.is_dir() and not p.is_symlink()):
+            attempts = sorted(p for p in inst_dir.glob("attempt_*") if p.is_dir() and not p.is_symlink())
+            if attempts:
+                return attempts[-1], inst_dir, attempts[-1].name
+    job_root = run_root / "data" / "jobs" / REVIEW_JOB
+    return job_root / "attempts" / attempt_id, job_root, attempt_id
+
+
 def _ledger_cells(attempt_root: Path) -> dict[str, dict[str, Any]]:
     cells: dict[str, dict[str, Any]] = {}
-    for ledger in sorted(attempt_root.glob("steps/*/tasks/teams/ledger.jsonl")):
+    ledgers = sorted(attempt_root.glob("steps/*/tasks/teams/ledger.jsonl"))
+    if not ledgers and attempt_root.is_dir():
+        ledgers = sorted(attempt_root.glob("**/ledger.jsonl"))
+    for ledger in ledgers:
         with ledger.open(encoding="utf-8") as stream:
             for line in stream:
                 if not line.strip():
@@ -55,36 +80,54 @@ def _ledger_cells(attempt_root: Path) -> dict[str, dict[str, Any]]:
 
 def _attempt_receipts(attempt_root: Path, job_root: Path):
     scoped = sorted((attempt_root / "cells").glob("*/attempt-*.json"))
+    if not scoped and attempt_root.is_dir():
+        scoped = sorted(attempt_root.glob("**/cells/*/attempt-*.json"))
     paths = scoped if scoped or (attempt_root / "cells").is_dir() else sorted(job_root.glob("cells/*/attempt-*.json"))
     for path in paths:
         yield json.loads(path.read_text(encoding="utf-8"))
 
 
-def _planner(attempt_root: Path) -> dict[str, Any] | None:
-    """The hunting campaign planner's attempts (``steps/packages/tasks/plan_hunt_campaign/hunt-plan.json``).
+def _planner(run_root: Path, attempt_root: Path) -> dict[str, Any] | None:
+    """The hunting campaign planner's attempts (``hunt-plan.json``).
 
     The planner is one bounded tool-free turn (plus one repair turn) outside the lane ledgers, so it is reported
     under its own role from the plan artifact; a disabled planner reports nothing.
     """
-    path = attempt_root / "steps" / "packages" / "tasks" / "plan_hunt_campaign" / "hunt-plan.json"
-    if not path.is_file():
+    candidates: list[Path] = []
+    direct = attempt_root / "steps" / "packages" / "tasks" / "plan_hunt_campaign" / "hunt-plan.json"
+    if direct.is_file():
+        candidates.append(direct)
+    elif attempt_root.is_dir():
+        candidates.extend(sorted(attempt_root.glob("**/hunt-plan.json")))
+    if not candidates:
+        for _, pkg_attempt, _ in completed_instances(run_root, PACKAGE_ASSEMBLY_JOB):
+            candidates.extend(sorted(pkg_attempt.glob("**/hunt-plan.json")))
+    if not candidates:
         return None
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(candidates[-1].read_text(encoding="utf-8"))
     if document.get("status") == "disabled":
         return None
     return document
 
 
 def _execution_receipts(run_root: Path):
+    seen: set[Path] = set()
     for path in sorted((run_root / "data" / "inference-executions").glob("*/*/*.json")):
+        seen.add(path.resolve())
         yield json.loads(path.read_text(encoding="utf-8"))
+    jobs_dir = run_root / "jobs"
+    if jobs_dir.is_dir():
+        for path in sorted(jobs_dir.glob("*/*/attempt_*/**/inference-executions/**/*.json")):
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                yield json.loads(path.read_text(encoding="utf-8"))
 
 
 def summarize(run_root: Path, attempt_id: str = "attempt_0001") -> dict[str, Any]:
     """Build the report document for ``run_root`` (``runs/<run-id>``)."""
     run_root = Path(run_root)
-    job_root = run_root / "data" / "jobs" / REVIEW_JOB
-    attempt_root = job_root / "attempts" / attempt_id
+    attempt_root, job_root, resolved_attempt_id = _resolve_review_attempt(run_root, attempt_id)
     ledger = _ledger_cells(attempt_root)
 
     roles: dict[str, dict[str, Any]] = defaultdict(lambda: {
@@ -113,7 +156,7 @@ def summarize(run_root: Path, attempt_id: str = "attempt_0001") -> dict[str, Any
         if meta:
             packages[meta["package_id"]][status] += 1
 
-    planner = _planner(attempt_root)
+    planner = _planner(run_root, attempt_root)
     hunt_plan: dict[str, Any] | None = None
     if planner is not None:
         bucket = roles["hunt_planner"]
@@ -150,7 +193,7 @@ def summarize(run_root: Path, attempt_id: str = "attempt_0001") -> dict[str, Any
     return {
         "schema": SCHEMA,
         "run_id": run_root.name,
-        "attempt_id": attempt_id,
+        "attempt_id": resolved_attempt_id,
         "ledger_cells": len(ledger),
         "roles": {role: _role_document(bucket) for role, bucket in sorted(roles.items())},
         "hunt_plan": hunt_plan,
@@ -201,7 +244,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="also write data/verification/cell-outcomes.json and .txt under the run")
     args = parser.parse_args(argv)
     run_root = Path(args.run)
-    if not (run_root / "data" / "jobs" / REVIEW_JOB).is_dir():
+    if not ((run_root / "jobs" / REVIEW_JOB).is_dir() or (run_root / "data" / "jobs" / REVIEW_JOB).is_dir()):
         parser.error(f"{run_root} has no {REVIEW_JOB} data")
     document = summarize(run_root, args.attempt)
     text = render(document)

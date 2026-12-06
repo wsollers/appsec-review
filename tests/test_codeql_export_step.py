@@ -22,8 +22,8 @@ from appsec_review.codeql.runtime import (
 from appsec_review.config import load_config, parse_codeql_settings
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
 from appsec_review.graph.contract import GraphSettings
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS
+from appsec_review.indexing.inventory import InventoryInputs, build_inventory
+from appsec_review.jobs.job_codeql_analysis.job import PRODUCES
 from appsec_review.jobs.job_codeql_analysis.job import (
     FrameworkIntegrityError,
     _database_identity,
@@ -148,7 +148,7 @@ class FakeExecutor:
         assert image.image_id == IMAGE and settings.export_queries.row_limit == 200000
         return self
 
-    def execute(self, action: str, argv, *, scratch_root: Path):
+    def execute(self, action: str, argv, *, scratch_root: Path, database_source: Path | None = None):
         if action == "compile":
             self.compiles.append(tuple(argv))
             assert tuple(argv) == graph_compile_arguments(
@@ -174,7 +174,8 @@ class FakeExecutor:
         lock = json.loads((scratch_root / values["--asset-lock"]).read_text(encoding="utf-8"))
         RUNNER._verify_export_pack(lock["export_query_packs"]["cpp"], scratch_root / values["--pack"],
                                    scratch_root / values["--columns"])
-        assert (scratch_root / values["--database"] / "db-cpp" / "default.trap").is_file()
+        db_root = database_source if database_source is not None else (scratch_root / values["--database"])
+        assert (db_root / "db-cpp" / "default.trap").is_file()
         assert not (scratch_root / values["--output-dir"]).exists()
         code, timed_out = self.outcome.get(scratch_root.name, (0, False))
         if code == 0 and not timed_out:
@@ -214,12 +215,12 @@ def test_export_writes_exports_and_manifest_publishes_hashes_and_reuses(tmp_path
     assert "no hash-pinned CodeQL graph export pack for swift" in skipped["reason"]
 
     run_root = unit.job.run_root
-    exports_root = run_root / "data" / "codeql" / "scopes" / cpp.scope_id / "exports"
+    exports_root = unit.job.attempt_root / "out" / "codeql_graph_export" / cpp.scope_id
     assert sorted(path.name for path in exports_root.iterdir()) == sorted(path.name for path in NATIVE.iterdir())
-    assert not (exports_root.parent / "export").exists(), "the staged scratch is disposable"
+    assert not (unit.job.attempt_root / "scopes" / cpp.scope_id / "export").exists(), "the staged scratch is disposable"
     assert exported["export_status"] == "SUCCEEDED" and exported["export_reused"] is False
     assert exported["export_manifest"] == {
-        "path": f"data/codeql/scopes/{cpp.scope_id}/exports/export-manifest.json",
+        "path": (exports_root / "export-manifest.json").relative_to(run_root).as_posix(),
         "sha256": file_sha256(exports_root / "export-manifest.json"),
         "size_bytes": (exports_root / "export-manifest.json").stat().st_size}
     assert {item["query_id"]: item["sha256"] for item in exported["export_files"]} == {
@@ -228,7 +229,7 @@ def test_export_writes_exports_and_manifest_publishes_hashes_and_reuses(tmp_path
     assert exported["export_pack"]["tree_sha256"] == load_asset_lock(ROOT)["export_query_packs"]["cpp"]["tree_sha256"]
     assert exported["export_execution"]["path"].endswith("/executions/export/receipt.json")
     index = json.loads((run_root / output["artifact"]["path"]).read_text(encoding="utf-8"))
-    assert output["artifact"]["path"].endswith("/artifacts/codeql/graph-exports.json")
+    assert output["artifact"]["path"].endswith("/out/codeql_graph_export/graph-exports.json")
     assert index["schema"] == output["schema"] == "appsec-review/codeql-graph-exports/1"
     assert [item["scope_id"] for item in index["exports"]] == [cpp.scope_id, swift.scope_id]
     assert output["dispositions"] == [
@@ -244,7 +245,7 @@ def test_export_writes_exports_and_manifest_publishes_hashes_and_reuses(tmp_path
                    if details.get("operation_id") == "codeql.prepare.export"]
     assert [name for name, _ in preparation] == ["OPERATION_STARTED", "OPERATION_COMPLETED"]
     assert preparation[1][1]["terminal_status"] == "SUCCEEDED"
-    assert preparation[1][1]["work"] == {"copy_bytes": len(b"database bytes"), "copy_objects": 1}
+    assert preparation[1][1]["work"]["copy_objects"] == 12 and preparation[1][1]["work"]["copy_bytes"] > 0
     for _, details in preparation:
         assert details["scope_id"] == cpp.scope_id
         assert details["tool_invocation_id"] == export_events[0][1]["tool_invocation_id"]
@@ -315,7 +316,7 @@ def test_timeout_or_nonzero_exit_is_a_scope_gap_that_spares_siblings(tmp_path: P
     assert by_scope[good.scope_id]["export_status"] == "SUCCEEDED" and by_scope[good.scope_id]["gaps"] == []
     assert output["export_count"] == 1
     assert sorted(output["gaps"]) == ["CodeQL graph export exited 2", "CodeQL graph export timed out"]
-    scopes = tmp_path / "run" / "data" / "codeql" / "scopes"
+    scopes = _unit(tmp_path, databases).job.attempt_root / "scopes"
     assert not (scopes / slow.scope_id / "export-checkpoint.json").exists()
     assert (scopes / good.scope_id / "export-checkpoint.json").is_file()
     failed = [item for item in output["dispositions"] if item["terminal_status"] == "FAILED"]
@@ -421,7 +422,7 @@ def test_changed_export_after_checkpoint_is_a_framework_integrity_error(tmp_path
     databases = [_database(tmp_path, cpp)]
     executor = FakeExecutor()
     _export_scopes(_unit(tmp_path, databases), executor_factory=executor.factory)
-    exports_root = tmp_path / "run" / "data" / "codeql" / "scopes" / cpp.scope_id / "exports"
+    exports_root = _unit(tmp_path, databases).job.attempt_root / "out" / "codeql_graph_export" / cpp.scope_id
     if change == "byte":
         path = exports_root / "call_sites.json"
         path.write_bytes(path.read_bytes().replace(b"3", b"4", 1))
@@ -541,45 +542,50 @@ def test_config_topology_requires_the_ready_execution_step() -> None:
     assert [unit.unit_id.split(".")[0] for unit in job.units] == list(config.steps)
 
 
-def test_dataset_declarations_account_for_exports_separately_from_scope_material(tmp_path: Path, monkeypatch) -> None:
-    from appsec_review.indexing import inventory
+def test_dataset_declarations_account_for_exports_separately_from_scope_material(tmp_path: Path) -> None:
+    from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
+    from appsec_review.storage import atomic_json
 
-    declaration = next(item for item in DATASETS if item.output_kind == "codeql_graph_export")
-    assert (declaration.step, declaration.disposition) == ("execution", "artifact_only")
-    assert declaration.reason and declaration.query_route
+    produced_by_name = {spec.name: spec for spec in PRODUCES}
+    assert {"codeql_graph_export", "codeql_database", "codeql_plan_and_summary"} <= set(produced_by_name)
+    assert produced_by_name["codeql_database"].kind == "dir"
     run = tmp_path / "run"
-    scope = run / "data" / "codeql" / "scopes" / "codeql-unit-aaaaaaaaaaaaaaaaaaaaaaaa"
-    attempt = run / "data" / "jobs" / JOB / "attempts" / "attempt_0001"
-    files = {
-        "codeql_graph_export": [scope / "exports" / "call_sites.json", scope / "exports" / "export-manifest.json",
-                                attempt / "artifacts" / "codeql" / "graph-exports.json"],
-        "codeql_scope_material": [scope / "export-checkpoint.json", scope / "database-checkpoint.json",
-                                  scope / "image.json", scope / "database" / "db-cpp" / "a.trap",
-                                  scope / "workspace" / "main.cpp", scope / "executions" / "export" / "stdout.bin",
-                                  scope / "queries" / "default" / "sarif" / "results.sarif",
-                                  scope / "workspace" / "export" / "pack" / "qlpack.yml"],
-        "codeql_plan_and_summary": [attempt / "artifacts" / "codeql" / "summary.json"],
-    }
-    supplied = [scope / "export" / "pack" / "qlpack.yml",
-                scope / "export" / "columns.json", scope / "export" / "assets.lock.json"]
-    for paths in [*files.values(), supplied]:
-        for path in paths:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x", encoding="utf-8")
-    steps = tuple(load_config(ROOT / "appsec-review.toml").job(JOB).steps)
-    claims = runtime_claims({JOB: steps}) + [Claim(JOB, item.step, item.output_kind, item) for item in DATASETS]
-    scandir = inventory.os.scandir
-
-    def no_supplied_pack(directory):
-        assert Path(directory) != scope / "export" / "pack", "supplied pack was traversed"
-        return scandir(directory)
-
-    monkeypatch.setattr(inventory.os, "scandir", no_supplied_pack)
-    tree = scan_run_tree(run, FileClaims(claims), max_files=1000)
-    assert tree.unaccounted_count == 0 and not tree.scan_errors
-    assert tree.file_count == sum(len(paths) for paths in files.values())
-    assert {key[2]: group.count for key, group in tree.groups.items()} == {
-        kind: len(paths) for kind, paths in files.items()}
+    inst = run / "jobs" / JOB / "default"
+    attempt = inst / "attempt_0001"
+    (attempt / "out" / "codeql_graph_export" / "exports").mkdir(parents=True, exist_ok=True)
+    (attempt / "out" / "codeql_graph_export" / "exports" / "call_sites.json").write_text("[]", encoding="utf-8")
+    (attempt / "out" / "codeql_database" / "database" / "db-cpp").mkdir(parents=True, exist_ok=True)
+    (attempt / "out" / "codeql_database" / "database" / "db-cpp" / "a.trap").write_text("x", encoding="utf-8")
+    (attempt / "out" / "codeql_observations").mkdir(parents=True, exist_ok=True)
+    (attempt / "out" / "codeql_observations" / "shard.sqlite").write_bytes(b"sqlite")
+    (attempt / "out" / "codeql_plan_and_summary").mkdir(parents=True, exist_ok=True)
+    (attempt / "out" / "codeql_plan_and_summary" / "summary.json").write_text("{}", encoding="utf-8")
+    atomic_json(
+        attempt / "status.json",
+        {
+            "schema": INSTANCE_STATUS_SCHEMA,
+            "run_id": run.name,
+            "job_id": JOB,
+            "instance": "default",
+            "attempt_id": "attempt_0001",
+            "terminal_status": "SUCCEEDED",
+            "source_fingerprint": "f" * 64,
+            "resolved_config_sha256": "e" * 64,
+        },
+    )
+    (inst / "current").symlink_to("attempt_0001")
+    inv = build_inventory(
+        InventoryInputs(
+            run_root=run,
+            run_id=run.name,
+            target_snapshot="f" * 64,
+            job_steps={JOB: ()},
+            artifacts={JOB: PRODUCES},
+        )
+    )
+    assert inv["audit"]["violations"] == []
+    by_kind = {row["output_kind"] for row in inv["rows"]}
+    assert by_kind >= {"codeql_graph_export", "codeql_database", "codeql_plan_and_summary"}
 
 
 def test_precompile_runs_once_for_scopes_sharing_a_cache_and_before_each_export(tmp_path: Path) -> None:

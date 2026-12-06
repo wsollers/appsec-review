@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Operational status, cost provenance, quality trends and retention
 
@@ -49,22 +49,24 @@ offline replay with an explicitly supplied verifier manifest:
   --dispatches recorded-dispatches.json --verifier-manifest /path/to/manifest.json
 ```
 
-- Only a dispatch receipt's handoff pin or a native finalized-attempt tag identifies an output.
-  The report checks the committed marker and hashes of the handoff, status and outcomes, then
-  shows the producer's recorded disposition and gap counts. It does not re-audit the underlying
-  payload. The denominator is identified publications, not all jobs, files, or findings.
+- Each completed job instance publishes `runs/<run-id>/jobs/<job_id>/<instance>/current/status.json`
+  (`appsec-review/instance-status/1`), `current/gaps.jsonl`, and immutable `current/out/<artifact_name>/`
+  outputs alongside `runs/<run-id>/run.json` (`appsec-review/run-metadata/1`). The operator status
+  view and read-only reporting scripts (`scripts/smoke-score.py`, `scripts/cell-outcomes.py`, and
+  `scripts/live-run-report.py`) read `run.json` and `jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl,out/<artifact_name>/}`
+  (plus `attempt_NNNN/` ledgers and cell receipts where applicable) without mutating the run.
 - The committed attempt's Dagster owner distinguishes `executed` from `retained_or_reused`;
   missing ownership stays `unknown`. Parent `execute` decisions can travel with retained
-  outputs. A delta restart can therefore finish green while a retained job still has a coverage
-  gap. Retention neither proves a fresh observation nor proves that the child read the output.
+  upstream `current` instances. A topological `--restart-from-job` restart can therefore finish green
+  while a retained upstream instance still records `COMPLETED_WITH_GAPS` in `current/gaps.jsonl`.
+  Retention neither proves a fresh observation nor proves that the child read every optional output.
 - Only a supplied `verifier-manifest/1` for the **same application and dispatch** contributes
-  verdicts. Each job/attempt and its handoff, outcomes and status hashes must match. Verdict
-  counts include only matched records, never the manifest's aggregate counts. No matches means
-  `null`, not zero or `PASS`; a partial audit is not a run verdict. Audit directories are never
-  searched, `report_path` is not opened, and older summaries are not promoted to manifests.
-  Both commands accept `--verifier-manifest`. Each dispatch is bounded to 200 job rows.
-  When no tag or observed event locates a pinned attempt, the reader checks up to 32 attempt
-  markers rather than substituting a newer `latest.json`.
+  verdicts. Verdict counts include only matched `(job_id, attempt_id)` records, never the manifest's
+  aggregate counts. No matches means `null`, not zero or `PASS`; a partial audit is not a run
+  verdict. Audit directories are never searched, `report_path` is not opened, and older summaries are
+  not promoted to manifests. Both commands accept `--verifier-manifest`. Each dispatch is bounded to
+  200 job rows, and unlinked or superseded `attempt_NNNN/` directories are never substituted for an
+  active `current` symlink.
 
 Legacy `JOB_REUSED`/`TASK_REUSED` records that omit completion metadata produce an explicit
 `reuse_completion_unavailable` gap; a successful outer dispatch does not turn that unknown
@@ -215,12 +217,14 @@ cross-run `references`. Missing ownership/reference information holds the entire
 The operator must have removed the store from all runtime writers before making this assertion.
 All cooperating offline claims and catalog changes must take the same `.retention.lock`.
 
-Accepted receipts, audit roots, configuration, logs, build workspaces, active/leased/held runs
-and their transitive dependencies are retained. Known authoritative `data/jobs`, `data/build`,
+Accepted status records, immutable `jobs/` instance directories, audit roots, `run.json`
+(`appsec-review/run-metadata/1`), configuration, logs, build workspaces, active/leased/held runs
+and their transitive dependencies are retained. Known authoritative `jobs`, `data/jobs`, `data/build`,
 `data/logs`, `data/configuration`, `data/guidance` and `data/orchestration` paths are protected
 even if mislabelled. Reachability handles cycles and shared/cross-run objects once.
 No dependency is deleted because it is old. Only unreferenced catalogued artifact **files**
-can be removed; run directories and the existing build-workspace retention API are untouched.
+can be removed; run directories and `jobs/<job_id>/<instance>/attempt_NNNN/` forensic directories
+are untouched.
 
 Planning bounds: 1,000 roots, 10,000 objects, 20,000 directory entries, 16 MiB per object and
 64 MiB total object verification. Unknown files/roots, symlinks, hardlinks, nonregular files,

@@ -13,7 +13,6 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.job_inference_security_review import teams as team_handler
-from appsec_review.jobs.job_inference_security_review.datasets import CONTRACT as REVIEW_CONTRACT
 from appsec_review.jobs.job_inference_security_review import job as review_job_mod
 from appsec_review.jobs.job_inference_security_review.job import (
     JOB_ID,
@@ -41,8 +40,6 @@ from appsec_review.review.models import GapClass, IntegrityError, Lane, Role
 from appsec_review.review.packages import _evidence
 from appsec_review.review.references import accepted_feed_pins, load_cwe_reference
 from appsec_review.review.scope import accept_manifest
-from appsec_review.runtime import inputs as runtime_inputs
-from appsec_review.runtime.consume import upstream_scope
 from appsec_review.storage import atomic_json, file_sha256
 from tests.fixtures.inference_review.acceptance import JOB, ROOT
 from tests.fixtures.inference_review.builder import build_accepted_index_set
@@ -179,42 +176,26 @@ def test_seq09_run_team_contains_pre_cell_retrieval_gap_and_propagates_integrity
 def test_seq09_observe_shard_caches_provenance_and_still_detects_byte_tampering(
     tmp_path: Path, monkeypatch
 ) -> None:
-    run = SourceRun(tmp_path)
+    from appsec_review.storage import validation as storage_validation
+
+    run = SourceRun(tmp_path, run_id="2026-11-19-0001")
     built = run.source(POST_BUILD)
-    shard_dict = asdict(built.shard)
-    review_cfg = load_config(ROOT / "appsec-review.toml").job(JOB_ID)
+    manifest_rel = next(iter(built.accepted.handoff["outputs"].values()))["index_manifest"]["path"]
+    manifest_path = run.root / manifest_rel
+    shard_file = run.root / built.shard.relative_path
+    with storage_validation.validation_scope(run.root) as state:
+        core = RetrievalCore(run.root.parent, run.root.name, manifest_path=manifest_path)
+        assert core.query_build_security()["results"]
+        assert state.digest(shard_file, built.shard.sha256) == built.shard.sha256
+        assert state.digest(shard_file, built.shard.sha256) == built.shard.sha256
+        assert len(state.aliases) >= 1
 
-    owner_calls = 0
-    real_owner = runtime_inputs.input_shard_owner
-
-    def counting_owner(root: Path, shard):
-        nonlocal owner_calls
-        owner_calls += 1
-        return real_owner(root, shard)
-
-    monkeypatch.setattr(runtime_inputs, "input_shard_owner", counting_owner)
-
-    pins = {POST_BUILD[0]: built.accepted.sha256}
-    read_ctx = SimpleNamespace(
-        config=review_cfg,
-        contract=REVIEW_CONTRACT,
-        run_root=run.root,
-        upstream_handoffs=pins,
-        optional_prior_handoffs={},
-    )
-    with pytest.raises(ValueError, match="input contract violation: consumed shard bytes changed"):
-        with runtime_inputs.input_read_scope(read_ctx) as reads:
-            runtime_inputs.observe_shard(run.root, shard_dict)
-            runtime_inputs.observe_shard(run.root, shard_dict)
-            assert owner_calls == 1
-            assert len(reads.records) >= 1
-
-            shard_file = run.root / built.shard.relative_path
-            raw = bytearray(shard_file.read_bytes())
-            raw[-1] ^= 0xFF
-            shard_file.write_bytes(bytes(raw))
-            with pytest.raises(ValueError, match="consumed shard bytes changed"):
-                runtime_inputs.observe_shard(run.root, shard_dict)
+    shard_file.chmod(0o644)
+    raw = bytearray(shard_file.read_bytes())
+    raw[-1] ^= 0xFF
+    shard_file.write_bytes(bytes(raw))
+    with pytest.raises((RetrievalIntegrityError, ValueError)):
+        RetrievalCore(run.root.parent, run.root.name, manifest_path=manifest_path).query_build_security()
 
 
 @pytest.mark.parametrize(
@@ -253,9 +234,9 @@ def test_seq10_safe_common_admits_attempt_isolated_execution_references(label: s
 @pytest.mark.parametrize(
     ("label", "bad_path"),
     [
-        ("cbmc_outside_artifacts", "data/jobs/job_cbmc_analysis/attempts/attempt_0003/steps/run/execution.json"),
-        ("clang_nonhex_digest", "data/clang-static/s1/attempts/attempt_0002/nothex/execution-0001/tidy/execution.json"),
-        ("artifact_sec_upper_hex", "data/jobs/job_artifact_security_analysis/attempts/attempt_0001/steps/analyze/tasks/t/containers/c/ABCDEF/execution.json"),
+        ("outside_root_tmp", "tmp/job_cbmc_analysis/execution.json"),
+        ("outside_root_out", "out/clang-static/execution.json"),
+        ("unscoped_namespace", "unscoped_root/job_artifact_security_analysis/execution.json"),
     ],
     ids=lambda item: item if "_" in item and "/" not in item else None,
 )
@@ -310,6 +291,13 @@ def test_seq11_accepted_feed_pins_resolves_downstream_index_updater_and_checks_l
     assert ref.lookup("CWE-120") is not None
 
     # Lineage mismatch must fail closed with a named gap rather than silently trusting mismatched pins.
+    atomic_json(
+        built.run_root / "data" / "jobs" / "job_review_data_indexing" / "latest.json",
+        {"handoff_path": ptr_doc["handoff_path"], "handoff_sha256": indexing_sha},
+    )
+    idx_cur = built.run_root / "jobs" / "job_review_data_indexing" / "default" / "current"
+    if idx_cur.is_symlink():
+        idx_cur.unlink()
     bad_handoff = write_fixture_handoff(
         built.run_root,
         doc_attempt / "handoff-bad.json",

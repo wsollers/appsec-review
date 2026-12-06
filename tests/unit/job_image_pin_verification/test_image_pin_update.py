@@ -39,8 +39,14 @@ def runner(images):
     return run
 
 
-def active_bindings():
+def linux_bindings():
     images = fixture_bindings()
+    images.pop("audit-buildenv-msvc:local", None)
+    return images
+
+
+def active_bindings():
+    images = linux_bindings()
     for tag in ("appsec-review/tool-svf:3.3.0", "appsec-review/tool-joern:4.0.630"):
         del images[tag]
     return images
@@ -161,14 +167,15 @@ def test_cli_explicit_manual_images_still_require_inspection_before_publication(
     from appsec_review import cli
     from appsec_review.container_runtime import build_executor
     config, _, host = files(tmp_path, monkeypatch)
-    write_host_pins(host)
+    expected = linux_bindings()
+    write_host_pins(host, images=expected)
     before = host.read_bytes()
-    docker = runner(fixture_bindings() if available else active_bindings())
+    docker = runner(expected if available else active_bindings())
     monkeypatch.setattr(build_executor, "_run", docker)
     status = cli.main(["--config", str(config), "update-image-pins", "--include-manual", "--write"])
     report = json.loads(capsys.readouterr().out)
     assert status == (0 if available else 1)
     assert report["written"] is available
     assert len(report["failures"]) == (0 if available else 2)
-    assert {argv[3] for argv in docker.calls} == set(fixture_bindings())
+    assert {argv[3] for argv in docker.calls} == set(expected)
     assert host.read_bytes() == before

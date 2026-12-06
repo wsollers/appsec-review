@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.accepted_review import accepted_handoff_binding, read_job_outputs
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import (
     ATTACK_CHAIN_MANIFEST_SCHEMA, FindingBinding, REMEDIATION_PLANNING_HANDOFF_SCHEMA,
@@ -72,11 +73,12 @@ def _references(value: Any):
 def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings: Mapping[str, Any],
                       settings: DossierPublicationSettings) -> dict[str, Any] | None:
     try:
-        accepted = accepted_handoff(root, job)
+        bound = accepted_handoff_binding(root, job, lookup=accepted_handoff)
     except ValueError as exc:
         raise IntegrityError(f"dossier producer handoff cannot be verified: {job}: {exc}") from exc
-    if accepted is None:
+    if bound is None:
         return None
+    accepted, handoff_ref = bound
     unit, handoff_schema, summary_schema, key = PRODUCERS[job]
     publication = (accepted.handoff.get("outputs") or {}).get(unit)
     if (accepted.handoff.get("job_id") != job or not isinstance(publication, Mapping)
@@ -130,7 +132,7 @@ def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings:
         if (counts.get("candidates") != len(items) or counts.get("omitted") != len(omitted)
                 or counts.get("by_status") != statuses):
             raise IntegrityError("PoC producer candidate accounting is not exact")
-    return {"handoff": {"path": accepted.path, "sha256": accepted.sha256},
+    return {"handoff": handoff_ref,
             "artifact": dict(publication["artifact"]), "document": document}
 
 
@@ -148,8 +150,9 @@ def load_inputs(root: Path, verified: Mapping[str, Any], settings: DossierPublic
             raise IntegrityError("dossier finding is absent from the accepted claim projection")
     review_ref = verified["inputs"]["review_handoff"]
     review = bound_json(root, review_ref, settings.max_artifact_bytes)
-    accepted_job = bound_json(root, verified["inputs"]["job_handoff"], settings.max_artifact_bytes)
-    scope_output = accepted_job["outputs"]["scope.accept_manifest"]
+    bound_json(root, verified["inputs"]["job_handoff"], settings.max_artifact_bytes)
+    job_outputs = read_job_outputs(root, verified["inputs"]["job_handoff"])
+    scope_output = job_outputs["scope.accept_manifest"]
     scope = bound_json(root, scope_output["artifact"], settings.max_artifact_bytes)
     manifest = {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]}
     resolve_bound(root, manifest)
@@ -193,10 +196,10 @@ def verify_snapshot(root: Path, document: Mapping[str, Any], settings: DossierPu
                    for job, value in document["producers"].items()}}
     for job, reference in expected.items():
         try:
-            accepted = accepted_handoff(root, job)
+            bound = accepted_handoff_binding(root, job, lookup=accepted_handoff)
         except ValueError as exc:
             raise IntegrityError("dossier input acceptance changed: " + job) from exc
-        actual = None if accepted is None else {"path": accepted.path, "sha256": accepted.sha256}
+        actual = None if bound is None else bound[1]
         if actual != reference:
             raise IntegrityError("dossier accepted upstream changed during publication: " + job)
 

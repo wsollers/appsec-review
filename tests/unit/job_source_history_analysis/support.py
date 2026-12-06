@@ -6,14 +6,17 @@ import hashlib
 import json
 from pathlib import Path
 
+import functools
 from appsec_review.config import load_config
+from appsec_review.config.host_pins import HostPins, host_pins_path, serialize_host_pins
+from tests.host_pins_support import fixture_bindings, fixture_preinstalled
+from appsec_review.interchange import validate_unit_output
 from appsec_review.jobs.job_source_history_analysis import job
 from appsec_review.jobs.job_source_history_analysis.sources import GitSource, blob_id
 from appsec_review.observability import EventLog
+from appsec_review.runtime.artifacts import coerce_producer_gap, unit_step_dir
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
-from appsec_review.runtime.handoff import _declared_gap
-from appsec_review.interchange import validate_unit_output
 from appsec_review.storage import atomic_json
 
 
@@ -24,12 +27,19 @@ STAMP = 1_700_000_000
 SOURCE = b"def f(x):\n    return x\n"
 
 
+@functools.lru_cache(maxsize=1)
+def _root_config():
+    pins_file = host_pins_path(ROOT)
+    pins = None if pins_file.exists() else HostPins(pins_file, serialize_host_pins(fixture_bindings(), fixture_preinstalled()))
+    return load_config(ROOT / "appsec-review.toml", host_pins=pins)
+
+
 def settings():
-    return deepcopy(dict(load_config(ROOT / "appsec-review.toml").job("job_source_history_analysis").settings))
+    return deepcopy(dict(_root_config().job("job_source_history_analysis").settings))
 
 
 def context(tmp_path, unit_id, outputs=None, overrides=None, files=None):
-    config = load_config(ROOT / "appsec-review.toml").job("job_source_history_analysis")
+    config = _root_config().job("job_source_history_analysis")
     if overrides:
         config = replace(config, settings={**config.settings, **overrides})
     target = tmp_path / "target"
@@ -39,20 +49,20 @@ def context(tmp_path, unit_id, outputs=None, overrides=None, files=None):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
     run = tmp_path / "run"
-    attempt = run / "data/jobs/job_source_history_analysis/attempts/attempt_0001"
+    attempt = run / "jobs/job_source_history_analysis/default/attempt_0001"
     step, task = unit_id.split(".")
     ctx = JobContext(
         run_id="fixture", attempt_id="attempt_0001", trigger="unit", repository_root=ROOT,
         run_root=run, attempt_root=attempt, metadata_root=run / "metadata", orchestration={},
         config=config, events=EventLog(run / "events.jsonl"), target_root=target,
-        source_fingerprint="snapshot",
+        source_fingerprint="snapshot", produces=job.PRODUCES, consumes=job.CONSUMES,
     )
-    return UnitContext(ctx, unit_id, step, task, attempt / "steps" / step / "tasks" / task, outputs or {})
+    return UnitContext(ctx, unit_id, step, task, unit_step_dir(attempt, unit_id), outputs or {})
 
 
 def artifact(unit, name, value):
-    path = unit.job.run_root / "fixture" / name
-    path.parent.mkdir(parents=True, exist_ok=True)
+    spec = job.RAW_GIT_HISTORY if isinstance(value, bytes) else job.HISTORY_DOCUMENTS
+    path = unit.job.output_file(spec, f"fixture/{name}")
     if isinstance(value, bytes):
         path.write_bytes(value)
     else:
@@ -61,7 +71,7 @@ def artifact(unit, name, value):
 
 
 def document(unit, result, key="artifact"):
-    return json.loads((unit.job.run_root / result[key]["path"]).read_text())
+    return json.loads((unit.job.run_root / result[key]["path"]).read_text(encoding="utf-8"))
 
 
 def handler(unit, **kwargs):
@@ -71,7 +81,7 @@ def handler(unit, **kwargs):
         output = selected(context)
         validate_unit_output(output, unit_id=context.unit_id)
         for value in output.get("gaps", ()):
-            gap = _declared_gap(value, context.unit_id, ())
+            gap = coerce_producer_gap(value, job_id="job_source_history_analysis", unit_id=context.unit_id)
             assert gap.unit_id == context.unit_id
             if isinstance(value, str):
                 assert gap.code == "producer_reported_gap" and gap.scope_id is None

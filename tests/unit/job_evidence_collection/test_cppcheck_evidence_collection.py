@@ -7,8 +7,7 @@ from typing import Any
 import pytest
 
 from appsec_review.indexing import inventory
-from appsec_review.jobs.job_evidence_collection.datasets import CONSUMES, DATASETS
-from appsec_review.jobs.job_evidence_collection.job import TOPOLOGY
+from appsec_review.jobs.job_evidence_collection.job import CONSUMES, PRODUCES, TOPOLOGY
 from appsec_review.jobs.job_evidence_collection.adapters import (
     CPPCHECK_FIXED_ARGS,
     Applicability,
@@ -268,7 +267,7 @@ def test_execute_tool_cppcheck_mixed_scope_merges_under_scratch_and_passes_inven
 
     assert out["terminal_status"] == "SUCCEEDED"
     assert out["record_count"] == 2
-    assert out["scanner_output"].endswith("/scratch/cppcheck-merged.xml")
+    assert out["scanner_output"].endswith("/out/static_tool_io/tool-cppcheck/cppcheck-merged.xml")
     assert not any("syntaxError" in gap for gap in out["gaps"])
 
     inv = inventory.build_inventory(
@@ -277,8 +276,8 @@ def test_execute_tool_cppcheck_mixed_scope_merges_under_scratch_and_passes_inven
             run_id=unit.job.run_id,
             target_snapshot=catalog.source_fingerprint,
             job_steps={"job_evidence_collection": tuple(TOPOLOGY)},
-            declarations={"job_evidence_collection": DATASETS},
-            consumes={"job_evidence_collection": CONSUMES},
+            artifacts={"job_evidence_collection": PRODUCES},
+            consumes={"job_evidence_collection": tuple(dict.fromkeys(a.job for a in CONSUMES))},
             handoffs={"job_evidence_collection": None},
             unit_statuses={"job_evidence_collection": {"source_sast.cppcheck_scan": "SUCCEEDED"}},
             shards=(),

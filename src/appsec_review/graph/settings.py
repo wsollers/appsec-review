@@ -28,18 +28,15 @@ def _active_config_sha256(run_root: Path, expected_sha256: str | None = None) ->
     root = Path(run_root).resolve()
     from appsec_review.storage.shared import current as current_publication
     owner = current_publication()
-    if owner is not None and owner.run_root == root:
+    if owner is not None and Path(owner.run_root).resolve() == root:
+        if owner.context is not None and owner.context.resolved_config_sha256:
+            return str(owner.context.resolved_config_sha256)
         claim_path = owner.attempt_root / "claim.json"
         if claim_path.is_file():
             claim = json.loads(claim_path.read_bytes())
             sha = claim.get("resolved_config_sha256")
             if isinstance(sha, str) and sha:
                 return sha
-    from appsec_review.runtime.repair import current_binding
-    from appsec_review.runtime.configuration import admitted_configuration_sha256
-    binding = current_binding(root)
-    if binding is not None and binding.get("repair") is not None:
-        return admitted_configuration_sha256(root, binding)
     return None
 
 

@@ -415,7 +415,14 @@ def _iter_records(container_output: Mapping[str, Any], *, consume_input: bool) -
         yield from raw_records
 
 
-def reusable_shard(metadata_path: Path, artifact_path: Path, index_path: Path, fingerprint: str) -> Mapping[str, Any] | None:
+def reusable_shard(
+    metadata_path: Path,
+    artifact_path: Path,
+    index_path: Path,
+    fingerprint: str,
+    *,
+    run_root: Path | None = None,
+) -> Mapping[str, Any] | None:
     if not (metadata_path.is_file() and artifact_path.is_file() and index_path.is_file()):
         return None
     try:
@@ -427,13 +434,18 @@ def reusable_shard(metadata_path: Path, artifact_path: Path, index_path: Path, f
         file_sha256(index_path) != metadata.get("index_identity", {}).get("sha256")):
         return None
     cfg_refs = metadata.get("cfg_artifacts")
-    if isinstance(cfg_refs, Mapping) and len(metadata_path.parents) >= 3:
-        run_root_guess = metadata_path.parents[3]
+    if isinstance(cfg_refs, Mapping):
+        resolved_root = run_root
+        if resolved_root is None:
+            resolved_root = next(
+                (parent.parent for parent in metadata_path.parents if parent.name == "jobs"),
+                metadata_path.parents[3] if len(metadata_path.parents) >= 4 else metadata_path.parent,
+            )
         for key in ("manifest", "nodes", "edges"):
             ref = cfg_refs.get(key)
             if not isinstance(ref, Mapping):
                 return None
-            ref_path = run_root_guess / str(ref.get("path", ""))
+            ref_path = resolved_root / str(ref.get("path", ""))
             if not ref_path.is_file() or file_sha256(ref_path) != ref.get("sha256"):
                 return None
     return metadata

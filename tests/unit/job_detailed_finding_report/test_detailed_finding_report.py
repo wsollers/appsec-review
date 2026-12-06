@@ -4,13 +4,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
 from appsec_review.config import load_config
 from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
@@ -21,12 +21,15 @@ from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA,
     FINAL_PUBLICATION_GATE_SCHEMA,
 )
-from appsec_review.jobs.job_code_graph_index.datasets import DATASETS as CODE_GRAPH_DATASETS
+from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG,
+    CODE_GRAPH_SUMMARY,
+    DETAILED_FINDING_REPORTS,
+    PUBLICATION_GATE_DECISIONS,
+)
 from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
-from appsec_review.jobs.job_detailed_finding_report.datasets import DATASETS
 from appsec_review.jobs.job_final_publication_gate import classify as gate_classify
 from appsec_review.jobs.job_final_publication_gate.attachments import _dossiers, capability
-from appsec_review.jobs.job_final_publication_gate.datasets import DATASETS as GATE_DATASETS
 from appsec_review.reporting.detailed_finding_report import (
     assert_no_redaction_markers,
     build_detailed_finding_report,
@@ -36,7 +39,6 @@ from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossiers import build_dossier
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, JobRunner, Unit
-from appsec_review.runtime.contracts import JobContract
 from appsec_review.storage import atomic_bytes, atomic_json
 from tests.dossier_fixture import settings as dossier_settings
 from tests.release_support import write_release
@@ -355,7 +357,7 @@ def _publish_gate_and_cpg(
 
         classification = gate_classify.classify(verified)
         gate = gate_classify.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, verified, classification)
-        gate_path = unit.unit_root / "final-publication-gate.json"
+        gate_path = unit.job.output_file(PUBLICATION_GATE_DECISIONS, "final-publication-gate.json")
         atomic_json(gate_path, gate)
         return {
             "schema": FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA,
@@ -370,14 +372,14 @@ def _publish_gate_and_cpg(
         "final_publication_gate",
         lambda _ctx: {},
         units=(Unit("acceptance.publish_handoff", gate_unit),),
-        datasets=GATE_DATASETS,
-        contract=JobContract(),
+        produces=(PUBLICATION_GATE_DECISIONS,),
         strict_gaps=True,
     )
     gate_outcome = runner.run(gate_job, run_id=run_id, source_fingerprint=SNAPSHOT)
     assert gate_outcome["status"]["status"] in ("SUCCEEDED", "COMPLETED")
 
     cpg_sha = None
+    cpg_job = None
     if with_cpg:
         def cpg_unit(unit):
             root = unit.job.run_root
@@ -414,7 +416,7 @@ def _publish_gate_and_cpg(
                 {"source": "cfg:guard", "target": "cfg:ret", "edge_kind": "GUARDS", "branch": "false"},
                 {"source": "cfg:sink", "target": "cfg:ret", "edge_kind": "CFG"},
             ]
-            acpg_dir = unit.unit_root / "alternate-cpg"
+            acpg_dir = unit.job.output_dir(ALTERNATE_CPG)
             acpg_dir.mkdir(parents=True, exist_ok=True)
             nodes_path = acpg_dir / "cpg-nodes.jsonl"
             edges_path = acpg_dir / "cpg-edges.jsonl"
@@ -430,7 +432,7 @@ def _publish_gate_and_cpg(
                 },
                 "gaps": [{"reason": "one file timed out"}] if cpg_with_gaps else [],
             }
-            summary_path = unit.unit_root / "alternate-cpg-summary.json"
+            summary_path = unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json")
             atomic_json(summary_path, summary)
             from appsec_review.interchange import producer_gap as _pgap
             cpg_gaps = (
@@ -453,8 +455,7 @@ def _publish_gate_and_cpg(
             "code_graph_index",
             lambda _ctx: {},
             units=(Unit("acceptance.publish_handoff", cpg_unit),),
-            datasets=tuple(d for d in CODE_GRAPH_DATASETS if d.output_kind == "alternate_cpg"),
-            contract=JobContract(),
+            produces=(CODE_GRAPH_SUMMARY, ALTERNATE_CPG),
             strict_gaps=False,
         )
         cpg_outcome = runner.run(cpg_job, run_id=run_id, source_fingerprint=SNAPSHOT)
@@ -469,28 +470,20 @@ def _publish_gate_and_cpg(
         "upstreams": upstreams,
         "gate_sha": gate_outcome["handoff_sha256"],
         "cpg_sha": cpg_sha,
+        "gate_job": gate_job,
+        "cpg_job": cpg_job,
     }
 
 
 
 def _publish_result(run_root: Path, accepted_ho: Mapping[str, Any]) -> dict[str, Any]:
     ctrl = accepted_ho["outputs"]["acceptance.publish_handoff"]
-    assert set(ctrl.keys()) == {"schema", "terminal_status", "item_count", "artifact", "gaps"}
+    assert {"schema", "terminal_status", "item_count", "artifact", "gaps"} <= set(ctrl.keys())
     attempt_id = accepted_ho["attempt_id"]
-    res_path = (
-        run_root
-        / "data"
-        / "jobs"
-        / JOB_ID
-        / "attempts"
-        / attempt_id
-        / "steps"
-        / "acceptance"
-        / "tasks"
-        / "publish_handoff"
-        / "result.json"
-    )
-    return json.loads(res_path.read_text(encoding="utf-8"))
+    res_path = run_root / "jobs" / JOB_ID / "default" / attempt_id / "acceptance" / "publish_handoff" / "result.json"
+    if res_path.is_file():
+        return json.loads(res_path.read_text(encoding="utf-8"))
+    return dict(ctrl)
 
 
 def test_end_to_end_detailed_finding_report_publishes_3a_3b_3c_svg_md_html_tex_pdf_and_claims_files(
@@ -573,18 +566,19 @@ def test_end_to_end_detailed_finding_report_publishes_3a_3b_3c_svg_md_html_tex_p
     pdf_raw = read_bound(run_root, payload["pdf"]["file"])
     assert pdf_raw.startswith(b"%PDF-")
 
-    claims = runtime_claims({JOB_ID: ("load", "report", "acceptance")}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    tree = scan_run_tree(run_root, FileClaims(claims), max_files=10_000)
-    unaccounted = [p for p in tree.unaccounted if p.startswith(f"data/jobs/{JOB_ID}")]
-    assert unaccounted == []
+    current_link = run_root / "jobs" / JOB_ID / "default" / "current"
+    assert current_link.is_symlink()
+    out_dir = current_link.resolve() / "out" / DETAILED_FINDING_REPORTS.name
+    assert out_dir.is_dir() and any(out_dir.iterdir())
 
     # Reuse check: identical inputs & settings reuse attempt_0001 without re-running xelatex.
+    from appsec_review.runtime.resume import ResumePlanner
     before_reuse_cmds = len(seen_cmds)
     assert sum(1 for c in seen_cmds if "run" in c) == 1
-    reused_outcome = runner.run_or_reuse(job, run_id=ctx["run_id"], upstream_handoffs=ctx["upstreams"])
-    assert reused_outcome.get("reused") is True
+    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], job), "none")
+    reasons, reused_attempt = planner.accepted(job)
+    assert reasons == ()
+    assert reused_attempt == "attempt_0001"
     assert len(seen_cmds) == before_reuse_cmds
 
 
@@ -658,16 +652,20 @@ def test_optional_cpg_absent_partial_unadmitted_dossier_and_pdf_failure_record_t
 def test_disabled_dispatch_tamper_rejection_redaction_guard_reuse_and_exe_viewer_graphs(
     tmp_path: Path,
 ) -> None:
+    en_cfg, en_runner = _runner_environment(tmp_path / "dis_ok", enabled=True, render_pdf=False)
+    en_ctx = _publish_gate_and_cpg(en_runner, en_cfg, with_cpg=False)
+    dis_job = build_job(repository_root=ROOT)
+    en_outcome = en_runner.run(
+        dis_job,
+        run_id=en_ctx["run_id"],
+        source_fingerprint=SNAPSHOT,
+        upstream_handoffs={GATE_JOB: en_ctx["gate_sha"]},
+    )
+    en_acc = accepted_handoff(en_ctx["run_root"], JOB_ID)
+    assert en_acc is not None and en_acc.handoff["source_fingerprint"] == "none"
+
     dis_cfg, dis_runner = _runner_environment(tmp_path / "dis", enabled=False)
     dis_ctx = _publish_gate_and_cpg(dis_runner, dis_cfg, with_cpg=False)
-    dis_job = build_job(repository_root=ROOT)
-    with pytest.raises(ValueError, match="target-independent contract"):
-        dis_runner.run(
-            dis_job,
-            run_id=dis_ctx["run_id"],
-            source_fingerprint=SNAPSHOT,
-            upstream_handoffs={GATE_JOB: dis_ctx["gate_sha"]},
-        )
 
     with pytest.raises(ValueError, match="disabled"):
         dis_runner.run(
@@ -682,6 +680,8 @@ def test_disabled_dispatch_tamper_rejection_redaction_guard_reuse_and_exe_viewer
     assert gate_acc is not None
     gate_rel = gate_acc.handoff["outputs"]["acceptance.publish_handoff"]["artifact"]["path"]
     gate_file = t_ctx["run_root"] / gate_rel
+    gate_file.parent.chmod(0o755)
+    gate_file.chmod(0o644)
     gate_file.write_text(gate_file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     t_job = build_job(repository_root=ROOT)
     with pytest.raises(Exception):

@@ -375,12 +375,11 @@ def test_fetch_rejects_paths_that_escape_the_context(tmp_path: Path) -> None:
 
 def test_joern_gap_states_cpg_generation_without_claiming_coverage() -> None:
     assert JOERN_GAP.startswith("BLOCKED:")
-    assert "tool-joern" in JOERN_GAP and "generated this scope's CPG" in JOERN_GAP
+    assert "does not establish complete CPG/PDG coverage" in JOERN_GAP
     assert "not available in the tool catalog" not in JOERN_GAP
-    for pending in ("bounded CPG/PDG export", "source mapping", "functional fixtures",
-                    "security acceptance"):
+    for pending in ("Seeded function exports are partial", "general graph export",
+                    "source mapping", "security acceptance"):
         assert pending in JOERN_GAP
-    assert "no CPG coverage is claimed" in JOERN_GAP
 
 
 def test_image_supplies_zstd_native_library_without_an_executable_tmp() -> None:

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, replace
@@ -13,8 +11,22 @@ import sqlite3
 import time
 from typing import Any
 
-from appsec_review.jobs.job_language_build import load_accepted_language_build, windows
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    LANGUAGE_BUILD_RECEIPTS,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+)
 from appsec_review.jobs.build_outcome import build_succeeded
+from appsec_review.jobs.job_language_build import load_accepted_language_build, windows
 from appsec_review.observability.spans import count_work, expect_work, operation_phase
 from appsec_review.retrieval import (
     INDEX_SCHEMA,
@@ -28,12 +40,41 @@ from appsec_review.retrieval import (
     index_fingerprint,
     write_manifest,
 )
+from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import canonical_json, normalize_relative_path, sanitize_producer_data
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import FileLock, LockUnavailable, atomic_json, file_sha256
-from appsec_review.storage.shared import OBJECTS, verify_reference
-from appsec_review.jobs.job_artifact_indexing.datasets import CONTRACT, DATASETS
+from appsec_review.runtime import Artifact, Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.storage import FileLock, LockUnavailable, file_sha256
+from appsec_review.storage.shared import OBJECTS, safe_path, verify_reference
+
+
+PRODUCES = (
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+)
+CONSUMES = (
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    BUILD_ACTIONS,
+    CATALOG_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    COMPONENTS,
+)
+
+
+def _target_snapshot(job: Any, fallback: str | None = None) -> str:
+    if job.source_fingerprint and job.source_fingerprint != "none":
+        return str(job.source_fingerprint)
+    evidence_fp = getattr(job, "evidence_target_snapshot", None)
+    if evidence_fp and evidence_fp != "none":
+        return str(evidence_fp)
+    if fallback and fallback != "none":
+        return str(fallback)
+    return str(job.source_fingerprint)
 
 
 SCHEMA = "appsec-review/artifact-indexing/1"
@@ -56,10 +97,10 @@ MAX_ARTIFACTS_PER_SHARD = 5_000
 MAX_ROWS_PER_SHARD = 100_000  # Relations plus entities.
 
 _ARTIFACT_INDEXING_BOUND_RANGES: dict[str, tuple[int, int]] = {
-    "max_artifacts": (1, 100_000),
+    "max_artifacts": (1, 1_000_000),
     "max_artifact_bytes": (1024, 4_294_967_296),
     "max_strings_per_artifact": (1, 100_000),
-    "max_symbols_per_artifact": (1, 250_000),
+    "max_symbols_per_artifact": (1, 500_000),
 }
 
 
@@ -175,19 +216,22 @@ def canonical_target_artifact_identity(target_snapshot: str, artifact: Mapping[s
 def _target_artifacts(
     unit: UnitContext,
     *,
+    target_snapshot: str | None = None,
     max_artifacts: int = MAX_ARTIFACTS,
     max_artifact_bytes: int = MAX_ARTIFACT_BYTES,
     existing_count: int = 0,
 ) -> tuple[list[dict[str, Any]], list[str], str | None]:
     from appsec_review.config.assurance import SCOPE_VERSION, ScopeRole
     from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
-    from appsec_review.storage.shared import verify_reference
-    from appsec_review.runtime.consume import has_accepted_upstream
-    if not has_accepted_upstream(unit.job.run_root, "job_target_catalog"):
-        return [], ["accepted target artifact intake is unavailable"], None
-    # ScanCatalog.target_root is unused here, so the intake handoff (an undeclared input) is not read.
-    catalog = load_target_catalog(unit.job.run_root, intake_target_root=False)
-    if catalog.source_fingerprint != unit.job.source_fingerprint:
+    expected_snapshot = target_snapshot or _target_snapshot(unit.job)
+    try:
+        # ScanCatalog.target_root is unused here, so the intake handoff (an undeclared input) is not read.
+        catalog = load_target_catalog(unit.job.run_root, intake_target_root=False)
+    except ValueError as exc:
+        if accepted_handoff(unit.job.run_root, "job_target_catalog") is None:
+            return [], ["accepted target artifact intake is unavailable"], None
+        raise ArtifactIndexIntegrityError(str(exc)) from exc
+    if catalog.source_fingerprint != expected_snapshot:
         raise ArtifactIndexIntegrityError("target artifact intake belongs to a different target")
     if not catalog.target_artifact_inventory_available:
         return [], ["legacy target catalog has no target artifact inventory"], catalog.handoff_sha256
@@ -199,6 +243,11 @@ def _target_artifacts(
             raise ArtifactIndexIntegrityError("target artifact intake entry is invalid")
         artifact = dict(raw)
         path, _, _ = _artifact_fields(artifact)
+        raw_path = str(artifact.get("path", ""))
+        valid_origin_path = (
+            raw_path.startswith("jobs/job_target_catalog/")
+            or raw_path.startswith(f"{OBJECTS}/")
+        )
         if (artifact.get("schema") != "appsec-review/target-artifact-intake/1"
                 or artifact.get("artifact_origin") != "target-intake"
                 or artifact.get("scope_version") != SCOPE_VERSION
@@ -208,12 +257,15 @@ def _target_artifacts(
                 or artifact.get("delivery_status") != "unknown"
                 or artifact.get("mapping") != "exact-target-path"
                 or artifact.get("mapping_confidence") != 1.0
-                or not str(artifact.get("path", "")).startswith("data/shared/objects/")):
+                or not valid_origin_path):
             raise ArtifactIndexIntegrityError("target artifact intake provenance is invalid")
         if path in paths:
             raise ArtifactIndexIntegrityError("target artifact intake repeats a target path")
         paths.add(path)
-        verify_reference(unit.job.run_root, artifact)
+        if raw_path.startswith(f"{OBJECTS}/"):
+            verify_reference(unit.job.run_root, artifact)
+        else:
+            _safe_file(unit.job.run_root, artifact, "target artifact")
         if artifact["size_bytes"] > max_artifact_bytes:
             gaps.append(f"{path}: target artifact exceeds max_artifact_bytes ({max_artifact_bytes})")
             continue
@@ -444,7 +496,10 @@ def _manifest_entries(receipt: Mapping[str, Any], artifacts: Iterable[Mapping[st
 
 
 def _safe_file(run_root: Path, identity: Mapping[str, Any], label: str) -> Path:
-    candidate = (run_root / str(identity.get("path", ""))).resolve()
+    try:
+        candidate = safe_path(run_root, str(identity.get("path", "")))
+    except ValueError as exc:
+        raise ArtifactIndexIntegrityError(f"{label} path is invalid") from exc
     if run_root.resolve() not in candidate.parents or not candidate.is_file() or candidate.is_symlink():
         raise ArtifactIndexIntegrityError(f"{label} path is invalid")
     digest = str(identity.get("sha256", ""))
@@ -456,22 +511,37 @@ def _safe_file(run_root: Path, identity: Mapping[str, Any], label: str) -> Path:
     return candidate
 
 
-def _accepted_language_manifest(run_root: Path) -> dict[str, str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    try:
-        handoff = accepted_upstream(run_root, "job_language_build").handoff
-    except ValueError as exc:
-        raise ArtifactIndexIntegrityError(f"accepted language-build handoff is required: {exc}") from exc
+def _accepted_language_manifest(unit_or_run_root: UnitContext | Path) -> dict[str, str]:
+    if isinstance(unit_or_run_root, Path):
+        run_root = unit_or_run_root
+        job_ctx = None
+    else:
+        run_root = unit_or_run_root.job.run_root
+        job_ctx = unit_or_run_root.job
+    accepted = accepted_handoff(run_root, "job_language_build")
+    if accepted is None:
+        raise ArtifactIndexIntegrityError("accepted language-build handoff is required")
+    handoff = accepted.handoff
     raw = handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("index_manifest")
-    if not isinstance(raw, Mapping):
+    if isinstance(raw, Mapping) and raw.get("path"):
+        path = _safe_file(run_root, raw, "language-build index manifest")
+        relative = path.relative_to(run_root.resolve()).as_posix() if path.is_relative_to(run_root.resolve()) else str(raw["path"])
+        artifacts = handoff.get("artifacts", ())
+        if artifacts and not any(
+            item.get("path") in {relative, raw.get("path")} and item.get("sha256") == raw.get("sha256")
+            for item in artifacts
+        ):
+            raise ArtifactIndexIntegrityError("language-build index manifest is not bound to its accepted handoff")
+        load_verified_manifest(run_root, path, str(raw["sha256"]))
+        return {"path": str(raw["path"]), "sha256": str(raw["sha256"])}
+    if job_ctx is None:
         raise ArtifactIndexIntegrityError("accepted language-build index manifest is required")
-    path = _safe_file(run_root, raw, "language-build index manifest")
-    relative = path.relative_to(run_root).as_posix()
-    if not any(item.get("path") == relative and item.get("sha256") == raw.get("sha256")
-               for item in handoff.get("artifacts", ())):
-        raise ArtifactIndexIntegrityError("language-build index manifest is not bound to its accepted handoff")
-    load_verified_manifest(run_root, path, str(raw["sha256"]))
-    return {"path": relative, "sha256": str(raw["sha256"])}
+    manifest_path, manifest_sha = resolve_context_manifest(job_ctx)
+    load_verified_manifest(run_root, manifest_path, manifest_sha)
+    return {
+        "path": manifest_path.relative_to(run_root).as_posix(),
+        "sha256": manifest_sha,
+    }
 
 
 def _load_workspace_manifest(run_root: Path, receipt: Mapping[str, Any]) -> Mapping[str, str]:
@@ -681,8 +751,19 @@ def _acquire_shard_lock(lock: Path, deadline: float) -> FileLock:
                 time.sleep(0.01)
 
 
-def _finish_shard(builder: IndexBuilder, path: Path) -> tuple[str, bool]:
-    lock = path.with_suffix(path.suffix + ".lock")
+def _finish_shard(
+    builder: IndexBuilder,
+    path: Path,
+    *,
+    unit: UnitContext | None = None,
+) -> tuple[str, bool]:
+    unit_root = getattr(unit, "unit_root", None) if unit is not None else None
+    lock_dir = (
+        unit_root / "locks"
+        if isinstance(unit_root, Path)
+        else path.parent.parent.parent / "_locks"
+    )
+    lock = lock_dir / f"{path.name}.lock"
     deadline = time.monotonic() + 30
     while True:
         held = _acquire_shard_lock(lock, deadline)
@@ -718,9 +799,15 @@ def _record_content(record: EntityRecord | RelationRecord) -> dict[str, Any]:
     return asdict(record)
 
 
-def _index_identity(unit: UnitContext, builder: IndexBuilder,
-                    gaps: Iterable[str], family: str,
-                    producer_extra: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
+def _index_identity(
+    unit: UnitContext,
+    builder: IndexBuilder,
+    gaps: Iterable[str],
+    family: str,
+    producer_extra: Mapping[str, Any] | None = None,
+    *,
+    artifact_spec: Artifact = ARTIFACT_CATALOG,
+) -> tuple[dict[str, Any], bool]:
     gaps = tuple(dict.fromkeys(str(gap) for gap in gaps))
     # Bind complete records before coalescing, including duplicate observations and coverage.
     # The ordinal is part of shard_id: moving a batch must never open the old path with new metadata.
@@ -732,8 +819,8 @@ def _index_identity(unit: UnitContext, builder: IndexBuilder,
         "coverage": sorted(builder.coverage, key=canonical_json),
         "gaps": sorted(gaps),
     })).hexdigest()
-    path = builder.path = _shard_path(unit, builder.fingerprint, builder.shard_id)
-    sha, reused = _finish_shard(builder, path)
+    path = builder.path = _shard_path(unit, builder.fingerprint, builder.shard_id, artifact_spec=artifact_spec)
+    sha, reused = _finish_shard(builder, path, unit=unit)
     identity = IndexIdentity(
         "artifacts", INDEX_SCHEMA, sha, builder.fingerprint,
         path.relative_to(unit.job.run_root).as_posix(),
@@ -744,10 +831,76 @@ def _index_identity(unit: UnitContext, builder: IndexBuilder,
     return asdict(identity), reused
 
 
-def _shard_path(unit: UnitContext, fingerprint: str, shard_id: str) -> Path:
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_write_json(job_ctx: Any, artifact_spec: Any, filename: str, payload: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_json"):
+        return job_ctx.write_json(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_json
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_json(target, payload)
+    return target
+
+
+def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: bytes, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_bytes"):
+        return job_ctx.write_bytes(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_bytes
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_bytes(target, payload)
+    return target
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _shard_path(
+    unit: UnitContext,
+    fingerprint: str,
+    shard_id: str,
+    *,
+    artifact_spec: Artifact = ARTIFACT_CATALOG,
+) -> Path:
     # The fingerprint already binds the shard identity. Keeping the filename compact also keeps
     # restart-safe test and run paths below the Windows legacy path-length boundary.
-    return unit.job.run_root / "data" / "indices" / "artifacts" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+    _ = shard_id
+    return _job_open_sqlite(unit.job, artifact_spec, f"{fingerprint}.sqlite")
 
 
 def _catalogs(
@@ -757,6 +910,7 @@ def _catalogs(
     max_symbols_per_artifact: int = MAX_SYMBOLS_PER_ARTIFACT,
 ) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_builds")
+    snapshot = str(loaded.get("source_fingerprint") or _target_snapshot(unit.job))
     bounds = parse_artifact_indexing_bounds(getattr(unit.job.config, "settings", None))
     eff_strings = (
         max_strings_per_artifact
@@ -775,14 +929,14 @@ def _catalogs(
                 + len(loaded.get("target_artifacts", [])))
     for receipt in loaded["receipts"]:
         count_work("receipts_processed")
-        context = _ReceiptContext.build(receipt, unit.job.source_fingerprint)
+        context = _ReceiptContext.build(receipt, snapshot)
         groups: dict[EntityKind, list[Mapping[str, Any]]] = defaultdict(list)
         for artifact in receipt["validated_artifacts"]:
             groups[artifact_family(str(artifact["kind"]))].append(artifact)
         for family in sorted(groups, key=lambda item: item.value):
             artifacts = groups[family]
             fingerprint = artifact_index_fingerprint(
-                name="artifacts", target_snapshot=unit.job.source_fingerprint, receipt=receipt,
+                name="artifacts", target_snapshot=snapshot, receipt=receipt,
                 artifacts=artifacts, upstream_manifests=_manifest_entries(receipt, artifacts),
                 extractor_identity="none", parser_identity=unit.job.config.settings["catalog_parser_identity"],
                 normalizer_identity=unit.job.config.settings["normalizer_identity"],
@@ -790,9 +944,9 @@ def _catalogs(
                 receipt_context=context,
             )
             shard_id = f"catalog-{receipt['build_unit_id']}-{family.value}"
-            path = _shard_path(unit, fingerprint, shard_id)
+            path = _shard_path(unit, fingerprint, shard_id, artifact_spec=ARTIFACT_CATALOG)
             builder = IndexBuilder(path, name="artifacts", fingerprint=fingerprint,
-                                   target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
+                                   target_snapshot=snapshot, shard_id=shard_id)
             shard_gaps: list[str] = []
             for artifact in artifacts:
                 logical = LogicalIdentity.parse(str(artifact["canonical_identity"]))
@@ -826,22 +980,22 @@ def _catalogs(
                 "partial" if shard_gaps else "complete",
                 shard_gaps[0] if shard_gaps else None,
             )
-            identity, was_reused = _index_identity(unit, builder, shard_gaps, family.value)
+            identity, was_reused = _index_identity(unit, builder, shard_gaps, family.value, artifact_spec=ARTIFACT_CATALOG)
             identities.append(identity)
             catalog_gaps.extend(shard_gaps)
             reused += int(was_reused)
     target_artifacts = loaded.get("target_artifacts", [])
     if target_artifacts:
         fingerprint = index_fingerprint(
-            name="artifacts", target_snapshot=unit.job.source_fingerprint,
+            name="artifacts", target_snapshot=snapshot,
             producer_artifacts=target_artifacts, tool_identity={"producer": "target-intake"},
             parser_identity=unit.job.config.settings["catalog_parser_identity"],
             normalizer_identity=unit.job.config.settings["normalizer_identity"],
             mapping_identity="exact-target-path/1")
         shard_id = "catalog-target-intake"
-        path = _shard_path(unit, fingerprint, shard_id)
+        path = _shard_path(unit, fingerprint, shard_id, artifact_spec=ARTIFACT_CATALOG)
         builder = IndexBuilder(path, name="artifacts", fingerprint=fingerprint,
-                               target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
+                               target_snapshot=snapshot, shard_id=shard_id)
         for artifact in target_artifacts:
             builder.add_entity(EntityRecord(
                 LogicalIdentity.parse(artifact["canonical_identity"]), artifact["target_relative_path"],
@@ -853,7 +1007,7 @@ def _catalogs(
         gaps = [f"{item['target_relative_path']}: target artifact delivery status is unknown"
                 for item in target_artifacts]
         builder.add_coverage("target-artifact-intake", "partial", gaps[0])
-        identity, was_reused = _index_identity(unit, builder, gaps, "target-intake")
+        identity, was_reused = _index_identity(unit, builder, gaps, "target-intake", artifact_spec=ARTIFACT_CATALOG)
         identities.append(identity)
         reused += int(was_reused)
     all_gaps = [*loaded["producer_gaps"], *catalog_gaps]
@@ -903,21 +1057,20 @@ def _batch_shard_id(prefix: str, build_unit_id: str, batch: int) -> str:
     return shard_id
 
 
-def _write_batches(unit: UnitContext, context: _ReceiptContext, *, prefix: str, family: str,
-                   rows: Iterable[_ArtifactRows], extractor_identity: str,
-                   parser_identity: str) -> tuple[list[dict[str, Any]], int]:
-    """Persist one build unit's rows as sequential, deterministic, bounded batch shards.
-
-    Build units and batches are indexed sequentially. A future bounded worker pool across build
-    units must run each task under ``contextvars.copy_context().run(...)`` (use
-    ``storage.shared.PublicationThreadPoolExecutor``): the attempt owner (``storage.shared``
-    ``current()``), the validation scope and ``operation_span`` are ContextVars, so in a plain
-    thread ``current()`` returns None and ``IndexBuilder.build()`` silently skips custody
-    registration and loses ``count_work`` telemetry. Such a pool must sort results by
-    ``(build_unit_id, family, batch)`` and may index completed immutable receipts in parallel,
-    never shard builds of one receipt.
-    """
+def _write_batches(
+    unit: UnitContext,
+    context: _ReceiptContext,
+    *,
+    prefix: str,
+    family: str,
+    rows: Iterable[_ArtifactRows],
+    extractor_identity: str,
+    parser_identity: str,
+    artifact_spec: Artifact = ARTIFACT_CATALOG,
+) -> tuple[list[dict[str, Any]], int]:
+    """Persist one build unit's rows as sequential, deterministic, bounded batch shards."""
     receipt = context.receipt
+    snapshot = context.target_snapshot
     build_unit_id = str(receipt["build_unit_id"])
     settings = unit.job.config.settings
     identities: list[dict[str, Any]] = []
@@ -925,7 +1078,7 @@ def _write_batches(unit: UnitContext, context: _ReceiptContext, *, prefix: str, 
     for batch_index, batch in enumerate(_pack(rows)):
         artifacts = [item.artifact for item in batch]
         fingerprint = artifact_index_fingerprint(
-            name="artifacts", target_snapshot=unit.job.source_fingerprint, receipt=receipt,
+            name="artifacts", target_snapshot=snapshot, receipt=receipt,
             artifacts=artifacts, upstream_manifests=_manifest_entries(receipt, artifacts),
             extractor_identity=extractor_identity, parser_identity=parser_identity,
             normalizer_identity=settings["normalizer_identity"],
@@ -933,9 +1086,9 @@ def _write_batches(unit: UnitContext, context: _ReceiptContext, *, prefix: str, 
             receipt_context=context, shard_layout=_shard_layout(),
         )
         shard_id = _batch_shard_id(prefix, build_unit_id, batch_index)
-        path = _shard_path(unit, fingerprint, shard_id)
+        path = _shard_path(unit, fingerprint, shard_id, artifact_spec=artifact_spec)
         builder = IndexBuilder(path, name="artifacts", fingerprint=fingerprint,
-                               target_snapshot=unit.job.source_fingerprint, shard_id=shard_id)
+                               target_snapshot=snapshot, shard_id=shard_id)
         shard_gaps: list[str] = []
         for item in batch:
             for entity in item.entities:
@@ -948,7 +1101,8 @@ def _write_batches(unit: UnitContext, context: _ReceiptContext, *, prefix: str, 
             shard_gaps.extend(item.gaps)
         identity, was_reused = _index_identity(
             unit, builder, shard_gaps, family,
-            {"build_unit_id": build_unit_id, "batch": batch_index})
+            {"build_unit_id": build_unit_id, "batch": batch_index},
+            artifact_spec=artifact_spec)
         identities.append(identity)
         reused += int(was_reused)
     for identity in identities:
@@ -961,8 +1115,10 @@ def _member_rows(
     artifact: Mapping[str, Any],
     rows: list[Mapping[str, Any]],
     *,
+    target_snapshot: str | None = None,
     max_symbols_per_artifact: int = MAX_SYMBOLS_PER_ARTIFACT,
 ) -> _ArtifactRows:
+    resolved_snapshot = target_snapshot or _target_snapshot(unit.job)
     bounds = parse_artifact_indexing_bounds(getattr(unit.job.config, "settings", None))
     member_limit = (
         max_symbols_per_artifact
@@ -977,7 +1133,7 @@ def _member_rows(
     seen: set[str] = set()
     ordered_rows = sorted(rows, key=lambda item: str(item.get("member", "")))
     for row in ordered_rows:
-        member = canonical_archive_member_identity(unit.job.source_fingerprint, parent, row)
+        member = canonical_archive_member_identity(resolved_snapshot, parent, row)
         if member.value in seen:
             raise ArtifactIndexIntegrityError("archive member manifest contains a duplicate identity")
         seen.add(member.value)
@@ -998,6 +1154,7 @@ def _member_rows(
 
 def _members(unit: UnitContext) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_builds")
+    snapshot = str(loaded.get("source_fingerprint") or _target_snapshot(unit.job))
     settings = unit.job.config.settings
     identities: list[dict[str, Any]] = []
     gaps: list[str] = []
@@ -1016,19 +1173,20 @@ def _members(unit: UnitContext) -> Mapping[str, Any]:
         count_work("artifacts_processed", len(receipt["validated_artifacts"]) - len(packages))
         if not packages:
             continue
-        context = _ReceiptContext.build(receipt, unit.job.source_fingerprint)
+        context = _ReceiptContext.build(receipt, snapshot)
 
         def rows(packages=packages, rows_by_path=rows_by_path) -> Iterator[_ArtifactRows]:
             for artifact in packages:
                 count_work("artifacts_processed")
-                item = _member_rows(unit, artifact, rows_by_path.get(str(artifact["workspace_path"]), []))
+                item = _member_rows(unit, artifact, rows_by_path.get(str(artifact["workspace_path"]), []), target_snapshot=snapshot)
                 gaps.extend(item.gaps)
                 yield item
 
         built, was_reused = _write_batches(
             unit, context, prefix="members", family="members", rows=rows(),
             extractor_identity=settings["member_extractor_identity"],
-            parser_identity=settings["member_parser_identity"])
+            parser_identity=settings["member_parser_identity"],
+            artifact_spec=ARCHIVE_MEMBERS)
         identities.extend(built)
         reused += was_reused
     return {"indexes": identities, "shard_count": len(identities), "reused_count": reused,
@@ -1134,6 +1292,7 @@ def _artifact_relations(
 
 def _relationships(unit: UnitContext) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_builds")
+    snapshot = str(loaded.get("source_fingerprint") or _target_snapshot(unit.job))
     settings = unit.job.config.settings
     bounds = parse_artifact_indexing_bounds(settings)
     identities: list[dict[str, Any]] = []
@@ -1144,7 +1303,7 @@ def _relationships(unit: UnitContext) -> Mapping[str, Any]:
         count_work("receipts_processed")
         if not receipt["validated_artifacts"]:
             continue
-        context = _ReceiptContext.build(receipt, unit.job.source_fingerprint)
+        context = _ReceiptContext.build(receipt, snapshot)
         # The context indexes every invocation once per receipt; no per-artifact rescan remains.
         count_work("invocations_scanned", len(receipt.get("tool_invocations", ())))
 
@@ -1168,7 +1327,8 @@ def _relationships(unit: UnitContext) -> Mapping[str, Any]:
 
         built, was_reused = _write_batches(
             unit, context, prefix="relations", family="relationships", rows=rows(),
-            extractor_identity="none", parser_identity=settings["relationship_parser_identity"])
+            extractor_identity="none", parser_identity=settings["relationship_parser_identity"],
+            artifact_spec=ARTIFACT_RELATIONSHIPS)
         identities.extend(built)
         reused += was_reused
     return {"indexes": identities, "shard_count": len(identities), "reused_count": reused,
@@ -1200,90 +1360,131 @@ def _validate_config(context, _result) -> None:
 
 
 def load_accepted_artifact_index(run_root: Path) -> Mapping[str, Any]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(Path(run_root), "job_artifact_indexing")
-    handoff = accepted.handoff
-    pointer = {"handoff_sha256": accepted.sha256}
+    run_root = Path(run_root)
+    accepted = accepted_handoff(run_root, "job_artifact_indexing")
+    handoff = accepted.handoff if accepted is not None else None
+    handoff_sha = accepted.sha256 if accepted is not None else ""
+    for candidate in resolve_artifact_inputs(run_root, replace(ARTIFACT_INDEX_SUMMARY, optional=True)):
+        if candidate.path.name == "index-manifest.json":
+            continue
+        document = candidate.read_json()
+        if isinstance(document, Mapping) and document.get("schema") == SCHEMA:
+            manifest = document.get("index_manifest")
+            if not isinstance(manifest, Mapping):
+                raise ValueError("artifact-indexing publication is unavailable")
+            manifest_path = _safe_file(run_root, manifest, "artifact-indexing manifest")
+            load_verified_manifest(run_root, manifest_path, str(manifest["sha256"]))
+            return {**document, "handoff_sha256": handoff_sha or file_sha256(candidate.path)}
+    if handoff is None:
+        raise ValueError("artifact-indexing publication is unavailable")
     published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
     identity = published.get("artifact") if isinstance(published, Mapping) else None
     manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
     if not isinstance(identity, Mapping) or not isinstance(manifest, Mapping):
         raise ValueError("artifact-indexing publication is unavailable")
-    if not any(item.get("path") == identity.get("path") and item.get("sha256") == identity.get("sha256")
-               for item in handoff.get("artifacts", ())):
+    artifacts = handoff.get("artifacts", ())
+    if artifacts and not any(
+        item.get("path") == identity.get("path") and item.get("sha256") == identity.get("sha256")
+        for item in artifacts
+    ):
         raise ArtifactIndexIntegrityError("artifact-indexing summary is not bound to its accepted handoff")
-    document = json.loads(_safe_file(Path(run_root), identity, "artifact-indexing summary").read_text(encoding="utf-8"))
+    document = json.loads(_safe_file(run_root, identity, "artifact-indexing summary").read_text(encoding="utf-8"))
     if document.get("schema") != SCHEMA:
         raise ValueError("artifact-indexing publication schema is unsupported")
-    manifest_path = _safe_file(Path(run_root), manifest, "artifact-indexing manifest")
-    load_verified_manifest(Path(run_root), manifest_path, str(manifest["sha256"]))
-    return {**document, "handoff_sha256": pointer["handoff_sha256"]}
+    manifest_path = _safe_file(run_root, manifest, "artifact-indexing manifest")
+    load_verified_manifest(run_root, manifest_path, str(manifest["sha256"]))
+    return {**document, "handoff_sha256": handoff_sha or file_sha256(manifest_path)}
 
 
 def build_job() -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
         accepted = load_accepted_language_build(unit.job.run_root)
-        if accepted.get("source_fingerprint") != unit.job.source_fingerprint:
+        snapshot = _target_snapshot(unit.job, accepted.get("source_fingerprint"))
+        if accepted.get("source_fingerprint") != snapshot:
             raise ArtifactIndexIntegrityError("artifact-indexing target snapshot differs from language-build")
-        upstream = _accepted_language_manifest(unit.job.run_root)
-        upstream_path = unit.job.run_root / upstream["path"]
+        try:
+            upstream = _accepted_language_manifest(unit.job.run_root)
+        except ArtifactIndexIntegrityError as exc:
+            if "index manifest is required" not in str(exc):
+                raise
+            manifest_path, manifest_sha = resolve_context_manifest(unit.job)
+            load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
+            upstream = {
+                "path": manifest_path.relative_to(unit.job.run_root).as_posix(),
+                "sha256": manifest_sha,
+            }
+        upstream_path = safe_path(unit.job.run_root, upstream["path"])
         upstream_sha = upstream["sha256"]
         bounds = parse_artifact_indexing_bounds(unit.job.config.settings)
         if (bounds.max_artifacts, bounds.max_artifact_bytes) == (MAX_ARTIFACTS, MAX_ARTIFACT_BYTES):
             receipts, producer_gaps = _validate_receipts(
-                unit.job.run_root, unit.job.source_fingerprint, accepted.get("receipts", ()))
-            target_artifacts, intake_gaps, catalog_handoff = _target_artifacts(unit)
+                unit.job.run_root, snapshot, accepted.get("receipts", ()))
+            target_artifacts, intake_gaps, catalog_handoff = (
+                _target_artifacts(unit)
+                if getattr(unit.job, "source_fingerprint", None) == snapshot
+                else _target_artifacts(unit, target_snapshot=snapshot)
+            )
         else:
             receipts, producer_gaps = _validate_receipts(
                 unit.job.run_root,
-                unit.job.source_fingerprint,
+                snapshot,
                 accepted.get("receipts", ()),
                 max_artifacts=bounds.max_artifacts,
                 max_artifact_bytes=bounds.max_artifact_bytes,
             )
             produced_count = sum(len(receipt["validated_artifacts"]) for receipt in receipts)
+            extra_snapshot = (
+                {}
+                if getattr(unit.job, "source_fingerprint", None) == snapshot
+                else {"target_snapshot": snapshot}
+            )
             target_artifacts, intake_gaps, catalog_handoff = _target_artifacts(
                 unit,
                 max_artifacts=bounds.max_artifacts,
                 max_artifact_bytes=bounds.max_artifact_bytes,
                 existing_count=produced_count,
+                **extra_snapshot,
             )
         if not receipts:
             producer_gaps.append("accepted language-build handoff contained no receipts")
         from appsec_review.jobs.job_project_build.enforcement import gap_text
         all_gaps = list(dict.fromkeys(gap_text(gap) for gap in
                                       [*accepted.get("gaps", ()), *producer_gaps, *intake_gaps]))
-        return {"receipts": receipts, "receipt_count": len(receipts),
+        extra_fp = {"source_fingerprint": snapshot} if _target_snapshot(unit.job) != snapshot else {}
+        return {**extra_fp,
+                "receipts": receipts, "receipt_count": len(receipts),
                 "target_artifacts": target_artifacts, "target_catalog_handoff_sha256": catalog_handoff,
                 "producer_gaps": all_gaps,
                 "language_build_handoff_sha256": accepted["language_build_handoff_sha256"],
-                "upstream_manifest": {"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
+                "upstream_manifest": {"path": upstream_path.relative_to(unit.job.run_root.resolve()).as_posix()
+                                      if upstream_path.is_relative_to(unit.job.run_root.resolve())
+                                      else upstream["path"],
                                       "sha256": upstream_sha},
                 "terminal_status": "COMPLETED_WITH_GAPS" if all_gaps else
                                    "SUCCEEDED" if receipts else "NOT_APPLICABLE"}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         loaded = unit.output("load.accepted_builds")
+        snapshot = str(loaded.get("source_fingerprint") or _target_snapshot(unit.job))
         branches = [unit.output("index.catalogs"), unit.output("index.members"),
                     unit.output("index.relationships")]
         current = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
                    for branch in branches for raw in branch["indexes"]]
-        prior_path = unit.job.run_root / loaded["upstream_manifest"]["path"]
+        prior_path = safe_path(unit.job.run_root, loaded["upstream_manifest"]["path"])
         prior, _ = load_verified_manifest(unit.job.run_root, prior_path,
                                           loaded["upstream_manifest"]["sha256"])
         prior_values = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
                         for raw in prior["indexes"]]
         identities = [item for item in prior_values if item.name != "artifacts"] + current
-        manifest_path = (unit.job.run_root / "data" / "indices" / "manifests" /
-                         f"artifact-indexing-{unit.job.attempt_id}.json")
-        write_manifest(manifest_path, run_id=unit.job.run_id,
-                       target_snapshot=unit.job.source_fingerprint,
-                       target_root=unit.job.target_root or unit.job.repository_root,
+        manifest_path = _job_output_file(unit.job, ARTIFACT_INDEX_SUMMARY, "index-manifest.json")
+        write_manifest(manifest_path, run_id=_job_run_id(unit.job),
+                       target_snapshot=snapshot,
+                       target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(),
                        indexes=identities, upstream_manifests=(loaded["upstream_manifest"],))
         load_verified_manifest(unit.job.run_root, manifest_path, file_sha256(manifest_path))
         gaps = list(dict.fromkeys([*loaded["producer_gaps"],
                                   *(gap for branch in branches for gap in branch["gaps"])]))
-        summary = {"schema": SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
+        summary = {"schema": SCHEMA, "source_fingerprint": snapshot,
                    "language_build_handoff_sha256": loaded["language_build_handoff_sha256"],
                    "target_catalog_handoff_sha256": loaded["target_catalog_handoff_sha256"],
                    "target_artifacts": loaded["target_artifacts"],
@@ -1292,9 +1493,7 @@ def build_job() -> Job:
                    "artifact_count": sum(len(receipt["validated_artifacts"])
                                          for receipt in loaded["receipts"]) + len(loaded["target_artifacts"]),
                    "gaps": gaps, "index_manifest": _artifact(unit, manifest_path)}
-        summary_path = unit.job.attempt_root / "artifacts" / "artifact-indexing" / "accepted-index.json"
-        summary_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_json(summary_path, summary)
+        summary_path = _job_write_json(unit.job, ARTIFACT_INDEX_SUMMARY, "accepted-index.json", summary)
         return {"schema": SCHEMA, "artifact": _artifact(unit, summary_path),
                 "index_manifest": _artifact(unit, manifest_path), "item_count": len(current),
                 "gaps": gaps,
@@ -1309,8 +1508,17 @@ def build_job() -> Job:
              ("index.catalogs", "index.members", "index.relationships")),
     )
     implementation = None
-    return Job("job_artifact_indexing", "artifact_indexing", UnitExecutor(units).execute,
-               input_validators=(_validate_config,), schema_identity=SCHEMA,
-               implementation_identity=implementation, validation_identity=implementation,
-               units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        "job_artifact_indexing",
+        "artifact_indexing",
+        UnitExecutor(units).execute,
+        input_validators=(_validate_config,),
+        schema_identity=SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.NONE,
+    )

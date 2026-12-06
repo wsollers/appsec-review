@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_catalog"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # target_catalog
@@ -12,12 +12,14 @@ last reconciled: "ea03df9695991eafe37065717624278af845a74c"
 ## Purpose
 
 Which files, components, build points and target-authored documents can later jobs address by
-identity? The catalog publishes bounded inventories and source-resolving retrieval shards,
-including explicit unsupported and omitted coverage. It refuses to treat a marker as a successful
-build, a declaration-pattern symbol as semantic analysis, or a target document as security proof.
+identity? The catalog publishes unbounded AAA-scale source and project inventories partitioned by
+disposition (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`) alongside source-resolving SQLite
+retrieval shards, including explicit unsupported and omitted coverage. It refuses to treat a marker
+as a successful build, a declaration-pattern symbol as semantic analysis, or a target document as
+security proof.
 
 <!-- generated:begin job=job_target_catalog -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 target_catalog
@@ -29,29 +31,28 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `build_discovery` | `build_discovery.catalog_build_targets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L393) |
-| `build_discovery` | `build_discovery.discover_build_systems` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L317) |
-| `build_discovery` | `build_discovery.discover_compile_commands` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L381) |
-| `component_discovery` | `component_discovery.catalog_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L426) |
-| `component_discovery` | `component_discovery.catalog_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L438) |
-| `publish_catalog` | `publish_catalog.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L881) |
-| `publish_catalog` | `publish_catalog.validate_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L867) |
-| `repository_discovery` | `repository_discovery.census_languages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L276) |
-| `repository_discovery` | `repository_discovery.discover_projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L283) |
-| `repository_discovery` | `repository_discovery.partition_repository` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L228) |
-| `retrieval_indexes` | `retrieval_indexes.build_component_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L683) |
-| `retrieval_indexes` | `retrieval_indexes.build_path_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L510) |
-| `retrieval_indexes` | `retrieval_indexes.build_symbol_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L557) |
-| `retrieval_indexes` | `retrieval_indexes.build_target_documents` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L704) |
+| `build_discovery` | `build_discovery.catalog_build_targets` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L476) |
+| `build_discovery` | `build_discovery.discover_build_systems` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L400) |
+| `build_discovery` | `build_discovery.discover_compile_commands` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L464) |
+| `component_discovery` | `component_discovery.catalog_components` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L509) |
+| `component_discovery` | `component_discovery.catalog_dependencies` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L521) |
+| `publish_catalog` | `publish_catalog.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L997) |
+| `publish_catalog` | `publish_catalog.validate_catalog` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L964) |
+| `repository_discovery` | `repository_discovery.census_languages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L359) |
+| `repository_discovery` | `repository_discovery.discover_projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L366) |
+| `repository_discovery` | `repository_discovery.partition_repository` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L286) |
+| `retrieval_indexes` | `retrieval_indexes.build_component_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L778) |
+| `retrieval_indexes` | `retrieval_indexes.build_path_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L593) |
+| `retrieval_indexes` | `retrieval_indexes.build_symbol_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L646) |
+| `retrieval_indexes` | `retrieval_indexes.build_target_documents` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_target_catalog/job.py#L800) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_review_intake` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | handoff | optional | gap |
-| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | handoff | optional | gap |
-| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | handoff | optional | gap |
+| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | current_out | required | reject |
+| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | current_out | optional | gap |
+| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -92,25 +93,20 @@ Declared predecessors: `job_review_intake`.
 flowchart LR
   job["job_target_catalog"]
   producer0["job_review_intake"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["model_preflight"]
+  input_schema0["appsec-review/model-preflight/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
   producer1["job_review_intake"]
-  input1["model_preflight"]
-  input_schema1["appsec-review/model-preflight/1"]
+  input1["binary_evidence"]
+  input_schema1["appsec-review/binary-evidence-intake/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_review_intake"]
-  input2["binary_evidence"]
-  input_schema2["appsec-review/binary-evidence-intake/1"]
+  input2["review_intake"]
+  input_schema2["appsec-review/review-intake/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
-  producer3["job_review_intake"]
-  input3["review_intake"]
-  input_schema3["appsec-review/review-intake/1"]
-  producer3 --> input3 --> job
-  input3 -. schema .-> input_schema3
   output0["build_units"]
   output_schema0["appsec-review/retrieval-index/2"]
   job --> output0
@@ -147,84 +143,99 @@ flowchart LR
 
 Source: [catalog handlers](../../src/appsec_review/jobs/job_target_catalog/job.py),
 [inventory](../../src/appsec_review/jobs/cataloging.py),
-[build discovery](../../src/appsec_review/jobs/build_discovery.py) and
+[build discovery](../../src/appsec_review/jobs/build_discovery.py), and
 [document extraction](../../src/appsec_review/indexing/target_documents.py).
 The [retrieval architecture](../architecture/python-and-retrieval.md) defines resolving indices.
 
 ### `repository_discovery`
 
-1. Inventory the checkout under configured path/asset exclusions. Bound content files and bytes,
-   but continue descriptor discovery beyond the content budget; retain descriptor unavailability
-   separately. Do not follow symlinks.
-2. Add delivery/scope classifications. Re-read bounded binary candidates and require their hashes
-   and sizes to match before retaining immutable target-input objects.
-3. Count languages from accepted files. Discover manifest roots, using build discovery's engine
-   results to avoid treating generated Unity projects as independent generic projects.
-4. Publish partition, census and project documents; missing recognized manifests is a typed
-   `empty_result` gap, not proof that there are no components.
+1. Inventory the entire checkout at unbounded AAA scale (10,000+ C++ files, 100+ projects, and
+   hundreds of external libraries) under configured path/asset exclusions and per-file byte limits
+   (`Bounds(max_file_bytes=inventory_max_file_bytes)`) **without** `max_files` truncation. Do not
+   follow symlinks.
+2. Partition every cataloged file with an explicit disposition (`FIRST_PARTY`, `THIRD_PARTY`,
+   `GENERATED`, or `TEST`) alongside delivery/scope classifications so downstream analyzers can
+   prioritize first-party code while retaining complete third-party, generated, and test coverage.
+   Re-read binary candidates and require their hashes and sizes to match before writing immutable
+   `TARGET_ARTIFACT_INPUTS` (`out/target_artifact_inputs/`).
+3. Count languages across all cataloged files. Discover manifest roots across 100+ project layouts,
+   using build discovery's engine results to avoid treating generated Unity projects as independent
+   generic projects.
+4. Write partition, census, and project documents under `CATALOG_DOCUMENTS`
+   (`out/catalog_documents/`); missing recognized manifests is a typed `empty_result` gap, not
+   proof that there are no components.
 
 ### `build_discovery`
 
-1. Read only accepted, hash-bound descriptors through `descriptor_reader` and its byte ceiling.
+1. Read hash-bound descriptors through `descriptor_reader` and its per-descriptor byte ceiling.
    Changed descriptors fail; oversized descriptors retain named unread coverage.
-2. Run engine and build discovery. Preserve build points, descriptor membership, driver
-   relationships, folded roots, demoted markers, source-only scopes and orphaned sources.
-3. List accepted `compile_commands.json` files without claiming their commands ran.
+2. Run engine and build discovery across all discovered roots. Preserve build points, descriptor
+   membership, driver relationships, folded roots, demoted markers, source-only scopes, and
+   orphaned sources.
+3. List cataloged `compile_commands.json` files without claiming their commands ran.
 4. Build descriptor packages and Android/Unity facts for each build target; derive
-   `required_image_profile`. Retain facts from accepted discovery even when the smaller package
-   byte/count bounds omit their descriptors; a partial package cannot override those facts.
-   Publish targets with discovery gaps, not inferred compiled outputs.
+   `required_image_profile`. Retain facts from discovery even when smaller package byte/count
+   bounds omit raw descriptor copies; a partial package cannot override those facts. Publish
+   targets with discovery gaps, not inferred compiled outputs.
 
 ### `component_discovery`
 
-1. Assign deterministic component IDs from discovered projects; use a root fallback component
-   when no project manifest exists.
+1. Assign deterministic component IDs across all discovered projects (100+ projects and external
+   library roots at AAA scale); use a root fallback component when no project manifest exists.
 2. Extract `dependencies` and `devDependencies` from `package.json`, preserving source and
    declaration location. Mark development declarations as build dependencies; ordinary
    declarations alone leave delivery unknown.
-3. Record absent manifests, deferred non-Node parsers and parsing failures in the dependency
+3. Record absent manifests, deferred non-Node parsers, and parsing failures in the dependency
    document. Non-object npm roots/sections and non-string constraints produce scoped
-   `parser_error` gaps; retain valid sibling declarations, sections and components.
-   Do not claim a lockfile-resolved or complete dependency inventory.
+   `parser_error` gaps; retain valid sibling declarations, sections, and components. Do not claim
+   a lockfile-resolved or complete dependency inventory.
 
 ### `retrieval_indexes`
 
-1. Build `source` only for source-in-scope files, retaining path/hash/byte locations and bounded
-   decodable text. Preserve decode failures and upstream inventory gaps.
-2. Build `analysis` from the bounded declaration scanner and dedicated C/C++ entity extractor
-   (`c_symbols.py`, `catalog-parser` version `3`), not a compiler or full AST. Stop at the
-   configured symbol-count ceiling (default `50,000` symbols); name oversize or undecodable symbol
-   sources. Derive exact byte spans from hash-verified raw UTF-8, preserving CRLF. Upstream inventory omissions keep declaration
-   coverage partial even when every retained file parsed successfully.
-3. Build `components` from catalog component identities.
-4. Select target documents from the accepted inventory; enforce configured file, byte, record,
-   chunk and parser bounds. Verify source hashes and line/byte ranges before adding document
-   entities and references. Missing document kinds and extraction gaps remain coverage facts;
-   changed or escaping accepted files raise integrity errors. JSON interfaces use one bounded JSON
-   decoder for values, decoded keys and structural member spans, then share operation extraction
-   with YAML. Tabs and escaped non-BMP Unicode retain JSON semantics; source bytes are never
-   reserialized or normalized to obtain locations. Node/depth budgets apply during descent,
-   before unrestricted tree materialization. Duplicate decoded keys and malformed scalars leave
-   parse gaps without hiding other valid documents. JSON retains parameters, responses and request-body declarations;
-   unresolved references remain gaps, not fetched or inferred definitions.
+1. Write `SOURCE_FILES` (`out/source_files/<fingerprint>.sqlite`, `appsec-review/retrieval-index/2`)
+   for all source-in-scope files without file-count truncation, retaining path/hash/byte locations,
+   `disposition` (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`), and per-file decodable text.
+   Preserve decode failures and inventory gaps.
+2. Write `DECLARATION_SYMBOLS` (`out/declaration_symbols/<fingerprint>.sqlite`,
+   `appsec-review/retrieval-index/2`) from the declaration scanner and dedicated C/C++ entity
+   extractor (`c_symbols.py`, `catalog-parser` version `3`), carrying each file's `disposition`
+   (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`) up to the AAA-scale ceiling of `5,000,000`
+   symbols (`MAX_CPP_SYMBOLS = 5_000_000`). Name oversize or undecodable symbol sources and derive
+   exact byte spans from hash-verified raw UTF-8, preserving CRLF.
+3. Write `COMPONENTS` (`out/components/<fingerprint>.sqlite`, `appsec-review/retrieval-index/2`)
+   from catalog component identities.
+4. Select target documents from the cataloged inventory under AAA-scale bounds
+   (`max_document_files = 50000`, `max_document_file_bytes = 4194304`,
+   `max_document_records = 1000000`, `max_document_parse_nodes = 1000000`) and write
+   `TARGET_DOCUMENTS` (`out/target_documents/<fingerprint>.sqlite`,
+   `appsec-review/retrieval-index/2`). Verify source hashes and line/byte ranges before adding
+   document entities and references. JSON interfaces use one bounded JSON decoder for values,
+   decoded keys, and structural member spans, then share operation extraction with YAML without
+   reserializing source bytes. Unresolved references remain gaps, not fetched or inferred
+   definitions.
 
 ### `publish_catalog`
 
-1. Rehash the four retrieval artifacts; reject missing or changed indices.
-2. Build the `build` shard from target actions and compile-database identities, with separate
-   coverage for discovered actions and available compile units.
-3. Write a manifest containing `source`, `analysis`, `components`, `documents` and `build`;
-   write `target-catalog.json` referencing the catalog artifacts and validation.
-4. Publish catalog datasets only after framework validation. `security_findings` is empty by
-   design, not an assessment of target safety.
+1. Rehash the four SQLite retrieval shards (`SOURCE_FILES`, `DECLARATION_SYMBOLS`, `COMPONENTS`,
+   `TARGET_DOCUMENTS`); reject missing or changed indices.
+2. Write `BUILD_UNITS` (`out/build_units/<fingerprint>.sqlite`, `appsec-review/retrieval-index/2`)
+   from target actions and compile-database identities, with separate coverage for discovered
+   actions and available compile units.
+3. Write `index-manifest.json` and `target-catalog.json` under `CATALOG_DOCUMENTS`
+   (`out/catalog_documents/`, `appsec-review/target-catalog/1`) inside
+   `jobs/job_target_catalog/default/attempt_<NNNN>/out/`.
+4. Seal `attempt_<NNNN>` read-only (`chmod a-w`), write compact `<16 KB` `status.json`
+   (`appsec-review/instance-status/1`) plus streaming `gaps.jsonl`
+   (`appsec-review/producer-gap/1`), and atomically flip `current -> attempt_<NNNN>`.
+   `security_findings` is empty by design, not an assessment of target safety.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  checkout["target checkout"] --> job["job_target_catalog"]
-  job --> partition["repository_discovery.partition_repository"]
-  partition --> binaries["target_artifact_inputs"]
+  checkout["target checkout + job_review_intake/*/current"] --> job["job_target_catalog"]
+  job --> partition["repository_discovery.partition_repository (FIRST_PARTY / THIRD_PARTY / GENERATED / TEST)"]
+  partition --> binaries["current/out/target_artifact_inputs"]
   partition --> discover["build_discovery.discover_build_systems"]
   discover --> targets["build_discovery.catalog_build_targets"]
   discover --> projects["repository_discovery.discover_projects"]
@@ -235,62 +246,62 @@ flowchart LR
   targets --> publish["publish_catalog.publish_handoff"]
   deps --> publish
   indexes --> publish
-  publish --> outputs["catalog_documents + source_files + declaration_symbols + target_documents + build_units"]
-  discover -. "unsupported / unread / orphaned" .-> gaps["typed producer gaps and coverage"]
+  publish --> outputs["current/out/{catalog_documents,source_files,declaration_symbols,components,target_documents,build_units}"]
+  discover -. "unsupported / unread / orphaned" .-> gaps["gaps.jsonl"]
   indexes -. "bounds / absent kinds / decode" .-> gaps
 ```
 
 ## Gaps
 
-This job uses `strict_gaps=True`: unit `gaps` are validated `producer-gap/1` records with
-registered codes, deterministic gap IDs, unit/scope identity and retryability. Inventory and document
-collector mappings become `producer_reported_gap` through `path_gap_records`, with the specific
-cause retained in the reason. Explicit handler branches use codes including `parser_error`
-(dependency/symbol decode), `truncated` (symbol bounds) and `empty_result` (missing projects).
-Catalog JSON payloads
-and `IndexIdentity.gaps` retain human-readable reasons (the partition also retains raw inventory
-mappings), while SQLite coverage rows reference the observing unit's gap IDs.
+`job_target_catalog` uses `strict_gaps=True`: unit gaps are validated `appsec-review/producer-gap/1`
+records streamed to `gaps.jsonl` with registered codes, deterministic gap IDs, unit/scope identity,
+and retryability. Inventory and document collector mappings become `producer_reported_gap` through
+`path_gap_records`, while explicit handler branches emit `parser_error` (dependency/symbol decode),
+`truncated` (`MAX_CPP_SYMBOLS = 5_000_000` or document bounds), and `empty_result` (missing
+projects). SQLite coverage rows reference the observing unit's gap IDs.
 
 | Observing unit(s) | Causes retained by the implementation | Walk interpretation |
 | --- | --- | --- |
-| `repository_discovery.partition_repository` | VCS `excluded_directory`, symlink, nonregular descriptor, path/file-size and inventory bounds | Separate configured exclusions and binary candidates from omitted content; VCS exclusion is policy, not source coverage. |
+| `repository_discovery.partition_repository` | VCS `excluded_directory`, symlink, nonregular descriptor, path/per-file byte bounds | Separate configured exclusions, disposition tags (`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`), and binary candidates from omitted content; VCS exclusion is policy, not source coverage. |
 | `repository_discovery.discover_projects` | Engine discovery gaps; no recognized project manifests | Check actual manifests/engine markers; fallback component is not discovery completeness. |
 | `build_discovery.discover_build_systems`, `build_discovery.catalog_build_targets` | Unsupported descriptors, unread descriptor byte bound, engine gaps, orphaned sources, no recognized build system | Unsupported/present input or missing coverage; orphaned code is not an executable build unit. |
 | `build_discovery.discover_compile_commands` | Compile database absent | Absent compile evidence, not proof compilation is unnecessary. |
 | `component_discovery.catalog_dependencies` | Missing manifest, deferred parser, parse failure, unknown dependency delivery | Incomplete dependency/delivery knowledge; preserve each declaration's scope. |
-| `retrieval_indexes` | Text decode failures, symbol byte/count bound, absent document kinds, extraction/parser bounds and truncated gap list | Compare requested versus represented files/records; absence of a kind is not automatically expected. |
+| `retrieval_indexes` | Text decode failures, `5,000,000`-symbol ceiling or per-file byte bound, absent document kinds, document extraction/parser bounds | Compare requested versus represented files/records; absence of a kind is not automatically expected. |
 
-`source_metric_gaps` also retain SLOC-specific size/count/byte/decode omissions in the partition;
-they are not all copied to unit `gaps`. Read this payload when comparing metrics. Validation and
-publication aggregate some gaps again; count canonical outcomes and unique affected paths, not
-repeated strings. Changed descriptors, target artifacts, index hashes or document locations are
-exceptions, not successful partial coverage. See [interchange](../architecture/job-interchange.md).
+`source_metric_gaps` retain SLOC-specific per-file byte/decode omissions in the partition; read
+that payload when comparing metrics. Changed descriptors, target artifacts, SQLite shard hashes, or
+document locations raise `CatalogIntegrityError` before `current` moves, never publishing partial
+coverage as valid. See [job interchange](../architecture/job-interchange.md).
 
 ## Acceptance
 
-1. **A. Inputs:** Match required intake admission and target fingerprint to the claim. The
-   handlers inventory the checkout rather than reading intake payloads; do not describe the
-   contract's optional datasets as actual reads without receipts.
-2. **B. Independent comparison:** Compare accepted text files, binary candidates, descriptor
-   matches/retentions, language counts and SLOC with an independent file listing under the
-   same exclusions. Check several build roots/drivers against descriptor lines and compare
-   index entity counts and sample source hashes/locations with those source bytes.
-3. **C. Gaps:** Group verified outcomes by reason/path and also examine document coverage and
-   source-metric omissions. Distinguish missing input, unsupported input and parsing/bound
-   losses; stop for every cause outside the walk's expected-gaps list.
+1. **A. Inputs:** Match resolved `jobs/job_review_intake/*/current/out/` admission and target
+   fingerprint to `status.json` and `target-catalog.json`. Confirm `repository_discovery`
+   inventoried the full checkout without `max_files` truncation and recorded `FIRST_PARTY`,
+   `THIRD_PARTY`, `GENERATED`, and `TEST` dispositions.
+2. **B. Independent comparison:** Compare cataloged text files by disposition, binary candidates,
+   descriptor matches/retentions, language counts, and SLOC across all projects/libraries with an
+   independent file walk under the same exclusions. Check build roots/drivers against descriptor
+   lines and compare SQLite shard entity counts and sampled source hashes/locations against source
+   bytes.
+3. **C. Gaps:** Group `gaps.jsonl` records by reason/path and examine document coverage and
+   source-metric omissions. Distinguish missing input, unsupported input, and parsing/bound losses;
+   stop for every cause outside the walk's expected-gaps list.
 4. **D. Baseline:** Use `stepwise.py accept` only after those comparisons; record corpus namespace
-   and the saved inventory/index-count baseline, including exclusions and descriptor coverage.
+   and the saved inventory/shard-count/disposition baseline, including exclusions and descriptor
+   coverage.
 
 ## Resume and invalidation
 
-Whole-job reuse binds the target snapshot, intake admission, configured exclusions/bounds (up to
-compatible `[operational.*]` tuning), dataset contract, and implementation/schema/validation
-identities under [Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability);
-any failed, invalidated, or forced catalog run re-executes all discovery and indexing units in a
-fresh `attempts/<attempt_id>/` workspace without failed-attempt unit salvage. Content-addressed
-source/symbol/component/build index fingerprints bind their producer artifact hashes and catalog
-parser, retrieval normalizer, delivery policy and mapping identities, while the document
-fingerprint binds extraction limits and target-document release/parser identity (`catalog-parser`
-version `3` raw-symbol/C-entity/`50,000`-symbol boundary rules and `target-documents/5` JSON-aware
-interface parsing), verifying hashes rather than trusting existing paths. See
-[job-local operational tuning](job-tuning.md) and [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog).
+Instances write to `jobs/job_target_catalog/default/attempt_<NNNN>/out/` and atomically flip
+`current -> attempt_<NNNN>` after sealing the attempt read-only (`chmod a-w`). Reruns reuse
+`current` when the target snapshot, `job_review_intake/*/current`, and configuration match. Running
+`--restart-from-job job_target_catalog` (or `job_review_intake`) topologically unlinks `current` on
+`job_target_catalog` and all downstream consumers while preserving historical `attempt_<NNNN>`
+directories and upstream `*/current` outputs. Content-addressed SQLite shard fingerprints bind
+producer artifact hashes, `catalog-parser` version `3` (`MAX_CPP_SYMBOLS = 5_000_000` and
+disposition tagging), retrieval normalizer, delivery policy, and `target-documents/5` JSON-aware
+interface parsing. See [jobs and runtime](../architecture/jobs-and-runtime.md),
+[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
+[target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog).

@@ -20,7 +20,9 @@ from appsec_review.applicability import (
 )
 from appsec_review.container_runtime.identity import application_runtime_user, grant_runtime_user
 from appsec_review.container_runtime.project_images import derived_base_image_id
-from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif, tree_manifest
+import inspect
+import os
+from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
 from appsec_review.codeql import execution_metrics
 from appsec_review.codeql.runtime import (
     CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
@@ -30,7 +32,12 @@ from appsec_review.codeql.runtime import (
 )
 from appsec_review.config import CodeQLAnalysisSettings, CodeQLExportSettings
 from appsec_review.config.assurance import ReviewPolicy
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ARTIFACTS_BY_JOB, CODEQL_CACHE_INITIALIZATION, CODEQL_DATABASE,
+    CODEQL_GRAPH_EXPORT, CODEQL_OBSERVATIONS, CODEQL_PLAN_AND_SUMMARY, CODEQL_PREDECESSOR_IMPORT,
+)
+from appsec_review.runtime.artifacts import Artifact, sanitize_instance_slug
 from appsec_review.provenance import (
     artifact_reference, common_metadata, retain_native_output, select_native,
     validate_observation_provenance,
@@ -59,7 +66,26 @@ from .planning import (
 from appsec_review import seeding
 from .sarif import NORMALIZER_IDENTITY, normalize_sarif, scope_first_party
 from appsec_review.review.dispositions import SourceDispositions
-from appsec_review.jobs.job_codeql_analysis.datasets import CONTRACT, DATASETS
+PRODUCES: tuple[Artifact, ...] = (
+    CODEQL_DATABASE, CODEQL_PREDECESSOR_IMPORT, CODEQL_GRAPH_EXPORT,
+    CODEQL_OBSERVATIONS, CODEQL_PLAN_AND_SUMMARY, CODEQL_CACHE_INITIALIZATION,
+)
+_UPSTREAM_JOBS = (
+    "job_review_intake", "job_target_catalog", "job_target_analysis_plan",
+    "job_change_context_analysis", "job_project_build", "job_language_build",
+    "job_artifact_indexing", "job_debug_symbol_indexing", "job_artifact_security_analysis",
+    "job_post_build_security_assessment", "job_evidence_collection", "job_tree_sitter_ast",
+    "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_clang_static_analysis",
+    "job_cpg_analysis", "job_svf_alias_analysis",
+)
+CONSUMES: tuple[Artifact, ...] = tuple(a for j in _UPSTREAM_JOBS for a in ARTIFACTS_BY_JOB[j])
+SCHEDULE_AFTER = (
+    "job_language_build", "job_artifact_indexing", "job_debug_symbol_indexing",
+    "job_artifact_security_analysis", "job_cpp_compiled_analysis", "job_clang_static_analysis",
+    "job_cpp_symbol_index", "job_cpg_analysis", "job_svf_alias_analysis",
+    "job_post_build_security_assessment", "job_evidence_collection",
+    "job_tree_sitter_ast", "job_change_context_analysis",
+)
 
 
 SCHEMA = "appsec-review/codeql-analysis-handoff/1"
@@ -131,29 +157,100 @@ def _safe_json(run_root: Path, identity: Mapping[str, Any]) -> Mapping[str, Any]
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _job_output_dir(job_ctx: Any, artifact: Artifact, *, instance: str | None = None) -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact, instance=instance)
+    base = Path(getattr(job_ctx, "attempt_root", Path(job_ctx.run_root) / "jobs" / "job_codeql_analysis" / (instance or "default") / "attempt_0001"))
+    if instance and instance != "default":
+        base = Path(job_ctx.run_root) / "jobs" / "job_codeql_analysis" / instance / base.name
+    out = base / "out" / artifact.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact: Artifact, filename: str, *, instance: str | None = None) -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact, filename, instance=instance)
+    return _job_output_dir(job_ctx, artifact, instance=instance) / filename
+
+
+def _scope_scratch_root(unit: UnitContext, scope_id: str) -> Path:
+    slug = sanitize_instance_slug(scope_id)
+    unit_root = getattr(unit, "unit_root", None)
+    if isinstance(unit_root, Path):
+        return unit_root / "scopes" / slug
+    return Path(unit.job.attempt_root) / "scopes" / slug
+
+
+def _copy_directory_files(source_dir: Path, dest_dir: Path, *, hardlink: bool = False) -> None:
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(source_dir.rglob("*")):
+        if item.is_symlink():
+            raise FrameworkIntegrityError(f"CodeQL directory contains an unsupported symlink: {item}")
+        target = dest_dir / item.relative_to(source_dir)
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif item.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if hardlink:
+                try:
+                    os.link(item, target)
+                    continue
+                except OSError:
+                    pass
+            copy_file(item, target)
+
+
+def _resolve_scope_database_dir(unit: UnitContext, scope: CodeQLScope, database: Mapping[str, Any] | None = None) -> Path:
+    run_root = unit.job.run_root
+    if isinstance(database, Mapping) and isinstance(database.get("database_dir"), str) and database["database_dir"]:
+        candidate = (run_root / str(database["database_dir"])).resolve()
+        if run_root.resolve() in candidate.parents and candidate.is_dir() and not candidate.is_symlink():
+            return candidate
+    published = _job_output_dir(unit.job, CODEQL_DATABASE, instance=sanitize_instance_slug(scope.scope_id)) / "database"
+    if published.is_dir() and not published.is_symlink():
+        return published
+    for fb in (
+        run_root / "data" / "codeql" / "attempts" / str(getattr(unit.job, "attempt_id", "attempt_0001")) / "scopes" / scope.scope_id / "database",
+        run_root / "data" / "codeql" / "scopes" / scope.scope_id / "database",
+    ):
+        if fb.is_dir() and not fb.is_symlink():
+            return fb
+    raise FrameworkIntegrityError(f"CodeQL database directory is unavailable for scope {scope.scope_id!r}")
+
+
 def _accepted_handoff_identity(run_root: Path, job_id: str) -> Mapping[str, str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    try:
-        return accepted_upstream(run_root, job_id).identity
-    except ValueError as exc:
-        raise FrameworkIntegrityError(f"accepted {job_id} handoff is required: {exc}") from exc
+    accepted = accepted_handoff(run_root, job_id)
+    if accepted is None:
+        raise FrameworkIntegrityError(f"accepted {job_id} handoff is required")
+    p = (run_root / accepted.path).resolve()
+    return {"path": accepted.path, "sha256": file_sha256(p) if p.is_file() else accepted.sha256}
 
 
 def _optional_accepted_handoff_identity(run_root: Path, job_id: str) -> Mapping[str, str] | None:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, job_id, required=False)
-    return None if accepted is None else accepted.identity
+    accepted = accepted_handoff(run_root, job_id)
+    if accepted is None:
+        return None
+    p = (run_root / accepted.path).resolve()
+    return {"path": accepted.path, "sha256": file_sha256(p) if p.is_file() else accepted.sha256}
 
 
-def _accepted_index_manifests(run_root: Path, identity: Mapping[str, str]) -> tuple[Mapping[str, str], ...]:
-    handoff = _safe_json(run_root, identity)
+def _accepted_index_manifests(run_root: Path, identity: Mapping[str, str], *, job_id: str | None = None) -> tuple[Mapping[str, str], ...]:
+    acc = accepted_handoff(run_root, job_id) if job_id is not None else None
+    handoff: Mapping[str, Any] = acc.handoff if acc is not None else _safe_json(run_root, identity)
     values: list[Mapping[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for output in handoff.get("outputs", {}).values():
         manifest = output.get("index_manifest") if isinstance(output, Mapping) else None
         if not isinstance(manifest, Mapping):
             continue
-        normalized = {"path": str(manifest.get("path", "")),
-                      "sha256": str(manifest.get("sha256", ""))}
+        normalized = {"path": str(manifest.get("path", "")), "sha256": str(manifest.get("sha256", ""))}
+        key = (normalized["path"], normalized["sha256"])
+        if key in seen:
+            continue
+        seen.add(key)
         path = (run_root / normalized["path"]).resolve()
         if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
             raise FrameworkIntegrityError("accepted upstream index manifest escaped the run")
@@ -268,11 +365,11 @@ def _verify_workspace_scope(workspace: Path, scope: CodeQLScope) -> None:
             raise FrameworkIntegrityError("CodeQL materialized scope source identity changed")
 
 
-def _workspace_manifest_files(workspace: Path, manifest: Mapping[str, Any], *, file_limit: int,
+def _workspace_manifest_files(workspace: Path, manifest: Mapping[str, Any], *, file_limit: int | None = None,
                               allow_manifest_backed_symlinks: bool = False) -> dict[str, str]:
     expected = manifest.get("files")
     if (manifest.get("schema") != "appsec-review/build-workspace-manifest/1" or
-            not isinstance(expected, Mapping) or len(expected) > file_limit):
+            not isinstance(expected, Mapping) or (file_limit is not None and file_limit > 0 and len(expected) > file_limit)):
         raise FrameworkIntegrityError("CodeQL materialized environment manifest is invalid")
     expected_files = {str(path): str(digest) for path, digest in expected.items()}
     workspace_root = workspace.resolve(strict=True)
@@ -323,7 +420,7 @@ def _workspace_manifest_files(workspace: Path, manifest: Mapping[str, Any], *, f
             continue
         if not path.is_file():
             continue
-        if len(actual) >= file_limit:
+        if file_limit is not None and file_limit > 0 and len(actual) >= file_limit:
             raise FrameworkIntegrityError("CodeQL materialized environment exceeds its file bound")
         actual[path.relative_to(workspace).as_posix()] = file_sha256(path)
     if actual != expected_files:
@@ -331,12 +428,12 @@ def _workspace_manifest_files(workspace: Path, manifest: Mapping[str, Any], *, f
     return expected_files
 
 
-def _verify_workspace_manifest(workspace: Path, manifest: Mapping[str, Any], *, file_limit: int) -> None:
+def _verify_workspace_manifest(workspace: Path, manifest: Mapping[str, Any], *, file_limit: int | None = None) -> None:
     _workspace_manifest_files(workspace, manifest, file_limit=file_limit)
 
 
 def _stage_manifest_workspace(source: Path, workspace: Path, manifest: Mapping[str, Any],
-                              *, file_limit: int) -> None:
+                              *, file_limit: int | None = None) -> None:
     expected = _workspace_manifest_files(
         source, manifest, file_limit=file_limit, allow_manifest_backed_symlinks=True)
     if workspace.exists():
@@ -382,8 +479,7 @@ def _stage_workspace(unit: UnitContext, scope: CodeQLScope,
         if unit.job.run_root.resolve() not in source.parents or not source.is_dir() or source.is_symlink():
             raise FrameworkIntegrityError("CodeQL materialized environment escaped the run")
         try:
-            _stage_manifest_workspace(
-                source, workspace, manifest, file_limit=_settings(unit).database_file_limit)
+            _stage_manifest_workspace(source, workspace, manifest)
         except FrameworkIntegrityError as exc:
             raise FrameworkIntegrityError(
                 f"CodeQL scope {scope.scope_id!r} ({scope.root!r}): {exc}") from exc
@@ -420,9 +516,7 @@ def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity:
             unit, "platform", "build_toolchain", "codeql", "codeql_runner", f"extractor_{scope.language}"),
         "assurance": _policy(unit).mode.value,
         "runner_schema": "codeql-runner/2", "database_producer": "codeql-database/3",
-        "limits": {"file_limit": settings.database_file_limit,
-                   "bytes_limit": settings.database_bytes_limit,
-                   "threads": settings.threads, "ram_mb": settings.ram_mb},
+        "limits": {"threads": settings.threads, "ram_mb": settings.ram_mb},
     })).hexdigest()
 
 
@@ -446,7 +540,7 @@ def _query_identity(database: Mapping[str, Any], query_profile: Mapping[str, Any
     return hashlib.sha256(canonical_json({
         "schema": QUERY_CHECKPOINT_SCHEMA,
         "database_identity": database["database_identity"],
-        "database_tree_sha256": database["database_tree_sha256"],
+        "database_tree_sha256": database.get("database_tree_sha256"),
         "query_profile": _query_material(query_profile), "query_release": query_release,
         "limits": {"result_limit": settings.result_limit,
                    "sarif_bytes_limit": settings.sarif_bytes_limit,
@@ -553,7 +647,7 @@ def _import_predecessor_databases(unit: UnitContext, scopes: Sequence[CodeQLScop
         expected[scope.scope_id] = _database_identity(
             unit, scope, image_identity=identity, replay=replay, settings=settings, asset_lock={})
     return import_databases(unit.job, expected, checkpoint_schema=DATABASE_CHECKPOINT_SCHEMA,
-                            file_limit=settings.database_file_limit, bytes_limit=settings.database_bytes_limit)
+                            file_limit=selection.max_files, bytes_limit=selection.max_bytes)
 
 
 def _scope_image_value(scope: CodeQLScope, receipts: Mapping[str, Mapping[str, Any]],
@@ -638,16 +732,21 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         runtime_user=runtime_user, scope_id=scope.scope_id,
         build_image_derived_from=derived_base_image_id(scope_image),
         build_image_metadata=scope_image)
-    root = unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
+    del language
+    scope_instance = sanitize_instance_slug(scope.scope_id)
+    root = _scope_scratch_root(unit, scope.scope_id)
     root.mkdir(parents=True, exist_ok=True)
+    db_artifact_root = _job_output_dir(unit.job, CODEQL_DATABASE, instance=scope_instance)
+    db_dir = db_artifact_root / "database"
     image_artifact = _json_artifact(unit.job.run_root, root / "image.json", asdict(image))
     asset_lock = load_asset_lock(unit.job.repository_root)
     replay = _accepted_replay(unit, receipt) if scope.mode == "manual" and receipt is not None else None
     identity = _database_identity(unit, scope, image_identity=image.identity, replay=replay,
                                   settings=settings, asset_lock=asset_lock)
-    checkpoint_path, database_path = root / "database-checkpoint.json", root / "database"
-    manifest_path = root / "database-manifest.json"
-    existing = _eligible_checkpoint(unit, checkpoint_path, identity, DATABASE_CHECKPOINT_SCHEMA,
+    checkpoint_path = root / "database-checkpoint.json"
+    pred_root = unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
+    active_cp = checkpoint_path if checkpoint_path.is_file() or not (pred_root / "database-checkpoint.json").is_file() else (pred_root / "database-checkpoint.json")
+    existing = _eligible_checkpoint(unit, active_cp, identity, DATABASE_CHECKPOINT_SCHEMA,
                                    "platform", "build_toolchain", "codeql", "codeql_runner",
                                    f"extractor_{scope.language}")
     selection = _policy(unit).predecessor_databases
@@ -657,15 +756,12 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     if existing is not None:
         unit.job.events.write("TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="database",
-                              database_identity=identity, image_id=image.image_id,
-                              checkpoint_reused=True)
-        if not database_path.is_dir() or not manifest_path.is_file():
+                              database_identity=identity, image_id=image.image_id, checkpoint_reused=True)
+        source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
+        if not source_db.is_dir() or source_db.is_symlink():
             raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
-        retained = json.loads(manifest_path.read_text(encoding="utf-8"))
-        actual = tree_manifest(database_path, file_limit=settings.database_file_limit,
-                               bytes_limit=settings.database_bytes_limit)
-        if retained != actual or file_sha256(manifest_path) != existing.get("manifest_sha256"):
-            raise FrameworkIntegrityError("accepted CodeQL database or manifest changed")
+        if source_db != db_dir:
+            _copy_directory_files(source_db, db_dir, hardlink=True)
         imported = existing.get("predecessor_import")
         if imported is not None:
             _safe_json(unit.job.run_root, imported)
@@ -674,12 +770,14 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
                               database_identity=identity, image_id=image.image_id,
                               disposition="SUCCEEDED", duration_ms=0, result_count=0, gap_count=0,
                               checkpoint_reused=True, truncated=False,
-                              metrics_receipt=_artifact(unit.job.run_root, checkpoint_path))
-        return {"scope": asdict(scope), "terminal_status": "SUCCEEDED", "database_identity": identity,
-                "database_tree_sha256": actual["tree_sha256"], "database_reused": True,
-                "database_manifest": _artifact(unit.job.run_root, manifest_path), "image": image_artifact,
-                "gaps": [], **({"predecessor_import": imported} if imported is not None else {})}
-    for path in (database_path, root / "workspace", root / "executions" / "database"):
+                              metrics_receipt=_artifact(unit.job.run_root, active_cp))
+        return {"scope": asdict(scope), "scope_instance": scope_instance,
+                "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
+                "terminal_status": "SUCCEEDED", "database_identity": identity,
+                "database_tree_sha256": None, "database_reused": True,
+                "image": image_artifact, "gaps": [],
+                **({"predecessor_import": imported} if imported is not None else {})}
+    for path in (db_dir, root / "database", root / "workspace", root / "executions" / "database"):
         if path.is_dir():
             shutil.rmtree(path)
     with operation_span(unit.job.events, "codeql.prepare.target", unit_id=unit.unit_id,
@@ -690,9 +788,6 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
             "--database", "database", "--threads", str(settings.threads), "--ram", str(settings.ram_mb)]
     if replay is not None:
         atomic_json(root / "protected-replay.json", replay)
-        # The runner intentionally uses a distinct non-root uid. The replay contains only the
-        # already-accepted command/environment contract, so make that immutable input readable
-        # across the hardened host/container ownership boundary.
         (root / "protected-replay.json").chmod(0o444)
         argv[4:4] = ["--replay", "protected-replay.json"]
     executor = CodeQLExecutor(image=image, run_root=unit.job.run_root, settings=settings)
@@ -700,6 +795,7 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
                           **_metrics_scope(scope), action="database",
                           database_identity=identity, image_id=image.image_id)
     result = executor.execute("database", tuple(argv), scratch_root=root)
+    shutil.rmtree(root / "workspace", ignore_errors=True)
     safety.failed_result(result.timed_out or result.exit_code != 0,
                          "CodeQL database creation failed", action="codeql.database")
     status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
@@ -714,17 +810,21 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
                           checkpoint_reused=False, truncated=result.stdout_truncated or result.stderr_truncated,
                           metrics_receipt=execution)
     if status != "SUCCEEDED":
-        return {"scope": asdict(scope), "terminal_status": status, "database_identity": identity,
+        shutil.rmtree(root / "database", ignore_errors=True)
+        return {"scope": asdict(scope), "scope_instance": scope_instance,
+                "terminal_status": status, "database_identity": identity,
                 "database_reused": False, "database_execution": execution,
                 "image": image_artifact, "gaps": gaps}
-    manifest = tree_manifest(database_path, file_limit=settings.database_file_limit,
-                             bytes_limit=settings.database_bytes_limit)
-    atomic_json(manifest_path, manifest)
+    db_artifact_root.mkdir(parents=True, exist_ok=True)
+    if db_dir.exists():
+        shutil.rmtree(db_dir)
+    os.replace(root / "database", db_dir)
     atomic_json(checkpoint_path, {"schema": DATABASE_CHECKPOINT_SCHEMA, "identity": identity,
-                "terminal_status": "SUCCEEDED", "manifest_sha256": file_sha256(manifest_path)})
-    return {"scope": asdict(scope), "terminal_status": "SUCCEEDED", "database_identity": identity,
-            "database_tree_sha256": manifest["tree_sha256"], "database_reused": False,
-            "database_manifest": _artifact(unit.job.run_root, manifest_path),
+                "terminal_status": "SUCCEEDED"})
+    return {"scope": asdict(scope), "scope_instance": scope_instance,
+            "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
+            "terminal_status": "SUCCEEDED", "database_identity": identity,
+            "database_tree_sha256": None, "database_reused": False,
             "database_execution": execution, "image": image_artifact, "gaps": []}
 
 
@@ -757,9 +857,10 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     query_component = f"query_{scope.language}_{query_profile['query_id']}"
     identity = _query_identity(database, query_profile, settings,
                               query_release=_policy(unit).releases.values.get(query_component))
-    scope_root = unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
+    scope_root = _scope_scratch_root(unit, scope.scope_id)
     root = scope_root / "queries" / str(query_profile["query_id"])
     root.mkdir(parents=True, exist_ok=True)
+    db_dir = _resolve_scope_database_dir(unit, scope, database)
     checkpoint_path, sarif_path = root / "query-checkpoint.json", root / "sarif" / "results.sarif"
     existing = _eligible_checkpoint(unit, checkpoint_path, identity, QUERY_CHECKPOINT_SCHEMA,
                                    "codeql_runner", query_component)
@@ -777,14 +878,12 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                            result_limit=settings.result_limit)
         original_execution = existing.get("query_execution")
         if original_execution is None:
-            from appsec_review.runtime.consume import accepted_latest
-            previous = accepted_latest(unit.job.run_root, "job_codeql_analysis")  # this job's own prior attempt
+            previous = accepted_handoff(unit.job.run_root, "job_codeql_analysis")
             if previous is not None:
-                accepted = _safe_json(unit.job.run_root, previous.identity)
                 execution_path = (root / "executions" / "query" / "receipt.json").relative_to(
                     unit.job.run_root).as_posix()
-                original_execution = next((item for item in accepted["artifacts"]
-                                           if item["path"] == execution_path), None)
+                original_execution = next((item for item in previous.handoff.get("artifacts", ())
+                                           if item.get("path") == execution_path), None)
         if original_execution is not None:
             original_execution = artifact_reference(unit.job.run_root, original_execution).as_dict()
         provenance_gaps = ([] if original_execution is not None else
@@ -807,11 +906,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     query_database = root / "query-database"
     if query_database.exists():
         shutil.rmtree(query_database)
-    with operation_span(unit.job.events, "codeql.prepare.query", unit_id=unit.unit_id,
-                        scope_id=scope.scope_id, query_profile=query_profile["query_id"],
-                        tool_invocation_id=invocation):
-        shutil.copytree(scope_root / "database", query_database, copy_function=copy_file)
-        _make_workspace_accessible(query_database, _runtime_user(unit), writable_files=True)
+
     if sarif_path.parent.exists():
         shutil.rmtree(sarif_path.parent)
     image_value = _safe_json(unit.job.run_root, database["image"])
@@ -836,10 +931,10 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
         "--database", "query-database", "--output", "sarif/results.sarif",
         *selection, "--threads", str(settings.threads), "--ram", str(settings.ram_mb),
         "--max-paths", str(settings.max_paths),
-    ), scratch_root=root)
+    ), scratch_root=root, database_source=db_dir)
     safety.failed_result(result.timed_out or result.exit_code != 0,
                          "CodeQL query execution failed", action="codeql.query")
-    shutil.rmtree(query_database)
+    shutil.rmtree(query_database, ignore_errors=True)
     status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
     gaps = (["CodeQL query execution timed out"] if result.timed_out else
             [f"CodeQL query execution exited {result.exit_code}"] if result.exit_code != 0 else [])
@@ -925,7 +1020,7 @@ def _export_identity(database: Mapping[str, Any], profile: Mapping[str, Any],
     return hashlib.sha256(canonical_json({
         "schema": EXPORT_CHECKPOINT_SCHEMA,
         "database_identity": database["database_identity"],
-        "database_tree_sha256": database["database_tree_sha256"],
+        "database_tree_sha256": database.get("database_tree_sha256"),
         "export_pack": {key: value for key, value in _query_material(profile).items()
                         if key not in {"catalog_path", "catalog_sha256"}},
         "export_manifest_schema": EXPORT_MANIFEST_SCHEMA,
@@ -949,11 +1044,10 @@ def _stage_export(unit: UnitContext, scope_root: Path, staging: Path, profile: M
     ``scope.csv`` and ``seeds.csv`` are the header-less external predicate inputs of the QL pack
     (seeded-codeql-neighborhoods.md section 5); ``seeds.csv`` is empty in whole-program mode.
     """
+    del scope_root
     repository = unit.job.repository_root
-    staging.mkdir(parents=True)
-    shutil.copytree(scope_root / "database", staging / "database", copy_function=copy_file)
-    _make_workspace_accessible(staging / "database", _runtime_user(unit), writable_files=True)
-    shutil.copytree(repository / str(profile["source_path"]), staging / "pack")
+    staging.mkdir(parents=True, exist_ok=True)
+    _copy_directory_files(repository / str(profile["source_path"]), staging / "pack")
     _make_workspace_accessible(staging / "pack", _runtime_user(unit))
     shutil.copyfile(repository / str(profile["columns_path"]), staging / "columns.json")
     shutil.copyfile(repository.joinpath(*_ASSET_LOCK), staging / "assets.lock.json")
@@ -1202,8 +1296,11 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
     releases = _release_projection(unit, "codeql_runner", f"export_{scope.language}")
     identity = _export_identity(database, profile, settings,
                                runner_sha256=json.dumps(releases, sort_keys=True), seeds=seed_rows)
-    scope_root = run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
-    exports_root, staging = scope_root / "exports", scope_root / "export"
+    scope_instance = sanitize_instance_slug(scope.scope_id)
+    db_dir = _resolve_scope_database_dir(unit, scope, database)
+    scope_root = _scope_scratch_root(unit, scope.scope_id)
+    raw_exports_root, staging = scope_root / "exports", scope_root / "export"
+    published_exports_root = _job_output_dir(unit.job, CODEQL_GRAPH_EXPORT) / scope_instance
     checkpoint_path = scope_root / "export-checkpoint.json"
     from uuid import uuid4
     event = {"unit_id": unit.unit_id, "tool_id": "codeql-graph-export", "tool_invocation_id": uuid4().hex,
@@ -1216,15 +1313,15 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
     if existing is not None:
         unit.job.events.write("TOOL_INVOCATION_STARTED", **event, checkpoint_reused=True)
         try:
-            documents = load_graph_exports(exports_root, bytes_limit=settings.export_queries.max_bytes)
-            manifest = _verify_export_manifest(exports_root, scope, profile, settings,
+            documents = load_graph_exports(published_exports_root, bytes_limit=settings.export_queries.max_bytes)
+            manifest = _verify_export_manifest(published_exports_root, scope, profile, settings,
                                                seed_count=len(seed_rows))
             _require_seed_reports(documents, settings)
         except (OSError, ValueError) as exc:
             raise FrameworkIntegrityError("accepted CodeQL graph export changed after its checkpoint") from exc
-        if file_sha256(exports_root / EXPORT_MANIFEST_NAME) != existing.get("manifest_sha256"):
+        if file_sha256(published_exports_root / EXPORT_MANIFEST_NAME) != existing.get("manifest_sha256"):
             raise FrameworkIntegrityError("accepted CodeQL graph export manifest changed after its checkpoint")
-        value = _export_success(unit, base, identity, exports_root, manifest, documents,
+        value = _export_success(unit, base, identity, published_exports_root, manifest, documents,
                                 reused=True, execution=None,
                                 seeded=_seeded_record(settings, scope_seeds, plan, documents))
         unit.job.events.write("TOOL_INVOCATION_COMPLETED", **event, disposition="SUCCEEDED",
@@ -1234,7 +1331,7 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                               metrics_receipt=_artifact(run_root, checkpoint_path))
         return value
     checkpoint_path.unlink(missing_ok=True)
-    for path in (exports_root, staging, scope_root / "executions" / "export",
+    for path in (published_exports_root, raw_exports_root, staging, scope_root / "executions" / "export",
                  scope_root / "executions" / "compile"):
         if path.is_dir():
             shutil.rmtree(path)
@@ -1242,13 +1339,12 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                         scope_id=scope.scope_id, tool_invocation_id=event["tool_invocation_id"]):
         _stage_export(unit, scope_root, staging, profile, mode=export.mode,
                      depth=export.seed_depth if seeded_mode else 0, seed_rows=seed_rows)
-    from appsec_review.codeql import CodeQLImage
     image = CodeQLImage(**_safe_json(run_root, database["image"]))
     executor = (executor_factory or _default_export_executor)(image, run_root, settings)
     compiled = _precompile_export_pack(unit, image, executor, scope_root, profile, settings,
                                        language=scope.language, event=event)
     if compiled is not None:
-        shutil.rmtree(staging)
+        shutil.rmtree(staging, ignore_errors=True)
         return {**base, "export_status": "FAILED", "export_identity": identity,
                 "export_execution": compiled["execution"], "gaps": compiled["gaps"]}
     export_threads, export_ram_mb = action_resources(settings, "export")
@@ -1259,10 +1355,15 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         threads=export_threads, ram_mb=export_ram_mb, scope_file=f"export/{SCOPE_FILE}",
         seeds_file=f"export/{SEEDS_FILE}")
     unit.job.events.write("TOOL_INVOCATION_STARTED", **event, image_id=image.image_id)
-    result = executor.execute("export", argv, scratch_root=scope_root)
+    if "database_source" in inspect.signature(executor.execute).parameters:
+        result = executor.execute("export", argv, scratch_root=scope_root, database_source=db_dir)
+    else:
+        _copy_directory_files(db_dir, staging / "database", hardlink=True)
+        _make_workspace_accessible(staging / "database", _runtime_user(unit), writable_files=True)
+        result = executor.execute("export", argv, scratch_root=scope_root)
     safety.failed_result(result.timed_out or result.exit_code != 0,
                          "CodeQL graph export failed", action="codeql.export")
-    shutil.rmtree(staging)
+    shutil.rmtree(staging, ignore_errors=True)
     status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
     gaps = (["CodeQL graph export timed out"] if result.timed_out else
             [f"CodeQL graph export exited {result.exit_code}"] if result.exit_code != 0 else [])
@@ -1270,8 +1371,8 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
     manifest: Mapping[str, Any] = {}
     if status == "SUCCEEDED":
         try:
-            documents = load_graph_exports(exports_root, bytes_limit=settings.export_queries.max_bytes)
-            manifest = _verify_export_manifest(exports_root, scope, profile, settings,
+            documents = load_graph_exports(raw_exports_root, bytes_limit=settings.export_queries.max_bytes)
+            manifest = _verify_export_manifest(raw_exports_root, scope, profile, settings,
                                                seed_count=len(seed_rows))
             _require_seed_reports(documents, settings)
         except (OSError, ValueError) as exc:
@@ -1288,12 +1389,17 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                           timed_out=result.timed_out, **per_query,
                           metrics_receipt=execution)
     if status != "SUCCEEDED":
+        shutil.rmtree(raw_exports_root, ignore_errors=True)
         return {**base, "export_status": "FAILED", "export_identity": identity,
                 "export_execution": execution, "gaps": gaps}
+    published_exports_root.parent.mkdir(parents=True, exist_ok=True)
+    if published_exports_root.exists():
+        shutil.rmtree(published_exports_root)
+    os.replace(raw_exports_root, published_exports_root)
     atomic_json(checkpoint_path, {"schema": EXPORT_CHECKPOINT_SCHEMA, "identity": identity,
                 "terminal_status": "SUCCEEDED",
-                "manifest_sha256": file_sha256(exports_root / EXPORT_MANIFEST_NAME)})
-    return _export_success(unit, base, identity, exports_root, manifest, documents,
+                "manifest_sha256": file_sha256(published_exports_root / EXPORT_MANIFEST_NAME)})
+    return _export_success(unit, base, identity, published_exports_root, manifest, documents,
                            reused=False, execution=execution,
                            seeded=_seeded_record(settings, scope_seeds, plan, documents))
 
@@ -1398,7 +1504,7 @@ def _export_scopes(unit: UnitContext, *, executor_factory: Any = None) -> Mappin
     document = {"schema": GRAPH_EXPORTS_SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
                 "settings": asdict(settings.export_queries), "exports": results}
     artifact = _json_artifact(unit.job.run_root,
-                              unit.job.attempt_root / "artifacts" / "codeql" / "graph-exports.json", document)
+                              _job_output_file(unit.job, CODEQL_GRAPH_EXPORT, "graph-exports.json"), document)
     return {"schema": GRAPH_EXPORTS_SCHEMA, "artifact": artifact, "exports": results,
             "export_count": sum(item["export_status"] == "SUCCEEDED" for item in results),
             "export_reused": sum(bool(item.get("export_reused")) for item in results),
@@ -1475,7 +1581,7 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
         mapping_identity="accepted-codeql-source-map/1")
     shard = f"codeql-{scope.language}-{scope.scope_id}-{query_id}"
     physical = hashlib.sha256(shard.encode()).hexdigest()[:16]
-    path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.attempt_id / f"{fingerprint}-{physical}.sqlite"
+    path = _job_output_file(unit.job, CODEQL_OBSERVATIONS, f"{fingerprint}-{physical}.sqlite")
     builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     evidence = LogicalIdentity.derive(EntityKind.EVIDENCE_ARTIFACT, unit.job.source_fingerprint,
@@ -1701,13 +1807,15 @@ def build_job() -> Job:
             planned.scopes, enabled=settings.export_queries.enabled,
             export_languages=(language for language, value in settings.languages.items()
                               if value.export_queries))
-        plan_path = unit.job.attempt_root / "artifacts" / "codeql" / "plan.json"
+        plan_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "plan.json")
+        published_inventory = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "extractor-inventory.json")
+        copy_file(inventory_path, published_inventory)
         upstream_handoffs, upstream_manifests = {}, []
         for job_id in ("job_target_catalog", "job_language_build", "job_artifact_indexing",
                        "job_cpp_compiled_analysis"):
             identity = _accepted_handoff_identity(unit.job.run_root, job_id)
             upstream_handoffs[job_id] = identity
-            upstream_manifests.extend(_accepted_index_manifests(unit.job.run_root, identity))
+            upstream_manifests.extend(_accepted_index_manifests(unit.job.run_root, identity, job_id=job_id))
         # Direct application runs may not schedule these sibling producers, while Wave 1 does.
         # Compose every accepted sibling that exists so a final CodeQL publication cannot replace
         # unrelated static, post-build, AST, or artifact-security evidence.
@@ -1718,9 +1826,9 @@ def build_job() -> Job:
             if identity is None:
                 continue
             upstream_handoffs[job_id] = identity
-            upstream_manifests.extend(_accepted_index_manifests(unit.job.run_root, identity))
+            upstream_manifests.extend(_accepted_index_manifests(unit.job.run_root, identity, job_id=job_id))
         return {"plan": _json_artifact(unit.job.run_root, plan_path, planned.as_dict()),
-                "inventory": _artifact(unit.job.run_root, inventory_path),
+                "inventory": _artifact(unit.job.run_root, published_inventory),
                 "asset_lock": {"path": Path(lock["path"]).relative_to(unit.job.repository_root).as_posix(),
                                "release_id": unit.job.review_policy.releases.values.get("codeql")},
                 "scope_count": len(planned.scopes), "gaps": list(planned.gaps),
@@ -1859,7 +1967,7 @@ def build_job() -> Job:
         )
         normalized, exports = results["normalize"], results["export"]
         artifact = _json_artifact(unit.job.run_root,
-            unit.job.attempt_root / "artifacts" / "codeql" / "graph-exports.json",
+            _job_output_file(unit.job, CODEQL_GRAPH_EXPORT, "graph-exports.json"),
             {"schema": GRAPH_EXPORTS_SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
              "settings": asdict(settings.export_queries), "exports": exports,
              **({"seed_accounting": shared_seeds.accounting()} if shared_seeds is not None else {})})
@@ -1885,8 +1993,7 @@ def build_job() -> Job:
                   "indexed_scope_count": sum(item["index_identity"] is not None for item in bindings)}
         from appsec_review.storage.shared import immutable_bytes
         domain_bytes = canonical_json(domain)
-        domain_path = (unit.job.attempt_root / "artifacts" / "codeql" /
-                       f"execution-result-{hashlib.sha256(domain_bytes).hexdigest()}.json")
+        domain_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, f"execution-result-{hashlib.sha256(domain_bytes).hexdigest()}.json")
         immutable_bytes(unit.job.run_root, domain_path.relative_to(unit.job.run_root).as_posix(),
                         domain_bytes)
         execution_artifact = _artifact(unit.job.run_root, domain_path)
@@ -1913,7 +2020,7 @@ def build_job() -> Job:
                    for item in normalized["scopes"] if "index_identity" in item]
         upstream_path, upstream_sha = resolve_context_manifest(unit.job)
         load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
-        destination = unit.job.run_root / "data" / "indices" / "manifests" / f"codeql-{unit.job.attempt_id}.json"
+        destination = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, f"codeql-{unit.job.attempt_id}.json")
         current = {"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
                    "sha256": upstream_sha}
         upstream_manifests = [current, *unit.output("plan.inventory")["upstream_manifests"]]
@@ -2006,7 +2113,7 @@ def build_job() -> Job:
                    "non_applicable": list(plan_value.non_applicable), "gaps": gaps,
                    "processing_decisions": processing_decisions,
                    "observation_count": normalized["observation_count"], "security_findings": []}
-        summary_path = unit.job.attempt_root / "artifacts" / "codeql" / "summary.json"
+        summary_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "summary.json")
         artifact = _json_artifact(unit.job.run_root, summary_path, summary)
         unit.job.events.write("CODEQL_SCOPES_RECORDED", unit_id=unit.unit_id,
             receipt=artifact, scope_count=len(scopes), gap_count=len(gaps),
@@ -2031,4 +2138,4 @@ def build_job() -> Job:
     return Job("job_codeql_analysis", "codeql_analysis", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=validation, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+               produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER)

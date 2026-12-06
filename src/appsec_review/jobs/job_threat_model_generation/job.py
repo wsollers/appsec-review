@@ -21,9 +21,46 @@ from typing import Any, Iterator, Mapping, Sequence
 
 from appsec_review.config.loader import ThreatModelSettings, parse_threat_model_settings
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.artifacts import (
+    ARTIFACT_CATALOG,
+    ARTIFACT_RELATIONSHIPS,
+    BINARY_FUNCTIONS,
+    BUILD_ACTIONS,
+    BUILD_UNITS,
+    CI_FINDINGS,
+    CI_OBSERVATIONS,
+    CLANG_STATIC_OBSERVATIONS,
+    CLANGD_SYMBOLS,
+    CODE_GRAPH_FACTS,
+    CODEQL_OBSERVATIONS,
+    COMPONENTS,
+    CPP_BUILD_GRAPH,
+    DECLARATION_SYMBOLS,
+    DEPENDENCY_CONTEXT,
+    GENERATED_DFD,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_MODEL_VIEWS,
+    GENERATED_OTM,
+    GENERATED_THREAT_MODEL,
+    GENERATED_THREAT_SARIF,
+    GENERATED_TM7,
+    INFER_OBSERVATIONS,
+    NATIVE_SPDX,
+    OWASP_CONTROL_GAPS,
+    OWASP_WORKBENCH,
+    PRIORITY_ITEMS,
+    SOURCE_FILES,
+    STATIC_TOOL_OBSERVATIONS,
+    SVF_ALIAS_SETS,
+    TAG_ASSIGNMENTS,
+    TARGET_DOCUMENTS,
+    THREAT_MODEL_DOCUMENTS,
+    THREAT_MODEL_OBSERVATIONS,
+    TREE_SITTER_AST,
+)
 from appsec_review.observability.spans import operation_span
 from appsec_review.review.dispositions import SourceDispositions
-from appsec_review.runtime import Job, Unit, UnitExecutor
+from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_bytes
@@ -55,8 +92,62 @@ from appsec_review.threat_model.tm7 import render_tm7
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
 from appsec_review.threat_model.view import open_input, truncated_gap
 
-from .datasets import ARTIFACT_DIRECTORY, CONTRACT, DATASETS
 from .observations import publish_threat_model_observations
+
+PRODUCES = (
+    GENERATED_DFD,
+    GENERATED_THREAT_MODEL,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_MODEL_VIEWS,
+    GENERATED_TM7,
+    GENERATED_OTM,
+    GENERATED_THREAT_SARIF,
+    THREAT_MODEL_DOCUMENTS,
+    THREAT_MODEL_OBSERVATIONS,
+)
+CONSUMES = (
+    BUILD_UNITS,
+    COMPONENTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    TARGET_DOCUMENTS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_RELATIONSHIPS,
+    BUILD_ACTIONS,
+    CPP_BUILD_GRAPH,
+    INFER_OBSERVATIONS,
+    CODE_GRAPH_FACTS,
+    TREE_SITTER_AST,
+    PRIORITY_ITEMS,
+    CLANGD_SYMBOLS,
+    SVF_ALIAS_SETS,
+    BINARY_FUNCTIONS,
+    DEPENDENCY_CONTEXT,
+    NATIVE_SPDX,
+    TAG_ASSIGNMENTS,
+    CI_OBSERVATIONS,
+    CI_FINDINGS,
+    STATIC_TOOL_OBSERVATIONS,
+    CODEQL_OBSERVATIONS,
+    CLANG_STATIC_OBSERVATIONS,
+    OWASP_WORKBENCH,
+    OWASP_CONTROL_GAPS,
+)
+SCHEDULE_AFTER = (
+    "job_owasp_control_assessment",
+    "job_dependency_intelligence",
+    "job_security_tagging",
+    "job_ci_configuration_analysis",
+    "job_evidence_collection",
+    "job_code_graph_index",
+    "job_cpp_symbol_index",
+    "job_svf_alias_analysis",
+    "job_codeql_analysis",
+    "job_clang_static_analysis",
+    "job_cpp_compiled_analysis",
+    "job_binary_evidence_indexing",
+    "job_cbmc_analysis",
+)
 
 NAME = "threat_model_generation"
 SCHEMA = RESULT_SCHEMA
@@ -151,18 +242,39 @@ def _reference(unit: UnitContext, expected: Mapping[str, str] | None = None) -> 
 
 
 def _view(unit: UnitContext) -> IndexEvidenceView:
-    return IndexEvidenceView(unit.job.run_root, unit.job.upstream_handoffs)
+    return IndexEvidenceView(unit.job.run_root, getattr(unit.job, "upstream_handoffs", None))
+
+
+def _path_for_relative(unit: UnitContext, relative: str):
+    if relative == "dfd.json" or (relative.startswith(f"{PIECE_DIRECTORY}/") and relative.endswith("/dfd.json")):
+        return unit.job.output_file(GENERATED_DFD, relative)
+    if relative == "threat-model.json" or (
+        relative.startswith(f"{PIECE_DIRECTORY}/") and relative.endswith("/threat-model.json")
+    ):
+        return unit.job.output_file(GENERATED_THREAT_MODEL, relative)
+    if relative == "evidence.json" or (
+        relative.startswith(f"{PIECE_DIRECTORY}/") and relative.endswith("/evidence.json")
+    ):
+        return unit.job.output_file(GENERATED_MODEL_EVIDENCE, relative)
+    if relative.startswith(f"{VIEW_DIRECTORY}/"):
+        return unit.job.output_file(GENERATED_MODEL_VIEWS, relative.removeprefix(f"{VIEW_DIRECTORY}/"))
+    if relative == f"{EXPORT_DIRECTORY}/{TM7_FILE}":
+        return unit.job.output_file(GENERATED_TM7, TM7_FILE)
+    if relative == f"{EXPORT_DIRECTORY}/{OTM_FILE}":
+        return unit.job.output_file(GENERATED_OTM, OTM_FILE)
+    if relative == f"{EXPORT_DIRECTORY}/{SARIF_FILE}":
+        return unit.job.output_file(GENERATED_THREAT_SARIF, SARIF_FILE)
+    return unit.job.output_file(THREAT_MODEL_DOCUMENTS, relative)
 
 
 def _write(unit: UnitContext, relative: str, payload: bytes) -> dict[str, Any]:
-    path = unit.job.attempt_root / ARTIFACT_DIRECTORY / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _path_for_relative(unit, relative)
     atomic_bytes(path, payload)
     return _identity(unit, relative, payload)
 
 
 def _identity(unit: UnitContext, relative: str, payload: bytes) -> dict[str, Any]:
-    path = unit.job.attempt_root / ARTIFACT_DIRECTORY / relative
+    path = _path_for_relative(unit, relative)
     return {"path": path.relative_to(unit.job.run_root).as_posix(), "sha256": hashlib.sha256(payload).hexdigest(),
             "size_bytes": len(payload)}
 
@@ -610,5 +722,19 @@ def build_job() -> Job:
         Unit(RENDER, render, (RESOLVE,)),
         Unit(PUBLISH, publish, (RENDER,)),
     )
-    return Job(JOB_ID, NAME, UnitExecutor(units).execute, input_validators=(validate_config,),
-               schema_identity=SCHEMA, units=units, datasets=DATASETS, contract=CONTRACT, strict_gaps=True)
+    return Job(
+        JOB_ID,
+        NAME,
+        UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=SCHEDULE_AFTER,
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        always_execute=False,
+        propagate_handoff=True,
+        input_validators=(validate_config,),
+        schema_identity=SCHEMA,
+        units=units,
+        strict_gaps=True,
+    )

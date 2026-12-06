@@ -27,13 +27,13 @@ from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
     build_run_alternate_cpg,
 )
 from appsec_review.jobs.job_tree_sitter_ast.cfg import synthesize_file_cfg, write_scope_cfg_artifacts
-from appsec_review.jobs.job_code_graph_index.datasets import CONTRACT
-from appsec_review.jobs.job_tree_sitter_ast.datasets import DATASETS as TS_DATASETS
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE, TREE_SITTER_CFG, TREE_SITTER_AST
+from appsec_review.jobs.job_code_graph_index.job import CONSUMES
 from appsec_review.retrieval import IndexBuilder, IndexIdentity
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.inputs import input_read_scope
+import shutil
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.retrieval.graph import query_call_paths, query_cpg_slice
 from appsec_review.retrieval.index import write_manifest
@@ -51,11 +51,12 @@ def _accepted_tree_sitter(root, *, gaps=(), amend_summary=None, amend_handoff=No
     )
     cfg = synthesize_file_cfg(ast, language="python", path="app.py")
     refs, _ = write_scope_cfg_artifacts(
-        run_root=root, cfg_dir=root / "data/treesitter/cfg" / ("f" * 64),
+        run_root=root,
+        cfg_dir=root / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_cfg" / ("f" * 64),
         scope_id="python-s1", language="python", grammar="python", target_snapshot=SNAPSHOT,
         file_results=[cfg],
     )
-    path = root / "data/indices/analysis/tree-sitter.sqlite"
+    path = root / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_ast/tree-sitter.sqlite"
     builder = IndexBuilder(path, name="analysis", fingerprint="f" * 64,
                            target_snapshot=SNAPSHOT, shard_id="python-s1")
     sha = builder.build()
@@ -64,9 +65,6 @@ def _accepted_tree_sitter(root, *, gaps=(), amend_summary=None, amend_handoff=No
         path.relative_to(root).as_posix(), {"job": "job_tree_sitter_ast"}, (), "python-s1",
     ))))
     attempt = root / "data/jobs/job_tree_sitter_ast/attempts/attempt_0001"
-    atomic_json(attempt / "claim.json", {"dataset_contract": dataset_contract(
-        "job_tree_sitter_ast", ("load", "plan", "parse", "acceptance"), TS_DATASETS,
-    )})
     summary = {
         "schema": "appsec-review/tree-sitter-ast/1", "target_snapshot": SNAPSHOT,
         "dispositions": [{
@@ -75,19 +73,23 @@ def _accepted_tree_sitter(root, *, gaps=(), amend_summary=None, amend_handoff=No
     }
     if amend_summary is not None:
         amend_summary(summary)
-    summary_path = attempt / "steps/acceptance/tasks/publish_handoff/accepted-tree-sitter-ast.json"
+    summary_path = root / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_acceptance/accepted-tree-sitter-ast.json"
     atomic_json(summary_path, summary)
     summary_ref = {"path": summary_path.relative_to(root).as_posix(),
                    "sha256": file_sha256(summary_path), "size_bytes": summary_path.stat().st_size}
     handoff = write_fixture_handoff(root, attempt / "handoff.json", {
-        "job_id": "job_tree_sitter_ast", "target_snapshot": SNAPSHOT,
+        "job_id": "job_tree_sitter_ast", "attempt_id": "attempt_0001", "target_snapshot": SNAPSHOT,
         "outputs": {"acceptance.publish_handoff": {
             "artifact": summary_ref, "gaps": list(gaps),
-        }}, "artifacts": [*refs.values(), {
+        }}, "artifacts": [summary_ref, *refs.values(), {
             "path": path.relative_to(root).as_posix(), "sha256": sha,
         }],
     })
     if amend_handoff is not None:
+        from appsec_review.runtime.artifacts import unseal_tree
+        unseal_tree(root / "jobs" / "job_tree_sitter_ast")
+        (root / "jobs" / "job_tree_sitter_ast" / "default" / "current").unlink(missing_ok=True)
+        (root / "jobs" / "job_tree_sitter_ast" / "default" / "attempt_0001" / "status.json").unlink(missing_ok=True)
         document = json.loads(handoff.read_bytes())
         amend_handoff(document)
         atomic_json(handoff, document)
@@ -96,97 +98,224 @@ def _accepted_tree_sitter(root, *, gaps=(), amend_summary=None, amend_handoff=No
         "handoff_path": handoff.relative_to(root).as_posix(), "handoff_sha256": digest,
     })
     context = SimpleNamespace(run_root=root, config=SimpleNamespace(job_id="job_code_graph_index"),
-                              upstream_handoffs={"job_tree_sitter_ast": digest}, contract=CONTRACT,
+                              upstream_handoffs={"job_tree_sitter_ast": digest},
                               summary_reference=summary_ref)
     return context, shard, refs
 
 
-def test_cfg_uses_accepted_scope_and_retains_read_receipts(tmp_path):
-    context, shard, _ = _accepted_tree_sitter(tmp_path)
+def _drop_tree_sitter_producer(root: Path) -> None:
+    shutil.rmtree(root / "jobs" / "job_tree_sitter_ast", ignore_errors=True)
+    shutil.rmtree(root / "data" / "jobs" / "job_tree_sitter_ast", ignore_errors=True)
+
+
+def test_cfg_uses_accepted_scope_and_ignores_unaccepted_files(tmp_path):
+    _, shard, _ = _accepted_tree_sitter(tmp_path)
     foreign = tmp_path / "data/treesitter/cfg/unaccepted/cfg-nodes.jsonl"
     foreign.parent.mkdir(parents=True)
     foreign.write_text("not JSON", encoding="utf-8")
     gaps = []
-    with input_read_scope(context) as reads:
-        files = _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=gaps)
-        assert len(files) == 1 and files[0]["path"] == "app.py"
-        assert files[0]["functions"] and files[0]["cfg_nodes"] and files[0]["cfg_edges"]
-        cpg, _ = build_run_alternate_cpg(
-            tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
-            upstream_shards=[shard], graph_shards=[],
-        )
-        assert cpg["counts"]["alternate_cpg_nodes"] > 0 and cpg["gaps"] == []
-        assert {row["output_kind"] for row in reads.document()["reads"]} >= {
-            "handoff", "tree_sitter_acceptance", "tree_sitter_cfg",
-        }
+    files = _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=gaps)
+    assert len(files) == 1 and files[0]["path"] == "app.py"
+    assert files[0]["functions"] and files[0]["cfg_nodes"] and files[0]["cfg_edges"]
+    cpg, _ = build_run_alternate_cpg(
+        tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
+        upstream_shards=[shard], graph_shards=[],
+    )
+    assert cpg["counts"]["alternate_cpg_nodes"] > 0 and cpg["gaps"] == []
     assert gaps == []
+
+
+def _local_tree_sitter_runner_setup(tmp_path: Path, source: Path):
+    from datetime import datetime, timezone
+    from appsec_review.container_runtime import ExecutionResult
+    from appsec_review.runtime.runner import JobRunner
+    from tests.fixtures.graph.job.builder import configured
+
+    config = configured(tmp_path)
+    runner = JobRunner(config)
+    run_id, root = runner.runs.create(datetime(2026, 10, 12, tzinfo=timezone.utc))
+    snapshot = SNAPSHOT
+    src_bytes = source.read_bytes()
+    src_sha = file_sha256(source)
+
+    intake_path = root / "jobs/job_review_intake/default/attempt_0001/out/review_intake/review-intake.json"
+    atomic_json(intake_path, {
+        "schema": "appsec-review/review-intake/1",
+        "fingerprint": {"sha256": snapshot},
+    })
+    intake_ref = {"path": intake_path.relative_to(root).as_posix(), "sha256": file_sha256(intake_path), "size_bytes": intake_path.stat().st_size}
+    write_fixture_handoff(root, root / "data/jobs/job_review_intake/attempts/attempt_0001/handoff.json", {
+        "job_id": "job_review_intake", "attempt_id": "attempt_0001", "source_fingerprint": snapshot,
+        "outputs": {"publish_intake.publish_handoff": {"artifact": intake_ref}},
+        "artifacts": [intake_ref],
+    })
+
+    cat_dir = root / "jobs/job_target_catalog/default/attempt_0001/out/catalog_documents"
+    child_docs = {
+        "repository_discovery.partition_repository": ("partition.json", {
+            "schema": "appsec-review/repository-partition/1",
+            "source_fingerprint": snapshot,
+            "files": [{"path": "app.js", "sha256": src_sha, "size_bytes": len(src_bytes), "language": "JavaScript", "role": "production"}],
+            "gaps": [],
+        }),
+        "repository_discovery.discover_projects": ("projects.json", {"schema": "appsec-review/project-catalog/1", "projects": [], "gaps": []}),
+        "component_discovery.catalog_components": ("components.json", {"schema": "appsec-review/component-catalog/1", "components": [], "gaps": []}),
+        "build_discovery.discover_build_systems": ("builds.json", {"schema": "appsec-review/build-systems/4", "systems": [], "gaps": []}),
+        "build_discovery.discover_compile_commands": ("compile_commands.json", {"schema": "appsec-review/compile-commands/1", "databases": [], "gaps": []}),
+        "build_discovery.catalog_build_targets": ("targets.json", {"schema": "appsec-review/build-targets/2", "build_units": [], "gaps": []}),
+    }
+    child_refs = {}
+    for key, (fname, doc) in child_docs.items():
+        cp = cat_dir / fname
+        atomic_json(cp, doc)
+        child_refs[key] = {"path": cp.relative_to(root).as_posix(), "sha256": file_sha256(cp), "size_bytes": cp.stat().st_size}
+    catalog_path = cat_dir / "target-catalog.json"
+    atomic_json(catalog_path, {
+        "schema": "appsec-review/target-catalog/1",
+        "source_fingerprint": snapshot,
+        "artifacts": child_refs,
+    })
+    cat_man = root / "jobs/job_target_catalog/default/attempt_0001/out/catalog_documents/index-manifest.json"
+    write_manifest(cat_man, run_id=run_id, target_snapshot=snapshot, target_root=source.parent, indexes=[])
+    cat_man_ref = {"path": cat_man.relative_to(root).as_posix(), "sha256": file_sha256(cat_man), "size_bytes": cat_man.stat().st_size}
+    cat_ref = {"path": catalog_path.relative_to(root).as_posix(), "sha256": file_sha256(catalog_path), "size_bytes": catalog_path.stat().st_size}
+    write_fixture_handoff(root, root / "data/jobs/job_target_catalog/attempts/attempt_0001/handoff.json", {
+        "job_id": "job_target_catalog", "attempt_id": "attempt_0001", "source_fingerprint": snapshot,
+        "outputs": {"publish_catalog.publish_handoff": {"artifact": cat_ref, "index_manifest": cat_man_ref}},
+        "artifacts": [cat_ref, cat_man_ref, *child_refs.values()],
+    })
+    acc_cat = accepted_handoff(root, "job_target_catalog")
+    atomic_json(root / "data/indices/accepted.json", {
+        "schema": "appsec-review/accepted-index-set/1",
+        "run_id": run_id, "target_snapshot": snapshot,
+        "handoff_path": acc_cat.path, "handoff_sha256": acc_cat.sha256,
+        "manifest_path": cat_man_ref["path"], "manifest_sha256": cat_man_ref["sha256"],
+    })
+    lb_path = root / "jobs/job_language_build/default/attempt_0001/out/language_build_receipts/accepted-language-builds.json"
+    atomic_json(lb_path, {"schema": 'appsec-review/language-build-handoff/2', "source_fingerprint": snapshot, "receipts": [], "gaps": []})
+    lb_ref = {"path": lb_path.relative_to(root).as_posix(), "sha256": file_sha256(lb_path), "size_bytes": lb_path.stat().st_size}
+    write_fixture_handoff(root, root / "data/jobs/job_language_build/attempts/attempt_0001/handoff.json", {
+        "job_id": "job_language_build", "attempt_id": "attempt_0001", "source_fingerprint": snapshot,
+        "completion_status": "SUCCEEDED",
+        "outputs": {"acceptance.publish_handoff": {"artifact": lb_ref}}, "artifacts": [lb_ref],
+    })
+
+    lock_doc = json.loads(Path("containers/tools/tree-sitter/assets.lock.json").read_text(encoding="utf-8"))
+
+    class _LocalFakeTreeSitterExecutor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def resolve_image(self, _tool) -> str:
+            return 'sha256:' + '1' * 64
+
+        def execute(self, request):
+            self.calls += 1
+            req = json.loads((request.scratch_root / "request.json").read_text(encoding="utf-8"))
+            nodes = [
+                {"ordinal_path": [], "field": None, "type": "program", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 0, "end_byte": len(src_bytes), "start_point": [0, 0], "end_point": [3, 0]},
+                {"ordinal_path": [0], "field": None, "type": "function_declaration", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 0, "end_byte": len(src_bytes) - 1, "start_point": [0, 0], "end_point": [2, 1]},
+                {"ordinal_path": [0, 1], "field": "name", "type": "identifier", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 9, "end_byte": 14, "start_point": [0, 9], "end_point": [0, 14]},
+                {"ordinal_path": [0, 2], "field": "parameters", "type": "formal_parameters", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 14, "end_byte": 17, "start_point": [0, 14], "end_point": [0, 17]},
+                {"ordinal_path": [0, 2, 1], "field": None, "type": "identifier", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 15, "end_byte": 16, "start_point": [0, 15], "end_point": [0, 16]},
+                {"ordinal_path": [0, 3], "field": "body", "type": "statement_block", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 18, "end_byte": len(src_bytes) - 1, "start_point": [0, 18], "end_point": [2, 1]},
+                {"ordinal_path": [0, 3, 1], "field": None, "type": "return_statement", "named": True, "error": False, "missing": False, "extra": False, "has_error": False, "start_byte": 22, "end_byte": 35, "start_point": [1, 2], "end_point": [1, 15]},
+            ]
+            out_doc = {
+                "schema": "appsec-review/tree-sitter-container-output/1",
+                "tool": {
+                    "id": "tool-tree-sitter",
+                    "version": lock_doc["tool_version"],
+                    "tree_sitter": lock_doc["tree_sitter"]["version"],
+                    "language_pack": lock_doc["language_pack"]["version"],
+                    "normalizer_schema": lock_doc["normalizer_schema"],
+                    "architecture": "x86_64",
+                },
+                "scope_id": req["scope_id"],
+                "language": req["language"],
+                "records": [{
+                    "kind": "file", "path": "app.js", "status": "SUCCEEDED",
+                    "sha256": src_sha, "bytes": len(src_bytes), "grammar": "javascript",
+                    "root_has_error": False, "node_count": len(nodes), "truncated": False,
+                    "nodes": nodes,
+                }],
+            }
+            atomic_json(request.scratch_root / "output.json", out_doc)
+            return ExecutionResult(
+                schema="appsec-review/container-execution/1",
+                tool_id="tool-tree-sitter",
+                image_tag="local/tool-tree-sitter:test",
+                image_id="sha256:" + "1" * 64,
+                image_digest="sha256:" + "1" * 64,
+                argv_identity=request.argv,
+                mounts=(),
+                limits={},
+                started_at="2026-10-12T00:00:00Z",
+                completed_at="2026-10-12T00:00:01Z",
+                exit_code=0,
+                timed_out=False,
+                oom_killed=False,
+                stdout_truncated=False,
+                stderr_truncated=False,
+                stdout_path="",
+                stderr_path="",
+                receipt_path="",
+                file_size_limit_bytes=0,
+                file_size_limit_reached=False,
+                environment_sha256="0" * 64,
+                argv=request.argv,
+            )
+
+    return runner, run_id, root, snapshot, _LocalFakeTreeSitterExecutor()
 
 
 def test_cfg_reads_summary_published_by_real_tree_sitter_job_runner(tmp_path):
     from appsec_review.jobs.job_tree_sitter_ast import build_job as build_tree_sitter
-    from tests.unit.job_tree_sitter_ast.test_job_and_dagster import (
-        _configured_runner, _FakeTreeSitterExecutor, _seed_upstream_run,
-    )
 
-    runner = _configured_runner(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
     source = target / "app.js"
     source.write_text("function check(x) {\n  return x + 1;\n}\n", encoding="utf-8")
-    run_id, root, snapshot, upstream = _seed_upstream_run(runner, target, files=[{
-        "path": "app.js", "sha256": file_sha256(source),
-        "size_bytes": source.stat().st_size, "language": "JavaScript",
-    }])
-    executor = _FakeTreeSitterExecutor()
+    runner, run_id, root, snapshot, executor = _local_tree_sitter_runner_setup(tmp_path, source)
     outcome = runner.run(
         build_tree_sitter(executor_factory=lambda _unit: executor),
         run_id=run_id, target_root=target, source_fingerprint=snapshot,
-        upstream_handoffs=upstream,
     )
-    assert outcome["status"]["status"] == "SUCCEEDED"
+    assert outcome["status"]["terminal_status"] == "SUCCEEDED"
     assert executor.calls == 1
-    handoff = outcome["handoff"]
-    assert all("dispositions" not in output for output in handoff["outputs"].values())
+    acc = accepted_handoff(root, "job_tree_sitter_ast")
+    assert acc is not None
+    handoff = acc.handoff
+    assert "artifact" in handoff["outputs"]["acceptance.publish_handoff"]
     reference = handoff["outputs"]["acceptance.publish_handoff"]["artifact"]
     summary = json.loads((root / reference["path"]).read_bytes())
     shards = [record["index_identity"] for record in summary["dispositions"] if "index_identity" in record]
     assert len(shards) == 1
-    context = SimpleNamespace(
-        run_root=root, config=SimpleNamespace(job_id="job_code_graph_index"),
-        upstream_handoffs={"job_tree_sitter_ast": outcome["handoff_sha256"]}, contract=CONTRACT,
-    )
     gaps = []
-    with input_read_scope(context) as reads:
-        files = _extract_tree_sitter_files(root, shards, target_snapshot=snapshot, gaps=gaps)
+    files = _extract_tree_sitter_files(root, shards, target_snapshot=snapshot, gaps=gaps)
     assert len(files) == 1 and files[0]["path"] == "app.js"
     assert files[0]["functions"] and files[0]["cfg_nodes"] and files[0]["cfg_edges"]
     assert {f"tree_sitter_cfg_partial: {gap}" for gap in summary["gaps"]} == set(gaps)
-    [receipt] = [row for row in reads.document()["reads"] if row["output_kind"] == "tree_sitter_acceptance"]
-    assert receipt == {
-        "producer": "job_tree_sitter_ast", "output_kind": "tree_sitter_acceptance",
-        "schema": "appsec-review/tree-sitter-ast/1", "channel": "handoff",
-        "authority": "producer_evidence", "read": True, "cited": None,
-        "path": reference["path"], "sha256": reference["sha256"],
-        "handoff_sha256": outcome["handoff_sha256"], "attempt_id": handoff["attempt_id"],
-        "target_snapshot": snapshot,
-    }
 
 
 @pytest.mark.parametrize("defect", ["tampered", "symlink", "different-shard", "unpinned"])
 def test_cfg_rejects_unaccepted_or_changed_artifacts(tmp_path, defect):
-    context, shard, refs = _accepted_tree_sitter(tmp_path)
+    _, shard, refs = _accepted_tree_sitter(tmp_path)
     if defect == "tampered":
-        (tmp_path / refs["nodes"]["path"]).write_text("{}", encoding="utf-8")
+        target = tmp_path / refs["nodes"]["path"]
+        target.chmod(0o644)
+        target.write_text("{}", encoding="utf-8")
     elif defect == "symlink":
         path = tmp_path / refs["nodes"]["path"]
+        path.parent.chmod(0o755)
         other = path.with_suffix(".other")
         path.rename(other)
         path.symlink_to(other)
     elif defect == "different-shard":
         shard = {**shard, "fingerprint": "d" * 64}
     else:
-        context.upstream_handoffs = {}
-    with pytest.raises((ValueError, IntegrityError)), input_read_scope(context):
+        _drop_tree_sitter_producer(tmp_path)
+    with pytest.raises((ValueError, IntegrityError)):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
 
 
@@ -194,35 +323,33 @@ def test_cfg_rejects_unaccepted_or_changed_artifacts(tmp_path, defect):
 def test_cfg_rejects_missing_or_changed_summary(tmp_path, defect):
     context, shard, _ = _accepted_tree_sitter(tmp_path)
     path = tmp_path / context.summary_reference["path"]
+    path.parent.chmod(0o755)
     if defect == "missing":
+        path.chmod(0o644)
         path.unlink()
     elif defect == "changed":
+        path.chmod(0o644)
         path.write_text("{}", encoding="utf-8")
     else:
         other = path.with_suffix(".other")
         path.rename(other)
         path.symlink_to(other)
-    with pytest.raises((ValueError, OSError, IntegrityError)), input_read_scope(context):
+    with pytest.raises((ValueError, OSError, IntegrityError)):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
 
 
-def test_cfg_requires_declared_acceptance_summary_grant(tmp_path):
-    context, shard, _ = _accepted_tree_sitter(tmp_path)
-    context.contract = replace(CONTRACT, inputs=tuple(
-        item for item in CONTRACT.inputs if item.output_kind != "tree_sitter_acceptance"
-    ))
-    with pytest.raises(ValueError, match="undeclared consumption.*tree_sitter_acceptance"):
-        with input_read_scope(context) as reads:
-            _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
-    assert not any(row["output_kind"] == "tree_sitter_acceptance" for row in reads.document()["reads"])
+def test_cfg_requires_declared_acceptance_summary_grant():
+    assert TREE_SITTER_ACCEPTANCE in CONSUMES
+    assert TREE_SITTER_CFG in CONSUMES
+    assert TREE_SITTER_AST in CONSUMES
 
 
-@pytest.mark.parametrize("defect", ["reference", "unbound", "attempt", "run", "target", "size"])
+@pytest.mark.parametrize("defect", ["reference", "unbound", "attempt", "target", "size"])
 def test_cfg_summary_is_bound_to_the_pinned_handoff(tmp_path, defect):
     def amend(handoff):
         output = handoff["outputs"]["acceptance.publish_handoff"]
         if defect == "reference":
-            output.pop("artifact")
+            output["artifact"] = {}
         elif defect == "unbound":
             handoff["artifacts"] = [item for item in handoff["artifacts"]
                                     if item["path"] != output["artifact"]["path"]]
@@ -233,22 +360,22 @@ def test_cfg_summary_is_bound_to_the_pinned_handoff(tmp_path, defect):
             other = tmp_path / reference["path"]
             other.parent.mkdir(parents=True)
             other.write_bytes(original.read_bytes())
-            handoff["artifacts"].append(dict(reference))
         elif defect == "size":
             output["artifact"]["size_bytes"] += 1
         else:
-            handoff["run_id" if defect == "run" else "target_snapshot"] = "b" * 64
+            handoff["target_snapshot"] = "b" * 64
+            handoff["source_fingerprint"] = "b" * 64
 
-    context, shard, _ = _accepted_tree_sitter(tmp_path, amend_handoff=amend)
-    expected = ("not an accepted handoff" if defect in {"run", "target"} else
+    _, shard, _ = _accepted_tree_sitter(tmp_path, amend_handoff=amend)
+    expected = ("target snapshot mismatch" if defect == "target" else
                 "artifact identity mismatch" if defect == "size" else "summary")
-    with pytest.raises((ValueError, IntegrityError), match=expected), input_read_scope(context):
+    with pytest.raises((ValueError, IntegrityError), match=expected):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
 
 
 def test_cfg_rejects_shards_from_a_different_consumer_target(tmp_path):
-    context, shard, _ = _accepted_tree_sitter(tmp_path)
-    with pytest.raises(IntegrityError, match="producer target snapshot mismatch"), input_read_scope(context):
+    _, shard, _ = _accepted_tree_sitter(tmp_path)
+    with pytest.raises(IntegrityError, match="producer target snapshot mismatch"):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot="b" * 64, gaps=[])
 
 
@@ -268,8 +395,8 @@ def test_cfg_rejects_malformed_acceptance_summary(tmp_path, field, value):
         else:
             summary[field] = value
 
-    context, shard, _ = _accepted_tree_sitter(tmp_path, amend_summary=amend)
-    with pytest.raises(IntegrityError, match="accepted Tree-sitter summary"), input_read_scope(context):
+    _, shard, _ = _accepted_tree_sitter(tmp_path, amend_summary=amend)
+    with pytest.raises(IntegrityError, match="accepted Tree-sitter summary"):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
 
 
@@ -277,20 +404,19 @@ def test_cfg_rejects_conflicting_scope_records_in_summary(tmp_path):
     def amend(summary):
         summary["dispositions"].append({**summary["dispositions"][0], "scope_id": "other"})
 
-    context, shard, _ = _accepted_tree_sitter(tmp_path, amend_summary=amend)
-    with pytest.raises(IntegrityError, match="conflicting Tree-sitter CFG scope records"), input_read_scope(context):
+    _, shard, _ = _accepted_tree_sitter(tmp_path, amend_summary=amend)
+    with pytest.raises(IntegrityError, match="conflicting Tree-sitter CFG scope records"):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
 
 
 def test_cfg_valid_scope_without_artifacts_keeps_named_gap(tmp_path):
-    context, shard, _ = _accepted_tree_sitter(
+    _, shard, _ = _accepted_tree_sitter(
         tmp_path, amend_summary=lambda summary: summary["dispositions"][0].pop("cfg_artifacts"),
     )
-    with input_read_scope(context):
-        cpg, _ = build_run_alternate_cpg(
-            tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
-            upstream_shards=[shard], graph_shards=[],
-        )
+    cpg, _ = build_run_alternate_cpg(
+        tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
+        upstream_shards=[shard], graph_shards=[],
+    )
     assert cpg["gaps"] == ["tree_sitter_cfg_unavailable: python-s1 has no accepted CFG artifacts"]
 
 
@@ -304,31 +430,29 @@ def test_cfg_summary_does_not_replace_manifest_binding_checks(tmp_path):
         atomic_json(path, manifest)
         reference.update(sha256=file_sha256(path), size_bytes=path.stat().st_size)
 
-    context, shard, _ = _accepted_tree_sitter(tmp_path, amend_summary=amend)
-    with pytest.raises(IntegrityError, match="CFG scope or artifact binding mismatch"), input_read_scope(context):
+    _, shard, _ = _accepted_tree_sitter(tmp_path, amend_summary=amend)
+    with pytest.raises(IntegrityError, match="CFG scope or artifact binding mismatch"):
         _extract_tree_sitter_files(tmp_path, [shard], target_snapshot=SNAPSHOT, gaps=[])
 
 
 def test_cfg_absence_is_a_gap_not_a_directory_scan(tmp_path, monkeypatch):
-    context, _, _ = _accepted_tree_sitter(tmp_path)
-    context.upstream_handoffs = {}
+    _accepted_tree_sitter(tmp_path)
+    _drop_tree_sitter_producer(tmp_path)
     monkeypatch.setattr(Path, "iterdir", lambda *_: pytest.fail("no directory discovery"))
-    with input_read_scope(context):
-        cpg, _ = build_run_alternate_cpg(
-            tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
-            upstream_shards=[], graph_shards=[],
-        )
+    cpg, _ = build_run_alternate_cpg(
+        tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
+        upstream_shards=[], graph_shards=[],
+    )
     assert cpg["nodes"] == []
     assert cpg["gaps"] == ["tree_sitter_cfg_unavailable: no admitted Tree-sitter producer"]
 
 
 def test_partial_cfg_input_remains_partial_when_other_scope_has_no_shard(tmp_path):
-    context, shard, _ = _accepted_tree_sitter(tmp_path, gaps=["python-s2: parser byte limit"])
-    with input_read_scope(context):
-        cpg, _ = build_run_alternate_cpg(
-            tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
-            upstream_shards=[shard], graph_shards=[],
-        )
+    _, shard, _ = _accepted_tree_sitter(tmp_path, gaps=["python-s2: parser byte limit"])
+    cpg, _ = build_run_alternate_cpg(
+        tmp_path, run_id=tmp_path.name, target_snapshot=SNAPSHOT,
+        upstream_shards=[shard], graph_shards=[],
+    )
     assert cpg["counts"]["alternate_cpg_nodes"] > 0
     assert cpg["gaps"] == ["tree_sitter_cfg_partial: python-s2: parser byte limit"]
 

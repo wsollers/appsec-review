@@ -474,7 +474,8 @@ def test_registry_grants_query_code_graph_to_exactly_the_review_roles() -> None:
     registry = load_registry(ROOT)
     granted = {name for name, value in registry["roles"].items() if "query_code_graph" in value.get("tools", ())}
     assert granted == {"hypothesis_hunter", "red_team_analyst", "blue_team_refuter", "independent_verifier",
-                       "adjudication_judge"}
+                       "adjudication_judge", "attack_chain_analyst", "club_team_lead",
+                       "club_outside_in_reviewer", "club_inside_out_reviewer", "club_blue_challenger"}
     for role in ("independent_scorer", "finding_adjudicator"):
         assert "query_code_graph" not in registry["roles"][role].get("tools", ())
 

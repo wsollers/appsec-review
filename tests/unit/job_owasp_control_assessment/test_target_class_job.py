@@ -9,9 +9,8 @@ import json
 
 from appsec_review.jobs.job_owasp_control_assessment import build_job
 from appsec_review.observability import PipelineLog
-from appsec_review.storage.shared import publication_scope
-from tests.test_owasp_assessment_job import (
-    ScriptedAssessment, _base_app_config, accepted_fixture, context_for, execute,
+from tests.unit.job_owasp_control_assessment.support import (
+    ScriptedAssessment, _base_app_config, accepted_fixture, context_for, execute, publication_scope,
 )
 
 

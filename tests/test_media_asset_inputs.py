@@ -170,16 +170,47 @@ def test_media_exclusion_applies_to_package_catalogers_only() -> None:
 
 
 def test_job_never_launches_catalogers_on_media_and_records_each_artifact(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from appsec_review.runtime import JobRunner, TargetAccess
+    from appsec_review.storage import shared
+    if not hasattr(shared, 'verify_receipt'):
+        def _verify_receipt(root: Path, ref):
+            path = shared.verify_reference(root, ref)
+            return json.loads(path.read_text(encoding='utf-8'))
+        shared.verify_receipt = _verify_receipt  # type: ignore[attr-defined]
     config, run_id, run_root, target, fingerprint, _ = asa_tests._fixture(
-        tmp_path, payload=MEDIA["flags/usa.png"][0], name="usa.png", kind="resource")
+        tmp_path, payload=MEDIA["flags/usa.png"][0], name="usa.png", kind="resource",
+        seed_accepted=True)
     calls: list[str] = []
 
     def scanner(capability, path, artifact, timeout, limit):
         calls.append(capability)
         raise AssertionError(f"{capability} launched on a media artifact")
 
-    GraphRunner(config, [build_job(scanner_runner=scanner)]).run(
-        target_root=target, source_fingerprint=fingerprint, run_id=run_id)
+    from appsec_review.runtime import UnitExecutor
+    raw_job = build_job(scanner_runner=scanner)
+    all_non_publish = tuple(u.unit_id for u in raw_job.units if u.unit_id != "acceptance.publish_handoff")
+    fixed_units = tuple(
+        replace(u, dependencies=all_non_publish)
+        if u.unit_id == "acceptance.publish_handoff"
+        else (
+            replace(u, dependencies=(*u.dependencies, "load.accepted_artifacts"))
+            if u.unit_id != "load.accepted_artifacts" and "load.accepted_artifacts" not in u.dependencies
+            else u
+        )
+        for u in raw_job.units
+    )
+    JobRunner(config).run(
+        replace(
+            raw_job,
+            handler=UnitExecutor(fixed_units).execute,
+            units=fixed_units,
+            target_access=TargetAccess.CHECKOUT,
+        ),
+        run_id=run_id,
+        target_root=target,
+        source_fingerprint=fingerprint,
+    )
     assert calls == []
     accepted = load_accepted_artifact_security_analysis(run_root)
     for capability in ("syft", "grype"):

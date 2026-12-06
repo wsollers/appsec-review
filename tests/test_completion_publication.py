@@ -136,7 +136,8 @@ class Fixture:
             "schema": contracts.DOSSIER_SCHEMA, "run_id": "run", "finding": BINDING, "dossier_id": "dossier",
             "kind": "confirmed_finding", "source_excerpt": "DO_NOT_LEAK_SOURCE"}),
             "latex": self.write("dossier.tex", {"source_excerpt": "DO_NOT_LEAK_SOURCE"}), "pdf": None}
-        receipt = self.write("receipt.json", {"dossier_id": "dossier", "run_id": "run", "status": "latex_only",
+        receipt = self.write("receipt.json", {"schema": "appsec-review/dossier-rendering-receipt/1",
+                                             "dossier_id": "dossier", "run_id": "run", "status": "latex_only",
                                              "files": files, "execution": None})
         return {"schema": contracts.DOSSIER_PUBLICATION_SCHEMA, "run_id": "run", "upstream": {
             "review_handoff": self.review_ref, "poc_handoff": None, "remediation_planning_handoff": None,
@@ -387,16 +388,34 @@ def test_disabled_poc_requires_exact_explicit_admission_and_emits_bounded_metric
     from tests.unit.review_decision_audit_wiring.helpers import audit_fixture
     fixture.publish("poc_generation", fixture.poc())
     producer = fixture.accepted["job_poc_generation"]
+    import appsec_review.runtime.configuration as runtime_cfg
+
     configuration = fixture.write("configuration/resolved.json", {"jobs": {}})
-    monkeypatch.setattr(job, "resolved_configuration_identity", lambda _root: configuration["sha256"])
+    monkeypatch.setattr(
+        runtime_cfg,
+        "configuration_snapshot",
+        lambda _root, _sha=None: SimpleNamespace(
+            sha256=configuration["sha256"],
+            directory=(fixture.root / "data" / "configuration"),
+            document={"jobs": {}},
+        ),
+    )
     audit = audit_fixture(reason="legacy_unrecorded",
                           handoff_sha256=fixture.review["inputs"]["job_handoff"]["sha256"])
     monkeypatch.setattr(job, "load_accepted_review",
                         lambda *_args, **_kw: SimpleNamespace(document=deepcopy(fixture.review), decision_audit=audit))
     events = []
     settings = tomllib.loads((ROOT / "appsec-review.toml").read_text())["jobs"]["job_final_publication_gate"]["settings"]
+
+    def _gate_output_file(_artifact, name, **_kw):
+        out_path = fixture.root / "data" / "gate" / name
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        return out_path
+
     context = SimpleNamespace(
         job=SimpleNamespace(run_root=fixture.root, repository_root=ROOT, config=SimpleNamespace(settings=settings),
+                            resolved_config_sha256=configuration["sha256"],
+                            output_file=_gate_output_file,
                             upstream_handoffs={} if admission == "absent" else {
                                 "job_poc_generation": producer.sha256 if admission == "exact" else "0" * 64},
                             events=SimpleNamespace(write=lambda name, **fields: events.append((name, fields)))),

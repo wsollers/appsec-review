@@ -218,36 +218,17 @@ def project_model(dfd: Mapping[str, Any], model: Mapping[str, Any], evidence: Ma
 def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: Any,
                max_bytes: int, limit: int) -> tuple[dict[str, tuple[dict[str, Any], ...]], tuple[ScopeGap, ...],
                                                   Mapping[str, Any] | None]:
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import observe_output
+    from appsec_review.indexing.store import accepted_handoff
+    from appsec_review.jobs.artifacts import (
+        GENERATED_DFD,
+        GENERATED_MODEL_EVIDENCE,
+        GENERATED_THREAT_MODEL,
+        THREAT_MODEL_DOCUMENTS,
+    )
+    from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
+    from appsec_review.storage import file_sha256
     from appsec_review.storage.shared import safe_path, verify_reference
-    accepted = accepted_upstream(scope.run_root, MODEL_JOB, required=False)
-    if accepted is None:
-        return {}, (ScopeGap("behavior_model", "run", "missing",
-                             "generated model not supplied; original graph and path fallback retained"),), None
-    output = accepted.handoff["outputs"]["publication.publish_handoff"]
-    bound = {(row["path"], row["sha256"]) for row in accepted.handoff["artifacts"]}
-    used = 0
 
-    def read(reference: Mapping[str, Any], output_kind: str) -> Mapping[str, Any]:
-        nonlocal used
-        if (reference["path"], reference["sha256"]) not in bound:
-            raise IntegrityError("generated-model artifact is not bound to the admitted handoff")
-        path = safe_path(scope.run_root, reference["path"])
-        if used + path.stat().st_size > max_bytes:
-            raise DiscoveryBound("generated-model artifacts exceed max_behavior_artifact_bytes")
-        used += path.stat().st_size
-        observe_output(scope.run_root, MODEL_JOB, output_kind, reference)
-        return json.loads(verify_reference(scope.run_root, reference).read_bytes())
-
-    try:
-        result = read(output["artifact"], "threat_model_documents")
-        artifacts = result["artifacts"]
-        dfd = read(artifacts["dfd.json"], "generated_dfd")
-        model = read(artifacts["threat-model.json"], "generated_threat_model")
-        evidence = read(artifacts["evidence.json"], "generated_model_evidence")
-    except DiscoveryBound as exc:
-        return {}, (ScopeGap("behavior_model", "run", "truncated", str(exc)),), None
     shards = {(row["name"], row.get("shard_id", "default"), row["sha256"]) for row in scope.shards}
 
     def resolve(reference: Mapping[str, Any]) -> bool:
@@ -260,8 +241,86 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
                 and found["results"][0]["index"] == publication["index"]
                 and found["results"][0]["shard_id"] == publication["shard_id"])
 
+    instances = completed_instances(scope.run_root, MODEL_JOB)
+    if instances:
+        def _pick_first_json(art: Any) -> tuple[dict[str, str], Mapping[str, Any]] | None:
+            resolved = resolve_artifact_inputs(scope.run_root, art)
+            for item in resolved:
+                if item.path.is_file() and item.path.suffix == ".json":
+                    rel = item.path.relative_to(scope.run_root).as_posix()
+                    return {"path": rel, "sha256": file_sha256(item.path)}, item.path
+            return None
+
+        picked_docs = _pick_first_json(THREAT_MODEL_DOCUMENTS)
+        picked_dfd = _pick_first_json(GENERATED_DFD)
+        picked_model = _pick_first_json(GENERATED_THREAT_MODEL)
+        picked_ev = _pick_first_json(GENERATED_MODEL_EVIDENCE)
+        if picked_docs and picked_dfd and picked_model and picked_ev:
+            used_modern = 0
+            loaded_docs: list[Mapping[str, Any]] = []
+            try:
+                for _ref, p in (picked_docs, picked_dfd, picked_model, picked_ev):
+                    sz = p.stat().st_size
+                    if used_modern + sz > max_bytes:
+                        raise DiscoveryBound("generated-model artifacts exceed max_behavior_artifact_bytes")
+                    used_modern += sz
+                    loaded_docs.append(json.loads(p.read_bytes()))
+            except DiscoveryBound as exc:
+                return {}, (ScopeGap("behavior_model", "run", "truncated", str(exc)),), None
+            result, dfd, model, evidence = loaded_docs
+            accepted_syn = accepted_handoff(scope.run_root, MODEL_JOB)
+            handoff_id = (
+                {"path": accepted_syn.path, "sha256": accepted_syn.sha256}
+                if accepted_syn is not None
+                else {"path": f"jobs/{MODEL_JOB}/{instances[0][0]}/current/status.json", "sha256": ""}
+            )
+            joined, gaps = project_model(
+                dfd, model, evidence, result,
+                run_id=scope.run_id, snapshot=scope.target_snapshot,
+                operations=operations, resolve=resolve, limit=limit,
+            )
+            return joined, gaps, {
+                "handoff": handoff_id,
+                "artifacts": {
+                    "dfd.json": picked_dfd[0],
+                    "threat-model.json": picked_model[0],
+                    "evidence.json": picked_ev[0],
+                    "result.json": picked_docs[0],
+                },
+            }
+
+    accepted = accepted_handoff(scope.run_root, MODEL_JOB)
+    if accepted is None:
+        return {}, (ScopeGap("behavior_model", "run", "missing",
+                             "generated model not supplied; original graph and path fallback retained"),), None
+    output = (accepted.handoff.get("outputs") or {}).get("publication.publish_handoff")
+    if not isinstance(output, Mapping) or "artifact" not in output:
+        return {}, (ScopeGap("behavior_model", "run", "missing",
+                             "generated model not supplied; original graph and path fallback retained"),), None
+    bound = {(row["path"], row["sha256"]) for row in accepted.handoff.get("artifacts", ())}
+    used = 0
+
+    def read(reference: Mapping[str, Any]) -> Mapping[str, Any]:
+        nonlocal used
+        if (reference["path"], reference["sha256"]) not in bound:
+            raise IntegrityError("generated-model artifact is not bound to the admitted handoff")
+        path = safe_path(scope.run_root, reference["path"])
+        if used + path.stat().st_size > max_bytes:
+            raise DiscoveryBound("generated-model artifacts exceed max_behavior_artifact_bytes")
+        used += path.stat().st_size
+        return json.loads(verify_reference(scope.run_root, reference).read_bytes())
+
+    try:
+        result = read(output["artifact"])
+        artifacts = result["artifacts"]
+        dfd = read(artifacts["dfd.json"])
+        model = read(artifacts["threat-model.json"])
+        evidence = read(artifacts["evidence.json"])
+    except DiscoveryBound as exc:
+        return {}, (ScopeGap("behavior_model", "run", "truncated", str(exc)),), None
+
     joined, gaps = project_model(dfd, model, evidence, result, run_id=scope.run_id,
                                 snapshot=scope.target_snapshot, operations=operations, resolve=resolve, limit=limit)
-    return joined, gaps, {"handoff": accepted.identity, "artifacts": {
+    return joined, gaps, {"handoff": {"path": accepted.path, "sha256": accepted.sha256}, "artifacts": {
         **{key: dict(artifacts[key]) for key in ("dfd.json", "threat-model.json", "evidence.json")},
         "result.json": dict(output["artifact"])}}

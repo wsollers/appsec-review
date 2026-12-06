@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_validation"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # remediation_validation
@@ -25,7 +25,7 @@ This artifact can report only `static_checked` or `rejected`, retains its limita
 `runtime_verified: false`, and cannot promote the independent semantic or native-build result.
 
 <!-- generated:begin job=job_remediation_validation -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 remediation_validation
@@ -37,31 +37,28 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L349) |
-| `assess` | `assess.validate` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L332) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L86) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L394) |
+| `assess` | `assess.validate` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L375) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L125) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_inference_security_review` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_inference_security_review` | `accepted_scope` | `appsec-review/inference-review-accepted-scope/1` | handoff | optional | gap |
-| `job_inference_security_review` | `lead_triage` | `application/json` | handoff | optional | gap |
-| `job_inference_security_review` | `review_packages` | `appsec-review/review-package/7` | handoff | optional | gap |
-| `job_inference_security_review` | `review_cells` | `appsec-review/cell-attempt-receipt/1` | handoff | optional | gap |
-| `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | handoff | optional | gap |
-| `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | handoff | optional | gap |
-| `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | handoff | optional | gap |
-| `job_language_build` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | handoff | optional | gap |
-| `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | handoff | optional | gap |
-| `job_language_build` | `build_workspaces` | `application/octet-stream` | handoff | optional | gap |
-| `job_remediation_planning` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_remediation_planning` | `remediation_planning_summary` | `appsec-review/remediation-planning/1` | handoff | optional | gap |
-| `job_remediation_planning` | `remediation_proposals` | `appsec-review/remediation-plan/1` | handoff | optional | gap |
+| `job_inference_security_review` | `accepted_scope` | `appsec-review/inference-review-accepted-scope/1` | current_out | required | reject |
+| `job_inference_security_review` | `lead_triage` | `application/json` | current_out | optional | gap |
+| `job_inference_security_review` | `review_packages` | `appsec-review/review-package/7` | current_out | optional | gap |
+| `job_inference_security_review` | `review_cells` | `appsec-review/cell-attempt-receipt/1` | current_out | optional | gap |
+| `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
+| `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
+| `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | current_out | required | reject |
+| `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
+| `job_language_build` | `build_workspaces` | `application/octet-stream` | current_out | optional | gap |
+| `job_remediation_planning` | `remediation_planning_summary` | `appsec-review/remediation-planning/1` | current_out | required | reject |
+| `job_remediation_planning` | `remediation_proposals` | `appsec-review/remediation-plan/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -105,90 +102,75 @@ Declared predecessors: `job_remediation_planning`.
 flowchart LR
   job["job_remediation_validation"]
   producer0["job_inference_security_review"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["accepted_scope"]
+  input_schema0["appsec-review/inference-review-accepted-scope/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
   producer1["job_inference_security_review"]
-  input1["accepted_scope"]
-  input_schema1["appsec-review/inference-review-accepted-scope/1"]
+  input1["lead_triage"]
+  input_schema1["application/json"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_inference_security_review"]
-  input2["lead_triage"]
-  input_schema2["application/json"]
+  input2["review_packages"]
+  input_schema2["appsec-review/review-package/7"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_inference_security_review"]
-  input3["review_packages"]
-  input_schema3["appsec-review/review-package/7"]
+  input3["review_cells"]
+  input_schema3["appsec-review/cell-attempt-receipt/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_inference_security_review"]
-  input4["review_cells"]
-  input_schema4["appsec-review/cell-attempt-receipt/1"]
+  input4["claim_ledger"]
+  input_schema4["appsec-review/ledger-event/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_inference_security_review"]
-  input5["claim_ledger"]
-  input_schema5["appsec-review/ledger-event/1"]
+  input5["attack_chains"]
+  input_schema5["appsec-review/attack-chain-manifest/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_inference_security_review"]
-  input6["attack_chains"]
-  input_schema6["appsec-review/attack-chain-manifest/1"]
+  input6["scores_and_findings"]
+  input_schema6["appsec-review/finding-package/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
-  producer7["job_inference_security_review"]
-  input7["scores_and_findings"]
-  input_schema7["appsec-review/finding-package/2"]
+  producer7["job_language_build"]
+  input7["topology_refinement_inputs"]
+  input_schema7["appsec-review/build-topology-refinement/1"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_language_build"]
-  input8["handoff"]
-  input_schema8["appsec-review/job-handoff/2"]
+  input8["build_actions"]
+  input_schema8["appsec-review/retrieval-index/2"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_language_build"]
-  input9["topology_refinement_inputs"]
-  input_schema9["appsec-review/build-topology-refinement/1"]
+  input9["jvm_build_actions"]
+  input_schema9["appsec-review/retrieval-index/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_language_build"]
-  input10["build_actions"]
-  input_schema10["appsec-review/retrieval-index/2"]
+  input10["language_build_receipts"]
+  input_schema10["appsec-review/language-build-handoff/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_language_build"]
-  input11["jvm_build_actions"]
-  input_schema11["appsec-review/retrieval-index/2"]
+  input11["build_workspaces"]
+  input_schema11["application/octet-stream"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_language_build"]
-  input12["language_build_receipts"]
-  input_schema12["appsec-review/language-build-handoff/2"]
+  producer12["job_remediation_planning"]
+  input12["remediation_planning_summary"]
+  input_schema12["appsec-review/remediation-planning/1"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
-  producer13["job_language_build"]
-  input13["build_workspaces"]
-  input_schema13["application/octet-stream"]
+  producer13["job_remediation_planning"]
+  input13["remediation_proposals"]
+  input_schema13["appsec-review/remediation-plan/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_remediation_planning"]
-  input14["handoff"]
-  input_schema14["appsec-review/job-handoff/2"]
-  producer14 --> input14 --> job
-  input14 -. schema .-> input_schema14
-  producer15["job_remediation_planning"]
-  input15["remediation_planning_summary"]
-  input_schema15["appsec-review/remediation-planning/1"]
-  producer15 --> input15 --> job
-  input15 -. schema .-> input_schema15
-  producer16["job_remediation_planning"]
-  input16["remediation_proposals"]
-  input_schema16["appsec-review/remediation-plan/1"]
-  producer16 --> input16 --> job
-  input16 -. schema .-> input_schema16
   output0["remediation_validation_receipts"]
   output_schema0["appsec-review/remediation-validation/1"]
   job --> output0
@@ -209,10 +191,14 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_validation/job.py
 
 ### `load`
 
-1. In `load.verify_inputs`, verify the accepted review and planning handoff, including their
-   exact confirmed-finding partition and planning-to-review identity.
-2. Record bounded candidate/proposal counts and write an immutable input snapshot.
-   Missing required producers or incompatible accepted artifacts fail admission.
+1. In `load.verify_inputs`, resolve declared `Job.consumes` `Artifact`s
+   (`REMEDIATION_PLANNING_SUMMARY` and `REMEDIATION_PROPOSALS` from `job_remediation_planning`,
+   `SCORES_AND_FINDINGS` from `job_inference_security_review`, and optional `BUILD_WORKSPACES`
+   `kind="dir"` clumps from `job_language_build`) via `ctx.inputs(...)`,
+   `ctx.read_json_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`,
+   verifying exact confirmed-finding partition and planning-to-review identity.
+2. Record bounded candidate/proposal counts and write an immutable `inputs.json` snapshot.
+   Missing required upstream `Artifact`s or incompatible schemas fail the attempt.
 
 ### `assess`
 
@@ -222,7 +208,7 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_validation/job.py
    finding. Parse the exact patch; reject changed baseline hashes, fuzzy edits or invalid scope.
 3. Re-admit the complete source context against validation's own `max_source_files`,
    `max_source_bytes` and `max_file_bytes`, even if planning used larger limits. Compare exact
-   UTF-8 bytes, source hashes and build identities with the run-owned accepted workspace.
+   UTF-8 bytes, source hashes and build identities with the sealed `BUILD_WORKSPACES` clump.
    Refuse an over-budget context before source copying or model dispatch, with a named
    manual-validation reason; never truncate, normalize line endings or silently drop evidence.
    Require a single accepted build identity, distinct from an individual translation-unit
@@ -252,48 +238,56 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_validation/job.py
    The adapter admits compiler exit `1` as a negative comparison result under first-error
    safety, not a review-wide stop or compile success. Abnormal exits, timeouts, transport and
    cleanup failures, and explicit cancellation still stop; `ReviewStopped` is never swallowed.
-7. Always clean scratch state and retain cleanup/check receipts. Failed cleanup or compiler
-   modification of source is an integrity failure. Preserve regression-compile and runtime
-   dimensions as not performed rather than filling them with a passing value.
-   Bounded compiler streams and outcome receipts live in the protected host-only
+7. Always clean scratch state and retain cleanup/check receipts under
+   `jobs/job_remediation_validation/default/attempt_<NNNN>/out/remediation_validation_receipts/`.
+   Failed cleanup or compiler modification of source is an integrity failure. Preserve
+   regression-compile and runtime dimensions as not performed rather than filling them with a
+   passing value. Bounded compiler streams and outcome receipts live in the protected host-only
    `<item>/compiler-execution/<container>/` sibling of `scratch/`; each attempted phase in
-   `build-comparison.json` binds those files through `execution_evidence` references.
-   The receipt directory cannot overlap any container mount. Full baseline/patched manifest
-   comparison remains exact, including `.appsec-*` additions or modifications.
+   `build-comparison.json` binds those files through `execution_evidence` references. The receipt
+   directory cannot overlap any container mount. Full baseline/patched manifest comparison remains
+   exact, including `.appsec-*` additions or modifications.
 
 ### `acceptance`
 
-1. In `acceptance.publish_handoff`, reload review and planning and require both accepted pins to
-   match the loaded snapshot. Reverify review and validation/check/cleanup references.
+1. In `acceptance.publish_handoff`, reload upstream review and planning `Artifact`s from
+   `jobs/<upstream>/*/current/out/` and require both digests to match `inputs.json`. Reverify
+   review and validation/check/cleanup references.
 2. Require exactly one ordered outcome for each planning finding triple; validate each document.
-3. Publish immutable `remediation_validation_summary` with row gaps. Empty intake is `SKIPPED_NA`;
-   neither empty nor build-checked output modifies adjudication or shipment state.
+3. Write `out/remediation_validation_summary/remediation-validations.json`, stream row
+   `appsec-review/producer-gap/1` records to `gaps.jsonl`, seal `attempt_<NNNN>` read-only
+   (`chmod a-w`), write `<16 KB` `status.json` (`appsec-review/instance-status/1` — `SKIPPED_NA`
+   on empty intake), and atomically flip
+   `jobs/job_remediation_validation/default/current -> attempt_<NNNN>`. Neither empty nor
+   build-checked output modifies adjudication or shipment state.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
   job["job_remediation_validation"] --> load["load.verify_inputs"]
-  plans["job_remediation_planning / remediation_planning_summary"] --> load
-  review["job_inference_security_review / scores_and_findings"] --> load
+  plans["job_remediation_planning / REMEDIATION_PLANNING_SUMMARY + REMEDIATION_PROPOSALS"] --> load
+  review["job_inference_security_review / SCORES_AND_FINDINGS"] --> load
   load --> assess["assess.validate"]
-  builds["job_language_build / build_workspaces"] --> assess
-  assess --> receipts["remediation_validation_receipts"]
+  builds["job_language_build / BUILD_WORKSPACES (dir clump)"] --> assess
+  assess --> receipts["out/remediation_validation_receipts/"]
   receipts --> accept["acceptance.publish_handoff"]
-  accept --> summary["remediation_validation_summary"]
-  assess -. "manual / inconclusive / rejected / static only" .-> gaps["gap_ids"]
+  accept --> summary["current/out/remediation_validation_summary/ + status.json + gaps.jsonl"]
+  assess -. "manual / inconclusive / rejected / static only" .-> gaps["streaming gaps.jsonl"]
   gaps --> accept
-  assess -. "baseline / undeclared edit / cleanup integrity" .-> reject["reject publication"]
+  assess -. "baseline / undeclared edit / cleanup integrity" .-> reject["fail attempt (no current flip)"]
 ```
 
-Source access follows [accepted input admission](../architecture/job-input-contracts.md#admission-and-read-receipts).
-Native execution uses the accepted build's [pinned image](image-pin-verification.md#the-gate)
-and [signing enforcement](signing.md#container-images), not an arbitrary compiler command.
+Source access resolves declared `Job.consumes` `Artifact`s from `jobs/<upstream>/*/current/out/`
+under [job input contracts](../architecture/job-input-contracts.md). Native execution uses the
+accepted build's [pinned image](image-pin-verification.md) and
+[signing enforcement](signing.md#container-images), not an arbitrary compiler command.
 
 ## Gaps
 
-These are legacy row/plan strings, without a producer-supplied retryability classification.
-See [canonical outcome semantics](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope).
+Row and check reasons stream to `jobs/job_remediation_validation/default/attempt_<NNNN>/gaps.jsonl`
+as `appsec-review/producer-gap/1` records; see
+[job interchange](../architecture/job-interchange.md).
 
 | Reason or outcome | Scope and walk meaning |
 | --- | --- |
@@ -308,42 +302,50 @@ See [canonical outcome semantics](../architecture/job-interchange.md#the-control
 | Inherited plan/source gaps | Retain planning coverage limitations. |
 
 The runtime-regression policy notice and uncommissioned regression compilation are explicit check
-dimensions, not invented producer-gap codes. Integrity/admission failures block publication.
+dimensions, not invented producer-gap codes. Integrity failures block flipping `current`.
 Cross-revision fixed-state verification is separately tracked by [T-061/T-074](../TODO.md);
 this compile-only job does not implement that verdict.
 
 ## Acceptance
 
-1. **A. Inputs:** Compare review/planning pins, finding/adjudication identities, patch/source hashes,
-   build command/image identity and configured adapters with the admitted snapshot.
+1. **A. Inputs:** Compare resolved `jobs/{job_inference_security_review,job_remediation_planning,job_language_build}/*/current/out/`
+   `Artifact` digests, finding/adjudication identities, patch/source hashes, build command/image
+   identity and configured adapters with `inputs.json`.
 2. **B. Independent comparison:** Independently enumerate planning items and require one validation
-   row each. Compare exact edits and scratch manifests with the accepted baseline; inspect
-   semantic citations and before/after compiler receipts. Require identical compiler conditions,
-   unchanged original source, successful cleanup and explicit nonexecution dimensions.
-3. **C. Gaps:** Reconcile canonical outcomes with row reasons and each check's status. Distinguish
-   baseline failure, patch failure, manual policy boundary and static-only coverage. Stop on
-   unexpected causes; `build_checked` never substitutes for runtime proof.
+   row each. Compare exact edits and scratch manifests with the sealed baseline; inspect semantic
+   citations and before/after compiler receipts. Require identical compiler conditions, unchanged
+   original source, successful cleanup and explicit nonexecution dimensions.
+3. **C. Gaps:** Reconcile `gaps.jsonl` (`appsec-review/producer-gap/1`) records with row reasons
+   and each check's status. Distinguish baseline failure, patch failure, manual policy boundary and
+   static-only coverage. Stop on unexpected causes; `build_checked` never substitutes for runtime
+   proof.
 4. **D. Baseline:** Save an authorized `stepwise.py accept` baseline and corpus namespace with
-   plan/validation hashes, outcome partition and per-check evidence. Preserve the unchanged
-   review state and shipment decisions in the comparison.
+   plan/validation hashes, outcome partition and per-check evidence under
+   `jobs/job_remediation_validation/default/current/out/`. Preserve the unchanged review state and
+   shipment decisions in the comparison.
 
 ## Resume and invalidation
 
-No standalone validation semantic cache or sub-job unit salvage is implemented. Whole-job
-[runtime reuse](../architecture/jobs-and-runtime.md#wave-1-resumability) binds accepted
-review/planning/build handoffs, source, configuration (up to compatible `[operational.*]` tuning),
-dataset contract, and implementation/schema/validation identities. Any failed or invalidated job
-re-executes in a fresh `attempts/<attempt_id>/` workspace with clean scratch trees, reloads
-accepted inputs at publication, and refuses to overwrite attempt-owned artifacts.
+No standalone validation semantic cache or sub-job unit salvage is implemented. Each execution runs
+in a fresh `jobs/job_remediation_validation/default/attempt_<NNNN>/` directory with clean scratch
+trees, reloads upstream `*/current/out/` `Artifact`s at publication, seals `attempt_<NNNN>`
+read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
+
+Running `--restart-from-job` on `job_remediation_validation` or an upstream dependency invokes
+`prepare_topological_restart`, unlinking `current` on `job_remediation_validation` and transitive
+descendants while preserving historical `attempt_<NNNN>` directories for forensics and keeping
+upstream `*/current` symlinks intact.
 
 The capture serializer `src/appsec_review/jobs/job_language_build/native.py` is mounted application
 source (`PYTHONPATH=/opt/app/src` in [`deploy/dagster/Dockerfile`](../../deploy/dagster/Dockerfile)
 and [`compose.yaml`](../../deploy/dagster/compose.yaml)), deployed via signed-source reload at an
 explicit run boundary without rewriting immutable compile rows, whereas changes to
 `containers/tools/native-cpp/native.py` ([Dockerfile](../../containers/tools/native-cpp/Dockerfile))
-require a `tool-native-cpp` image rollout. See [job-local operational tuning](job-tuning.md) and
-[remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation).
-## In-memory patch checks
+require a `tool-native-cpp` image rollout. See [jobs and runtime](../architecture/jobs-and-runtime.md),
+[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md) and
+[remediation](remediation.md).
+
+### In-memory patch checks
 
 C++ numeric digit separators are recognized as numeric tokens rather than character quotes;
 character/string closure, comment stripping and prohibited-call checks remain separate lexical

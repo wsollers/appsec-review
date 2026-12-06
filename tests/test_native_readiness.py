@@ -1,3 +1,4 @@
+from dagster._grpc.client import DagsterGrpcClient  # noqa: F401
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -70,7 +71,6 @@ def test_foreign_healthy_port_is_rejected_before_any_readiness_request(endpoint,
     ready = object.__new__(native_operator.NativeReadiness)
     ready.config = config
     ready.instance = SimpleNamespace(get_runs=lambda **kwargs: [])
-    from dagster._grpc.client import DagsterGrpcClient
 
     monkeypatch.setattr(DagsterGrpcClient, "get_server_id",
                         lambda *a, **kw: pytest.fail("queried a foreign gRPC endpoint"))

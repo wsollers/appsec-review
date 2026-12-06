@@ -70,8 +70,9 @@ def test_mobile_capabilities_reach_target_rules_with_original_derivation(tmp_pat
     validate_assignment(vocabulary, mobile)
     identities = {"vocabulary_sha256": vocabulary.sha256, "capability_rules_sha256": rules.sha256,
                   "crosswalk_sha256": crosswalk.sha256}
+    tag_unit = unit_context(tmp_path, "publication.publish_index", run_root=unit.job.run_root)
     published = job._publish_shards(
-        unit, [capability, *records], indexes, identities,
+        tag_unit, [capability, *records], indexes, identities,
         component_topology_sha256(sc.components, ownership_rules()))
     facets = next(shard for shard in published if shard.shard_id == "facets")
     with sqlite3.connect(unit.job.run_root / facets.relative_path) as database:
@@ -142,11 +143,19 @@ def published_build(tmp_path, kind, *, bound=True, **overrides):
     })
     [build_unit] = outputs["build_discovery.catalog_build_targets"]["targets"]
     receipt = build_receipt(build_unit["build_unit_id"] if bound else "build-unit-foreign", kind, **overrides)
-    unit.job.input_manifest_path = indexes.manifest_path
-    unit.job.input_manifest_sha256 = indexes.manifest_sha256
+    build_unit_ctx = unit_context(
+        tmp_path,
+        "build_publication.publish_handoff",
+        run_root=unit.job.run_root,
+        produces=language_build.PRODUCES,
+        job_id="job_language_build",
+    )
+    build_unit_ctx.job.target_root = unit.job.target_root
+    build_unit_ctx.job.input_manifest_path = indexes.manifest_path
+    build_unit_ctx.job.input_manifest_sha256 = indexes.manifest_sha256
     if kind == "jar":
-        receipt["retrieval_index"] = jvm._index(unit, receipt)
-    manifest = language_build._publish_build_index(unit, [receipt])
+        receipt["retrieval_index"] = jvm._index(build_unit_ctx, receipt)
+    manifest = language_build._publish_build_index(build_unit_ctx, [receipt])
     return AcceptedIndexes(unit.job.run_root, manifest_path=unit.job.run_root / manifest["path"],
                            manifest_sha256=manifest["sha256"])
 
@@ -265,7 +274,7 @@ def test_active_admission_stop_is_never_swallowed_by_optional_tagging(tmp_path, 
     assert len(transport.calls) == 1
     assert len(guardian.state["active"]) == 1
     assert next(iter(guardian.state["active"].values()))["status"] == "CLEANUP_UNCONFIRMED"
-    artifacts = unit_context(tmp_path, job.MODEL_PASS).job.attempt_root / "artifacts" / "security-tagging"
+    artifacts = unit_context(tmp_path, job.MODEL_PASS).job.output_dir(job.TAGGING_DOCUMENTS)
     assert json.loads((artifacts / "facet-facts.json").read_text())["assignments"]
     assert not (artifacts / "model-pass.json").exists()
     assert not (artifacts / "unit-purposes.json").exists()

@@ -8,13 +8,14 @@ import io
 from pathlib import Path
 import ssl
 import threading
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 import zipfile
 
-from appsec_review.jobs.job_third_party_data_sync.datasets import DATASETS
-from appsec_review.jobs.job_third_party_data_sync.job import build_job
+from appsec_review.jobs.artifacts import FEED_SYNC_WORK
+from appsec_review.jobs.job_third_party_data_sync.job import PRODUCES, build_job
 from appsec_review.jobs.job_third_party_data_sync.publication import HttpDownloader
-from appsec_review.indexing.inventory import compile_glob
+from appsec_review.runtime.artifacts import unit_step_dir
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -100,20 +101,22 @@ def zip_bytes(name: str, body: bytes) -> bytes:
 
 
 def work_path(run_root: Path, unit_id: str) -> Path:
-    step, task = unit_id.split(".")
-    return run_root / f"data/jobs/{JOB_ID}/attempts/attempt_0001/steps/{step}/tasks/{task}/work"
+    return unit_step_dir(run_root / "jobs" / JOB_ID / "default" / "attempt_0001", unit_id) / "work"
 
 
 def assert_work_contract(run_root: Path, unit_id: str, result: dict) -> None:
     unit = next(unit for unit in build_job().units if unit.unit_id == unit_id)
+    validator_ctx = SimpleNamespace(unit_id=unit_id)
     for validate in unit.output_validators:
-        validate(None, result)
+        validate(validator_ctx, result)
     work = work_path(run_root, unit_id)
     paths = sorted(path for path in work.rglob("*") if path.is_file())
     assert paths, f"{unit_id} produced no boundary artifacts"
-    dataset, = DATASETS
-    assert dataset.output_kind == "feed_sync_work"
-    assert dataset.schema == "appsec-review/job-result/third-party-data-sync/1"
+    artifact_spec, = PRODUCES
+    assert artifact_spec is FEED_SYNC_WORK
+    assert artifact_spec.name == "feed_sync_work"
+    expected_prefix = work.relative_to(run_root).as_posix() + "/"
     for path in paths:
+        assert not path.is_symlink(), path
         relative = path.relative_to(run_root).as_posix()
-        assert any(compile_glob(pattern).fullmatch(relative) for pattern in dataset.artifacts), relative
+        assert relative.startswith(expected_prefix), relative

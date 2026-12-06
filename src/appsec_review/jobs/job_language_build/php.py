@@ -167,8 +167,8 @@ def artifact_kind(path: Path, relative: str, before: Mapping[str, str]) -> str |
     return None
 
 
-def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int,
-            build_unit_id: str, build_system: str = "composer", *,
+def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int | None = None,
+            build_unit_id: str = "", build_system: str = "composer", *,
             dispositions: Any = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Catalog PHP build outputs from the disposition walk.
 
@@ -202,7 +202,7 @@ def catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: i
             artifact.update(scope_role=decision.scope_role, build_output_root=decision.root)
         installed.describe(artifact, decision)
         artifacts.append(artifact)
-        if len(artifacts) >= limit:
+        if limit is not None and len(artifacts) >= limit:
             gaps.append("PHP artifact catalog truncated at configured count bound")
             break
     if build_system == "composer" and not any(item["kind"] == "generated-autoload" for item in artifacts):

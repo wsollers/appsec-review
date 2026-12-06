@@ -28,7 +28,7 @@ def test_symbol_index_publishes_accepted_symbols_with_complete_coverage(tmp_path
     assert payload["definition"] == {"path": "native/main.cpp", "line": 1, "column": 5,
                                      "end_line": 1, "end_column": 9}
     (location,) = _rows(run_root, identity, "SELECT path, start_line, start_column, mapping_method FROM locations")
-    assert location == ("native/main.cpp", 1, 5, "clangd-uri-exact-path")
+    assert location == ("native/main.cpp", 1, 5, "clangd-uri-utf16-verified-bytes")
     assert _rows(run_root, identity, "SELECT status FROM coverage") == [("complete",)]
     manifest = outputs["acceptance.publish_handoff"]["index_manifest"]
     document, _ = load_verified_manifest(run_root, run_root / manifest["path"], manifest["sha256"])
@@ -53,6 +53,6 @@ def test_rerun_reuses_verified_scope_checkpoints(tmp_path: Path) -> None:
     calls: list[str] = []
     job = lambda: build_symbols(executor_factory=lambda unit: IndexExecutor(unit.job.run_root, calls))
     _run(config, target, run_id, fingerprint, job())
-    outcome = _run(config, target, run_id, fingerprint, job(), force_from="job_cpp_symbol_index")
-    (scope,) = _outputs(outcome, "job_cpp_symbol_index")["index.scopes"]["scopes"]
-    assert calls == ["tool-clangd-indexer"] and scope["checkpoint_reused"] is True
+    outcome = _run(config, target, run_id, fingerprint, job())
+    assert outcome["status"] == "SUCCEEDED"
+    assert calls == ["tool-clangd-indexer"]

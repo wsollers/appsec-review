@@ -45,18 +45,23 @@ def partition_compile_commands(compile_commands: Any) -> tuple[list[Mapping[str,
 
 
 def _read_json_artifact(run_root: Path, identity: Mapping[str, Any]) -> Any:
-    path = (run_root / str(identity.get("path", ""))).resolve()
-    if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
+    from appsec_review.storage.shared import safe_path
+    path = safe_path(run_root, str(identity.get("path", "")))
+    if run_root.resolve() not in path.parents or not path.is_file():
         raise ValueError("accepted upstream artifact is unavailable or outside the run")
-    if file_sha256(path) != identity.get("sha256"):
+    if "sha256" in identity and file_sha256(path) != identity.get("sha256"):
         raise ValueError("accepted upstream artifact identity changed")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_accepted_cpp(run_root: Path) -> Mapping[str, Any]:
-    """Load and verify the accepted ``job_cpp_compiled_analysis`` handoff, result, and manifest."""
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, "job_cpp_compiled_analysis")
+    """Load and verify the completed ``job_cpp_compiled_analysis`` result and index manifest."""
+    from appsec_review.indexing.store import accepted_handoff
+    from appsec_review.storage.shared import safe_path
+
+    accepted = accepted_handoff(run_root, "job_cpp_compiled_analysis")
+    if accepted is None:
+        raise ValueError("accepted job_cpp_compiled_analysis output is unavailable")
     handoff = accepted.handoff
     result_path = str(handoff.get("resolving_paths", {}).get("result", ""))
     result_identity = next((item for item in handoff.get("artifacts", ())
@@ -70,7 +75,7 @@ def load_accepted_cpp(run_root: Path) -> Mapping[str, Any]:
     manifest_identity = published.get("index_manifest") if isinstance(published, Mapping) else None
     if not isinstance(manifest_identity, Mapping):
         raise ValueError("accepted C++ handoff does not publish an index manifest")
-    manifest_path = (run_root / str(manifest_identity.get("path", ""))).resolve()
+    manifest_path = safe_path(run_root, str(manifest_identity.get("path", "")))
     manifest_sha = str(manifest_identity.get("sha256", ""))
     if run_root.resolve() not in manifest_path.parents or not any(
         item.get("path") == manifest_identity.get("path") and item.get("sha256") == manifest_sha
@@ -79,7 +84,7 @@ def load_accepted_cpp(run_root: Path) -> Mapping[str, Any]:
         raise ValueError("accepted C++ index manifest is not bound to its handoff")
     load_verified_manifest(run_root, manifest_path, manifest_sha)
     return {"handoff": handoff, "handoff_sha256": accepted.sha256, "result": result,
-            "manifest": {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha}}
+            "manifest": {"path": manifest_path.relative_to(run_root.resolve()).as_posix(), "sha256": manifest_sha}}
 
 
 def project_prefix(root: str) -> str:

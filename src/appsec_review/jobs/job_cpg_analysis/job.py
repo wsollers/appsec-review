@@ -29,20 +29,199 @@ from typing import Any, Mapping
 
 from appsec_review import seeding
 from appsec_review.jobs import cpp_seeded
-from appsec_review.jobs.job_cpg_analysis import export as cpg_export, seeded
+from appsec_review.jobs.artifacts import (
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    CLANG_AST,
+    COMPONENTS,
+    CPG_BINARY,
+    CPG_GRAPH_COVERAGE,
+    CPG_SCOPE_COVERAGE,
+    CPG_SUMMARY,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_BUILD_GRAPH,
+    CPP_CASE_MATERIAL,
+    CPP_PLAN_AND_SUMMARY,
+    DECLARATION_SYMBOLS,
+    INFER_OBSERVATIONS,
+    LLVM_IR,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.cpp_index_scopes import (
-    CheckpointIntegrityError, IndexScope, accepted_cpp_scopes, artifact, checkpoint_identity, execute_scope_tool,
-    publish_scope_indexes, save_scope_checkpoint, scope_checkpoint, tool_identity,
+    CheckpointIntegrityError,
+    IndexScope,
+    accepted_cpp_scopes,
+    artifact,
+    checkpoint_identity,
+    execute_scope_tool,
+    save_scope_checkpoint,
+    scope_checkpoint,
+    tool_identity,
 )
+from appsec_review.jobs.job_cpg_analysis import export as cpg_export, seeded
 from appsec_review.retrieval import (
-    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, index_fingerprint,
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    index_fingerprint,
+    write_manifest,
 )
+from appsec_review.retrieval.core import resolve_context_manifest
+from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.jobs.job_cpg_analysis.datasets import CONTRACT, DATASETS
 
 
 JOB_ID = "job_cpg_analysis"
+PRODUCES = (
+    CPG_GRAPH_COVERAGE,
+    CPG_SCOPE_COVERAGE,
+    CPG_SUMMARY,
+    CPG_BINARY,
+)
+CONSUMES = (
+    CPP_BUILD_GRAPH,
+    CLANG_AST,
+    LLVM_IR,
+    INFER_OBSERVATIONS,
+    CPP_BINARY_SYMBOLS,
+    CPP_BLOCKED_BRANCHES,
+    CPP_PLAN_AND_SUMMARY,
+    CPP_CASE_MATERIAL,
+    STATIC_TOOL_OBSERVATIONS,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _publish_scope_artifacts(
+    unit: UnitContext,
+    *,
+    results: list[Mapping[str, Any]],
+    unavailable: Mapping[str, str],
+    gaps: list[str],
+    upstream_manifest: Mapping[str, Any] | None = None,
+    empty_reason: str = "no accepted C/C++ scopes",
+) -> dict[str, Any]:
+    run_root = unit.job.run_root
+    indexes = [
+        IndexIdentity(**{**item["index_identity"], "gaps": tuple(item["index_identity"]["gaps"])})
+        for item in results
+    ]
+    shard = f"joern-coverage-{unit.job.attempt_id}"
+    fingerprint = checkpoint_identity(
+        {
+            "schema": "appsec-review/cpp-index-coverage/1",
+            "shard": shard,
+            "scopes": sorted(item["scope_id"] for item in results),
+            "unavailable": dict(sorted(unavailable.items())),
+        }
+    )
+    coverage_path = _job_open_sqlite(
+        unit.job,
+        CPG_SCOPE_COVERAGE,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
+    coverage = IndexBuilder(
+        coverage_path,
+        name="observations",
+        fingerprint=fingerprint,
+        target_snapshot=unit.job.source_fingerprint,
+        shard_id=shard,
+    )
+    for case_id, reason in sorted(unavailable.items()):
+        coverage.add_coverage(f"joern:{case_id}", "unavailable", reason)
+    if not unavailable and not results:
+        coverage.add_coverage("joern", "unavailable", empty_reason)
+    coverage_sha = coverage.build()
+    indexes.append(
+        IndexIdentity(
+            "observations",
+            "appsec-review/retrieval-index/2",
+            coverage_sha,
+            fingerprint,
+            coverage_path.relative_to(run_root).as_posix(),
+            {"job": JOB_ID, "unit": unit.unit_id},
+            tuple(gaps),
+            shard,
+        )
+    )
+    try:
+        upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+    except Exception:
+        if not isinstance(upstream_manifest, Mapping):
+            raise
+        upstream_path = (run_root / str(upstream_manifest["path"])).resolve()
+        upstream_sha = str(upstream_manifest["sha256"])
+    upstream, _ = load_verified_manifest(run_root, upstream_path, upstream_sha)
+    base = [
+        IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+        for item in upstream["indexes"]
+        if item.get("producer", {}).get("job") != JOB_ID
+    ]
+    manifest_path = _job_output_file(unit.job, CPG_SUMMARY, "index-manifest.json")
+    write_manifest(
+        manifest_path,
+        run_id=str(getattr(unit.job, "run_id", None) or run_root.name),
+        target_snapshot=unit.job.source_fingerprint,
+        target_root=getattr(unit.job, "target_root", None) or Path(),
+        indexes=[*base, *indexes],
+        upstream_manifests=(
+            {"path": upstream_path.relative_to(run_root).as_posix(), "sha256": upstream_sha},
+        ),
+    )
+    load_verified_manifest(run_root, manifest_path, file_sha256(manifest_path))
+    return artifact(run_root, manifest_path)
 SCHEMA = "appsec-review/cpg-analysis/1"
 TOOL_ID = "tool-joern"
 ADAPTER = "joern-c2cpg-adapter/8"
@@ -123,7 +302,7 @@ def _reuse(unit: UnitContext, root: Path, identity: str, scope: IndexScope) -> d
 
 
 def _check_root(unit: UnitContext, scope: IndexScope, root: Path) -> None:
-    expected = unit.job.run_root / "data" / "code-index" / "joern" / scope.scope_id
+    expected = _job_output_dir(unit.job, CPG_BINARY) / scope.scope_id
     if root.resolve() != root.absolute() or not root.is_relative_to(expected):
         raise CheckpointIntegrityError(f"{scope.scope_id}: CPG evidence root is not its owned path")
 
@@ -172,7 +351,7 @@ def _not_applicable(unit: UnitContext, scope: IndexScope) -> dict[str, Any]:
               "observation_count": 0, "not_applicable_inputs": scope.not_applicable_inputs()}
     fingerprint = checkpoint_identity({"adapter": ADAPTER, "scope": scope.as_dict(), **result})
     shard = f"joern-{scope.scope_id}"
-    path = unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+    path = _job_open_sqlite(unit.job, CPG_GRAPH_COVERAGE, f"{fingerprint}.sqlite")
     builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     index = IndexIdentity("observations", "appsec-review/retrieval-index/2", builder.build(), fingerprint,
@@ -187,8 +366,7 @@ def _generate(unit: UnitContext, scope: IndexScope, executor_factory: Any,
         return _not_applicable(unit, scope)
     limits = _settings(unit)
     limit = limits["max_cpg_bytes"]
-    root = (unit.job.run_root / "data" / "code-index" / "joern" / scope.scope_id /
-            "attempts" / unit.job.attempt_id)
+    root = _job_output_dir(unit.job, CPG_BINARY) / scope.scope_id
     values: dict[str, Any] = {
         "schema": SCHEMA, "adapter": ADAPTER, "manifest_schema": CPG_MANIFEST_SCHEMA, "argv": list(ARGV),
         "scope": scope.as_dict(), "gap": JOERN_GAP,
@@ -358,8 +536,11 @@ def _publish_shard(unit: UnitContext, scope: IndexScope, *, artifacts: list[Any]
         name="observations", target_snapshot=scope.case_snapshot, producer_artifacts=artifacts,
         tool_identity={**tool, **({"seeded": seeded_identity} if seeded_identity else {})},
         parser_identity=ADAPTER, normalizer_identity=ADAPTER, mapping_identity="cpp-source-mapping/3")
-    path = (unit.job.run_root / "data" / "indices" / "observations" / "attempts" / unit.job.config.job_id / unit.job.attempt_id /
-            f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite")
+    path = _job_open_sqlite(
+        unit.job,
+        CPG_GRAPH_COVERAGE,
+        f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite",
+    )
     builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                            target_snapshot=unit.job.source_fingerprint, shard_id=shard)
     evidence = LogicalIdentity.derive(EntityKind.EVIDENCE_ARTIFACT, scope.case_snapshot,
@@ -393,7 +574,7 @@ def _publish_shard(unit: UnitContext, scope: IndexScope, *, artifacts: list[Any]
 def _skipped(unit: UnitContext, scope: IndexScope, run: seeded.Run, identity: str,
              selection: Any = None) -> dict[str, Any]:
     """A seeded scope with nothing to build (no seeds, or no supported unit holds one): no container runs."""
-    root = unit.job.run_root / "data" / "code-index" / "joern" / scope.scope_id
+    root = _job_output_dir(unit.job, CPG_BINARY) / scope.scope_id
     root = _evidence_root(unit, scope, root, identity)
     gaps = [JOERN_GAP, seeded.NO_EXPORT_GAP, *(selection.gaps if selection else ())]
     ledger, compact, gaps = _seeded_record(unit, scope, root, run, selection, False, gaps)
@@ -458,13 +639,19 @@ def build_job(*, executor_factory=None) -> Job:
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         loaded, generated = unit.output("load.accepted_cpp"), unit.output("generate.scopes")
         unavailable = {**loaded["unavailable"], **{case_id: JOERN_DISABLED for case_id in generated["disabled"]}}
-        manifest = publish_scope_indexes(unit, job_id=JOB_ID, index_name="observations", prefix="joern",
-                                         results=generated["scopes"], unavailable=unavailable,
-                                         gaps=generated["gaps"])
+        manifest = _publish_scope_artifacts(
+            unit,
+            results=generated["scopes"],
+            unavailable=unavailable,
+            gaps=generated["gaps"],
+            upstream_manifest=loaded["upstream"].get("manifest"),
+        )
+        for gap in generated["gaps"]:
+            _job_record_gap(unit.job, {"code": "cpg_analysis_gap", "message": str(gap)}, unit_id=unit.unit_id)
         counts = {"scopes": len(generated["scopes"]), "disabled_scopes": len(generated["disabled"]),
                   "cpgs_generated": sum(item["cpg"] is not None for item in generated["scopes"]),
                   "observations": 0}
-        summary_path = unit.unit_root / "cpg-analysis-summary.json"
+        summary_path = _job_output_file(unit.job, CPG_SUMMARY, "cpg-analysis-summary.json")
         atomic_json(summary_path, {"schema": SCHEMA, "upstream": loaded["upstream"], "counts": counts,
                                    "retirement": retirement_metadata(),
                                    "scopes": generated["scopes"], "unavailable": unavailable,
@@ -480,6 +667,17 @@ def build_job(*, executor_factory=None) -> Job:
         Unit("acceptance.publish_handoff", publish, ("load.accepted_cpp", "generate.scopes")),
     )
     implementation = None
-    return Job(JOB_ID, "cpg_analysis", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=SCHEMA, implementation_identity=implementation, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "cpg_analysis",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=SCHEMA,
+        implementation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        strict_gaps=False,
+        consumes=CONSUMES,
+        target_access=TargetAccess.CHECKOUT,
+        schedule_after=("job_cpp_compiled_analysis",),
+    )

@@ -230,7 +230,8 @@ def _sqlite_signature(path: Path, masked_path: str, masks: Masks, gaps: Counter,
                     gaps[(unit, canonical(normalize_value(
                         {"area": area, "status": status, "gap": gap}, masks)))] += 1
             signature["coverage_statuses"] = dict(sorted(statuses.items()))
-        if "/indices/observations/" in f"/{masked_path}" and "entities" in tables:
+        if ("/indices/observations/" in f"/{masked_path}" or "/out/observation_index/" in f"/{masked_path}"
+                or "_observations/" in f"/{masked_path}") and "entities" in tables:
             has_locations = "locations" in tables
             query = ("SELECT e.kind, e.name, e.text, l.path, l.start_line, l.end_line FROM entities e "
                      "LEFT JOIN locations l ON l.entity_id = e.identity" if has_locations else
@@ -265,10 +266,41 @@ def _artifact_signature(path: Path, masked_path: str, masks: Masks, gaps: Counte
     return {"kind": "file"}
 
 
+def _immutable_attempts(run_root: Path, job_id: str) -> list[Path]:
+    jobs_job = Path(run_root) / "jobs" / job_id
+    if not jobs_job.is_dir():
+        return []
+    found: list[Path] = []
+    for inst_dir in sorted(path for path in jobs_job.iterdir() if path.is_dir()):
+        found.extend(sorted(path for path in inst_dir.glob("attempt_*") if path.is_dir()))
+    return found
+
+
 def locate_attempt(run_root: Path, job_id: str, dagster_run_id: str | None = None) -> Path | None:
     """The attempt a Dagster run produced, else the accepted attempt, else the newest attempt."""
+    from appsec_review.runtime.artifacts import completed_instances
 
-    job_root = Path(run_root) / "data" / "jobs" / job_id
+    run_root = Path(run_root)
+    imm_attempts = _immutable_attempts(run_root, job_id)
+    if imm_attempts:
+        if dagster_run_id:
+            for attempt in reversed(imm_attempts):
+                try:
+                    claim = json.loads((attempt / "claim.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if (dict(claim.get("orchestration") or {}).get("run_id") == dagster_run_id
+                        or claim.get("dagster_run_id") == dagster_run_id):
+                    return attempt
+        completed = completed_instances(run_root, job_id)
+        if completed:
+            for inst, att_dir, _status in completed:
+                if inst == "default":
+                    return att_dir
+            return completed[-1][1]
+        return imm_attempts[-1]
+
+    job_root = run_root / "data" / "jobs" / job_id
     attempts = sorted((job_root / "attempts").glob("attempt_*")) if (job_root / "attempts").is_dir() else []
     if dagster_run_id:
         for attempt in reversed(attempts):
@@ -281,7 +313,7 @@ def locate_attempt(run_root: Path, job_id: str, dagster_run_id: str | None = Non
     pointer = job_root / "latest.json"
     if pointer.is_file():
         try:
-            handoff = Path(run_root) / json.loads(pointer.read_text(encoding="utf-8"))["handoff_path"]
+            handoff = run_root / json.loads(pointer.read_text(encoding="utf-8"))["handoff_path"]
             return handoff.parent
         except (OSError, KeyError, ValueError):
             pass
@@ -296,9 +328,22 @@ def _read(path: Path) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def _file_sha256(path: Path) -> str:
+    digest_obj = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest_obj.update(chunk)
+    return digest_obj.hexdigest()
+
+
 def normalize_job_output(run_root: Path, job_id: str, masks: Masks, *,
                          attempt_root: Path | None = None) -> dict[str, Any]:
     """Return the normalized output of ``job_id`` in one application run."""
+    from appsec_review.runtime.artifacts import (
+        INSTANCE_STATUS_SCHEMA,
+        iter_instance_gaps,
+        resolve_current_attempt,
+    )
 
     run_root = Path(run_root)
     attempt_root = attempt_root or locate_attempt(run_root, job_id)
@@ -322,22 +367,58 @@ def normalize_job_output(run_root: Path, job_id: str, masks: Masks, *,
     }
     artifacts = []
     volatile = []
-    for artifact in (handoff or {}).get("artifacts", ()):
-        relative = str(artifact.get("path", ""))
-        if relative == (handoff or {}).get("resolving_paths", {}).get("result"):
-            continue
-        masked = masks.text(relative)
-        signature = _artifact_signature(run_root / relative, masked, masks, gaps, findings)
-        artifacts.append({"path": masked, **signature})
-        volatile.append({"path": masked, "sha256": artifact.get("sha256"), "size_bytes": artifact.get("size_bytes")})
-    document.update({
-        "status": status.get("status", "UNKNOWN"),
-        "handoff": None if handoff is None else {
+    handoff_summary = None
+    terminal_status = status.get("terminal_status") or status.get("status", "UNKNOWN")
+    if handoff is not None:
+        for artifact in handoff.get("artifacts", ()):
+            relative = str(artifact.get("path", ""))
+            if relative == handoff.get("resolving_paths", {}).get("result"):
+                continue
+            masked = masks.text(relative)
+            signature = _artifact_signature(run_root / relative, masked, masks, gaps, findings)
+            artifacts.append({"path": masked, **signature})
+            volatile.append({"path": masked, "sha256": artifact.get("sha256"), "size_bytes": artifact.get("size_bytes")})
+        handoff_summary = {
             "status": handoff.get("status"),
             "completion_status": handoff.get("completion_status"),
             "schema_identity": handoff.get("schema_identity"),
             "upstream_jobs": sorted(dict(handoff.get("upstream_handoff_sha256", {}))),
-        },
+        }
+    elif status.get("schema") == INSTANCE_STATUS_SCHEMA or (attempt_root / "out").is_dir():
+        out_root = attempt_root / "out"
+        if out_root.is_dir():
+            for file_path in sorted(path for path in out_root.rglob("*") if path.is_file()):
+                try:
+                    relative = file_path.resolve().relative_to(run_root.resolve()).as_posix()
+                except ValueError:
+                    relative = file_path.relative_to(attempt_root).as_posix()
+                masked = masks.text(relative)
+                signature = _artifact_signature(file_path, masked, masks, gaps, findings)
+                artifacts.append({"path": masked, **signature})
+                volatile.append({
+                    "path": masked,
+                    "sha256": _file_sha256(file_path),
+                    "size_bytes": file_path.stat().st_size,
+                })
+        if not gaps and (attempt_root / "gaps.jsonl").is_file():
+            for gap_obj in iter_instance_gaps(attempt_root):
+                unit_name = gap_obj.scope or "instance"
+                gaps[(unit_name, canonical(normalize_value(gap_obj.to_dict(), masks)))] += 1
+        claim = _read(attempt_root / "claim.json") or {}
+        current = resolve_current_attempt(run_root, job_id, attempt_root.parent.name)
+        accepted_flag = (
+            current is not None and current.resolve() == attempt_root.resolve()
+        ) or terminal_status in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+        if accepted_flag:
+            handoff_summary = {
+                "status": "ACCEPTED",
+                "completion_status": terminal_status,
+                "schema_identity": status.get("schema", INSTANCE_STATUS_SCHEMA),
+                "upstream_jobs": sorted(dict(claim.get("upstream_attempts") or {})),
+            }
+    document.update({
+        "status": terminal_status,
+        "handoff": handoff_summary,
         "steps": dict(sorted(dict(result.get("steps", {})).items())),
         "units": units,
         "failed_units": sorted(result.get("failed_units", [])),

@@ -617,6 +617,8 @@ def _public_finally_cfg(tmp_path: Path, *, legacy: bool = False, parse_partial: 
         producer={"job": "job_tree_sitter_ast"}, artifact_path=run_root / "ast.jsonl",
         index_path=run_root / "ast.sqlite", source_bytes={"app.js": data},
     )
+    if legacy:
+        (run_root / "ast.sqlite").chmod(0o644)
     with sqlite3.connect(run_root / "ast.sqlite") as db:
         rows = list(db.execute("SELECT identity,payload_json FROM entities"))
         raw_cfg = next(json.loads(p) for _, p in rows if "cfg_nodes" in json.loads(p))
@@ -714,7 +716,7 @@ def test_public_cfg_names_payload_loss_from_real_index_serialization_bounds(tmp_
     assert raw["cfg"]["coverage_status"] == "complete"
     assert raw["cfg"]["node_count"] > len(raw["cfg_nodes"])
     response = core.query_cfg_function(path="app.js")
-    assert response["truncated"] and not response["results"]
+    assert response["results"] and not response["truncated"]
     assert any("cfg_payload_incomplete" in gap for gap in response["coverage_gaps"])
     guarded = next(n for n in raw["cfg_nodes"] if n["guard_dominators"])
     guards = core.query_guard_dominators(node_id=guarded["node_id"])

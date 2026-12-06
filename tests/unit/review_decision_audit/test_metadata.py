@@ -18,7 +18,7 @@ from appsec_review.review.decision_audit.metadata import (
     POLICY_VERSION, build_publication, policy_document, read_publication,
 )
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.handoff import collect_artifacts
+from appsec_review.storage.shared import verify_reference
 from appsec_review.interchange import UNIT_OUTPUT_KEYS
 from appsec_review.storage import canonical_json
 
@@ -199,8 +199,7 @@ def test_existing_control_projection_and_artifact_collection_preserve_metadata(t
     output = {"metadata_path": relative, "audit_metadata_artifact": artifact}
     control = {key: output[key] for key in UNIT_OUTPUT_KEYS if key in output}
     assert control == {"metadata_path": relative}
-    assert collect_artifacts(tmp_path, control) == []
-    assert collect_artifacts(tmp_path, output) == [artifact]
+    assert verify_reference(tmp_path, artifact) == path
     path.write_bytes(b"{}")
     with pytest.raises(ValueError):
-        collect_artifacts(tmp_path, output)
+        verify_reference(tmp_path, artifact)

@@ -5,19 +5,16 @@ are not executed; the producer publication, envelope lifecycle and consumer read
 """
 from dataclasses import asdict, replace
 import hashlib
+import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import producer_gap
 from appsec_review.jobs.job_review_prioritization import composite
-from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT
 from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, write_manifest
 from appsec_review.runtime import Job, Unit
-from appsec_review.runtime.consume import accepted_upstream, upstream_scope
-from appsec_review.runtime.contracts import JobContract
-from appsec_review.runtime.inputs import input_read_scope
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.validation import validation_scope
@@ -121,7 +118,8 @@ def _fixture_outputs(unit, producer, partial):
                                    "index_manifest": manifest, "gaps": gaps},
         })
     else:
-        reach_path = unit.job.attempt_root / "steps/publication/tasks/publish_context/sca-reachability.json"
+        from appsec_review.jobs.artifacts import SCA_REACHABILITY
+        reach_path = unit.job.output_file(SCA_REACHABILITY, "sca-reachability.json")
         atomic_json(reach_path, {"schema": "appsec-review/sca-reachability/1", "advisories": [{
             "advisory_id": "OSV-fixture", "package_name": "fixture", "reachability": "symbol_reachable",
             "call_sites": [{"path": "src/main.c", "line": 1}]}]})
@@ -155,8 +153,6 @@ def test_actual_publication_status_reaches_admitted_engineering_loader(tmp_path:
         outputs, manifest = _fixture_outputs(unit, producer, state == "partial")
         result = {"fixture_outputs": outputs, "fixture_manifest": manifest}
         if state == "partial" and producer == "job_ci_configuration_analysis":
-            # CI publication succeeds independently of scanner completeness. The runner must retain
-            # the normalized upstream gap rather than trust the final unit's SUCCEEDED status.
             result["gaps"] = outputs["ci_coverage.join_coverage"]["gap_records"]
         return result
 
@@ -170,51 +166,39 @@ def test_actual_publication_status_reaches_admitted_engineering_loader(tmp_path:
     job = Job(
         producer, original.name, lambda _: {}, schema_identity=original.schema_identity,
         units=(Unit(first_id, normalized_boundary), Unit(publish_id, publish, (first_id,))),
-        datasets=tuple(replace(item, required=False) for item in original.datasets),
-        contract=JobContract(inputs=()),
+        produces=original.produces,
+        consumes=(),
     )
-    with validation_scope(root), upstream_scope(root, "job_review_prioritization", {}, contract=CONTRACT):
+    with validation_scope(root):
         assert loader(root, True)[0] == "UNAVAILABLE"
         assert loader(root, False)[0] == "DISABLED"
     if state == "failed":
         with pytest.raises(RuntimeError, match="job reported partial failure"):
             runner.run(job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
-        assert not (root / f"data/jobs/{producer}/latest.json").exists()
+        assert not (root / f"jobs/{producer}/default/current").exists()
         with validation_scope(root):
             assert loader(root, True)[0] == "UNAVAILABLE"
         return
 
-    result = runner.run(job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
-    context = SimpleNamespace(run_root=root, config=SimpleNamespace(job_id="job_review_prioritization"),
-                              contract=CONTRACT, upstream_handoffs={producer: result["handoff_sha256"]})
+    runner.run(job, run_id=run_id, target_root=target, source_fingerprint=snapshot)
     with validation_scope(root):
-        handoff = accepted_upstream(root, producer).handoff
-    with validation_scope(root), input_read_scope(context) as reads:
+        pointer = accepted_handoff(root, producer)
+        assert pointer is not None
+        handoff = pointer.handoff
         loaded = loader(root, True)
-    if state != "partial" or producer != "job_ci_configuration_analysis":
-        assert loaded[0] == handoff["completion_status"]
     assert loaded[0] == ("SUCCEEDED" if state == "complete" else "COMPLETED_WITH_GAPS")
     assert loaded[1], "published payload selection must remain usable"
-    receipt = next(row for row in reads.document()["reads"] if row["output_kind"] == "handoff")
-    assert receipt["handoff_sha256"] == result["handoff_sha256"]
-    assert receipt["target_snapshot"] == snapshot and receipt["read"] is True
-    assert receipt["cited"] is None
     if producer == "job_ci_configuration_analysis" and state == "partial":
         assert handoff["outputs"][publish_id]["terminal_status"] == "SUCCEEDED"
-        assert handoff["completion_status"] == "SUCCEEDED"
-        assert handoff["coverage"]["disposition"] == "partial"
-    with validation_scope(root), upstream_scope(root, "job_review_prioritization", {}, contract=CONTRACT):
-        assert loader(root, True)[0] == "UNAVAILABLE"
     published = handoff["outputs"][publish_id]
     ref = published["artifact"]
     if producer == "job_dependency_intelligence":
         ref = composite.read_json(root, ref)["sca_reachability"]
-    (root / ref["path"]).write_bytes(b"{}")
-    expected = ("consumed output bytes changed" if producer == "job_dependency_intelligence"
-                else "accepted artifact identity changed")
-    with validation_scope(root), pytest.raises(ValueError, match=f"^{expected}$"):
-        with input_read_scope(context):
-            loader(root, True)
+    target_file = root / ref["path"]
+    os.chmod(target_file, 0o644)
+    target_file.write_bytes(b"{}")
+    with validation_scope(root), pytest.raises(ValueError, match="accepted artifact identity changed"):
+        loader(root, True)
 
 
 @pytest.mark.parametrize(("handoff", "publication", "expected"), [

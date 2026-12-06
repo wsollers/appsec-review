@@ -10,16 +10,14 @@ from appsec_review.config import load_config
 from appsec_review.jobs.engineering_contracts import (
     FINAL_REPORT_HANDOFF_SCHEMA, FINAL_REPORT_SCHEMA,
 )
-from appsec_review.jobs.job_final_report_publication import JOB_ID, build_job
-from appsec_review.jobs.job_final_report_publication.datasets import (
-    CONSUMES, CONTRACT, DATASETS,
+from appsec_review.jobs.artifacts import (
+    FINAL_REPORT_PUBLICATIONS, FINAL_REPORT_SARIF, FINAL_REPORT_SARIF_ACCOUNTING, PUBLICATION_GATE_DECISIONS,
 )
-from appsec_review.jobs.job_final_report_publication.job import TOPOLOGY, _validate
+from appsec_review.jobs.job_final_report_publication import JOB_ID, build_job
+from appsec_review.jobs.job_final_report_publication.job import CONSUMES, PRODUCES, TOPOLOGY, _validate
 from appsec_review.jobs.job_final_report_publication.settings import FinalReportSettings
 from appsec_review.orchestration.topology import describe_wave1, wave1_dependencies
-from appsec_review.runtime.contracts import (
-    Availability, DispatchClass, EvidenceAuthority, InputChannel, MissingPolicy, TargetAccess,
-)
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -93,65 +91,21 @@ def test_contract_datasets_registry_topology_and_input_validator_parity() -> Non
     registry = builtin_registry()
     job = registry.build(JOB_ID)
 
+    validate_job_artifacts(job)
     assert job.job_id == JOB_ID == "job_final_report_publication"
     assert job.name == "final_report_publication"
     assert job.schema_identity == FINAL_REPORT_HANDOFF_SCHEMA
-    assert job.contract == CONTRACT
-    assert job.datasets == DATASETS
-    assert job.consumes == CONSUMES == ("job_final_publication_gate",)
-    assert CONTRACT.schedule_after == ("job_final_publication_gate",)
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.ACCEPTED_EVIDENCE
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-
-    assert len(CONTRACT.inputs) == 2
-    handoff_req, gate_req = CONTRACT.inputs
-    assert (
-        handoff_req.producer,
-        handoff_req.output_kind,
-        handoff_req.schema,
-        handoff_req.channel,
-        handoff_req.authority,
-        handoff_req.availability,
-        handoff_req.missing,
-    ) == (
-        "job_final_publication_gate",
-        "handoff",
-        "appsec-review/job-handoff/2",
-        InputChannel.HANDOFF,
-        EvidenceAuthority.PRODUCER_EVIDENCE,
-        Availability.REQUIRED,
-        MissingPolicy.REJECT,
+    assert job.produces == PRODUCES == (
+        FINAL_REPORT_PUBLICATIONS, FINAL_REPORT_SARIF, FINAL_REPORT_SARIF_ACCOUNTING,
     )
-    assert (
-        gate_req.producer,
-        gate_req.output_kind,
-        gate_req.schema,
-        gate_req.authority,
-    ) == (
-        "job_final_publication_gate",
-        "publication_gate_decisions",
-        "appsec-review/final-publication-gate/2",
-        EvidenceAuthority.PRODUCER_EVIDENCE,
-    )
-
-    assert len(DATASETS) == 3
-    dataset = DATASETS[0]
-    assert dataset.output_kind == "final_report_publications"
-    assert dataset.step == "acceptance"
-    assert dataset.family == "inference_review"
-    assert dataset.schema == FINAL_REPORT_SCHEMA
-    assert dataset.disposition == "artifact_only"
-    assert dataset.artifacts == (
-        "data/jobs/job_final_report_publication/attempts/*/steps/load/**",
-        "data/jobs/job_final_report_publication/attempts/*/steps/report/tasks/assemble/final-report.json",
-        "data/jobs/job_final_report_publication/attempts/*/steps/report/tasks/render/**",
-        "data/jobs/job_final_report_publication/attempts/*/steps/report/tasks/render_pdf/**",
-        "data/jobs/job_final_report_publication/attempts/*/steps/acceptance/**",
-    )
-    assert (DATASETS[1].output_kind, DATASETS[1].disposition) == ("final_report_sarif", "protected")
-    assert (DATASETS[2].output_kind, DATASETS[2].disposition) == ("final_report_sarif_accounting", "artifact_only")
+    assert job.consumes == CONSUMES == (PUBLICATION_GATE_DECISIONS,)
+    assert job.upstream_jobs == ("job_final_publication_gate",)
+    assert job.schedule_after == ("job_final_publication_gate",)
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.ACCEPTED_EVIDENCE
+    assert job.always_execute is False
+    assert job.propagate_handoff is True
+    assert FINAL_REPORT_SCHEMA.startswith("appsec-review/final-report/")
 
     assert tuple(u.unit_id for u in job.units) == (
         "load.accepted_gate",

@@ -259,8 +259,19 @@ def test_native_codeql_uses_private_bind_scratch_without_root_volume_helpers(
 
 def test_dagster_codeql_topology_has_one_ready_coordinator():
     from pathlib import Path
-    from appsec_review.orchestration.dagster.adapter import build_definitions
-    graph = build_definitions(Path(__file__).parents[1] / "appsec-review.toml").get_job_def("wave1_review").graph
+    from appsec_review.config import load_config
+    from appsec_review.orchestration.dagster.adapter import _build_dagster_graph, job_is_enabled
+    from appsec_review.orchestration.topology import enabled_wave1_dependencies
+    from appsec_review.runtime import JobRunner, builtin_registry
+    from appsec_review.runtime.contracts import DispatchClass
+    cfg = load_config(Path(__file__).parents[1] / "appsec-review.toml")
+    reg = builtin_registry()
+    registered = {j for j in reg.job_ids() if reg.build(j).dispatch is DispatchClass.REVIEW_GRAPH}
+    wave_deps = enabled_wave1_dependencies(registered, set(reg.job_ids()))
+    assert wave_deps is not None
+    graph = _build_dagster_graph(
+        "wave1_review", tuple(reg.build(j) for j in wave_deps), cfg, JobRunner, job_dependencies=wave_deps
+    ).graph
     nodes = {node.name for node in graph.node_defs if node.name.startswith("codeql_analysis__")}
     assert nodes == {
         "codeql_analysis__begin", "codeql_analysis__plan__inventory",
@@ -310,9 +321,8 @@ def test_ready_scopes_rejects_invalid_concurrency(bad_concurrency):
 
 def test_ready_scopes_propagates_publication_owner_to_retain_native_output(tmp_path):
     from appsec_review.config import load_config
-    from appsec_review.provenance import retain_native_output
     from appsec_review.runtime import Job, JobRunner, Unit
-    from appsec_review.storage import atomic_json, shared
+    from appsec_review.storage import shared
     from tests.test_job_runtime import write_config
 
     cfg_path = write_config(tmp_path)
@@ -326,9 +336,6 @@ def test_ready_scopes_propagates_publication_owner_to_retain_native_output(tmp_p
         assert expected_owner is not None
         sarif_path = unit.unit_root / "cpp.sarif"
         sarif_path.write_text('{"version":"2.1.0","runs":[]}', encoding="utf-8")
-        execution = unit.unit_root / "containers" / "codeql" / "receipt.json"
-        atomic_json(execution, {"status": "SUCCEEDED", "exit_code": 0})
-        exec_ref = shared.reference(root, execution)
         scheduled = ready_scopes(
             ["cpp"], concurrency=2,
             database=lambda scope: {"scope": scope, "owner": shared.current() is expected_owner},
@@ -336,11 +343,11 @@ def test_ready_scopes_propagates_publication_owner_to_retain_native_output(tmp_p
             query=lambda db, prof: {**db, "profile": prof, "query_owner": shared.current() is expected_owner},
             normalize=lambda q: {
                 **q,
-                "retained": retain_native_output(
-                    root, sarif_path, parser_identity="codeql-sarif/1", complete=True,
-                    native_result_count=0, execution_reference=exec_ref,
-                    events=unit.job.events, unit_id=unit.unit_id,
-                ).artifact.sha256,
+                "retained": shared.immutable_bytes(
+                    root,
+                    (unit.job.attempt_root / "out" / "codeql_sarif" / "cpp.sarif").relative_to(root).as_posix(),
+                    sarif_path.read_bytes(),
+                )["sha256"],
             },
             export=lambda db: {**db, "export_owner": shared.current() is expected_owner},
         )

@@ -172,7 +172,13 @@ def execute(unit, dispatch, accepted, request, bound, fingerprint, *, build=None
         "upstream_handoff_sha256": accepted["project_build_handoff_sha256"],
         "recipe_identity": dispatch["recipe_identity"], "windows_msvc": binding,
     }
-    root = safe_path(run_root, f"data/build/native/units/{uid}/attempts/{attempt}")
+    from appsec_review.jobs.artifacts import BUILD_WORKSPACES
+    from appsec_review.runtime.artifacts import sanitize_instance_slug
+    slug = sanitize_instance_slug(str(uid))
+    root = safe_path(
+        run_root,
+        f"jobs/job_language_build/{slug}/{request['language_build_attempt_id']}/out/{BUILD_WORKSPACES.name}/{attempt}",
+    )
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     export = root / "export"
     export.mkdir(mode=0o700)
@@ -206,9 +212,7 @@ def execute(unit, dispatch, accepted, request, bound, fingerprint, *, build=None
         gaps.append(CAPTURE_GAP)
         identities = {item["path"]: item for item in rows}
         paths = {name: _checked_file(run_root, export, item, name) for name, item in identities.items()}
-        if unit.job.config.settings["artifact_count_limit"] < len(rows):
-            gaps.append("windows_msvc_output_pair_exceeds_artifact_count_limit")
-        elif any(item["sha256"] in existing for item in rows):
+        if any(item["sha256"] in existing for item in rows):
             gaps.append("windows_msvc_product_matches_preexisting_input")
         else:
             try:
@@ -255,6 +259,8 @@ def execute(unit, dispatch, accepted, request, bound, fingerprint, *, build=None
 
 def validate_products(run_root, receipt, source):
     """Only these two byte-verified exports are evidence; no TU or replay authority is granted."""
+    from appsec_review.jobs.artifacts import BUILD_WORKSPACES
+    from appsec_review.runtime.artifacts import sanitize_instance_slug
     validate_image(receipt)
     request = receipt["request_binding"]
     axes = {"os": "windows", "isa": "x86_64"}
@@ -263,6 +269,7 @@ def validate_products(run_root, receipt, source):
             or request["schema"] != EXECUTOR or digest(request) != receipt["request_identity"]
             or any(request[k] != receipt[k] for k in ("run_id", "attempt_id", "build_unit_id",
                    "source_fingerprint", "fingerprint", "upstream_handoff_sha256", "recipe_identity", "windows_msvc"))
+            or not request.get("language_build_attempt_id")
             or not _HASH.fullmatch(request["iteration_request_sha256"])
             or request["required_axes"] not in (axes, {**axes, "sdk": receipt["windows_msvc"]["profile"]["sdk_version"]})
             or receipt["terminal_status"] != "COMPLETED_WITH_GAPS" or receipt["build_outcome"] != "built"
@@ -271,7 +278,11 @@ def validate_products(run_root, receipt, source):
                                             "link_database", "checkpoint_reused"))):
         raise ValueError("invalid Windows compile-only evidence binding")
     capture = receipt["capture_provenance"]
-    expected_log = f"data/build/native/units/{receipt['build_unit_id']}/attempts/{receipt['attempt_id']}/export/{_LOG}"
+    slug = sanitize_instance_slug(str(receipt["build_unit_id"]))
+    expected_log = (
+        f"jobs/job_language_build/{slug}/{request['language_build_attempt_id']}"
+        f"/out/{BUILD_WORKSPACES.name}/{receipt['attempt_id']}/export/{_LOG}"
+    )
     if (capture["schema"] != CAPTURE or capture["complete"] is not False or capture["observed_translation_units"]
             or capture["binlog"]["path"] != expected_log):
         raise ValueError("Windows receipt lacks protected capture provenance")

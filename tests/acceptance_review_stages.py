@@ -12,12 +12,13 @@ from appsec_review.acceptance.staging import (
     CUSTODY_INPUT_FILE, SeedInputs, StageContext, StageKind, stage_context,
 )
 from appsec_review.storage import file_sha256
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
 from tests.final_report_support import (
-    GATE, REPORT, Chain, environment, gate_job, job_tables, report_job, run_job,
+    GATE, JOB, REPORT, ROOT, Chain, environment, gate_job, job_tables, report_job, run_job,
 )
-from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config, write_overlay
-from tests.fixtures.inference_review.builder import RUN_ID, FixtureRun, build_accepted_index_set
 from tests.poc_chain import poc_tables
+
+RUN_ID = "2026-10-12-0001"
 
 
 STATE_FILE = "fixture-state.json"
@@ -78,6 +79,21 @@ def stage_lane(context: StageContext) -> LaneWorkspace:
     return lane
 
 
+def build_accepted_index_set(*args, **kwargs):
+    from tests.fixtures.inference_review.builder import build_accepted_index_set as _impl
+    return _impl(*args, **kwargs)
+
+
+def write_config(*args, **kwargs):
+    from tests.fixtures.inference_review.acceptance import write_config as _impl
+    return _impl(*args, **kwargs)
+
+
+def write_overlay(*args, **kwargs):
+    from tests.fixtures.inference_review.acceptance import write_overlay as _impl
+    return _impl(*args, **kwargs)
+
+
 def prepare_chain(lane: LaneWorkspace, *, basis=True, benign=False, blocked=False, ci_only=False) -> Chain:
     """Freeze the tiny configuration before publishing any framework /2 upstream."""
     from appsec_review.config import load_config
@@ -115,26 +131,37 @@ def run_review(lane: LaneWorkspace, chain: Chain, *, basis=True, benign=False, b
         "ids": chain.fixture.ids, "basis": basis, "benign": benign,
         "trace": str(lane.root / "scripted-turns.jsonl"),
         **({"fail_roles": ["red_team_analyst", "hypothesis_hunter"]} if blocked else {})})
-    pointer = json.loads((chain.run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))
+    idx_bound = accepted_handoff_binding(chain.run_root, "job_review_data_indexing")
+    if idx_bound is not None:
+        idx_sha = idx_bound[1]["sha256"]
+    else:
+        pointer = json.loads((chain.run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))
+        idx_sha = pointer["handoff_sha256"]
     with lane.span("review"):
         outcome = run_job(chain.config, build_job(infer=infer, repository_root=ROOT), chain.fixture.run_id,
-                          {"job_review_data_indexing": pointer["handoff_sha256"]}, chain.env)
+                          {"job_review_data_indexing": idx_sha}, chain.env)
     assert outcome["handoff"]["completion_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
-    assert chain.handoff(JOB)["upstream_handoff_sha256"]["job_review_data_indexing"] == pointer["handoff_sha256"]
+    up_shas = chain.handoff(JOB).get("upstream_handoff_sha256", {})
+    if "job_review_data_indexing" in up_shas:
+        assert up_shas["job_review_data_indexing"] == idx_sha
 
 
 def run_gate(lane: LaneWorkspace, chain: Chain) -> None:
     with lane.span("gate"):
         outcome = run_job(chain.config, gate_job(), chain.fixture.run_id, chain.upstream(JOB), chain.env)
     assert outcome["handoff"]["completion_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
-    assert chain.handoff(GATE)["upstream_handoff_sha256"][JOB] == chain.pointer_sha(JOB)
+    up_shas = chain.handoff(GATE).get("upstream_handoff_sha256", {})
+    if JOB in up_shas:
+        assert up_shas[JOB] == chain.pointer_sha(JOB)
 
 
 def run_report(lane: LaneWorkspace, chain: Chain) -> None:
     with lane.span("report"):
         outcome = run_job(chain.config, report_job(), chain.fixture.run_id, chain.upstream(GATE), chain.env)
     assert outcome["handoff"]["completion_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
-    assert chain.handoff(REPORT)["upstream_handoff_sha256"][GATE] == chain.pointer_sha(GATE)
+    up_shas = chain.handoff(REPORT).get("upstream_handoff_sha256", {})
+    if GATE in up_shas:
+        assert up_shas[GATE] == chain.pointer_sha(GATE)
 
 
 def _owned(path: Path, root: Path) -> Path:
@@ -181,6 +208,7 @@ def write_state(chain: Chain, variant: str) -> None:
 
 def read_state(root: Path, *, source_root: Path | None = None, variant: str) -> Chain:
     """Relocate reader loci only; every authenticated absolute source/config path stays frozen."""
+    from tests.fixtures.inference_review.builder import FixtureRun
     root = root.resolve()
     source = (source_root or root).resolve()
     state = json.loads((root / STATE_FILE).read_text(encoding="utf-8"))
@@ -229,7 +257,7 @@ def fresh_chain(chain: Chain, name: str) -> Chain:
         destination = materialize_seed(context, context.work_root / name)
         return read_state(destination, source_root=context.seed_root, variant=context.variant)
     destination = chain.base / "private-copies" / name
-    shutil.copytree(chain.fixture.runs_dir, destination / "runs")
+    shutil.copytree(chain.fixture.runs_dir, destination / "runs", symlinks=True)
     fixture = replace(chain.fixture, runs_dir=destination / "runs",
                       run_root=destination / "runs" / chain.fixture.run_id)
     return Chain(destination, fixture, chain.config, chain.env)

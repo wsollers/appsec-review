@@ -10,7 +10,6 @@ import pytest
 from appsec_review.jobs.job_artifact_indexing import canonical_artifact_identity
 from appsec_review.jobs.job_debug_symbol_indexing import job as job_module
 from appsec_review.jobs.job_debug_symbol_indexing.job import FrameworkIntegrityError, _accepted_inputs
-from appsec_review.runtime import consume
 from appsec_review.storage import file_sha256
 from tests.unit.job_debug_symbol_indexing.support import (
     ELF, MSF, RUN_ID, SNAPSHOT, artifact, catalog_shard, job_context, manifest, source_shard, unit,
@@ -31,8 +30,8 @@ def upstream(tmp_path: Path, monkeypatch):
     state.calls = []
     monkeypatch.setattr(job_module, "_read_catalog",
                         lambda root: state.calls.append(("artifacts", root)) or state.accepted)
-    monkeypatch.setattr(consume, "has_accepted_upstream",
-                        lambda root, job_id: state.calls.append(("has", job_id)) or state.language is not None)
+    monkeypatch.setattr(job_module, "_has_language_build",
+                        lambda root: state.calls.append(("has", "job_language_build")) or state.language is not None)
     monkeypatch.setattr(job_module, "_read_language_build",
                         lambda root: state.calls.append(("language", root)) or state.language)
     return state

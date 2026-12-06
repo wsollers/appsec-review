@@ -155,7 +155,7 @@ def test_gap_reference_distinguishes_truncated_and_omitted_traces() -> None:
 def test_raw_trace_settings_are_typed_and_bounded() -> None:
     with pytest.raises(ValueError, match="retain_raw_traces"):
         _config(retain_raw_traces="yes")
-    for limit in (0, 2 * 1024 * 1024 * 1024, 1.5):
+    for limit in (0, 5 * 1024 * 1024 * 1024, 1.5):
         with pytest.raises(ValueError, match="raw_trace_bytes_limit"):
             _config(raw_trace_bytes_limit=limit)
 

@@ -319,13 +319,13 @@ def history_settings() -> dict:
 def test_default_changelog_settings_are_typed() -> None:
     settings = parse_settings(history_settings())
     assert settings.changelog_enabled is True
-    assert settings.changelog == ChangelogLimits(max_files=16, max_file_bytes=16 * 1024 * 1024, max_entries=100_000,
+    assert settings.changelog == ChangelogLimits(max_files=2048, max_file_bytes=16 * 1024 * 1024, max_entries=100_000,
                                                  max_line_bytes=4096, max_paths_per_entry=2000)
 
 
 @pytest.mark.parametrize(("key", "value"), [
     ("enabled", "yes"), ("enabled", 1), ("max_entries", 0), ("max_entries", 1_000_001), ("max_file_bytes", 1023),
-    ("max_file_bytes", 64 * 1024 * 1024 + 1), ("max_files", 0), ("max_files", 257), ("max_files", True),
+    ("max_file_bytes", 64 * 1024 * 1024 + 1), ("max_files", 0), ("max_files", 10_001), ("max_files", True),
     ("max_line_bytes", 63), ("max_line_bytes", 65_537), ("max_paths_per_entry", 0),
     ("max_paths_per_entry", 100_001),
 ])
@@ -338,7 +338,7 @@ def test_invalid_changelog_settings_are_rejected(key: str, value) -> None:
 
 @pytest.mark.parametrize(("key", "value"), [
     ("max_entries", 1), ("max_entries", 1_000_000), ("max_file_bytes", 1024), ("max_file_bytes", 64 * 1024 * 1024),
-    ("max_files", 1), ("max_files", 256), ("max_line_bytes", 64), ("max_line_bytes", 65_536),
+    ("max_files", 1), ("max_files", 10_000), ("max_line_bytes", 64), ("max_line_bytes", 65_536),
     ("max_paths_per_entry", 1), ("max_paths_per_entry", 100_000),
 ])
 def test_changelog_setting_bounds_are_inclusive(key: str, value: int) -> None:
@@ -573,7 +573,7 @@ def test_source_lanes_stay_separate_and_bind_under_their_own_root(tmp_path: Path
     api = output["by_source"]["api"]
     document = json.loads((unit.job.run_root / api["artifact"]["path"]).read_text(encoding="utf-8"))
     assert list(document["files"]) == ["api/src/auth.c"] and document["files"]["api/src/auth.c"]["fix_change_count"] == 1
-    assert "/sources/" in api["artifact"]["path"]
+    assert api["artifact"]["path"].startswith("attempt/out/history_documents/") and api["artifact"]["path"].endswith("-acquire-changelog_history-changelog.json")
 
 
 # --- The job: precedence between Git and the change log --------------------------------------------
@@ -663,7 +663,7 @@ def test_job_validator_requires_the_change_log_task_and_settings(tmp_path: Path)
     with pytest.raises(ValueError, match="changelog"):
         history_module._validate(replace(unit.job, config=replace(unit.job.config, settings=settings)), None)
     assert history_module.TOPOLOGY["acquire"][-1] == "changelog_history"
-    assert build_job().strict_gaps is False, "the job is still on the legacy gap list; this unit alone emits records"
+    assert build_job().strict_gaps is True
 
 
 def test_changelog_handler_passes_catalog_and_limits_to_both_steps(tmp_path, monkeypatch):

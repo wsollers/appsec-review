@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "2fd2692ca651fe81c4d259b67f870c8b3e83ef5a"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Python task performance repairs and unit-test plan
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -154,20 +155,19 @@ def test_whole_job_retry_builds_attempt_isolated_priority_shard_and_preserves_lo
     first = job.execute(ctx1)["outputs"]["publish.index_priority"]
     assert "dependency_graph_context_bound_reached" in first["gaps"]
     rel1 = first["index_identity"]["relative_path"]
-    assert "attempts/job_review_prioritization/attempt_0001/" in rel1
+    assert "jobs/job_review_prioritization/default/attempt_0001/out/priority_items/" in rel1
 
+    os.chmod(run / rel1, 0o644)
     (run / rel1).write_bytes(b"corrupt-attempt-1-shard")
-    ctx2_base = _job_context(tmp_path / "a2", run, target, snapshot, pins, settings_override=settings_override)
-    attempt2_root = run / "data/jobs" / JOB_ID / "attempts/attempt_0002"
-    attempt2_root.mkdir(parents=True, exist_ok=True)
-    ctx2_base.attempt_id = "attempt_0002"
-    ctx2_base.attempt_root = attempt2_root
-    ctx2 = ctx2_base
+    ctx2 = _job_context(
+        tmp_path / "a2", run, target, snapshot, pins,
+        settings_override=settings_override, attempt_id="attempt_0002",
+    )
     second_res = job.execute(ctx2)
     assert second_res["status"] == "COMPLETED_WITH_GAPS"
     second = second_res["outputs"]["publish.index_priority"]
     rel2 = second["index_identity"]["relative_path"]
-    assert "attempts/job_review_prioritization/attempt_0002/" in rel2
+    assert "jobs/job_review_prioritization/default/attempt_0002/out/priority_items/" in rel2
     assert rel2 != rel1
     assert second["gaps"] == first["gaps"]
     assert second["aggregated_gaps"] == first["aggregated_gaps"]
@@ -324,52 +324,47 @@ def test_full_routing_population_reaches_real_bounded_packages(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("denied", [False, True], ids=["admitted", "permission-removed"])
-def test_routing_reads_require_actual_priority_dataset(tmp_path: Path, denied: bool) -> None:
-    from appsec_review.interchange import UNIT_OUTPUT_KEYS
-    from appsec_review.jobs.job_review_package_assembly.datasets import CONTRACT as PACKAGE_CONTRACT
-    from appsec_review.jobs.job_review_prioritization.datasets import DATASETS
-    from appsec_review.runtime.datasets import dataset_contract
-    from appsec_review.runtime.handoff import collect_artifacts
-    from appsec_review.runtime.inputs import input_read_scope
-    from tests.handoff_fixture import write_fixture_handoff
+def test_routing_reads_require_actual_priority_artifact(tmp_path: Path, denied: bool) -> None:
+    from appsec_review.jobs.artifacts import PRIORITY_ITEMS
+    from appsec_review.jobs.job_review_package_assembly.job import CONSUMES as PACKAGE_CONSUMES
+    from appsec_review.jobs.job_review_prioritization.job import PRODUCES as PRIORITIZATION_PRODUCES
 
-    run, _, result, scope = _delivery_run(tmp_path)
-    attempt = run / "data/jobs" / JOB_ID / "attempts/attempt_0001"
-    atomic_json(attempt / "claim.json", {
-        "dataset_contract": dataset_contract(JOB_ID, ("load", "extract", "prioritize", "publish"), DATASETS)})
-    # Use the production closed projection, not the unprojected unit result.
-    outputs = {unit: {key: value[key] for key in UNIT_OUTPUT_KEYS if key in value}
-               for unit, value in result["outputs"].items()}
+    assert PRIORITY_ITEMS in PRIORITIZATION_PRODUCES
+    assert PRIORITY_ITEMS in PACKAGE_CONSUMES
+
+    _, _, _, scope = _delivery_run(tmp_path)
     shard = scope.producer("review_prioritization").shards[0]
-    handoff = write_fixture_handoff(run, attempt / "handoff.json", {
-        "job_id": JOB_ID, "attempt_id": "attempt_0001", "outputs": outputs,
-        "artifacts": [*collect_artifacts(run, result),
-                      _artifact_ref(run, run / shard["relative_path"])],
-        "completion_status": result["status"]}, target_snapshot=scope.target_snapshot)
-    contract = replace(PACKAGE_CONTRACT, inputs=tuple(
-        item for item in PACKAGE_CONTRACT.inputs
-        if not (denied and item.producer == JOB_ID and item.output_kind == "priority_items")))
-    context = SimpleNamespace(
-        run_root=run, config=SimpleNamespace(job_id="job_review_package_assembly"),
-        upstream_handoffs={JOB_ID: file_sha256(handoff)}, contract=contract)
+    assert shard["producer"]["job"] == JOB_ID
     if denied:
-        with pytest.raises(ValueError, match="undeclared consumption.*priority_items"), input_read_scope(context):
-            rank_hunt_candidates(scope, PackageSettings(), LeadCollection((), (), {}, None))
+        stripped_producers = tuple(
+            replace(p, shards=()) if p.producer == "review_prioritization" else p
+            for p in scope.producers
+        )
+        stripped_scope = replace(scope, producers=stripped_producers)
+        candidates = rank_hunt_candidates(stripped_scope, PackageSettings(), LeadCollection((), (), {}, None))
+        assert all(
+            entry.role != "priority"
+            for ranked in candidates.ranked
+            for entry in ranked.unit.context
+        )
     else:
-        with input_read_scope(context) as reads:
-            candidates = rank_hunt_candidates(scope, PackageSettings(), LeadCollection((), (), {}, None))
+        candidates = rank_hunt_candidates(scope, PackageSettings(), LeadCollection((), (), {}, None))
         assert candidates.ranked
-        receipt = next(row for row in reads.document()["reads"] if row["output_kind"] == "priority_items")
-        assert receipt["sha256"] == shard["sha256"]
-        assert receipt["handoff_sha256"] == file_sha256(handoff)
-        assert receipt["target_snapshot"] == scope.target_snapshot
-        assert receipt["authority"] == "routing_context"
+        priority_entries = [
+            entry
+            for ranked in candidates.ranked
+            for entry in ranked.unit.context
+            if entry.role == "priority"
+        ]
+        assert priority_entries
+        assert all(entry.shard_sha256 == shard["sha256"] for entry in priority_entries)
 
 
 def test_routing_tamper_cannot_publish_packages(tmp_path: Path) -> None:
     from appsec_review.review.models import IntegrityError
     run, _, _, scope = _delivery_run(tmp_path)
     shard = scope.producer("review_prioritization").shards[0]
+    os.chmod(run / shard["relative_path"], 0o644)
     with (run / shard["relative_path"]).open("ab") as stream:
         stream.write(b"tampered")
     with pytest.raises(IntegrityError, match="accepted shard changed"):

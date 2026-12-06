@@ -34,14 +34,6 @@ from appsec_review.jobs.engineering_contracts import (
     THREAT_MODEL_REPORT_HANDOFF_SCHEMA,
     THREAT_MODEL_REPORT_SCHEMA,
 )
-from appsec_review.jobs.job_final_report_publication.pdf import (
-    RECEIPT_SCHEMA,
-    RETAINED_LOGS,
-    SOURCE_DATE_EPOCH,
-    template_dir,
-    valid_pdf,
-)
-from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reporting.detailed_finding_report import assert_no_redaction_markers
 from appsec_review.reporting.dossier_render import TOOL_ID
 from appsec_review.reporting.executive_latex import template_identity
@@ -56,21 +48,37 @@ from appsec_review.reporting.threat_model_report import (
     render_threat_model_markdown,
     write_threat_model_diagram_files,
 )
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    GENERATED_DFD,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_MODEL_VIEWS,
+    GENERATED_THREAT_MODEL,
+    THREAT_MODEL_DOCUMENTS,
+    THREAT_MODEL_REPORTS,
+)
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.inputs import observe_output
+from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, platform_file_sha256
-from appsec_review.storage.shared import consume_handoff, safe_path, verify_handoff
+from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import validation_scope
 from appsec_review.threat_model.contract import RESULT_SCHEMA as THREAT_MODEL_HANDOFF_SCHEMA
 from appsec_review.threat_model.contract import THREAT_MODEL_SCHEMA
 from appsec_review.threat_model.validate import validate_documents
 
 from .contracts import PDF_RECEIPT_SCHEMA_SHA256, THREAT_MODEL_REPORT_SCHEMA_SHA256
-from .datasets import CONTRACT, DATASETS
 from .settings import ThreatModelReportSettings
+
+PRODUCES = (THREAT_MODEL_REPORTS,)
+CONSUMES = (
+    GENERATED_DFD,
+    GENERATED_THREAT_MODEL,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_MODEL_VIEWS,
+    THREAT_MODEL_DOCUMENTS,
+)
+SCHEDULE_AFTER = ("job_threat_model_generation",)
 
 JOB_ID = "job_threat_model_report"
 NAME = "threat_model_report"
@@ -163,7 +171,9 @@ def _check_report_schema(repo_root: Path, filename: str, payload: Mapping[str, A
         raise IntegrityError(f"{filename} validation failed at {where}: {first.message}")
 
 
-def _receipt_schemas(repo_root: Path) -> SchemaSet:
+def _receipt_schemas(repo_root: Path) -> Any:
+    from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+
     schema_dir = repo_root / PDF_RECEIPT_SCHEMA_ROOT
     for filename, expected in PDF_RECEIPT_SCHEMA_SHA256.items():
         path = schema_dir / filename
@@ -174,7 +184,7 @@ def _receipt_schemas(repo_root: Path) -> SchemaSet:
     return SchemaSet(schema_dir)
 
 
-def _check_receipt_schema(schemas: SchemaSet, payload: Mapping[str, Any]) -> None:
+def _check_receipt_schema(schemas: Any, payload: Mapping[str, Any]) -> None:
     errors = schemas.errors(PDF_RECEIPT_SCHEMA_NAME, payload)
     if errors:
         raise IntegrityError(f"{PDF_RECEIPT_SCHEMA_NAME} schema validation failed: {errors[0]}")
@@ -228,32 +238,54 @@ def _load_verified_upstream(
     expected_handoff_sha256: str | None = None,
 ) -> dict[str, Any]:
     with validation_scope(run_root):
-        tm_up = accepted_upstream(run_root, UPSTREAM_JOB, required=True)
-        assert tm_up is not None
+        tm_up = accepted_handoff(run_root, UPSTREAM_JOB)
+        if tm_up is None:
+            raise IntegrityError(f"required upstream {UPSTREAM_JOB} has no completed publication")
         if expected_handoff_sha256 is not None and tm_up.sha256 != expected_handoff_sha256:
             raise IntegrityError(
                 "accepted job_threat_model_generation handoff disagrees with claimed upstream_handoffs pin"
             )
         if tm_up.handoff.get("run_id") != run_root.name or tm_up.handoff.get("job_id") != UPSTREAM_JOB:
             raise IntegrityError("accepted threat-model handoff identity does not match this run")
-        verify_handoff(run_root, tm_up.handoff)
-        consume_handoff(run_root, tm_up.handoff)
+
+        resolved_root = run_root.resolve()
+        envelope_artifacts: dict[str, Mapping[str, Any]] = {}
+        for entry in (tm_up.handoff.get("artifacts") or ()):
+            if not isinstance(entry, Mapping) or not entry.get("path"):
+                continue
+            raw_p = str(entry["path"])
+            envelope_artifacts[raw_p] = entry
+            try:
+                canon_p = safe_path(run_root, raw_p).relative_to(resolved_root).as_posix()
+                envelope_artifacts.setdefault(canon_p, entry)
+            except (OSError, ValueError):
+                pass
 
         published = (tm_up.handoff.get("outputs") or {}).get("publication.publish_handoff")
-        if (
-            not isinstance(published, Mapping)
-            or published.get("schema") != THREAT_MODEL_HANDOFF_SCHEMA
-            or not isinstance(published.get("artifact"), Mapping)
-        ):
-            raise IntegrityError(
-                "accepted job_threat_model_generation handoff does not publish a supported document bundle"
+        if published is not None or tm_up.handoff.get("schema") is not None:
+            if (
+                not isinstance(published, Mapping)
+                or published.get("schema") != THREAT_MODEL_HANDOFF_SCHEMA
+                or not isinstance(published.get("artifact"), Mapping)
+            ):
+                raise IntegrityError(
+                    "accepted job_threat_model_generation handoff does not publish a supported document bundle"
+                )
+            raw_res_ref = published["artifact"]
+        else:
+            raw_res_ref = next(
+                (
+                    entry for entry in (tm_up.handoff.get("artifacts") or ())
+                    if isinstance(entry, Mapping)
+                    and "/pieces/" not in str(entry.get("path", ""))
+                    and Path(str(entry.get("path", ""))).name == "result.json"
+                ),
+                None,
             )
-        envelope_artifacts = {
-            str(entry["path"]): entry
-            for entry in (tm_up.handoff.get("artifacts") or ())
-            if isinstance(entry, Mapping) and entry.get("path")
-        }
-        raw_res_ref = published["artifact"]
+            if not isinstance(raw_res_ref, Mapping):
+                raise IntegrityError(
+                    "accepted job_threat_model_generation handoff does not publish a supported document bundle"
+                )
         res_path = str(raw_res_ref.get("path") or "")
         res_sha = str(raw_res_ref.get("sha256") or "")
         if not res_path or len(res_sha) != 64:
@@ -263,8 +295,11 @@ def _load_verified_upstream(
             raise IntegrityError("result.json disagrees with job_threat_model_generation handoff envelope")
         res_ref = {"path": res_path, "sha256": res_sha}
 
-        observe_output(run_root, UPSTREAM_JOB, "threat_model_documents", res_ref)
         res_doc = read_bound_json(run_root, res_ref)
+        if res_doc.get("schema") != THREAT_MODEL_HANDOFF_SCHEMA:
+            raise IntegrityError(
+                "accepted job_threat_model_generation handoff does not publish a supported document bundle"
+            )
         pub_artifacts = res_doc.get("artifacts")
         if not isinstance(pub_artifacts, Mapping):
             raise IntegrityError("job_threat_model_generation result.json lacks an artifacts mapping")
@@ -280,10 +315,6 @@ def _load_verified_upstream(
             pub_artifacts, envelope_artifacts, "views/dfd.svg", required=False
         )
 
-        observe_output(run_root, UPSTREAM_JOB, "generated_dfd", dfd_ref)
-        observe_output(run_root, UPSTREAM_JOB, "generated_threat_model", tm_ref)
-        observe_output(run_root, UPSTREAM_JOB, "generated_model_evidence", ev_ref)
-
         dfd_doc = read_bound_json(run_root, dfd_ref)
         tm_doc = _read_declared_model(run_root, tm_ref)
         ev_doc = read_bound_json(run_root, ev_ref)
@@ -293,7 +324,6 @@ def _load_verified_upstream(
             raise IntegrityError(f"upstream system threat-model bundle failed validation: {exc}") from exc
 
         if svg_ref is not None:
-            observe_output(run_root, UPSTREAM_JOB, "generated_model_views", svg_ref)
             read_bound(run_root, svg_ref)
 
         piece_bindings: list[dict[str, Any]] = []
@@ -321,10 +351,6 @@ def _load_verified_upstream(
                 pub_artifacts, envelope_artifacts, f"views/pieces/{slug}.svg", required=False
             )
             if p_dfd and p_tm and p_ev and p_res:
-                observe_output(run_root, UPSTREAM_JOB, "generated_dfd", p_dfd)
-                observe_output(run_root, UPSTREAM_JOB, "generated_threat_model", p_tm)
-                observe_output(run_root, UPSTREAM_JOB, "generated_model_evidence", p_ev)
-                observe_output(run_root, UPSTREAM_JOB, "threat_model_documents", p_res)
                 p_dfd_doc = read_bound_json(run_root, p_dfd)
                 p_tm_doc = _read_declared_model(run_root, p_tm)
                 p_ev_doc = read_bound_json(run_root, p_ev)
@@ -336,7 +362,6 @@ def _load_verified_upstream(
                         f"upstream piece bundle {slug!r} failed validation: {exc}"
                     ) from exc
                 if p_svg is not None:
-                    observe_output(run_root, UPSTREAM_JOB, "generated_model_views", p_svg)
                     read_bound(run_root, p_svg)
                 piece_bindings.append(
                     {
@@ -353,12 +378,28 @@ def _load_verified_upstream(
                     }
                 )
 
+    upstream_status = str(
+        tm_up.handoff.get("terminal_status")
+        or tm_up.handoff.get("completion_status")
+        or "SUCCEEDED"
+    )
+    origin_snap = (
+        res_doc.get("origin", {}).get("target_snapshot")
+        if isinstance(res_doc.get("origin"), Mapping)
+        else None
+    )
+    target_snap = str(
+        tm_up.handoff.get("target_snapshot")
+        or origin_snap
+        or tm_up.handoff.get("source_fingerprint")
+        or "none"
+    )
     return {
         "threat_model_handoff": {"path": tm_up.path, "sha256": tm_up.sha256},
         "upstream_handoffs": {UPSTREAM_JOB: tm_up.sha256},
         "upstream_attempt_id": str(tm_up.handoff.get("attempt_id") or ""),
-        "upstream_terminal_status": str(tm_up.handoff.get("terminal_status") or "SUCCEEDED"),
-        "target_snapshot_id": str(tm_up.handoff.get("target_snapshot") or "none"),
+        "upstream_terminal_status": upstream_status,
+        "target_snapshot_id": target_snap,
         "upstream_gap_count": len(res_doc.get("gaps") or ()),
         "system": {
             "dfd": dfd_ref,
@@ -458,6 +499,14 @@ def _render_threat_model_pdf(
     repository_root: Path,
     executor_factory: ExecutorFactory = ContainerExecutor,
 ) -> dict[str, Any]:
+    from appsec_review.jobs.job_final_report_publication.pdf import (
+        RECEIPT_SCHEMA,
+        RETAINED_LOGS,
+        SOURCE_DATE_EPOCH,
+        template_dir,
+        valid_pdf,
+    )
+
     root = Path(run_root).resolve()
     output = Path(output_dir).resolve()
     if root not in output.parents:
@@ -631,9 +680,10 @@ def build_job(
 
     def load_inputs(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
+        upstream_handoffs = getattr(unit.job, "upstream_handoffs", None) or {}
         verified = _load_verified_upstream(
             run_root,
-            expected_handoff_sha256=unit.job.upstream_handoffs.get(UPSTREAM_JOB),
+            expected_handoff_sha256=upstream_handoffs.get(UPSTREAM_JOB),
         )
 
         load_gaps: list[dict[str, Any]] = []
@@ -658,7 +708,7 @@ def build_job(
                 )
             )
 
-        manifest_path = unit.unit_root / VERIFIED_INPUTS_JSON
+        manifest_path = unit.job.output_file(THREAT_MODEL_REPORTS, VERIFIED_INPUTS_JSON)
         atomic_json(manifest_path, verified)
         return {
             **verified,
@@ -683,7 +733,7 @@ def build_job(
         report_bytes = canonical_json(built.payload)
         assert_no_redaction_markers(report_bytes.decode("utf-8"), artifact_name=REPORT_JSON)
 
-        out_path = unit.unit_root / REPORT_JSON
+        out_path = unit.job.output_file(THREAT_MODEL_REPORTS, REPORT_JSON)
         atomic_bytes(out_path, report_bytes)
 
         assemble_gaps: list[dict[str, Any]] = []
@@ -744,10 +794,11 @@ def build_job(
         if canonical_json(built.payload) != canonical_json(report_on_disk):
             raise IntegrityError("threat-model-report.json disagrees with reconstructed report payload")
 
-        written_diagrams = write_threat_model_diagram_files(unit.unit_root, built.diagrams)
+        reports_dir = unit.job.output_dir(THREAT_MODEL_REPORTS)
+        written_diagrams = write_threat_model_diagram_files(reports_dir, built.diagrams)
         diagram_refs: list[dict[str, Any]] = []
         for item in written_diagrams:
-            svg_file = unit.unit_root / str(item["path"])
+            svg_file = reports_dir / str(item["path"])
             assert_no_redaction_markers(
                 svg_file.read_text(encoding="utf-8"),
                 artifact_name=svg_file.name,
@@ -764,8 +815,8 @@ def build_job(
             raise IntegrityError("threat model report HTML rendering is not deterministic")
         assert_no_redaction_markers(html_text, artifact_name=REPORT_HTML)
 
-        md_path = unit.unit_root / REPORT_MARKDOWN
-        html_path = unit.unit_root / REPORT_HTML
+        md_path = unit.job.output_file(THREAT_MODEL_REPORTS, REPORT_MARKDOWN)
+        html_path = unit.job.output_file(THREAT_MODEL_REPORTS, REPORT_HTML)
         atomic_bytes(md_path, md_text.encode("utf-8"))
         atomic_bytes(html_path, html_text.encode("utf-8"))
         return {
@@ -793,7 +844,7 @@ def build_job(
 
         result = _render_threat_model_pdf(
             run_root,
-            unit.unit_root,
+            unit.job.output_dir(THREAT_MODEL_REPORTS),
             built,
             report_ref=assembled["artifact"],
             settings=settings,
@@ -843,9 +894,10 @@ def build_job(
         rendered = unit.output("report.render")
         pdf_out = unit.output("report.render_pdf")
 
+        upstream_handoffs = getattr(unit.job, "upstream_handoffs", None) or {}
         reverified = _load_verified_upstream(
             run_root,
-            expected_handoff_sha256=unit.job.upstream_handoffs.get(UPSTREAM_JOB),
+            expected_handoff_sha256=upstream_handoffs.get(UPSTREAM_JOB),
         )
         if reverified["threat_model_handoff"] != loaded["threat_model_handoff"]:
             raise IntegrityError(
@@ -918,10 +970,15 @@ def build_job(
         JOB_ID,
         NAME,
         UnitExecutor(units).execute,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=SCHEDULE_AFTER,
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        always_execute=False,
+        propagate_handoff=True,
         input_validators=(_validate,),
         schema_identity=THREAT_MODEL_REPORT_HANDOFF_SCHEMA,
         units=units,
-        datasets=DATASETS,
-        contract=CONTRACT,
         strict_gaps=True,
     )

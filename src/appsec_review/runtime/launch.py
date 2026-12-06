@@ -1,12 +1,4 @@
-"""The one way a job attempt is started, executed and validated, whatever drives it.
-
-The Dagster ``begin`` op and the local ``appsec-review run`` command both derive a job's inputs
-with :func:`launch_inputs` and claim the attempt with :func:`begin`. Each unit then runs through
-``JobRunner.execute_or_reuse_unit`` and the attempt is published by ``JobRunner.finalize_attempt``.
-Dagster schedules the units as parallel ops; :func:`launch` runs them in process, in dependency
-order. Only scheduling differs between the two drivers.
-"""
-
+"""Unified job launch lifecycle for both local execution and Dagster ops."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -16,92 +8,101 @@ import os
 from pathlib import Path
 from typing import Any
 
-from appsec_review.runtime.job import Job
 from appsec_review.runtime.contracts import TargetAccess
-from appsec_review.runtime.registry import builtin_contracts
+from appsec_review.runtime.job import Job
 
 LOGGER = logging.getLogger(__name__)
-
-# Jobs that read the target checkout. Every other job receives no target root and the "none"
-# source fingerprint, so its identity does not depend on the target. The inference review, the gate, the PoC
-# job and the report are deliberately absent: they read accepted run state only (the PoC job copies the
-# run's hash-verified native build workspace, not the target).
-TARGET_JOBS = frozenset(name for name, contract in builtin_contracts().items()
-                            if contract.target_access is TargetAccess.CHECKOUT)
 TARGET_ENVIRONMENT = "APPSEC_REVIEW_TARGET"
-# The configured ``[[target_acquisition.systems]]`` id that ``job_target_acquisition`` acquires before
-# intake. Unset means no acquisition is requested and the gate is a recorded no-op.
 SYSTEM_ENVIRONMENT = "APPSEC_REVIEW_SYSTEM"
-TARGET_INDEPENDENT_JOBS = frozenset(name for name, contract in builtin_contracts().items()
-                            if contract.target_access is not TargetAccess.CHECKOUT)
-TARGET_INDEPENDENT_METADATA_JOBS = frozenset(name for name, contract in builtin_contracts().items()
-                            if contract.target_access is TargetAccess.NONE)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LaunchInputs:
-    """Source access and selected upstreams; managed evidence identity is derived at admission."""
-
     target_root: Path | None
     source_fingerprint: str
-    upstream_handoffs: Mapping[str, str] | None = None
 
 
 def configured_target(repository_root: Path, targets_dir: str = "targets") -> Path:
-    """The target a launch reviews: the composed root of the system named by ``APPSEC_REVIEW_SYSTEM``, else
-    ``APPSEC_REVIEW_TARGET``, else the repository's default corpus.
-
-    When both are set they must agree, so a deployment never acquires one tree and reviews another."""
-
     from appsec_review.config.native_dagster import native_execution_requested
+
     if native_execution_requested():
         from appsec_review.orchestration.dagster.native import validate_native_launch
+
         return Path(validate_native_launch().target_root)
-    # Do not resolve symlinks/stat the checkout before we know the job reads it.
-    system, target = os.environ.get(SYSTEM_ENVIRONMENT, ""), os.environ.get(TARGET_ENVIRONMENT, "")
+    system = os.environ.get(SYSTEM_ENVIRONMENT, "")
+    target = os.environ.get(TARGET_ENVIRONMENT, "")
     if system:
         root = (Path(repository_root) / targets_dir / system).absolute()
         if target and os.path.normpath(Path(target).absolute()) != os.path.normpath(root):
-            raise ValueError(f"{TARGET_ENVIRONMENT}={target} disagrees with {SYSTEM_ENVIRONMENT}={system}; "
-                             f"set {TARGET_ENVIRONMENT}={root} or unset it")
+            raise ValueError(
+                f"{TARGET_ENVIRONMENT}={target} disagrees with {SYSTEM_ENVIRONMENT}={system}; "
+                f"set {TARGET_ENVIRONMENT}={root} or unset it"
+            )
         return root
     return Path(target or Path(repository_root) / "targets" / "appsec-multi-vuln").absolute()
 
 
-def launch_inputs(job: Job, *, target: Path, upstream_handoffs: Mapping[str, str] | None) -> LaunchInputs:
+def launch_inputs(
+    job: Job,
+    *,
+    target: Path | None = None,
+    upstream_handoffs: Mapping[str, str] | None = None,
+) -> LaunchInputs:
+    del upstream_handoffs
+    if job.target_access is not TargetAccess.CHECKOUT:
+        return LaunchInputs(None, "none")
+    resolved_target = (
+        Path(target).resolve()
+        if target is not None
+        else Path(os.environ[TARGET_ENVIRONMENT]).resolve()
+        if TARGET_ENVIRONMENT in os.environ
+        else None
+    )
+    if resolved_target is None:
+        raise ValueError(f"target checkout is required for {job.job_id}")
     from appsec_review.jobs.cataloging import source_fingerprint
 
-    if (job.contract.target_access is not TargetAccess.CHECKOUT if job.contract is not None
-            else job.job_id not in TARGET_JOBS):
-        return LaunchInputs(None, "none", dict(upstream_handoffs) if upstream_handoffs is not None else None)
-    target = Path(target).resolve()
-    return LaunchInputs(target, source_fingerprint(target),
-                        dict(upstream_handoffs) if upstream_handoffs is not None else None)
+    return LaunchInputs(resolved_target, source_fingerprint(resolved_target))
 
 
-def begin(runner: Any, job: Job, inputs: LaunchInputs, *, run_id: str | None, trigger: str,
-          orchestration: Mapping[str, str], force: bool = False) -> Mapping[str, Any]:
-    """Claim (or reuse) the attempt exactly as every driver does."""
+def begin(
+    runner: Any,
+    job: Job,
+    inputs: LaunchInputs,
+    *,
+    run_id: str | None,
+    trigger: str = "manual",
+    orchestration: Mapping[str, str] | None = None,
+    force: bool = False,
+) -> Mapping[str, Any]:
+    from appsec_review.config.native_dagster import (
+        native_execution_requested,
+        reject_uncommissioned_native_execution,
+    )
 
-    from appsec_review.config.native_dagster import reject_uncommissioned_native_execution
     reject_uncommissioned_native_execution()
-    from appsec_review.config.native_dagster import native_execution_requested
     if native_execution_requested():
         from appsec_review.orchestration.dagster.native import validate_native_launch
+
         contract = validate_native_launch()
-        if (run_id != contract.binding["run_id"]
-                or (inputs.target_root is not None and inputs.target_root.resolve() != Path(contract.target_root))
-                or inputs.source_fingerprint not in {"none", contract.binding["target_snapshot"]}):
+        if (
+            run_id != contract.binding["run_id"]
+            or (inputs.target_root is not None and inputs.target_root.resolve() != Path(contract.target_root))
+            or inputs.source_fingerprint not in {"none", contract.binding["target_snapshot"]}
+        ):
             raise ValueError("native launch differs from its exact authorized run/target")
     begin_method = runner.begin_attempt if force else getattr(runner, "begin_or_reuse_attempt", runner.begin_attempt)
-    return begin_method(job, run_id=run_id, trigger=trigger, orchestration=dict(orchestration),
-                        target_root=inputs.target_root, source_fingerprint=inputs.source_fingerprint,
-                        upstream_handoffs=dict(inputs.upstream_handoffs) if inputs.upstream_handoffs is not None else None)
+    return begin_method(
+        job,
+        run_id=run_id,
+        trigger=trigger,
+        orchestration=dict(orchestration or {"system": "local"}),
+        target_root=inputs.target_root,
+        source_fingerprint=inputs.source_fingerprint,
+    )
 
 
 def unit_order(job: Job) -> tuple[str, ...]:
-    """The job's units in declaration order, each after every unit it depends on."""
-
     units = {unit.unit_id: unit for unit in job.units}
     ordered: list[str] = []
     state: dict[str, str] = {}
@@ -125,13 +126,10 @@ def unit_order(job: Job) -> tuple[str, ...]:
 
 
 def complete(runner: Any, job: Job, claim: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Execute every unit of a claimed attempt in dependency order, then finalize it.
-
-    As in Dagster, a failed unit does not stop independent units; only the units that depend on
-    it are skipped, and the job is not finalized. The attempt is then marked FAILED and a
-    ``job reported partial failure`` error names the failed units, caused by the first failure.
-    """
-
+    if claim.get("reused"):
+        return runner.finalize_attempt(job, claim)
+    if not job.units:
+        return runner.execute_handler_attempt(job, claim)
     units = {unit.unit_id: unit for unit in job.units}
     blocked: set[str] = set()
     failed: list[str] = []
@@ -142,7 +140,7 @@ def complete(runner: Any, job: Job, claim: Mapping[str, Any]) -> Mapping[str, An
             continue
         try:
             runner.execute_or_reuse_unit(job, claim, unit_id)
-        except Exception as exc:  # noqa: BLE001 - recorded on the unit's receipt; raised below
+        except Exception as exc:  # noqa: BLE001
             blocked.add(unit_id)
             failed.append(unit_id)
             first = first or exc
@@ -151,26 +149,35 @@ def complete(runner: Any, job: Job, claim: Mapping[str, Any]) -> Mapping[str, An
         error.__cause__ = first
         for note in getattr(first, "__notes__", ()):
             error.add_note(note)
-        if not claim.get("reused"):
-            try:
-                runner.fail_attempt(job, claim, error)
-            except Exception as finalization_error:
-                error.add_note(f"failure finalization unavailable: {type(finalization_error).__name__}: "
-                               f"{finalization_error}")
+        try:
+            runner.fail_attempt(job, claim, error)
+        except Exception as finalization_error:  # noqa: BLE001
+            error.add_note(
+                f"failure finalization unavailable: {type(finalization_error).__name__}: {finalization_error}"
+            )
         raise error
     return runner.finalize_attempt(job, claim)
 
 
-def launch(runner: Any, job: Job, inputs: LaunchInputs, *, run_id: str | None, trigger: str = "manual",
-           orchestration: Mapping[str, str] | None = None) -> Mapping[str, Any]:
-    """Begin (or reuse), execute and finalize one attempt in process, as Dagster does with ops.
-
-    A standalone launch ends its run, so it writes the run-wide metrics summary once afterwards;
-    publication itself never refreshes it (the summary re-verifies every handoff in the run).
-    """
-
-    claim = begin(runner, job, inputs, run_id=run_id, trigger=trigger,
-                  orchestration=orchestration or {"system": "local"})
+def launch(
+    runner: Any,
+    job: Job,
+    inputs: LaunchInputs,
+    *,
+    run_id: str | None,
+    trigger: str = "manual",
+    orchestration: Mapping[str, str] | None = None,
+    force: bool = False,
+) -> Mapping[str, Any]:
+    claim = begin(
+        runner,
+        job,
+        inputs,
+        run_id=run_id,
+        trigger=trigger,
+        orchestration=orchestration or {"system": "local"},
+        force=force,
+    )
     try:
         return complete(runner, job, claim)
     finally:
@@ -182,5 +189,5 @@ def _write_run_metrics(run_root: Path) -> None:
 
     try:
         write_run_metrics(run_root)
-    except Exception as exc:  # derived telemetry must not replace the attempt's own outcome
+    except Exception as exc:  # noqa: BLE001
         LOGGER.warning("run metrics for %s were not written: %s", run_root.name, type(exc).__name__)

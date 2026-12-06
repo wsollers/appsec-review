@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections.abc import Mapping, Sequence
 import hashlib
 import json
@@ -37,7 +35,28 @@ from appsec_review.container_runtime.project_images import (
     node_dependency_root,
     project_recipe_identity,
 )
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.artifact_kinds import binary_role, require_artifact_kind
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    BINARY_EVIDENCE,
+    BUILD_ENVIRONMENT,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    IMAGE_BUILD_STREAMS,
+    MODEL_PREFLIGHT,
+    PLANNING_FEEDBACK_CACHE,
+    PROBE_WORKSPACES,
+    PROJECT_BUILD_DISPATCH,
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.build_bookkeeping import (
     BookkeepingExclusions, bookkeeping_reason, cargo_profile_directories,
 )
@@ -54,6 +73,7 @@ from appsec_review.inference import Infer, ModelRequest
 from appsec_review.jobs.job_target_analysis_plan import load_accepted_plan
 from appsec_review.jobs.windows_msvc_admission import supported_variant, windows_image, windows_recipe, windows_selections
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 
@@ -61,11 +81,34 @@ from .repair import (
     REPAIR_SCHEMA, BuildRepairBounds, RepairStopped, apply_repair, image_repair_errors,
     parse_build_repair_bounds, repair_options, validate_repair_proposal, validated_system_packages,
 )
-from appsec_review.jobs.job_project_build.datasets import CONTRACT, DATASETS
 from appsec_review.guidance.skills import load_runtime_skill
 from .enforcement import scoped_gaps, validate_enforcement
 from appsec_review.interchange import producer_gap
 
+
+PRODUCES = (
+    PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+    PROJECT_BUILD_DISPATCH,
+    PROBE_WORKSPACES,
+    IMAGE_BUILD_STREAMS,
+)
+
+CONSUMES = (
+    BUILD_ENVIRONMENT,
+    MODEL_PREFLIGHT,
+    BINARY_EVIDENCE,
+    REVIEW_INTAKE,
+    PLANNING_FEEDBACK_CACHE,
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+)
 
 SCHEMA = "appsec-review/project-build-dispatch/3"
 EXECUTOR_IDENTITY = "appsec-review/build-container-executor/4"
@@ -87,8 +130,9 @@ class ProjectBuildFailed(RuntimeError):
     """Native execution or its required capture could not be accepted."""
 
 
-def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any]) -> dict[str, Any]:
-    path = unit.job.attempt_root / "artifacts" / "project-build" / name
+def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
+              *, spec: Artifact = PROJECT_BUILD_DISPATCH) -> dict[str, Any]:
+    path = unit.job.output_file(spec, name)
     identity = write_json(path, value)
     identity["path"] = path.relative_to(unit.job.run_root).as_posix()
     return identity
@@ -112,8 +156,11 @@ def _copy_source(unit: UnitContext, action: Mapping[str, Any], workspace: Path) 
     destination = workspace if str(action["root"]) == "." else workspace / Path(*PurePosixPath(str(action["root"])).parts)
     if workspace.exists():
         resolved = workspace.resolve()
-        build_root = (unit.job.run_root / "data" / "build" / "probes").resolve()
-        if resolved != build_root and build_root not in resolved.parents:
+        allowed_roots = (
+            (unit.job.run_root / "jobs" / "job_project_build").resolve(),
+            (unit.job.run_root / "data" / "build" / "probes").resolve(),
+        )
+        if not any(resolved == root or root in resolved.parents for root in allowed_roots):
             raise ValueError("probe workspace deletion escaped the run-owned build root")
         shutil.rmtree(workspace)
     workspace.mkdir(parents=True, exist_ok=True)
@@ -179,7 +226,7 @@ def _declares_source_directory(source_root: Path) -> bool:
         child.tag.rsplit("}", 1)[-1] == "sourceDirectory" and (child.text or "").strip() for child in build)
 
 
-def _snapshot(root: Path, limit: int) -> dict[str, str]:
+def _snapshot(root: Path, limit: int | None = None) -> dict[str, str]:
     result: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         if ".appsec-cache" in path.parts:
@@ -190,7 +237,7 @@ def _snapshot(root: Path, limit: int) -> dict[str, str]:
         except OSError:
             continue
         result[path.relative_to(root).as_posix()] = file_sha256(path)
-        if len(result) > limit:
+        if limit is not None and len(result) > limit:
             raise ValueError("probe workspace file-count bound exceeded")
     return result
 
@@ -225,7 +272,7 @@ def _kind(path: Path) -> tuple[str, str] | None:
     return None
 
 
-def _outputs(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int,
+def _outputs(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int | None = None,
              exclusions: BookkeepingExclusions | None = None, *,
              dispositions: BuildOutputDispositions | None = None) -> list[dict[str, Any]]:
     """Changed probe outputs with a role ``kind`` from the disposition walk.
@@ -258,7 +305,7 @@ def _outputs(run_root: Path, workspace: Path, before: Mapping[str, str], limit: 
         if decision.scope_role is not None:
             value.update(scope_role=decision.scope_role, build_output_root=decision.root)
         values.append(value)
-        if len(values) >= limit:
+        if limit is not None and len(values) >= limit:
             break
     return values
 
@@ -511,7 +558,7 @@ def _probe_cache(unit: UnitContext, recipe_identity: str,
         "recipe_identity": recipe_identity,
         "build_execution_capture": capture_mode,
         "limits": {key: unit.job.config.settings[key] for key in
-                   ("command_timeout_seconds", "output_bytes", "artifact_count_limit")},
+                   ("command_timeout_seconds", "output_bytes")},
         "applicability": dict(applicability or {}),
         "build_outputs": (getattr(unit.job.config, "build_outputs", None) or BuildOutputPolicy()).identity,
     })).hexdigest()
@@ -557,8 +604,10 @@ def _probe_one(unit: UnitContext, entry: Mapping[str, Any], executor_factory=Non
                         "terminal_status": "SUCCEEDED", "probe_disposition": "REUSED",
                         "checkpoint_reused": True, "commands": [], "gaps": [],
                         "attempt_number": 0}
-    root = (unit.job.run_root / "data" / "build" / "probes" / build_unit_id / "attempts" /
-            unit.job.attempt_id / f"probe-{attempt_number:03d}")
+    root = (
+        unit.job.output_dir(PROBE_WORKSPACES, instance=sanitize_instance_slug(build_unit_id))
+        / f"probe-{attempt_number:03d}"
+    )
     workspace = root / "workspace"
     workspace_adaptations = _copy_source(unit, action, workspace)
     created_build_dir = ensure_declared_build_dir(workspace, recipe)
@@ -566,7 +615,7 @@ def _probe_one(unit: UnitContext, entry: Mapping[str, Any], executor_factory=Non
         workspace_adaptations.append(
             f"created the recipe's declared build_dir {created_build_dir} in the run-owned workspace")
     base["workspace_adaptations"] = workspace_adaptations
-    before = _snapshot(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+    before = _snapshot(workspace)
     # The pre-build hashes double as the capture's snapshot: unchanged files are never rehashed.
     snapshot_files = {}
     for relative, digest in before.items():
@@ -667,7 +716,7 @@ def _probe_one(unit: UnitContext, entry: Mapping[str, Any], executor_factory=Non
     dispositions, build_output_gaps = _classify_probe_outputs(
         unit, workspace, before, recipe, str(action["family"]), str(action.get("build_system") or ""),
         bookkeeping)
-    artifacts = _outputs(unit.job.run_root, workspace, before, int(unit.job.config.settings["artifact_count_limit"]),
+    artifacts = _outputs(unit.job.run_root, workspace, before, None,
                          bookkeeping, dispositions=dispositions)
     output_gaps = _validate_expected_outputs(workspace, recipe, created_build_dir)
     gaps.extend(output_gaps)
@@ -1036,10 +1085,14 @@ def _execute_native_probe_with_repairs(
     action = dict(entry["action"])
     build_unit_id = str(action["build_unit_id"])
     dispatch = _prepared_dispatch(unit, entry)
+    plan_handoff = accepted_handoff(unit.job.run_root, "job_target_analysis_plan")
+    if plan_handoff is None:
+        raise ValueError("accepted job_target_analysis_plan handoff is required")
+    plan_handoff_sha = plan_handoff.sha256
     try:
         first_receipt = _execute_one(
             unit, dispatch, {}, executor_factory,
-            input_handoff_sha256=unit.job.upstream_handoffs["job_target_analysis_plan"])
+            input_handoff_sha256=plan_handoff_sha)
     except (OSError, ValueError, RuntimeError) as error:
         atomic_json(unit.unit_root / build_unit_id / "failure.json", {
             "gaps": [producer_gap("producer_failed", str(error), scope_id=build_unit_id)],
@@ -1243,15 +1296,15 @@ def _execute_native_probe_with_repairs(
             }
             candidate_dispatch = _prepared_dispatch(unit, candidate_entry)
             probe_attempt_root = (
-                unit.job.run_root / "data" / "build" / "probes" / "units"
-                / build_unit_id / "attempts" / unit.job.attempt_id
+                unit.job.output_dir(PROBE_WORKSPACES, instance=sanitize_instance_slug(build_unit_id))
+                / f"probes-{unit.job.attempt_id}"
             )
             if probe_attempt_root.exists():
                 shutil.rmtree(probe_attempt_root)
             probe_executing = True
             last_receipt = _execute_one(
                 unit, candidate_dispatch, {}, executor_factory,
-                input_handoff_sha256=unit.job.upstream_handoffs["job_target_analysis_plan"])
+                input_handoff_sha256=plan_handoff_sha)
             probe_executing = False
             executed_entry = candidate_entry
             proposal_record["terminal_status"] = last_receipt["terminal_status"]
@@ -1410,15 +1463,34 @@ def _execute_native_probe_with_repairs(
 
 
 def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapping[str, Any]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, "job_project_build")
-    handoff = accepted.handoff
-    artifact = handoff["outputs"]["acceptance.publish_handoff"]["artifact"]
-    path = (run_root / str(artifact.get("path", ""))).resolve()
-    if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
-        raise ValueError("project-build artifact path is invalid")
-    if file_sha256(path) != artifact["sha256"]:
-        raise ValueError("project-build artifact identity changed")
+    accepted = accepted_handoff(run_root, "job_project_build")
+    if accepted is None:
+        raise ValueError("job_project_build has no accepted handoff")
+    resolved = resolve_artifact_inputs(run_root, PROJECT_BUILD_DISPATCH)
+    path: Path | None = None
+    artifact_sha: str | None = None
+    if resolved:
+        candidates = sorted(
+            candidate
+            for artifact_dir in resolved.values()
+            for candidate in artifact_dir.glob("*.json")
+            if candidate.is_file() and not candidate.is_symlink()
+        )
+        preferred = [c for c in candidates if c.name == "accepted-project-build-dispatch.json"]
+        if preferred or candidates:
+            path = (preferred or candidates)[0].resolve()
+            artifact_sha = file_sha256(path)
+    if path is None:
+        artifact = accepted.get("outputs", {}).get("acceptance.publish_handoff", {}).get("artifact")
+        if not isinstance(artifact, Mapping):
+            raise ValueError("project-build artifact path is invalid")
+        path = (run_root / str(artifact.get("path", ""))).resolve()
+        if run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
+            raise ValueError("project-build artifact path is invalid")
+        artifact_sha = file_sha256(path)
+        if artifact_sha != artifact.get("sha256"):
+            raise ValueError("project-build artifact identity changed")
+    assert artifact_sha is not None
     document = json.loads(path.read_text(encoding="utf-8"))
     if document.get("schema") != SCHEMA:
         raise ValueError("project-build dispatch schema is unsupported")
@@ -1434,8 +1506,9 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
         from appsec_review.jobs.build_topology_artifacts import guard_cache_action
         for dispatch in document.get("build_dispatches", ()):
             guard_cache_action(run_root, dispatch, graph=document["execution_graph"])
-    return {**document, "project_build_handoff_sha256": accepted.sha256,
-            "project_build_artifact_sha256": artifact["sha256"]}
+    handoff_sha = str(accepted.get("attempt_id") or accepted.get("handoff_sha256") or artifact_sha)
+    return {**document, "project_build_handoff_sha256": handoff_sha,
+            "project_build_artifact_sha256": artifact_sha}
 
 
 def _validate_config(context, _result) -> None:
@@ -1924,8 +1997,10 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     image_started = time.monotonic()
                     unit.job.events.write("PROJECT_IMAGE_BUILD_STARTED", unit_id=unit.unit_id,
                                           build_unit_id=action["build_unit_id"], family=family)
-                    logs = unit.unit_root / str(action["build_unit_id"])
-                    logs.mkdir(parents=True, exist_ok=True)
+                    logs = unit.job.output_dir(
+                        IMAGE_BUILD_STREAMS,
+                        instance=sanitize_instance_slug(str(action["build_unit_id"])),
+                    )
                     stream_limit = int(unit.job.config.settings["output_bytes"])
                     prospective_identity = _prospective_base_recipe_identity(
                         unit, action, recipe, resolver, profile)
@@ -2037,8 +2112,10 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                         entry_record["initial_image_error"] = initial_image_error
                     entries.append(entry_record)
                 except (RuntimeError, ValueError, OSError) as exc:
-                    logs = unit.unit_root / str(action["build_unit_id"])
-                    logs.mkdir(parents=True, exist_ok=True)
+                    logs = unit.job.output_dir(
+                        IMAGE_BUILD_STREAMS,
+                        instance=sanitize_instance_slug(str(action["build_unit_id"])),
+                    )
                     stdout = exc.stdout if isinstance(exc, ProjectImageBuildError) else b""
                     stderr = exc.stderr if isinstance(exc, ProjectImageBuildError) else str(exc).encode("utf-8")
                     stream_limit = int(unit.job.config.settings["output_bytes"])
@@ -2256,6 +2333,15 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     "probe_artifact_count": sum(len(item["artifacts"]) for item in receipts),
                     "processing_decisions": processing_decisions,
                     "gaps": scoped_gaps([*gaps, *processing_gaps], unit.unit_id)}
+        unit.job.write_json(
+            PROJECT_TOPOLOGY_REFINEMENT_INPUTS,
+            "topology-refinement-inputs.json",
+            {
+                "schema": "appsec-review/build-topology-refinement/1",
+                "source_fingerprint": unit.job.source_fingerprint,
+                "execution_actions": execution_actions,
+            },
+        )
         artifact = _artifact(unit, "accepted-project-build-dispatch.json", document)
         return {"artifact": artifact, "probe_count": len(receipts),
                 "probe_reused_count": sum(item.get("probe_disposition") == "REUSED" for item in receipts),
@@ -2281,11 +2367,8 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
     terminal = tuple([*(f"static_dispatch.{lane}" for lane in STATIC_LANES),
                       *(f"build_dispatch.{family}" for family in BUILD_FAMILIES)])
     units.append(Unit("acceptance.publish_handoff", typed(publish), terminal))
-    source_files = (Path(__file__), Path(__file__).with_name("repair.py"),
-                    Path(__file__).parents[2] / "container_runtime" / "build_executor.py",
-                    Path(__file__).parents[2] / "container_runtime" / "project_images.py")
     implementation = None
     return Job("job_project_build", "project_build", UnitExecutor(tuple(units)).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA, implementation_identity=implementation,
                validation_identity=None, units=tuple(units),
-               datasets=DATASETS, contract=CONTRACT, strict_gaps=True)
+               produces=PRODUCES, consumes=CONSUMES, strict_gaps=True)

@@ -47,10 +47,10 @@ def evidence_relations(run_root: Path, review: Mapping[str, Any], finding: Mappi
 
 
 def retrieval_core(run_root: Path, review: Mapping[str, Any]) -> Any:
-    from appsec_review.jobs.bound_artifacts import source_context_core
-    handoff = read_bound_json(run_root, review["inputs"]["job_handoff"])
-    scope = read_bound_json(run_root, handoff["outputs"]["scope.accept_manifest"]["artifact"])
-    return source_context_core(run_root, {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]})
+    from appsec_review.jobs.accepted_review import open_source_context_core, read_job_outputs
+    outputs = read_job_outputs(run_root, review["inputs"]["job_handoff"])
+    scope = read_bound_json(run_root, outputs["scope.accept_manifest"]["artifact"])
+    return open_source_context_core(run_root, {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]})
 
 
 def optional_builds(run_root: Path) -> AcceptedBuilds:

@@ -25,7 +25,8 @@ from appsec_review.review.slicing.contract import SLICE_RULE
 from appsec_review.review.units import RANK_RULE
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
-from tests.review.test_packages_dataflow_bound import dataflow  # noqa: F401  (module-scoped fixture)
+from tests.review.test_packages_dataflow_bound import dataflow
+_IMPORTED_FIXTURES = (dataflow,)
 
 JOB = "job_inference_security_review"
 RUN_ID = "2026-10-12-0001"
@@ -284,9 +285,15 @@ def test_mixed_dispositions_counts_ratios_and_breakdowns(tmp_path: Path) -> None
     assert section["accounting_complete"] is False            # one blocked lead stays unresolved
     assert set(section["sources"]) == {"job_handoff", "review_handoff", "lead_packages", "lead_package_manifest",
                                        "lane_document", "claim_ledger_receipt", "claim_projection"}
+    from appsec_review.indexing.store import accepted_handoff
     run_root = tmp_path / "runs" / RUN_ID
-    for source in section["sources"].values():
-        assert file_sha256(run_root / source["path"]) == source["sha256"]
+    for name, source in section["sources"].items():
+        if name == "job_handoff":
+            accepted = accepted_handoff(run_root, JOB)
+            assert accepted is not None and source == {"path": accepted.path, "sha256": accepted.sha256}
+            assert (run_root / source["path"]).is_file()
+        else:
+            assert file_sha256(run_root / source["path"]) == source["sha256"]
 
 
 def test_complete_accounting_and_no_proposal_is_its_own_bucket(tmp_path: Path) -> None:
@@ -448,12 +455,12 @@ def test_a_real_assembled_manifest_passes_the_triage_reader(tmp_path: Path, data
 
 def test_tampered_handoff_bound_lane_document_is_unavailable(tmp_path: Path) -> None:
     run_root = build_run(tmp_path, mixed())
-    path = next(run_root.rglob("lane.json"))
+    path = run_root / ATTEMPT / "steps" / "lead_review" / "tasks" / "teams" / "lane.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     document["proposals"] = {}
     path.write_bytes(canonical_json(document))
-    # the lane document is a handoff-bound output, so the accepted handoff's integrity check rejects it first
-    _assert_unavailable(triage_reduction_metrics(run_root), "review_handoff_unavailable")
+    # the lane document is a bound output verified when loading the lane stage
+    _assert_unavailable(triage_reduction_metrics(run_root), "lane_document_unavailable")
 
 
 def test_run_metrics_carry_the_section_under_schema_7(tmp_path: Path) -> None:

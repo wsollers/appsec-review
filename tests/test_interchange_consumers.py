@@ -87,7 +87,7 @@ def test_safe_projection_keeps_only_validated_common_reference_paths():
     assert "hidden" not in json.dumps(safe) and "secret-native-bytes" not in json.dumps(safe)
     assert set(safe) == {"common", "nested"}
     bad = deepcopy(common)
-    bad["evidence_refs"][0]["artifact"]["path"] = "data/configuration/resolved.json"
+    bad["evidence_refs"][0]["artifact"]["path"] = "logs/pipeline.jsonl"
     with pytest.raises(ValueError, match="namespace"):
         RetrievalCore._safe_payload({"common": bad})
     bad = deepcopy(common)
@@ -126,52 +126,34 @@ def test_common_metadata_round_trips_indexing_without_weakening_arbitrary_payloa
     assert "do-not-copy" not in json.dumps(item) and "hidden" not in json.dumps(item)
 
 
-GENERIC_READERS = (
-    ("indexing.store", "accepted_handoff"),
-    ("jobs.job_change_context_analysis.job", "_accepted_handoff"),
-    ("jobs.job_tree_sitter_ast.job", "_accepted_handoff"),
-    ("jobs.job_profile_data.job", "_accepted_handoff"),
-    ("jobs.job_dependency_intelligence.job", "_accepted_job"),
-    ("jobs.job_source_history_analysis.job", "_accepted_handoff"),
-    ("jobs.job_review_prioritization.inputs", "accepted_handoff"),
-    ("jobs.job_test_coverage.job", "_accepted_handoff"),
-)
+def test_operational_consumers_accept_completed_instances_and_ignore_unaccepted_attempts(tmp_path):
+    from appsec_review.indexing.store import accepted_handoff
+    from appsec_review.runtime.artifacts import Artifact, completed_instances, resolve_artifact_inputs
 
-
-def _publish(root: Path, job: str = JOB):
-    path = root / "data" / "jobs" / job / "attempts" / ATTEMPT / "handoff.json"
-    write_fixture_handoff(root, path, {"job_id": job, "outputs": {}, "source_fingerprint": SNAPSHOT})
-    _point(root, path, job)
-    return path
-
-
-def _point(root, path, job):
-    (root / "data" / "jobs" / job / "latest.json").write_text(json.dumps({
-        "handoff_path": path.relative_to(root).as_posix(), "handoff_sha256": file_sha256(path)}), encoding="utf-8")
-
-
-@pytest.mark.parametrize(("module", "name"), GENERIC_READERS)
-def test_operational_consumers_accept_real_v2_and_reject_v1_forged_identity_and_input_hash(tmp_path, module, name):
     root = tmp_path / "2026-10-28-0001"
-    path = _publish(root)
-    reader = getattr(importlib.import_module("appsec_review." + module), name)
-    options = {"required": True} if module == "jobs.job_change_context_analysis.job" else {}
-    original = json.loads(path.read_bytes())
-    assert reader(root, JOB, **options) is not None
-    for update in ({"schema": "appsec-review/job-handoff/1"}, {"run_id": "other-run"},
-                   {"job_id": "job_other"}, {"input_set_sha256": "0" * 64},
-                   {"status": "REJECTED"}, {"coverage": {"disposition": "clean"}}):
-        path.write_text(json.dumps({**original, **update}), encoding="utf-8")
-        _point(root, path, JOB)
-        historical = path.read_bytes()
-        with pytest.raises(ValueError):
-            reader(root, JOB, **options)
-        assert path.read_bytes() == historical
-    path.write_text(json.dumps(original), encoding="utf-8")
-    _point(root, path, JOB)
-    path.write_bytes(path.read_bytes() + b" ")
-    with pytest.raises(ValueError):
-        reader(root, JOB, **options)
+    artifact = Artifact(job=JOB, name="static_tool_observations", pattern="*.sqlite", kind="sqlite", optional=True)
+    out_file = root / "jobs" / JOB / "default" / ATTEMPT / "out" / artifact.name / "semgrep.sqlite"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_bytes(b"SQLite format 3\x00")
+    staging = root / "jobs" / JOB / "default" / ATTEMPT / "fixture.json"
+    write_fixture_handoff(root, staging, {"job_id": JOB, "outputs": {}, "source_fingerprint": SNAPSHOT})
+
+    accepted = accepted_handoff(root, JOB)
+    assert accepted is not None and accepted.job_id == JOB
+    assert len(completed_instances(root, JOB)) == 1
+    resolved = resolve_artifact_inputs(root, artifact)
+    assert len(resolved) == 1 and resolved[0].path.name == "semgrep.sqlite"
+
+    status_path = root / "jobs" / JOB / "default" / ATTEMPT / "status.json"
+    original = json.loads(status_path.read_text(encoding="utf-8"))
+    for bad_status in ("FAILED", "REJECTED", "RUNNING"):
+        atomic_json(status_path, {**original, "terminal_status": bad_status})
+        assert completed_instances(root, JOB) == []
+        assert accepted_handoff(root, JOB) is None
+        assert resolve_artifact_inputs(root, artifact) == []
+
+    atomic_json(status_path, original)
+    assert accepted_handoff(root, JOB) is not None
 
 
 def _query_core(tmp_path, payloads):

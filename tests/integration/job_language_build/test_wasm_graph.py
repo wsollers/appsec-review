@@ -44,9 +44,9 @@ class RustWasmRecipeModel:
                 "configure_commands": [],
                 "build_commands": [["cargo", "build", "--target", "wasm32-unknown-unknown", "--release"]],
                 "expected_outputs": [f"{root}/target/wasm32-unknown-unknown/release/demo.wasm"],
-                "network_required": True, "reason": "bounded Rust WebAssembly fixture",
+                "network_required": False, "reason": "bounded Rust WebAssembly fixture",
             })
-        return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [],
+        return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "hints": [], "abstentions": [], "component_proposals": [],
                             "build_recipes": recipes})
 
 
@@ -115,16 +115,18 @@ def test_wasm_checkpoint_tamper_is_framework_failure(tmp_path: Path) -> None:
     GraphRunner(config, [build_language(executor_factory=lambda unit, profile: WasmExecutor([]))]).run(
         target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     receipt = load_accepted_language_build(config.runtime.runs_dir / run_id)["receipts"][0]
-    latest = config.runtime.runs_dir / run_id / "data" / "jobs" / "job_language_build" / "latest.json"
-    accepted_pointer = latest.read_bytes()
-    artifact = config.runtime.runs_dir / run_id / receipt["artifacts"][0]["path"]
+    from appsec_review.runtime.artifacts import resolve_current_attempt, unseal_tree
+    run_root = config.runtime.runs_dir / run_id
+    accepted_attempt = resolve_current_attempt(run_root, "job_language_build", "default")
+    artifact = run_root / receipt["artifacts"][0]["path"]
+    unseal_tree(artifact.parent)
     artifact.write_bytes(b"tampered")
     from appsec_review.jobs.build_workspace import ReconstructionMiss
     with pytest.raises(ReconstructionMiss, match="retained file is missing or changed"):
         GraphRunner(config, [build_language(executor_factory=lambda unit, profile: WasmExecutor([]))]).run(
             target_root=target, source_fingerprint=fingerprint, run_id=run_id,
             force_from="job_language_build")
-    assert latest.read_bytes() == accepted_pointer
+    assert resolve_current_attempt(run_root, "job_language_build", "default") == accepted_attempt
 
 
 def test_wasm_sibling_failure_isolated(tmp_path: Path) -> None:
@@ -142,15 +144,17 @@ def test_wasm_sibling_failure_isolated(tmp_path: Path) -> None:
     assert outcome["status"] == "COMPLETED_WITH_GAPS"
     assert {item["root"]: item["terminal_status"] for item in receipts} == {
         "crate": "SUCCEEDED", "sibling": "FAILED"}
-    from appsec_review.runtime.handoff import verify_handoff_integrity
+    from appsec_review.runtime.artifacts import resolve_current_attempt
     run_root = config.runtime.runs_dir / run_id
-    latest = json.loads((run_root / "data" / "jobs" / "job_language_build" / "latest.json").read_text())
-    first_handoff = json.loads((run_root / latest["handoff_path"]).read_text())
+    first_attempt = resolve_current_attempt(run_root, "job_language_build", "default")
+    assert first_attempt is not None
+    first_result_bytes = (first_attempt / "result.json").read_bytes()
     first_by_root = {item["root"]: item for item in receipts}
     GraphRunner(config, [build_language(executor_factory=lambda unit, profile: WasmExecutor([]))]).run(
         target_root=target, source_fingerprint=fingerprint, run_id=run_id,
         force_from="job_language_build")
-    verify_handoff_integrity(run_root, first_handoff)
+    assert (first_attempt / "result.json").read_bytes() == first_result_bytes
+    assert resolve_current_attempt(run_root, "job_language_build", "default") != first_attempt
     resumed = load_accepted_language_build(run_root)["receipts"]
     second_by_root = {item["root"]: item for item in resumed}
     assert second_by_root["crate"]["checkpoint_reused"] is True

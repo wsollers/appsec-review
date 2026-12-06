@@ -45,17 +45,17 @@ class ComposerRecipeModel:
                 "expected_outputs": [f"{root}/vendor/autoload.php", f"{root}/build"],
                 "network_required": True, "reason": "lockfile-bound Composer fixture",
             })
-        return ModelResult({"schema": PROPOSAL_SCHEMA, "component_proposals": [],
+        return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "hints": [], "abstentions": [], "component_proposals": [],
                             "build_recipes": recipes})
 
 
 class ImageResolver:
-    def __init__(self, target: Path):
-        self.target = target
+    def __init__(self, target: Path, releases=None):
+        self.target, self.releases = target, releases
 
     def resolve(self, recipe, profile):
         hashes = dependency_hashes(self.target, recipe)
-        identity = project_recipe_identity(recipe, profile, hashes)
+        identity = project_recipe_identity(recipe, profile, hashes, releases=self.releases)
         return ProjectImage("appsec-review/project-build-image/1", identity, profile.name,
             profile.image_id, "derived-php:local", "sha256:" + "d" * 64, "f" * 64,
             True, False, hashes), b"image", b""
@@ -118,7 +118,7 @@ def _accepted(config, target, calls):
         build_plan(infer=ComposerRecipeModel().complete)]).run(
             target_root=target, source_fingerprint=fingerprint)
     GraphRunner(config, [build_projects(executor_factory=lambda unit, profile: capturing_fake(profile, ComposerExecutor(calls)),
-        image_resolver_factory=lambda unit: ImageResolver(target))]).run(
+        image_resolver_factory=lambda unit: ImageResolver(target, config.review_policy.releases))]).run(
             target_root=target, source_fingerprint=fingerprint, run_id=upstream["run_id"])
     return upstream["run_id"], fingerprint
 

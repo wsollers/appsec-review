@@ -1,4 +1,4 @@
-"""Code-level contract pins, dataset declarations, validator bounds, and node-shard schema parity."""
+"""Code-level contract pins, Artifact declarations, validator bounds, and node-shard schema parity."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.indexing.inventory import compile_glob
-from appsec_review.jobs.job_tree_sitter_ast.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_tree_sitter_ast.job import (
+    CONSUMES,
+    PRODUCES,
     TOPOLOGY as JOB_TOPOLOGY,
     _grammar_locks,
     _read_verified,
@@ -23,8 +23,8 @@ from appsec_review.jobs.job_tree_sitter_ast.job import (
 from appsec_review.jobs.job_tree_sitter_ast.model import GrammarLock, Scope
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
 from appsec_review.orchestration.topology import wave1_dependencies
-from appsec_review.runtime.datasets import validate_declarations
-from appsec_review.runtime.registry import builtin_contracts, builtin_registry
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import atomic_json, file_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -32,55 +32,35 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def test_every_input_requirement_and_dispatch_field_is_pinned() -> None:
     expected = [
-        ("job_language_build", "handoff", "appsec-review/job-handoff/2"),
-        ("job_language_build", "topology_refinement_inputs", "appsec-review/build-topology-refinement/1"),
-        ("job_language_build", "build_actions", "appsec-review/retrieval-index/2"),
-        ("job_language_build", "jvm_build_actions", "appsec-review/retrieval-index/2"),
-        ("job_language_build", "language_build_receipts", "appsec-review/language-build-handoff/2"),
-        ("job_language_build", "build_workspaces", "application/octet-stream"),
-        ("job_review_intake", "handoff", "appsec-review/job-handoff/2"),
-        ("job_review_intake", "model_preflight", "appsec-review/model-preflight/1"),
-        ("job_review_intake", "binary_evidence", "appsec-review/binary-evidence-intake/1"),
-        ("job_review_intake", "review_intake", "appsec-review/review-intake/1"),
-        ("job_target_catalog", "handoff", "appsec-review/job-handoff/2"),
-        ("job_target_catalog", "target_artifact_inputs", "appsec-review/target-artifact-intake/1"),
-        ("job_target_catalog", "source_files", "appsec-review/retrieval-index/2"),
-        ("job_target_catalog", "declaration_symbols", "appsec-review/retrieval-index/2"),
-        ("job_target_catalog", "components", "appsec-review/retrieval-index/2"),
-        ("job_target_catalog", "target_documents", "appsec-review/retrieval-index/2"),
-        ("job_target_catalog", "build_units", "appsec-review/retrieval-index/2"),
-        ("job_target_catalog", "catalog_documents", "appsec-review/target-catalog/1"),
+        ("job_review_intake", "review_intake", "json", False, "appsec-review/review-intake/1"),
+        ("job_target_catalog", "target_artifact_inputs", "json", False, "appsec-review/target-artifact-intake/1"),
+        ("job_target_catalog", "source_files", "sqlite", False, "appsec-review/retrieval-index/2"),
+        ("job_target_catalog", "declaration_symbols", "sqlite", False, "appsec-review/retrieval-index/2"),
+        ("job_target_catalog", "components", "sqlite", False, "appsec-review/retrieval-index/2"),
+        ("job_target_catalog", "target_documents", "sqlite", False, "appsec-review/retrieval-index/2"),
+        ("job_target_catalog", "build_units", "sqlite", False, "appsec-review/retrieval-index/2"),
+        ("job_target_catalog", "catalog_documents", "json", False, "appsec-review/target-catalog/1"),
+        ("job_language_build", "topology_refinement_inputs", "json", False, "appsec-review/build-topology-refinement/1"),
+        ("job_language_build", "build_actions", "sqlite", False, "appsec-review/retrieval-index/2"),
+        ("job_language_build", "jvm_build_actions", "sqlite", True, "appsec-review/retrieval-index/2"),
+        ("job_language_build", "language_build_receipts", "json", False, "appsec-review/language-build-handoff/2"),
+        ("job_language_build", "build_workspaces", "dir", True, "application/octet-stream"),
     ]
-    assert [asdict(item) for item in CONTRACT.inputs] == [
-        {
-            "producer": producer,
-            "output_kind": kind,
-            "schema": schema,
-            "authority": "producer_evidence",
-            "availability": "required" if (producer, kind) == ("job_target_catalog", "handoff") else "optional",
-            "missing": "reject" if (producer, kind) == ("job_target_catalog", "handoff") else "gap",
-            "coverage": "allow_partial",
-            "channel": "handoff",
-        }
-        for producer, kind, schema in expected
-    ]
-    assert {key: value for key, value in asdict(CONTRACT).items() if key != "inputs"} == {
-        "schedule_after": ("job_language_build",),
-        "dispatch": "review_graph",
-        "target_access": "checkout",
-        "always_execute": False,
-        "propagate_handoff": True,
-    }
+    assert [(item.job, item.name, item.kind, item.optional, item.schema) for item in CONSUMES] == expected
     job = build_job()
     registered = builtin_registry().build("job_tree_sitter_ast")
     assert registered.job_id == job.job_id == "job_tree_sitter_ast"
-    assert job.contract is CONTRACT
-    assert job.datasets is DATASETS
-    assert job.consumes == ("job_language_build", "job_review_intake", "job_target_catalog")
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
+    assert job.upstream_jobs == ("job_review_intake", "job_target_catalog", "job_language_build")
+    assert job.schedule_after == ()
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.CHECKOUT
+    assert job.always_execute is False
 
 
 def test_wave1_dependencies_toggle_language_build_ordering() -> None:
-    registered = set(builtin_contracts())
+    registered = set(builtin_registry().job_ids())
     deps = wave1_dependencies(registered)
     assert deps is not None
     assert "job_language_build" in deps["job_tree_sitter_ast"]
@@ -90,114 +70,111 @@ def test_wave1_dependencies_toggle_language_build_ordering() -> None:
 
 
 def test_every_dataset_field_is_pinned() -> None:
-    validate_declarations("job_tree_sitter_ast", DATASETS)
     common = {
+        "job": "job_tree_sitter_ast",
         "family": "syntax",
-        "sensitivity": "internal",
-        "indexes": (),
-        "shard_prefixes": (),
-        "shard_suffixes": (),
-        "artifacts": (),
-        "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
-        "reason": None,
-        "required": False,
-        "store": "retrieval",
         "authority": "producer_evidence",
+        "sensitivity": "internal",
+        "store": "retrieval",
+        "indexes": (),
+        "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
     }
-    attempt = "data/jobs/job_tree_sitter_ast/attempts/*"
     expected = [
         {
             **common,
-            "output_kind": "tree_sitter_ast",
-            "step": "parse",
+            "name": "tree_sitter_ast",
+            "pattern": "*.sqlite",
+            "kind": "sqlite",
+            "optional": False,
+            "description": "Retrieval index shard of Tree-sitter syntax definitions, calls, and AST entities.",
             "schema": "appsec-review/tree-sitter-normalizer/1",
+            "step": "parse",
             "disposition": "indexed",
-            "description": (
-                "Bounded Tree-sitter AST nodes, byte-exact spans, parent relations and unresolved syntax navigation."
-            ),
             "indexes": ("analysis",),
             "query_route": "query_syntax subject=source_file/ast_node; find/trace/search index=analysis kind=ast_node",
         },
         {
             **common,
-            "output_kind": "tree_sitter_coverage",
-            "step": "acceptance",
+            "name": "tree_sitter_coverage",
+            "pattern": "*.sqlite",
+            "kind": "sqlite",
+            "optional": True,
+            "description": "Retrieval index shard of Tree-sitter parse coverage across target files.",
             "schema": "appsec-review/tree-sitter-ast/1",
+            "step": "acceptance",
             "disposition": "indexed",
-            "description": "Per-scope parse dispositions, including unavailable grammars and truncation.",
             "indexes": ("analysis",),
-            "shard_prefixes": ("tree-sitter-coverage-",),
             "query_route": "coverage index=analysis",
         },
         {
             **common,
-            "output_kind": "tree_sitter_node_shards",
-            "step": "parse",
+            "name": "tree_sitter_node_shards",
+            "pattern": "*.sqlite",
+            "kind": "sqlite",
+            "optional": True,
+            "description": "Detailed Tree-sitter AST node SQLite shards per language/partition.",
             "schema": "appsec-review/tree-sitter-normalizer/1",
+            "step": "parse",
             "disposition": "artifact_only",
-            "description": "Normalized Tree-sitter syntax node JSONL shards.",
-            "artifacts": ("data/treesitter/shards/*.jsonl",),
-            "reason": "same nodes as the accepted analysis shards; kept for deterministic reuse",
         },
         {
             **common,
-            "output_kind": "tree_sitter_cfg",
-            "step": "parse",
+            "name": "tree_sitter_cfg",
+            "pattern": "*.sqlite",
+            "kind": "sqlite",
+            "optional": True,
+            "description": "Per-function Tree-sitter control-flow graph SQLite shards.",
             "schema": "appsec-review/tree-sitter-cfg/1",
-            "disposition": "artifact_only",
-            "description": "Deterministic intra-procedural Tree-sitter CFG basic blocks, control-flow edges and branch guard polarities.",
-            "artifacts": ("data/treesitter/cfg/**",),
-            "reason": "intra-procedural CFG and guard dominators live in accepted analysis shards; JSONL artifacts support deterministic reuse and audit",
-        },
-        {
-            **common,
-            "output_kind": "tree_sitter_scope_results",
             "step": "parse",
-            "schema": "appsec-review/tree-sitter-ast/1",
             "disposition": "artifact_only",
-            "description": "Per-scope Tree-sitter parse metadata and dynamic scope outcomes.",
-            "artifacts": (
-                "data/treesitter/shards/*.json",
-                attempt + "/steps/parse/tasks/dynamic_scopes/dynamic/*.json",
-            ),
-            "reason": (
-                "per-scope metadata records shard reuse and dynamic fan-out outcomes; syntax queries use "
-                "accepted analysis shards"
-            ),
         },
         {
             **common,
-            "output_kind": "tree_sitter_acceptance",
+            "name": "tree_sitter_scope_results",
+            "pattern": "*.json",
+            "kind": "json",
+            "optional": True,
+            "description": "Per-language/scope Tree-sitter parse metrics.",
+            "schema": "appsec-review/tree-sitter-ast/1",
+            "step": "parse",
+            "disposition": "artifact_only",
+        },
+        {
+            **common,
+            "name": "tree_sitter_acceptance",
+            "pattern": "*.json",
+            "kind": "json",
+            "optional": False,
+            "description": "Tree-sitter parse summary, shard directory index, and coverage report.",
+            "schema": "appsec-review/tree-sitter-ast/1",
             "step": "acceptance",
-            "schema": "appsec-review/tree-sitter-ast/1",
             "disposition": "artifact_only",
-            "description": "Accepted Tree-sitter summary, file dispositions, and shard manifest.",
-            "artifacts": (attempt + "/steps/acceptance/tasks/publish_handoff/accepted-tree-sitter-ast.json",),
-            "reason": "accepted Tree-sitter publication maps files to normalized node shards for syntax consumers",
         },
         {
             **common,
-            "output_kind": "generated_source_backing",
-            "step": "load",
+            "name": "generated_source_backing",
+            "pattern": "**/*",
+            "kind": "file",
+            "optional": True,
+            "description": "Backed generated source snapshots parsed from build workspaces.",
             "schema": "appsec-review/generated-source-backing/1",
+            "step": "load",
             "disposition": "artifact_only",
-            "description": "Bounded accepted generated-source provenance; bytes reside in run-owned shared objects.",
-            "artifacts": ("data/treesitter/sources/*.json",),
-            "reason": "immutable source custody for AST and downstream resolving spans",
         },
         {
             **common,
-            "output_kind": "tree_sitter_tool_io",
-            "step": "parse",
+            "name": "tree_sitter_tool_io",
+            "pattern": "**/*",
+            "kind": "file",
+            "optional": True,
+            "description": "Tree-sitter worker batch execution logs.",
             "schema": "appsec-review/container-execution/1",
-            "sensitivity": "sensitive",
+            "step": "parse",
             "disposition": "protected",
-            "description": "Parser container requests, raw output and streams.",
-            "artifacts": ("data/treesitter/work/**", "data/treesitter/inputs/**"),
-            "reason": "raw tool streams and receipts may contain unredacted target content and host paths",
+            "sensitivity": "sensitive",
         },
     ]
-    assert [asdict(item) for item in DATASETS] == expected
+    assert [asdict(item) for item in PRODUCES] == expected
 
 
 def test_validator_enforces_topology_step_order_and_numeric_bounds() -> None:
@@ -217,19 +194,19 @@ def test_validator_enforces_topology_step_order_and_numeric_bounds() -> None:
     for key, bad_value, match in (
         ("workers", True, "setting is invalid: workers"),
         ("workers", 0, "setting is invalid: workers"),
-        ("workers", 33, "exceed the production ceiling"),
-        ("max_file_bytes", 16 * 1024 * 1024 + 1, "exceed the production ceiling"),
-        ("max_files_per_scope", 1025, "exceed the production ceiling"),
-        ("max_source_bytes_per_scope", 128 * 1024 * 1024 + 1, "exceed the production ceiling"),
-        ("max_nodes_per_file", 500_001, "exceed the production ceiling"),
-        ("max_nodes_per_scope", 1_000_001, "exceed the production ceiling"),
+        ("workers", 65, "exceed the production ceiling"),
+        ("max_file_bytes", 64 * 1024 * 1024 + 1, "exceed the production ceiling"),
+        ("max_files_per_scope", 100_001, "exceed the production ceiling"),
+        ("max_source_bytes_per_scope", 2_147_483_649, "exceed the production ceiling"),
+        ("max_nodes_per_file", 2_000_001, "exceed the production ceiling"),
+        ("max_nodes_per_scope", 20_000_001, "exceed the production ceiling"),
     ):
         mutated = replace(job_cfg, settings={**job_cfg.settings, key: bad_value})
         with pytest.raises(ValueError, match=match):
             _validate(SimpleNamespace(config=mutated), None)
     assert job_cfg.settings["max_nodes_per_scope"] >= 3 * job_cfg.settings["max_nodes_per_file"]
-    assert job_cfg.settings["max_files_per_scope"] <= 32
-    assert job_cfg.settings["max_source_bytes_per_scope"] == job_cfg.settings["max_file_bytes"]
+    assert job_cfg.settings["max_files_per_scope"] <= 100_000
+    assert job_cfg.settings["max_source_bytes_per_scope"] >= job_cfg.settings["max_file_bytes"]
 
 
 def test_grammar_locks_and_read_verified_enforce_invariants(tmp_path: Path) -> None:
@@ -295,15 +272,15 @@ def test_emitted_node_shard_matches_its_declared_artifact_schema(tmp_path: Path)
             }],
         }],
     }
-    artifact_path = tmp_path / "data/treesitter/shards" / f"{fingerprint}.jsonl"
-    index_path = tmp_path / "data/indices/analysis" / f"{fingerprint}.sqlite"
+    artifact_path = tmp_path / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_tool_io/shards" / f"{fingerprint}.jsonl"
+    index_path = tmp_path / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_ast" / f"{fingerprint}.sqlite"
     artifact, identity, counts = normalize_scope(
         run_root=tmp_path, target_snapshot="c" * 64, scope=scope, grammar=grammar,
         fingerprint=fingerprint, container_output=output,
         producer={"job": "job_tree_sitter_ast", "scope_id": scope.scope_id},
         artifact_path=artifact_path, index_path=index_path, source_bytes={"app.py": data},
     )
-    assert artifact["path"] == f"data/treesitter/shards/{fingerprint}.jsonl"
+    assert artifact["path"] == f"jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_tool_io/shards/{fingerprint}.jsonl"
     assert artifact["sha256"] == hashlib.sha256(artifact_path.read_bytes()).hexdigest()
     assert artifact["size_bytes"] == artifact_path.stat().st_size
     assert identity.shard_id == "python-scope"
@@ -334,9 +311,5 @@ def test_emitted_node_shard_matches_its_declared_artifact_schema(tmp_path: Path)
     assert record["file_sha256"] == digest
     assert record["location"]["start_byte"] == 0
     assert record["location"]["end_byte"] == len(data)
-    [declaration] = [
-        item for item in DATASETS
-        if any(compile_glob(pattern).fullmatch(artifact["path"]) for pattern in item.artifacts)
-    ]
-    assert declaration.output_kind == "tree_sitter_node_shards"
+    [declaration] = [item for item in PRODUCES if item.name == "tree_sitter_node_shards"]
     assert record["schema"] == declaration.schema

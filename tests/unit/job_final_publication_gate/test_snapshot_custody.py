@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
 from appsec_review.jobs.accepted_review import REVIEW_JOB, load_accepted_review
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_final_publication_gate import job, verify
-from appsec_review.jobs.job_inference_security_review.datasets import DATASETS as REVIEW_DATASETS
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.observability import EventLog
 from appsec_review.review.models import IntegrityError
@@ -33,19 +33,27 @@ def _put(root, path, document):
 def gate_case(tmp_path):
     case = review_fixture(tmp_path)
     built = job.build_job(repository_root=ROOT)
-    attempt = case.root / "data" / "jobs" / GATE / "attempts" / "attempt_0001"
+    attempt = case.root / "jobs" / GATE / "default" / "attempt_0001"
+    attempt.mkdir(parents=True, exist_ok=True)
+
+    def _out_dir(art):
+        d = attempt / "out" / art.name
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
     context = SimpleNamespace(
         run_root=case.root, repository_root=ROOT, config=case.config.job(GATE),
         events=EventLog(attempt / "events.jsonl"), upstream_handoffs={REVIEW_JOB: case.accepted_review.sha256},
-        resolved_config_sha256=None)
+        resolved_config_sha256=None, output_dir=_out_dir)
     outputs = {}
     certificates = []
 
     def run(index):
         callback = built.units[index]
         step, task = callback.unit_id.split(".")
-        unit = UnitContext(context, callback.unit_id, step, task,
-                           attempt / "steps" / step / "tasks" / task, outputs)
+        step_p = attempt / step / task
+        step_p.mkdir(parents=True, exist_ok=True)
+        unit = UnitContext(context, callback.unit_id, step, task, step_p, outputs)
         outputs[callback.unit_id] = callback.handler(unit)
         return outputs[callback.unit_id]
 
@@ -55,15 +63,14 @@ def gate_case(tmp_path):
             result["artifact"] = _put(case.root, attempt / "certificate.json", document)
             result["item_count"] = document["package_counts"]["total"]
             result["package_counts"] = document["package_counts"]
-        # A complete synthetic acceptance envelope; the gate's validator/seal and reader are real.
-        envelope = attempt.parent / f"certificate_{len(certificates) + 1}" / "handoff.json"
+        envelope = case.root / "data" / "fixture-handoffs" / GATE / f"certificate_{len(certificates) + 1}.json"
         write_fixture_handoff(case.root, envelope, {
             "job_id": GATE, "outputs": {"acceptance.publish_handoff": result},
             "target_snapshot": case.snapshot,
             "upstream_handoff_sha256": {REVIEW_JOB: case.accepted_review.sha256}})
-        reference = artifact_ref(case.root, envelope)
-        atomic_json(attempt.parent.parent / "latest.json",
-                    {"handoff_path": reference["path"], "handoff_sha256": reference["sha256"]})
+        bound = accepted_handoff_binding(case.root, GATE)
+        assert bound is not None
+        reference = bound[1]
         certificates.append(reference)
         return reference
 
@@ -91,10 +98,11 @@ def _context_packages(f):
     review = read_bound_json(f.root, review_ref)
     review.update(package_manifest_sha256=assembly.manifest["content_sha256"])
     outputs["publication.publish_handoff"]["artifact"] = _put(f.root, f.root / review_ref["path"], review)
-    (f.root / accepted.handoff["resolving_paths"]["result"]).unlink()
+    if "resolving_paths" in accepted.handoff and (f.root / accepted.handoff["resolving_paths"]["result"]).exists():
+        (f.root / accepted.handoff["resolving_paths"]["result"]).unlink()
     case.accepted_review = case.publish(
         REVIEW_JOB, outputs,
-        datasets=tuple(row for row in REVIEW_DATASETS if row.output_kind in LEGACY_REVIEW_OUTPUTS),
+        datasets=LEGACY_REVIEW_OUTPUTS,
         upstream=accepted.handoff["upstream_handoff_sha256"])
     f.context.upstream_handoffs[REVIEW_JOB] = case.accepted_review.sha256
     return references, manifest_path
@@ -105,14 +113,17 @@ def _publish(f):
         f.run(index)
     f.certify()
     accepted, gate = verify.load_accepted_gate(f.root, f.schemas)
-    assert accepted == accepted_handoff(f.root, GATE)
+    bound = accepted_handoff_binding(f.root, GATE)
+    assert bound is not None and accepted == bound[0]
     return gate
 
 
 def _invalidate_live_inputs(f):
     for producer in (REVIEW_JOB, "job_poc_generation", "job_remediation_planning",
                      "job_remediation_validation", "job_dossier_publication"):
-        atomic_json(f.root / "data" / "jobs" / producer / "latest.json", {"unusable": True})
+        cur = f.root / "jobs" / producer / "default" / "current"
+        if cur.is_symlink() or cur.exists():
+            cur.unlink()
     f.case.config.source_path.write_text("invalid live configuration", encoding="utf-8")
 
 

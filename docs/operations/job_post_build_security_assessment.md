@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_post_build_security_assessment"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # post_build_security_assessment
@@ -18,7 +18,7 @@ binary is exploitable or the source is secure. Unknown, unsupported and family-i
 are not passes; model validation labels remain observations rather than final security findings.
 
 <!-- generated:begin job=job_post_build_security_assessment -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 post_build_security_assessment
@@ -30,52 +30,46 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `deterministic` | `deterministic.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L898) |
-| `index` | `index.native_units` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L898) |
-| `inference` | `inference.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L898) |
-| `inspection` | `inspection.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L898) |
-| `load` | `load.accepted_cpp_build` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L853) |
-| `provenance` | `provenance.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L898) |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1703) |
+| `deterministic` | `deterministic.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1038) |
+| `index` | `index.native_units` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1038) |
+| `inference` | `inference.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1038) |
+| `inspection` | `inspection.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1038) |
+| `load` | `load.accepted_cpp_build` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L993) |
+| `provenance` | `provenance.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1038) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1847) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_build_environment_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `clang_ast` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `llvm_ir` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `binary_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_blocked_branches` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | handoff | optional | gap |
-| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | handoff | optional | gap |
-| `job_language_build` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | handoff | optional | gap |
-| `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | handoff | optional | gap |
-| `job_language_build` | `build_workspaces` | `application/octet-stream` | handoff | optional | gap |
-| `job_project_build` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_project_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | handoff | optional | gap |
-| `job_project_build` | `project_build_dispatch` | `appsec-review/project-build-dispatch/3` | handoff | optional | gap |
-| `job_project_build` | `probe_workspaces` | `application/octet-stream` | handoff | optional | gap |
-| `job_project_build` | `image_build_streams` | `text/plain` | handoff | optional | gap |
-| `job_target_analysis_plan` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
+| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `cpp_build_graph` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `clang_ast` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `llvm_ir` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `infer_observations` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `binary_symbols` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_blocked_branches` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
+| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
+| `job_language_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | current_out | required | reject |
+| `job_language_build` | `build_actions` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
+| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
+| `job_language_build` | `build_workspaces` | `application/octet-stream` | current_out | optional | gap |
+| `job_project_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | current_out | required | reject |
+| `job_project_build` | `project_build_dispatch` | `appsec-review/project-build-dispatch/3` | current_out | required | reject |
+| `job_project_build` | `probe_workspaces` | `application/octet-stream` | current_out | optional | gap |
+| `job_project_build` | `image_build_streams` | `text/plain` | current_out | optional | gap |
+| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | current_out | optional | gap |
+| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | current_out | required | reject |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -131,175 +125,145 @@ Declared predecessors: `job_cpp_compiled_analysis`.
 flowchart LR
   job["job_post_build_security_assessment"]
   producer0["job_build_environment_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["build_environment"]
+  input_schema0["appsec-review/build-environment-analysis/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_build_environment_analysis"]
-  input1["build_environment"]
-  input_schema1["appsec-review/build-environment-analysis/1"]
+  producer1["job_cpp_compiled_analysis"]
+  input1["cpp_build_graph"]
+  input_schema1["appsec-review/retrieval-index/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_cpp_compiled_analysis"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  input2["clang_ast"]
+  input_schema2["appsec-review/retrieval-index/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_cpp_compiled_analysis"]
-  input3["cpp_build_graph"]
+  input3["llvm_ir"]
   input_schema3["appsec-review/retrieval-index/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_cpp_compiled_analysis"]
-  input4["clang_ast"]
+  input4["infer_observations"]
   input_schema4["appsec-review/retrieval-index/2"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_cpp_compiled_analysis"]
-  input5["llvm_ir"]
+  input5["binary_symbols"]
   input_schema5["appsec-review/retrieval-index/2"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_cpp_compiled_analysis"]
-  input6["infer_observations"]
+  input6["cpp_blocked_branches"]
   input_schema6["appsec-review/retrieval-index/2"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
   producer7["job_cpp_compiled_analysis"]
-  input7["binary_symbols"]
-  input_schema7["appsec-review/retrieval-index/2"]
+  input7["cpp_plan_and_summary"]
+  input_schema7["appsec-review/cpp-compiled-analysis/2"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_cpp_compiled_analysis"]
-  input8["cpp_blocked_branches"]
-  input_schema8["appsec-review/retrieval-index/2"]
+  input8["cpp_case_material"]
+  input_schema8["application/octet-stream"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_cpp_compiled_analysis"]
-  input9["cpp_plan_and_summary"]
-  input_schema9["appsec-review/cpp-compiled-analysis/2"]
+  producer9["job_language_build"]
+  input9["topology_refinement_inputs"]
+  input_schema9["appsec-review/build-topology-refinement/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_cpp_compiled_analysis"]
-  input10["cpp_case_material"]
-  input_schema10["application/octet-stream"]
+  producer10["job_language_build"]
+  input10["build_actions"]
+  input_schema10["appsec-review/retrieval-index/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_language_build"]
-  input11["handoff"]
-  input_schema11["appsec-review/job-handoff/2"]
+  input11["jvm_build_actions"]
+  input_schema11["appsec-review/retrieval-index/2"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
   producer12["job_language_build"]
-  input12["topology_refinement_inputs"]
-  input_schema12["appsec-review/build-topology-refinement/1"]
+  input12["language_build_receipts"]
+  input_schema12["appsec-review/language-build-handoff/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_language_build"]
-  input13["build_actions"]
-  input_schema13["appsec-review/retrieval-index/2"]
+  input13["build_workspaces"]
+  input_schema13["application/octet-stream"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_language_build"]
-  input14["jvm_build_actions"]
-  input_schema14["appsec-review/retrieval-index/2"]
+  producer14["job_project_build"]
+  input14["topology_refinement_inputs"]
+  input_schema14["appsec-review/build-topology-refinement/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
-  producer15["job_language_build"]
-  input15["language_build_receipts"]
-  input_schema15["appsec-review/language-build-handoff/2"]
+  producer15["job_project_build"]
+  input15["project_build_dispatch"]
+  input_schema15["appsec-review/project-build-dispatch/3"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
-  producer16["job_language_build"]
-  input16["build_workspaces"]
+  producer16["job_project_build"]
+  input16["probe_workspaces"]
   input_schema16["application/octet-stream"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
   producer17["job_project_build"]
-  input17["handoff"]
-  input_schema17["appsec-review/job-handoff/2"]
+  input17["image_build_streams"]
+  input_schema17["text/plain"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_project_build"]
-  input18["topology_refinement_inputs"]
-  input_schema18["appsec-review/build-topology-refinement/1"]
+  producer18["job_target_analysis_plan"]
+  input18["planning_feedback_cache"]
+  input_schema18["appsec-review/target-analysis-proposal/3"]
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
-  producer19["job_project_build"]
-  input19["project_build_dispatch"]
-  input_schema19["appsec-review/project-build-dispatch/3"]
+  producer19["job_target_analysis_plan"]
+  input19["analysis_plan"]
+  input_schema19["appsec-review/retrieval-index/2"]
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
-  producer20["job_project_build"]
-  input20["probe_workspaces"]
-  input_schema20["application/octet-stream"]
+  producer20["job_target_analysis_plan"]
+  input20["analysis_plan_documents"]
+  input_schema20["appsec-review/target-analysis-plan/1"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
-  producer21["job_project_build"]
-  input21["image_build_streams"]
-  input_schema21["text/plain"]
+  producer21["job_target_catalog"]
+  input21["target_artifact_inputs"]
+  input_schema21["appsec-review/target-artifact-intake/1"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
-  producer22["job_target_analysis_plan"]
-  input22["handoff"]
-  input_schema22["appsec-review/job-handoff/2"]
+  producer22["job_target_catalog"]
+  input22["source_files"]
+  input_schema22["appsec-review/retrieval-index/2"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
-  producer23["job_target_analysis_plan"]
-  input23["planning_feedback_cache"]
-  input_schema23["appsec-review/target-analysis-proposal/3"]
+  producer23["job_target_catalog"]
+  input23["declaration_symbols"]
+  input_schema23["appsec-review/retrieval-index/2"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
-  producer24["job_target_analysis_plan"]
-  input24["analysis_plan"]
+  producer24["job_target_catalog"]
+  input24["components"]
   input_schema24["appsec-review/retrieval-index/2"]
   producer24 --> input24 --> job
   input24 -. schema .-> input_schema24
-  producer25["job_target_analysis_plan"]
-  input25["analysis_plan_documents"]
-  input_schema25["appsec-review/target-analysis-plan/1"]
+  producer25["job_target_catalog"]
+  input25["target_documents"]
+  input_schema25["appsec-review/retrieval-index/2"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
   producer26["job_target_catalog"]
-  input26["handoff"]
-  input_schema26["appsec-review/job-handoff/2"]
+  input26["build_units"]
+  input_schema26["appsec-review/retrieval-index/2"]
   producer26 --> input26 --> job
   input26 -. schema .-> input_schema26
   producer27["job_target_catalog"]
-  input27["target_artifact_inputs"]
-  input_schema27["appsec-review/target-artifact-intake/1"]
+  input27["catalog_documents"]
+  input_schema27["appsec-review/target-catalog/1"]
   producer27 --> input27 --> job
   input27 -. schema .-> input_schema27
-  producer28["job_target_catalog"]
-  input28["source_files"]
-  input_schema28["appsec-review/retrieval-index/2"]
-  producer28 --> input28 --> job
-  input28 -. schema .-> input_schema28
-  producer29["job_target_catalog"]
-  input29["declaration_symbols"]
-  input_schema29["appsec-review/retrieval-index/2"]
-  producer29 --> input29 --> job
-  input29 -. schema .-> input_schema29
-  producer30["job_target_catalog"]
-  input30["components"]
-  input_schema30["appsec-review/retrieval-index/2"]
-  producer30 --> input30 --> job
-  input30 -. schema .-> input_schema30
-  producer31["job_target_catalog"]
-  input31["target_documents"]
-  input_schema31["appsec-review/retrieval-index/2"]
-  producer31 --> input31 --> job
-  input31 -. schema .-> input_schema31
-  producer32["job_target_catalog"]
-  input32["build_units"]
-  input_schema32["appsec-review/retrieval-index/2"]
-  producer32 --> input32 --> job
-  input32 -. schema .-> input_schema32
-  producer33["job_target_catalog"]
-  input33["catalog_documents"]
-  input_schema33["appsec-review/target-catalog/1"]
-  producer33 --> input33 --> job
-  input33 -. schema .-> input_schema33
   output0["build_security"]
   output_schema0["appsec-review/retrieval-index/2"]
   job --> output0
@@ -321,13 +285,19 @@ The job reads binaries as bytes; it does not execute them or launch a new native
 
 ### `load`
 
-1. Read the accepted compiled-analysis result and manifest; require the current snapshot.
-   Retain successful catalogs and unavailable cases separately.
-2. If admitted language-build output exists, add successful non-native family cases with native
+1. Resolve declared `Job.consumes` `Artifact`s from `job_cpp_compiled_analysis`,
+   `job_project_build`, `job_build_environment_analysis`, `job_target_analysis_plan`, and
+   `job_target_catalog` via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, and
+   `ctx.sqlite_inputs(...)` (`mode=ro&immutable=1`) under `jobs/<upstream>/*/current/out/<artifact>/`;
+   require the current target snapshot and retain successful catalogs and unavailable cases
+   separately.
+2. When `job_language_build` outputs (`LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` zero-copy
+   `kind="dir"` clumps, and family documents) exist under
+   `jobs/job_language_build/*/current/out/`, add successful non-native family cases with native
    binary artifacts or wheel members, excluding native-component cases already covered by the
    C/C++ lane. Exclude managed PE assemblies from native AOT expectations.
-3. Missing admitted language-build output is a named load gap; it means non-native family coverage
-   was not inspected, not that no such binary exists.
+3. Missing `job_language_build` outputs are recorded as a named load gap; that means non-native
+   family coverage was not inspected, not that no such binary exists.
 
 ### `provenance`
 
@@ -338,13 +308,14 @@ The job reads binaries as bytes; it does not execute them or launch a new native
    execution receipt and timing/exit facts as reasons.
 3. Keep protected raw commands separate from sanitized searchable argv. Normalize action/toolchain
    facts and declared/discovered inputs; distinguish action-level timing from whole-build fallback.
-4. Verify cataloged artifact bytes, then inspect supported candidates in the run-owned build
-   directory within the local size policy. Keep rejected catalog paths excluded from discovery.
-   Resolve outputs and inputs against captured cwd and the accepted workspace-to-case copy mapping;
-   require a unique full-path producer. Never join by basename/suffix or guess cwd from `link.txt`.
-   Retain missing/ambiguous attribution; only resolved paths produce exact indexed relations.
+4. Verify cataloged artifact bytes, then inspect supported candidates directly in the sealed
+   upstream `BUILD_WORKSPACES` / `PROBE_WORKSPACES` directory clumps within the local size policy.
+   Keep rejected catalog paths excluded from discovery. Resolve outputs and inputs against captured
+   cwd and the workspace-to-case mapping; require a unique full-path producer. Never join by
+   basename/suffix or guess cwd from `link.txt`. Retain missing/ambiguous attribution; only
+   resolved paths produce exact indexed relations.
 5. For family cases, verify receipt artifacts and extract only bounded selected binary members
-   of wheels into run-owned paths, retaining archive/member identity. No captured native actions
+   of wheels into attempt-owned paths, retaining archive/member identity. No captured native actions
    means family hardening expectations, not fabricated C flags.
 
 ### `inspection`
@@ -399,26 +370,29 @@ The job reads binaries as bytes; it does not execute them or launch a new native
 1. Verify all four stage documents against their references and in-memory results. Bind their
    content hashes, protected commands, binary hashes, tool identities, rule/parser/normalizer,
    family selection, model settings/guidance and target/upstream identities into the shard fingerprint.
-2. Build or reuse a `build_security` shard with actions, compile units, artifacts, archive members,
-   loader dependencies, deterministic checks and validated model observations.
+2. Write `BUILD_SECURITY` (`appsec-review/retrieval-index/2`) SQLite shards into
+   `jobs/job_post_build_security_assessment/<instance>/attempt_<NNNN>/out/build_security/` with
+   actions, compile units, artifacts, archive members, loader dependencies, deterministic checks
+   and validated model observations.
 3. Add source/compile/link/dependency and observed-at relationships only where this producer resolves
    endpoints. Preserve per-case coverage reasons. Loader dependency names are not verified resolved
    package versions, and model observation counts are not finding counts.
 
 ### `publication`
 
-1. Replace inherited `build_security` indices with this attempt's case shards, preserve other
-   index names and verify the composed manifest.
-2. Publish `post-build-security-summary.json` with case/shard counts and rule/parser/normalizer
-   identities. Its gap list joins indexed-case reasons; load-only gaps remain in the originating
-   unit's canonical outcome rather than necessarily appearing in this narrower summary.
+1. Write `index-manifest.json` and `post-build-security-summary.json` into
+   `out/build_security_documents/` with case/shard counts and rule/parser/normalizer identities.
+2. Stream unit and case `appsec-review/producer-gap/1` records (including load-only family gaps and
+   structured compaction/inspection reasons) to `gaps.jsonl`, seal `attempt_<NNNN>` read-only
+   (`chmod a-w`), write `<16 KB` `status.json` (`appsec-review/instance-status/1`), and atomically
+   flip `jobs/job_post_build_security_assessment/<instance>/current -> attempt_<NNNN>`.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  cpp["accepted compiled catalogs"] --> job["job_post_build_security_assessment"]
-  family["admitted language-build binaries / wheel members"] --> job
+  cpp["job_cpp_compiled_analysis / compiled catalogs + shards"] --> job["job_post_build_security_assessment"]
+  family["job_language_build / BUILD_WORKSPACES + LANGUAGE_BUILD_RECEIPTS"] --> job
   job --> provenance["provenance.native_units: protected + sanitized commands"]
   provenance --> inspect["inspection.native_units: hash-verified bounded binary facts"]
   inspect --> checks["deterministic.native_units"]
@@ -427,25 +401,27 @@ flowchart LR
   inspect --> compact
   checks --> compact
   compact --> model["inference.native_units: optional bounded proposals"]
-  model --> index["index.native_units: stage-content-bound build_security shards"]
+  model --> index["index.native_units: out/build_security/*.sqlite"]
   provenance --> index
   inspect --> index
   checks --> index
   index --> publish["publication.publish_handoff"]
+  publish --> out["current/out/build_security_documents/ + status.json + gaps.jsonl"]
   provenance -. "missing capture / attribution / artifact" .-> gaps["unit / case gaps"]
   inspect -. "unsupported / malformed / incomplete decoding" .-> gaps
-  compact -. "structured compaction gaps (omitted actions / artifacts / checks / gaps)" .-> gaps
+  compact -. "structured compaction gaps" .-> gaps
   model -. "disabled / unavailable / bounded / rejected" .-> gaps
+  job -. "missing language-build outputs" .-> gaps
   gaps --> publish
-  job -. "missing family handoff" .-> loadgap["load-unit canonical outcome"]
 ```
 
 ## Gaps
 
-This legacy producer emits text reasons. [Interchange](../architecture/job-interchange.md#the-control-layer-beneath-the-envelope)
-wraps them as `producer_reported_gap`, normally non-retryable; that is not advisory classification.
+Producer text reasons are streamed to `gaps.jsonl` as `appsec-review/producer-gap/1` records
+(`producer_reported_gap`, default non-retryable metadata under
+[job interchange](../architecture/job-interchange.md); non-retryable is not advisory).
 
-- Input absent/failed: unavailable compiled catalog, missing admitted family handoff, missing
+- Input absent/failed: unavailable compiled catalog, missing `job_language_build` outputs, missing
   compile/link/action execution provenance, no parseable argv, absent per-action environment or
   timing/exit data, missing/changed cataloged artifacts and unresolved producing actions.
 - Present but unsupported: unsupported format, LLVM bitcode semantic decoding, link-map dialect,
@@ -457,48 +433,50 @@ wraps them as `producer_reported_gap`, normally non-retryable; that is not advis
 - Tooling/model failure: archive read or malformed binary parsing, disabled/unavailable inference,
   no build evidence to assess, exhausted model retries and rejected observations.
 
-The [legacy provenance code](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L188)
-currently records some changed artifact identities as reasons and omits those artifacts. Do not
-describe those branches as fail-closed exceptions. By contrast, accepted handoff/manifest integrity
-errors from the shared reader and invalid required internal artifacts can raise before publication.
-This distinction describes existing behavior, not an endorsement of accepting damaged inputs.
-No gap is automatically expected for a particular walk.
+The [provenance code](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py)
+records some changed artifact identities as reasons and omits those artifacts rather than raising.
+By contrast, upstream `Artifact` schema/integrity mismatches and invalid required internal stage
+files raise before `current` is updated. No gap is automatically expected for a particular walk.
 
 ## Acceptance
 
-1. **A. Inputs:** Compare admitted compiled/language handoff pins, catalog/source/binary hashes,
+1. **A. Inputs:** Compare resolved `jobs/job_cpp_compiled_analysis/*/current/out/` and
+   `jobs/job_language_build/*/current/out/` `Artifact` digests, catalog/source/binary hashes,
    protected-command references and wheel-member provenance. Confirm managed PE and native-component
    routing, and account for load-only family coverage loss.
 2. **B. Independent comparison:** Independently inspect sanitized flags against protected argv
    without copying secrets; compare binary header/protection facts to retained tool-native output
    or a separate format inspection. Recalculate deterministic status counts by family and verify
    model evidence IDs, related check and validation label. Count unresolved artifact/action links.
-3. **C. Gaps:** Group verified canonical outcomes across all stages, not just the final case
-   summary. Reconcile parser/tool/model limitations and unknown checks with exact inputs and the
-   walk's approved expected list.
+3. **C. Gaps:** Group `gaps.jsonl` (`appsec-review/producer-gap/1`) records across all stages, not
+   just `post-build-security-summary.json`. Reconcile parser/tool/model limitations and unknown
+   checks with exact inputs and the walk's approved expected list.
 4. **D. Baseline:** At authorized acceptance save `stepwise.py accept`, corpus namespace and baseline
-   with action/binary/check identities, family decisions, model provenance and coverage. No live
-   binary/model acceptance is asserted here.
+   with action/binary/check identities, family decisions, model provenance and coverage under
+   `jobs/job_post_build_security_assessment/*/current/out/`. No live binary/model acceptance is
+   asserted here.
 
 ## Resume and invalidation
 
-Job is the atomic recovery boundary: accepted upstream handoffs allow reusing the entire accepted
-job when inputs, configuration (up to compatible `[operational.*]` tuning), dataset contract, and
-implementation/schema/validation identities match, whereas any failed, invalidated, or forced job
-re-executes all cases and stages in a fresh `attempts/<attempt_id>/` workspace without salvaging
+Each instance runs as an atomic whole-job attempt inside a fresh
+`jobs/job_post_build_security_assessment/<instance>/attempt_<NNNN>/` directory without salvaging
 per-case unit receipts from prior attempts. Content-addressed shard fingerprints
 ([assessment.py](../../src/appsec_review/jobs/job_post_build_security_assessment/assessment.py))
-hash protected commands, binary contents, tool identities, parser/normalizer/rule versions, model
-and guidance identities, upstream manifest, verified provenance/inspection/deterministic/inference
-documents, family selection, complete model settings and target snapshot, verifying custody rather
-than overwriting prior paths.
+bind protected commands, binary contents, tool identities, parser/normalizer/rule versions, model
+and guidance identities, verified provenance/inspection/deterministic/inference documents, family
+selection, complete model settings and target snapshot before sealing `attempt_<NNNN>` read-only
+(`chmod a-w`) and atomically flipping `current -> attempt_<NNNN>`.
 
-Read the verified outcome artifact for admission (the final summary is narrower than the union of
-unit outcomes) and actual case provenance rather than fixed binary/model labels. Generated
-task/dataset binding and applicability limitations remain [T-147](../TODO.md) and
-[T-157](../TODO.md). See [retrieval](../architecture/python-and-retrieval.md#accepted-index-sets),
+Running `--restart-from-job` on `job_post_build_security_assessment` or an upstream build/analysis
+producer invokes `prepare_topological_restart`, unlinking `current` on
+`job_post_build_security_assessment` and transitive descendants while preserving historical
+`attempt_<NNNN>` directories for forensics and keeping valid upstream `*/current` symlinks intact.
+Generated task/dataset binding and applicability limitations remain [T-147](../TODO.md) and
+[T-157](../TODO.md). See [jobs and runtime](../architecture/jobs-and-runtime.md),
+[recovery and repair](recovery-repair.md), [retrieval](../architecture/python-and-retrieval.md),
 [image pins](image-pin-verification.md), [signing](signing.md),
-[job-local operational tuning](job-tuning.md) and [post-build-security-assessment](post-build-security-assessment.md#tuning-and-whole-job-recovery-job_post_build_security_assessment).
+[job-local operational tuning](job-tuning.md) and
+[post-build-security-assessment](post-build-security-assessment.md).
 ## Model usage
 
 The [build security assessor role](../generated/guidance.md#roles-build_security_assessor) interprets

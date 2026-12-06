@@ -2,19 +2,27 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import os
 
 import pytest
 
 from appsec_review.acceptance.answer_key import Defect, evaluate_current_report
-from appsec_review.acceptance.staging import StageKind
+from appsec_review.acceptance.staging import STAGE_ENVIRONMENT, StageKind
 from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.runtime.artifacts import unseal_tree
 from appsec_review.storage import file_sha256
 from appsec_review.storage.validation import current_validation, validation_scope
-from tests.acceptance_review_stages import consumer_chain, context_for, read_state, stage_lane
+from tests.acceptance_review_stages import (
+    consumer_chain,
+    context_for,
+    read_state,
+    stage_lane,
+)
 from tests.final_report_support import REPORT
 from tests.integration.test_current_report_acceptance import (
-    ROOT, _assert_identity_matrix, _orphan_scanner_hit,
+    ROOT,
+    _assert_identity_matrix,
+    _orphan_scanner_hit,
 )
 
 
@@ -30,6 +38,12 @@ VECTORS = (
 )
 
 
+def _report_artifact_ref(handoff: dict) -> dict:
+    outputs = handoff["outputs"]
+    entry = outputs.get("report.assemble") or outputs["acceptance.publish_handoff"]
+    return entry["artifact"]
+
+
 def _reuse_guarded_consumer(request):
     context = context_for(StageKind.CONSUMER, "ci-positive")
     if context is None:
@@ -40,8 +54,6 @@ def _reuse_guarded_consumer(request):
     if (not isinstance(preflight, dict) or not preflight.get("span_id") or workspace is None
             or workspace.root != context.workspace_root or workspace.invocation_id != context.invocation_id):
         raise ValueError("exhaustive integrity cases require their completed guarded consumer preflight")
-    # That same-process preflight verifies the seal and complete private copy before
-    # installing the immutable-seed guard; consumer_chain would repeat the seed scan.
     lane = stage_lane(context)
     lane.emit(
         "ACCEPTANCE_CONSUMER_PREFLIGHT_REUSED", preflight_span_id=preflight["span_id"],
@@ -54,14 +66,15 @@ def _reuse_guarded_consumer(request):
 
 @pytest.fixture
 def current_report(request, vector):
+    if not os.environ.get(STAGE_ENVIRONMENT):
+        pytest.skip(f"requires supervised acceptance stage context ({STAGE_ENVIRONMENT})")
     staged = (_reuse_guarded_consumer(request)
               if vector in {"identity-state-bucket", "orphan-hit"} else consumer_chain("ci-positive"))
     if staged is None:
         raise ValueError("exhaustive integrity cases require a supervised private consumer tree")
     lane, chain = staged
     with lane.span("integrity.metadata"):
-        reference = chain.handoff(REPORT)["outputs"]["report.assemble"]["artifact"]
-        # This bounded read only locates mutations; the oracle revalidates after mutation.
+        reference = _report_artifact_ref(chain.handoff(REPORT))
         report = read_bound_json(chain.run_root, reference)
     assert len(report["findings"]) == 1
     finding = report["findings"][0]
@@ -88,26 +101,35 @@ def test_current_report_integrity_vector(vector, current_report):
             mutation="orphan-scanner-hit", validator="evaluate_current_report", outcome="missed-not-gap")
     else:
         if vector == "missing-current":
-            path = chain.run_root / "data" / "jobs" / REPORT / "latest.json"
-        elif vector in {"report-tamper", "same-length-report-tamper"}:
-            path = chain.run_root / chain.handoff(REPORT)["outputs"]["report.assemble"]["artifact"]["path"]
-        elif vector == "manifest-tamper":
-            pointer = json.loads((chain.run_root / "data" / "indices" / "accepted.json").read_text(
-                encoding="utf-8"))
-            path = chain.run_root / pointer["manifest_path"]
-        elif vector == "finding-tamper":
-            path = chain.run_root / report["findings"][0]["path"]
-        elif vector == "handoff-tamper":
-            pointer = json.loads((chain.run_root / "data" / "jobs" / REPORT / "latest.json").read_text(
-                encoding="utf-8"))
-            path = chain.run_root / pointer["handoff_path"]
-        else:
-            raise ValueError("undeclared exhaustive integrity vector")
-        original = path.read_bytes()
-        if vector == "missing-current":
+            path = chain.run_root / "jobs" / REPORT / "default" / "current"
             path.unlink()
+            original = b""
             changed = None
         else:
+            if vector in {"report-tamper", "same-length-report-tamper"}:
+                reference = _report_artifact_ref(chain.handoff(REPORT))
+                path = chain.run_root / reference["path"]
+            elif vector == "manifest-tamper":
+                path = (
+                    chain.run_root
+                    / "jobs"
+                    / "job_review_data_indexing"
+                    / "default"
+                    / "current"
+                    / "out"
+                    / "index_manifest"
+                    / "index-manifest.json"
+                )
+            elif vector == "finding-tamper":
+                path = chain.run_root / report["findings"][0]["path"]
+            elif vector == "handoff-tamper":
+                path = (
+                    chain.run_root / "jobs" / REPORT / "default" / "current" / "status.json"
+                ).resolve()
+            else:
+                raise ValueError("undeclared exhaustive integrity vector")
+            unseal_tree(path.parent)
+            original = path.read_bytes()
             changed = b"[" + original[1:] if vector == "same-length-report-tamper" else original + b" "
             assert changed != original
             if vector == "same-length-report-tamper":

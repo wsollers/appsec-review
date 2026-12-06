@@ -123,7 +123,9 @@ def attach_graph(fixture: FixtureRun, *, entry_points: bool = True, reverse: boo
     """Publish one graph shard per family into the fixture run and re-accept the manifest."""
     run_root = fixture.run_root
     by_family, relations, ids = graph_facts(fixture, entry_points=entry_points)
-    manifest_path = run_root / "data" / "indices" / "manifests" / "fixture.json"
+    pointer_path = run_root / "data" / "indices" / "accepted.json"
+    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    manifest_path = run_root / pointer["manifest_path"]
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     identities = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}) for raw in manifest["indexes"]]
     for family in ("sink_site", "entry_point", "dataflow_path", "guard_fact", "range_fact"):
@@ -151,25 +153,32 @@ def attach_graph(fixture: FixtureRun, *, entry_points: bool = True, reverse: boo
                                         {"job": "job_code_graph_index", "family": family,
                                          "build_unit_id": "native-main"},
                                         (coverage[2],) if coverage[2] else (), shard_id))
+    from appsec_review.runtime.artifacts import seal_tree, unseal_tree
+    idx_current = run_root / "jobs" / "job_review_data_indexing" / "default" / "current"
+    attempt_dir = idx_current.resolve() if idx_current.exists() else manifest_path.parents[2]
+    if (attempt_dir / "out").exists():
+        unseal_tree(attempt_dir / "out")
     write_manifest(manifest_path, run_id=fixture.run_id, target_snapshot=SNAPSHOT, target_root=fixture.target,
                    indexes=identities, upstream_manifests=manifest.get("upstream_manifests", ()))
-    pointer_path = run_root / "data" / "indices" / "accepted.json"
-    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-    handoff_path = run_root / pointer["handoff_path"]
-    handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    for art_name in ("accepted_index_manifest", "index_manifest"):
+        art_dir = attempt_dir / "out" / art_name
+        if art_dir.is_dir():
+            targets = sorted(art_dir.rglob("*.json")) or [art_dir / manifest_path.name]
+            for target_file in targets:
+                target_file.write_bytes(manifest_path.read_bytes())
     sha = file_sha256(manifest_path)
     reference = {"path": pointer["manifest_path"], "sha256": sha, "size_bytes": manifest_path.stat().st_size}
-    handoff["artifacts"] = [reference]
-    for output in handoff["outputs"].values():
-        if output.get("index_manifest", {}).get("path") == pointer["manifest_path"]:
-            output["index_manifest"] = reference
-    result_path = run_root / handoff["resolving_paths"]["result"]
-    result = json.loads(result_path.read_text(encoding="utf-8"))
-    atomic_json(result_path, {**result, "outputs": handoff["outputs"]})
-    from tests.handoff_fixture import write_fixture_handoff
-    write_fixture_handoff(run_root, handoff_path, handoff)
-    atomic_json(pointer_path, {**pointer, "manifest_sha256": sha, "handoff_sha256": file_sha256(handoff_path)})
-    point_latest_handoff(run_root, handoff_path)
+    result_path = attempt_dir / "result.json"
+    if result_path.is_file():
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        outputs = dict(result.get("outputs", {}))
+        for output in outputs.values():
+            if isinstance(output, dict) and output.get("index_manifest", {}).get("path") == pointer["manifest_path"]:
+                output["index_manifest"] = reference
+        atomic_json(result_path, {**result, "outputs": outputs})
+    atomic_json(pointer_path, {**pointer, "manifest_sha256": sha})
+    if (attempt_dir / "out").exists():
+        seal_tree(attempt_dir / "out")
     return ids
 
 
@@ -275,8 +284,9 @@ def test_leads_of_one_site_merge_their_neighborhoods_into_the_shared_package(gra
     scope = accept_manifest(fixture.run_root)
     assembly = assemble_packages(scope)
     by_lead = {lead: item for item in assembly.packages if item.kind == "finding_lead" for lead in item.lead_ids}
-    assert by_lead[fixture.ids["codeql_high"]].lead_ids == (fixture.ids["codeql_high"],)
-    assert set(by_lead[fixture.ids["sast_critical"]].lead_ids) == {fixture.ids["sast_critical"], fixture.ids["sast_duplicate"]}
+    expected_cluster = {fixture.ids["sast_critical"], fixture.ids["sast_duplicate"], fixture.ids["codeql_high"]}
+    assert set(by_lead[fixture.ids["codeql_high"]].lead_ids) == expected_cluster
+    assert set(by_lead[fixture.ids["sast_critical"]].lead_ids) == expected_cluster
     collection = collect_leads(scope)
     leads = {lead.observation_id: lead for lead in collection.leads}
     assembler = _Assembler(scope, PackageSettings(), collection)

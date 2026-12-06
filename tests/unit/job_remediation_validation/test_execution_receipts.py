@@ -13,6 +13,7 @@ from appsec_review.jobs.bound_artifacts import read_bound, read_bound_json
 from appsec_review.jobs.job_remediation_validation import build_job
 from appsec_review.jobs.job_remediation_validation.compiler import compare_build
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.artifacts import unit_step_dir
 from tests import remediation_support as support
 from tests.unit.job_remediation_validation.test_coverage_edges import _seed_env, _val_ctx
 
@@ -139,7 +140,7 @@ def test_safety_receipt_separation_does_not_exclude_target_owned_paths(tmp_path,
     with _first_error(env.root / "metadata", monkeypatch):
         result = job.execute(context)
     assert result["failed_units"] == ["assess.validate"]
-    traceback = context.attempt_root / "steps" / "assess" / "tasks" / "validate" / "traceback.txt"
+    traceback = unit_step_dir(context.attempt_root, "assess.validate") / "traceback.txt"
     assert "commissioned compiler changed its read-only source workspace" in traceback.read_text()
     assert "acceptance.publish_handoff" not in result["outputs"]
     assert env.src_file.read_bytes() == before

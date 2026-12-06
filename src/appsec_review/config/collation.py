@@ -40,7 +40,7 @@ class ModelPassSettings:
     def __post_init__(self) -> None:
         if type(self.enabled) is not bool:
             raise ValueError(f"{_PREFIX}.model_pass.enabled must be Boolean")
-        _bounded_int(self.max_components, "model_pass.max_components", 1, 4096)
+        _bounded_int(self.max_components, "model_pass.max_components", 1, 100_000)
         _bounded_int(self.max_excerpt_lines, "model_pass.max_excerpt_lines", 1, 10_000)
         _bounded_int(self.max_claims_per_component, "model_pass.max_claims_per_component", 1, 512)
         _bounded_int(self.min_citations_per_claim, "model_pass.min_citations_per_claim", 1, 64)

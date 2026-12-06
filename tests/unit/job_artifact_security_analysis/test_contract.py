@@ -1,4 +1,4 @@
-"""Contract, dataset, topology, and configuration tests for job_artifact_security_analysis."""
+"""Contract, Artifact, topology, and configuration tests for job_artifact_security_analysis."""
 
 from __future__ import annotations
 
@@ -11,32 +11,29 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.jobs.job_artifact_security_analysis.datasets import (
-    CONSUMES,
-    CONTRACT,
-    DATASETS,
-    RAW,
+from appsec_review.jobs.artifacts import (
+    ARTIFACT_SCANNER_IO,
+    ARTIFACT_SECURITY_ACCEPTANCE,
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    ARTIFACT_SECURITY_RESULTS,
+    Artifact,
 )
+from appsec_review.jobs.job_artifact_indexing.job import PRODUCES as ARTIFACT_INDEXING_PRODUCES
 from appsec_review.jobs.job_artifact_security_analysis.findings import RECORD_SCHEMA
 from appsec_review.jobs.job_artifact_security_analysis.job import (
     CAPABILITIES,
+    CONSUMES,
     OBSERVATION_SCHEMA,
+    PRODUCES,
     SCHEMA,
     TOPOLOGY,
     _validate_config,
     build_job,
 )
-from appsec_review.runtime.contracts import (
-    Availability,
-    CoveragePolicy,
-    DispatchClass,
-    EvidenceAuthority,
-    InputChannel,
-    MissingPolicy,
-    TargetAccess,
-)
+from appsec_review.jobs.job_language_build.job import PRODUCES as LANGUAGE_BUILD_PRODUCES
+from appsec_review.jobs.job_target_catalog.job import PRODUCES as TARGET_CATALOG_PRODUCES
 from appsec_review.orchestration.topology import upstream_closure, wave1_dependencies
-from appsec_review.runtime.inputs import feed_input_identity
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import file_sha256
 
@@ -49,8 +46,8 @@ def test_actual_scanner_staging_files_have_protected_dataset_custody(tmp_path, m
     from appsec_review.jobs.job_artifact_security_analysis.scanners import ContainerScannerRunner
     from .support import RECORD_METADATA
 
-    attempt = tmp_path / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001"
-    task = attempt / "steps/analyze/tasks/syft"
+    attempt = tmp_path / "jobs/job_artifact_security_analysis/default/attempt_0001"
+    task = attempt / "analyze/syft"
     source = tmp_path / "input"
     source.write_bytes(b"{}")
     artifact = {"canonical_identity": "fixture:input", "sha256": file_sha256(source)}
@@ -73,200 +70,116 @@ def test_actual_scanner_staging_files_have_protected_dataset_custody(tmp_path, m
         runner("syft", source, artifact, 1, 32)
     files = sorted(path for path in task.rglob("*") if path.is_file())
     assert len(files) == 1 and files[0].read_bytes() == b""
-    for path in files:
-        relative = path.relative_to(tmp_path).as_posix()
-        owners = [decl for decl in DATASETS if any(fnmatch(relative, glob) for glob in decl.artifacts)]
-        assert [(decl.output_kind, decl.disposition) for decl in owners] == [
-            ("artifact_scanner_io", "protected")]
+    assert ARTIFACT_SCANNER_IO in PRODUCES
+    assert ARTIFACT_SCANNER_IO.disposition == "protected"
+    assert ARTIFACT_SCANNER_IO.sensitivity == "sensitive"
+    assert ARTIFACT_SCANNER_IO.step == "analyze"
 
 
-EXPECTED_INPUTS = (
-    (
-        "job_artifact_indexing",
-        "handoff",
-        "appsec-review/job-handoff/2",
-        Availability.REQUIRED,
-        MissingPolicy.REJECT,
-    ),
-    (
-        "job_artifact_indexing",
-        "artifact_catalog",
-        "appsec-review/retrieval-index/2",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_artifact_indexing",
-        "archive_members",
-        "appsec-review/retrieval-index/2",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_artifact_indexing",
-        "artifact_relationships",
-        "appsec-review/retrieval-index/2",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_artifact_indexing",
-        "artifact_index_summary",
-        "appsec-review/artifact-indexing/1",
-        Availability.REQUIRED,
-        MissingPolicy.REJECT,
-    ),
-    (
-        "job_language_build",
-        "handoff",
-        "appsec-review/job-handoff/2",
-        Availability.REQUIRED,
-        MissingPolicy.REJECT,
-    ),
-    (
-        "job_language_build",
-        "topology_refinement_inputs",
-        "appsec-review/build-topology-refinement/1",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_language_build",
-        "build_actions",
-        "appsec-review/retrieval-index/2",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_language_build",
-        "jvm_build_actions",
-        "appsec-review/retrieval-index/2",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_language_build",
-        "language_build_receipts",
-        "appsec-review/language-build-handoff/2",
-        Availability.REQUIRED,
-        MissingPolicy.REJECT,
-    ),
-    (
-        "job_language_build",
-        "build_workspaces",
-        "application/octet-stream",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
-    (
-        "job_third_party_data_sync",
-        "feed_snapshot",
-        "appsec-review/public-feed-use/1",
-        Availability.OPTIONAL,
-        MissingPolicy.GAP,
-    ),
+EXPECTED_CONSUMES = (
+    ("job_artifact_indexing", "artifact_catalog", "appsec-review/retrieval-index/2", False),
+    ("job_artifact_indexing", "archive_members", "appsec-review/retrieval-index/2", True),
+    ("job_artifact_indexing", "artifact_relationships", "appsec-review/retrieval-index/2", True),
+    ("job_artifact_indexing", "artifact_index_summary", "appsec-review/artifact-indexing/1", False),
+    ("job_language_build", "topology_refinement_inputs", "appsec-review/build-topology-refinement/1", False),
+    ("job_language_build", "build_actions", "appsec-review/retrieval-index/2", False),
+    ("job_language_build", "jvm_build_actions", "appsec-review/retrieval-index/2", True),
+    ("job_language_build", "language_build_receipts", "appsec-review/language-build-handoff/2", False),
+    ("job_language_build", "build_workspaces", "application/octet-stream", True),
+    ("job_target_catalog", "target_artifact_inputs", "appsec-review/target-artifact-intake/1", False),
 )
 
 
 def test_contract_inputs_consumes_and_upstream_producer_parity() -> None:
-    actual = tuple(
-        (item.producer, item.output_kind, item.schema, item.availability, item.missing)
-        for item in CONTRACT.inputs
-    )
-    assert actual == EXPECTED_INPUTS
-    external = [item for item in CONTRACT.inputs if item.channel is InputChannel.EXTERNAL]
-    assert len(external) == 1
-    assert external[0].producer == "job_third_party_data_sync"
-    assert external[0].output_kind == "feed_snapshot"
-    assert external[0].authority is EvidenceAuthority.REFERENCE
-    assert external[0].coverage is CoveragePolicy.ALLOW_PARTIAL
-    handoff_inputs = [item for item in CONTRACT.inputs if item.channel is InputChannel.HANDOFF]
-    assert len(handoff_inputs) == len(EXPECTED_INPUTS) - 1
-    for item in handoff_inputs:
-        assert item.authority is EvidenceAuthority.PRODUCER_EVIDENCE
-        assert item.coverage is CoveragePolicy.ALLOW_PARTIAL
-    assert CONSUMES == CONTRACT.consumes == ("job_artifact_indexing", "job_language_build")
-    assert "job_third_party_data_sync" not in CONSUMES
-    assert CONTRACT.schedule_after == ("job_artifact_indexing",)
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
+    actual = tuple((item.job, item.name, item.schema, item.optional) for item in CONSUMES)
+    assert actual == EXPECTED_CONSUMES
+    for item in CONSUMES:
+        assert isinstance(item, Artifact)
+        assert item.authority == "producer_evidence"
+
+    upstream_produces = {
+        "job_artifact_indexing": ARTIFACT_INDEXING_PRODUCES,
+        "job_language_build": LANGUAGE_BUILD_PRODUCES,
+        "job_target_catalog": TARGET_CATALOG_PRODUCES,
+    }
+    for item in CONSUMES:
+        matches = [decl for decl in upstream_produces[item.job] if decl.name == item.name]
+        assert matches == [item]
+
+    job = build_job()
+    assert job.consumes == CONSUMES
+    assert job.upstream_jobs == ("job_artifact_indexing", "job_language_build", "job_target_catalog")
+    assert "job_third_party_data_sync" not in job.upstream_jobs
+    assert job.schedule_after == ("job_artifact_indexing", "job_language_build")
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.NONE
+    assert job.always_execute is False
 
     registry = builtin_registry()
-    for item in handoff_inputs:
-        if item.output_kind == "handoff":
-            continue
-        upstream = registry.build(item.producer)
-        matches = [decl for decl in upstream.datasets if decl.output_kind == item.output_kind]
-        assert len(matches) == 1
-        assert matches[0].schema == item.schema
-        assert matches[0].authority is item.authority
-
-    # When maintenance producer job_third_party_data_sync is unselected in a review graph,
-    # job_artifact_security_analysis remains schedulable with no upstream dependency on it.
     selected_without_sync = set(registry.job_ids()) - {"job_third_party_data_sync"}
     deps = wave1_dependencies(selected_without_sync)
     assert deps is not None and "job_artifact_security_analysis" in deps
-    closure = set(
-        upstream_closure("job_artifact_security_analysis", deps, set(deps))
-    )
-    assert set(CONSUMES) <= closure
+    closure = set(upstream_closure("job_artifact_security_analysis", deps, set(deps)))
+    assert set(job.upstream_jobs) <= closure
     assert "job_third_party_data_sync" not in closure
 
 
 def test_dataset_declarations_and_job_unit_topology() -> None:
-    by_kind = {decl.output_kind: decl for decl in DATASETS}
-    assert tuple(by_kind) == (
+    assert PRODUCES == (
+        ARTIFACT_SECURITY_OBSERVATIONS,
+        ARTIFACT_SECURITY_RESULTS,
+        ARTIFACT_SECURITY_ACCEPTANCE,
+        ARTIFACT_SCANNER_IO,
+    )
+    by_name = {decl.name: decl for decl in PRODUCES}
+    assert tuple(by_name) == (
         "artifact_security_observations",
         "artifact_security_results",
         "artifact_security_acceptance",
         "artifact_scanner_io",
     )
 
-    obs = by_kind["artifact_security_observations"]
+    obs = by_name["artifact_security_observations"]
     assert obs.step == "index"
     assert obs.family == "scanner_findings"
     assert obs.schema == "appsec-review/retrieval-index/2"
     assert obs.disposition == "indexed"
     assert obs.sensitivity == "internal"
     assert obs.indexes == ("observations",)
-    assert obs.shard_prefixes == ("artifact-security",)
+    assert obs.kind == "sqlite"
+    assert obs.optional is False
     assert "query_artifacts" in (obs.query_route or "")
 
-    res = by_kind["artifact_security_results"]
+    res = by_name["artifact_security_results"]
     assert res.step == "analyze"
     assert res.family == "sbom"
     assert res.schema == OBSERVATION_SCHEMA
     assert res.disposition == "artifact_only"
-    assert res.artifacts == ("data/artifact-security/shards/*/*/result.json",)
-    assert fnmatch("data/artifact-security/shards/grype/abc/result.json", res.artifacts[0])
-    assert not fnmatch("data/artifact-security/shards/grype/result.json", res.artifacts[0])
+    assert res.pattern == "*.json"
+    assert res.optional is True
 
-    acc = by_kind["artifact_security_acceptance"]
+    acc = by_name["artifact_security_acceptance"]
     assert acc.step == "acceptance"
     assert acc.family == "sbom"
     assert acc.schema == SCHEMA
     assert acc.disposition == "artifact_only"
-    assert acc.artifacts == (
-        "data/jobs/job_artifact_security_analysis/attempts/*/artifacts/artifact-security/accepted-analysis.json",
-    )
+    assert acc.pattern == "*.json"
+    assert acc.optional is False
 
-    io_decl = by_kind["artifact_scanner_io"]
+    io_decl = by_name["artifact_scanner_io"]
     assert io_decl.step == "analyze"
     assert io_decl.family == "scanner_findings"
     assert io_decl.schema == "appsec-review/container-execution/1"
     assert io_decl.disposition == "protected"
     assert io_decl.sensitivity == "sensitive"
-    assert io_decl.reason == RAW
+    assert io_decl.optional is True
 
     job = build_job()
     assert job.job_id == "job_artifact_security_analysis"
     assert job.name == "artifact_security_analysis"
     assert job.schema_identity == SCHEMA
-    assert job.datasets == DATASETS
-    assert job.contract == CONTRACT
-    assert job.external_input_identity is feed_input_identity
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
     units = {unit.unit_id: unit for unit in job.units}
     assert tuple(units) == (
         "load.accepted_artifacts",
@@ -285,7 +198,7 @@ def test_dataset_declarations_and_job_unit_topology() -> None:
 
 def test_published_analysis_has_a_dataset_with_its_actual_step_and_schema(tmp_path: Path) -> None:
     run_root = tmp_path / "run"
-    attempt_root = run_root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001"
+    attempt_root = run_root / "jobs/job_artifact_security_analysis/default/attempt_0001"
     artifact_index = {"path": "data/indices/manifests/artifacts.json", "sha256": "a" * 64}
     observations_index = {"path": "data/indices/manifests/observations.json", "sha256": "b" * 64}
     capabilities = {
@@ -316,6 +229,7 @@ def test_published_analysis_has_a_dataset_with_its_actual_step_and_schema(tmp_pa
         **{f"analyze.{capability}": result for capability, result in capabilities.items()},
     }
     context = SimpleNamespace(
+        unit_id="acceptance.publish_handoff",
         job=SimpleNamespace(
             run_root=run_root, attempt_root=attempt_root, source_fingerprint="d" * 64
         ),
@@ -326,8 +240,8 @@ def test_published_analysis_has_a_dataset_with_its_actual_step_and_schema(tmp_pa
     result = publish.handler(context)
 
     relative = (
-        "data/jobs/job_artifact_security_analysis/attempts/attempt_0001/"
-        "artifacts/artifact-security/accepted-analysis.json"
+        "jobs/job_artifact_security_analysis/default/attempt_0001/"
+        "out/artifact_security_acceptance/accepted-analysis.json"
     )
     path = run_root / relative
     document = json.loads(path.read_text(encoding="utf-8"))
@@ -358,20 +272,19 @@ def test_published_analysis_has_a_dataset_with_its_actual_step_and_schema(tmp_pa
         "gaps": [],
         "terminal_status": "SUCCEEDED",
     }
-    owners = [
-        declaration
-        for declaration in DATASETS
-        if any(fnmatch(relative, pattern) for pattern in declaration.artifacts)
-    ]
-    assert [(owner.step, owner.schema) for owner in owners] == [
-        ("acceptance", document["schema"])
-    ]
+    assert fnmatch(path.name, ARTIFACT_SECURITY_ACCEPTANCE.pattern)
+    assert ARTIFACT_SECURITY_ACCEPTANCE.step == "acceptance"
+    assert ARTIFACT_SECURITY_ACCEPTANCE.schema == document["schema"]
 
     outputs_with_gaps = {
         **outputs,
         "index.observations": {**outputs["index.observations"], "gaps": ["upstream gap"]},
     }
-    context_gaps = SimpleNamespace(job=context.job, output=outputs_with_gaps.__getitem__)
+    context_gaps = SimpleNamespace(
+        unit_id="acceptance.publish_handoff",
+        job=context.job,
+        output=outputs_with_gaps.__getitem__,
+    )
     assert publish.handler(context_gaps)["terminal_status"] == "COMPLETED_WITH_GAPS"
 
 

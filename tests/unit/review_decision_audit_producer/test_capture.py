@@ -92,7 +92,7 @@ def test_real_review_captures_structural_checks_without_changing_r6(tmp_path, ha
     for identity in (RED, BLUE, JUDGE, VERIFIER):
         record = f.inputs.projection.cells[identity][0]
         cells[identity] = SimpleNamespace(
-            cell_id=identity, record=record, requests=[b"fresh blind request"] if has_request else [],
+            cell_id=identity, assignment=None, record=record, requests=[b"fresh blind request"] if has_request else [],
             spec=SimpleNamespace(provider="same-provider", model="same-model", role=record.role, package_id="package-1"),
             capability=SimpleNamespace(body=lambda: {"round": 0}, capability_sha256="a" * 64),
             outcome=SimpleNamespace(result={"proposed_relations": []}, gaps=[], security_events=[],

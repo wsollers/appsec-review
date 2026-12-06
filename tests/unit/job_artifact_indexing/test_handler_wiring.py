@@ -16,43 +16,105 @@ from tests.unit.job_artifact_indexing.support import (
 
 
 def _index_and_read_debug(root, receipt):
+    from appsec_review.indexing.store import accepted_handoff
     from appsec_review.jobs.job_debug_symbol_indexing import job as debug
     from appsec_review.jobs.job_language_build.job import _publish_build_index
     from appsec_review.retrieval import write_manifest
-    from appsec_review.runtime.consume import upstream_scope
     from appsec_review.storage import file_sha256
     from appsec_review.storage.shared import reference
-    from tests.handoff_fixture import write_fixture_handoff
 
-    def admit(job_id, output):
-        path = root / "data/jobs" / job_id / "attempts/fixture/handoff.json"
-        write_fixture_handoff(root, path, {
-            "job_id": job_id, "status": "ACCEPTED", "source_fingerprint": SNAPSHOT,
-            "outputs": {"acceptance.publish_handoff": output},
-            "artifacts": [output["artifact"], output["index_manifest"]]})
-        atomic_json(root / "data/jobs" / job_id / "latest.json",
-                    {"handoff_path": path.relative_to(root).as_posix(), "handoff_sha256": file_sha256(path)})
-        return file_sha256(path)
+    def _to_current(obj):
+        if isinstance(obj, dict):
+            return {k: _to_current(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_to_current(v) for v in obj]
+        if isinstance(obj, str):
+            return obj.replace("/attempt_0001/", "/current/")
+        return obj
 
-    manifest = root / "data/indices/manifests/language.json"
+    def finalize_instance(job_id: str, attempt_dir: Path, unit_outputs: dict, status: str = "SUCCEEDED") -> str:
+        atomic_json(
+            attempt_dir / "status.json",
+            {
+                "schema": "appsec-review/instance-status/1",
+                "run_id": root.name,
+                "job_id": job_id,
+                "instance_id": "default",
+                "attempt_id": attempt_dir.name,
+                "terminal_status": status,
+                "source_fingerprint": SNAPSHOT,
+            },
+        )
+        atomic_json(
+            attempt_dir / "result.json",
+            {
+                "schema": "appsec-review/unit-execution/2",
+                "status": status,
+                "outputs": unit_outputs,
+            },
+        )
+        current = attempt_dir.parent / "current"
+        if current.is_symlink() or current.exists():
+            current.unlink()
+        current.symlink_to(attempt_dir.name)
+        accepted = accepted_handoff(root, job_id)
+        assert accepted is not None
+        return accepted.sha256
+
+    lb_attempt = root / "jobs/job_language_build/default/attempt_0001"
+    manifest = lb_attempt / "input-manifest.json"
     write_manifest(manifest, run_id=root.name, target_snapshot=SNAPSHOT, target_root=root, indexes=[])
     producer = unit_context(root, "acceptance.publish_handoff", target_root=root)
+    producer.job.attempt_root = lb_attempt
+    def _lb_out_dir(spec, *, instance="default"):
+        out = lb_attempt / "out" / spec.name
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+    def _lb_out_file(spec, filename, *, instance="default"):
+        return _lb_out_dir(spec, instance=instance) / filename
+    producer.unit_root = lb_attempt / "out/language_build_receipts"
+    producer.unit_root.mkdir(parents=True, exist_ok=True)
+    producer.job.output_dir = _lb_out_dir
+    producer.job.output_file = _lb_out_file
+    producer.job.open_sqlite_output = _lb_out_file
+    producer.job.write_json = lambda spec, filename, payload, *, instance="default": (
+        atomic_json(_lb_out_file(spec, filename, instance=instance), payload)
+        or _lb_out_file(spec, filename, instance=instance)
+    )
     producer.job.input_manifest_path = manifest
     producer.job.input_manifest_sha256 = file_sha256(manifest)
     build_index = _publish_build_index(producer, [receipt])
-    language = root / "language.json"
-    atomic_json(language, {"schema": "appsec-review/language-build-handoff/2",
-                          "source_fingerprint": SNAPSHOT, "receipts": [receipt], "gaps": receipt["gaps"]})
-    pins = {"job_language_build": admit("job_language_build", {
-        "artifact": reference(root, language), "index_manifest": build_index})}
+    language = lb_attempt / "out/language_build_receipts/accepted-receipts.json"
+    atomic_json(
+        language,
+        {
+            "schema": "appsec-review/language-build-handoff/2",
+            "source_fingerprint": SNAPSHOT,
+            "receipts": [receipt],
+            "gaps": receipt["gaps"],
+        },
+    )
+    lb_output = {"artifact": reference(root, language), "index_manifest": build_index}
+    pins = {
+        "job_language_build": finalize_instance(
+            "job_language_build",
+            lb_attempt,
+            {"acceptance.publish_handoff": lb_output},
+            status=str(receipt.get("terminal_status", "SUCCEEDED")),
+        )
+    }
     outputs = {}
-    with upstream_scope(root, "job_artifact_indexing", pins, contract=indexing.CONTRACT):
-        for node in indexing.build_job().units:
-            outputs[node.unit_id] = node.handler(unit_context(root, node.unit_id, outputs))
+    for node in indexing.build_job().units:
+        outputs[node.unit_id] = node.handler(unit_context(root, node.unit_id, outputs))
     published = outputs["acceptance.publish_handoff"]
-    pins["job_artifact_indexing"] = admit("job_artifact_indexing", published)
-    with upstream_scope(root, "job_debug_symbol_indexing", pins, contract=debug.CONTRACT):
-        result = debug._accepted_inputs(unit_context(root, "decide.target"), {"max_artifacts": 5})
+    ai_attempt = root / "jobs/job_artifact_indexing/default/attempt_0001"
+    pins["job_artifact_indexing"] = finalize_instance(
+        "job_artifact_indexing",
+        ai_attempt,
+        outputs,
+        status=str(published.get("terminal_status", "SUCCEEDED")),
+    )
+    result = debug._accepted_inputs(unit_context(root, "decide.target"), {"max_artifacts": 5})
     assert result["language_build_handoff_sha256"] == pins["job_language_build"]
     return published, result
 
@@ -143,7 +205,7 @@ def test_publish_replaces_prior_artifact_shards_keeps_other_indexes_and_binds_th
     unit = unit_context(tmp_path, "acceptance.publish_handoff", outputs,
                         target_root=tmp_path / "source" if target else None)
     calls = []
-    manifest_path = tmp_path / "data/indices/manifests/artifact-indexing-attempt_0001.json"
+    manifest_path = tmp_path / "jobs/job_artifact_indexing/default/attempt_0001/out/artifact_index_summary/index-manifest.json"
 
     def load_manifest(root, path, digest):
         calls.append(("read", root, path, digest))

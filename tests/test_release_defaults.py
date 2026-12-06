@@ -202,7 +202,9 @@ def test_a_derived_build_toolchain_dispatches_a_build_iteration(tmp_path: Path) 
         product = node["products"][0]
         path = controller.workspace.paths.target / "a/build/libA.a"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(NATIVE_OBJECT)
+        header = f"{'a.o/':<16}{'0':<12}{'0':<6}{'0':<6}{'100644':<8}{len(NATIVE_OBJECT):<10}`\n".encode("ascii")
+        archive = b"!<arch>\n" + header + NATIVE_OBJECT + (b"\n" if len(NATIVE_OBJECT) % 2 else b"")
+        path.write_bytes(archive)
         return IterationOutcome(
             {"build_unit_id": request["node_id"], "family": node["family"], "terminal_status": "SUCCEEDED",
              "gaps": [], "artifacts": []},

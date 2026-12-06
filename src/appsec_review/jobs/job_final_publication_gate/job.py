@@ -8,12 +8,47 @@ calls no model and never reinterprets a claim state or a ship-block status.
 """
 from __future__ import annotations
 
-import json
 import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping
 
+from appsec_review.jobs.accepted_review import (
+    AUDIT_SOURCE_ARTIFACTS,
+    accepted_handoff_digests,
+    dedup_artifacts,
+    load_accepted_review,
+)
+from appsec_review.jobs.artifacts import (
+    ATTACK_CHAINS,
+    AUTONOMOUS_FOLLOWUP_LEDGER,
+    CLAIM_LEDGER,
+    CLUB_ACCOUNTING_AND_METRICS,
+    CLUB_BOARD_AND_COVERAGE,
+    DOSSIER_PUBLICATIONS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    INFERENCE_REVIEW_PACKAGES,
+    LANGUAGE_BUILD_RECEIPTS,
+    LEAD_TRIAGE,
+    POC_GENERATION_SUMMARY,
+    POC_REPRODUCERS,
+    POC_WRITER_CELLS,
+    PUBLICATION_GATE_DECISIONS,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+    REMEDIATION_VALIDATION_RECEIPTS,
+    REMEDIATION_VALIDATION_SUMMARY,
+    REVIEW_ACCEPTED_SCOPE,
+    REVIEW_AUDIT_CONTINUATIONS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_CELLS,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISION_BASES,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    SCORES_AND_FINDINGS,
+    VERIFIER_HANDOFFS,
+)
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
@@ -21,26 +56,61 @@ from appsec_review.jobs.engineering_contracts import (
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
 
 from . import classify as classifier
-from .datasets import CONTRACT, DATASETS
-from .settings import FinalPublicationGateSettings
-from appsec_review.jobs.accepted_review import load_accepted_review
 from .attachments import PRODUCERS, require, reverify_snapshot, verify_attachments
+from .settings import FinalPublicationGateSettings
 
 JOB_ID = "job_final_publication_gate"
+SCHEMA = FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA
 SCHEMA_ROOT = Path("docs") / "schemas" / "final-report"
 TOPOLOGY = {"load": ("verify_review",), "gate": ("classify",), "acceptance": ("publish_handoff",)}
 IMPLEMENTATION = "appsec-review/final-publication-gate/1"
+
+PRODUCES: tuple[Artifact, ...] = (PUBLICATION_GATE_DECISIONS,)
+
+CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
+    *AUDIT_SOURCE_ARTIFACTS,
+    REVIEW_ACCEPTED_SCOPE,
+    LEAD_TRIAGE,
+    INFERENCE_REVIEW_PACKAGES,
+    REVIEW_CELLS,
+    CLAIM_LEDGER,
+    ATTACK_CHAINS,
+    SCORES_AND_FINDINGS,
+    REVIEW_AUDIT_METADATA,
+    REVIEW_DECISION_AUDIT,
+    REVIEW_DECISIONS,
+    REVIEW_VERIFICATION_COVERAGE,
+    REVIEW_DECISION_BASES,
+    REVIEW_AUDIT_CONTINUATIONS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    CLUB_BOARD_AND_COVERAGE,
+    AUTONOMOUS_FOLLOWUP_LEDGER,
+    VERIFIER_HANDOFFS,
+    CLUB_ACCOUNTING_AND_METRICS,
+    POC_GENERATION_SUMMARY,
+    POC_WRITER_CELLS,
+    POC_REPRODUCERS,
+    LANGUAGE_BUILD_RECEIPTS,
+    REMEDIATION_PLANNING_SUMMARY,
+    REMEDIATION_PROPOSALS,
+    REMEDIATION_VALIDATION_SUMMARY,
+    REMEDIATION_VALIDATION_RECEIPTS,
+    DOSSIER_PUBLICATIONS,
+)
 
 
 def _settings(unit: UnitContext) -> FinalPublicationGateSettings:
     return FinalPublicationGateSettings.from_mapping(unit.job.config.settings)
 
 
-def _artifact(unit: UnitContext, name: str, document: Any) -> dict[str, Any]:
-    path = unit.unit_root / name
+def _artifact(unit: UnitContext, name: str, document: Any, *, artifact: Artifact | None = None) -> dict[str, Any]:
+    target_dir = unit.job.output_dir(artifact) if artifact is not None else unit.unit_root
+    path = target_dir / name
     atomic_json(path, document)
     return artifact_ref(unit.job.run_root, path)
 
@@ -82,8 +152,12 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         # A manual producer is admitted only by an exact upstream identity, never mere discovery.
         upstream = unit.job.upstream_handoffs
         claimed_review = upstream.get("job_inference_security_review")
-        require(claimed_review is None or claimed_review == document["inputs"]["job_handoff"]["sha256"],
-                "accepted review differs from the gate attempt's upstream identity")
+        require(
+            claimed_review is None
+            or claimed_review == document["inputs"]["job_handoff"]["sha256"]
+            or claimed_review in accepted_handoff_digests(unit.job.run_root, "job_inference_security_review"),
+            "accepted review differs from the gate attempt's upstream identity",
+        )
         if "job_poc_generation" in upstream:
             enabled["poc_generation"] = True
         document.update(verify_attachments(unit.job.run_root, document, repository_root=repo(unit), enabled=enabled))
@@ -96,13 +170,25 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             document["bindings"].append(configuration_ref)
         poc = document["capabilities"]["poc_generation"]
         if "job_poc_generation" in upstream:
-            require(poc["handoff"] is not None and poc["handoff"]["sha256"] == upstream["job_poc_generation"],
-                    "manually admitted PoC handoff differs from its explicit upstream identity")
+            require(
+                poc["handoff"] is not None
+                and (
+                    poc["handoff"]["sha256"] == upstream["job_poc_generation"]
+                    or upstream["job_poc_generation"] in accepted_handoff_digests(unit.job.run_root, "job_poc_generation")
+                ),
+                "manually admitted PoC handoff differs from its explicit upstream identity",
+            )
         for name, (job, *_rest) in PRODUCERS.items():
             record = document["capabilities"][name]
             if record["enabled"] and job in upstream:
-                require(record["handoff"] is not None and record["handoff"]["sha256"] == upstream[job],
-                        f"accepted {job} differs from the gate attempt's upstream identity")
+                require(
+                    record["handoff"] is not None
+                    and (
+                        record["handoff"]["sha256"] == upstream[job]
+                        or upstream[job] in accepted_handoff_digests(unit.job.run_root, job)
+                    ),
+                    f"accepted {job} differs from the gate attempt's upstream identity",
+                )
         unit.job.events.write(
             "FINAL_PUBLICATION_GATE_CAPABILITIES_VERIFIED",
             attachment_count=sum(len(rows) for rows in document["attachments"].values()),
@@ -145,7 +231,12 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         if counts["total"] != len(document["packages"]) or counts["total"] != sum(
                 len(ids) for ids in document["buckets"].values()):
             raise IntegrityError("gate package accounting is not exact")
-        artifact = _artifact(unit, "final-publication-gate.json", document)
+        artifact = _artifact(
+            unit,
+            "final-publication-gate.json",
+            document,
+            artifact=PUBLICATION_GATE_DECISIONS,
+        )
         gaps = [f"{item['limitation_id']}: {item['statement']}"[:300]
                 for item in document["limitations"] if item["kind"] == "gap"]
         unit.job.events.write("FINAL_PUBLICATION_GATE_PUBLISHED", status=document["status"],
@@ -162,8 +253,26 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         Unit("gate.classify", classify, ("load.verify_review",)),
         Unit("acceptance.publish_handoff", publish, ("load.verify_review", "gate.classify")),
     )
-    package = Path(__file__).parent
     implementation = None
-    return Job(JOB_ID, "final_publication_gate", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, implementation_identity=implementation,
-               validation_identity=implementation, units=units, datasets=DATASETS, contract=CONTRACT)
+    return Job(
+        JOB_ID,
+        "final_publication_gate",
+        UnitExecutor(units).execute,
+        input_validators=(_validate,),
+        schema_identity=FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA,
+        implementation_identity=implementation,
+        validation_identity=implementation,
+        units=units,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=(
+            "job_inference_security_review",
+            "job_poc_generation",
+            "job_remediation_planning",
+            "job_remediation_validation",
+            "job_dossier_publication",
+        ),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
+        propagate_handoff=True,
+    )

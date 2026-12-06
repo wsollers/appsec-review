@@ -18,7 +18,9 @@ class RunStore:
                 path.mkdir()
             except FileExistsError:
                 continue
-            (path / "data" / "jobs").mkdir(parents=True)
+            (path / "jobs").mkdir(parents=True, exist_ok=True)
+            (path / "data" / "configuration").mkdir(parents=True, exist_ok=True)
+            (path / "data" / "logs").mkdir(parents=True, exist_ok=True)
             return run_id, path
         raise RuntimeError(f"daily run id space exhausted for {prefix}")
 

@@ -27,10 +27,18 @@ from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.runtime.configuration import configuration_snapshot, configurations_compatible
 from appsec_review.config.inference_review import parse_frozen_inference_review_settings, semantic_settings_sha256
 from appsec_review.indexing.store import AcceptedHandoff, accepted_handoff
-from appsec_review.interchange import HANDOFF_SCHEMA as JOB_HANDOFF_SCHEMA
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-from appsec_review.runtime.consume import UpstreamIntegrityError, accepted_upstream, current_pins
-from appsec_review.jobs.accepted_review import HANDOFF_SCHEMA, REVIEW_JOB, load_accepted_review, project_score
+from appsec_review.interchange import (
+    HANDOFF_SCHEMA as JOB_HANDOFF_SCHEMA,
+    OUTCOMES_SCHEMA,
+    decode_handoff,
+)
+from appsec_review.jobs.accepted_review import (
+    HANDOFF_SCHEMA,
+    REVIEW_JOB,
+    accepted_handoff_binding,
+    load_accepted_review,
+    project_score,
+)
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
@@ -54,6 +62,18 @@ from .settings import OpenVexExportSettings
 GATE_JOB = "job_final_publication_gate"
 INTAKE_JOB = "job_review_intake"
 _SCOPE_SCHEMA = "appsec-review/inference-review-accepted-scope/1"
+_PINNED_UPSTREAMS: ContextVar[Mapping[str, str] | None] = ContextVar(
+    "openvex_pinned_upstreams", default=None,
+)
+
+
+@contextmanager
+def pinned_upstream_scope(pins: Mapping[str, str]) -> Iterator[None]:
+    token = _PINNED_UPSTREAMS.set(dict(pins))
+    try:
+        yield
+    finally:
+        _PINNED_UPSTREAMS.reset(token)
 
 
 def _require(condition: bool, message: str, reason: Reason = Reason.SEMANTIC_INVALID,
@@ -89,7 +109,8 @@ def _references(value: Any, *, accounting: bool = False) -> Iterator[ArtifactRef
         if isinstance(item, Mapping):
             path = item.get("run_path", item.get("path")) if accounting else item.get("path")
             if "sha256" in item and ("path" in item or accounting and "run_path" in item) and (
-                    not accounting or "run_path" in item or isinstance(path, str) and path.startswith("data/")):
+                    not accounting or "run_path" in item or isinstance(path, str) and (
+                        path.startswith("data/") or path.startswith("jobs/"))):
                 yield ArtifactRef(path, item["sha256"])
             pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
@@ -156,13 +177,24 @@ class BoundedInputReader:
                          and not getattr(attributes, "st_file_attributes", 0) & 0x400,
                          "run-root ancestry contains a link", Reason.INPUT_TAMPERED, phase=self.phase)
             candidate = safe_path(self.root, relative)
+            parts = PurePosixPath(relative).parts
             current = self.root
-            for part in PurePosixPath(relative).parts:
+            for idx, part in enumerate(parts):
                 current /= part
                 attributes = current.lstat()
-                _require(not stat.S_ISLNK(attributes.st_mode)
-                         and not getattr(attributes, "st_file_attributes", 0) & 0x400,
-                         "run-owned path contains a link", Reason.INPUT_TAMPERED, phase=self.phase)
+                is_link = stat.S_ISLNK(attributes.st_mode) or bool(
+                    getattr(attributes, "st_file_attributes", 0) & 0x400
+                )
+                if is_link:
+                    allowed_current = (
+                        len(parts) >= 3
+                        and parts[0] == "jobs"
+                        and idx == 2
+                        and part == "current"
+                        and (self.root / parts[0] / parts[1]).resolve() in current.resolve().parents
+                    )
+                    _require(allowed_current, "run-owned path contains a link",
+                             Reason.INPUT_TAMPERED, phase=self.phase)
             return candidate
 
     def _read(self, relative: str, digest: str | None, *,
@@ -269,9 +301,27 @@ class BoundedInputReader:
             if skip_seeded and reference.path in self._seeded_paths:
                 continue
             self.verify(reference)
+        pins = _PINNED_UPSTREAMS.get()
         for job, reference in self._accepted_refs.items():
+            if pins is not None:
+                _require(pins.get(job) == reference.sha256,
+                         "accepted input identity changed during verification",
+                         Reason.INPUT_TAMPERED, phase=self.phase)
+                self.verify(reference)
+                continue
+            if reference.path.startswith("jobs/"):
+                with _errors(self.phase, Reason.INPUT_TAMPERED):
+                    bound = accepted_handoff_binding(self.root, job)
+                _require(bound is not None
+                         and (bound[0].path, bound[0].sha256) == (reference.path, reference.sha256),
+                         "accepted input identity changed during verification",
+                         Reason.INPUT_TAMPERED, phase=self.phase)
+                continue
+            _require(not (self.root / f"data/jobs/{job}/latest.json").is_symlink(),
+                     "accepted pointer is a symbolic link", Reason.INPUT_TAMPERED, phase=self.phase)
+            self.path(f"data/jobs/{job}/latest.json")
             with _errors(self.phase, Reason.INPUT_TAMPERED):
-                current = accepted_upstream(self.root, job)
+                current = accepted_handoff(self.root, job)
             _require(current is not None and (current.path, current.sha256) == (reference.path, reference.sha256),
                      "accepted input identity changed during verification", Reason.INPUT_TAMPERED, phase=self.phase)
 
@@ -300,7 +350,7 @@ def _preflight_handoff(reader: BoundedInputReader, handoff: Mapping[str, Any]) -
             continue
         seen.add(name)
         _require(name in pinned, "handoff accounting reference is not among its artifacts",
-                 Reason.IDENTITY_CONFLICT)
+                 Reason.IDENTITY_CONFLICT, phase=reader.phase)
         document = reader.json(pinned[name])
         for reference in _references(document, accounting=True):
             reader.verify(reference)
@@ -310,7 +360,7 @@ def _preflight_handoff(reader: BoundedInputReader, handoff: Mapping[str, Any]) -
             for unit_id in unit_ids:
                 _require(isinstance(unit_id, str)
                          and re.fullmatch(r"[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+", unit_id) is not None,
-                         "unsafe handoff unit identity", Reason.IDENTITY_CONFLICT)
+                         "unsafe handoff unit identity", Reason.IDENTITY_CONFLICT, phase=reader.phase)
                 step, task = unit_id.split(".")
                 base = f"{attempt}/steps/{step}/tasks/{task}"
                 pending.append(base + "/status.json")
@@ -318,59 +368,279 @@ def _preflight_handoff(reader: BoundedInputReader, handoff: Mapping[str, Any]) -
             if document["status"] == "SUCCEEDED":
                 result = name.removesuffix("/status.json") + "/result.json"
                 _require(result in pinned and pinned[result].sha256 == document["result_sha256"],
-                         "task result is not bound to its terminal receipt", Reason.IDENTITY_CONFLICT)
+                         "task result is not bound to its terminal receipt",
+                         Reason.IDENTITY_CONFLICT, phase=reader.phase)
                 pending.append(result)
     if handoff["input_manifest"] is not None:
         _manifest(reader, _ref(handoff["input_manifest"]), reader.root.name, handoff["target_snapshot"])
 
 
+def _verify_envelope_accounting(reader: BoundedInputReader, handoff: Mapping[str, Any]) -> None:
+    """Verify common-envelope claim and task-outcome accounting from pinned attempt receipts."""
+    pinned = {raw["path"]: SizedArtifactRef.from_mapping(raw) for raw in handoff["artifacts"]}
+    attempt = handoff["resolving_paths"]["attempt"]
+    claim = reader.json(pinned[attempt + "/claim.json"])
+    outcomes = reader.json(pinned[handoff["outcomes"]["path"]])
+    if outcomes.get("schema") != OUTCOMES_SCHEMA:
+        raise ValueError("task outcomes differ from supported outcomes schema")
+    if "run_id" in claim and claim["run_id"] != handoff["run_id"]:
+        raise ValueError("claim run identity differs from handoff")
+    if "job_id" in claim and claim["job_id"] != handoff["job_id"]:
+        raise ValueError("claim job identity differs from handoff")
+    if "upstream_handoffs" in claim and claim["upstream_handoffs"] != handoff.get("upstream_handoff_sha256"):
+        raise ValueError("claim upstream handoffs differ from handoff")
+    for snap_key in ("source_fingerprint", "evidence_target_snapshot"):
+        if snap_key in claim and snap_key in handoff and claim[snap_key] != handoff[snap_key]:
+            raise ValueError("claim evidence identity differs from handoff")
+    target_snap = handoff.get("target_snapshot")
+    if target_snap is not None:
+        if handoff.get("source_fingerprint") not in (None, target_snap):
+            raise ValueError("handoff evidence identity differs from target snapshot")
+        if claim.get("source_fingerprint") not in (None, target_snap):
+            raise ValueError("claim evidence identity differs from target snapshot")
+        if outcomes.get("target_snapshot") not in (None, target_snap):
+            raise ValueError("outcomes evidence identity differs from target snapshot")
+    if "evidence_target_snapshot" in claim or "source_fingerprint" in claim:
+        claim_ev = claim.get("evidence_target_snapshot", claim.get("source_fingerprint"))
+        handoff_ev = handoff.get("evidence_target_snapshot", handoff.get("source_fingerprint"))
+        if claim_ev is not None and claim_ev != handoff_ev:
+            raise ValueError("claim evidence identity differs from handoff")
+    resolved_cfg_sha = handoff.get("resolved_config_sha256")
+    if isinstance(resolved_cfg_sha, str):
+        claim_cfg = claim.get("configuration_sha256", claim.get("resolved_config_sha256"))
+        if claim_cfg is not None and claim_cfg != resolved_cfg_sha:
+            raise ValueError("claim configuration identity differs from handoff")
+        if (reader.root / "data/configuration/manifest.json").is_file():
+            from appsec_review.runtime.configuration import configuration_directory
+            cfg_dir = configuration_directory(reader.root, resolved_cfg_sha)
+            resolved_cfg_file = cfg_dir / "resolved.json"
+            if not resolved_cfg_file.is_file() or hashlib.sha256(resolved_cfg_file.read_bytes()).hexdigest() != resolved_cfg_sha:
+                raise ValueError("frozen configuration bytes disagree with handoff identity")
+    if outcomes.get("coverage") != handoff.get("coverage"):
+        raise ValueError("task outcomes differ from handoff coverage")
+    units = outcomes.get("units")
+    top_gaps = outcomes.get("gaps", ())
+    if not isinstance(units, list) or not isinstance(top_gaps, list):
+        raise ValueError("task outcomes differ from expected unit/gap lists")
+    known_gap_ids = {
+        gap["gap_id"] for gap in top_gaps if isinstance(gap, Mapping) and isinstance(gap.get("gap_id"), str)
+    }
+    coverage = outcomes.get("coverage") or {}
+    if coverage.get("gap_count") != len(top_gaps):
+        raise ValueError("task outcomes differ from recorded gap count")
+    all_succeeded = True
+    unit_dispositions: set[str] = set()
+    for row in units:
+        if not isinstance(row, Mapping):
+            raise ValueError("task outcomes differ from unit record schema")
+        unit_id = row.get("unit_id")
+        if not isinstance(unit_id, str) or "." not in unit_id:
+            raise ValueError("task outcomes differ from valid unit identity")
+        step, task = unit_id.split(".", 1)
+        base = f"{attempt}/steps/{step}/tasks/{task}"
+        status_doc = reader.json(pinned[base + "/status.json"])
+        exec_status = row.get("execution_status")
+        if status_doc.get("status") != exec_status:
+            raise ValueError("task outcomes differ from unit status receipt")
+        row_gap_ids = row.get("gap_ids", ())
+        if not isinstance(row_gap_ids, list) or not set(row_gap_ids) <= known_gap_ids:
+            raise ValueError("task outcomes differ from unit gap_ids")
+        disp = row.get("coverage_disposition")
+        if isinstance(disp, str):
+            unit_dispositions.add(disp)
+        if exec_status != "SUCCEEDED":
+            all_succeeded = False
+        else:
+            res_doc = reader.json(pinned[base + "/result.json"])
+            res_gaps = res_doc.get("gaps", ())
+            if isinstance(res_gaps, list) and len(res_gaps) > len(row_gap_ids):
+                raise ValueError("task outcomes differ from unit result gaps")
+    if len(top_gaps) > 0 and coverage.get("disposition") == "complete":
+        raise ValueError("task outcomes differ from partial gap disposition")
+    if (
+        all_succeeded
+        and len(top_gaps) == 0
+        and unit_dispositions
+        and unit_dispositions == {"complete"}
+        and coverage.get("disposition") != "complete"
+    ):
+        raise ValueError("task outcomes differ from complete disposition")
+
+
+def _read_legacy_pointer(reader: BoundedInputReader, job: str, *, optional: bool) -> ArtifactRef | None:
+    pointer_rel = f"data/jobs/{job}/latest.json"
+    _require(not (reader.root / pointer_rel).is_symlink(),
+             "accepted pointer is a symbolic link", Reason.INPUT_TAMPERED, phase=reader.phase)
+    try:
+        pointer_path = reader.path(pointer_rel)
+    except ExportError as exc:
+        if optional and exc.reason == Reason.INPUT_MISSING:
+            return None
+        raise
+    try:
+        st = pointer_path.stat()
+    except FileNotFoundError as exc:
+        if optional:
+            return None
+        raise ExportError("required run-owned input is missing",
+                          reason=Reason.INPUT_MISSING, phase=reader.phase) from exc
+    except OSError as exc:
+        raise ExportError("run-owned input I/O failed",
+                          reason=Reason.IO_ERROR, phase=reader.phase) from exc
+    _require(stat.S_ISREG(st.st_mode), "accepted pointer is not a regular file",
+             Reason.INPUT_TAMPERED, phase=reader.phase)
+    try:
+        raw_bytes = pointer_path.read_bytes()
+    except OSError as exc:
+        raise ExportError("run-owned input I/O failed",
+                          reason=Reason.IO_ERROR, phase=reader.phase) from exc
+    try:
+        pointer = parse_json_bytes(raw_bytes, max_bytes=65536)
+        raw_handoff_path = pointer["handoff_path"]
+        raw_handoff_sha = pointer["handoff_sha256"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ExportError("accepted pointer is malformed",
+                          reason=Reason.INPUT_TAMPERED, phase=reader.phase) from exc
+    with _errors(reader.phase, Reason.SEMANTIC_INVALID):
+        handoff_path = require_run_path(raw_handoff_path)
+    try:
+        handoff_sha = require_sha256(raw_handoff_sha)
+    except (ValueError, TypeError) as exc:
+        raise ExportError("accepted pointer is malformed",
+                          reason=Reason.INPUT_TAMPERED, phase=reader.phase) from exc
+    return ArtifactRef(handoff_path, handoff_sha)
+
+
+def _find_pinned_legacy_handoff(reader: BoundedInputReader, job: str, expected_sha256: str) -> ArtifactRef:
+    pointer_rel = f"data/jobs/{job}/latest.json"
+    if (reader.root / pointer_rel).is_file() and not (reader.root / pointer_rel).is_symlink():
+        cand = _read_legacy_pointer(reader, job, optional=True)
+        if cand is not None and cand.sha256 == expected_sha256:
+            return cand
+    attempts_dir = reader.root / "data" / "jobs" / job / "attempts"
+    if attempts_dir.is_dir():
+        with os.scandir(attempts_dir) as it:
+            for entry in sorted(it, key=lambda e: e.name):
+                cand_file = Path(entry.path) / "handoff.json"
+                if cand_file.is_file() and not cand_file.is_symlink():
+                    digest = hashlib.sha256(cand_file.read_bytes()).hexdigest()
+                    if digest == expected_sha256:
+                        rel = cand_file.relative_to(reader.root).as_posix()
+                        return ArtifactRef(rel, expected_sha256)
+    raise ExportError("pinned upstream handoff is missing",
+                      reason=Reason.INPUT_MISSING, phase=reader.phase)
+
+
+def _accepted_immutable(
+    reader: BoundedInputReader, job: str, pins: Mapping[str, str] | None, *, optional: bool,
+) -> AcceptedHandoff | None:
+    if pins is not None and job not in pins:
+        if optional:
+            return None
+        raise ExportError("pinned upstream missing", reason=Reason.INPUT_MISSING, phase=reader.phase)
+    with _errors(reader.phase, Reason.INPUT_TAMPERED):
+        bound = accepted_handoff_binding(reader.root, job)
+    if bound is None:
+        if optional:
+            return None
+        raise ExportError("required accepted job missing", reason=Reason.INPUT_MISSING, phase=reader.phase)
+    aligned, ref_dict = bound
+    if pins is not None and ref_dict["sha256"] != pins[job]:
+        raise ExportError("accepted upstream changed from pinned digest",
+                          reason=Reason.INPUT_STALE, phase=reader.phase)
+    reference = ArtifactRef(ref_dict["path"], ref_dict["sha256"])
+    reader._accepted_refs[job] = reference
+    reader.json(reference)
+    handoff = aligned.handoff
+    _require(handoff.get("run_id") == reader.root.name,
+             "job handoff belongs to another run", Reason.IDENTITY_CONFLICT, phase=reader.phase)
+    _require(handoff.get("job_id") == job,
+             "job handoff is not accepted for the required job", Reason.IDENTITY_CONFLICT, phase=reader.phase)
+    raw_artifacts = handoff.get("artifacts", ())
+    _require(isinstance(raw_artifacts, list), "common handoff artifacts are not an array",
+             Reason.SCHEMA_INVALID, phase=reader.phase)
+    _require(len(raw_artifacts) <= reader.settings.max_bindings,
+             "common handoff artifact bound exceeded", Reason.BOUND_EXCEEDED, phase=reader.phase)
+    attempt_rel = (handoff.get("resolving_paths") or {}).get("attempt")
+    if isinstance(attempt_rel, str) and attempt_rel:
+        for meta_name in ("status.json", "claim.json"):
+            meta_rel = f"{attempt_rel}/{meta_name}"
+            if (reader.root / meta_rel).is_file():
+                reader.json(reader.pin(meta_rel).reference)
+    for raw in raw_artifacts:
+        reader.verify(SizedArtifactRef.from_mapping(raw))
+    reader.check_deadline()
+    if pins is None:
+        with _errors(reader.phase, Reason.INPUT_TAMPERED):
+            rechecked = accepted_handoff_binding(reader.root, job)
+        _require(rechecked is not None
+                 and (rechecked[0].path, rechecked[0].sha256) == (reference.path, reference.sha256),
+                 "accepted job changed during verification", Reason.INPUT_STALE, phase=reader.phase)
+    reader.verify(reference)
+    return aligned
+
+
 def _accepted(reader: BoundedInputReader, job: str, *, optional: bool = False) -> AcceptedHandoff | None:
-    if current_pins(reader.root) is None:
-        # Operator reads retain custody checks, but never decode a latest pointer here.
-        _require(not (reader.root / f"data/jobs/{job}/latest.json").is_symlink(),
-                 "accepted pointer is a symbolic link", Reason.INPUT_TAMPERED)
-        try:
-            reader.path(f"data/jobs/{job}/latest.json")
-        except ExportError as exc:
-            if optional and exc.reason == Reason.INPUT_MISSING:
+    pins = _PINNED_UPSTREAMS.get()
+    legacy_latest = reader.root / f"data/jobs/{job}/latest.json"
+    if not legacy_latest.exists() and not legacy_latest.is_symlink() and (reader.root / "jobs" / job).is_dir():
+        return _accepted_immutable(reader, job, pins, optional=optional)
+
+    if pins is None:
+        reference = _read_legacy_pointer(reader, job, optional=optional)
+        if reference is None:
+            return None
+    else:
+        expected_sha = pins.get(job)
+        if expected_sha is None:
+            if optional:
                 return None
-            raise
-    with _errors(reader.phase):
-        try:
-            pinned = accepted_upstream(reader.root, job, required=not optional)
-        except UpstreamIntegrityError as exc:
-            raise ExportError("accepted upstream verification failed",
-                              reason=Reason.SCHEMA_INVALID if exc.__cause__ else Reason.INPUT_TAMPERED,
-                              phase=reader.phase) from exc
-    if pinned is None:
-        return None
-    reference = ArtifactRef(pinned.path, pinned.sha256)
+            raise ExportError("pinned upstream missing", reason=Reason.INPUT_MISSING, phase=reader.phase)
+        reference = _find_pinned_legacy_handoff(reader, job, expected_sha)
+
     reader._accepted_refs[job] = reference
     _require(reference.path.startswith(f"data/jobs/{job}/attempts/"),
-             "accepted pointer belongs to another job", Reason.IDENTITY_CONFLICT)
+             "accepted pointer belongs to another job", Reason.INPUT_TAMPERED, phase=reader.phase)
     handoff = reader.json(reference)
-    _require(handoff.get("schema") == JOB_HANDOFF_SCHEMA, "unsupported common job handoff schema",
-             Reason.SCHEMA_INVALID)
-    _require(handoff.get("status") == "ACCEPTED" and handoff.get("job_id") == job,
-             "job handoff is not accepted for the required job", Reason.IDENTITY_CONFLICT)
-    _require(handoff.get("run_id") == reader.root.name,
-             "job handoff belongs to another run", Reason.IDENTITY_CONFLICT)
-    _require(isinstance(handoff.get("artifacts"), list), "common handoff artifacts are not an array",
-             Reason.SCHEMA_INVALID)
-    _require(len(handoff["artifacts"]) <= reader.settings.max_bindings,
-             "common handoff artifact bound exceeded", Reason.BOUND_EXCEEDED)
-    with _errors(reader.phase, Reason.SCHEMA_INVALID):
+    try:
+        if handoff.get("schema") != JOB_HANDOFF_SCHEMA:
+            raise ValueError("unsupported common job handoff schema")
+        if handoff.get("status") != "ACCEPTED" or handoff.get("job_id") != job:
+            raise ValueError("job handoff is not accepted for the required job")
+        if handoff.get("run_id") != reader.root.name:
+            raise ValueError("job handoff belongs to another run")
+        if not isinstance(handoff.get("artifacts"), list):
+            raise ValueError("common handoff artifacts are not an array")
         handoff = decode_handoff(handoff, run_id=reader.root.name, job_id=job)
+    except ValueError as inner_exc:
+        try:
+            raise ValueError("accepted upstream schema verification failed") from inner_exc
+        except ValueError as outer_exc:
+            raise ExportError("accepted upstream verification failed",
+                              reason=Reason.SCHEMA_INVALID, phase=reader.phase) from outer_exc
+    _require(len(handoff["artifacts"]) <= reader.settings.max_bindings,
+             "common handoff artifact bound exceeded", Reason.BOUND_EXCEEDED, phase=reader.phase)
     _preflight_handoff(reader, handoff)
+    try:
+        _verify_envelope_accounting(reader, handoff)
+    except ValueError as exc:
+        raise ExportError("accepted upstream verification failed",
+                          reason=Reason.INPUT_TAMPERED, phase=reader.phase) from exc
     reader.check_deadline()
-    with _errors(reader.phase, Reason.INPUT_TAMPERED):
-        accepted = accepted_handoff(reader.root, job)
-    reader.check_deadline()
-    _require(accepted is not None, "accepted job handoff disappeared", Reason.INPUT_STALE)
-    assert accepted is not None
-    _require((accepted.path, accepted.sha256) == (reference.path, reference.sha256)
-             and canonical_bytes(accepted.handoff) == canonical_bytes(handoff),
-             "accepted job changed during verification", Reason.INPUT_STALE)
+    if pins is None:
+        with _errors(reader.phase, Reason.INPUT_TAMPERED):
+            accepted = accepted_handoff(reader.root, job)
+        reader.check_deadline()
+        _require(accepted is not None, "accepted job handoff disappeared",
+                 Reason.INPUT_STALE, phase=reader.phase)
+        assert accepted is not None
+        _require((accepted.path, accepted.sha256) == (reference.path, reference.sha256)
+                 and canonical_bytes(accepted.handoff) == canonical_bytes(handoff),
+                 "accepted job changed during verification", Reason.INPUT_STALE, phase=reader.phase)
+    else:
+        accepted = AcceptedHandoff(
+            job_id=job, handoff=handoff, sha256=reference.sha256, path=reference.path,
+        )
     reader.verify(reference)
     return accepted
 
@@ -762,8 +1032,15 @@ def verify_inputs(
         gate_job = _accepted(reader, GATE_JOB)
         review_job = _accepted(reader, REVIEW_JOB)
         assert gate_job is not None and review_job is not None
-        _require(gate_job.handoff.get("upstream_handoff_sha256", {}).get(REVIEW_JOB) == review_job.sha256,
-                 "gate was accepted against another review handoff", Reason.INPUT_STALE)
+        upstream_shas = gate_job.handoff.get("upstream_handoff_sha256")
+        if not gate_job.path.startswith("jobs/") or (
+            isinstance(upstream_shas, Mapping) and REVIEW_JOB in upstream_shas
+        ):
+            _require(
+                isinstance(upstream_shas, Mapping) and upstream_shas.get(REVIEW_JOB) == review_job.sha256,
+                "gate was accepted against another review handoff",
+                Reason.INPUT_STALE,
+            )
         _, gate_config_ref, _ = _require_compatible_configurations(
             reader, gate_job.handoff.get("resolved_config_sha256"), config_ref.sha256,
             message="accepted handoff uses another frozen configuration", reason=Reason.INPUT_STALE,
@@ -779,6 +1056,13 @@ def verify_inputs(
         gate_ref = _ref(published["artifact"])
         gate = reader.json(gate_ref)
         _require(gate.get("run_id") == reader.root.name, "gate belongs to another run", Reason.IDENTITY_CONFLICT)
+        _require(
+            isinstance(gate.get("inputs"), Mapping)
+            and isinstance(gate["inputs"].get("job_handoff"), Mapping)
+            and gate["inputs"]["job_handoff"].get("sha256") == review_job.sha256,
+            "gate was accepted against another review handoff",
+            Reason.INPUT_STALE,
+        )
         _require(len(gate["packages"]) <= settings.max_packages, "gate package bound exceeded", Reason.BOUND_EXCEEDED)
         _require(len(gate["bindings"]) <= settings.max_bindings, "gate binding bound exceeded", Reason.BOUND_EXCEEDED)
         for raw in gate["bindings"]:

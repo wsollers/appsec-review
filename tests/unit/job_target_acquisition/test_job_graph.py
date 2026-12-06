@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
-import tomllib
+import json
 
 import pytest
 
@@ -13,9 +13,11 @@ from appsec_review.config import load_config
 from appsec_review.jobs.job_target_acquisition import build_job
 from appsec_review.jobs.job_target_acquisition import job as acquisition_job
 from appsec_review.runtime.launch import SYSTEM_ENVIRONMENT
+from appsec_review.jobs.artifacts import TARGET_ACQUISITION_PLAN
+from appsec_review.storage import canonical_json
 from tests.unit.job_target_acquisition.support import (
-    ACQUISITION, CONFIGURATION, PUBLICATION, SCHEMA, SELECTION, artifact_document,
-    frozen_text, unit_context,
+    ACQUISITION, CONFIGURATION, MANIFEST_CONFIGURATION, PUBLICATION, SCHEMA, SELECTION,
+    SOURCE_CONFIGURATION, artifact_document, frozen_text, unit_context,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -113,26 +115,41 @@ def test_settings_reads_only_frozen_bytes_and_hashes_the_exact_configuration(tmp
     assert settings.targets_dir == "checkouts" and settings.records_dir == "acquisition-records"
     assert settings.max_parallel_components == 3
     assert [item.target_id for item in settings.system("sys").components] == ["service", "library"]
-    assert identity == {"path": CONFIGURATION, "sha256": hashlib.sha256(frozen.encode()).hexdigest()}
+    resolved_bytes = (unit.job.run_root / CONFIGURATION).read_bytes()
+    assert identity == {"path": CONFIGURATION, "sha256": hashlib.sha256(resolved_bytes).hexdigest()}
+    (unit.job.run_root / SOURCE_CONFIGURATION).write_text("tampered = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="configuration snapshot hash mismatch"):
+        acquisition_job._settings(unit)
 
 
 def test_settings_missing_configuration_retains_the_frozen_path_in_the_error(tmp_path):
     unit, _ = unit_context(tmp_path, SELECTION)
-    path = unit.job.run_root / CONFIGURATION
-    path.unlink()
-    with pytest.raises(FileNotFoundError) as caught:
+    (unit.job.run_root / CONFIGURATION).unlink()
+    with pytest.raises(ValueError, match="configuration control anchor is not a regular file"):
         acquisition_job._settings(unit)
-    assert caught.value.filename == str(path)
 
 
-@pytest.mark.parametrize(("data", "error", "message"), [
-    (b"\xff", UnicodeDecodeError, "utf-8"),
-    (b"[target_acquisition", tomllib.TOMLDecodeError, "Expected"),
-    (b"[target_acquisition]\nmax_parallel_components = 0\n", ValueError, "max_parallel_components"),
+@pytest.mark.parametrize(("mode", "error", "message"), [
+    ("encoding", UnicodeDecodeError, "utf-8"),
+    ("json", json.JSONDecodeError, "Expecting"),
+    ("bound", ValueError, "max_parallel_components"),
 ], ids=["encoding", "toml", "bound"])
-def test_settings_preserves_typed_configuration_parse_failures(tmp_path, data, error, message):
+def test_settings_preserves_typed_configuration_parse_failures(tmp_path, mode, error, message):
     unit, _ = unit_context(tmp_path, SELECTION)
-    (unit.job.run_root / CONFIGURATION).write_bytes(data)
+    if mode == "encoding":
+        (unit.job.run_root / MANIFEST_CONFIGURATION).write_bytes(b"\xff")
+    elif mode == "json":
+        (unit.job.run_root / MANIFEST_CONFIGURATION).write_bytes(b"{invalid")
+    else:
+        bad_resolved = canonical_json({"target_acquisition": {"max_parallel_components": 0}})
+        bad_sha = hashlib.sha256(bad_resolved).hexdigest()
+        source_sha = hashlib.sha256((unit.job.run_root / SOURCE_CONFIGURATION).read_bytes()).hexdigest()
+        (unit.job.run_root / CONFIGURATION).write_bytes(bad_resolved)
+        (unit.job.run_root / MANIFEST_CONFIGURATION).write_bytes(canonical_json({
+            "schema": "appsec-review/run-configuration/2",
+            "source_sha256": source_sha,
+            "resolved_sha256": bad_sha,
+        }))
     with pytest.raises(error, match=message):
         acquisition_job._settings(unit)
 
@@ -141,14 +158,15 @@ def test_settings_uses_defaults_when_the_acquisition_table_is_absent(tmp_path):
     unit, _ = unit_context(tmp_path, SELECTION, frozen="# no acquisition table\n")
     settings, identity = acquisition_job._settings(unit)
     assert settings.systems == () and settings.max_parallel_components == 4
-    assert identity["sha256"] == hashlib.sha256(b"# no acquisition table\n").hexdigest()
+    resolved_bytes = (unit.job.run_root / CONFIGURATION).read_bytes()
+    assert identity == {"path": CONFIGURATION, "sha256": hashlib.sha256(resolved_bytes).hexdigest()}
 
 
 def test_identity_writes_exact_json_and_returns_a_run_relative_hash_and_size(tmp_path):
     unit, _ = unit_context(tmp_path, SELECTION)
-    path = unit.unit_root / "identity.json"
     document = {"schema": SCHEMA, "value": "caf\u00e9", "ordered": [2, 1]}
-    identity = acquisition_job._identity(unit, path, document)
-    assert identity["path"] == path.relative_to(unit.job.run_root).as_posix()
+    written_path, identity = acquisition_job._identity(unit, TARGET_ACQUISITION_PLAN, "identity.json", document)
+    assert written_path == unit.job.attempt_root / "out" / "target_acquisition_plan" / "identity.json"
+    assert identity["path"] == written_path.relative_to(unit.job.run_root).as_posix()
     assert set(identity) == {"path", "sha256", "size_bytes"}
     assert artifact_document(unit, identity) == document

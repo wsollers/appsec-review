@@ -24,17 +24,21 @@ from appsec_review.config.image_pin_verification import (
 from appsec_review.config.host_pins import bound_catalog_images, parse_host_pins
 from appsec_review.container_runtime.build_executor import Runner
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.jobs.artifacts import Artifact, IMAGE_PIN_VERIFICATION
 from appsec_review.jobs.cataloging import write_json
-from appsec_review.jobs.job_image_pin_verification.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_image_pin_verification.pins import (
     CATALOG, PASSING, configured_pins, describe, verify_pins,
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.selection import resolved_job_is_enabled
+from appsec_review.storage import file_sha256
 
 
 LOGGER = logging.getLogger(__name__)
 JOB_ID = "job_image_pin_verification"
+PRODUCES = (IMAGE_PIN_VERIFICATION,)
+CONSUMES = ()
 PLAN_SCHEMA = "appsec-review/image-pin-plan/2"
 VERIFICATION_SCHEMA = "appsec-review/image-pin-verification/1"
 RECORD_NAME = "image-pin-verification.json"
@@ -54,10 +58,18 @@ def settings_of(config) -> ImagePinVerificationSettings:
     return parse_image_pin_verification_settings(config.settings)
 
 
-def _identity(unit: UnitContext, path: Path, document: Mapping[str, Any]) -> dict[str, Any]:
-    identity = write_json(path, document)
-    identity["path"] = path.relative_to(unit.job.run_root).as_posix()
-    return identity
+def _identity(unit: UnitContext, artifact: Artifact, name: str,
+              document: Mapping[str, Any]) -> tuple[Path, dict[str, Any]]:
+    if hasattr(unit.job, "write_json"):
+        path = unit.job.write_json(artifact, name, document)
+    else:
+        path = Path(unit.job.attempt_root) / "out" / artifact.name / name
+        write_json(path, document)
+    return path, {
+        "path": path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
 
 
 def build_job(*, runner: Runner | None = None) -> Job:
@@ -83,10 +95,26 @@ def build_job(*, runner: Runner | None = None) -> Job:
         config_sha = _active_config_sha256(unit.job.run_root, getattr(unit.job, "resolved_config_sha256", None))
         base_config_dir = unit.job.run_root / "data" / "configuration"
         base_frozen = base_config_dir / "resolved.json"
-        if isinstance(config_sha, str) and config_sha and (
+        base_manifest_path = base_config_dir / "manifest.json"
+        base_manifest = (
+            json.loads(base_manifest_path.read_text(encoding="utf-8"))
+            if base_manifest_path.is_file()
+            else {}
+        )
+        if base_manifest.get("schema") == "appsec-review/run-configuration/3" and base_frozen.is_file():
+            base_frozen_sha = hashlib.sha256(base_frozen.read_bytes()).hexdigest()
+            if config_sha and base_frozen_sha != config_sha:
+                from appsec_review.runtime.configuration import configuration_snapshot
+                snapshot = configuration_snapshot(unit.job.run_root, config_sha)
+                frozen = snapshot.directory / "resolved.json"
+            else:
+                if base_manifest.get("resolved_sha256") != base_frozen_sha:
+                    raise ValueError("configuration snapshot hash mismatch")
+                frozen = base_frozen
+        elif isinstance(config_sha, str) and config_sha and (
             not base_frozen.is_file()
             or hashlib.sha256(base_frozen.read_bytes()).hexdigest() != config_sha
-            or (base_config_dir / "manifest.json").is_file()
+            or base_manifest_path.is_file()
         ):
             from appsec_review.runtime.configuration import configuration_snapshot
             snapshot = configuration_snapshot(unit.job.run_root, config_sha)
@@ -120,7 +148,7 @@ def build_job(*, runner: Runner | None = None) -> Job:
                           "sha256": hashlib.sha256(host_bytes).hexdigest()},
             "pins": pins,
         }
-        identity = _identity(unit, unit.unit_root / "image-pin-plan.json", document)
+        _, identity = _identity(unit, IMAGE_PIN_VERIFICATION, "image-pin-plan.json", document)
         return {"schema": PLAN_SCHEMA, "artifact": identity, "pins": pins, "pin_count": len(pins)}
 
     def inspect_images(unit: UnitContext) -> Mapping[str, Any]:
@@ -136,8 +164,11 @@ def build_job(*, runner: Runner | None = None) -> Job:
                              scope_id=str(item["source"]), retryable=True) for item in failures]
         document = {"schema": VERIFICATION_SCHEMA, "plan": plan["artifact"],
                     "status": "FAILED" if failures else "PASSED", "pins": results, "gaps": gaps}
-        identity = _identity(unit, unit.unit_root / RECORD_NAME, document)
+        record_path, identity = _identity(unit, IMAGE_PIN_VERIFICATION, RECORD_NAME, document)
         if failures:
+            if hasattr(unit.job, "record_gap"):
+                for gap in gaps:
+                    unit.job.record_gap(gap, unit_id=unit.unit_id)
             lines = [describe(item) for item in failures]
             unit.job.events.write("IMAGE_PIN_VERIFICATION_FAILED", unit_id=unit.unit_id,
                                   failures=failures, record=identity["path"])
@@ -145,7 +176,7 @@ def build_job(*, runner: Runner | None = None) -> Job:
                 f"image pin verification failed: {len(failures)} of {len(results)} image pins do not "
                 "resolve on the selected daemon to their pinned image; rebuild and re-pin on the host "
                 "(docs/operations/image-pin-verification.md) before the review can continue",
-                *lines, f"verification record: {unit.unit_root / RECORD_NAME}"])
+                *lines, f"verification record: {record_path}"])
             LOGGER.error("%s", message)
             raise ImagePinVerificationFailed(message)
         unit.job.events.write("IMAGE_PIN_VERIFICATION_COMPLETED", unit_id=unit.unit_id,
@@ -159,7 +190,7 @@ def build_job(*, runner: Runner | None = None) -> Job:
         verified = unit.output("verification.inspect_images")
         document = {"schema": VERIFICATION_SCHEMA, "artifact": verified["artifact"],
                     "images": verified["images"]}
-        identity = _identity(unit, unit.unit_root / HANDOFF_NAME, document)
+        _, identity = _identity(unit, IMAGE_PIN_VERIFICATION, HANDOFF_NAME, document)
         return {"schema": VERIFICATION_SCHEMA, "artifact": identity, "pin_count": verified["pin_count"],
                 "images": verified["images"], "terminal_status": "SUCCEEDED", "gaps": []}
 
@@ -173,6 +204,8 @@ def build_job(*, runner: Runner | None = None) -> Job:
         JOB_ID, "image_pin_verification", UnitExecutor(units).execute,
         input_validators=(validate,), schema_identity="appsec-review/image-pin-verification-job/3",
         implementation_identity=implementation, validation_identity=implementation,
-        units=units, datasets=DATASETS, contract=CONTRACT,
+        units=units, produces=PRODUCES, consumes=CONSUMES,
+        schedule_after=("job_model_connectivity",),
+        dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE,
         always_execute=True, propagate_handoff=False, strict_gaps=True,
     )

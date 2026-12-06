@@ -122,7 +122,7 @@ def metadata_argv(recipe: Mapping[str, Any], settings: RustBuildSettings) -> tup
     return tuple(values)
 
 
-def parse_metadata(data: bytes, *, max_packages: int = 20000) -> dict[str, Any]:
+def parse_metadata(data: bytes, *, max_packages: int = 500_000) -> dict[str, Any]:
     value = json.loads(data.decode("utf-8"))
     if not isinstance(value, Mapping) or value.get("version") != 1:
         raise ValueError("Cargo metadata schema is unsupported")

@@ -14,12 +14,11 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.config.build_outputs import parse_build_outputs
 from appsec_review.container_runtime import BuildProfile
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
 from appsec_review.jobs.job_sanitizer_build import JOB_ID, build_job
 from appsec_review.jobs.job_sanitizer_build import job as sanitizer_job
-from appsec_review.jobs.job_sanitizer_build.datasets import DATASETS
+from appsec_review.runtime.job import JobContext
 from appsec_review.jobs.job_sanitizer_build.settings import SanitizerBuildSettings
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import canonical_json, file_sha256
@@ -37,8 +36,6 @@ SETTINGS = {
     "build_environment": {"ASAN_OPTIONS": "detect_leaks=0"},
     "command_timeout_seconds": 60,
     "output_bytes": 1_000_000,
-    "artifact_count_limit": 100,
-    "max_units": 4,
 }
 
 
@@ -134,21 +131,40 @@ def _synthetic_fixture(base: Path, *, settings_override: dict | None = None):
     job_cfg = config.job(JOB_ID)
     merged_settings = {**deepcopy(SETTINGS), **(settings_override or {})}
     cfg_ns = SimpleNamespace(
+        job_id=JOB_ID,
         settings=merged_settings,
         steps=job_cfg.steps,
         step=job_cfg.step,
     )
     events = SimpleNamespace(write=lambda *args, **kwargs: None)
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     job_ns = SimpleNamespace(
+        run_id="2026-11-20-0001",
         run_root=run_root,
+        attempt_root=attempt_root,
         target_root=target,
         source_fingerprint=fingerprint,
         config=cfg_ns,
         app_config=config,
         events=events,
         attempt_id="attempt_0001",
+        produces=sanitizer_job.PRODUCES,
+        consumes=sanitizer_job.CONSUMES,
     )
-    unit_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001" / "steps" / "acceptance" / "tasks" / "publish_handoff"
+    def _real_ctx() -> JobContext:
+        return JobContext(
+            run_id=job_ns.run_id, attempt_id=job_ns.attempt_id, trigger="unit", repository_root=ROOT,
+            run_root=job_ns.run_root,
+            attempt_root=job_ns.run_root / "jobs" / JOB_ID / "default" / job_ns.attempt_id,
+            metadata_root=base / "metadata", orchestration={},
+            config=SimpleNamespace(job_id=JOB_ID, settings=cfg_ns.settings, steps=cfg_ns.steps, step=cfg_ns.step),
+            events=job_ns.events, target_root=job_ns.target_root, source_fingerprint=job_ns.source_fingerprint,
+            produces=sanitizer_job.PRODUCES, consumes=sanitizer_job.CONSUMES,
+        )
+    job_ns.output_dir = lambda artifact, instance="default": _real_ctx().output_dir(artifact, instance=instance)
+    job_ns.output_file = lambda artifact, filename, instance="default": _real_ctx().output_file(artifact, filename, instance=instance)
+    job_ns.write_json = lambda artifact, filename, payload, instance="default": _real_ctx().write_json(artifact, filename, payload, instance=instance)
+    unit_root = attempt_root / "publish_handoff" / "acceptance"
     unit_root.mkdir(parents=True, exist_ok=True)
     ctx = UnitContext(job_ns, "build.units", "build", "units", unit_root, MappingProxyType({}))
     return config, target, fingerprint, run_root, receipt, ctx
@@ -319,12 +335,12 @@ def test_catalog_and_judge_cover_exclusions_truncation_and_verdict_branches(tmp_
             ]
         }
     }
-    # Bound at 1 output -> triggers truncation gap
+    # Unbounded AAA cataloguing keeps all non-bookkeeping outputs without artificial truncation
     outputs, dispositions, gaps = sanitizer_job._catalog(
-        tmp_path, workspace, before, receipt, _settings(artifact_count_limit=1), "unit", policy
+        tmp_path, workspace, before, receipt, _settings(), "unit", policy
     )
-    assert len(outputs) == 1
-    assert gaps == ["instrumented output catalog truncated at the configured count bound"]
+    assert len(outputs) >= 1
+    assert gaps == []
     assert dispositions.document()["roots"][0]["disposition"] == "supply_chain"
 
     # _judge on unparsed ELF and plain objects without linked output
@@ -428,7 +444,7 @@ def test_build_unit_conflicts_unsupported_and_failure_guards(tmp_path: Path, mon
     )["gaps"][0]
 
     # An existing attempt directory is never cleared, even before a compiler starts.
-    existing = run_root / "data" / "sanitizer" / "attempts" / ctx.job.attempt_id / receipt["build_unit_id"]
+    existing = run_root / "jobs" / JOB_ID / receipt["build_unit_id"] / ctx.job.attempt_id / "out" / "sanitizer_build_workspaces" / "rebuild"
     existing.mkdir(parents=True, exist_ok=True)
     (existing / "retained").write_bytes(b"old evidence")
     assert "already exists" in sanitizer_job._build_unit(
@@ -442,13 +458,7 @@ def test_build_unit_conflicts_unsupported_and_failure_guards(tmp_path: Path, mon
     assert "could not be copied" in sanitizer_job._build_unit(ctx, receipt, _settings(), _never_started)["gaps"][0]
     monkeypatch.undo()
 
-    # Pre-build _snapshot bound failure
-    ctx.job.attempt_id = "attempt_0003"
-    monkeypatch.setattr(sanitizer_job, "_snapshot", lambda *_a: (_ for _ in ()).throw(ValueError("too many files")))
-    assert "accepted source exceeds the workspace file bound" in sanitizer_job._build_unit(
-        ctx, receipt, _settings(), _never_started
-    )["gaps"][0]
-    monkeypatch.undo()
+
 
     # Image resolve failure
     ctx.job.attempt_id = "attempt_0004"
@@ -493,23 +503,7 @@ def test_build_unit_conflicts_unsupported_and_failure_guards(tmp_path: Path, mon
     res_to = sanitizer_job._build_unit(ctx, receipt, _settings(), lambda _u, _p: TimeoutExecutor())
     assert res_to["terminal_status"] == "FAILED" and "timed out" in res_to["gaps"][0]
 
-    # Post-build snapshot bound failure -> COMPLETED_WITH_GAPS without workspace_manifest
-    ctx.job.attempt_id = "attempt_0007"
-    real_snapshot = sanitizer_job._snapshot
-    calls = []
 
-    def fail_second_snapshot(root, limit):
-        calls.append(root)
-        if len(calls) == 2:
-            raise ValueError("workspace file-count bound exceeded")
-        return real_snapshot(root, limit)
-
-    monkeypatch.setattr(sanitizer_job, "_snapshot", fail_second_snapshot)
-    res_snap2 = sanitizer_job._build_unit(
-        ctx, receipt, _settings(), lambda _u, p: DockerFake(p).executor()
-    )
-    assert res_snap2["terminal_status"] == "COMPLETED_WITH_GAPS" and "workspace_manifest" not in res_snap2
-    monkeypatch.undo()
 
     # Target changed mid-build -> FrameworkIntegrityError
     ctx.job.attempt_id = "attempt_0008"
@@ -536,142 +530,84 @@ def test_build_unit_conflicts_unsupported_and_failure_guards(tmp_path: Path, mon
 
 
 def test_build_job_load_build_and_publish_units_plus_dataset_claims(tmp_path: Path, monkeypatch) -> None:
-    config, _target, fingerprint, run_root, receipt, ctx = _synthetic_fixture(
-        tmp_path, settings_override={"max_units": 1}
-    )
+    _config, _target, fingerprint, run_root, receipt, ctx = _synthetic_fixture(tmp_path)
     job = build_job(executor_factory=lambda _u, profile: DockerFake(profile).executor())
     load_fn, build_fn, publish_fn = (u.handler for u in job.units)
 
-    # Snapshot mismatch + duplicate build_unit_ids in load.accepted_native
-    monkeypatch.setattr(
-        sanitizer_job,
-        "load_accepted_language_build",
-        lambda _r: {"source_fingerprint": "0" * 64, "language_build_handoff_sha256": "a" * 64, "receipts": []},
-    )
+    monkeypatch.setattr(sanitizer_job, "load_accepted_language_build",
+        lambda _r: {"source_fingerprint": "0" * 64, "language_build_handoff_sha256": "a" * 64, "receipts": []})
     with pytest.raises(sanitizer_job.FrameworkIntegrityError, match="snapshot differs"):
         load_fn(ctx)
 
-    monkeypatch.setattr(
-        sanitizer_job,
-        "load_accepted_language_build",
-        lambda _r: {
-            "source_fingerprint": fingerprint,
-            "language_build_handoff_sha256": "a" * 64,
-            "receipts": [receipt, receipt],
-        },
-    )
+    monkeypatch.setattr(sanitizer_job, "load_accepted_language_build",
+        lambda _r: {"source_fingerprint": fingerprint, "language_build_handoff_sha256": "a" * 64,
+                    "receipts": [receipt, receipt]})
     with pytest.raises(sanitizer_job.FrameworkIntegrityError, match="duplicate build units"):
         load_fn(ctx)
 
-    # Valid load with 1 planned, 1 omitted, 1 SKIPPED_NA native (sorts first without taking max_units!), 1 non-native
     skipped_native = {
-        "build_unit_id": "unit-0-autotools",
-        "family": "native",
-        "root": ".",
-        "build_system": "autotools",
-        "fingerprint": None,
-        "terminal_status": "SKIPPED_NA",
+        "build_unit_id": "unit-0-autotools", "family": "native", "root": ".", "build_system": "autotools",
+        "fingerprint": None, "terminal_status": "SKIPPED_NA",
         "processing_decisions": [{"reason_code": "CAPTURE_AUTHORITY_SECONDARY"}],
     }
     extra_native = {**deepcopy(receipt), "build_unit_id": "unit-2"}
     node_unit = {"build_unit_id": "unit-node", "family": "node", "root": "web", "build_system": "npm", "fingerprint": "2" * 64}
-    accepted_doc = {
-        "source_fingerprint": fingerprint,
-        "language_build_handoff_sha256": "a" * 64,
-        "receipts": [skipped_native, extra_native, receipt, node_unit],
-    }
+    accepted_doc = {"source_fingerprint": fingerprint, "language_build_handoff_sha256": "a" * 64,
+                    "receipts": [skipped_native, extra_native, receipt, node_unit]}
     monkeypatch.setattr(sanitizer_job, "load_accepted_language_build", lambda _r: accepted_doc)
     loaded = load_fn(ctx)
     assert loaded["terminal_status"] == "SUCCEEDED"
-    assert [item["build_unit_id"] for item in loaded["planned"]] == ["unit-1"]
-    assert [item["build_unit_id"] for item in loaded["omitted"]] == ["unit-2"]
+    assert [item["build_unit_id"] for item in loaded["planned"]] == ["unit-1", "unit-2"]
+    assert loaded["omitted"] == []
     assert [item["build_unit_id"] for item in loaded["not_applicable"]] == ["unit-0-autotools", "unit-node"]
     assert all(item["disposition"] == "SKIPPED_NA" for item in loaded["not_applicable"])
     assert "CAPTURE_AUTHORITY_SECONDARY" in loaded["not_applicable"][0]["reason"]
 
-    # load.accepted_native: NOT_APPLICABLE when only SKIPPED_NA / non-native receipts exist
-    monkeypatch.setattr(
-        sanitizer_job,
-        "load_accepted_language_build",
-        lambda _r: {**accepted_doc, "receipts": [skipped_native, node_unit]},
-    )
+    monkeypatch.setattr(sanitizer_job, "load_accepted_language_build",
+        lambda _r: {**accepted_doc, "receipts": [skipped_native, node_unit]})
     assert load_fn(ctx)["terminal_status"] == "NOT_APPLICABLE"
 
-    # build.units: handoff changed between load and build -> FrameworkIntegrityError
-    monkeypatch.setattr(
-        sanitizer_job,
-        "load_accepted_language_build",
-        lambda _r: {**accepted_doc, "language_build_handoff_sha256": "b" * 64},
-    )
-    build_ctx = UnitContext(
-        ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": loaded})
-    )
+    monkeypatch.setattr(sanitizer_job, "load_accepted_language_build",
+        lambda _r: {**accepted_doc, "language_build_handoff_sha256": "b" * 64})
+    build_ctx = UnitContext(ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": loaded}))
     with pytest.raises(sanitizer_job.FrameworkIntegrityError, match="changed between load and build"):
         build_fn(build_ctx)
 
-    # build.units + publish_handoff: NOT_APPLICABLE when empty
     monkeypatch.setattr(sanitizer_job, "load_accepted_language_build", lambda _r: accepted_doc)
     empty_loaded = {"upstream": {"language_build_handoff_sha256": "a" * 64}, "planned": [], "omitted": [], "not_applicable": []}
-    na_ctx = UnitContext(
-        ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": empty_loaded})
-    )
-    na_built = build_fn(na_ctx)
+    na_built = build_fn(UnitContext(ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": empty_loaded})))
     assert na_built["terminal_status"] == "NOT_APPLICABLE"
-    na_pub_root = run_root / f"data/jobs/{JOB_ID}/attempts/{ctx.job.attempt_id}/steps/acceptance/tasks/na_publish"
+    na_pub_root = run_root / f"jobs/{JOB_ID}/default/{ctx.job.attempt_id}/na_publish/acceptance"
     na_pub_root.mkdir(parents=True, exist_ok=True)
-    na_pub = publish_fn(UnitContext(
-        ctx.job, "acceptance.publish_handoff", "acceptance", "publish_handoff", na_pub_root,
-        MappingProxyType({"load.accepted_native": empty_loaded, "build.units": na_built}),
-    ))
-    assert na_pub["terminal_status"] == "NOT_APPLICABLE"
-    assert na_pub["gaps"] == []
+    na_pub = publish_fn(UnitContext(ctx.job, "acceptance.publish_handoff", "acceptance", "publish_handoff", na_pub_root,
+        MappingProxyType({"load.accepted_native": empty_loaded, "build.units": na_built})))
+    assert na_pub["terminal_status"] == "NOT_APPLICABLE" and na_pub["gaps"] == []
 
-    # build.units with omitted gap + publish_handoff preserves summary gaps without re-emitting unit gaps
-    gapped_built = build_fn(UnitContext(
-        ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": loaded})
-    ))
-    assert gapped_built["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert len(gapped_built["gaps"]) == 1
-    gap_pub_root = run_root / f"data/jobs/{JOB_ID}/attempts/{ctx.job.attempt_id}/steps/acceptance/tasks/gap_publish"
+    fail_job = build_job(executor_factory=lambda _u, profile: DockerFake(profile, fail_ordinal=1).executor())
+    single_loaded = {**loaded, "planned": [loaded["planned"][0]], "omitted": [loaded["planned"][1]]}
+    gapped_built = fail_job.units[1].handler(UnitContext(
+        ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": single_loaded})))
+    assert gapped_built["terminal_status"] == "COMPLETED_WITH_GAPS" and len(gapped_built["gaps"]) == 1
+    gap_pub_root = run_root / f"jobs/{JOB_ID}/default/{ctx.job.attempt_id}/gap_publish/acceptance"
     gap_pub_root.mkdir(parents=True, exist_ok=True)
-    gap_pub = publish_fn(UnitContext(
-        ctx.job, "acceptance.publish_handoff", "acceptance", "publish_handoff", gap_pub_root,
-        MappingProxyType({"load.accepted_native": loaded, "build.units": gapped_built}),
-    ))
-    assert gap_pub["terminal_status"] == "SUCCEEDED"
-    assert gap_pub["gaps"] == []
+    gap_pub = publish_fn(UnitContext(ctx.job, "acceptance.publish_handoff", "acceptance", "publish_handoff", gap_pub_root,
+        MappingProxyType({"load.accepted_native": single_loaded, "build.units": gapped_built})))
+    assert gap_pub["terminal_status"] == "SUCCEEDED" and gap_pub["gaps"] == []
     assert json.loads((run_root / gap_pub["artifact"]["path"]).read_bytes())["gaps"] == gapped_built["gaps"]
-    shutil.rmtree(run_root / "data/sanitizer")
+    shutil.rmtree(run_root / f"jobs/{JOB_ID}/unit-1")
     shutil.rmtree(na_pub_root)
     shutil.rmtree(gap_pub_root)
 
-    # build.units + publish_handoff cleanly succeeding (no omitted) and claiming all produced files
-    clean_loaded = {**loaded, "omitted": []}
-    clean_build_ctx = UnitContext(
-        ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": clean_loaded})
-    )
-    built = build_fn(clean_build_ctx)
+    clean_loaded = {**loaded, "planned": [loaded["planned"][0]], "omitted": []}
+    built = build_fn(UnitContext(ctx.job, "build.units", "build", "units", ctx.unit_root, MappingProxyType({"load.accepted_native": clean_loaded})))
     assert built["terminal_status"] == "SUCCEEDED"
-
-    pub_ctx = UnitContext(
-        ctx.job,
-        "acceptance.publish_handoff",
-        "acceptance",
-        "publish_handoff",
-        ctx.unit_root,
-        MappingProxyType({"load.accepted_native": clean_loaded, "build.units": built}),
-    )
-    published = publish_fn(pub_ctx)
+    published = publish_fn(UnitContext(ctx.job, "acceptance.publish_handoff", "acceptance", "publish_handoff", ctx.unit_root,
+        MappingProxyType({"load.accepted_native": clean_loaded, "build.units": built})))
     assert published["schema"] == SANITIZER_BUILD_HANDOFF_SCHEMA
     assert published["terminal_status"] == "SUCCEEDED"
-    assert published["counts"]["instrumented_units"] == 1
-    assert published["counts"]["instrumented_outputs"] == 2
-
-    steps = tuple(config.job(JOB_ID).steps)
-    claims = runtime_claims({JOB_ID: steps}) + [Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS]
-    tree = scan_run_tree(run_root, FileClaims(claims), max_files=100_000)
-    mine = [p for p in tree.unaccounted if p.startswith(("data/sanitizer", f"data/jobs/{JOB_ID}"))]
-    assert mine == []
+    assert published["counts"]["instrumented_units"] == 1 and published["counts"]["instrumented_outputs"] == 2
+    assert published["artifact"]["path"] == f"jobs/{JOB_ID}/default/attempt_0001/out/sanitizer_build_summary/sanitizer-build-summary.json"
+    assert (run_root / f"jobs/{JOB_ID}/unit-1/attempt_0001/out/sanitizer_build_workspaces/rebuild").is_dir()
 
 
 def test_meson_sanitizer_rebuild_injects_b_lundef_false_and_cleans_stale_meson_state(tmp_path: Path) -> None:

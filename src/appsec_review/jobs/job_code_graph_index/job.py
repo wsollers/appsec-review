@@ -74,15 +74,54 @@ from .alternate_cpg import (
     build_run_alternate_cpg,
     publish_alternate_cpg,
 )
-from .datasets import CONTRACT, DATASETS
+from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG,
+    ALTERNATE_CPG_INDEX,
+    ARTIFACTS_BY_JOB,
+    CODE_GRAPH_CHECKPOINTS,
+    CODE_GRAPH_FACTS,
+    CODE_GRAPH_SCORECARD,
+    CODE_GRAPH_STAGES,
+    CODE_GRAPH_SUMMARY,
+)
 
 JOB_ID = s.JOB_ID
 SCHEMA = "appsec-review/code-graph-index/1"
+PRODUCES = (
+    CODE_GRAPH_FACTS,
+    CODE_GRAPH_STAGES,
+    CODE_GRAPH_CHECKPOINTS,
+    CODE_GRAPH_SUMMARY,
+    CODE_GRAPH_SCORECARD,
+    ALTERNATE_CPG_INDEX,
+    ALTERNATE_CPG,
+)
+_UPSTREAM_JOBS = (
+    "job_clang_static_analysis",
+    "job_codeql_analysis",
+    "job_cpg_analysis",
+    "job_cpp_compiled_analysis",
+    "job_cpp_symbol_index",
+    "job_review_prioritization",
+    "job_svf_alias_analysis",
+    "job_target_catalog",
+    "job_tree_sitter_ast",
+)
+CONSUMES = tuple(artifact for job_name in _UPSTREAM_JOBS for artifact in ARTIFACTS_BY_JOB[job_name])
+SCHEDULE_AFTER = (
+    "job_codeql_analysis",
+    "job_cpp_compiled_analysis",
+    "job_clang_static_analysis",
+    "job_cpp_symbol_index",
+    "job_svf_alias_analysis",
+    "job_tree_sitter_ast",
+    "job_review_prioritization",
+)
 TOPOLOGY = (("load", "accepted_inputs"), ("normalize", "scopes"), ("crosscheck", "scopes"),
             ("correlate", "scopes"), ("acceptance", "publish_handoff"))
 _SETTING_KEYS = frozenset({"workers", "graph", "alternate_cpg", "source_dispositions"})
 _ENVELOPE_SELECTION = IndexSelection(producer_indexes=())
-_CONSUMED_JOBS = frozenset(req.producer for req in CONTRACT.inputs)
+_CONSUMED_JOBS = frozenset(_UPSTREAM_JOBS)
 
 
 def _consumed_scope_shards(scopes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -277,7 +316,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     scope, snapshot=unit.job.source_fingerprint, catalog_release=current.release_id, columns_release=columns,
                     settings=settings, tool_version=tool_version, implementation=implementation)
                 reusable, reason = releases.require("graph_catalog", "graph_columns", "graph_normalizer", "validation")
-                scope["reused"] = s.reuse_checkpoint(run_root, scope["scope_id"], scope["identity"], attempt_id=unit.job.attempt_id) if reusable else None
+                scope["reused"] = s.reuse_checkpoint(run_root, scope["scope_id"], scope["identity"], attempt_id=unit.job.attempt_id, checkpoints_dir=unit.job.output_dir(CODE_GRAPH_CHECKPOINTS)) if reusable else None
                 if not reusable:
                     unit.job.events.write("CHECKPOINT_MISSED", scope_id=scope["scope_id"], reason=reason)
                 values.append(scope)
@@ -297,7 +336,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 "catalog": {"release_id": current.release_id, "version": current.version, "revision": current.revision},
                 "columns_release": columns, "settings": asdict(settings), "tool_version": tool_version,
                 "implementation": implementation, "restored_secondary": restored, "scopes": values}
-            summary = unit.unit_root / "code-graph-inputs.json"
+            summary = unit.job.output_file(CODE_GRAPH_SUMMARY, "code-graph-inputs.json")
             atomic_json(summary, {**document, "scopes": [
                 {key: scope[key] for key in ("scope_id", "language", "build_unit_id", "export_status", "identity")}
                 | {"reused": scope["reused"] is not None} for scope in values]})
@@ -323,7 +362,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 upstream=[{"index": EXPORT_UPSTREAM_INDEX, "shard_id": f"{scope['scope_id']}:export-manifest",
                            "sha256": scope["export_manifest"]["sha256"]}],
                 dispositions=job_dispositions(unit.job.config.settings))
-            stage = partial(s.write_stage, attempt_id=unit.job.attempt_id)(run_root, scope["scope_id"], "normalized", s.encode_stage(
+            stage = partial(s.write_stage, attempt_id=unit.job.attempt_id, stages_dir=unit.job.output_dir(CODE_GRAPH_STAGES))(run_root, scope["scope_id"], "normalized", s.encode_stage(
                 scope["scope_id"], result.facts, result.symbols, result.relations, result.coverage, {}))
             gaps = [f"{scope['scope_id']}: {row.family.value}: {row.status.value}"
                     for row in result.coverage if row.status is not Coverage.COMPLETE]
@@ -398,7 +437,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 coverage = [s.with_gaps(row, sink_gaps, partial=False, facts=len(sinks), counts=sink_counts)
                             if row.family is Family.SINK_SITE else row for row in coverage]
                 gaps.extend(sink_gaps)
-            stage = partial(s.write_stage, attempt_id=unit.job.attempt_id)(run_root, scope["scope_id"], "crosschecked", s.encode_stage(
+            stage = partial(s.write_stage, attempt_id=unit.job.attempt_id, stages_dir=unit.job.output_dir(CODE_GRAPH_STAGES))(run_root, scope["scope_id"], "crosschecked", s.encode_stage(
                 scope["scope_id"], facts_out, symbols,
                 [*relations, *result.relations, *svf_result.relations], coverage,
                 {"cross_check": summary}))
@@ -437,7 +476,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 shards = s.publish_scope(run_root, scope=scope, snapshot=unit.job.source_fingerprint,
                                          identity=scope["identity"], facts=(), symbols=(), relations=(),
                                          coverage=coverage, catalog_release=catalog_release, unit_id=unit.unit_id,
-                                         card=card, neighborhood=neighborhood)
+                                         card=card, neighborhood=neighborhood, facts_dir=unit.job.output_dir(CODE_GRAPH_FACTS))
                 summary: dict[str, Any] = {}
                 all_relations: list[Any] = []
             else:
@@ -472,7 +511,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                          identity=scope["identity"], facts=facts, symbols=symbols,
                                          relations=all_relations, coverage=coverage,
                                          catalog_release=catalog_release, unit_id=unit.unit_id, card=card,
-                                         neighborhood=neighborhood)
+                                         neighborhood=neighborhood, facts_dir=unit.job.output_dir(CODE_GRAPH_FACTS))
             scorecard = scope_scorecard(scope=scope, facts=facts, symbols=symbols, relations=all_relations,
                                         coverage=coverage, dispositions=dispositions,
                                         cross_check={"producers": attached})
@@ -488,7 +527,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                 "correlation_states": dict(summary.get("states", {}))},
                      "scorecard": scorecard,
                      "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
-            checkpoint = s.save_checkpoint(run_root, scope["scope_id"], scope["identity"], value, attempt_id=unit.job.attempt_id)
+            checkpoint = s.save_checkpoint(run_root, scope["scope_id"], scope["identity"], value, attempt_id=unit.job.attempt_id, checkpoints_dir=unit.job.output_dir(CODE_GRAPH_CHECKPOINTS))
             return {**value, "checkpoint": checkpoint, "checkpoint_reused": False}
 
         with validation_scope(run_root):
@@ -550,9 +589,12 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 file_shas=alt_file_shas,
                 attempt_id=unit.job.attempt_id,
                 consume_cpg=True,
+                cpg_dir=unit.job.output_dir(ALTERNATE_CPG),
+                shard_dir=unit.job.output_dir(ALTERNATE_CPG_INDEX),
+                summary_path=unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json"),
             )
             del alt_cpg, alt_file_shas
-            manifest_path = run_root / "data" / "indices" / "manifests" / f"code-graph-{unit.job.attempt_id}.json"
+            manifest_path = unit.job.output_file(CODE_GRAPH_SUMMARY, f"code-graph-{unit.job.attempt_id}.json")
             write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                            target_root=unit.job.target_root or Path(), indexes=[*base, *indexes, alt_shard],
                            upstream_manifests=({"path": upstream_path.relative_to(run_root).as_posix(),
@@ -581,9 +623,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                 scopes=[scope["scorecard"] for scope in published["scopes"] if isinstance(scope.get("scorecard"), Mapping)],
                 catalog=loaded_catalog, dispositions=dispositions)
-            scorecard_path = unit.unit_root / "graph-quality-scorecard.json"
+            scorecard_path = unit.job.output_file(CODE_GRAPH_SCORECARD, "graph-quality-scorecard.json")
             atomic_json(scorecard_path, scorecard)
-            rendering_path = unit.unit_root / "graph-quality-scorecard.txt"
+            rendering_path = unit.job.output_file(CODE_GRAPH_SCORECARD, "graph-quality-scorecard.txt")
             rendering_path.write_text(render_scorecard(scorecard), encoding="utf-8", newline="\n")
             alt_counts = alt_summary["counts"]
             gaps = [*published["gaps"], *alt_shard.gaps]
@@ -599,7 +641,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                       "syntactic_fallback_edges_count": int(alt_counts["syntactic_fallback_edges_count"]),
                       "entrypoints_linked": int(alt_counts["entrypoints_linked"]),
                       "reachable_sink_paths_precomputed": int(alt_counts["reachable_sink_paths_precomputed"])}
-            summary_path = unit.unit_root / "code-graph-summary.json"
+            summary_path = unit.job.output_file(CODE_GRAPH_SUMMARY, "code-graph-summary.json")
             atomic_json(summary_path, {"schema": SCHEMA, "codeql_handoff": loaded_codeql_handoff,
                                        "catalog": loaded_catalog, "counts": counts, "families": families,
                                        "scopes": [{key: scope[key] for key in (
@@ -621,7 +663,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     "scorecard": {"document": s.artifact(run_root, scorecard_path),
                                   "rendering": s.artifact(run_root, rendering_path), "totals": scorecard["totals"]},
                     "alternate_cpg": {"schema": ALTERNATE_CPG_SCHEMA,
-                                      "summary": s.artifact(run_root, unit.unit_root / "alternate-cpg-summary.json"),
+                                      "summary": s.artifact(run_root, unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json")),
                                       **alt_artifact_refs,
                                       "counts": dict(alt_counts),
                                       "resolution_breakdown": dict(alt_summary["resolution_breakdown"])},
@@ -637,5 +679,5 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
     )
     implementation = None
     return Job(JOB_ID, "code_graph_index", UnitExecutor(units).execute, input_validators=(_validate,),
-               schema_identity=SCHEMA, implementation_identity=implementation, units=units, datasets=DATASETS,
-               contract=CONTRACT)
+               schema_identity=SCHEMA, implementation_identity=implementation, units=units,
+               produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER)

@@ -83,7 +83,8 @@ def _monorepo(manager: str, *, lockfile: bool = True) -> dict[str, str]:
 
 
 def _units(target: Path, files: list[dict[str, object]]) -> dict[str, dict]:
-    return {str(unit["root"]): {**unit, "descriptor_package": descriptor_package(target, unit, files)}
+    return {str(unit["root"]): {**unit, "descriptor_package": descriptor_package(
+                target, unit, files, max_file_bytes=64 * 1024)}
             for unit in discover_build_units(files) if unit["family"] == "node"}
 
 

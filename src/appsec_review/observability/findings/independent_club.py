@@ -22,7 +22,6 @@ from appsec_review.review.independent_club import (
     TimelinePhase,
 )
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime.consume import UpstreamIntegrityError
 
 _REVIEW_JOB = "job_inference_security_review"
 DEFAULT_TIMELINE_LIMIT = 100
@@ -77,9 +76,64 @@ def _validate_filter(value: str | None, name: str) -> str | None:
 def _accepted_handoff_checked(root: Path, job_id: str) -> Any:
     try:
         return accepted_handoff(root, job_id)
-    except (UpstreamIntegrityError, ValueError, IntegrityError) as exc:
+    except (ValueError, IntegrityError) as exc:
         msg = str(exc)
         raise IntegrityError(msg if msg.startswith("independent club:") else f"independent club: {msg}") from exc
+
+
+def _resolve_attempt_dir(handoff: Mapping[str, Any], job_id: str, attempt_id: str, *, prefix: str = "") -> PurePosixPath:
+    resolving = handoff.get("resolving_paths")
+    _check(isinstance(resolving, Mapping), f"{prefix}attempt directory mismatch")
+    if isinstance(resolving.get("attempt"), str):
+        cand = PurePosixPath(resolving["attempt"])
+        expected_legacy = PurePosixPath("data/jobs") / job_id / "attempts" / attempt_id
+        is_immutable = (
+            len(cand.parts) == 4
+            and cand.parts[0] == "jobs"
+            and cand.parts[1] == job_id
+            and cand.parts[3] == attempt_id
+        )
+        _check(cand == expected_legacy or is_immutable, f"{prefix}attempt directory mismatch")
+        return cand
+    if isinstance(resolving.get("status"), str) and resolving["status"].endswith("/status.json"):
+        cand = PurePosixPath(resolving["status"]).parent
+        is_immutable = (
+            len(cand.parts) == 4
+            and cand.parts[0] == "jobs"
+            and cand.parts[1] == job_id
+            and cand.parts[3] == attempt_id
+        )
+        _check(is_immutable, f"{prefix}attempt directory mismatch")
+        return cand
+    _check(False, f"{prefix}attempt directory mismatch")
+    raise AssertionError("unreachable")
+
+
+def _find_member_by_schema(
+    root: Path,
+    members: Mapping[str, Any],
+    expected_schema: str,
+    *,
+    preferred_dir: str | None = None,
+) -> Mapping[str, Any] | None:
+    ordered_keys = sorted(members.keys())
+    if preferred_dir is not None:
+        ordered_keys = [
+            *[k for k in ordered_keys if f"/out/{preferred_dir}/" in k],
+            *[k for k in ordered_keys if f"/out/{preferred_dir}/" not in k],
+        ]
+    for path_key in ordered_keys:
+        if not path_key.endswith(".json"):
+            continue
+        entry = members[path_key]
+        ref = entry if isinstance(entry, Mapping) else {"path": path_key, "sha256": entry}
+        try:
+            doc = _read_bound_checked(root, ref)
+        except IntegrityError:
+            continue
+        if isinstance(doc, Mapping) and doc.get("schema") == expected_schema:
+            return ref
+    return None
 
 
 def _read_bound_checked(root: Path, reference: Mapping[str, Any]) -> Any:
@@ -199,12 +253,8 @@ def _load_downstream_verification(
     )
     attempt_id = handoff.get("attempt_id")
     _check(isinstance(attempt_id, str) and bool(attempt_id), "downstream handoff missing attempt_id")
-    attempt_dir = PurePosixPath("data/jobs") / _REVIEW_JOB / "attempts" / attempt_id
-    resolving = handoff.get("resolving_paths")
-    _check(
-        isinstance(resolving, Mapping) and str(attempt_dir) == resolving.get("attempt"),
-        "downstream attempt directory mismatch",
-    )
+    attempt_dir = _resolve_attempt_dir(handoff, _REVIEW_JOB, attempt_id, prefix="downstream ")
+    is_immutable_review = attempt_dir.parts[0] == "jobs"
     raw_artifacts = handoff.get("artifacts")
     _check(isinstance(raw_artifacts, list), "downstream handoff missing artifact inventory")
     members = {
@@ -212,10 +262,54 @@ def _load_downstream_verification(
         for ref in raw_artifacts
         if isinstance(ref, Mapping) and isinstance(ref.get("path"), str) and isinstance(ref.get("sha256"), str)
     }
+    member_entries = {
+        ref["path"]: ref
+        for ref in raw_artifacts
+        if isinstance(ref, Mapping) and isinstance(ref.get("path"), str) and isinstance(ref.get("sha256"), str)
+    }
     outputs = handoff.get("outputs")
     _check(isinstance(outputs, Mapping), "downstream handoff missing outputs")
     pub_unit = outputs.get("publication.publish_handoff")
-    if pub_unit is None or not isinstance(pub_unit, Mapping) or pub_unit.get("artifact") is None:
+    ver_ref: Mapping[str, Any] | None = None
+    if pub_unit is not None and isinstance(pub_unit, Mapping) and pub_unit.get("artifact") is not None:
+        pub_ref = pub_unit["artifact"]
+        _check(
+            isinstance(pub_ref, Mapping)
+            and isinstance(pub_ref.get("path"), str)
+            and pub_ref["path"].startswith(f"{attempt_dir.as_posix()}/")
+            and members.get(pub_ref["path"]) == pub_ref.get("sha256"),
+            "downstream review handoff absent from accepted artifact set",
+        )
+        published = _read_bound_checked(root, pub_ref)
+        _check(isinstance(published, dict) and published.get("run_id") == root.name, "foreign downstream review")
+        if handoff.get("target_snapshot") is not None:
+            _check(handoff.get("target_snapshot") == expected_snapshot, "downstream target_snapshot mismatch")
+        ver_ref = published.get("independent_club_verification")
+    elif is_immutable_review:
+        if handoff.get("target_snapshot") is not None:
+            _check(handoff.get("target_snapshot") == expected_snapshot, "downstream target_snapshot mismatch")
+        direct_ver_paths = [
+            k for k in sorted(member_entries) if "/out/independent_club_verification/" in k and k.endswith(".json")
+        ]
+        if direct_ver_paths:
+            ver_ref = member_entries[direct_ver_paths[0]]
+        else:
+            handoff_paths = [k for k in sorted(member_entries) if "/out/review_handoff/" in k and k.endswith(".json")]
+            if not handoff_paths:
+                return {
+                    "available": False,
+                    "verifier_ran": False,
+                    "status": "downstream_review_not_published",
+                    "reason": "inference_review_publication_missing",
+                    "review_attempt_id": attempt_id,
+                    "verification_sha256": None,
+                    "by_proposition": {},
+                    "by_claim": {},
+                }
+            published = _read_bound_checked(root, member_entries[handoff_paths[0]])
+            _check(isinstance(published, dict) and published.get("run_id") == root.name, "foreign downstream review")
+            ver_ref = published.get("independent_club_verification")
+    else:
         return {
             "available": False,
             "verifier_ran": False,
@@ -226,20 +320,6 @@ def _load_downstream_verification(
             "by_proposition": {},
             "by_claim": {},
         }
-    pub_ref = pub_unit["artifact"]
-    _check(
-        isinstance(pub_ref, Mapping)
-        and isinstance(pub_ref.get("path"), str)
-        and pub_ref["path"].startswith(f"{attempt_dir.as_posix()}/")
-        and members.get(pub_ref["path"]) == pub_ref.get("sha256"),
-        "downstream review handoff absent from accepted artifact set",
-    )
-    published = _read_bound_checked(root, pub_ref)
-    _check(isinstance(published, dict) and published.get("run_id") == root.name, "foreign downstream review")
-    if handoff.get("target_snapshot") is not None:
-        _check(handoff.get("target_snapshot") == expected_snapshot, "downstream target_snapshot mismatch")
-
-    ver_ref = published.get("independent_club_verification")
     if ver_ref is None:
         return {
             "available": False,
@@ -349,12 +429,8 @@ def _load_verified_bundle(root: Path) -> dict[str, Any] | None:
     )
     attempt_id = handoff.get("attempt_id")
     _check(isinstance(attempt_id, str) and bool(attempt_id), "accepted handoff missing attempt_id")
-    attempt_dir = PurePosixPath("data/jobs") / JOB_ID / "attempts" / attempt_id
-    resolving = handoff.get("resolving_paths")
-    _check(
-        isinstance(resolving, Mapping) and str(attempt_dir) == resolving.get("attempt"),
-        "attempt directory mismatch",
-    )
+    attempt_dir = _resolve_attempt_dir(handoff, JOB_ID, attempt_id)
+    is_immutable_club = attempt_dir.parts[0] == "jobs"
     raw_artifacts = handoff.get("artifacts")
     _check(isinstance(raw_artifacts, list), "accepted handoff missing artifact inventory")
     members: dict[str, Mapping[str, Any]] = {}
@@ -372,10 +448,15 @@ def _load_verified_bundle(root: Path) -> dict[str, Any] | None:
     outputs = handoff.get("outputs")
     _check(isinstance(outputs, Mapping), "accepted handoff missing unit outputs")
     pub_unit = outputs.get("publication.publish_handoff")
-    if pub_unit is None:
-        return None
-    _check(isinstance(pub_unit, Mapping), "malformed publication.publish_handoff output")
-    pub_ref = pub_unit.get("artifact")
+    pub_ref: Mapping[str, Any] | None = None
+    if pub_unit is not None:
+        _check(isinstance(pub_unit, Mapping), "malformed publication.publish_handoff output")
+        cand_ref = pub_unit.get("artifact")
+        if cand_ref is not None:
+            _check(isinstance(cand_ref, Mapping), "malformed publication.publish_handoff artifact")
+            pub_ref = cand_ref
+    if pub_ref is None and is_immutable_club:
+        pub_ref = _find_member_by_schema(root, members, HANDOFF_SCHEMA)
     if pub_ref is None:
         return None
 

@@ -100,15 +100,15 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         if value["enabled"] and model["enabled"] != (mode is AssessmentMode.ASSESSMENT):
             raise ValueError("OWASP assessment requires enabled worker/reviewer; qualification forbids inference")
     bounds = {
-        "max_evidence_per_component": 200, "max_source_lines": 500,
-        "max_subjects_per_control": 32, "max_batches": 10000, "max_turns": 16, "max_queries": 100,
+        "max_evidence_per_component": 1000, "max_source_lines": 2000,
+        "max_subjects_per_control": 256, "max_batches": 100000, "max_turns": 16, "max_queries": 100,
         "min_requests_per_turn": 100, "max_requests_per_turn": 100,
         "max_text_chars": 65_536, "max_list_items": 256, "max_citations": 128, "max_hypotheses": 64,
         "max_obligations_per_batch": 512,
         "max_obligations_per_part": 512,
         "high_reasoning_tokens_per_subject": 32_000, "standard_tokens_per_subject": 32_000,
-        "max_batch_size": 64, "max_components_per_batch": 16, "max_components": 128,
-        "max_discovery_files": 4096, "max_discovery_bytes": 16_777_216, "max_tag_records": 200_000,
+        "max_batch_size": 10_000, "max_components_per_batch": 512, "max_components": 100_000,
+        "max_discovery_files": 500_000, "max_discovery_bytes": 67_108_864, "max_tag_records": 2_000_000,
     }
     for key, maximum in bounds.items():
         if type(value[key]) is not int or not 1 <= value[key] <= maximum:

@@ -115,8 +115,6 @@ def codeql_paths(run_root: Path, *, limit: int, step_limit: int = 128) -> dict[s
                 "gaps": ["semantic_paths_unavailable: CodeQL analysis has no accepted handoff"]}
     handoff, handoff_sha = accepted_handoff(run_root, "job_codeql_analysis")
     output = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
-    from appsec_review.runtime.inputs import observe_output
-    observe_output(run_root, "job_codeql_analysis", "codeql_plan_and_summary", output["artifact"])
     summary = read_json(run_root, output["artifact"])
     scopes = list(summary.get("scopes", ()))
     languages: dict[str, str] = {}

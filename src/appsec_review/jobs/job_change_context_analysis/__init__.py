@@ -1,5 +1,9 @@
 """Change-context review-anomaly signals and their review-priority index."""
 
-from .job import build_job
+from .job import (
+    CHANGE_CONTEXT, CHANGE_CONTEXT_DOCUMENTS, CHANGE_CONTEXT_TOOL_IO,
+    CHANGE_OPERATOR_EXPORTS, CONSUMES, OPERATOR_EXPORTS, PRODUCES, TOPOLOGY, build_job,
+)
 
-__all__ = ["build_job"]
+__all__ = ["CHANGE_CONTEXT", "CHANGE_CONTEXT_DOCUMENTS", "CHANGE_CONTEXT_TOOL_IO",
+           "CHANGE_OPERATOR_EXPORTS", "CONSUMES", "OPERATOR_EXPORTS", "PRODUCES", "TOPOLOGY", "build_job"]

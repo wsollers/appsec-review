@@ -93,7 +93,12 @@ class ChainedDriver(fixtures.FakeDriver):
 @pytest.fixture
 def chain(tmp_path, monkeypatch):
     original = fixtures.configuration
-    def forbidden_payload_hash(*args, **kwargs):
+    real_file_sha256 = codeql_runtime.file_sha256
+    runner_asset_name = Path(codeql_runtime.RUNNER_ASSET).name
+
+    def forbidden_payload_hash(path, *args, **kwargs):
+        if Path(path).name == runner_asset_name:
+            return real_file_sha256(path, *args, **kwargs)
         pytest.fail("descriptor-free image chaining must not fingerprint supplied payloads")
     monkeypatch.setattr(project_images, "file_sha256", forbidden_payload_hash)
     monkeypatch.setattr(codeql_runtime, "file_sha256", forbidden_payload_hash)

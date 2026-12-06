@@ -1,4 +1,4 @@
-"""Contract, configuration, topology, and dataset tests for job_binary_evidence_indexing."""
+"""Contract, configuration, topology, and artifact tests for job_binary_evidence_indexing."""
 
 from __future__ import annotations
 
@@ -9,16 +9,25 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.indexing.input_matrix import INPUT_SOURCES
+from appsec_review.jobs.artifacts import (
+    ARTIFACTS_BY_JOB,
+    BINARY_EVIDENCE_SUMMARY,
+    BINARY_FUNCTIONS,
+    BINARY_PSEUDO_C,
+)
 from appsec_review.jobs.job_binary_evidence_indexing import JOB_ID, build_job
-from appsec_review.jobs.job_binary_evidence_indexing.datasets import CONSUMES, CONTRACT, DATASETS
-from appsec_review.jobs.job_binary_evidence_indexing.job import SCHEMA, TOPOLOGY, _validate
+from appsec_review.jobs.job_binary_evidence_indexing.job import (
+    CONSUMES,
+    PRODUCES,
+    SCHEMA,
+    TOPOLOGY,
+    _validate,
+)
 from appsec_review.orchestration.topology import describe_wave1
 from appsec_review.runtime.contracts import (
-    Availability,
     DispatchClass,
-    EvidenceAuthority,
-    MissingPolicy,
     TargetAccess,
+    validate_job_artifacts,
 )
 from appsec_review.runtime.registry import builtin_registry
 
@@ -63,36 +72,27 @@ def test_validate_rejects_mismatched_steps_and_tasks() -> None:
 
 def test_contract_inputs_and_datasets_are_complete() -> None:
     job = build_job()
-    assert job.contract is CONTRACT
-    assert job.datasets == DATASETS
-    assert CONSUMES == CONTRACT.consumes == ("job_review_intake", "job_target_catalog")
-    assert CONTRACT.schedule_after == ("job_target_catalog",)
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
+    validate_job_artifacts(job)
+    assert job.produces == PRODUCES == ARTIFACTS_BY_JOB[JOB_ID]
+    assert job.consumes == CONSUMES
+    assert job.consumed_jobs == ("job_review_intake", "job_target_catalog")
+    assert job.schedule_after == ()
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.NONE
+    assert job.always_execute is False
+    assert job.strict_gaps is False
 
-    by_pair = {(req.producer, req.output_kind): req for req in CONTRACT.inputs}
-    assert set(by_pair) == {
-        ("job_review_intake", "handoff"),
-        ("job_review_intake", "model_preflight"),
-        ("job_review_intake", "binary_evidence"),
-        ("job_review_intake", "review_intake"),
-        ("job_target_catalog", "handoff"),
-    }
-    for key in (("job_review_intake", "handoff"), ("job_target_catalog", "handoff")):
-        req = by_pair[key]
-        assert req.authority == EvidenceAuthority.PRODUCER_EVIDENCE
-        assert req.availability == Availability.REQUIRED
-        assert req.missing == MissingPolicy.REJECT
+    for req in CONSUMES:
+        assert req in ARTIFACTS_BY_JOB[req.job]
 
-    by_kind = {item.output_kind: item for item in DATASETS}
-    assert set(by_kind) == {"binary_functions", "binary_pseudo_c", "binary_evidence_summary"}
-    assert by_kind["binary_functions"].disposition == "indexed"
-    assert by_kind["binary_functions"].indexes == ("binary",)
-    assert by_kind["binary_functions"].shard_prefixes == ("binary-",)
-    assert by_kind["binary_pseudo_c"].disposition == "artifact_only"
-    assert by_kind["binary_evidence_summary"].disposition == "artifact_only"
+    by_name = {item.name: item for item in PRODUCES}
+    assert set(by_name) == {"binary_functions", "binary_pseudo_c", "binary_evidence_summary"}
+    assert by_name["binary_functions"] == BINARY_FUNCTIONS
+    assert by_name["binary_functions"].kind == "sqlite"
+    assert by_name["binary_pseudo_c"] == BINARY_PSEUDO_C
+    assert by_name["binary_pseudo_c"].kind == "file"
+    assert by_name["binary_evidence_summary"] == BINARY_EVIDENCE_SUMMARY
+    assert by_name["binary_evidence_summary"].kind == "json"
 
 
 def test_shared_topology_and_input_matrix_registration() -> None:
@@ -100,15 +100,12 @@ def test_shared_topology_and_input_matrix_registration() -> None:
     wave = describe_wave1(config, builtin_registry())
     by_id = {entry["job_id"]: entry for entry in wave["jobs"]}
     entry = by_id[JOB_ID]
-    assert entry["dependencies"] == ["job_target_catalog"]
-    assert set(entry["upstream_handoffs"]) == {"job_review_intake", "job_target_catalog"}
+    assert set(entry["dependencies"]) == {"job_target_catalog"}
+    assert {c["job"] for c in entry["consumes"]} == {"job_review_intake", "job_target_catalog"}
     order = [item["job_id"] for item in wave["jobs"]]
     assert order.index(JOB_ID) < order.index("job_review_data_indexing")
-    assert JOB_ID in by_id["job_review_data_indexing"]["upstream_handoffs"]
-    assert (
-        "binary_decompilation",
-        (JOB_ID,),
-        "current",
-        (),
-        ("core", "coverage"),
-    ) in INPUT_SOURCES
+    assert JOB_ID in {c["job"] for c in by_id["job_review_data_indexing"]["consumes"]}
+    assert any(
+        row[0] == "binary_decompilation" and row[1] == (JOB_ID,)
+        for row in INPUT_SOURCES
+    )

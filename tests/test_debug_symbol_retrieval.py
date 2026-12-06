@@ -290,6 +290,7 @@ def test_hash_timeout_byte_bounds_and_private_telemetry(tmp_path):
     assert timed["truncated"] and any("execution-time" in gap for gap in timed["coverage_gaps"])
     core.clock = time.monotonic
     path = core.run_root / core.indexes["debug_symbols"][0]["relative_path"]
+    path.chmod(0o644)
     with path.open("ab") as stream:
         stream.write(b"drift")
     with pytest.raises(RetrievalIntegrityError):

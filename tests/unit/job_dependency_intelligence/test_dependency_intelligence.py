@@ -307,16 +307,15 @@ def test_guidance_and_job_public_api_are_registered() -> None:
     assert [unit.unit_id for unit in job.units][2:7] == [
         "resolution.curate_components", "resolution.investigate_components",
         "resolution.infer_repositories", "repositories.deduplicate", "scorecards.fetch"]
-    assert job.consumes == (
+    assert set(job.upstream_jobs) == {
         "job_artifact_indexing", "job_cpp_compiled_analysis", "job_evidence_collection",
         "job_language_build", "job_target_catalog",
-    )
-    assert {item.output_kind for item in job.datasets} == {
+    }
+    assert {item.name for item in job.produces} == {
         "dependency_context", "scorecard_responses", "dependency_intelligence_handoff",
         "native_discovery", "native_spdx", "native_sbom_provenance", "native_sbom_metrics",
         "native_component_curation", "native_metadata_investigation", "native_inference_metrics",
-        "native_inputs", "unity_inventory", "native_inference_inputs", "native_inference_io",
-        "native_sbom_conversion", "native_advisory_observations", "native_advisory_lookup", "sca_reachability",
+        "dependency_auxiliary_io", "native_advisory_observations", "native_advisory_lookup", "sca_reachability",
     }
 
 
@@ -324,7 +323,8 @@ def test_accepted_publication_verifies_handoff_index_and_hashes(tmp_path: Path) 
     run_root = tmp_path / "run"
     snapshot = "f" * 64
     fingerprint = "e" * 64
-    index_path = run_root / "data/indices/inventory/dependencies.sqlite"
+    attempt_out = run_root / "jobs" / "job_dependency_intelligence" / "default" / "attempt_0001" / "out"
+    index_path = attempt_out / "dependency_context" / "dependencies.sqlite"
     builder = IndexBuilder(index_path, name="inventory", fingerprint=fingerprint,
                            target_snapshot=snapshot, shard_id="dependency-intelligence")
     identity = LogicalIdentity.derive(EntityKind.DEPENDENCY_PACKAGE, snapshot, {"name": "zlib"})
@@ -339,7 +339,7 @@ def test_accepted_publication_verifies_handoff_index_and_hashes(tmp_path: Path) 
     index = IndexIdentity("inventory", "appsec-review/retrieval-index/2", index_sha, fingerprint,
                           index_path.relative_to(run_root).as_posix(),
                           {"job": "job_dependency_intelligence"}, (), "dependency-intelligence")
-    manifest_path = run_root / "data/indices/manifests/dependency.json"
+    manifest_path = attempt_out / "dependency_intelligence_handoff" / "dependency-manifest.json"
     write_manifest(manifest_path, run_id="run", target_snapshot=snapshot, target_root=tmp_path,
                    indexes=(index,))
     manifest_identity = {"path": manifest_path.relative_to(run_root).as_posix(),
@@ -348,19 +348,16 @@ def test_accepted_publication_verifies_handoff_index_and_hashes(tmp_path: Path) 
                 "upstream_handoffs": {}, "dependencies": [exposure], "scorecards": [], "gaps": [],
                 "index_identity": asdict(index), "index_manifest": manifest_identity,
                 "security_findings": [], "scorecard_semantics": "review-context-and-red-team-seed-only"}
-    published = run_root / "published.json"
+    published = attempt_out / "dependency_intelligence_handoff" / "published.json"
     atomic_json(published, document)
     artifact = {"path": published.relative_to(run_root).as_posix(), "sha256": file_sha256(published),
                 "size_bytes": published.stat().st_size}
-    framework = run_root / "framework-handoff.json"
+    framework = run_root / "jobs" / "job_dependency_intelligence" / "default" / "attempt_0001" / "handoff.json"
     from tests.handoff_fixture import write_fixture_handoff
     write_fixture_handoff(run_root, framework, {"source_fingerprint": snapshot, "status": "ACCEPTED",
-                            "job_id": "job_dependency_intelligence",
+                            "job_id": "job_dependency_intelligence", "attempt_id": "attempt_0001",
                             "outputs": {"acceptance.publish_handoff": {"artifact": artifact}},
                             "artifacts": [artifact, manifest_identity]})
-    latest = run_root / "data/jobs/job_dependency_intelligence/latest.json"
-    atomic_json(latest, {"handoff_path": framework.relative_to(run_root).as_posix(),
-                         "handoff_sha256": file_sha256(framework)})
     loaded = load_accepted_dependency_intelligence(run_root)
     assert loaded["schema"] == DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA
     assert loaded["dependencies"][0]["maximal_exposure"] == "QA"
@@ -369,8 +366,10 @@ def test_accepted_publication_verifies_handoff_index_and_hashes(tmp_path: Path) 
             "SELECT payload_json FROM entities WHERE native_id = 'dependency-zlib'").fetchone()[0])
     assert payload["maximal_exposure"] == "QA"
     assert payload["exposure_evidence"] == exposure["exposure_evidence"]
+    from appsec_review.runtime.artifacts import unseal_tree
+    unseal_tree(attempt_out.parent)
     index_path.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="(?:index|target evidence) integrity mismatch"):
+    with pytest.raises(ValueError, match="(?:index|target evidence|sha256).*mismatch"):
         load_accepted_dependency_intelligence(run_root)
 
 

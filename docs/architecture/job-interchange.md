@@ -4,215 +4,129 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Job interchange and native-result provenance
 
-The shared contracts are implemented in
-[`interchange.py`](../../src/appsec_review/interchange.py). Runtime publication, operational
-consumers, receipt-derived metrics, and the static-evidence, CodeQL, and produced-artifact provenance
-slice are integrated. The presence of a type or schema does not establish that every producer
-uses native provenance or that a deployment has been accepted. See the
-[implementation record](../reviews/job-interchange-implementation.md).
+Runtime publication, instance status summaries, streaming gap logs, and native-result provenance
+live in [`runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py),
+[`runtime/runner.py`](../../src/appsec_review/runtime/runner.py),
+[`runtime/job.py`](../../src/appsec_review/runtime/job.py), and
+[`interchange.py`](../../src/appsec_review/interchange.py) (`T-5275`). Under the immutable
+directory protocol (`appsec-review/immutable-directory/1`), jobs publish directly into sealed
+per-attempt directories and flip an atomic `current -> attempt_<NNNN>` symlink on clean completion,
+replacing the retired `handoff.json` / `latest.json` / `tree_manifest` envelope stack.
+Native-result selectors (`appsec-review/native-result-reference/1`) and normalized observation
+metadata (`appsec-review/observation/1`) remain shared wire types for scanner provenance.
 
-The [JSON Schema](../schemas/job-interchange.schema.json) uses Draft 2020-12 and local `$ref`s only.
-Its root accepts a handoff, outcomes document, common observation metadata, native-result reference,
-or producer gap.
-`$defs` also exposes artifact references, selectors, coverage, and unit outcomes. The schema
-describes serialized records, including explicit null/default fields, not Python constructor
-arguments. Validate offline with an installed Draft 2020-12 validator; the schema's `$id` is an
-identifier, not a required network resource.
+## Canonical on-disk run layout and atomic publication
 
-## One envelope, domain-owned outputs
+Every run uses a single write-once filesystem layout:
 
-`appsec-review/job-handoff/2` retains the existing flat `outputs`, `artifacts`, upstream/configuration
-hashes, implementation/schema/validator/tool identities, timestamps, and resolving paths. It adds
-explicit `run_id`, `target_snapshot`, `execution_status`, `input_manifest`,
-`dataset_contract_sha256`, `input_set_sha256`, `coverage`, and `outcomes`. It does not wrap every
-job's output in a scanner-shaped document or replace existing index manifests.
+```text
+runs/<run_id>/
+  run.json                          # appsec-review/run-metadata/1: target git SHA, resolved config, image digests
+  data/configuration/               # Immutable resolved config snapshot for the run
+  data/guidance/<bundle-sha256>/    # Hash-pinned runtime worker guidance bundles
+  data/logs/                        # pipeline.jsonl, cyber-filter-rejections/, telemetry
+  jobs/<job_id>/<instance>/
+    attempt_<NNNN>/
+      <task>/<step>/                # Internal step execution scratch/logs/forensics
+      out/<artifact_name>/          # Published files, shards, SQLite DBs, or directory clumps
+      status.json                   # <16 KB summary (appsec-review/instance-status/1): terminal_status, timings, counts, gaps_file
+      gaps.jsonl                    # Streaming appsec-review/producer-gap/1 records (O(1) memory, unbounded count)
+    current -> attempt_<NNNN>       # Atomic symlink flipped ONLY when the instance completes cleanly
+```
 
-| Field | Meaning |
+- **Instance scoping.** Singleton jobs use `<instance> = "default"`; multi-project,
+  multi-language, and multi-scope jobs publish per-scope `<instance>` directories validated by
+  `sanitize_instance_slug`.
+- **Write-once immutability without SHA-256 manifest theater.** Producers write outputs inside
+  `attempt_<NNNN>/out/<artifact_name>/` and stream `appsec-review/producer-gap/1` records to
+  `attempt_<NNNN>/gaps.jsonl` via `GapStreamWriter`. On clean completion,
+  [`JobRunner`](../../src/appsec_review/runtime/runner.py) flushes `gaps.jsonl`, `fsync`s files and
+  directories, seals published files read-only (`seal_tree`: `chmod a-w` on files, `0o555` on
+  directories), writes `<16 KB` `status.json` (`MAX_STATUS_JSON_BYTES = 16384`), and atomically
+  flips `current -> attempt_<NNNN>` (`os.symlink` + `os.replace` + `fsync_dir`).
+- **Crash and retry isolation.** Failed retries write `status.json` (`terminal_status: "FAILED"`)
+  inside the failed `attempt_<NNNN>` directory, leave any prior clean `attempt_0001` untouched, and
+  never create or corrupt `current`. Downstream consumers read **only** through
+  `jobs/<job_id>/*/current/out/<artifact_name>/`.
+
+| `status.json` (`appsec-review/instance-status/1`) field | Meaning |
 | --- | --- |
-| `status` | Admission: `ACCEPTED` or `REJECTED`; never a vulnerability verdict |
-| `execution_status` | Framework execution: `SUCCEEDED`, `FAILED`, or `SKIPPED` |
-| `completion_status` | Existing producer/runtime terminal status, retained independently |
-| `source_fingerprint` | Resume/source-input identity; not interchangeable with evidence snapshot identity |
-| `target_snapshot` | Evidence target identity against which catalog-backed locations resolve |
-| `input_manifest` | Exact `{path, sha256, size_bytes}` reference or explicit `null` |
-| `dataset_contract_sha256` | Identity of the applicable dataset contract |
-| `input_set_sha256` | Canonical hash of the shared input projection, not a hash of the whole handoff |
-| `coverage` | Closed `{disposition, gap_count, retry_required}` summary |
-| `outcomes` | Handoff-bound reference to detailed `outcomes.json`; required for accepted publications |
-
-An accepted publication can have partial, unavailable, not-applicable, or policy-skipped coverage.
-`complete` requires zero gaps and no retry. A failed framework execution cannot be accepted.
-Diagnostic publications use separate `rejected-handoff.json` and `rejected-outcomes.json` files,
-remain `REJECTED`, and never update accepted/latest pointers. They preserve any already-published
-accepted `handoff.json` and `outcomes.json` bytes.
-Acceptance verifies a publication contract; it does not certify complete analysis or a clean target.
-
-The detailed `appsec-review/job-outcomes/1` artifact accounts for `UnitOutcome` and `ProducerGap`
-records instead of growing the common envelope with every unit result. A unit names its execution
-and native producer status, coverage disposition, result/status references, and gap IDs. A gap
-names its stable hash ID, closed code, optional unit/scope, reason, retryability, and resolving
-artifact references. Missing, blocked, failed, empty, unparsed, truncated, and unresolved evidence
-remain distinguishable. A producer status outside `interchange.ProducerStatus` rejects a new
-publication (see the control layer below); in diagnostic reconstruction of an older attempt it
-classifies as unavailable, never complete.
-
-The outcomes root is `{schema, run_id, job_id, attempt_id, target_snapshot, units, gaps, coverage}`.
-`units` and `gaps` are arrays of serialized shared records; `coverage` is the same summary bound by
-the handoff. In [`runtime/handoff.py`](../../src/appsec_review/runtime/handoff.py),
-`build_outcomes` derives accounting from the claim's unit topology, verified task terminal receipts,
-and explicitly declared producer status/gaps, not arbitrary nested tool payloads or narrative text.
-Producer `dispositions` is a typed array of scope records, not a numeric count map. The target
-analysis plan uses `disposition_counts` for selected/skipped scanner and model-call counts.
-Malformed producer arrays reject acceptance; diagnostic reconstruction records unavailable
-coverage and `unknown_producer_status` without treating invalid declarations as success.
-`verify_outcomes(run_root, handoff)` reconstructs that document and requires canonical equality;
-`verify_handoff_integrity(run_root, handoff, accepted_only=True)` also verifies frozen configuration,
-claim/input/dataset identities, result binding, and required outputs. Both are separate from
-structural decoding. `INVALID_COMPILE_DATABASE` and `BLOCKED_BY_COMPILE` are nonretryable;
-verified `coverage.retry_required` drives producer retry planning.
-
-Publication binds the frozen `data/configuration/manifest.json`, `resolved.json`, and
-`appsec-review.toml` files as run artifacts. Source inventory path/hash fields and exact frozen
-source-layer identities are metadata, not authority to open external paths. Declared run-artifact
-fields and run `data/` references still require safe resolution and exact byte verification.
-Source inventories remain source data even when a target-relative filename starts with `data/`.
-For scoped binary results, explicit `run_path` selects the retained run bytes; a display `path`
-does not replace that identity.
-Required-index preflight and input-manifest consumption finish before the publication freezes its
-artifact closure. If later publication I/O fails, the runtime attempts to restore both the job
-latest pointer and accepted-index pointer; rollback errors are attached to the original failure.
+| `schema` | Always `appsec-review/instance-status/1` |
+| `run_id`, `job_id`, `instance`, `attempt` | Exact attempt identity (`attempt_<NNNN>`) |
+| `terminal_status` | Closed `interchange.ProducerStatus` value (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `FAILED`, etc.) |
+| `started_at`, `completed_at`, `duration_ms` | Attempt wall-clock window and measured milliseconds |
+| `counts` | Bounded scalar summary counts (`dict[str, int]`, <= 64 keys) |
+| `artifact_counts` | Published item count per declared `Artifact.name` under `out/<artifact_name>/` (`1` for a non-empty `kind="dir"` clump) |
+| `gap_count`, `retryable_gap_count`, `retry_required` | Exact counts accumulated while streaming `gaps.jsonl`; `retry_required` drives retry/resume policy |
+| `gaps_file` | `"gaps.jsonl"` when `gap_count > 0`, else `null` |
+| `source_fingerprint`, `development_tainted` | Target source fingerprint and `-dev` override taint marker |
 
 ## The control layer beneath the envelope
 
-The envelope above is one shape for every job and byte-verified. The records beneath it that every
-consumer reads form the **job control layer**, and they are standardized and validated the same way
-(`docs/schemas/job-control.schema.json`, `src/appsec_review/interchange.py`):
+Runtime records beneath each instance standardize execution receipts, dispatch claims, and
+producer gap accounting ([`interchange.py`](../../src/appsec_review/interchange.py),
+[`runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py),
+[`runtime/runner.py`](../../src/appsec_review/runtime/runner.py)):
 
 | Record | Schema id | Where | Contract |
 | --- | --- | --- | --- |
-| Task receipt | `appsec-review/task-receipt/1` | `steps/<step>/tasks/<task>/status.json` | closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` |
-| Attempt status | `appsec-review/attempt-status/1` | `attempts/<attempt>/status.json` | `RUNNING` at claim, then the terminal attempt status |
-| Unit execution | `appsec-review/unit-execution/2` | `attempts/<attempt>/result.json` | the only version written; `/1` is read for older attempts |
-| Unit output | `appsec-review/unit-output/1` | the control fields of a unit's `result.json` | `interchange.UNIT_OUTPUT_KEYS` is exactly what the runner projects into handoff `outputs` |
-| Producer status | `interchange.ProducerStatus` | `terminal_status` and `dispositions[].terminal_status` | **closed**: nineteen words; anything else (`NOT_RUN`, `NOT_REQUESTED`, `REUSED`, ...) is a payload fact (`mode`, `availability`, `probe_disposition`), never a status |
-| Producer gap | `appsec-review/producer-gap/1` | `gaps[]` of a unit result | `interchange.producer_gap(code, reason, unit_id=, scope_id=, retryable=, evidence_refs=)`; free text is tolerated only for jobs listed in `tests/test_gap_contract.py` |
+| Run metadata | `appsec-review/run-metadata/1` | `runs/<run_id>/run.json` | Target snapshot/git SHA, `resolved_config_sha256`, `config_manifest_sha256`, pinned image digests |
+| Attempt claim | `appsec-review/attempt-claim/2` | `attempt_<NNNN>/claim.json` | Binds `resolved_config_sha256`, `job_config_sha256`, `source_fingerprint`, `input_identity`, and `upstream_attempts` (`{job_id: {instance: attempt_<NNNN>}}`) |
+| Task receipt | `appsec-review/task-receipt/1` | `attempt_<NNNN>/steps/<step>/tasks/<task>/status.json` | Closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` and `duration_ms` |
+| Attempt result | `appsec-review/job-result/1` | `attempt_<NNNN>/result.json` | Aggregated unit execution receipts (`units`) and bounded control outputs |
+| Instance status | `appsec-review/instance-status/1` | `attempt_<NNNN>/status.json` | Hard-bounded `<16 KB` summary written and `fsync`ed before flipping `current` |
+| Producer status | `interchange.ProducerStatus` | `status.json` `terminal_status` and unit control outputs | **Closed** vocabulary (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `SKIPPED_NA`, `SKIPPED_POLICY`, `FAILED`, `GAP`, `BLOCKED_BY_COMPILE`, `INVALID_COMPILE_DATABASE`, etc.) |
+| Producer gap | `appsec-review/producer-gap/1` | `attempt_<NNNN>/gaps.jsonl` | One JSON line per gap (`GapStreamWriter`), `O(1)` memory, unbounded record count |
 
-Validation happens at publication: `build_outcomes` runs `interchange.validate_unit_output` over
-every succeeded unit result, and a violation **rejects the attempt** (`rejected-handoff.json`,
-`REJECTED`, no `latest.json`) instead of publishing it with an `unknown_producer_status` gap. A job
-with `Job.strict_gaps = True` is also rejected when a gap is not a `producer-gap/1` record. Older
-accepted attempts remain verifiable as recorded; the vocabulary is enforced on new publications.
-
-Consumers read producers through one path, `runtime.consume.accepted_upstream(run_root, job_id)`.
-Inside an attempt it requires a typed `Job.contract` handoff declaration and resolves only the
-digest admitted in `claim.upstream_handoffs`. `claim.consumable_handoffs` is availability metadata,
-not authority; accepted topology ancestors grant no read permission. Explicit empty supply remains
-empty, while an unspecified standalone supply selects declared inputs through typed admission.
-The reader records actual access through `input_read_scope`; supplied-but-unread inputs stay unread,
-and observation never asserts citation. Foreign-run reads and caught permission errors fail closed.
-Outside any runtime scope, operator tooling follows the verified pointer and reports `pinned=False`.
-`accepted_latest` is restricted to the active job's own cache or unscoped operator tooling.
-No job reads another producer's `latest.json` directly. `CONSUMES` is derived from the typed
-contract; parity tests verify registered producers and graph scheduling without turning scheduling
-into evidence permission.
-
-The closed task-receipt schema includes `input_consumption` on both successful and failed typed
-units. Its closed `input-reads/1` document and read records preserve producer, output, schema,
-channel, authority and pinned identities with `read=true`, `cited=null` and
-`citation_observation=not_observed`. Failed receipts also retain their measured `duration_ms`.
-The root schema's `oneOf` reserves task-receipt and attempt-status schema IDs for their own
-branches. A malformed reserved receipt cannot fall through as a permissive unit-output payload.
+Consumers read upstream outputs exclusively through [`JobContext`](../../src/appsec_review/runtime/job.py)
+helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`, `iter_jsonl_inputs`,
+`sqlite_inputs`, `dir_inputs`, `upstream_statuses`, `iter_upstream_gaps`), which verify that the
+queried `Artifact` is declared in `job.consumes` and resolve only completed
+`jobs/<job_id>/*/current/out/<artifact_name>/` paths. Zero-copy `kind="dir"` clumps
+(`CODEQL_DATABASE` with `appsec-review/codeql-database-dir/1`, `BUILD_WORKSPACES`,
+`PROBE_WORKSPACES`, `SANITIZER_BUILD_WORKSPACES`, `CPP_CASE_MATERIAL`) pass sealed directories
+directly without `shutil.copytree` or file/byte count ceilings.
 
 ## Validation and identity boundaries
 
-JSON Schema checks fields, types, enum values, canonical run-relative artifact path syntax,
-lowercase SHA-256 shape, and closed shared records. It deliberately leaves the envelope extensible
-and `outputs`, `tool_identity`, and producer payloads domain-owned. Source locations continue to
-use `appsec-review/source-location/1` and `SourceLocation` in
-[`retrieval/model.py`](../../src/appsec_review/retrieval/model.py); this contract introduces no
-competing location format.
+Source locations continue to use `appsec-review/source-location/1` and `SourceLocation` in
+[`retrieval/model.py`](../../src/appsec_review/retrieval/model.py). Neither schema validation nor
+read-only directory sealing proves that a scanner observation is a confirmed vulnerability:
+successful completion establishes clean execution and custody, while `gap_count` and `gaps.jsonl`
+distinguish partial, skipped, blocked, or unavailable coverage from zero-finding clean scans.
 
-Schema validation is not byte admission. `decode_handoff` also checks the input-set hash, unique
-artifact paths, exact membership of manifest/outcomes references in `artifacts`, expected run/job
-identities, and any `evidence_target_snapshot` extension against `target_snapshot`.
-Filesystem admission must additionally verify safe resolution, size and digest, immutable producer
-identity, upstream binding, outcomes consistency, and selector resolution. A reversed/out-of-bounds
-byte selector or a syntactically valid but nonexistent JSON pointer is not accepted evidence.
-Neither schema shape nor a correct hash proves a scanner ran or that its result is true.
-
-Strict assurance re-verifies referenced evidence at the trust boundary. Managed assurance requires
-an authenticated, unique accepted evidence-target binding; it must not select an arbitrary upstream
-snapshot or silently substitute a source fingerprint. Verified upstream disagreement is an
-integrity failure in either mode.
-
-Prepared claims compare canonical dispatch identity with persisted preparation in strict and
-managed modes; managed claims additionally authenticate it. Reused claims reverify accepted
-handoff bytes, run/job/attempt/target/upstream identities, and admission at dispatch.
-An idempotent finalization retry revalidates the immutable accepted handoff before reuse; it does
-not rewrite accepted history or grant freshness based on a pointer alone.
-
-The input-set projection contains `resolved_config_sha256`, `job_config_sha256`,
-`source_fingerprint`, `target_snapshot`, `input_identity`, `dataset_contract_sha256`,
-`upstream_handoff_sha256`, `implementation_identity`, `schema_identity`, `validation_identity`,
-`tool_identity`, and `input_manifest_sha256` (null when no manifest exists). The helper hashes
-canonical UTF-8 JSON with sorted keys, compact separators, non-ASCII preserved, and NaN forbidden,
-under `{"schema":"appsec-review/job-inputs/1","identity":<projection>}`.
-Use the shared helper rather than independently reimplementing this projection.
+[`ResumePlanner`](../../src/appsec_review/runtime/resume.py) reuses a completed instance only when
+`current` resolves to a valid `attempt_<NNNN>` directory inside the instance root, `status.json`
+decodes under `appsec-review/instance-status/1` with a reusable terminal status (`SUCCEEDED`,
+`COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`), `retry_required` is `False`, `source_fingerprint`
+matches, and `claim.json` (`appsec-review/attempt-claim/2`) matches the current
+`job_config_sha256`, `input_identity`, and upstream `current` attempt targets.
 
 ### Evidence header, evidence body and the content identity
 
-Every published `appsec-review/job-handoff/2` document is partitioned into an **evidence header**
-(provenance, never part of any identity) and an **evidence body** (what the attempt produced). The
-document stays flat; this partition is the definition, and `runtime/equivalence.py` implements it.
-Two accepted attempts of a job are **equivalent upstreams** when their bodies hash equal, whatever
-their attempt ids, timestamps or paths. A handoff without the hash is never equivalent to anything.
+Earlier revisions partitioned handoff envelopes into an evidence header and hashed body via
+`runtime/equivalence.py` and recursive SHA-256 `tree_manifest` walks. At AAA target scale (`T-5275`
+— multi-gigabyte CodeQL databases, build workspaces, and multi-million-row shards), recursive
+post-hoc SHA-256 directory manifests, `MAX_MANIFEST_BYTES`, and `MAX_REFERENCES` ceilings created
+`O(N)` I/O bottlenecks and artificial corpus caps without improving local filesystem custody.
 
-| Part | Fields |
-| --- | --- |
-| Header | `schema`, `run_id`, `job_id`, `attempt_id`, `status`, `started_at`, `completed_at`, `implementation_identity`, `schema_identity`, `validation_identity`, `tool_identity`, `resolving_paths`, `artifacts` (the path map), `outcomes` (reference), `input_manifest` (reference), `input_identity`, `input_set_sha256`, `upstream_handoff_sha256`, `resolved_config_sha256`, `job_config_sha256`, `source_fingerprint`, `target_snapshot`, `content_sha256` |
-| Body | `outputs` (every string with this attempt's `attempts/<attempt_id>/` normalised to `attempts/@/`), `unit_outputs` (the complete unit results, `result.json` `outputs`, normalised the same way), `artifact_content` (sorted `[sha256, size_bytes]` pairs of the attempt-root files, see below), `coverage`, `completion_status`, `execution_status`, `gaps` (the `producer-gap/1` records of `outcomes.json`), `dataset_contract_sha256`, `evidence_target_snapshot`, `upstream_content_sha256` (`{producer: content_sha256}` of every pinned upstream handoff) |
+The immutable directory runtime retires `runtime/{handoff,equivalence,datasets,consume,inputs,failure_replay,checkpoints}.py`,
+`storage/admission.py`, and all 51 `job_*/datasets.py` modules:
 
-`content_sha256` is the SHA-256 of the canonical JSON (sorted keys, compact separators, UTF-8) of
-`{"schema": "appsec-review/handoff-content/2", "body": <body>}`. It is an optional header field;
-its presence is the version signal, and the schema pattern-checks it. The runner emits it only on an
-accepted handoff whose every pinned upstream carries one, so equivalence is transitive: a changed
-grandparent changes every descendant's hash. `artifact_content` covers the files under the attempt
-root except the runtime's own bookkeeping, which embeds attempt ids, timestamps or dispatch
-identity: `claim.json`, `status.json`, `published.json`, `outcomes.json`, `result.json`,
-`revalidation.json`, and everything under `logs/`, `events/`, `steps/` (unit receipts carry
-timestamps; the unit results themselves are the body's `unit_outputs`) and `shared/` (computation
-receipts, whose objects are referenced from `outputs`). Artifacts outside the attempt root (the frozen configuration, the
-input manifest) are run-level and belong to the header.
-
-Successful unit reuse is a separate admission path, not an equivalence exception. Reused task
-receipts retain a `reused_checkpoint` artifact reference to the original committed status/result
-and claim. Input-read aggregation follows those hash-bound receipts rather than inventing fresh
-reads for a handler that did not execute. See the
-[minimal rerun workflow](../operations/recovery-repair.md#minimal-rerun-workflow) for the
-compatibility, stopped-worker and artifact checks.
-
-Rules: nothing hashes a file including its own header; a file-level hash (`handoff_sha256` in
-`latest.json`, `upstream_handoff_sha256` pins, `verify_handoff`) stays a whole-file hash and is
-used for binding and admission, never for equivalence. **A field moving between header and body is
-a content-identity change** and must come with a note in this section (and a new
-`handoff-content` schema id). Interim rule: artifact identity by content pairs and attempt-path
-normalisation stand in for artifacts referenced by content hash throughout the body.
-
-Content-identity changes: <!-- historical:begin -->`handoff-content/1`<!-- historical:end --> hashed only the `outputs` projection, so a unit whose
-evidence lives in its result document alone (no interchange output keys) hashed equal across
-different results; `/2` adds `unit_outputs`. Handoffs carrying a `/1` identity are never equivalent
-to `/2` ones because the hashes differ.
-
-New typed attempts embed `appsec-review/job-contract/1` in `appsec-review/attempt-datasets/3`.
-The existing dataset-contract identity therefore invalidates reuse after an input/dispatch contract
-change. Dataset `/1` and `/2` remain readable for historical accounting, without inventing their
-missing read provenance. `claim.json` records admitted availability/supply; existing hash-bound
-unit status receipts carry `appsec-review/input-reads/1`. These record reader access, not model
-citation or use in reasoning. See [job input contracts](job-input-contracts.md).
+- **Attempt-level immutability** replaces whole-tree manifest hashing: `seal_tree` `fsync`s every
+  published file and directory under `attempt_<NNNN>/out/` and strips write bits (`chmod a-w`)
+  before `flip_current_symlink` atomically points `current -> attempt_<NNNN>`.
+- **Exact upstream attempt binding** in `claim.json` (`appsec-review/attempt-claim/2`:
+  `upstream_attempts`) records the exact `attempt_<NNNN>` target of every consumed producer's
+  `current` symlink at dispatch. Any upstream rerun that flips `current` to `attempt_0002`
+  deterministically invalidates downstream reuse without re-hashing gigabytes of directory clumps.
+- **Contract serialization** uses `Job.contract_dict()` (`appsec-review/job-contract/2`), derived
+  directly from Python `Artifact` objects in [`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py).
+  See [job input contracts](job-input-contracts.md).
 
 ## Native result and common observation
 
@@ -258,9 +172,8 @@ Empty evidence references are structurally possible; they are not proof of prove
 Retrieval prefers validated common metadata for scanner, rule, severity, and class. Legacy
 indexed observations without it receive a semantic projection with empty native references and
 an explicit `provenance_unavailable` gap; malformed common metadata fails rather than falling
-back. This is not permission to admit a legacy `/1` handoff. The closed common projection
-preserves the semantic `secret` class and safe canonical reference/selector fields while ordinary
-payload redaction remains unchanged.
+back. The closed common projection preserves the semantic `secret` class and safe canonical
+reference/selector fields while ordinary payload redaction remains unchanged.
 Bytecode-analysis findings classify as `source_sast`; inventory and scanner diagnostics remain
 separate observation classes/record kinds.
 
@@ -270,33 +183,37 @@ gaps until implemented and verified. Do not infer universal scanner coverage fro
 
 ## Constructing self-consistent examples
 
-This example constructs actual reference and input hashes from bytes. It first creates a
-**rejected diagnostic**, then a self-consistent **accepted wire fixture** with explicit unavailable
-coverage and a provenance gap. The fixture uses synthetic native bytes; it does not persist files,
-claim that a scanner ran, or grant operational admission. Real accepted publication requires
-run-owned bytes, valid producer outputs, and all runtime admission checks.
+This example constructs a `NativeResultReference` (`appsec-review/native-result-reference/1`), a
+streaming `ProducerGap` (`appsec-review/producer-gap/1`), an `ObservationMetadata` envelope
+(`appsec-review/observation/1`), and a `<16 KB` `status.json` payload
+(`appsec-review/instance-status/1`). Real instance publication goes through `JobRunner` and
+`JobContext`, which `fsync` and seal `out/` read-only before flipping `current -> attempt_0001`.
 
 ```python
 import hashlib
 import json
 
 from appsec_review.interchange import (
-    ArtifactReference, CoverageSummary, NativeResultReference, ObservationMetadata,
-    ProducerGap, ResultSelector, UnitOutcome, decode_handoff, gap_id,
-    handoff_input_projection, input_set_sha256,
+    ArtifactReference, NativeResultReference, ObservationMetadata,
+    ProducerGap, ResultSelector, gap_id,
+)
+from appsec_review.runtime.artifacts import (
+    INSTANCE_STATUS_SCHEMA, MAX_STATUS_JSON_BYTES, Artifact,
 )
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode("utf-8")
-
-def digest(value):
-    return hashlib.sha256(canonical(value)).hexdigest()
-
-native_bytes = canonical({"results": [{"ruleId": "example.rule", "level": "warning"}]})
+artifact = Artifact(
+    job="job_example_scanner",
+    name="static_tool_observations",
+    pattern="*.json",
+    kind="json",
+)
+native_bytes = json.dumps(
+    {"results": [{"ruleId": "example.rule", "level": "warning"}]},
+    sort_keys=True, separators=(",", ":"),
+).encode("utf-8")
 native = NativeResultReference(
     artifact=ArtifactReference(
-        "data/example/native.json",
+        "data/shared/objects/" + hashlib.sha256(native_bytes).hexdigest(),
         hashlib.sha256(native_bytes).hexdigest(),
         len(native_bytes),
     ),
@@ -308,8 +225,11 @@ native = NativeResultReference(
 )
 gap = ProducerGap(
     gap_id=gap_id({"unit": "example-unit", "reason": "synthetic input; no execution receipt"}),
-    code="provenance_unavailable", unit_id="example-unit", scope_id=None,
-    reason="Synthetic input; no scanner execution receipt", retryable=False,
+    code="provenance_unavailable",
+    unit_id="example-unit",
+    scope_id=None,
+    reason="Synthetic input; no scanner execution receipt",
+    retryable=False,
     evidence_refs=(native.artifact,),
 )
 observation = ObservationMetadata(
@@ -325,79 +245,46 @@ observation = ObservationMetadata(
     gap_ids=(gap.gap_id,),
     payload_schema="example/scanner-record/1",
 )
-handoff = {
-    "schema": "appsec-review/job-handoff/2",
-    "run_id": "example-run", "job_id": "example-job", "attempt_id": "example-attempt",
-    "status": "REJECTED", "completion_status": "FAILED", "execution_status": "FAILED",
-    "outputs": {}, "artifacts": [], "upstream_handoff_sha256": {},
-    "resolved_config_sha256": digest({"config": "example"}),
-    "job_config_sha256": digest({"job_config": "example"}),
-    "source_fingerprint": "example-resume-source",
-    "target_snapshot": "example-evidence-snapshot",
-    "implementation_identity": "example-implementation/1",
-    "schema_identity": "example-job/1", "validation_identity": "example-validator/1",
-    "tool_identity": {}, "input_identity": None, "input_manifest": None,
-    "dataset_contract_sha256": digest({"dataset_contract": "example"}),
-    "coverage": {"disposition": "unavailable", "gap_count": 1, "retry_required": True},
-    "outcomes": None, "resolving_paths": {},
-    "started_at": "2026-10-28T15:00:00Z", "completed_at": "2026-10-28T15:00:01Z",
+status = {
+    "schema": INSTANCE_STATUS_SCHEMA,
+    "run_id": "example-run",
+    "job_id": artifact.job,
+    "instance": "default",
+    "attempt_id": "attempt_0001",
+    "terminal_status": "COMPLETED_WITH_GAPS",
+    "source_fingerprint": "example-source-fingerprint",
+    "started_at": "2026-12-05T15:00:00Z",
+    "completed_at": "2026-12-05T15:00:01Z",
+    "duration_ms": 1000,
+    "gap_count": 1,
+    "retryable_gap_count": 0,
+    "retry_required": False,
+    "gaps_file": "gaps.jsonl",
+    "published_artifacts": {artifact.name: {"kind": artifact.kind, "count": 1}},
+    "counts": {"observations": 1},
 }
-handoff["input_set_sha256"] = input_set_sha256(handoff_input_projection(handoff))
-decode_handoff(handoff, run_id="example-run", job_id="example-job", accepted_only=False)
-coverage = CoverageSummary("unavailable", 1, False)
-outcome = UnitOutcome(
-    unit_id="example-unit", execution_status="SUCCEEDED", producer_status=None,
-    coverage_disposition="unavailable", result_reference=native.artifact,
-    status_reference=None, gap_ids=(gap.gap_id,),
-)
-outcomes = {
-    "schema": "appsec-review/job-outcomes/1",
-    "run_id": handoff["run_id"], "job_id": handoff["job_id"],
-    "attempt_id": handoff["attempt_id"], "target_snapshot": handoff["target_snapshot"],
-    "units": [outcome.as_dict()], "gaps": [gap.as_dict()], "coverage": coverage.as_dict(),
-}
-outcomes_bytes = canonical(outcomes)
-outcomes_ref = ArtifactReference(
-    "data/example/outcomes.json", hashlib.sha256(outcomes_bytes).hexdigest(),
-    len(outcomes_bytes),
-)
-accepted = {
-    **handoff, "status": "ACCEPTED", "execution_status": "SUCCEEDED",
-    "completion_status": "COMPLETED_WITH_GAPS",
-    "artifacts": [native.artifact.as_dict(), outcomes_ref.as_dict()],
-    "outcomes": outcomes_ref.as_dict(), "coverage": coverage.as_dict(),
-}
-accepted["input_set_sha256"] = input_set_sha256(handoff_input_projection(accepted))
-decode_handoff(accepted, run_id="example-run", job_id="example-job")
+assert len(json.dumps(status, separators=(",", ":")).encode("utf-8")) <= MAX_STATUS_JSON_BYTES
 print(json.dumps({
-    "diagnostic_handoff": handoff, "accepted_handoff": accepted, "outcomes": outcomes,
+    "instance_status": status,
+    "gap_jsonl_line": gap.as_dict(),
     "native_result": native.as_dict(),
     "common_observation": observation.as_dict(),
 }, indent=2))
 ```
 
-Validate each printed document separately against the schema root, not the illustrative outer
-object. `outcomes_ref` hashes exactly `outcomes_bytes`, not an independently pretty-printed copy.
-For operational publication use the runtime publisher, not this fixture or a manual status edit.
+## Retrieval and standards
 
-## Migration, retrieval, and standards
-
-Handoff `/1` is not operationally admitted or resumed as `/2`. Preserve historical attempt files,
-plan a rerun with `handoff_schema_changed`, and rebuild affected downstream publications. Never
-edit the old JSON, synthesize missing identities, or silently upgrade an accepted pointer.
-CodeQL normalization/provenance invalidation is separate from database creation: a normalizer-only
-change must not invalidate an otherwise valid database checkpoint.
-
-The transport and storage model are unchanged: immutable SQLite shards, accepted manifests, and
-bounded paginated retrieval. Index safe native-output metadata and resolving references, not
-protected report bodies. A path is not a new inference file-reading capability. Existing catalog
-hashes still bind source excerpts; raw reports, credentials, and secret values remain protected.
+The retrieval and storage model pairs sealed SQLite shards (`appsec-review/retrieval-index/2`),
+verified manifests (`appsec-review/retrieval-manifest/2`), and bounded paginated queries opened
+read-only via `JobContext.sqlite_inputs` (`?mode=ro&immutable=1`). Safe native-output metadata and
+resolving references are indexed, never raw protected report bodies or secret values. Existing
+catalog hashes still bind source excerpts, while `job_target_catalog` partitions target files into
+`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, and `TEST` dispositions without `max_files` truncation.
 See [indexing](indexing-and-query-reuse.md), [telemetry](telemetry.md), and
 [metrics operations](../operations/metrics.md).
 
-No external exporter is added by this slice. SARIF remains native CodeQL ingestion; standards
-exports, when implemented, are derived views of accepted evidence, not replacements for job
-receipts. OpenVEX product-impact statements require explicit product/version/vulnerability
-identity and evidence-bound adjudication. Zero results, disabled/failed tools, inventory, and
-truncation never imply `not_affected`. CycloneDX and SPDX remain specialty SBOM formats, not
-universal replacements for the domain payloads.
+SARIF remains native CodeQL ingestion; standards exports are derived views of certified gate
+evidence rather than replacements for instance status receipts. OpenVEX product-impact statements
+require explicit product/version/vulnerability identity and evidence-bound adjudication. Zero
+results, disabled/failed tools, inventory, and truncation never imply `not_affected`. CycloneDX
+and SPDX remain specialty SBOM formats, not universal replacements for domain payloads.

@@ -1,6 +1,7 @@
-"""Contract, dataset, schema, operational, topology, and settings unit tests for job_threat_model_report."""
+"""Contract, artifact, schema, operational, topology, and settings unit tests for job_threat_model_report."""
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,36 +10,29 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.config.operational import OPERATIONAL_SETTINGS
-from appsec_review.indexing.input_matrix import job_contract_matrix
-from appsec_review.jobs.engineering_contracts import (
-    THREAT_MODEL_REPORT_HANDOFF_SCHEMA,
-    THREAT_MODEL_REPORT_SCHEMA,
-)
+from appsec_review.indexing.input_matrix import INPUT_SOURCES
+from appsec_review.jobs.artifacts import THREAT_MODEL_REPORTS
+from appsec_review.jobs.engineering_contracts import THREAT_MODEL_REPORT_HANDOFF_SCHEMA
 from appsec_review.jobs.job_threat_model_report import JOB_ID, build_job
 from appsec_review.jobs.job_threat_model_report.contracts import (
     PDF_RECEIPT_SCHEMA_SHA256,
     THREAT_MODEL_REPORT_SCHEMA_SHA256,
 )
-from appsec_review.jobs.job_threat_model_report.datasets import (
+from appsec_review.jobs.job_threat_model_report.job import (
     CONSUMES,
-    CONTRACT,
-    DATASETS,
+    PRODUCES,
+    SCHEDULE_AFTER,
+    SCHEMA_ROOT,
+    TOPOLOGY,
+    _validate,
 )
-from appsec_review.jobs.job_threat_model_report.job import SCHEMA_ROOT, TOPOLOGY, _validate
 from appsec_review.jobs.job_threat_model_report.settings import (
     DEFAULT_IMAGE_ID,
     DEFAULT_IMAGE_TAG,
     ThreatModelReportSettings,
 )
 from appsec_review.orchestration.topology import WAVE1_REQUIRED, describe_wave1, wave1_dependencies
-from appsec_review.runtime.contracts import (
-    Availability,
-    DispatchClass,
-    EvidenceAuthority,
-    InputChannel,
-    MissingPolicy,
-    TargetAccess,
-)
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -151,34 +145,25 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     assert job.name == job_cfg.name == "threat_model_report"
     assert job.schema_identity == THREAT_MODEL_REPORT_HANDOFF_SCHEMA
     assert job.strict_gaps is True
-    assert job.contract == CONTRACT
-    assert job.datasets == DATASETS
-    assert job.consumes == CONSUMES == ("job_threat_model_generation",)
+    assert job.produces == PRODUCES == (THREAT_MODEL_REPORTS,)
+    assert job.consumes == CONSUMES
+    assert job.schedule_after == SCHEDULE_AFTER == ("job_threat_model_generation",)
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.ACCEPTED_EVIDENCE
+    validate_job_artifacts(job)
+    validate_job_artifacts(build_job(repository_root=ROOT))
 
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.ACCEPTED_EVIDENCE
-    assert CONTRACT.schedule_after == ("job_threat_model_generation",)
-    assert all(inp.channel is InputChannel.HANDOFF for inp in CONTRACT.inputs)
-    assert all(inp.authority is EvidenceAuthority.ROUTING_CONTEXT for inp in CONTRACT.inputs)
-    handoff_inputs = [inp for inp in CONTRACT.inputs if inp.output_kind == "handoff"]
-    dataset_inputs = [inp for inp in CONTRACT.inputs if inp.output_kind != "handoff"]
-    assert len(handoff_inputs) == 1
-    assert handoff_inputs[0].availability is Availability.REQUIRED
-    assert handoff_inputs[0].missing is MissingPolicy.REJECT
-    assert {inp.output_kind for inp in dataset_inputs} == {
+    assert {art.job for art in CONSUMES} == {"job_threat_model_generation"}
+    assert {art.name for art in CONSUMES} == {
         "generated_dfd",
         "generated_threat_model",
         "generated_model_evidence",
         "generated_model_views",
         "threat_model_documents",
     }
-
-    assert len(DATASETS) == 1
-    ds = DATASETS[0]
-    assert ds.output_kind == "threat_model_reports"
-    assert ds.schema == THREAT_MODEL_REPORT_SCHEMA
-    assert ds.disposition == "artifact_only"
-    assert ds.authority is EvidenceAuthority.ROUTING_CONTEXT
+    assert [art.name for art in PRODUCES] == ["threat_model_reports"]
+    assert THREAT_MODEL_REPORTS.job == JOB_ID
+    assert THREAT_MODEL_REPORTS.kind == "file"
 
     assert {step: tuple(job_cfg.step(step).tasks) for step in job_cfg.steps} == dict(TOPOLOGY)
 
@@ -191,9 +176,8 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         < order.index("job_review_data_indexing")
     )
     assert jobs[JOB_ID]["dependencies"] == ["job_threat_model_generation"]
-    assert jobs[JOB_ID]["upstream_handoffs"] == ["job_threat_model_generation"]
+    assert {c["job"] for c in jobs[JOB_ID]["consumes"]} == {"job_threat_model_generation"}
     assert JOB_ID in jobs["job_review_data_indexing"]["dependencies"]
-    assert JOB_ID in jobs["job_review_data_indexing"]["upstream_handoffs"]
 
     op_keys = {setting.path for setting in OPERATIONAL_SETTINGS if setting.job_id == JOB_ID}
     assert op_keys == {
@@ -203,11 +187,7 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         ("settings", "table_page_rows"),
     }
 
-    matrix_entries = {row["job_id"]: row for row in job_contract_matrix(config, registry)}
-    assert JOB_ID in matrix_entries
-    assert [ds["output_kind"] for ds in matrix_entries[JOB_ID]["datasets"]] == ["threat_model_reports"]
-
-    from dataclasses import replace
+    assert ("threat_model_reports", (JOB_ID,), "artifact_only", (), ("coverage",)) in INPUT_SOURCES
 
     disabled_ctx = SimpleNamespace(
         config=replace(job_cfg, settings={**job_cfg.settings, "enabled": False})
@@ -215,6 +195,5 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     with pytest.raises(ValueError, match="job_threat_model_report is disabled"):
         _validate(disabled_ctx)  # type: ignore[arg-type]
 
-    # Disabling job_threat_model_generation while keeping job_threat_model_report enabled must fail topology validation.
     with pytest.raises(ValueError, match="job_threat_model_report requires enabled job_threat_model_generation"):
         wave1_dependencies((WAVE1_REQUIRED - {"job_threat_model_generation"}) | {JOB_ID})

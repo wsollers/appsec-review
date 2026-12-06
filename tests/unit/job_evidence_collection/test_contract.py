@@ -1,13 +1,28 @@
-"""Contract, dataset, topology, registry, and artifact-glob ownership pins for job_evidence_collection."""
+"""Artifact contract, topology, registry, and immutable directory output pins for job_evidence_collection."""
 
 from __future__ import annotations
 
-from dataclasses import asdict
-from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import (
+    ANALYSIS_PLAN,
+    ANALYSIS_PLAN_DOCUMENTS,
+    ARTIFACTS_BY_JOB,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    CORROBORATED_SAST_EVIDENCE,
+    DECLARATION_SYMBOLS,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    STATIC_TOOL_EVIDENCE,
+    STATIC_TOOL_IO,
+    STATIC_TOOL_OBSERVATIONS,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.job_evidence_collection import (
     __all__ as public_exports,
     build_job,
@@ -15,10 +30,15 @@ from appsec_review.jobs.job_evidence_collection import (
     plan_applicability,
 )
 from appsec_review.jobs.job_evidence_collection.adapters import ADAPTERS, ScanCatalog
-from appsec_review.jobs.job_evidence_collection.datasets import CONSUMES, CONTRACT, DATASETS
-from appsec_review.jobs.job_evidence_collection.job import CAPABILITIES, TOPOLOGY
+from appsec_review.jobs.job_evidence_collection.job import (
+    CAPABILITIES,
+    CONSUMES,
+    PRODUCES,
+    SCHEDULE_AFTER,
+    TOPOLOGY,
+)
 from appsec_review.orchestration.topology import wave1_dependencies
-from appsec_review.runtime.inputs import feed_input_identity
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 
 from .support import FakeExecutor, ROOT, attempt_scope, make_unit_context, write_osv_feed
@@ -30,150 +50,58 @@ JOB = "job_evidence_collection"
 def test_every_input_requirement_field_and_dispatch_policy_is_pinned() -> None:
     assert set(public_exports) == {
         "CAPABILITIES",
+        "CONSUMES",
+        "PRODUCES",
         "TOPOLOGY",
         "build_job",
         "load_target_catalog",
         "plan_applicability",
     }
     assert callable(load_target_catalog) and callable(plan_applicability)
-    rows = [
-        ("job_build_environment_analysis", "handoff", "appsec-review/job-handoff/2", "operational", "handoff"),
-        ("job_build_environment_analysis", "build_environment", "appsec-review/build-environment-analysis/1", "operational", "handoff"),
-        ("job_review_intake", "handoff", "appsec-review/job-handoff/2", "producer_evidence", "handoff"),
-        ("job_review_intake", "model_preflight", "appsec-review/model-preflight/1", "producer_evidence", "handoff"),
-        ("job_review_intake", "binary_evidence", "appsec-review/binary-evidence-intake/1", "producer_evidence", "handoff"),
-        ("job_review_intake", "review_intake", "appsec-review/review-intake/1", "producer_evidence", "handoff"),
-        ("job_target_analysis_plan", "handoff", "appsec-review/job-handoff/2", "producer_evidence", "handoff"),
-        ("job_target_analysis_plan", "planning_feedback_cache", "appsec-review/target-analysis-proposal/3", "producer_evidence", "handoff"),
-        ("job_target_analysis_plan", "analysis_plan", "appsec-review/retrieval-index/2", "producer_evidence", "handoff"),
-        ("job_target_analysis_plan", "analysis_plan_documents", "appsec-review/target-analysis-plan/1", "producer_evidence", "handoff"),
-        ("job_target_catalog", "handoff", "appsec-review/job-handoff/2", "producer_evidence", "handoff"),
-        ("job_target_catalog", "target_artifact_inputs", "appsec-review/target-artifact-intake/1", "producer_evidence", "handoff"),
-        ("job_target_catalog", "source_files", "appsec-review/retrieval-index/2", "producer_evidence", "handoff"),
-        ("job_target_catalog", "declaration_symbols", "appsec-review/retrieval-index/2", "producer_evidence", "handoff"),
-        ("job_target_catalog", "components", "appsec-review/retrieval-index/2", "producer_evidence", "handoff"),
-        ("job_target_catalog", "target_documents", "appsec-review/retrieval-index/2", "producer_evidence", "handoff"),
-        ("job_target_catalog", "build_units", "appsec-review/retrieval-index/2", "producer_evidence", "handoff"),
-        ("job_target_catalog", "catalog_documents", "appsec-review/target-catalog/1", "producer_evidence", "handoff"),
-        ("job_third_party_data_sync", "feed_snapshot", "appsec-review/public-feed-use/1", "reference", "external"),
-    ]
-    expected = [
-        {
-            "producer": producer,
-            "output_kind": kind,
-            "schema": schema,
-            "authority": authority,
-            "availability": "optional",
-            "missing": "gap",
-            "coverage": "allow_partial",
-            "channel": channel,
-        }
-        for producer, kind, schema, authority, channel in rows
-    ]
-    assert [asdict(item) for item in CONTRACT.inputs] == expected
-    assert {key: value for key, value in asdict(CONTRACT).items() if key != "inputs"} == {
-        "schedule_after": ("job_target_analysis_plan",),
-        "dispatch": "review_graph",
-        "target_access": "checkout",
-        "always_execute": False,
-        "propagate_handoff": True,
-    }
-    assert CONTRACT.consumes == CONSUMES == (
-        "job_build_environment_analysis",
+    expected_consumes = (
+        REVIEW_INTAKE,
+        TARGET_ARTIFACT_INPUTS,
+        SOURCE_FILES,
+        DECLARATION_SYMBOLS,
+        COMPONENTS,
+        TARGET_DOCUMENTS,
+        BUILD_UNITS,
+        CATALOG_DOCUMENTS,
+        ANALYSIS_PLAN,
+        ANALYSIS_PLAN_DOCUMENTS,
+    )
+    assert CONSUMES == expected_consumes
+    assert SCHEDULE_AFTER == (
         "job_review_intake",
-        "job_target_analysis_plan",
         "job_target_catalog",
+        "job_target_analysis_plan",
+    )
+    built = build_job()
+    assert built.dispatch is DispatchClass.REVIEW_GRAPH
+    assert built.target_access is TargetAccess.CHECKOUT
+    assert built.always_execute is False
+    assert built.consumes == CONSUMES
+    assert built.upstream_jobs == (
+        "job_review_intake",
+        "job_target_catalog",
+        "job_target_analysis_plan",
     )
 
 
 def test_every_dataset_field_and_topology_registration_is_pinned() -> None:
-    attempt = "data/jobs/job_evidence_collection/attempts/*"
-    assert [asdict(item) for item in DATASETS] == [
-        {
-            "output_kind": "static_tool_observations",
-            "step": "evidence_publication",
-            "family": "scanner_findings",
-            "schema": "appsec-review/retrieval-index/2",
-            "sensitivity": "internal",
-            "disposition": "indexed",
-            "description": (
-                "Normalized static-tool observations, one shard per tool, including software inventory and "
-                "vulnerability matches."
-            ),
-            "indexes": ("observations",),
-            "shard_prefixes": (),
-            "shard_suffixes": (),
-            "artifacts": (),
-            "query_route": "find/search index=observations; query_precomputed query_set=scanner_correlation",
-            "reason": None,
-            "required": False,
-            "store": "retrieval",
-            "authority": "producer_evidence",
-        },
-        {
-            "output_kind": "static_tool_evidence",
-            "step": "evidence_publication",
-            "family": "scanner_findings",
-            "schema": "appsec-review/static-tool-evidence/2",
-            "sensitivity": "internal",
-            "disposition": "artifact_only",
-            "description": "Normalized per-tool evidence documents, checkpoints and the evidence handoff.",
-            "indexes": (),
-            "shard_prefixes": (),
-            "shard_suffixes": (),
-            "artifacts": (
-                f"{attempt}/steps/*/tasks/*/evidence.json",
-                f"{attempt}/steps/*/tasks/*/handoff.json",
-                "data/task-checkpoints/job_evidence_collection/**",
-            ),
-            "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
-            "reason": "same normalized records as the per-tool observation shards",
-            "required": False,
-            "store": "retrieval",
-            "authority": "producer_evidence",
-        },
-        {
-            "output_kind": "corroborated_sast_evidence",
-            "step": "evidence_publication",
-            "family": "scanner_findings",
-            "schema": "appsec-review/corroborated-sast-evidence/1",
-            "sensitivity": "internal",
-            "disposition": "artifact_only",
-            "description": "Pre-cap cross-scanner corroborated SAST clusters and preserved taint traces.",
-            "indexes": (),
-            "shard_prefixes": (),
-            "shard_suffixes": (),
-            "artifacts": (
-                f"{attempt}/steps/evidence_publication/tasks/*/corroborated-sast-evidence.json",
-            ),
-            "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
-            "reason": "pre-cap deduplicated SAST view across per-tool observation shards",
-            "required": False,
-            "store": "retrieval",
-            "authority": "producer_evidence",
-        },
-        {
-            "output_kind": "static_tool_io",
-            "step": "source_sast",
-            "family": "scanner_findings",
-            "schema": "appsec-review/container-execution/1",
-            "sensitivity": "sensitive",
-            "disposition": "protected",
-            "description": "Raw scanner output, staged inputs, SBOMs and execution streams.",
-            "indexes": (),
-            "shard_prefixes": (),
-            "shard_suffixes": (),
-            "artifacts": (
-                f"{attempt}/steps/*/tasks/*/scratch/**",
-                f"{attempt}/steps/*/tasks/*/inputs/**",
-                f"{attempt}/steps/vulnerability_matching/tasks/osv_scanner_scan/osv-scanner-merged.json",
-            ),
-            "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
-            "reason": "raw scanner output can contain secret matches and unbounded target content",
-            "required": False,
-            "store": "retrieval",
-            "authority": "producer_evidence",
-        },
+    expected_produces = (
+        STATIC_TOOL_OBSERVATIONS,
+        STATIC_TOOL_EVIDENCE,
+        CORROBORATED_SAST_EVIDENCE,
+        STATIC_TOOL_IO,
+    )
+    assert PRODUCES == expected_produces
+    assert ARTIFACTS_BY_JOB[JOB] == expected_produces
+    assert [(a.name, a.kind, a.pattern, a.optional) for a in PRODUCES] == [
+        ("static_tool_observations", "sqlite", "*.sqlite", False),
+        ("static_tool_evidence", "json", "*.json", False),
+        ("corroborated_sast_evidence", "json", "*.json", True),
+        ("static_tool_io", "file", "**/*", True),
     ]
 
     config = load_config(ROOT / "appsec-review.toml")
@@ -186,14 +114,15 @@ def test_every_dataset_field_and_topology_registration_is_pinned() -> None:
 
 def test_graph_units_dependencies_and_external_feed_identity_are_explicit() -> None:
     built = build_job()
+    validate_job_artifacts(built)
     assert (built.job_id, built.name, built.schema_identity) == (
         JOB,
         "evidence_collection",
         "appsec-review/evidence-collection-job/1",
     )
-    assert built.contract is CONTRACT and built.datasets is DATASETS
-    assert built.consumes == CONTRACT.consumes and built.strict_gaps is False
-    assert built.external_input_identity is feed_input_identity
+    assert built.produces == PRODUCES and built.consumes == CONSUMES
+    assert built.schedule_after == SCHEDULE_AFTER and built.strict_gaps is True
+    assert built.external_input_identity is None
     assert len(built.input_validators) == 1 and built.output_validators == ()
     assert built.result_transform is None
 
@@ -217,22 +146,6 @@ def test_graph_units_dependencies_and_external_feed_identity_are_explicit() -> N
     assert [u.unit_id for u in built.units] == [
         f"{step}.{task}" for step, tasks in TOPOLOGY.items() for task in tasks
     ]
-
-
-def _matches_dataset_glob(rel_path: str, pattern: str) -> bool:
-    if pattern.endswith("/**"):
-        prefix = pattern[:-3] + "/"
-        return rel_path.startswith(prefix) or fnmatchcase(rel_path, prefix + "*")
-    # Collapse ** segments by checking prefix/suffix parts
-    if "/**/scratch/**" in pattern or "/scratch/**" in pattern:
-        head = pattern.split("/scratch/**")[0]
-        parts = rel_path.split("/scratch/", 1)
-        return len(parts) == 2 and fnmatchcase(parts[0], head)
-    if "/inputs/**" in pattern:
-        head = pattern.split("/inputs/**")[0]
-        parts = rel_path.split("/inputs/", 1)
-        return len(parts) == 2 and fnmatchcase(parts[0], head)
-    return fnmatchcase(rel_path, pattern)
 
 
 def test_published_evidence_checkpoints_io_and_shards_match_declared_globs_and_schemas(tmp_path: Path) -> None:
@@ -314,7 +227,10 @@ def test_published_evidence_checkpoints_io_and_shards_match_declared_globs_and_s
         repository_root=repo,
         outputs={
             "evidence_publication.assemble_manifest": {
-                "index_manifest": {"path": "data/indices/manifests/evidence-attempt_0001.json", "sha256": "d" * 64},
+                "index_manifest": {
+                    "path": "jobs/job_evidence_collection/default/attempt_0001/out/static_tool_evidence/evidence-attempt_0001.json",
+                    "sha256": "d" * 64,
+                },
                 "shards": [idx_out["index_identity"]],
                 "item_count": idx_out["record_count"],
                 "dispositions": [{
@@ -335,21 +251,18 @@ def test_published_evidence_checkpoints_io_and_shards_match_declared_globs_and_s
     )
     pub_out = publish_unit_def.handler(pub_ctx)
 
-    evidence_ds = next(d for d in DATASETS if d.output_kind == "static_tool_evidence")
-    io_ds = next(d for d in DATASETS if d.output_kind == "static_tool_io")
-    obs_ds = next(d for d in DATASETS if d.output_kind == "static_tool_observations")
-
     evidence_doc = json.loads((unit.job.run_root / scan_out["artifact"]["path"]).read_text(encoding="utf-8"))
-    assert evidence_doc["schema"] == evidence_ds.schema
-    assert any(_matches_dataset_glob(scan_out["artifact"]["path"], pat) for pat in evidence_ds.artifacts)
-    assert any(_matches_dataset_glob(scan_out["checkpoint"]["path"], pat) for pat in evidence_ds.artifacts)
-    assert any(_matches_dataset_glob(pub_out["artifact"]["path"], pat) for pat in evidence_ds.artifacts)
+    assert evidence_doc["schema"] == "appsec-review/static-tool-evidence/2"
+    assert "/out/static_tool_evidence/" in scan_out["artifact"]["path"]
+    assert scan_out["checkpoint"]["path"].endswith("/checkpoint.json")
+    assert pub_out["artifact"]["path"].endswith("/out/static_tool_evidence/handoff.json")
 
     merged_rel = scan_out["scanner_output"]
     assert merged_rel is not None
-    assert any(_matches_dataset_glob(merged_rel, pat) for pat in io_ds.artifacts)
+    assert merged_rel.endswith("/out/static_tool_io/tool-osv-scanner/osv-scanner-merged.json")
     exec_rel = scan_out["invocations"][0]["execution"]["path"]
-    assert any(_matches_dataset_glob(exec_rel, pat) for pat in io_ds.artifacts)
+    assert (unit.job.run_root / exec_rel).is_file()
 
-    assert idx_out["index_identity"]["name"] in obs_ds.indexes
-    assert idx_out["index_identity"]["schema"] == obs_ds.schema
+    assert idx_out["index_identity"]["name"] == "observations"
+    assert idx_out["index_identity"]["schema"] == "appsec-review/retrieval-index/2"
+    assert "/out/static_tool_observations/" in idx_out["index_identity"]["relative_path"]

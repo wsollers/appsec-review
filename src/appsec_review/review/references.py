@@ -88,9 +88,39 @@ def _unavailable(reason: str, catalog: Mapping[str, CweEntry] | None = None, **i
 
 
 def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | None]:
-    """The run's feed pins from the accepted indexing handoff, or ``(None, reason)``."""
+    """The run's feed pins from the accepted indexing summary, or ``(None, reason)``."""
+    from appsec_review.indexing.store import accepted_handoff
+    from appsec_review.jobs.artifacts import ACCEPTED_INPUT_SUMMARY
     from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, resolve_accepted_manifest
+    from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
+    from appsec_review.storage.feed_provenance import consume_pin
+
     run_root = Path(run_root).resolve()
+    if completed_instances(run_root, INDEXING_JOB):
+        try:
+            resolved = resolve_artifact_inputs(run_root, ACCEPTED_INPUT_SUMMARY)
+        except FileNotFoundError:
+            resolved = []
+        for item in resolved:
+            if not item.path.is_file() or item.path.suffix != ".json":
+                continue
+            try:
+                document = json.loads(item.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise RetrievalIntegrityError(
+                    f"{INDEXING_JOB} {ACCEPTED_INPUT_SUMMARY.name} artifact is invalid JSON: {exc}"
+                ) from exc
+            feeds = document.get("feeds") if isinstance(document, Mapping) else None
+            if not isinstance(feeds, Mapping):
+                continue
+            try:
+                for pin in feeds.values():
+                    if isinstance(pin, Mapping) and pin.get("status") == "pinned":
+                        consume_pin(run_root, pin, observe=False)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return None, f"pinned reference feed provenance is unavailable ({type(exc).__name__}: {exc})"
+            return feeds, None
+
     try:
         resolve_accepted_manifest(run_root)       # verifies the pointer and the handoff hash
         pointer = json.loads((run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))
@@ -104,15 +134,7 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
         expected_indexing_sha = (handoff.get("upstream_handoff_sha256") or {}).get(INDEXING_JOB)
         if not isinstance(expected_indexing_sha, str):
             return None, f"the accepted index set was not published by {INDEXING_JOB}; no feed pins are bound"
-        from appsec_review.runtime.consume import (
-            UpstreamIntegrityError, UpstreamNotPinnedError, accepted_upstream,
-        )
-        try:
-            indexing_upstream = accepted_upstream(run_root, INDEXING_JOB, required=False)
-        except UpstreamIntegrityError as exc:
-            raise RetrievalIntegrityError(str(exc)) from exc
-        except UpstreamNotPinnedError as exc:
-            return None, f"accepted {INDEXING_JOB} handoff is not pinned ({exc})"
+        indexing_upstream = accepted_handoff(run_root, INDEXING_JOB)
         if indexing_upstream is None:
             return None, f"accepted {INDEXING_JOB} handoff is unavailable"
         if indexing_upstream.sha256 != expected_indexing_sha:
@@ -127,13 +149,10 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
         return None, f"{INDEXING_JOB} {INPUTS_UNIT} artifact identity mismatch"
     if file_sha256(path) != reference.get("sha256"):
         raise RetrievalIntegrityError(f"{INDEXING_JOB} {INPUTS_UNIT} artifact hash does not match its handoff")
-    from appsec_review.runtime.inputs import observe_output
-    observe_output(run_root, INDEXING_JOB, "accepted_input_summary", reference)
     document = json.loads(path.read_text(encoding="utf-8"))
     feeds = document.get("feeds")
     if not isinstance(feeds, Mapping):
         return None, f"{INDEXING_JOB} {INPUTS_UNIT} artifact pins no reference feeds"
-    from appsec_review.storage.feed_provenance import consume_pin
     try:
         for pin in feeds.values():
             if pin.get("status") == "pinned":

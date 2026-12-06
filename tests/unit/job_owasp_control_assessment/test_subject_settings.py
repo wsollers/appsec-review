@@ -23,7 +23,7 @@ def test_new_defaults_preserve_positional_callers(settings, configured):
     assert parsed.max_discovery_files == 512 and parsed.max_discovery_bytes == 8_388_608
 
 
-@pytest.mark.parametrize("key,maximum", [("max_discovery_files", 4096), ("max_discovery_bytes", 16_777_216)])
+@pytest.mark.parametrize("key,maximum", [("max_discovery_files", 500_000), ("max_discovery_bytes", 67_108_864)])
 @pytest.mark.parametrize("value", [1, "maximum"])
 def test_optional_limits_accept_exact_integer_boundaries(configured, key, maximum, value):
     value = maximum if value == "maximum" else value
@@ -32,7 +32,7 @@ def test_optional_limits_accept_exact_integer_boundaries(configured, key, maximu
 
 
 @pytest.mark.parametrize("key", ["max_discovery_files", "max_discovery_bytes"])
-@pytest.mark.parametrize("value", [True, 0, -1, 1.5, "512", None, 16_777_217])
+@pytest.mark.parametrize("value", [True, 0, -1, 1.5, "512", None, 67_108_865])
 def test_optional_limits_reject_untyped_or_unbounded_values(configured, key, value):
     configured[key] = value
     with pytest.raises(ValueError, match=key):

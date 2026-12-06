@@ -545,8 +545,8 @@ def _artifact_kind(path: Path) -> str | None:
     return kind
 
 
-def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int,
-             build_unit_id: str) -> tuple[list[dict[str, Any]], list[str]]:
+def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: int | None = None,
+             build_unit_id: str = "") -> tuple[list[dict[str, Any]], list[str]]:
     artifacts, gaps = [], []
     for path in sorted(workspace.rglob("*")):
         try:
@@ -562,13 +562,13 @@ def _catalog(run_root: Path, workspace: Path, before: Mapping[str, str], limit: 
             "sha256": digest, "size_bytes": path.stat().st_size, "kind": require_artifact_kind(kind),
             "build_unit_id": build_unit_id, "mapping": "exact-workspace-path",
             "mapping_confidence": 1.0, "artifact_origin": "build-output"})
-        if len(artifacts) >= limit:
+        if limit is not None and len(artifacts) >= limit:
             gaps.append("JVM artifact catalog truncated at configured count bound")
             break
     return artifacts, gaps
 
 
-def _manifest(workspace: Path, limit: int) -> dict[str, str]:
+def _manifest(workspace: Path, limit: int | None = None) -> dict[str, str]:
     from .job import _snapshot
     return _snapshot(workspace, limit)
 
@@ -605,11 +605,18 @@ def _index_fingerprint(unit: Any, receipt: Mapping[str, Any]) -> str:
 
 
 def _index(unit: Any, receipt: Mapping[str, Any]) -> dict[str, Any]:
+    from appsec_review.jobs.artifacts import JVM_BUILD_ACTIONS
     from appsec_review.jobs.job_project_build.enforcement import gap_text
+    from appsec_review.runtime.artifacts import sanitize_instance_slug
+    from .job import _active_language_attempt_id
     fingerprint = _index_fingerprint(unit, receipt)
     gaps = [gap_text(gap) for gap in receipt["gaps"]]
     shard = "jvm-" + str(receipt["build_unit_id"])
-    path = unit.job.run_root / "data" / "indices" / "build" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}-{shard}.sqlite"
+    slug = sanitize_instance_slug(str(receipt["build_unit_id"]))
+    lang_attempt = _active_language_attempt_id(unit)
+    out_dir = unit.job.run_root / "jobs" / "job_language_build" / slug / lang_attempt / "out" / JVM_BUILD_ACTIONS.name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{fingerprint}-{sanitize_instance_slug(shard)}.sqlite"
     reused = path.is_file()
     if not reused:
         builder = IndexBuilder(path, name="build", fingerprint=fingerprint,
@@ -688,7 +695,7 @@ def execute_jvm_one(unit: Any, dispatch: Mapping[str, Any], accepted: Mapping[st
                     interfaces: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     if interfaces and shared_paths is None:
         raise ValueError("product-dependent execution requires an admitted shared workspace")
-    from .job import _copy_source, _interface_environment
+    from .job import _copy_source, _interface_environment, _unit_workspace_root
     from appsec_review.jobs.build_topology_artifacts import guard_cache_action as guard_action
     guard_action(unit.job.run_root, dispatch, releases=unit.job.review_policy.releases.view(),
                  interfaces=interfaces)
@@ -709,8 +716,7 @@ def execute_jvm_one(unit: Any, dispatch: Mapping[str, Any], accepted: Mapping[st
         },
     }, releases=releases, policy=unit.job.review_policy.view())
     fingerprint = hashlib.sha256(canonical_json({"build": fingerprint, "interfaces": list(interfaces)})).hexdigest()
-    root = (unit.job.run_root / "data" / "build" / "jvm" / "units" / build_unit_id /
-            "attempts" / unit.job.attempt_id)
+    root = _unit_workspace_root(unit, build_unit_id, "jvm")
     workspace = shared_paths.target if shared_paths else root / "workspace"
     namespace = hashlib.sha256(str(unit.job.run_root.resolve()).encode()).hexdigest()
     cache = unit.job.metadata_root / "language-builds" / namespace / "jvm" / fingerprint / "accepted.json"
@@ -730,14 +736,13 @@ def execute_jvm_one(unit: Any, dispatch: Mapping[str, Any], accepted: Mapping[st
                 raise JvmIntegrityError("JVM checkpoint workspace identity differs")
             workspace, root = prior_workspace, prior_workspace.parent
             expected = prior.get("workspace_files")
-            if not isinstance(expected, Mapping) or _manifest(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10) != expected:
+            if not isinstance(expected, Mapping) or _manifest(workspace, None) != expected:
                 raise JvmIntegrityError("JVM checkpoint workspace identity changed")
             evidence = prior.get("instrumentation_evidence_files")
             evidence_root = root / "instrumentation-evidence"
             if (not isinstance(evidence, Mapping) or not evidence_root.is_dir()
                     or (evidence_root / "jdk").exists() or (evidence_root / "jdk").is_symlink()
-                    or _manifest(evidence_root, int(unit.job.config.settings["artifact_count_limit"]) * 10)
-                    != evidence):
+                    or _manifest(evidence_root, None) != evidence):
                 raise JvmIntegrityError("JVM checkpoint instrumentation evidence changed")
             evidence_manifest = prior["receipt"].get("instrumentation_evidence_manifest", {})
             if (evidence_manifest.get("path") != (root / "instrumentation-evidence-manifest.json").relative_to(
@@ -749,7 +754,7 @@ def execute_jvm_one(unit: Any, dispatch: Mapping[str, Any], accepted: Mapping[st
             return receipt
     if shared_paths is None:
         _copy_source(unit, dispatch, workspace)
-    before = _manifest(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+    before = _manifest(workspace, None)
     image_profile = str(recipe.get("image_profile", ""))
     if image_profile not in {"java", "android"} or str(image.get("family", "")) != image_profile:
         raise JvmIntegrityError("JVM recipe and accepted image profiles do not match")
@@ -841,8 +846,7 @@ def execute_jvm_one(unit: Any, dispatch: Mapping[str, Any], accepted: Mapping[st
     from appsec_review.jobs.cataloging import source_fingerprint
     if source_fingerprint(unit.job.target_root or Path()) != unit.job.source_fingerprint:
         raise JvmIntegrityError("target changed during JVM language-build execution")
-    artifacts, artifact_gaps = _catalog(unit.job.run_root, workspace, before,
-        int(unit.job.config.settings["artifact_count_limit"]), build_unit_id)
+    artifacts, artifact_gaps = _catalog(unit.job.run_root, workspace, before, None, build_unit_id)
     gaps.extend(artifact_gaps)
     gaps.extend(apply_scope(artifacts))
     rows, trace_gaps = _trace_rows(trace, workspace, int(settings["provenance_count_limit"]),
@@ -892,9 +896,8 @@ def execute_jvm_one(unit: Any, dispatch: Mapping[str, Any], accepted: Mapping[st
                           {"declared_arguments_sha256": hashlib.sha256(
                               canonical_json(row["declared_arguments"])).hexdigest()}
                           for row in declared]
-    workspace_files = _manifest(workspace, int(unit.job.config.settings["artifact_count_limit"]) * 10)
-    instrumentation_evidence_files = _manifest(
-        evidence_root, int(unit.job.config.settings["artifact_count_limit"]) * 10)
+    workspace_files = _manifest(workspace, None)
+    instrumentation_evidence_files = _manifest(evidence_root, None)
     evidence_manifest = root / "instrumentation-evidence-manifest.json"
     atomic_json(evidence_manifest, {"schema": "appsec-review/jvm-instrumentation-evidence/1",
         "build_unit_id": build_unit_id,

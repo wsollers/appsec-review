@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_model_connectivity"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # model_connectivity
@@ -17,7 +17,7 @@ before target access. It refuses to equate a successful connectivity request wit
 results, adequate context capacity, or successful execution of any downstream model task.
 
 <!-- generated:begin job=job_model_connectivity -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 model_connectivity
@@ -29,9 +29,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `connectivity` | `connectivity.resolve_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_model_connectivity/job.py#L53) |
-| `connectivity` | `connectivity.verify_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_model_connectivity/job.py#L59) |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_model_connectivity/job.py#L89) |
+| `connectivity` | `connectivity.resolve_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_model_connectivity/job.py#L72) |
+| `connectivity` | `connectivity.verify_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_model_connectivity/job.py#L78) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_model_connectivity/job.py#L109) |
 
 ### Accepted input declarations
 
@@ -102,11 +102,14 @@ and response classification with [intake](../../src/appsec_review/jobs/job_revie
 ### `publication`
 
 1. Require `connectivity.verify_models` to finish successfully.
-2. Write `model-connectivity-handoff.json` with the verified and non-required summaries and the
-   original report reference. Do not copy the same gaps into this unit again: the runtime
-   aggregates the observing unit's outcomes.
-3. Publish dataset `model_connectivity` as operational, artifact-only evidence after framework
-   validation; no target evidence or retrieval index is produced.
+2. Write `model-connectivity-handoff.json` under `out/model_connectivity/` with the verified and
+   non-required summaries and the original report reference inside
+   `jobs/job_model_connectivity/default/attempt_<NNNN>/`. Do not copy the same gaps into this unit
+   again: the runtime streams the observing unit's `appsec-review/producer-gap/1` records to
+   `gaps.jsonl`.
+3. Write `<16 KB` `status.json` (`appsec-review/instance-status/1`), seal `attempt_<NNNN>/`
+   read-only (`chmod a-w`), and atomically flip `current -> attempt_<NNNN>`; no target evidence or
+   retrieval index is produced.
 
 ## Dataflow
 
@@ -117,45 +120,51 @@ flowchart LR
   select --> verify["connectivity.verify_models"]
   providers["check_models"] --> verify
   verify --> raw["model-connectivity.json"]
-  verify -. "producer_blocked: non-required pair" .-> gaps["outcomes"]
+  verify -. "producer_blocked: non-required pair" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
   verify -. "required pair unavailable" .-> blocked["ModelConnectivityBlocked"]
-  raw --> publish["publication.publish_handoff"]
-  publish --> dataset["model_connectivity"]
+  raw --> publish["publication.publish_handoff -> out/model_connectivity/"]
+  publish --> dataset["chmod a-w + atomic current -> attempt_<NNNN>"]
+  gaps --> dataset
 ```
 
 ## Gaps
 
-`connectivity.verify_models` emits `producer_blocked` with `retryable=True` and provider/model
-scope only for unavailable **non-required** pairs. This does not block the review gate, but is
-still a gap requiring a walk decision, not an automatically authorized expected gap.
-Required-model failure raises `ModelConnectivityBlocked`; its retained report is a rejected
-attempt diagnostic, not an accepted partial publication. An unwired callback, configuration hash
-mismatch, callback exception or write failure also prevents acceptance. Framework failure
-accounting is separate from the provider's report; see [job interchange](../architecture/job-interchange.md).
+`connectivity.verify_models` streams `producer_blocked` (`appsec-review/producer-gap/1`,
+`retryable=True`) with provider/model scope to `gaps.jsonl` only for unavailable **non-required**
+pairs. This does not block the review gate, but is still a gap requiring a walk decision, not an
+automatically authorized expected gap. Required-model failure raises `ModelConnectivityBlocked`;
+its retained report is a rejected attempt diagnostic, not an accepted `current` publication. An
+unwired callback, configuration hash mismatch, callback exception or write failure also prevents
+acceptance. Framework failure accounting is separate from the provider's report; see
+[job interchange](../architecture/job-interchange.md).
 
 ## Acceptance
 
-1. **A. Inputs:** Verify the claim's frozen configuration hash and enumerate required versus
-   non-required pairs independently from enabled job/settings selections. This job has no
-   semantic upstream input or target checkout permission.
+1. **A. Inputs:** Verify the frozen configuration hash and enumerate required versus non-required
+   pairs independently from enabled job/settings selections. This job has no semantic upstream
+   `Artifact` input or target checkout permission.
 2. **B. Independent comparison:** Compare the distinct pair count and each required pair's
    response with the provider availability responses retained by this attempt; compare the
    published verified list with those responses, not merely the job's terminal status.
-3. **C. Gaps:** Group verified outcomes by cause and provider/model scope. Check every
-   non-required failure against the walk's expected-gaps list; stop for an unlisted cause.
-   Never accept a required-model rejection as connectivity coverage.
+3. **C. Gaps:** Group streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) outcomes by cause and
+   provider/model scope. Check every non-required failure against the walk's expected-gaps list;
+   stop for an unlisted cause. Never accept a required-model rejection as connectivity coverage.
 4. **D. Baseline:** After all checks, use `stepwise.py accept` and record the corpus namespace
    and saved baseline containing the pair inventory, response dispositions and gap counts.
 
 ## Resume and invalidation
 
-`always_execute=True` makes this a fresh gate on every graph dispatch, including resume, running in
-a fresh `attempts/<attempt_id>/` workspace without caching prior provider availability. Its
-target-independent fingerprint is `none`, and `propagate_handoff=False` prevents a new gate report
-alone from invalidating target-analysis jobs. Frozen configuration (up to compatible
+`always_execute=True` makes this a fresh gate on every graph dispatch, including resume, running
+inside a fresh `jobs/job_model_connectivity/default/attempt_<NNNN>/` directory without caching
+prior provider availability, sealing `out/` read-only (`chmod a-w`), and atomically flipping
+`current -> attempt_<NNNN>`. Its target-independent fingerprint is `none`, and downstream jobs
+depend on it via `Job.after` rather than `Job.consumes` so a fresh gate execution alone never
+invalidates target-analysis `current` symlinks. Frozen configuration (up to compatible
 `[operational.*]` timeout tuning) and normal implementation/validator checks apply under
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability); see
-[job-local operational tuning](job-tuning.md) and [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity).
+[jobs and runtime](../architecture/jobs-and-runtime.md); see
+[job-local operational tuning](job-tuning.md) and
+[jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity).
+
 ## Model usage
 
 This job does call providers: the injected availability checker issues tool-disabled

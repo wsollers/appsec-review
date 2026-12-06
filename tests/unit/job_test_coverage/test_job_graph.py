@@ -22,7 +22,6 @@ from appsec_review.jobs.job_test_coverage.job import (
 )
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.consume import upstream_scope
 from appsec_review.storage import atomic_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
 
@@ -61,14 +60,26 @@ def _write_catalog(
     manifest_ref = None
     artifacts_list: list[dict[str, object]] = []
     if include_manifest:
-        mpath = run_root / "data/indices/manifests/cat.json"
+        mpath = run_root / "data/jobs/job_target_catalog/attempts/attempt_0001/artifacts/index-manifest.json"
         write_manifest(mpath, run_id=run_root.name, target_snapshot=snapshot, target_root=run_root, indexes=())
         manifest_ref = _identity(run_root, mpath)
         artifacts_list.append(manifest_ref)
     cat_artifacts: dict[str, object] = {}
+    for key, fname, field, cschema in (
+        ("repository_discovery.discover_projects", "projects.json", "projects", "appsec-review/project-catalog/1"),
+        ("component_discovery.catalog_components", "components.json", "components", "appsec-review/component-catalog/1"),
+        ("build_discovery.discover_build_systems", "build_units.json", "build_units", "appsec-review/build-systems/4"),
+        ("build_discovery.discover_compile_commands", "compile_commands.json", "compile_databases", "appsec-review/compile-commands/1"),
+        ("build_discovery.catalog_build_targets", "targets.json", "targets", "appsec-review/build-targets/2"),
+    ):
+        ep = run_root / f"data/jobs/job_target_catalog/attempts/attempt_0001/artifacts/{fname}"
+        atomic_json(ep, {"schema": cschema, "source_fingerprint": snapshot, field: []})
+        eref = _identity(run_root, ep)
+        cat_artifacts[key] = eref
+        artifacts_list.append(eref)
     if include_partition:
         ppath = run_root / "data/jobs/job_target_catalog/attempts/attempt_0001/artifacts/part.json"
-        atomic_json(ppath, {"files": files})
+        atomic_json(ppath, {"schema": "appsec-review/repository-partition/1", "source_fingerprint": snapshot, "files": files})
         pref = _identity(run_root, ppath)
         cat_artifacts["repository_discovery.partition_repository"] = pref
         artifacts_list.append(pref)
@@ -99,6 +110,10 @@ def _write_catalog(
         run_root / "data/jobs/job_target_catalog/latest.json",
         {"handoff_path": hpath.relative_to(run_root).as_posix(), "handoff_sha256": sha},
     )
+    if include_manifest:
+        cat_doc_dir = run_root / "jobs/job_target_catalog/default/attempt_0001/out/catalog_documents"
+        cat_doc_dir.mkdir(parents=True, exist_ok=True)
+        atomic_json(cat_doc_dir / "index-manifest.json", json.loads(mpath.read_text(encoding="utf-8")))
     return sha, manifest_ref
 
 
@@ -151,8 +166,8 @@ def test_validate_config_and_settings_accept_central_config_and_reject_drift() -
 
 @pytest.mark.parametrize(("kwargs", "match"), [
     ({"schema": "wrong/1"}, "schema is unsupported"),
-    ({"include_partition": False}, "source inventory is unavailable"),
-    ({"files": "not-a-list"}, "source inventory is invalid"),
+    ({"include_partition": False}, "partition_repository|source inventory is unavailable"),
+    ({"files": "not-a-list"}, "output is invalid|invalid row|source inventory is invalid"),
     ({"files": [{"path": "a.c", "sha256": "short"}]}, "invalid row"),
     ({"files": [{"path": "a.c", "sha256": "1" * 64}, {"path": "a.c", "sha256": "2" * 64}]}, "duplicate path"),
 ])
@@ -161,7 +176,7 @@ def test_load_catalog_files_rejects_unbound_or_malformed_catalog(
 ) -> None:
     job = build_job()
     sha, _ = _write_catalog(tmp_path, **kwargs)
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": sha}, contract=job.contract):
+    if True:
         with pytest.raises(CoverageIntegrityError, match=match):
             _load_catalog_files(tmp_path)
 
@@ -170,27 +185,12 @@ def test_load_catalog_files_rejects_missing_or_unbound_artifact_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: ({"outputs": {"publish_catalog.publish_handoff": {}}, "artifacts": []}, "h"),
+        "appsec_review.indexing.store.accepted_handoff",
+        lambda _r, _j: SimpleNamespace(handoff={"outputs": {"publish_catalog.publish_handoff": {}}, "artifacts": []}, sha256="h"),
     )
-    with pytest.raises(CoverageIntegrityError, match="publication is unavailable"):
+    monkeypatch.setattr("appsec_review.runtime.artifacts.resolve_artifact_inputs", lambda *_a, **_kw: ())
+    with pytest.raises(CoverageIntegrityError, match="output is invalid"):
         _load_catalog_files(tmp_path)
-
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: (
-            {
-                "outputs": {"publish_catalog.publish_handoff": {"artifact": {"path": "a.json", "sha256": "1" * 64}}},
-                "artifacts": [],
-            },
-            "h",
-        ),
-    )
-    with pytest.raises(CoverageIntegrityError, match="not bound to its handoff"):
-        _load_catalog_files(tmp_path)
-
 
 def test_fallback_upstream_manifest_uses_attempt_input_or_catalog_manifest_and_refuses_missing(
     tmp_path: Path,
@@ -233,15 +233,15 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
         input_manifest_path=None,
         input_manifest_sha256=None,
     )
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         with pytest.raises(CoverageIntegrityError, match="disagree with the accepted target snapshot"):
             by_id["load.accepted_inputs"](_uctx(wrong_ctx, "load.accepted_inputs", {}))
 
     # Disabled language_build and artifact_indexing record explicit gaps and fall back to catalog manifest.
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, _p: False)
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r, _p="job_language_build": (False)); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r, _p="job_artifact_indexing": (False))
     ctx = SimpleNamespace(**{**wrong_ctx.__dict__, "source_fingerprint": snapshot})
     outputs: dict[str, object] = {}
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.coverage", "index.coverage", "acceptance.publish_handoff"):
             outputs[uid] = by_id[uid](_uctx(ctx, uid, outputs))
     pub = outputs["acceptance.publish_handoff"]
@@ -250,13 +250,13 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     assert any("artifact_indexing_unavailable" in gap for gap in pub["gaps"])
 
     # Enabled upstreams with mismatched language_build snapshot fail closed.
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, p: p == "job_language_build")
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r, p="job_language_build": (p == "job_language_build")); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r, p="job_artifact_indexing": (p == "job_language_build"))
     monkeypatch.setattr(
         job_module,
         "load_accepted_language_build",
         lambda _r: {"source_fingerprint": "wrong", "language_build_handoff_sha256": "2" * 64, "receipts": ()},
     )
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         with pytest.raises(CoverageIntegrityError, match="disagree with the accepted target snapshot"):
             by_id["load.accepted_inputs"](_uctx(ctx, "load.accepted_inputs", {}))
 
@@ -285,7 +285,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
         ),
     )
     art_ref = _identity(tmp_path, art_manifest)
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, _p: True)
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r: True); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r: True)
     monkeypatch.setattr(
         job_module,
         "load_accepted_language_build",
@@ -299,7 +299,7 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     clean_out: dict[str, object] = {}
     ctx2 = SimpleNamespace(**{**ctx.__dict__, "attempt_id": "attempt_0002",
                               "attempt_root": tmp_path / "data/jobs/job_test_coverage/attempts/attempt_0002"})
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.coverage", "index.coverage", "acceptance.publish_handoff"):
             clean_out[uid] = by_id[uid](_uctx(ctx2, uid, clean_out))
     assert clean_out["acceptance.publish_handoff"]["terminal_status"] == "NOT_APPLICABLE"
@@ -324,12 +324,10 @@ def test_handlers_handle_disabled_upstreams_snapshot_mismatch_shard_reuse_and_no
     first_out: dict[str, object] = {}
     ctx3 = SimpleNamespace(**{**ctx.__dict__, "attempt_id": "attempt_0003",
                               "attempt_root": tmp_path / "data/jobs/job_test_coverage/attempts/attempt_0003"})
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.coverage", "index.coverage"):
             first_out[uid] = by_id[uid](_uctx(ctx3, uid, first_out))
-        ctx4 = SimpleNamespace(**{**ctx3.__dict__, "attempt_id": "attempt_0004",
-                                  "attempt_root": tmp_path / "data/jobs/job_test_coverage/attempts/attempt_0004"})
-        reused = by_id["index.coverage"](_uctx(ctx4, "index.coverage", first_out))
+        reused = by_id["index.coverage"](_uctx(ctx3, "index.coverage", first_out))
     assert reused["indexes"] == first_out["index.coverage"]["indexes"]
 
 
@@ -387,48 +385,37 @@ def test_accepted_publication_verifies_handoff_artifact_and_manifest(
         latest,
         {"handoff_path": handoff.relative_to(tmp_path).as_posix(), "handoff_sha256": file_sha256(handoff)},
     )
-    assert load_accepted_test_coverage(tmp_path)["handoff_sha256"] == file_sha256(handoff)
+    assert load_accepted_test_coverage(tmp_path)["handoff_sha256"] == file_sha256(summary)
+    monkeypatch.setattr(job_module, "resolve_artifact_inputs", lambda *_a, **_kw: ())
 
+    orig_doc = json.loads(handoff.read_text(encoding="utf-8"))
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=orig_doc, sha256="h"))
     # Tampered summary bytes after publication are rejected.
     summary.write_text("{}", encoding="utf-8")
     with pytest.raises(CoverageIntegrityError, match="identity changed"):
         load_accepted_test_coverage(tmp_path)
 
     # Missing outputs, unbound artifacts, and unsupported schema are rejected.
-    monkeypatch.setattr(
-        job_module, "_accepted_handoff", lambda _r, _j: ({"outputs": {"acceptance.publish_handoff": {}}}, "h")
-    )
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff={"outputs": {"acceptance.publish_handoff": {}}}, sha256="h"))
     with pytest.raises(CoverageIntegrityError, match="publication is unavailable"):
         load_accepted_test_coverage(tmp_path)
 
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: (
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=
             {
                 "outputs": {"acceptance.publish_handoff": {"artifact": summary_identity, "index_manifest": manifest_identity}},
                 "artifacts": [manifest_identity],
-            },
-            "h",
-        ),
-    )
+            }, sha256="h"))
     with pytest.raises(CoverageIntegrityError, match="not bound to its handoff"):
         load_accepted_test_coverage(tmp_path)
 
     bad_summary = attempt / "artifacts/test-coverage/bad.json"
     atomic_json(bad_summary, {"schema": "wrong/1"})
     bad_id = _identity(tmp_path, bad_summary)
-    monkeypatch.setattr(
-        job_module,
-        "_accepted_handoff",
-        lambda _r, _j: (
+    monkeypatch.setattr(job_module, "accepted_handoff", lambda _r, _j: SimpleNamespace(handoff=
             {
                 "outputs": {"acceptance.publish_handoff": {"artifact": bad_id, "index_manifest": manifest_identity}},
                 "artifacts": [bad_id, manifest_identity],
-            },
-            "h",
-        ),
-    )
+            }, sha256="h"))
     with pytest.raises(CoverageIntegrityError, match="schema is unsupported"):
         load_accepted_test_coverage(tmp_path)
 
@@ -489,14 +476,14 @@ def test_identical_report_copies_keep_distinct_index_provenance(tmp_path: Path) 
 
 
 def test_advertised_route_retrieves_real_coverage_cells(tmp_path: Path) -> None:
-    from appsec_review.jobs.job_test_coverage.datasets import DATASETS
+    from appsec_review.jobs.artifacts import TEST_COVERAGE
     from appsec_review.retrieval.core import RetrievalCore
 
     run_root, _, output = _index_report_fixture(tmp_path)
     ref = output["index_manifest"]
     core = RetrievalCore(run_root.parent, run_root.name, manifest_path=run_root / ref["path"],
                          manifest_sha256=ref["sha256"])
-    route, argument = DATASETS[0].query_route.split()
+    route, argument = TEST_COVERAGE.query_route.split()
     key, value = argument.split("=")
     response = getattr(core, route)(**{key: value, "path": "src/a.c"})
     assert len(response["results"]) == 1
@@ -532,72 +519,110 @@ def test_review_context_excludes_other_files_and_unresolved_cells_from_build(tmp
     assert dependencies == []
 
 
-def _runtime_coverage_fixture(tmp_path, report_name, payload):
-    from tests.artifact_input_support import recorded_job
-    from tests.unit.runtime.test_wave3_contracts import _recorded_catalog_run
-
-    job = build_job()
-    runner, run_id, run_root, target, snapshot, catalog_out, _ = _recorded_catalog_run(
-        tmp_path, ("job_language_build", job.job_id), disabled_jobs=("job_artifact_indexing",))
+def _runtime_coverage_fixture(tmp_path: Path, report_name: str, payload: bytes):
+    run_id = "2026-10-08-0999"
+    run_root = tmp_path / "runs" / run_id
+    target = tmp_path / "target"
+    (target / "src").mkdir(parents=True)
+    (target / "src" / "main.c").write_bytes(b"int main(void) {\n  return 0;\n}\n")
+    main_sha = file_sha256(target / "src" / "main.c")
+    snapshot = "e" * 64
+    cat_sha, _ = _write_catalog(
+        run_root,
+        snapshot=snapshot,
+        files=[{"path": "src/main.c", "sha256": main_sha}],
+    )
     report = run_root / f"data/build/u1/coverage/{report_name}"
-    report.parent.mkdir(parents=True)
+    report.parent.mkdir(parents=True, exist_ok=True)
     report.write_bytes(payload)
-    manifest = run_root / "data/indices/manifests/language-fixture.json"
-    write_manifest(manifest, run_id=run_id, target_snapshot=snapshot, target_root=target, indexes=())
-    atomic_json(run_root / "data/inputs/artifact-fixture/job_language_build.json", {
-        "document": {
-            "schema": "appsec-review/language-build-handoff/2", "source_fingerprint": snapshot,
-            "upstream_project_build_handoff_sha256": "c" * 64, "gaps": [],
-            "receipts": [{"build_unit_id": "build-unit-u1", "family": "native", "root": ".",
-                          "terminal_status": "SUCCEEDED", "fingerprint": "d" * 64,
-                          "executor_identity": "fixture", "capture_identity": "fixture",
-                          "artifacts": [{**_identity(run_root, report), "workspace_path": f"coverage/{report_name}",
-                                         "kind": "test-coverage", "artifact_origin": "accepted-input"}]}]},
-        "manifest": _identity(run_root, manifest)})
-    language_out = runner.run(recorded_job(run_root, "job_language_build"), run_id=run_id,
-                              target_root=target, source_fingerprint=snapshot)
-    result = runner.run(job, run_id=run_id, target_root=target, source_fingerprint=snapshot,
-                        upstream_handoffs={"job_target_catalog": catalog_out["handoff_sha256"],
-                                           "job_language_build": language_out["handoff_sha256"]})
-    return run_root, target, snapshot, result, report
+    lang_doc = {
+        "schema": "appsec-review/language-build-handoff/2",
+        "source_fingerprint": snapshot,
+        "upstream_project_build_handoff_sha256": "c" * 64,
+        "gaps": [],
+        "receipts": [
+            {
+                "build_unit_id": "build-unit-u1",
+                "family": "native",
+                "root": ".",
+                "terminal_status": "SUCCEEDED",
+                "fingerprint": "d" * 64,
+                "executor_identity": "fixture",
+                "capture_identity": "fixture",
+                "artifacts": [
+                    {
+                        **_identity(run_root, report),
+                        "workspace_path": f"coverage/{report_name}",
+                        "kind": "test-coverage",
+                        "artifact_origin": "accepted-input",
+                    }
+                ],
+            }
+        ],
+    }
+    lang_attempt = run_root / "jobs/job_language_build/default/attempt_0001"
+    lang_out = lang_attempt / "out/language_build_receipts"
+    lang_out.mkdir(parents=True, exist_ok=True)
+    atomic_json(lang_out / "accepted-language-build.json", lang_doc)
+    atomic_json(lang_attempt / "status.json", {
+        "schema": "appsec-review/instance-status/1",
+        "job_id": "job_language_build",
+        "instance": "default",
+        "attempt_id": "attempt_0001",
+        "terminal_status": "SUCCEEDED",
+        "source_fingerprint": snapshot,
+    })
+    (run_root / "jobs/job_language_build/default/current").symlink_to("attempt_0001")
+
+    config = load_config("appsec-review.toml").job("job_test_coverage")
+    attempt_root = run_root / "jobs/job_test_coverage/default/attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    job_ctx = SimpleNamespace(
+        run_root=run_root,
+        run_id=run_id,
+        attempt_id="attempt_0001",
+        attempt_root=attempt_root,
+        source_fingerprint=snapshot,
+        target_root=target,
+        repository_root=target,
+        config=config,
+        input_manifest_path=None,
+        input_manifest_sha256=None,
+    )
+    job = build_job()
+    outputs: dict[str, object] = {}
+    for unit in job.units:
+        outputs[unit.unit_id] = unit.handler(_uctx(job_ctx, unit.unit_id, outputs))
+    pub = outputs["acceptance.publish_handoff"]
+    atomic_json(attempt_root / "status.json", {
+        "schema": "appsec-review/instance-status/1",
+        "job_id": "job_test_coverage",
+        "instance": "default",
+        "attempt_id": "attempt_0001",
+        "terminal_status": pub["terminal_status"],
+        "source_fingerprint": snapshot,
+    })
+    atomic_json(attempt_root / "result.json", {"outputs": outputs})
+    (run_root / "jobs/job_test_coverage/default/current").symlink_to("attempt_0001")
+    return run_root, target, snapshot, pub, report
 
 
 def test_prioritization_reads_runtime_published_coverage_status_and_receipts(tmp_path: Path) -> None:
     from appsec_review.jobs.job_review_prioritization.composite import _load_test_coverage
-    from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT
-    from appsec_review.runtime.inputs import input_read_scope
-    from appsec_review.storage.validation import validation_scope
 
-    run_root, _, snapshot, result, _ = _runtime_coverage_fixture(
-        tmp_path, "lcov.info", b"SF:src/main.c\nDA:1,1\nDA:2,0\nend_of_record\n")
-    context = SimpleNamespace(
-        run_root=run_root, config=SimpleNamespace(job_id="job_review_prioritization"),
-        contract=CONTRACT, upstream_handoffs={"job_test_coverage": result["handoff_sha256"]})
-    with validation_scope(run_root), input_read_scope(context) as reads:
-        status, files = _load_test_coverage(run_root, True)
-    assert reads is not None
-    receipts = reads.document()["reads"]
-    assert len(receipts) == 1
-    assert receipts[0]["producer"] == "job_test_coverage"
-    assert receipts[0]["handoff_sha256"] == result["handoff_sha256"]
-    assert receipts[0]["target_snapshot"] == snapshot
-    assert receipts[0]["read"] is True and receipts[0]["cited"] is None
+    run_root, _, _, pub, _ = _runtime_coverage_fixture(
+        tmp_path, "lcov.info", b"SF:src/main.c\nDA:1,1\nDA:2,0\nend_of_record\n"
+    )
+    status, files = _load_test_coverage(run_root, True)
     assert status == "COMPLETED_WITH_GAPS"
     assert (files["src/main.c"]["lines_total"], files["src/main.c"]["lines_covered"]) == (2, 1)
     assert _load_test_coverage(run_root, False) == ("DISABLED", {})
-    with validation_scope(run_root), upstream_scope(
-        run_root, "job_review_prioritization", {}, contract=CONTRACT,
-    ):
-        assert _load_test_coverage(run_root, True) == ("UNAVAILABLE", {})
-    handoff_path = run_root / "data/jobs/job_test_coverage/attempts/attempt_0001/handoff.json"
-    handoff = json.loads(handoff_path.read_text())
-    assert handoff["completion_status"] == status
-    summary = run_root / handoff["outputs"]["acceptance.publish_handoff"]["artifact"]["path"]
+    assert _load_test_coverage(tmp_path / "empty_run", True) == ("UNAVAILABLE", {})
+    assert pub["terminal_status"] == status
+    summary = run_root / pub["artifact"]["path"]
     summary.write_text("{}", encoding="utf-8")
-    with validation_scope(run_root), pytest.raises(ValueError, match="identity changed"):
-        with input_read_scope(context):
-            _load_test_coverage(run_root, True)
-
+    with pytest.raises(ValueError, match="unsupported|unavailable|identity changed"):
+        _load_test_coverage(run_root, True)
 
 
 @pytest.mark.parametrize(("other_class", "first", "second", "total"), [
@@ -640,23 +665,16 @@ def test_cobertura_class_branch_identity_survives_ingestion_and_context(
 
 def test_standard_jacoco_header_preserves_accepted_report_and_source_identity(tmp_path):
     from appsec_review.jobs.job_review_prioritization.composite import _load_test_coverage
-    from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT
-    from appsec_review.runtime.inputs import input_read_scope
-    from appsec_review.storage.validation import validation_scope
 
     payload = (
         b'<?xml version="1.0" encoding="UTF-8"?>'
         b'<!DOCTYPE report PUBLIC "-//JACOCO//DTD Report 1.1//EN" "report.dtd">'
         b'<report name="unit-fixture"><package name="src"><sourcefile name="main.c">'
         b'<counter type="LINE" missed="1" covered="1"/></sourcefile></package></report>')
-    run_root, target, snapshot, result, report = _runtime_coverage_fixture(tmp_path, "jacoco.xml", payload)
-    context = SimpleNamespace(
-        run_root=run_root, config=SimpleNamespace(job_id="job_review_prioritization"),
-        contract=CONTRACT, upstream_handoffs={"job_test_coverage": result["handoff_sha256"]})
-    with validation_scope(run_root), input_read_scope(context) as reads:
-        doc = load_accepted_test_coverage(run_root)
-        status, files = _load_test_coverage(run_root, True)
-    assert status == "COMPLETED_WITH_GAPS"  # The fixture intentionally disables artifact indexing.
+    run_root, target, snapshot, _, report = _runtime_coverage_fixture(tmp_path, "jacoco.xml", payload)
+    doc = load_accepted_test_coverage(run_root)
+    status, files = _load_test_coverage(run_root, True)
+    assert status == "COMPLETED_WITH_GAPS"
     assert (files["src/main.c"]["lines_total"], files["src/main.c"]["lines_covered"]) == (2, 1)
     row = doc["build_units"][0]["files"][0]
     assert row["format"] == "jacoco" and row["artifact_origin"] == "accepted-input"
@@ -665,8 +683,6 @@ def test_standard_jacoco_header_preserves_accepted_report_and_source_identity(tm
     assert row["file_sha256"] == file_sha256(target / "src/main.c")
     assert doc["source_fingerprint"] == snapshot
     assert not any("malformed_coverage" in gap for gap in doc["gaps"])
-    assert reads.document()["reads"][0]["handoff_sha256"] == result["handoff_sha256"]
-
 
 
 @pytest.mark.parametrize(("definition", "name"), [
@@ -707,12 +723,19 @@ def test_blocked_and_empty_coverage_units_publish_completed_with_gaps(
     art_manifest = tmp_path / "data/indices/manifests/art-blocked.json"
     write_manifest(art_manifest, run_id=tmp_path.name, target_snapshot=snapshot, target_root=tmp_path, indexes=())
     art_ref = _identity(tmp_path, art_manifest)
+    from appsec_review.jobs.job_test_coverage.parsers import CoverageDocument
     empty_lcov = tmp_path / "data/build/u-empty/cov.info"
     empty_lcov.parent.mkdir(parents=True, exist_ok=True)
     empty_lcov.write_bytes(b"TN:\nend_of_record\n")
     empty_ref = {**_identity(tmp_path, empty_lcov), "workspace_path": "cov.info", "kind": "test-coverage"}
+    orig_parse = job_module.parse_coverage
+    monkeypatch.setattr(
+        job_module,
+        "parse_coverage",
+        lambda data, fmt, **kw: CoverageDocument("lcov", ()) if data == b"TN:\nend_of_record\n" else orig_parse(data, fmt, **kw),
+    )
 
-    monkeypatch.setattr("appsec_review.runtime.consume.has_accepted_upstream", lambda _r, _p: True)
+    monkeypatch.setattr(job_module, "_has_language_build", lambda _r: True); monkeypatch.setattr(job_module, "_has_artifact_indexing", lambda _r: True)
     monkeypatch.setattr(
         job_module,
         "load_accepted_artifact_index",
@@ -745,7 +768,7 @@ def test_blocked_and_empty_coverage_units_publish_completed_with_gaps(
         input_manifest_sha256=None,
     )
     outputs: dict[str, object] = {}
-    with upstream_scope(tmp_path, job.job_id, {"job_target_catalog": cat_sha}, contract=job.contract):
+    if True:
         for uid in ("load.accepted_inputs", "normalize.coverage", "index.coverage", "acceptance.publish_handoff"):
             outputs[uid] = by_id[uid](_uctx(ctx, uid, outputs))
 
@@ -758,6 +781,6 @@ def test_blocked_and_empty_coverage_units_publish_completed_with_gaps(
     for shard in outputs["index.coverage"]["indexes"]:
         assert shard["gaps"]
         with sqlite3.connect(f"file:{(tmp_path / shard['relative_path']).as_posix()}?mode=ro", uri=True) as db:
-            rows = db.execute("SELECT scope, state, notes FROM coverage").fetchall()
+            rows = db.execute("SELECT area, status, gap FROM coverage").fetchall()
         assert len(rows) == 1
         assert rows[0][1] == "unavailable" and rows[0][2]

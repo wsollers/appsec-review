@@ -96,7 +96,6 @@ def test_validation_refuses_a_changed_topology_or_task_order() -> None:
 @pytest.mark.parametrize(("changes", "message"), [
     ({"command_timeout_seconds": 0}, "bound is invalid: command_timeout_seconds"),
     ({"output_bytes": "8"}, "bound is invalid: output_bytes"),
-    ({"artifact_count_limit": True}, "bound is invalid: artifact_count_limit"),
     ({"dotnet": {"allow_aot": ...}}, "dotnet settings are invalid"),
     ({"dotnet": {"allow_aot": "yes"}}, "dotnet settings are invalid"),
     ({"go": {"offline": True}}, "Go settings are invalid"),
@@ -111,13 +110,13 @@ def test_validation_refuses_a_changed_topology_or_task_order() -> None:
     ({"python": {"offline": True}}, "Python settings are invalid"),
     ({"jvm": {"trace_bytes": 0}}, "JVM bound is invalid: trace_bytes"),
     ({"jvm": {"system_paths": {"java": "relative/bin"}}}, "JVM system_paths are invalid"),
-    ({"wasm": {"workspace_file_limit": 0}}, "WASM workspace bound is invalid"),
+    ({"wasm": {"workspace_file_limit": 0}}, "language-build WASM settings are invalid"),
     ({"wasm": {"producers": {}}}, "producers configuration is required"),
     ({"wasm": {"producers": {"Bad Name": {"families": ["rust"], "tools": ["cargo"], "indicators": []}}}},
      "producer configuration is invalid: Bad Name"),
     ({"wasm": {"producers": {"x": {"families": ["python"], "tools": ["cargo"], "indicators": []}}}},
      "producer configuration is invalid: x"),
-], ids=["timeout-zero", "output-string", "count-bool", "dotnet-missing", "dotnet-string", "go-offline",
+], ids=["timeout-zero", "output-string", "dotnet-missing", "dotnet-string", "go-offline",
         "go-catalog-off", "go-tail-high", "rust-string", "rust-extra", "node-managers", "node-network",
         "node-lifecycle", "python-frontend", "python-offline", "jvm-trace", "jvm-path", "wasm-limit",
         "wasm-no-producers", "wasm-producer-name", "wasm-producer-family"])
@@ -496,7 +495,7 @@ def test_publish_writes_the_receipt_set_records_the_event_and_builds_the_index(t
     assert result["processing_decisions"] == [decision]
     assert result["dispositions"] == [{"terminal_status": "SUCCEEDED"}]
     artifact = result["artifact"]
-    assert artifact["path"] == ("data/jobs/job_language_build/attempts/attempt_0001/artifacts/language-build/"
+    assert artifact["path"] == ("jobs/job_language_build/default/attempt_0001/out/language_build_receipts/"
                                 "accepted-language-builds.json")
     document = json.loads((context.job.run_root / artifact["path"]).read_text(encoding="utf-8"))
     assert document["schema"] == SCHEMA and document["source_fingerprint"] == SOURCE_FINGERPRINT

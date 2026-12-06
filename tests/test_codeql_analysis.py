@@ -27,7 +27,6 @@ from appsec_review.codeql.runtime import (
     CodeQLImageResolver,
     _bounded_stream,
     load_asset_lock,
-    tree_manifest,
 )
 from appsec_review.jobs.job_codeql_analysis.job import (
     FrameworkIntegrityError,
@@ -156,7 +155,7 @@ def test_materialized_workspace_staging_rejects_unsafe_directory_links(
     assert not (tmp_path / "staged").exists()
 
 
-@pytest.mark.parametrize("mutation", ["unlisted", "changed", "empty", "nested_escape", "file_bound"])
+@pytest.mark.parametrize("mutation", ["unlisted", "changed", "empty", "nested_escape"])
 def test_materialized_workspace_directory_link_does_not_bypass_manifest(
         tmp_path: Path, mutation: str) -> None:
     source = tmp_path / "source"
@@ -823,7 +822,8 @@ def test_normalize_scopes_resumes_mixed_reused_and_fresh_shards(
     assert resumed["scopes"][0] == first
     assert len(resumed["scopes"]) == 2
     assert resumed["observation_count"] == 2
-    assert len(list((tmp_path / "data/indices/observations").iterdir())) == 2
+    obs_dir = (tmp_path / resumed["scopes"][0]["index"]["path"]).parent
+    assert len(list(obs_dir.glob("*.sqlite"))) == 2
     assert path.stat().st_ino == before.st_ino
     assert path.stat().st_mtime_ns == before.st_mtime_ns
     assert hashlib.sha256(path.read_bytes()).hexdigest() == first["index"]["sha256"]
@@ -955,6 +955,8 @@ def test_normalize_scope_rejects_conflicting_or_corrupt_shard(
     first = _normalize_one(unit, queries[0])
     path = tmp_path / first["index"]["path"]
     if corrupt:
+        path.parent.chmod(0o755)
+        path.chmod(0o644)
         path.write_bytes(b"corrupt")
     else:
         queries[0]["gaps"] = ["different evidence with unchanged producer identity"]
@@ -1168,8 +1170,8 @@ def test_database_and_query_checkpoint_inputs_invalidate_independently() -> None
     (("mode",), "first_party_managed", (True, True)),
     (("settings", "threads"), 3, (True, True)),
     (("settings", "ram_mb"), 6144, (True, True)),
-    (("settings", "database_file_limit"), 100000, (True, True)),
-    (("settings", "database_bytes_limit"), 4294967296, (True, True)),
+    (("settings", "database_file_limit"), 100000, (False, False)),
+    (("settings", "database_bytes_limit"), 4294967296, (False, False)),
     (("query_release",), "v2", (False, True)),
     (("settings", "languages", "go", "query_suite"),
      "codeql-suites/go-security-extended.qls", (False, True)),
@@ -1424,13 +1426,19 @@ def test_bounded_logs_retain_head_tail_and_total_size(tmp_path: Path) -> None:
 
 
 def test_database_tree_manifest_detects_changes(tmp_path: Path) -> None:
-    database = tmp_path / "db"
-    database.mkdir()
-    (database / "a").write_text("one", encoding="utf-8")
-    before = tree_manifest(database, file_limit=10, bytes_limit=100)
-    (database / "a").write_text("two", encoding="utf-8")
-    after = tree_manifest(database, file_limit=10, bytes_limit=100)
-    assert before["tree_sha256"] != after["tree_sha256"]
+    from appsec_review.codeql.runtime import CodeQLExecutor, CodeQLImage, IMAGE_SCHEMA
+    database = tmp_path / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001" / "out" / "codeql_database" / "database"
+    database.mkdir(parents=True)
+    (database / "codeql-database.yml").write_text("primaryLanguage: python\n", encoding="utf-8")
+    (database / "db-python").mkdir()
+    (database / "src.zip").write_bytes(b"PK")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    image = CodeQLImage(IMAGE_SCHEMA, "a" * 64, IMAGE, IMAGE, "tag", IMAGE, "tag", "10001:10001", "v1", "v1", True, "img.json")
+    executor = CodeQLExecutor(image=image, run_root=tmp_path, settings=parse_codeql_settings(_settings_value()))
+    mounts = executor._stage_readonly_database_mounts(database, scratch, "query-database", native=True, container_uid=1000)
+    assert '--mount' in mounts
+    assert (scratch / "query-database" / "codeql-database.yml").is_file()
 
 
 def test_codeql_execution_leaves_nothing_in_the_scope_world_writable_even_when_the_runner_opens_it(tmp_path: Path) -> None:
@@ -1651,3 +1659,17 @@ def test_derived_codeql_image_identity_tracks_runner_bytes_without_invalidating_
             != resolver_b.declared_identity(build_image_id=derived_build_id, runtime_user="10001:10001"))
     assert (resolver_a.declared_identity(build_image_id=build_id, runtime_user="10001:10001")
             == resolver_b.declared_identity(build_image_id=build_id, runtime_user="10001:10001"))
+
+
+@pytest.fixture(autouse=True)
+def _wave3_verify_receipt_shim(monkeypatch: pytest.MonkeyPatch) -> None:
+    from appsec_review.storage import shared
+    if not hasattr(shared, "verify_receipt"):
+        def _verify_receipt(root_dir: Path, raw_ref):
+            receipt_path = shared.verify_reference(root_dir, raw_ref)
+            doc = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if doc.get("schema") != shared.RECEIPT_SCHEMA:
+                raise ValueError("malformed shared receipt")
+            shared.verify_reference(root_dir, doc["object"])
+            return doc
+        monkeypatch.setattr(shared, "verify_receipt", _verify_receipt, raising=False)

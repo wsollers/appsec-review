@@ -44,6 +44,13 @@ def _full_protocol(settings):
                    rounds=replace(settings.rounds, max_rounds=3), roles=roles, models=models,
                    lanes=replace(settings.lanes, hunt_max_units=50))
 
+_CLOCK_BASE = (time.time(), time.monotonic())
+
+
+def _mono_clock() -> float:
+    return _CLOCK_BASE[0] + (time.monotonic() - _CLOCK_BASE[1])
+
+
 SCHEMAS = ROOT / "docs" / "schemas" / "inference-security-review"
 
 
@@ -93,7 +100,7 @@ def _prepared_template(tmp_path_factory):
             if not ready_path.is_file():
                 shutil.rmtree(base, ignore_errors=True)
                 base.mkdir(parents=True, exist_ok=True)
-                config = write_config(base, base / "runs", overrides={"backoff_seconds": [0]},
+                config = write_config(base, base / "runs", overrides={"backoff_seconds": [0], "lead_cluster_lines": 1},
                                       extra=job_tables("job_third_party_data_sync"))
                 settings = _full_protocol(load_config(config).job(JOB).typed_settings)
                 built = build_accepted_index_set(base, config=config, publish_v1_packages=False)
@@ -240,7 +247,7 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
     config_path = write_config(
         tmp_path / "review",
         runs_dir,
-        overrides={"backoff_seconds": [0]},
+        overrides={"backoff_seconds": [0], "lead_cluster_lines": 1},
         extra=job_tables("job_third_party_data_sync"),
     )
     fixture = SimpleNamespace(
@@ -271,7 +278,7 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             attempt_id=Path(tmp_path / "attempts" / attempt).name,
             result_cache=cache_from_settings(resolved.result_cache, fixture.run_id),
             receipts_root=fixture.run_root / "data" / "jobs" / JOB_ID / "cells",
-            budget=JobBudget.for_run(fixture.run_root, resolved.budgets, new_timing_mode="active_v2"),
+            budget=JobBudget.for_run(fixture.run_root, resolved.budgets, clock=_mono_clock, new_timing_mode="active_v2"),
             semaphore=ReviewTeamSemaphore.for_run(fixture.run_root, resolved.teams.review_teams),
             max_page_size=resolved.packages.max_page_size,
             max_depth=resolved.packages.max_depth,
@@ -327,7 +334,7 @@ def test_all_packages_allocation_has_no_lane_quota(lead_count, hunt_count, share
 def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypatch, profile, expected,
                                                              lane_order) -> None:
     settings = load_config(ROOT / "appsec-review.toml", profile=profile).job(JOB).typed_settings
-    budget = JobBudget(tmp_path / "budget", settings.budgets)
+    budget = JobBudget(tmp_path / "budget", settings.budgets, clock=_mono_clock)
     ctx = SimpleNamespace(settings=settings, budget=budget)
     counts = {Lane.LEAD: 485, Lane.HUNT: 114}
 
@@ -603,7 +610,7 @@ def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepa
     # A different limit is a separate unit scenario, not a reset of a run's persisted budget.
     limited = prepared.context(prepared.infer, attempt="turns")
     limited.settings = replace(limited.settings, budgets=tiny)
-    limited.budget = JobBudget(prepared.tmp / "turn-limit-scenario", tiny)
+    limited.budget = JobBudget(prepared.tmp / "turn-limit-scenario", tiny, clock=_mono_clock)
     result = run_team(limited, prepared.work("lead", "sast_high"), launch=True)
     # Cells can reach admission concurrently, but at most one physical model call is reserved.
     launched = [item for item in result.cells if item.status is not CellStatus.NOT_LAUNCHED]
@@ -905,7 +912,7 @@ def test_team_counts_separate_memo_reuse_and_store_unavailability() -> None:
                             receipt_sha256="a" * 64)
         outcome = SimpleNamespace(record=record, gaps=(), security_events=(), reused=reused,
                                   reuse_source=source, memo_status=memo)
-        return SimpleNamespace(record=record, outcome=outcome,
+        return SimpleNamespace(record=record, outcome=outcome, assignment=None,
                                spec=SimpleNamespace(role=Role.BLUE_TEAM_REFUTER, package_id="package-1"),
                                capability=SimpleNamespace(body=dict, capability_sha256="b" * 64))
 

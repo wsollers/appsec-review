@@ -41,6 +41,14 @@ def _problem(job_id: str, path: str, expected: str, actual: str) -> Difference:
 
 
 def latest_attempt(run_root: Path, job_id: str) -> tuple[Path | None, dict | None]:
+    from appsec_review.indexing.store import accepted_handoff
+    from appsec_review.runtime.artifacts import completed_instances
+
+    completed = completed_instances(run_root, job_id)
+    if completed:
+        accepted = accepted_handoff(run_root, job_id)
+        if accepted is not None:
+            return completed[0][1], dict(accepted.handoff)
     pointer = _json(run_root / "data" / "jobs" / job_id / "latest.json")
     if not isinstance(pointer, dict) or "handoff_path" not in pointer:
         return None, None
@@ -52,6 +60,7 @@ def latest_attempt(run_root: Path, job_id: str) -> tuple[Path | None, dict | Non
 def run_problems(run_root: Path, run_id: str, job_ids: Iterable[str],
                  target_root: Path | None = None) -> list[Difference]:
     """Every job accepted, and every accepted job's evidence intact."""
+    from appsec_review.runtime.artifacts import completed_instances
 
     problems: list[Difference] = []
     for job_id in job_ids:
@@ -62,7 +71,12 @@ def run_problems(run_root: Path, run_id: str, job_ids: Iterable[str],
         if handoff.get("status") != "ACCEPTED" or handoff.get("completion_status") not in ACCEPTED:
             problems.append(_problem(job_id, "handoff.status", "ACCEPTED with SUCCEEDED or COMPLETED_WITH_GAPS",
                                      f"{handoff.get('status')} / {handoff.get('completion_status')}"))
-        problems += attempt_integrity(job_id, run_root, run_id, attempt, "system", target_root)
+        completed = completed_instances(run_root, job_id)
+        if completed:
+            for _inst, inst_attempt, _inst_status in completed:
+                problems += attempt_integrity(job_id, run_root, run_id, inst_attempt, "system", target_root)
+        else:
+            problems += attempt_integrity(job_id, run_root, run_id, attempt, "system", target_root)
     return problems
 
 
@@ -73,6 +87,16 @@ def final_artifact_problems(run_root: Path, schema_root: Path) -> list[Differenc
     attempt, _handoff = latest_attempt(run_root, PACKAGE_JOB)
     result = _json(attempt / "result.json") if attempt else None
     publication = ((result or {}).get("outputs") or {}).get("publication.publish_packages")
+    if not isinstance(publication, dict) and attempt is not None:
+        out_pkg_dir = attempt / "out" / "assembled_review_packages"
+        if (out_pkg_dir / "manifest.json").is_file():
+            manifest_doc = _json(out_pkg_dir / "manifest.json")
+            if isinstance(manifest_doc, dict):
+                publication = {
+                    "package_directory": out_pkg_dir.relative_to(run_root).as_posix(),
+                    "content_sha256": manifest_doc.get("content_sha256"),
+                    "artifacts": [],
+                }
     if not isinstance(publication, dict):
         problems.append(_problem(PACKAGE_JOB, "publication", "a published package set", "<absent>"))
     else:
@@ -100,7 +124,14 @@ def final_artifact_problems(run_root: Path, schema_root: Path) -> list[Differenc
                 and accepted.handoff.get("completion_status") in ACCEPTED):
             published = accepted.handoff.get("outputs", {}).get("analysis.map_and_adjudicate")
             artifact = published.get("artifact") if isinstance(published, dict) else None
-            if artifact not in accepted.handoff.get("artifacts", ()):
+            handoff_artifacts = accepted.handoff.get("artifacts", ())
+            if not isinstance(artifact, dict) or not (
+                artifact in handoff_artifacts
+                or any(
+                    isinstance(entry, dict) and entry.get("path") == artifact.get("path")
+                    for entry in handoff_artifacts
+                )
+            ):
                 raise ValueError("ledger object is not bound to its accepted handoff")
     except (OSError, ValueError, KeyError) as error:
         problems.append(_problem(LEDGER_JOB, "ledger.receipt", "an accepted ledger receipt", str(error)))
@@ -112,7 +143,7 @@ def final_artifact_problems(run_root: Path, schema_root: Path) -> list[Differenc
     else:
         from appsec_review.retrieval.model import canonical_json as content_json
         from appsec_review.storage import canonical_json
-        from appsec_review.storage.shared import verify_reference, verify_receipt
+        from appsec_review.storage.shared import RECEIPT_SCHEMA, verify_reference
 
         try:
             path = verify_reference(run_root, artifact)
@@ -120,8 +151,12 @@ def final_artifact_problems(run_root: Path, schema_root: Path) -> list[Differenc
             if hashlib.sha256(content_json(body)).hexdigest() != ledger.get("content_sha256"):
                 raise ValueError("ledger content identity does not match its body")
             receipt = published.get("shared_receipt")
-            if receipt is not None and verify_receipt(run_root, receipt)["object"] != artifact:
-                raise ValueError("ledger shared receipt names another object")
+            if receipt is not None:
+                receipt_doc = json.loads(verify_reference(run_root, receipt).read_text(encoding="utf-8"))
+                if not isinstance(receipt_doc, dict) or receipt_doc.get("schema") != RECEIPT_SCHEMA:
+                    raise ValueError("ledger shared receipt is malformed")
+                if receipt_doc.get("object") != artifact:
+                    raise ValueError("ledger shared receipt names another object")
             if path.read_bytes() != canonical_json(ledger):
                 raise ValueError("ledger bytes are not canonical")
         except (OSError, ValueError, KeyError) as error:

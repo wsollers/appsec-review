@@ -21,7 +21,16 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.runtime.artifacts import (
+    INSTANCE_STATUS_SCHEMA,
+    iter_instance_gaps,
+    resolve_current_attempt,
+)
+
 from .diff import Difference
+
+_ACCEPTED_TERMINAL = {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+_RUN_PREFIXES = {"data", "jobs"}
 
 
 def _sha256(path: Path) -> str:
@@ -51,13 +60,74 @@ def _references(value: Any, where: str) -> Iterator[tuple[str, Mapping[str, Any]
             yield from _references(child, f"{where}[{index}]")
 
 
+def _is_immutable_attempt(run_root: Path, attempt: Path, status: Mapping[str, Any]) -> bool:
+    if (attempt / "handoff.json").is_file():
+        return False
+    if status.get("schema") == INSTANCE_STATUS_SCHEMA:
+        return True
+    try:
+        rel = attempt.resolve().relative_to(run_root.resolve())
+    except ValueError:
+        return False
+    return len(rel.parts) == 4 and rel.parts[0] == "jobs"
+
+
+def _immutable_integrity(
+    job_id: str,
+    run_root: Path,
+    run_id: str,
+    attempt: Path,
+    claim: Mapping[str, Any],
+    status: Mapping[str, Any],
+    problem,
+) -> None:
+    instance = attempt.parent.name
+    if status.get("instance") != instance:
+        problem("status.instance", instance, status.get("instance"))
+    terminal = status.get("terminal_status")
+    if terminal not in _ACCEPTED_TERMINAL:
+        problem("status.terminal_status", "SUCCEEDED or COMPLETED_WITH_GAPS", terminal)
+    for key in ("source_fingerprint", "resolved_config_sha256"):
+        if claim and key in claim and claim.get(key) != status.get(key):
+            problem(f"status.{key}", claim.get(key), status.get(key))
+    if claim and claim.get("job_config_sha256") and status.get("job_config_sha256"):
+        if claim.get("job_config_sha256") != status.get("job_config_sha256"):
+            problem("status.job_config_sha256", claim.get("job_config_sha256"), status.get("job_config_sha256"))
+    if not status.get("resolved_config_sha256"):
+        problem("status.resolved_config_sha256", "a populated identity", status.get("resolved_config_sha256"))
+    current_target = resolve_current_attempt(run_root, job_id, instance)
+    if current_target is None:
+        problem("current", attempt.name, "<absent>")
+    elif current_target.resolve() != attempt.resolve():
+        problem("current", attempt.name, current_target.name)
+    upstream_attempts = claim.get("upstream_attempts")
+    if isinstance(upstream_attempts, Mapping):
+        for upstream_job, inst_map in sorted(upstream_attempts.items()):
+            if not isinstance(inst_map, Mapping):
+                continue
+            for up_inst, expected_attempt in sorted(inst_map.items()):
+                actual_dir = resolve_current_attempt(run_root, str(upstream_job), str(up_inst))
+                actual_name = actual_dir.name if actual_dir is not None else "<absent>"
+                if actual_name != expected_attempt:
+                    problem(f"upstream.{upstream_job}.{up_inst}", expected_attempt, actual_name)
+    for artifact_name in status.get("published_artifacts") or ():
+        out_dir = (attempt / "out" / str(artifact_name)).resolve()
+        if attempt.resolve() not in out_dir.parents or not out_dir.exists():
+            problem(f"out.{artifact_name}", "a published artifact directory", "<absent>")
+    gap_count = status.get("gap_count")
+    if isinstance(gap_count, int) and gap_count > 0:
+        recorded_gaps = len(list(iter_instance_gaps(attempt)))
+        if recorded_gaps != gap_count:
+            problem("gaps.jsonl", gap_count, recorded_gaps)
+
+
 def attempt_integrity(job_id: str, run_root: Path, run_id: str, attempt: Path | None,
                       side: str, target_root: Path | None = None) -> list[Difference]:
     """Integrity problems of ``attempt`` within ``run_root``, labelled with the driver ``side``.
 
-    A path-and-hash reference under ``data/`` names a run-owned artifact. Any other relative one
-    is checked against ``target_root`` when it is given and the file exists there; one that does not
-    is relative to a build workspace and is skipped.
+    A path-and-hash reference under ``jobs/`` or ``data/`` names a run-owned artifact. Any other
+    relative one is checked against ``target_root`` when it is given and the file exists there; one
+    that does not is relative to a build workspace and is skipped.
     """
 
     problems: list[Difference] = []
@@ -69,19 +139,31 @@ def attempt_integrity(job_id: str, run_root: Path, run_id: str, attempt: Path | 
     if attempt is None:
         problem("attempt", "an attempt", "<absent>")
         return problems
-    documents = {name: _read(attempt / f"{name}.json") for name in ("claim", "status", "handoff")}
-    for name, document in documents.items():
+    claim_doc = _read(attempt / "claim.json")
+    status_doc = _read(attempt / "status.json")
+    immutable = _is_immutable_attempt(run_root, attempt, status_doc or {})
+    handoff_doc = None if immutable else _read(attempt / "handoff.json")
+    required_docs: list[tuple[str, dict[str, Any] | None]] = [("status", status_doc)]
+    if not immutable:
+        required_docs.extend([("claim", claim_doc), ("handoff", handoff_doc)])
+    for name, document in required_docs:
         if document is None:
             problem(f"{name}.json", "a readable document", "<absent>")
-    claim, status, handoff = documents["claim"] or {}, documents["status"] or {}, documents["handoff"] or {}
-    for name, document in documents.items():
-        if document is None:
-            continue
+    present_docs: list[tuple[str, dict[str, Any]]] = [
+        (name, document)
+        for name, document in (("claim", claim_doc), ("status", status_doc), ("handoff", handoff_doc))
+        if document is not None
+    ]
+    claim, status, handoff = claim_doc or {}, status_doc or {}, handoff_doc or {}
+    for name, document in present_docs:
         for key, expected in (("job_id", job_id), ("attempt_id", attempt.name)) + (
                 (("run_id", run_id),) if name != "handoff" else ()):
             if document.get(key) != expected:
                 problem(f"{name}.{key}", expected, document.get(key))
-    if handoff:
+    if immutable:
+        if status_doc is not None:
+            _immutable_integrity(job_id, run_root, run_id, attempt, claim, status, problem)
+    elif handoff:
         if handoff.get("status") != "ACCEPTED":
             problem("handoff.status", "ACCEPTED", handoff.get("status"))
         if status and status.get("status") != handoff.get("completion_status"):
@@ -119,7 +201,11 @@ def attempt_integrity(job_id: str, run_root: Path, run_id: str, attempt: Path | 
         relative = str(reference["path"])
         if relative.startswith("/") or relative.startswith("<"):
             continue
-        base, label = (run_root, "the run") if relative.split("/", 1)[0] == "data" else (target_base, "the target")
+        base, label = (
+            (run_root, "the run")
+            if relative.split("/", 1)[0] in _RUN_PREFIXES
+            else (target_base, "the target")
+        )
         if base is None:
             continue
         target = (base / relative).resolve()

@@ -40,9 +40,9 @@ BUILD_SYSTEMS = DISCOVERED_BUILD_SYSTEMS | frozenset({
 
 SOURCE_SUFFIXES = TOOL_SOURCE_SUFFIXES
 
-MAX_PROPOSALS = 4096
-MAX_SCOPE_FILES = 500000
-MAX_DEPENDENCIES = 4096
+MAX_PROPOSALS = 16384
+MAX_SCOPE_FILES = 1000000
+MAX_DEPENDENCIES = 16384
 MAX_REASON_BYTES = 65536
 
 
@@ -769,7 +769,8 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     from appsec_review.inference import ModelOutputError
     from appsec_review.inference.errors import ExecutionLimit, FailureCategory, ProviderError, failure_category
     from appsec_review.inference.execution import Execution, RetryPolicy
-    from appsec_review.storage.shared import safe_path, immutable_bytes
+    from appsec_review.storage import atomic_bytes
+    from appsec_review.storage.shared import safe_path
     from appsec_review.jobs.build_discovery import normalize_build_recipe
     bounds = proposal_bounds if proposal_bounds is not None else ProposalBoundsSettings()
     request = replace(request, summary=_enrich_planning_summary(request.summary, limits, bounds))
@@ -975,7 +976,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 withheld = proposal["abstentions"]
                 status = "PARTIAL" if withheld else "ACCEPTED"
                 if not withheld:
-                    immutable_bytes(cache_root, key + ".json", canonical_json({
+                    atomic_bytes(safe_path(cache_root, key + ".json"), canonical_json({
                         "key": key, "status": "COMPLETE", "proposal": proposal,
                         "documents": list(documents.values())}))
                 return finish({"status": status, "proposal": proposal, "documents": list(documents.values()),

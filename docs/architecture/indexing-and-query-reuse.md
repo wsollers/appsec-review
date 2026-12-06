@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_language_build", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Review data indexing and reusable retrieval products
 
@@ -28,9 +28,14 @@ prioritizes investigation; it is not a vulnerability finding. Every returned sou
 resolve against the run's accepted target snapshot, and every non-source fact must name a run-owned
 artifact and producer. Unresolved mappings and missing coverage are explicit gaps.
 
-The immutable index manifest remains the authority boundary. Jobs may reuse accepted upstream
-shards and artifacts whose hashes and configuration identities match. Retrieval must never parse
-raw source, LLVM IR, or a CPG during an inference call.
+The immutable index manifest (`appsec-review/retrieval-manifest/2`) and SQLite index shards
+(`appsec-review/retrieval-index/2`) remain the query authority boundary. Downstream jobs open
+upstream shards read-only (`?mode=ro&immutable=1`) via `JobContext.sqlite_inputs` from sealed
+`runs/<run_id>/jobs/<job_id>/*/current/out/<artifact_name>/` directories (`T-5275`). Corpus-dropping
+caps (`max_files`, `max_units`, `max_artifacts`, `artifact_count_limit`, `max_packages`) are removed
+in favor of streaming/chunked cursors and `job_target_catalog` disposition partitioning
+(`FIRST_PARTY`, `THIRD_PARTY`, `GENERATED`, `TEST`). Retrieval never parses raw source, LLVM IR, or
+a CPG during an inference call.
 
 The [job interchange contract](job-interchange.md) adds native-result and common observation
 metadata without replacing this SQLite/shard-manifest transport or bounded pagination.
@@ -60,7 +65,7 @@ gap, not silent success.
 
 | Material | Current producer and accepted index | What is indexed now | Next indexable addition |
 |---|---|---|---|
-| Source snapshot | `job_target_catalog`, `source` | file identity, hash, excerpt location | link all representations to the exact snapshot file |
+| Source snapshot | `job_target_catalog`, `source` | streaming file identity, SHA-256, excerpt location, and `FIRST_PARTY` / `THIRD_PARTY` / `GENERATED` / `TEST` disposition (no `max_files` cap) | link all representations to the exact snapshot file |
 | Tree-sitter syntax | `job_tree_sitter_ast`, `analysis` | bounded AST nodes, spans, parent relations across configured grammars | stable symbol/call-site links and parse-gap coverage |
 | C/C++ compiled syntax | `job_cpp_compiled_analysis`, `analysis` AST shard | selected Clang AST records | resolved definitions, references, template and macro origin links |
 | C/C++ symbol graph | `job_cpp_symbol_index`, `analysis` | accepted clangd symbols, `CALLS` and `REFERENCES` | bridge symbols to syntax, IR, CPG, and priority items |
@@ -340,9 +345,15 @@ or treat a search rank as evidence.
    artifact-only, protected, or unavailable. The final accepted manifest publishes the inventory
    and fails validation for an indexable emitted dataset with no shard or named gap.
 
-Run outputs remain under `runs/<run-id>/data/`. Configuration, limits, timeouts, and worker pools
-belong in central TOML. Producers publish independently testable handoffs; skipped and failed
-scopes publish unavailable or partial coverage instead of empty-success records.
+Run-wide metadata lives at `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) with immutable
+configuration, hash-pinned guidance, and logs under `runs/<run_id>/data/{configuration,guidance,logs}/`.
+Job instances publish under `runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/out/<artifact_name>/`
+(including SQLite shards and zero-copy `kind="dir"` clumps such as `CODEQL_DATABASE` with
+`appsec-review/codeql-database-dir/1` and `BUILD_WORKSPACES`), `fsync` and seal files read-only
+(`chmod a-w`), write `<16 KB` `status.json` (`appsec-review/instance-status/1`) plus streaming
+`gaps.jsonl` (`appsec-review/producer-gap/1`), and atomically flip `current -> attempt_<NNNN>` only
+on clean completion. Configuration, timeouts, and worker pools belong in central TOML; skipped and
+failed scopes publish unavailable or partial coverage instead of empty-success records.
 
 ## Precomputed query sets and implementation batches
 
@@ -512,15 +523,18 @@ names or inspects raw run directories.
 `job_review_data_indexing` (operations: [`review-data-indexing.md`](../operations/review-data-indexing.md))
 publishes the accepted inventory before `job_review_package_assembly`. Implemented:
 
-- **Inventory and audit.** Registered jobs declare datasets in their own
-  `datasets.py`. The registry/configuration equality check, rather than this prose count, is the
-  acceptance authority.
-  The audit compares declarations with the resolved configuration, accepted handoffs, every
-  accepted shard (recomputed counts) and the run-owned `data/` tree, plus runtime receipts,
-  configuration, telemetry, guidance and manifests. Violations block acceptance. Shards a producer
-  published but a later manifest rewrite dropped are restored and recorded as repairs. Inventory
-  rows, the audit record and coverage cells are indexed in `inventory/dataset-inventory` and
-  queried through `query_dataset_inventory`.
+- **Inventory and audit.** All 51 registered jobs declare first-class Python `Artifact` constants in
+  [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
+  (`ARTIFACTS_BY_JOB`, bound on `Job.produces` and imported directly into `Job.consumes`, replacing
+  retired per-job `datasets.py` files, `handoff.json`, and `latest.json`). The registry/configuration
+  equality check, rather than a prose count, is the acceptance authority.
+  The audit (`appsec-review/dataset-audit/1`) compares `Artifact` declarations with the resolved
+  configuration, completed `jobs/<job_id>/*/current/` instances, every accepted shard (recomputed
+  counts), and run-owned `data/` artifacts (`configuration`, `guidance`, `logs`, `shared`).
+  Violations block acceptance. Shards a producer published but a later manifest rewrite dropped are
+  restored and recorded as repairs. Inventory rows (`appsec-review/dataset-inventory/1`), the audit
+  record, and coverage cells are indexed in `inventory/dataset-inventory` and queried through
+  `query_dataset_inventory`.
 - **Input-source matrix.** `appsec_review.indexing.input_matrix` encodes every row of the matrix
   above. The job reconciles it with the registry and the run's inventory rows and publishes one
   `input_source` cell per row; a registered job absent from the matrix, or a matrix producer
@@ -611,8 +625,9 @@ inference jobs never scan raw target trees:
   produces `coverage_gaps`, not a verified finding. Observation prose and mixed obligation
   outcomes never invent an `absent` or `weak` verdict. The `control_evidence` shard and
   `query_owasp_gaps` use the same strict verification predicate; provisional dissent remains
-  available as assessment context, not as a verified gap. Indexing reads the admitted producer
-  handoff before its pinned OWASP manifest, never the mutable workbench pointer.
+  available as assessment context, not as a verified gap. Indexing reads the completed producer
+  instance under `jobs/job_owasp_control_assessment/*/current/out/owasp_workbench/` before its
+  pinned OWASP manifest, never a mutable workbench pointer.
 - API drift (`appsec-review/document-drift-issue/1`): bounded literal-registration/annotation
   comparisons emit `missing_auth_middleware`, `undocumented_route`, `unmapped_declared_operation`
   and `role_or_scope_mismatch`. Parameter-constraint drift is schema/query vocabulary, not an

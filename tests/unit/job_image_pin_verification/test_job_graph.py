@@ -93,7 +93,7 @@ def test_inspection_defends_against_a_bypassed_unwired_claim(tmp_path):
     with pytest.raises(AssertionError):
         handler(UNITS[1], runner=None)(unit)
     assert unit.reads == [] and unit.events == []
-    assert list(unit.unit_root.iterdir()) == []
+    assert list(unit.unit_root.iterdir()) == [] and not (unit.job.attempt_root / "out").exists()
 
 
 def test_resolve_binds_frozen_host_pins_and_hashes_exact_input_bytes(tmp_path):
@@ -198,7 +198,7 @@ def test_resolve_refuses_omitted_or_changed_frozen_codeql_declarations(tmp_path,
     frozen.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="preinstalled"):
         handler(UNITS[0])(unit)
-    assert not (unit.unit_root / "image-pin-plan.json").exists()
+    assert not (unit.job.attempt_root / "out/image_pin_verification/image-pin-plan.json").exists()
 
 
 def test_resolve_wires_bound_catalog_and_resolved_document_into_selection(tmp_path, monkeypatch):
@@ -228,7 +228,7 @@ def test_resolve_refuses_host_identity_drift_without_publishing_a_plan(tmp_path,
     frozen.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="image pin verification host-pins identity mismatch"):
         handler(UNITS[0])(unit)
-    assert list(unit.unit_root.iterdir()) == []
+    assert list(unit.unit_root.iterdir()) == [] and not (unit.job.attempt_root / "out").exists()
 
 
 @pytest.mark.parametrize("missing", ["catalog", "configuration", "host"], ids=str)
@@ -240,7 +240,7 @@ def test_resolve_requires_every_input_file(tmp_path, missing):
         handler(UNITS[0])(unit)
     assert ("requires containers/catalog.toml" in str(failure.value)
             if missing == "catalog" else failure.value.filename == str(paths[missing]))
-    assert list(unit.unit_root.iterdir()) == []
+    assert list(unit.unit_root.iterdir()) == [] and not (unit.job.attempt_root / "out").exists()
 
 
 @pytest.mark.parametrize("malformed", ["catalog-toml", "catalog-utf8", "configuration-json", "host-toml"], ids=str)
@@ -260,7 +260,7 @@ def test_resolve_does_not_replace_malformed_inputs_with_an_empty_success(tmp_pat
         frozen.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError):
         handler(UNITS[0])(unit)
-    assert list(unit.unit_root.iterdir()) == []
+    assert list(unit.unit_root.iterdir()) == [] and not (unit.job.attempt_root / "out").exists()
 
 
 def test_resolve_refuses_an_empty_enabled_pin_selection(tmp_path):
@@ -268,7 +268,7 @@ def test_resolve_refuses_an_empty_enabled_pin_selection(tmp_path):
     write_inputs(unit, catalog=b'images = []\n')
     with pytest.raises(ValueError, match="found no enabled catalog image or configured pin"):
         handler(UNITS[0])(unit)
-    assert list(unit.unit_root.iterdir()) == []
+    assert list(unit.unit_root.iterdir()) == [] and not (unit.job.attempt_root / "out").exists()
 
 
 def test_inspect_wires_a_copy_of_each_pin_and_projects_only_published_image_fields(tmp_path, monkeypatch):
@@ -321,13 +321,13 @@ def test_inspect_failure_is_typed_scoped_retryable_and_keeps_evidence_before_rai
         "appsec-review/producer-gap/1", "producer_blocked", "failed-source", UNITS[1], True)
     assert gap["reason"] == gate.describe(rows[0]) and gap["evidence_refs"] == []
     assert gap["reason"] in str(failure.value)
-    assert f"verification record: {unit.unit_root / 'image-pin-verification.json'}" in str(failure.value)
+    assert f"verification record: {unit.job.attempt_root / 'out/image_pin_verification/image-pin-verification.json'}" in str(failure.value)
     assert str(failure.value) in caplog.text
     assert unit.events == [
         ("IMAGE_PIN_VERIFICATION_STARTED", {"unit_id": UNITS[1], "pin_count": 2}),
         ("IMAGE_PIN_VERIFICATION_FAILED", {"unit_id": UNITS[1], "failures": [rows[0]], "record": identity["path"]}),
     ]
-    assert not (unit.unit_root / "image-pin-verification-handoff.json").exists()
+    assert not (unit.job.attempt_root / "out/image_pin_verification/image-pin-verification-handoff.json").exists()
 
 
 def test_inspect_emits_one_gap_for_each_failed_source_not_each_distinct_tag(tmp_path):
@@ -369,6 +369,7 @@ def test_publish_wires_verified_artifact_images_and_pin_count_without_reinspecti
 def test_identity_rewrites_only_path_to_run_relative_and_hashes_written_bytes(tmp_path):
     unit = context(tmp_path, UNITS[2])
     document = {"schema": "fixture/1", "unicode": "π", "count": 7}
-    identity = gate._identity(unit, unit.unit_root / "fixture.json", document)
+    written_path, identity = gate._identity(unit, gate.IMAGE_PIN_VERIFICATION, "fixture.json", document)
     expected_identity, written = artifact(unit, "fixture.json")
+    assert written_path == unit.job.attempt_root / "out/image_pin_verification/fixture.json"
     assert identity == expected_identity and written == document

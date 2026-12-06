@@ -11,29 +11,32 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_owasp_control_assessment import build_job
 from appsec_review.jobs.job_owasp_control_assessment import job as job_module
-from appsec_review.jobs.job_owasp_control_assessment.datasets import CONTRACT, DATASETS
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.inputs import feed_input_identity
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import atomic_json
-from tests.test_owasp_assessment_job import accepted_fixture, context_for
+from tests.unit.job_owasp_control_assessment.support import ROOT, accepted_fixture, context_for
 
 
-ROOT = Path(__file__).resolve().parents[3]
-
-
-def test_job_contract_datasets_and_registry_parity() -> None:
+def test_job_contract_artifacts_and_registry_parity() -> None:
     job = build_job()
     registered = builtin_registry().build("job_owasp_control_assessment")
+    validate_job_artifacts(job)
     assert job.job_id == registered.job_id == "job_owasp_control_assessment"
     assert job.name == "owasp_control_assessment"
     assert job.schema_identity == job_module.SCHEMA == "appsec-review/owasp-workbench-result/1"
-    assert job.datasets == DATASETS
-    assert job.contract == CONTRACT
-    assert job.external_input_identity is feed_input_identity
-    assert {dataset.output_kind for dataset in DATASETS} == {
+    assert job.produces == job_module.PRODUCES
+    assert job.consumes == job_module.CONSUMES
+    assert job.schedule_after == job_module.SCHEDULE_AFTER
+    assert job.target_access is TargetAccess.CHECKOUT
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert {artifact.name for artifact in job.produces} == {
         "owasp_model_receipts", "owasp_workbench", "owasp_documents", "owasp_control_gaps",
     }
+    assert job.upstream_jobs == tuple(dict.fromkeys(a.job for a in job_module.CONSUMES))
+    assert "job_security_tagging" in job.upstream_jobs
+    assert "job_code_graph_index" in job.upstream_jobs
+    assert set(job.all_dependencies) == set(job_module.SCHEDULE_AFTER) | set(job.upstream_jobs)
     expected_units = tuple(
         f"{step}.{task}"
         for step, tasks in job_module.TOPOLOGY.items()

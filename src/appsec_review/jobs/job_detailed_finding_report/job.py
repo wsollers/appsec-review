@@ -32,6 +32,13 @@ from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
+from appsec_review.jobs.accepted_review import accepted_handoff_binding, dedup_artifacts
+from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG,
+    CODE_GRAPH_SUMMARY,
+    DETAILED_FINDING_REPORTS,
+    PUBLICATION_GATE_DECISIONS,
+)
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from appsec_review.jobs.engineering_contracts import (
@@ -66,20 +73,25 @@ from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERE
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.configuration import configuration_snapshot
-from appsec_review.runtime.consume import accepted_upstream
-from appsec_review.runtime.inputs import observe_output
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, platform_file_sha256
-from appsec_review.storage.shared import consume_handoff, safe_path, verify_handoff
+from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import validation_scope
 
 from .contracts import DETAILED_FINDING_REPORT_SCHEMA_SHA256, GATE_SCHEMA_SHA256
-from .datasets import CONTRACT, DATASETS
 from .settings import DetailedFindingReportSettings
 
 JOB_ID = "job_detailed_finding_report"
 GATE_JOB = "job_final_publication_gate"
 CODE_GRAPH_JOB = "job_code_graph_index"
+PRODUCES = (DETAILED_FINDING_REPORTS,)
+CONSUMES = dedup_artifacts(
+    PUBLICATION_GATE_DECISIONS,
+    CODE_GRAPH_SUMMARY,
+    ALTERNATE_CPG,
+)
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 SCHEMA_ROOT = Path("docs") / "schemas" / "detailed-finding-report" / "v1"
 GATE_SCHEMA_ROOT = Path("docs") / "schemas" / "final-report"
@@ -240,12 +252,26 @@ def _bind_gate_dossiers(
     return by_pkg
 
 
+def _verify_handoff_artifacts(run_root: Path, handoff: Mapping[str, Any]) -> None:
+    for item in handoff.get("artifacts", ()):
+        if not isinstance(item, Mapping) or not item.get("path") or not item.get("sha256"):
+            continue
+        artifact_path = safe_path(run_root, str(item["path"]))
+        if not artifact_path.is_file():
+            raise IntegrityError(f"upstream handoff artifact missing: {item['path']}")
+        if platform_file_sha256(artifact_path) != str(item["sha256"]):
+            raise IntegrityError(f"upstream handoff artifact digest mismatch: {item['path']}")
+
+
 def _artifact_from_handoff(
+    run_root: Path,
     handoff_artifacts: Mapping[str, dict[str, str]],
     raw: Any,
     *,
     label: str,
 ) -> dict[str, str] | None:
+    if isinstance(raw, Mapping) and "summary" in raw and not (raw.get("path") and raw.get("sha256")):
+        raw = raw.get("summary")
     if isinstance(raw, Mapping) and raw.get("path") and raw.get("sha256"):
         path = str(raw["path"])
         sha = str(raw["sha256"])
@@ -253,12 +279,19 @@ def _artifact_from_handoff(
             raise IntegrityError(f"code_graph_index {label} digest disagrees with handoff artifacts: {path}")
         if handoff_artifacts and path not in handoff_artifacts:
             raise IntegrityError(f"code_graph_index {label} is not bound in handoff artifacts: {path}")
+        candidate = safe_path(run_root, path)
+        if not candidate.is_file() or platform_file_sha256(candidate) != sha:
+            raise IntegrityError(f"code_graph_index {label} missing or digest mismatch: {path}")
         return {"path": path, "sha256": sha}
     if isinstance(raw, str) and raw:
         bound_ref = handoff_artifacts.get(raw)
-        if bound_ref is None:
-            raise IntegrityError(f"code_graph_index {label} path is not bound in handoff artifacts: {raw}")
-        return dict(bound_ref)
+        if bound_ref is not None:
+            return dict(bound_ref)
+        if not handoff_artifacts:
+            candidate = safe_path(run_root, raw)
+            if candidate.is_file():
+                return artifact_ref(run_root, candidate)
+        raise IntegrityError(f"code_graph_index {label} path is not bound in handoff artifacts: {raw}")
     return None
 
 
@@ -267,8 +300,8 @@ def _resolve_optional_code_graph(
     *,
     gate_target_snapshot: str,
 ) -> dict[str, Any]:
-    cg_up = accepted_upstream(run_root, CODE_GRAPH_JOB, required=False)
-    if cg_up is None:
+    cg_bound = accepted_handoff_binding(run_root, CODE_GRAPH_JOB)
+    if cg_bound is None:
         return {
             "code_graph_status": "UNAVAILABLE",
             "code_graph_handoff": None,
@@ -280,6 +313,7 @@ def _resolve_optional_code_graph(
                 "diagrams used honest dossier structural fallbacks."
             ),
         }
+    cg_up, cg_handoff_ref = cg_bound
     cg_handoff = cg_up.handoff
     if cg_handoff.get("run_id") != run_root.name or cg_handoff.get("job_id") != CODE_GRAPH_JOB:
         raise IntegrityError("code_graph_index handoff identity does not match this run")
@@ -289,10 +323,8 @@ def _resolve_optional_code_graph(
             f"conflicting target snapshots between {GATE_JOB} ({gate_target_snapshot}) "
             f"and {CODE_GRAPH_JOB} ({cg_snap})"
         )
-    verify_handoff(run_root, cg_handoff)
-    consume_handoff(run_root, cg_handoff)
+    _verify_handoff_artifacts(run_root, cg_handoff)
 
-    cg_handoff_ref = {"path": cg_up.path, "sha256": cg_up.sha256}
     handoff_artifacts = {
         str(item["path"]): {"path": str(item["path"]), "sha256": str(item["sha256"])}
         for item in cg_handoff.get("artifacts", ())
@@ -308,8 +340,14 @@ def _resolve_optional_code_graph(
     summary_ref: dict[str, str] | None = None
     if isinstance(pub_out, Mapping) and "alternate_cpg" in pub_out:
         summary_ref = _artifact_from_handoff(
-            handoff_artifacts, pub_out.get("alternate_cpg"), label="alternate_cpg summary"
+            run_root, handoff_artifacts, pub_out.get("alternate_cpg"), label="alternate_cpg summary"
         )
+    if summary_ref is None:
+        summary_paths = resolve_artifact_inputs(run_root, CODE_GRAPH_SUMMARY)
+        for candidate in summary_paths:
+            if candidate.name == "alternate-cpg-summary.json" and candidate.is_file():
+                summary_ref = artifact_ref(run_root, candidate)
+                break
     if summary_ref is None:
         attempt_id = str(cg_handoff.get("attempt_id") or "")
         expected_rel = (
@@ -338,7 +376,6 @@ def _resolve_optional_code_graph(
             ),
         }
 
-    observe_output(run_root, CODE_GRAPH_JOB, "alternate_cpg", summary_ref)
     summary_doc = read_bound_json(run_root, summary_ref)
     if not isinstance(summary_doc, Mapping) or summary_doc.get("schema") != ALTERNATE_CPG_SCHEMA:
         raise IntegrityError(f"alternate-cpg-summary.json schema mismatch: {summary_ref['path']}")
@@ -346,8 +383,8 @@ def _resolve_optional_code_graph(
         raise IntegrityError("alternate-cpg-summary.json run_id mismatch")
 
     artifacts = summary_doc.get("artifacts") if isinstance(summary_doc.get("artifacts"), Mapping) else {}
-    nodes_ref = _artifact_from_handoff(handoff_artifacts, artifacts.get("nodes"), label="cpg-nodes.jsonl")
-    edges_ref = _artifact_from_handoff(handoff_artifacts, artifacts.get("edges"), label="cpg-edges.jsonl")
+    nodes_ref = _artifact_from_handoff(run_root, handoff_artifacts, artifacts.get("nodes"), label="cpg-nodes.jsonl")
+    edges_ref = _artifact_from_handoff(run_root, handoff_artifacts, artifacts.get("edges"), label="cpg-edges.jsonl")
     if nodes_ref is None or edges_ref is None:
         return {
             "code_graph_status": "COMPLETED_WITH_GAPS",
@@ -367,8 +404,6 @@ def _resolve_optional_code_graph(
         raise IntegrityError(f"alternate_cpg nodes digest mismatch: {nodes_ref['path']}")
     if platform_file_sha256(edges_path) != edges_ref["sha256"]:
         raise IntegrityError(f"alternate_cpg edges digest mismatch: {edges_ref['path']}")
-    observe_output(run_root, CODE_GRAPH_JOB, "alternate_cpg", nodes_ref)
-    observe_output(run_root, CODE_GRAPH_JOB, "alternate_cpg", edges_ref)
 
     summary_status = str(summary_doc.get("terminal_status") or summary_doc.get("status") or "COMPLETED")
     effective_status = (
@@ -396,12 +431,13 @@ def _resolve_optional_code_graph(
 
 def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str, Any]:
     with validation_scope(run_root):
-        gate_up = accepted_upstream(run_root, GATE_JOB, required=True)
-        assert gate_up is not None
+        gate_bound = accepted_handoff_binding(run_root, GATE_JOB)
+        if gate_bound is None:
+            raise IntegrityError("accepted gate handoff unavailable")
+        gate_up, gate_handoff_ref = gate_bound
         if gate_up.handoff.get("run_id") != run_root.name or gate_up.handoff.get("job_id") != GATE_JOB:
             raise IntegrityError("accepted gate handoff identity does not match this run")
-        verify_handoff(run_root, gate_up.handoff)
-        consume_handoff(run_root, gate_up.handoff)
+        _verify_handoff_artifacts(run_root, gate_up.handoff)
 
         published = (gate_up.handoff.get("outputs") or {}).get("acceptance.publish_handoff")
         if (
@@ -414,7 +450,6 @@ def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str
             "path": str(published["artifact"]["path"]),
             "sha256": str(published["artifact"]["sha256"]),
         }
-        observe_output(run_root, GATE_JOB, "publication_gate_decisions", gate_doc_ref)
         gate = read_bound_json(run_root, gate_doc_ref)
         _check_gate_schema(gate_schemas, "final-publication-gate", gate)
         if (
@@ -433,7 +468,7 @@ def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str
         )
 
     return {
-        "gate_handoff": {"path": gate_up.path, "sha256": gate_up.sha256},
+        "gate_handoff": gate_handoff_ref,
         "gate_document": gate_doc_ref,
         "gate": gate,
         "bound_dossiers": bound_dossiers,
@@ -747,7 +782,8 @@ def build_job(
         report_bytes = canonical_json(report)
         assert_no_redaction_markers(report_bytes.decode("utf-8"), artifact_name=REPORT_JSON)
 
-        out_path = unit.unit_root / REPORT_JSON
+        out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
+        out_path = out_dir / REPORT_JSON
         atomic_bytes(out_path, report_bytes)
         counts = report["summary"]
         assemble_gaps: list[dict[str, Any]] = []
@@ -792,7 +828,8 @@ def build_job(
         report = read_bound_json(run_root, assembled["artifact"])
         _check_detailed_schema(_root(unit), "detailed-finding-report.schema.json", report)
 
-        written_diagrams = write_defect_diagram_files(report, unit.unit_root)
+        out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
+        written_diagrams = write_defect_diagram_files(report, out_dir)
         diagram_refs: list[dict[str, Any]] = []
         for item in written_diagrams:
             svg_file = Path(item["svg_path"])
@@ -821,8 +858,8 @@ def build_job(
             raise IntegrityError("detailed finding report HTML rendering is not deterministic")
         assert_no_redaction_markers(html_text, artifact_name=REPORT_HTML)
 
-        md_path = unit.unit_root / REPORT_MARKDOWN
-        html_path = unit.unit_root / REPORT_HTML
+        md_path = out_dir / REPORT_MARKDOWN
+        html_path = out_dir / REPORT_HTML
         atomic_bytes(md_path, md_text.encode("utf-8"))
         atomic_bytes(html_path, html_text.encode("utf-8"))
         return {
@@ -847,9 +884,11 @@ def build_job(
         bound_dossiers = _bind_gate_dossiers(run_root, gate)
         report = read_bound_json(run_root, assembled["artifact"])
 
+        pdf_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS) / "pdf"
+        pdf_dir.mkdir(parents=True, exist_ok=True)
         result = _render_detailed_pdf(
             run_root,
-            unit.unit_root,
+            pdf_dir,
             report,
             report_ref=assembled["artifact"],
             certified_dossier_count=len(gate.get("attachments", {}).get("dossiers", ())),
@@ -1028,7 +1067,11 @@ def build_job(
         implementation_identity=implementation,
         validation_identity=implementation,
         units=units,
-        datasets=DATASETS,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+        schedule_after=(GATE_JOB,),
+        dispatch=DispatchClass.REVIEW_GRAPH,
+        target_access=TargetAccess.ACCEPTED_EVIDENCE,
         strict_gaps=True,
-        contract=CONTRACT,
+        propagate_handoff=True,
     )

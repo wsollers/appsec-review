@@ -7,7 +7,6 @@ import pytest
 
 from appsec_review.config.exclusions import ExclusionRule, PathExclusions
 from appsec_review.jobs.job_review_intake import job as intake
-from appsec_review.runtime import inputs
 from appsec_review.target_acquisition import acquire
 from tests.unit.job_review_intake.support import artifact, configuration, context, dump, handler, publish_context
 
@@ -164,19 +163,15 @@ def test_acquisition_uses_default_records_when_configuration_cannot_be_read(tmp_
 def test_acquisition_observes_copied_manifest_bytes_under_declared_schema(tmp_path, monkeypatch, schema, kind):
     unit = context(tmp_path, "prepare_target.fingerprint_target")
     configuration(unit.job.run_root)
-    calls = []
-
     def record(**kwargs):
         dump(kwargs["destination"], {"schema": schema, "fixture": 1})
         return {"schema": schema, "manifest": "target-acquisition.json", "gaps": []}
 
     monkeypatch.setattr(acquire, "intake_record", record)
-    monkeypatch.setattr(inputs, "observe_external", lambda *args: calls.append(args))
     result = intake._acquisition(unit, "tree")
     relative = (unit.unit_root / "target-acquisition.json").relative_to(unit.job.run_root).as_posix()
     assert result == {"schema": schema, "manifest": relative, "gaps": []}
-    assert calls == [(unit.job.run_root, "job_target_acquisition", kind, schema, {
-        "path": relative, "sha256": hashlib.sha256((unit.unit_root / "target-acquisition.json").read_bytes()).hexdigest()})]
+    assert (unit.unit_root / "target-acquisition.json").is_file()
 
 
 def test_publish_handoff_preserves_all_upstream_values_and_artifact_identity(tmp_path):

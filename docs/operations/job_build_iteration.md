@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_iteration"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # build_iteration
@@ -21,7 +21,7 @@ The [Windows build lane](windows-msvc-build.md) is a native build dispatch, not 
 Dagster graph or a general remote-shell operation.
 
 <!-- generated:begin job=job_build_iteration -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 build_iteration
@@ -33,36 +33,30 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `execute` | `execute.node` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_iteration/job.py#L91) |
+| `execute` | `execute.node` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_build_iteration/job.py#L150) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
-| `job_build_environment_analysis` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | handoff | optional | gap |
-| `job_project_build` | `handoff` | `appsec-review/job-handoff/2` | handoff | required | reject |
-| `job_project_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | handoff | optional | gap |
-| `job_project_build` | `project_build_dispatch` | `appsec-review/project-build-dispatch/3` | handoff | optional | gap |
-| `job_project_build` | `probe_workspaces` | `application/octet-stream` | handoff | optional | gap |
-| `job_project_build` | `image_build_streams` | `text/plain` | handoff | optional | gap |
-| `job_review_intake` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | handoff | optional | gap |
-| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | handoff | optional | gap |
-| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | handoff | optional | gap |
-| `job_target_analysis_plan` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | handoff | optional | gap |
-| `job_target_catalog` | `handoff` | `appsec-review/job-handoff/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | handoff | optional | gap |
-| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | handoff | optional | gap |
-| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | handoff | optional | gap |
-| `build_controller` | `iteration_request` | `appsec-review/build-iteration-request/1` | transaction | required | reject |
+| `job_build_environment_analysis` | `build_environment` | `appsec-review/build-environment-analysis/1` | current_out | required | reject |
+| `job_project_build` | `topology_refinement_inputs` | `appsec-review/build-topology-refinement/1` | current_out | required | reject |
+| `job_project_build` | `project_build_dispatch` | `appsec-review/project-build-dispatch/3` | current_out | required | reject |
+| `job_project_build` | `probe_workspaces` | `application/octet-stream` | current_out | optional | gap |
+| `job_project_build` | `image_build_streams` | `text/plain` | current_out | optional | gap |
+| `job_review_intake` | `model_preflight` | `appsec-review/model-preflight/1` | current_out | required | reject |
+| `job_review_intake` | `binary_evidence` | `appsec-review/binary-evidence-intake/1` | current_out | optional | gap |
+| `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
+| `job_target_analysis_plan` | `planning_feedback_cache` | `appsec-review/target-analysis-proposal/3` | current_out | optional | gap |
+| `job_target_analysis_plan` | `analysis_plan` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | current_out | required | reject |
+| `job_target_catalog` | `target_artifact_inputs` | `appsec-review/target-artifact-intake/1` | current_out | required | reject |
+| `job_target_catalog` | `source_files` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `declaration_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `components` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `target_documents` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `build_units` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_target_catalog` | `catalog_documents` | `appsec-review/target-catalog/1` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -88,9 +82,9 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 ### Dagster placement
 
-Dispatch: `internal_transaction`. Review graph member: **false**. Enabled graph member: **false**.
+Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: None.
+Declared predecessors: `job_project_build`.
 
 ### Declared dataflow
 
@@ -98,125 +92,95 @@ Declared predecessors: None.
 flowchart LR
   job["job_build_iteration"]
   producer0["job_build_environment_analysis"]
-  input0["handoff"]
-  input_schema0["appsec-review/job-handoff/2"]
+  input0["build_environment"]
+  input_schema0["appsec-review/build-environment-analysis/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_build_environment_analysis"]
-  input1["build_environment"]
-  input_schema1["appsec-review/build-environment-analysis/1"]
+  producer1["job_project_build"]
+  input1["topology_refinement_inputs"]
+  input_schema1["appsec-review/build-topology-refinement/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_project_build"]
-  input2["handoff"]
-  input_schema2["appsec-review/job-handoff/2"]
+  input2["project_build_dispatch"]
+  input_schema2["appsec-review/project-build-dispatch/3"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_project_build"]
-  input3["topology_refinement_inputs"]
-  input_schema3["appsec-review/build-topology-refinement/1"]
+  input3["probe_workspaces"]
+  input_schema3["application/octet-stream"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_project_build"]
-  input4["project_build_dispatch"]
-  input_schema4["appsec-review/project-build-dispatch/3"]
+  input4["image_build_streams"]
+  input_schema4["text/plain"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_project_build"]
-  input5["probe_workspaces"]
-  input_schema5["application/octet-stream"]
+  producer5["job_review_intake"]
+  input5["model_preflight"]
+  input_schema5["appsec-review/model-preflight/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
-  producer6["job_project_build"]
-  input6["image_build_streams"]
-  input_schema6["text/plain"]
+  producer6["job_review_intake"]
+  input6["binary_evidence"]
+  input_schema6["appsec-review/binary-evidence-intake/1"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
   producer7["job_review_intake"]
-  input7["handoff"]
-  input_schema7["appsec-review/job-handoff/2"]
+  input7["review_intake"]
+  input_schema7["appsec-review/review-intake/1"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_review_intake"]
-  input8["model_preflight"]
-  input_schema8["appsec-review/model-preflight/1"]
+  producer8["job_target_analysis_plan"]
+  input8["planning_feedback_cache"]
+  input_schema8["appsec-review/target-analysis-proposal/3"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_review_intake"]
-  input9["binary_evidence"]
-  input_schema9["appsec-review/binary-evidence-intake/1"]
+  producer9["job_target_analysis_plan"]
+  input9["analysis_plan"]
+  input_schema9["appsec-review/retrieval-index/2"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_review_intake"]
-  input10["review_intake"]
-  input_schema10["appsec-review/review-intake/1"]
+  producer10["job_target_analysis_plan"]
+  input10["analysis_plan_documents"]
+  input_schema10["appsec-review/target-analysis-plan/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_target_analysis_plan"]
-  input11["handoff"]
-  input_schema11["appsec-review/job-handoff/2"]
+  producer11["job_target_catalog"]
+  input11["target_artifact_inputs"]
+  input_schema11["appsec-review/target-artifact-intake/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_target_analysis_plan"]
-  input12["planning_feedback_cache"]
-  input_schema12["appsec-review/target-analysis-proposal/3"]
+  producer12["job_target_catalog"]
+  input12["source_files"]
+  input_schema12["appsec-review/retrieval-index/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
-  producer13["job_target_analysis_plan"]
-  input13["analysis_plan"]
+  producer13["job_target_catalog"]
+  input13["declaration_symbols"]
   input_schema13["appsec-review/retrieval-index/2"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_target_analysis_plan"]
-  input14["analysis_plan_documents"]
-  input_schema14["appsec-review/target-analysis-plan/1"]
+  producer14["job_target_catalog"]
+  input14["components"]
+  input_schema14["appsec-review/retrieval-index/2"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
   producer15["job_target_catalog"]
-  input15["handoff"]
-  input_schema15["appsec-review/job-handoff/2"]
+  input15["target_documents"]
+  input_schema15["appsec-review/retrieval-index/2"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
   producer16["job_target_catalog"]
-  input16["target_artifact_inputs"]
-  input_schema16["appsec-review/target-artifact-intake/1"]
+  input16["build_units"]
+  input_schema16["appsec-review/retrieval-index/2"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
   producer17["job_target_catalog"]
-  input17["source_files"]
-  input_schema17["appsec-review/retrieval-index/2"]
+  input17["catalog_documents"]
+  input_schema17["appsec-review/target-catalog/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_target_catalog"]
-  input18["declaration_symbols"]
-  input_schema18["appsec-review/retrieval-index/2"]
-  producer18 --> input18 --> job
-  input18 -. schema .-> input_schema18
-  producer19["job_target_catalog"]
-  input19["components"]
-  input_schema19["appsec-review/retrieval-index/2"]
-  producer19 --> input19 --> job
-  input19 -. schema .-> input_schema19
-  producer20["job_target_catalog"]
-  input20["target_documents"]
-  input_schema20["appsec-review/retrieval-index/2"]
-  producer20 --> input20 --> job
-  input20 -. schema .-> input_schema20
-  producer21["job_target_catalog"]
-  input21["build_units"]
-  input_schema21["appsec-review/retrieval-index/2"]
-  producer21 --> input21 --> job
-  input21 -. schema .-> input_schema21
-  producer22["job_target_catalog"]
-  input22["catalog_documents"]
-  input_schema22["appsec-review/target-catalog/1"]
-  producer22 --> input22 --> job
-  input22 -. schema .-> input_schema22
-  producer23["build_controller"]
-  input23["iteration_request"]
-  input_schema23["appsec-review/build-iteration-request/1"]
-  producer23 --> input23 --> job
-  input23 -. schema .-> input_schema23
   output0["iteration_records"]
   output_schema0["appsec-review/build-iterations/1"]
   job --> output0
@@ -239,20 +203,23 @@ owns shared workspace/recovery semantics.
 
 ### `execute`
 
-1. Require `iteration_request` in trusted orchestration metadata. Read its immutable reference
-   and observe the declared transaction input from `build_controller`.
+1. Require `iteration_request` in trusted orchestration metadata and resolve upstream `Artifact`
+   inputs declared in `Job.consumes` (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
+   `jobs/<upstream>/*/current/out/<artifact>/` alongside the `build_controller` transaction record.
 2. Require `pending.json` to name this exact request. Reload the selected configuration layers
    and require their resolved hash to equal the frozen run; verify the target fingerprint in
    the launch path before starting the job.
-3. Reconstruct the language-build controller from accepted inputs. Require request run/schema,
-   node, dispatch, graph, configuration, target and product selection to equal the current
-   controller selection.
+3. Reconstruct the language-build controller from consumed upstream `Artifact`s. Require request
+   run/schema, node, dispatch, graph, configuration, target and product selection to equal the
+   current controller selection.
 4. Acquire the workspace writer. Revalidate node binding, committed producer generations,
    prerequisite products, readiness and exact interfaces; then begin the attempt against
    the request's generation. A different pending claim or prerequisite cannot be silently used.
 5. Execute only the selected generic/JVM/Wasm production adapter, using language-build settings,
-   the shared target/install paths and bounded executor leases. Retain a receipt and immutable
-   prepared record before deciding whether products can commit.
+   the shared target/install paths and bounded executor leases without arbitrary corpus-dropping
+   `artifact_count_limit` or `workspace_file_limit` caps ([T-5275](../TODO.md)). Retain a receipt
+   and immutable prepared record under `out/iteration_records/` before deciding whether products
+   can commit.
 6. Require `cleanup_complete=True`, a built outcome, receipt status `SUCCEEDED`, no rejected
    artifacts and verified product contracts. This is intentionally a **clean-receipt**
    checkpoint requirement: a gap-status receipt cannot authorize later execution or reuse.
@@ -261,9 +228,11 @@ owns shared workspace/recovery semantics.
    An older mutable failure pointer is withdrawn, not its immutable diagnostic evidence.
    Actual build and transaction failures still retain diagnosis/evidence and fail the attempt.
    Recovery and reuse enforce the same clean-receipt rule.
-7. Commit the product generation and retain a completion record linking request, receipt,
-   prepared state, binding and orchestration run ID. Return its reference to the parent
-   controller; protected transaction/workspace datasets are not a top-level review result.
+7. Commit the product generation under `out/workspace_records/`, write `<16 KB` `status.json`
+   (`appsec-review/instance-status/1`) and streaming `gaps.jsonl` (`appsec-review/producer-gap/1`),
+   seal `jobs/job_build_iteration/<instance>/attempt_<NNNN>/` read-only (`chmod a-w`), and
+   atomically flip `current -> attempt_<NNNN>`. Return the completion reference to the parent
+   controller; transaction/workspace artifacts are not a top-level review result.
 
 ## Dataflow
 
@@ -274,12 +243,12 @@ flowchart LR
   request --> job["job_build_iteration"]
   pending --> job
   job --> node["execute.node"]
-  upstream["accepted language-build inputs"] --> node
-  node --> execute["_production_iteration"]
-  execute --> prepared["iteration_records: receipt + prepared"]
+  upstream["jobs/<upstream>/*/current/out/<artifact>/"] --> node
+  node --> execute["_production_iteration (no artifact_count_limit cap)"]
+  execute --> prepared["out/iteration_records/: receipt + prepared"]
   prepared --> verify["verify_product_contract"]
-  verify --> generation["workspace_records: committed generation"]
-  generation --> completion["completion"]
+  verify --> generation["out/workspace_records/: committed generation"]
+  generation --> completion["chmod a-w + atomic current -> attempt_<NNNN>"]
   completion --> controller
   prepared -. "failed status / cleanup unconfirmed" .-> failure["failed attempt + diagnosis"]
 ```
@@ -289,8 +258,8 @@ flowchart LR
 There is no successful job-specific producer-gap fallback in `execute.node`. Missing/mismatched
 request, changed configuration/target, absent controller claim, invalid prerequisite products,
 failed receipt, product rejection or unconfirmed cleanup raises. The failed framework attempt
-has rejected diagnostic outcomes (`producer_failed` or blocked-task accounting with retry
-semantics), not an accepted partial transaction.
+streams rejected diagnostic outcomes (`producer_failed` or blocked-task accounting in `gaps.jsonl`,
+`appsec-review/producer-gap/1`), not an accepted partial transaction.
 
 The parent `BuildIterations.run` can produce blocked/failed **language-build receipts** for
 unavailable images/releases/dispatches, failed dependencies or unsupported topology. Those
@@ -302,14 +271,14 @@ Walk acceptance cannot waive an integrity or cleanup failure as an expected miss
 
 ## Acceptance
 
-1. **A. Inputs:** Compare the observed transaction reference with the controller's pending
-   request, request binding, frozen configuration and admitted upstream pins. Confirm only
+1. **A. Inputs:** Compare the transaction reference with the controller's pending request, request
+   binding, frozen configuration and consumed upstream `current` attempt bindings. Confirm only
    this node's selected recipe and product interfaces were supplied.
 2. **B. Independent comparison:** Compare raw command/capture evidence with the immutable
    receipt, independently hash committed product bytes, and compare before/after generation
    identities and cleanup evidence. A ledger/completion count alone is insufficient.
-3. **C. Gaps:** Inspect rejected framework outcomes and the parent's per-node receipt, keeping
-   them distinct. A failed transaction is not accepted; record the blocking cause and stop
+3. **C. Gaps:** Inspect rejected framework `gaps.jsonl` outcomes and the parent's per-node receipt,
+   keeping them distinct. A failed transaction is not accepted; record the blocking cause and stop
    if it is not covered by the walk's explicit recovery terms.
 4. **D. Baseline:** Record the transaction request/completion/product hashes in the job record.
    This internal job has no independent unconditional walk stage: use `stepwise.py accept`
@@ -318,15 +287,15 @@ Walk acceptance cannot waive an integrity or cleanup failure as an expected miss
 
 ## Resume and invalidation
 
-`always_execute=True` and `propagate_handoff=False` prevent top-level handoff reuse from
-standing in for a new claimed transaction. `iteration_input_identity` hashes the exact verified
-pending request reference (or explicit absence). Each dispatched job executes as a whole in a
-fresh `attempts/<attempt_id>/` workspace without generic cross-attempt unit salvage; transaction
-state lives in `BuildIterations`, where `NodeBinding` binds source, topology, configuration,
-recipe, image/toolchain, upstream product hashes, execution identity and output/selection policy.
-The controller verifies retained products and receipts, invalidates the affected dependent
-closure, and reconstructs or rolls back workspace generations under serialized custody. Crash
-recovery can finish indexing an already committed verified product; it cannot turn an uncommitted
-prepared receipt into success. See
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability),
+`always_execute=True` ensures `ResumePlanner` never substitutes an older `current` symlink for a
+newly claimed transaction. `iteration_input_identity` hashes the exact verified pending request
+reference (or explicit absence). Each dispatched transaction executes in a fresh
+`jobs/job_build_iteration/<instance>/attempt_<NNNN>/` directory, seals `out/` read-only
+(`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`; topological `--restart-from-job`
+unlinks `current` on `job_build_iteration` and transitive descendants while keeping historical
+`attempt_<NNNN>` directories intact. Transaction state lives in `BuildIterations`, where
+`NodeBinding` binds source, topology, configuration, recipe, image/toolchain, upstream product
+hashes, execution identity and output/selection policy. Crash recovery can finish indexing an
+already committed verified product; it cannot turn an uncommitted prepared receipt into success.
+See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [job-local operational tuning](job-tuning.md) and [language-build](language-build.md#tuning-and-whole-job-recovery-job_build_iteration).

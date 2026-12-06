@@ -8,6 +8,7 @@ from appsec_review.config import load_config
 from appsec_review.orchestration.dagster.adapter import _build_dagster_graph
 from appsec_review.runtime import Job, Unit, UnitExecutor
 from appsec_review.runtime.runner import JobRunner
+from tests.orchestration.conftest import install_dagster_subgraph_projection
 
 
 def _root() -> Path:
@@ -19,6 +20,7 @@ def _touch(name: str) -> None:
 
 
 def define_job():
+    install_dagster_subgraph_projection()
     config = load_config(_root() / "appsec-review.toml")
 
     def slow_scan(context):

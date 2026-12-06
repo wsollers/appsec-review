@@ -8,6 +8,7 @@ from typing import Any
 
 from appsec_review.config.grype import GrypeSettings
 from appsec_review.container_runtime import ContainerExecutor, load_catalog
+from appsec_review.jobs.artifacts import FEED_SYNC_WORK
 from appsec_review.jobs.job_third_party_data_sync.publication import HttpDownloader, publish_metadata, stamp
 from appsec_review.jobs.job_third_party_data_sync.steps.cve_bin_tool_db_build import database as cve_db
 from appsec_review.jobs.job_third_party_data_sync.steps.epss_sync import feed as epss_feed
@@ -18,8 +19,13 @@ from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.feed import Nvd
 from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.models import NvdSettings
 from appsec_review.jobs.job_third_party_data_sync.steps.osv_sync import feed as osv_feed
 from appsec_review.runtime import Job, JobContext, Unit, UnitContext, UnitExecutor
-from appsec_review.jobs.job_third_party_data_sync.datasets import CONTRACT, DATASETS
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import atomic_json, file_sha256
 
+
+JOB_ID = "job_third_party_data_sync"
+PRODUCES = (FEED_SYNC_WORK,)
+CONSUMES = ()
 
 TOPOLOGY = {
     "nvd_sync": ("fetch", "process", "publish"),
@@ -137,15 +143,53 @@ def build_job(
         })
         return {"schema": "appsec-review/nvd-publication/1", "identity": identity, "metadata_path": str(path)}
 
+    def _unit_output(unit: UnitContext, key: str) -> Mapping[str, Any]:
+        if key in unit.outputs:
+            return unit.output(key)
+        attempt_root = getattr(unit.job, "attempt_root", None)
+        if attempt_root is not None:
+            import hashlib
+            import json
+            from appsec_review.runtime.artifacts import unit_step_dir
+            dep_root = unit_step_dir(Path(attempt_root), key)
+            status_path = dep_root / "status.json"
+            result_path = dep_root / "result.json"
+            if status_path.is_file() and result_path.is_file():
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+                raw = result_path.read_bytes()
+                expected_sha = status.get("result_sha256")
+                if status.get("status") == "SUCCEEDED" and (
+                    not isinstance(expected_sha, str)
+                    or hashlib.sha256(raw).hexdigest() == expected_sha
+                ):
+                    return json.loads(raw.decode("utf-8"))
+        return unit.output(key)
+
+    def _context_config_document(context: JobContext) -> Mapping[str, Any]:
+        import json
+        root = Path(context.run_root)
+        manifest_path = root / "data/configuration/manifest.json"
+        resolved_path = root / "data/configuration/resolved.json"
+        expected_sha = getattr(context, "resolved_config_sha256", None) or None
+        if manifest_path.is_file() and resolved_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(manifest, Mapping) and manifest.get("schema") == "appsec-review/run-configuration/3":
+                resolved_sha = str(manifest.get("resolved_sha256") or "")
+                target_sha = expected_sha or resolved_sha
+                if resolved_sha and resolved_sha == target_sha and file_sha256(resolved_path) == resolved_sha:
+                    return json.loads(resolved_path.read_text(encoding="utf-8"))
+        from appsec_review.runtime.configuration import context_configuration
+        return context_configuration(context)
+
     def osv_fetch(unit: UnitContext) -> Mapping[str, Any]:
         return osv_feed.fetch(_osv(unit.job), unit.unit_root / "work", osv_downloader)
 
     def osv_index(unit: UnitContext) -> Mapping[str, Any]:
-        return osv_feed.index(_osv(unit.job), unit.output("osv_sync.fetch"), unit.unit_root / "work")
+        return osv_feed.index(_osv(unit.job), _unit_output(unit, "osv_sync.fetch"), unit.unit_root / "work")
 
     def osv_publish(unit: UnitContext) -> Mapping[str, Any]:
         settings = _osv(unit.job)
-        pointer = osv_feed.publish(settings, unit.output("osv_sync.fetch"), unit.output("osv_sync.index"))
+        pointer = osv_feed.publish(settings, _unit_output(unit, "osv_sync.fetch"), _unit_output(unit, "osv_sync.index"))
         identity = osv_feed.verify(settings, pointer=pointer)
         path = publish_metadata(unit.job.metadata_root, "feeds", "osv", {
             "schema": "appsec-review/global-feed-metadata/1", "feed_id": "osv", "updated_at": stamp(),
@@ -158,11 +202,11 @@ def build_job(
         return mitre_feed.fetch(_mitre(unit.job), unit.unit_root / "work", mitre_downloader)
 
     def mitre_normalize(unit: UnitContext) -> Mapping[str, Any]:
-        return mitre_feed.normalize(_mitre(unit.job), unit.output("mitre_sync.fetch"), unit.unit_root / "work")
+        return mitre_feed.normalize(_mitre(unit.job), _unit_output(unit, "mitre_sync.fetch"), unit.unit_root / "work")
 
     def mitre_publish(unit: UnitContext) -> Mapping[str, Any]:
         settings = _mitre(unit.job)
-        pointer = mitre_feed.publish(settings, unit.output("mitre_sync.fetch"), unit.output("mitre_sync.normalize"))
+        pointer = mitre_feed.publish(settings, _unit_output(unit, "mitre_sync.fetch"), _unit_output(unit, "mitre_sync.normalize"))
         identity = mitre_feed.verify(settings, pointer=pointer)
         path = publish_metadata(unit.job.metadata_root, "feeds", "mitre", {
             "schema": "appsec-review/global-feed-metadata/1", "feed_id": "mitre", "updated_at": stamp(),
@@ -179,11 +223,11 @@ def build_job(
             return module.fetch(settings_of(unit.job), unit.unit_root / "work", downloader)
 
         def normalize(unit: UnitContext) -> Mapping[str, Any]:
-            return module.normalize(settings_of(unit.job), unit.output(f"{step}.fetch"), unit.unit_root / "work")
+            return module.normalize(settings_of(unit.job), _unit_output(unit, f"{step}.fetch"), unit.unit_root / "work")
 
         def publish(unit: UnitContext) -> Mapping[str, Any]:
             settings = settings_of(unit.job)
-            pointer = module.publish(settings, unit.output(f"{step}.fetch"), unit.output(f"{step}.normalize"))
+            pointer = module.publish(settings, _unit_output(unit, f"{step}.fetch"), _unit_output(unit, f"{step}.normalize"))
             identity = module.verify(settings, pointer=pointer)
             path = publish_metadata(unit.job.metadata_root, "feeds", feed_id, {
                 "schema": "appsec-review/global-feed-metadata/1", "feed_id": feed_id, "updated_at": stamp(),
@@ -205,18 +249,16 @@ def build_job(
         if grype_executor_factory is not None:
             executor = grype_executor_factory(unit)
         else:
-            import json
-            from appsec_review.runtime.configuration import context_configuration
-            document = context_configuration(unit.job)
+            document = _context_config_document(unit.job)
             executor = ContainerExecutor(load_catalog(unit.job.repository_root, resolved_config=document),
                                          unit.job.run_root)
-        return grype_feed.import_database(_grype(unit.job), unit.output("grype_db_sync.fetch"),
+        return grype_feed.import_database(_grype(unit.job), _unit_output(unit, "grype_db_sync.fetch"),
                                           unit.unit_root / "work", executor, now=clock() if clock else None)
 
     def grype_publish(unit: UnitContext) -> Mapping[str, Any]:
         settings = _grype(unit.job)
-        pointer = grype_feed.publish(settings, unit.output("grype_db_sync.fetch"),
-                                     unit.output("grype_db_sync.import"), now=clock() if clock else None)
+        pointer = grype_feed.publish(settings, _unit_output(unit, "grype_db_sync.fetch"),
+                                     _unit_output(unit, "grype_db_sync.import"), now=clock() if clock else None)
         identity = grype_feed.verify(settings, now=clock() if clock else None)
         if pointer["snapshot_id"] != identity["snapshot_id"]:
             raise ValueError("Grype current snapshot changed during publication")
@@ -228,18 +270,18 @@ def build_job(
                 "metadata_path": str(path)}
 
     def cve_resolve(unit: UnitContext) -> Mapping[str, Any]:
-        nvd_identity = unit.output("nvd_sync.publish")["identity"]
+        nvd_identity = _unit_output(unit, "nvd_sync.publish")["identity"]
         return cve_db.resolve_nvd_snapshot(_nvd(unit.job).feed_root, nvd_identity)
 
     def cve_build(unit: UnitContext) -> Mapping[str, Any]:
-        return cve_db.build(_cve(unit.job), unit.output("cve_bin_tool_db_build.resolve_nvd_snapshot"),
+        return cve_db.build(_cve(unit.job), _unit_output(unit, "cve_bin_tool_db_build.resolve_nvd_snapshot"),
                             unit.unit_root / "work", cve_runner)
 
     def cve_publish(unit: UnitContext) -> Mapping[str, Any]:
         settings = _cve(unit.job)
-        built = unit.output("cve_bin_tool_db_build.build")
+        built = _unit_output(unit, "cve_bin_tool_db_build.build")
         pointer = cve_db.publish(settings, built)
-        identity = cve_db.verify(settings, unit.output("cve_bin_tool_db_build.resolve_nvd_snapshot"), pointer=pointer)
+        identity = cve_db.verify(settings, _unit_output(unit, "cve_bin_tool_db_build.resolve_nvd_snapshot"), pointer=pointer)
         path = publish_metadata(unit.job.metadata_root, "feeds", "cve-bin-tool", {
             "schema": "appsec-review/global-feed-metadata/1", "feed_id": "cve-bin-tool", "updated_at": stamp(),
             "run_id": unit.job.run_id, "attempt_id": unit.job.attempt_id, "pointer": pointer, "identity": identity,
@@ -290,6 +332,16 @@ def build_job(
     def transform(context: JobContext, value: Mapping[str, Any]) -> Mapping[str, Any]:
         result = dict(value)
         result = {**result, "schema": "appsec-review/job-result/third-party-data-sync/1"}
+        if hasattr(context, "write_json"):
+            sync_path = context.write_json(FEED_SYNC_WORK, "third-party-data-sync.json", result)
+        else:
+            sync_path = Path(context.attempt_root) / "out" / FEED_SYNC_WORK.name / "third-party-data-sync.json"
+            atomic_json(sync_path, result)
+        artifact = {
+            "path": sync_path.resolve().relative_to(Path(context.run_root).resolve()).as_posix(),
+            "sha256": file_sha256(sync_path),
+            "size_bytes": sync_path.stat().st_size,
+        }
         publish_metadata(context.metadata_root, "jobs", "job_third_party_data_sync", {
             "schema": "appsec-review/global-job-metadata/1", "job_id": "job_third_party_data_sync",
             "updated_at": stamp(), "run_id": context.run_id, "attempt_id": context.attempt_id,
@@ -297,7 +349,7 @@ def build_job(
             "orchestration": dict(context.orchestration),
             "failed_units": result["failed_units"], "skipped_units": result["skipped_units"],
         })
-        return result
+        return {**result, "artifact": artifact}
 
     def validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
         if result is None or result.get("schema") != "appsec-review/job-result/third-party-data-sync/1":
@@ -305,6 +357,11 @@ def build_job(
         if set(result.get("units", {})) != {unit.unit_id for unit in units}:
             raise ValueError("third-party data sync omitted unit receipts")
 
-    return Job("job_third_party_data_sync", "third_party_data_sync", executor.execute,
-               (validate_input,), (validate_output,), units=units, result_transform=transform,
-               datasets=DATASETS, contract=CONTRACT, strict_gaps=True)
+    return Job(
+        JOB_ID, "third_party_data_sync", executor.execute,
+        produces=PRODUCES, consumes=CONSUMES, schedule_after=(),
+        dispatch=DispatchClass.MAINTENANCE, target_access=TargetAccess.NONE,
+        always_execute=True, propagate_handoff=True, strict_gaps=True,
+        input_validators=(validate_input,), output_validators=(validate_output,),
+        units=units, result_transform=transform,
+    )

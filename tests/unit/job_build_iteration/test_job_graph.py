@@ -24,9 +24,7 @@ from appsec_review.jobs.job_build_iteration.job import (
     iteration_inputs, load_iteration_configuration, registered_definition,
 )
 from appsec_review.jobs.job_language_build import job as language_job
-from appsec_review.runtime import inputs as runtime_inputs
 from appsec_review.runtime import launch as runtime_launch
-from appsec_review.runtime.contracts import InputChannel
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.launch import LaunchInputs
 from appsec_review.runtime.units import UnitContext
@@ -94,7 +92,7 @@ def test_invoke_registered_iteration_resolves_the_frozen_configuration_and_launc
         tmp_path: Path, monkeypatch) -> None:
     from appsec_review.runtime import JobRunner
     seen: dict = {}
-    monkeypatch.setattr(job_module, "load_iteration_configuration", lambda run_root: seen.setdefault("root", run_root))
+    monkeypatch.setattr(job_module, "load_iteration_configuration", lambda run_root, *_: seen.setdefault("root", run_root))
     monkeypatch.setattr(job_module, "registered_definition",
                         lambda config, factory: seen.update(config=config, factory=factory) or "definition")
     monkeypatch.setattr(job_module, "_invoke", lambda definition, request, label: (definition, request, label))
@@ -137,11 +135,24 @@ def test_iteration_definition_and_invoke_iteration_wire_the_dagster_op_and_worke
 def _write_manifest(run_root: Path, config, *, resolved_sha256: str | None = None) -> None:
     configuration = run_root / "data/configuration"
     configuration.mkdir(parents=True, exist_ok=True)
+    (configuration / "resolved.json").write_bytes(config.resolved_json)
+    (configuration / "appsec-review.toml").write_bytes(config.source_path.read_bytes())
+    if config.host_pins is not None:
+        (configuration / "host-pins.toml").write_bytes(config.host_pins.content)
+    source_layers = []
+    if config.profile_path is not None:
+        (configuration / "profile.toml").write_bytes(config.profile_path.read_bytes())
+        source_layers.append({"file": "profile.toml", "sha256": config.profile_sha256})
+    if config.overlay_path is not None:
+        (configuration / "overlay.toml").write_bytes(config.overlay_path.read_bytes())
+        source_layers.append({"file": "overlay.toml", "sha256": config.overlay_sha256})
     (configuration / "manifest.json").write_text(json.dumps({
         "schema": "appsec-review/run-configuration/2",
         "resolved_sha256": resolved_sha256 or config.resolved_sha256,
-        "sources": [{"path": str(ROOT / "appsec-review.toml"), "sha256": config.source_sha256}],
-        "selection": {"profile": config.profile, "overlay": None, "compiler_target": config.compiler_target.value},
+        "source_sha256": config.source_sha256,
+        "source_layers": source_layers,
+        "sources": [dict(layer) for layer in config.layers],
+        "selection": {"profile": config.profile, "overlay": str(config.overlay_path) if config.overlay_path else None, "compiler_target": config.compiler_target.value},
     }), encoding="utf-8")
 
 
@@ -154,7 +165,7 @@ def test_the_worker_reloads_the_run_manifest_selection_and_refuses_a_drifted_res
     assert loaded.profile == config.profile and loaded.compiler_target is config.compiler_target
     assert loaded.job("job_language_build").name == "language_build"
     _write_manifest(run_root, config, resolved_sha256="0" * 64)
-    with pytest.raises(ValueError, match="iteration worker configuration differs from its frozen run"):
+    with pytest.raises(ValueError, match="configuration snapshot hash mismatch"):
         load_iteration_configuration(run_root)
 
 
@@ -169,34 +180,27 @@ def _target(tmp_path: Path) -> Path:
 
 def _request(run_root: Path, target: Path, fingerprinted: Path | None = None) -> dict:
     """A retained iteration request for ``target``, bound to the source identity of ``fingerprinted``."""
-    value = {"schema": REQUEST_SCHEMA, "run_id": run_root.name, "node_id": "build-unit-" + "a" * 20,
+    value = {"schema": REQUEST_SCHEMA, "run_id": run_root.name, "attempt_id": "attempt_0001",
+             "node_id": "build-unit-" + "a" * 20,
              "target": str(target), "binding": {"source_identity": source_fingerprint(fingerprinted or target)}}
     return {**retain(run_root, "requests", value), "run_id": run_root.name}
 
 
 def test_iteration_inputs_resolve_the_retained_target_its_fingerprint_and_the_selected_upstream_handoffs(
-        tmp_path: Path, monkeypatch) -> None:
+        tmp_path: Path) -> None:
     run_root = tmp_path / RUN_ID
     run_root.mkdir()
     target = _target(tmp_path)
     reference = _request(run_root, target)
-    seen: dict = {}
-
-    def fake_selected(job, root, supplied):
-        seen.update(job=job.job_id, root=root, supplied=supplied)
-        return {"job_project_build": "6" * 64}
-    monkeypatch.setattr(runtime_inputs, "selected_handoffs", fake_selected)
     inputs = iteration_inputs(run_root, reference)
-    assert inputs == LaunchInputs(target.resolve(), source_fingerprint(target), {"job_project_build": "6" * 64})
-    assert seen == {"job": "job_build_iteration", "root": run_root, "supplied": None}
+    assert inputs == LaunchInputs(target.resolve(), source_fingerprint(target))
 
 
-def test_iteration_inputs_refuse_a_target_that_no_longer_matches_its_source_identity(tmp_path: Path, monkeypatch) -> None:
+def test_iteration_inputs_refuse_a_target_that_no_longer_matches_its_source_identity(tmp_path: Path) -> None:
     run_root = tmp_path / RUN_ID
     run_root.mkdir()
     target = _target(tmp_path)
     reference = _request(run_root, target)
-    monkeypatch.setattr(runtime_inputs, "selected_handoffs", lambda *a: {})
     (target / "src/main.c").write_text("int main(void) { return 1; }\n", encoding="utf-8")
     with pytest.raises(ValueError, match="iteration target differs from its immutable source identity"):
         iteration_inputs(run_root, reference)
@@ -215,7 +219,7 @@ def test_the_registered_op_body_launches_the_job_in_the_referenced_run_with_the_
     config = SimpleNamespace(runtime=SimpleNamespace(runs_dir=runs))
     reference = {"path": "artifacts/build/iterations/requests/a.json", "sha256": "a" * 64, "size_bytes": 1,
                  "run_id": RUN_ID}
-    launch_inputs = LaunchInputs(tmp_path, "f" * 64, {})
+    launch_inputs = LaunchInputs(tmp_path, "f" * 64)
     seen: dict = {}
     monkeypatch.setattr(job_module, "iteration_definition", lambda worker: worker)
     monkeypatch.setattr(job_module, "iteration_inputs",
@@ -240,12 +244,13 @@ def test_the_registered_op_body_launches_the_job_in_the_referenced_run_with_the_
 
 def _unit(run_root: Path, orchestration: dict) -> UnitContext:
     job = JobContext(run_id=run_root.name, attempt_id="attempt_0001", trigger="dagster", repository_root=ROOT,
-                     run_root=run_root, attempt_root=run_root / "data/jobs/job_build_iteration/attempts/attempt_0001",
+                     run_root=run_root, attempt_root=run_root / "jobs/job_build_iteration/default/attempt_0001",
                      metadata_root=run_root / "metadata", orchestration=orchestration,
                      config=SimpleNamespace(job_id="job_build_iteration"), events=SimpleNamespace(),
-                     target_root=run_root.parent / "target", source_fingerprint="f" * 64)
-    return UnitContext(job=job, unit_id="execute.node", step_id="execute", task_id="node",
-                       unit_root=run_root / "unit", outputs={})
+                     target_root=run_root.parent / "target", source_fingerprint="f" * 64,
+                     produces=job_module.PRODUCES, consumes=job_module.CONSUMES)
+    return UnitContext(job=job, unit_id="execute.node", step_id="node", task_id="execute",
+                       unit_root=job.attempt_root / "execute/node", outputs={})
 
 
 def _handler():
@@ -283,12 +288,9 @@ def test_the_handler_observes_the_request_swaps_in_the_language_build_configurat
     reference = _request(run_root, _target(tmp_path))
     _claim(run_root, reference)
     seen: dict = {}
-    observed: list = []
-    monkeypatch.setattr(runtime_inputs, "observe_external",
-                        lambda root, *args, **kwargs: observed.append((root, args, kwargs)))
     language_config = SimpleNamespace(job_id="job_language_build")
     monkeypatch.setattr(job_module, "load_iteration_configuration",
-                        lambda root: SimpleNamespace(job=lambda name: seen.setdefault("job", name) and language_config))
+                        lambda root, *_: SimpleNamespace(job=lambda name: seen.setdefault("job", name) and language_config))
     accepted = {"execution_mode": "iterative"}
     outcome = build_iterations.IterationOutcome({"terminal_status": "SUCCEEDED"}, (), True)
 
@@ -310,8 +312,8 @@ def test_the_handler_observes_the_request_swaps_in_the_language_build_configurat
     unit = _unit(run_root, {"run_id": DAGSTER_RUN, "iteration_request": json.dumps(reference, sort_keys=True)})
     result = _handler()(unit)
     assert result == {"completion": {"path": "completed"}, "terminal_status": "SUCCEEDED"}
-    assert observed == [(run_root, ("build_controller", "iteration_request", REQUEST_SCHEMA, reference),
-                         {"channel": InputChannel.TRANSACTION})]
+    records = list((unit.job.attempt_root / "out" / "iteration_records").glob("*.json"))
+    assert len(records) == 1 and json.loads(records[0].read_text(encoding="utf-8")) == result
     assert seen["job"] == "job_language_build"
     language_unit = seen["controller_unit"]
     assert language_unit is seen["production_unit"] and language_unit is not unit

@@ -110,12 +110,12 @@ def test_declared_mobile_scope_does_not_invent_device_or_hardware_policy(platfor
 
 @pytest.mark.parametrize("system,platform", [
     ("msbuild", "windows"), ("vcbuild", "windows"),
-    ("make", "linux"), ("autotools", "linux"), ("cmake", "linux"),
+    ("make", "linux"), ("autotools", "linux"), ("cmake", "linux"), ("meson", "linux"),
 ])
 def test_missing_policy_retains_only_confirmed_legacy_defaults(system, platform):
     policy = parse_build_selection(None)
     assert {rule["selectors"]["build_system"] for rule in policy.rules} == {
-        "msbuild", "vcbuild", "make", "autotools", "cmake"}
+        "msbuild", "vcbuild", "make", "autotools", "cmake", "meson"}
     selected = policy.select({"build_unit_id": "legacy", "build_system": system})
     assert selected["status"] == "selected"
     assert selected["required_axes"]["os"] == platform

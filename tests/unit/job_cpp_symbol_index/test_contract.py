@@ -12,18 +12,17 @@ import tomllib
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.jobs.job_cpp_symbol_index import JOB_ID, build_job
-from appsec_review.jobs.job_cpp_symbol_index.datasets import CONSUMES, CONTRACT, DATASETS
+from appsec_review.jobs.artifacts import (
+    CLANGD_COVERAGE,
+    CLANGD_SUMMARY,
+    CLANGD_SYMBOLS,
+    CLANGD_TOOL_IO,
+)
+from appsec_review.jobs.job_cpp_symbol_index import CONSUMES, JOB_ID, PRODUCES, build_job
 from appsec_review.jobs.job_cpp_symbol_index.job import SCHEMA, _validate
 from appsec_review.jobs.job_cpp_symbol_index.settings import CppSymbolIndexSettings
 from appsec_review.orchestration.topology import describe_wave1
-from appsec_review.runtime.contracts import (
-    Availability,
-    DispatchClass,
-    EvidenceAuthority,
-    MissingPolicy,
-    TargetAccess,
-)
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 
 
@@ -76,37 +75,27 @@ def test_validate_rejects_mismatched_steps_and_tasks() -> None:
 
 def test_contract_inputs_and_datasets_are_complete() -> None:
     job = build_job()
-    assert job.contract is CONTRACT
-    assert job.datasets == DATASETS
-    assert CONSUMES == CONTRACT.consumes == (
+    assert job.produces == PRODUCES == (
+        CLANGD_SYMBOLS,
+        CLANGD_COVERAGE,
+        CLANGD_SUMMARY,
+        CLANGD_TOOL_IO,
+    )
+    assert job.consumes == CONSUMES
+    assert len(CONSUMES) > 0
+    assert set(job.upstream_jobs) >= {
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_target_catalog",
-    )
-    assert CONTRACT.schedule_after == ("job_cpp_compiled_analysis",)
-    assert CONTRACT.dispatch == DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access == TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
+    }
+    assert job.schedule_after == ("job_cpp_compiled_analysis",)
+    assert job.dispatch == DispatchClass.REVIEW_GRAPH
+    assert job.target_access == TargetAccess.CHECKOUT
+    assert job.always_execute is False
 
-    cpp_handoff = next(
-        req
-        for req in CONTRACT.inputs
-        if req.producer == "job_cpp_compiled_analysis" and req.output_kind == "handoff"
-    )
-    assert cpp_handoff.authority == EvidenceAuthority.PRODUCER_EVIDENCE
-    assert cpp_handoff.availability == Availability.REQUIRED
-    assert cpp_handoff.missing == MissingPolicy.REJECT
-
-    by_kind = {item.output_kind: item for item in DATASETS}
-    assert set(by_kind) == {"clangd_symbols", "clangd_coverage", "clangd_summary", "clangd_tool_io"}
-    assert by_kind["clangd_symbols"].disposition == "indexed"
-    assert by_kind["clangd_symbols"].indexes == ("analysis",)
-    assert by_kind["clangd_symbols"].shard_prefixes == ("clangd-",)
-    assert by_kind["clangd_coverage"].disposition == "indexed"
-    assert by_kind["clangd_coverage"].shard_prefixes == ("clangd-coverage-",)
-    assert by_kind["clangd_summary"].disposition == "artifact_only"
-    assert by_kind["clangd_tool_io"].disposition == "protected"
+    by_name = {item.name: item for item in PRODUCES}
+    assert set(by_name) == {"clangd_symbols", "clangd_coverage", "clangd_summary", "clangd_tool_io"}
+    assert by_name["clangd_symbols"].indexes == ("analysis",)
 
 
 def test_shared_topology_places_symbol_index_between_cpp_build_and_code_graph() -> None:
@@ -116,7 +105,7 @@ def test_shared_topology_places_symbol_index_between_cpp_build_and_code_graph() 
     entry = by_id[JOB_ID]
     assert "job_cpp_compiled_analysis" in entry["dependencies"]
     assert JOB_ID in by_id["job_codeql_analysis"]["dependencies"]
-    assert JOB_ID in by_id["job_code_graph_index"]["upstream_handoffs"]
+    assert JOB_ID in builtin_registry().build("job_code_graph_index").upstream_jobs
 
 
 @pytest.mark.parametrize("name", (

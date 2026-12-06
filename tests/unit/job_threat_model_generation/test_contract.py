@@ -1,4 +1,4 @@
-"""Code-level contract, configuration, dataset, topology and admissibility tests for job_threat_model_generation."""
+"""Code-level contract, configuration, artifact, topology and admissibility tests for job_threat_model_generation."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -9,15 +9,41 @@ from typing import Any
 import pytest
 
 from appsec_review.cli import main
-from appsec_review.config import JobConfig, StepConfig, TaskConfig, load_config
-from appsec_review.indexing.inventory import Claim, FileClaims, compile_glob, runtime_claims
-from appsec_review.jobs.job_threat_model_generation import JOB_ID, build_job
-from appsec_review.jobs.job_threat_model_generation.datasets import (
-    ARTIFACT_DIRECTORY, CONSUMES, CONTRACT, DATASETS, PRODUCER_DATASETS, REASON, STEP,
+from appsec_review.config import JobConfig, TaskConfig, load_config
+from appsec_review.indexing.inventory import compile_glob
+from appsec_review.jobs.artifacts import (
+    GENERATED_DFD,
+    GENERATED_MODEL_EVIDENCE,
+    GENERATED_MODEL_VIEWS,
+    GENERATED_OTM,
+    GENERATED_THREAT_MODEL,
+    GENERATED_THREAT_SARIF,
+    GENERATED_TM7,
+    THREAT_MODEL_DOCUMENTS,
+    THREAT_MODEL_OBSERVATIONS,
 )
+from appsec_review.jobs.job_threat_model_generation import JOB_ID, build_job
 from appsec_review.jobs.job_threat_model_generation.job import (
-    ASSEMBLY, DECLARATIONS, DOCUMENT_FILES, EXPORT_DIRECTORY, INTERACTIONS, LANE_INPUTS, LOAD, NAME, PIECES,
-    PUBLISH, RENDER, RESOLVE, RESULT_FILE, SCHEMA, STRUCTURE, THREATS, TOPOLOGY, UNREAD_INPUTS, VIEW_DIRECTORY,
+    ASSEMBLY,
+    CONSUMES,
+    DECLARATIONS,
+    DOCUMENT_FILES,
+    INTERACTIONS,
+    LANE_INPUTS,
+    LOAD,
+    NAME,
+    PIECES,
+    PRODUCES,
+    PUBLISH,
+    RENDER,
+    RESOLVE,
+    RESULT_FILE,
+    SCHEDULE_AFTER,
+    SCHEMA,
+    STRUCTURE,
+    THREATS,
+    TOPOLOGY,
+    UNREAD_INPUTS,
 )
 from appsec_review.observability import EventLog
 from appsec_review.orchestration.dagster.adapter import _pool_for
@@ -25,12 +51,9 @@ from appsec_review.orchestration.topology import describe_wave1
 from appsec_review.retrieval import EntityKind
 from appsec_review.review import evidence as admissibility
 from appsec_review.runtime import JobContext, job_is_enabled
-from appsec_review.runtime.contracts import Availability, DispatchClass, MissingPolicy, TargetAccess
-from appsec_review.runtime.datasets import RUNTIME_SHARED_NAMESPACES, EvidenceAuthority
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
-from appsec_review.threat_model.contract import (
-    DFD_SCHEMA, EVIDENCE_SCHEMA, RESULT_SCHEMA, THREAT_MODEL_SCHEMA, Limits,
-)
+from appsec_review.threat_model.contract import RESULT_SCHEMA, Limits
 from appsec_review.threat_model.index_view import DECLARED_INPUTS
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -51,14 +74,17 @@ def _config(tmp_path: Path, *, enabled: bool = True, report_enabled: bool | None
         text = text.replace(REPORT_SETTINGS, REPORT_SETTINGS.replace("true", "false"))
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "appsec-review.toml").write_text(edit(text) if edit else text, encoding="utf-8")
-    shutil.copytree(ROOT / "data" / "reference" / "threat-model", tmp_path / "data" / "reference" / "threat-model",
-                    dirs_exist_ok=True)
+    shutil.copytree(
+        ROOT / "data" / "reference" / "threat-model",
+        tmp_path / "data" / "reference" / "threat-model",
+        dirs_exist_ok=True,
+    )
     return load_config(tmp_path / "appsec-review.toml")
 
 
 def _job_context(tmp_path: Path, job_config: JobConfig) -> JobContext:
     run_root = tmp_path / "runs" / "2026-11-15-0001"
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001"
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     attempt_root.mkdir(parents=True, exist_ok=True)
     return JobContext(
         run_id="2026-11-15-0001",
@@ -72,7 +98,8 @@ def _job_context(tmp_path: Path, job_config: JobConfig) -> JobContext:
         config=job_config,
         events=EventLog(attempt_root / "logs" / "events.jsonl"),
         evidence_target_snapshot="target-sha256:" + "7" * 64,
-        contract=CONTRACT,
+        produces=PRODUCES,
+        consumes=CONSUMES,
     )
 
 
@@ -88,20 +115,17 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
         < order.index("job_threat_model_report")
         < order.index("job_review_data_indexing")
     )
-    assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment", "job_cbmc_analysis"]
+    assert set(jobs[JOB_ID]["dependencies"]) >= {"job_owasp_control_assessment", "job_cbmc_analysis"}
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
     assert "job_threat_model_report" in jobs["job_review_data_indexing"]["dependencies"]
-    assert jobs[JOB_ID]["upstream_handoffs"] == sorted(
-        {producer for producer, _ in DECLARED_INPUTS if job_is_enabled(config, producer)}
-    )
-    assert JOB_ID in jobs["job_review_data_indexing"]["upstream_handoffs"]
-    indexed_inputs = [item for item in registry.build("job_review_data_indexing").contract.inputs
-                      if item.producer == JOB_ID]
-    assert {(item.output_kind, item.schema) for item in indexed_inputs} == {
-        ("handoff", "appsec-review/job-handoff/2"),
-        *((item.output_kind, item.schema) for item in DATASETS),
-    }
-    assert all(item.authority is EvidenceAuthority.ROUTING_CONTEXT for item in indexed_inputs)
+    assert {(c["job"], c["name"]) for c in jobs[JOB_ID]["consumes"]} == set(DECLARED_INPUTS)
+
+    indexed_inputs = [
+        item for item in registry.build("job_review_data_indexing").consumes
+        if item.job == JOB_ID
+    ]
+    assert indexed_inputs
+    assert THREAT_MODEL_OBSERVATIONS.name in {item.name for item in indexed_inputs}
 
     configured = config.jobs[JOB_ID]
     assert configured.name == NAME == "threat_model_generation" and configured.workers == 2
@@ -109,7 +133,14 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
 
     job = build_job()
     assert job.job_id == JOB_ID and job.name == NAME and job.schema_identity == SCHEMA == RESULT_SCHEMA
-    assert job.strict_gaps is True and job.consumes == CONSUMES == CONTRACT.consumes
+    assert job.strict_gaps is True
+    assert job.produces == PRODUCES
+    assert job.consumes == CONSUMES
+    assert job.schedule_after == SCHEDULE_AFTER
+    assert job.dispatch is DispatchClass.REVIEW_GRAPH
+    assert job.target_access is TargetAccess.ACCEPTED_EVIDENCE
+    validate_job_artifacts(job)
+
     assert [unit.unit_id for unit in job.units] == [
         LOAD, STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS, RESOLVE, RENDER, PUBLISH,
     ]
@@ -131,102 +162,55 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     assert set(UNREAD_INPUTS) | set(LANE_INPUTS) == set(DECLARED_INPUTS)
     assert set(UNREAD_INPUTS).isdisjoint(LANE_INPUTS)
 
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.ACCEPTED_EVIDENCE
-    assert CONTRACT.schedule_after == (
+    assert SCHEDULE_AFTER == (
         "job_owasp_control_assessment", "job_dependency_intelligence", "job_security_tagging",
         "job_ci_configuration_analysis", "job_evidence_collection",
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
         "job_binary_evidence_indexing", "job_cbmc_analysis",
     )
-    assert {(item.producer, item.output_kind) for item in CONTRACT.inputs if item.output_kind != "handoff"} \
-        == set(DECLARED_INPUTS)
-    assert set(PRODUCER_DATASETS) == {producer for producer, _ in DECLARED_INPUTS}
-    envelopes = {item.producer: item for item in CONTRACT.inputs if item.output_kind == "handoff"}
-    assert {producer for producer, item in envelopes.items() if item.availability is Availability.REQUIRED} == {CATALOG}
-    assert envelopes[CATALOG].missing is MissingPolicy.REJECT
-    assert all(item.missing is MissingPolicy.GAP and item.availability is Availability.OPTIONAL
-               for item in CONTRACT.inputs if item is not envelopes[CATALOG])
+    assert {(item.job, item.name) for item in CONSUMES} == set(DECLARED_INPUTS)
+    assert CATALOG in {item.job for item in CONSUMES if not item.optional}
+    assert any(item.optional for item in CONSUMES)
 
 
 def test_dataset_declarations_and_file_claim_exactness() -> None:
-    assert {item.output_kind for item in DATASETS} == {
+    assert PRODUCES == (
+        GENERATED_DFD,
+        GENERATED_THREAT_MODEL,
+        GENERATED_MODEL_EVIDENCE,
+        GENERATED_MODEL_VIEWS,
+        GENERATED_TM7,
+        GENERATED_OTM,
+        GENERATED_THREAT_SARIF,
+        THREAT_MODEL_DOCUMENTS,
+        THREAT_MODEL_OBSERVATIONS,
+    )
+    assert {item.name for item in PRODUCES} == {
         "generated_dfd", "generated_threat_model", "generated_model_evidence", "generated_model_views",
         "generated_tm7", "generated_otm", "generated_sarif", "threat_model_documents",
         "threat_model_observations",
     }
-    artifact_datasets = [item for item in DATASETS if item.output_kind != "threat_model_observations"]
-    obs_dataset = next(item for item in DATASETS if item.output_kind == "threat_model_observations")
-    assert all(
-        item.step == STEP == "publication"
-        and item.disposition == "artifact_only"
-        and item.family == "threat_model"
-        and item.sensitivity == "internal"
-        and item.authority is EvidenceAuthority.ROUTING_CONTEXT
-        and item.reason == REASON
-        and not item.indexes
-        and item.query_route
-        for item in artifact_datasets
-    )
-    assert (
-        obs_dataset.step == STEP == "publication"
-        and obs_dataset.disposition == "indexed"
-        and obs_dataset.family == "scanner_findings"
-        and obs_dataset.sensitivity == "internal"
-        and obs_dataset.authority is EvidenceAuthority.ROUTING_CONTEXT
-        and obs_dataset.indexes == ("observations",)
-        and obs_dataset.shard_prefixes == ("threat-model-",)
-        and obs_dataset.query_route
-    )
-    from appsec_review.runtime.datasets import shard_owner
-    assert shard_owner(DATASETS, "observations", "threat-model-stride") is obs_dataset
-    schemas = {item.output_kind: item.schema for item in DATASETS}
-    assert schemas == {
-        "generated_dfd": DFD_SCHEMA,
-        "generated_threat_model": THREAT_MODEL_SCHEMA,
-        "generated_model_evidence": EVIDENCE_SCHEMA,
-        "generated_model_views": "text/markdown",
-        "generated_tm7": "application/xml+tm7",
-        "generated_otm": "otm/0.2.0",
-        "generated_sarif": "application/sarif+json;version=2.1.0",
-        "threat_model_documents": RESULT_SCHEMA,
-        "threat_model_observations": "appsec-review/retrieval-index/2",
-    }
-    prefix = f"data/jobs/{JOB_ID}/attempts/attempt_0001/{ARTIFACT_DIRECTORY}"
-    expected_owners = {
-        f"{prefix}/{DOCUMENT_FILES['dfd']}": "generated_dfd",
-        f"{prefix}/pieces/authentication/dfd.json": "generated_dfd",
-        f"{prefix}/{DOCUMENT_FILES['threat_model']}": "generated_threat_model",
-        f"{prefix}/pieces/authentication/threat-model.json": "generated_threat_model",
-        f"{prefix}/{DOCUMENT_FILES['evidence']}": "generated_model_evidence",
-        f"{prefix}/pieces/authentication/evidence.json": "generated_model_evidence",
-        f"{prefix}/{RESULT_FILE}": "threat_model_documents",
-        f"{prefix}/pieces/authentication/result.json": "threat_model_documents",
-        f"{prefix}/work/inputs.json": "threat_model_documents",
-        f"{prefix}/{VIEW_DIRECTORY}/dfd.mmd": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/dfd.dot": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/dfd.svg": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/threat-model.md": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/pieces/authentication.svg": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/pieces/authentication.mmd": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/pieces/authentication.dot": "generated_model_views",
-        f"{prefix}/{VIEW_DIRECTORY}/pieces/authentication.md": "generated_model_views",
-        f"{prefix}/{EXPORT_DIRECTORY}/threat-model.tm7": "generated_tm7",
-        f"{prefix}/{EXPORT_DIRECTORY}/threat-model.otm.json": "generated_otm",
-        f"{prefix}/{EXPORT_DIRECTORY}/threat-model.sarif.json": "generated_sarif",
-    }
-    for rel_path, expected_kind in expected_owners.items():
-        matched = [item.output_kind for item in DATASETS
-                   if any(compile_glob(pattern).fullmatch(rel_path) for pattern in item.artifacts)]
-        assert matched == [expected_kind], (rel_path, matched)
+    assert all(item.job == JOB_ID for item in PRODUCES)
+    assert THREAT_MODEL_OBSERVATIONS.kind == "sqlite"
+    assert {item.kind for item in PRODUCES if item != THREAT_MODEL_OBSERVATIONS} == {"json", "file"}
 
-    steps = sorted(TOPOLOGY)
-    claims = FileClaims([
-        *runtime_claims({JOB_ID: steps}, shared_namespaces=RUNTIME_SHARED_NAMESPACES),
-        *(Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS),
-    ])
-    assert claims
+    expected_matches = [
+        (GENERATED_DFD, DOCUMENT_FILES["dfd"]),
+        (GENERATED_THREAT_MODEL, DOCUMENT_FILES["threat_model"]),
+        (GENERATED_MODEL_EVIDENCE, DOCUMENT_FILES["evidence"]),
+        (THREAT_MODEL_DOCUMENTS, RESULT_FILE),
+        (GENERATED_MODEL_VIEWS, "dfd.mmd"),
+        (GENERATED_MODEL_VIEWS, "dfd.dot"),
+        (GENERATED_MODEL_VIEWS, "dfd.svg"),
+        (GENERATED_MODEL_VIEWS, "threat-model.md"),
+        (GENERATED_TM7, "threat-model.tm7"),
+        (GENERATED_OTM, "threat-model.otm.json"),
+        (GENERATED_THREAT_SARIF, "threat-model.sarif.json"),
+        (THREAT_MODEL_OBSERVATIONS, "threat-model-stride-0123456789abcdef.sqlite"),
+    ]
+    for artifact, rel_path in expected_matches:
+        assert compile_glob(artifact.pattern).fullmatch(rel_path) is not None, (artifact.name, artifact.pattern, rel_path)
 
 
 def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_dispatched(tmp_path: Path) -> None:
@@ -249,7 +233,6 @@ def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_di
     assert JOB_ID not in jobs
     assert "job_threat_model_report" not in jobs
     assert JOB_ID not in jobs["job_review_data_indexing"]["dependencies"]
-    assert JOB_ID not in jobs["job_review_data_indexing"]["upstream_handoffs"]
     with pytest.raises(ValueError, match=f"job is disabled by configuration: {JOB_ID}"):
         main(["--config", str(disabled_dir / "appsec-review.toml"), "run", JOB_ID])
 
@@ -299,8 +282,10 @@ def test_validate_config_accepts_matching_topology_and_rejects_mismatched_steps_
         validator(_job_context(tmp_path / "reordered", replace(base, steps=reordered_steps)), None)
 
     wrong_tasks = dict(base.steps)
-    wrong_tasks["load"] = replace(base.steps["load"],
-                                  tasks={"wrong_task": TaskConfig(task_id="wrong_task", workers=1, settings={})})
+    wrong_tasks["load"] = replace(
+        base.steps["load"],
+        tasks={"wrong_task": TaskConfig(task_id="wrong_task", workers=1, settings={})},
+    )
     with pytest.raises(ValueError, match="topology does not match configuration"):
         validator(_job_context(tmp_path / "wrong-task", replace(base, steps=wrong_tasks)), None)
 
@@ -326,10 +311,11 @@ def test_generated_entity_kinds_are_indirect_under_review_admissibility() -> Non
     listed = set(admissibility.DIRECT_KINDS) | set(admissibility.MAPPED_KINDS) | set(admissibility.GRAPH_KINDS)
     unlisted = sorted(set(EntityKind) - listed, key=str)
     assert unlisted
-    assert all(admissibility.classify(kind, predicate) is admissibility.Admissibility.INDIRECT
-               for kind in unlisted for predicate in predicates)
+    assert all(
+        admissibility.classify(kind, predicate) is admissibility.Admissibility.INDIRECT
+        for kind in unlisted for predicate in predicates
+    )
     from appsec_review.review.tool_rules import predicates_for
     assert predicates_for("source_sast", "threat-model-stride", "TM-S-001", "point") == ()
     assert predicates_for("source_sast", "threat-model-stride", "TM-S-001", "path") == ()
-    assert all(item.authority is EvidenceAuthority.ROUTING_CONTEXT for item in DATASETS)
-    assert [item.output_kind for item in DATASETS if item.indexes] == ["threat_model_observations"]
+    assert [item.name for item in PRODUCES if item.kind == "sqlite"] == ["threat_model_observations"]

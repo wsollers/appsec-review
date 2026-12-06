@@ -6,11 +6,11 @@ import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
+from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.job_language_build.native import _row
-from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, COMPILE_DATABASE_SCHEMA
-from appsec_review.jobs.job_poc_generation.datasets import CONTRACT as POC_CONTRACT
+from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, COMPILE_DATABASE_SCHEMA, MissingBuild
 from appsec_review.jobs.job_remediation_planning import build_job
-from appsec_review.runtime.inputs import input_read_scope
+from appsec_review.runtime.artifacts import unlink_job_current_symlinks
 from appsec_review.storage import atomic_json
 from tests import remediation_support as support
 from tests.handoff_fixture import write_fixture_handoff
@@ -41,18 +41,25 @@ def _publish_build(env):
         }],
     })
     path = env.root / "data" / "jobs" / BUILD / "attempts" / "attempt_0001" / "handoff.json"
-    write_fixture_handoff(env.root, path, {
-        "job_id": BUILD, "outputs": {"acceptance.publish_handoff": {"artifact": receipt_set}},
+    reference = write_fixture_handoff(env.root, path, {
+        "job_id": BUILD,
+        "attempt_id": "attempt_0001",
+        "outputs": {"acceptance.publish_handoff": {"artifact": receipt_set}},
     })
-    reference = artifact_ref(env.root, path)
-    atomic_json(path.parents[2] / "latest.json",
-                {"handoff_path": reference["path"], "handoff_sha256": reference["sha256"]})
     return reference, receipt_set
 
 
-def _context(env, job, pins=None):
-    return replace(_ctx(env.root, support.planning_settings()),
-                   contract=job.contract, upstream_handoffs=pins or {})
+def _context(env, job):
+    attempt = env.root / "jobs" / job.job_id / "default" / "attempt_0001"
+    attempt.mkdir(parents=True, exist_ok=True)
+    return replace(
+        _ctx(env.root, support.planning_settings()),
+        attempt_id="attempt_0001",
+        attempt_root=attempt,
+        metadata_root=attempt,
+        produces=job.produces,
+        consumes=job.consumes,
+    )
 
 
 def _published(env, result):
@@ -70,12 +77,12 @@ def test_optional_build_without_admitted_pin_publishes_gap_not_contract_violatio
     env = _seed_planning(tmp_path, monkeypatch, candidate_count=1)
     if available:
         _publish_build(env)
+        unlink_job_current_symlinks(env.root, BUILD)
+        (env.root / "data" / "jobs" / BUILD / "latest.json").unlink(missing_ok=True)
     writer = support.Writer()
     job = build_job(infer=writer, core_factory=lambda *_: env.core, repository_root=support.ROOT)
-    with input_read_scope(_context(env, job)) as reads:
-        result = job.execute(reads.context)
+    result = job.execute(_context(env, job))
     published, summary, row = _published(env, result)
-    assert reads.violation is None and reads.document()["reads"] == []
     assert published["terminal_status"] == result["status"] == "COMPLETED_WITH_GAPS"
     assert row["status"] == "manual_design_required"
     assert row["gap_ids"] == [MISSING_BUILD, "remediation_planning:claim-1:manual_design_required"]
@@ -90,12 +97,11 @@ def test_optional_build_without_admitted_pin_publishes_gap_not_contract_violatio
 
 def test_supplied_optional_build_uses_real_verified_source_and_records_read(tmp_path, monkeypatch):
     env = _seed_planning(tmp_path, monkeypatch, candidate_count=1)
-    reference, _ = _publish_build(env)
+    _publish_build(env)
     before = env.src_file.read_bytes()
     writer = support.Writer(retrieve=True)
     job = build_job(infer=writer, core_factory=lambda *_: env.core, repository_root=support.ROOT)
-    with input_read_scope(_context(env, job, {BUILD: reference["sha256"]})) as reads:
-        result = job.execute(reads.context)
+    result = job.execute(_context(env, job))
     published, summary, row = _published(env, result)
     assert published["terminal_status"] == result["status"] == "SUCCEEDED"
     assert row["status"] == "proposal_generated" and summary["gaps"] == row["gap_ids"] == []
@@ -105,54 +111,38 @@ def test_supplied_optional_build_uses_real_verified_source_and_records_read(tmp_
     assert source["text"].encode() == before and source["build"]["build_unit_id"] == "build-unit-fixture"
     assert source["relation_id"] == "evrel-1" and source["entity_id"] == "entity-1"
     assert read_bound_json(env.root, plan["patch"])["files"][0]["before_sha256"] == env.src_sha
-    [observed] = reads.document()["reads"]
-    assert observed["producer"] == BUILD and observed["handoff_sha256"] == reference["sha256"]
-    assert observed["read"] is True and observed["cited"] is None
     assert env.src_file.read_bytes() == before
     assert len(writer.requests) == 2 and writer.requests[1].transcript
 
 
-@pytest.mark.parametrize("defect,message,sticky", [
-    ("undeclared", "undeclared consumption", True),
-    ("foreign", "not an accepted handoff", True),
-    ("handoff-bytes", "changed after it was recorded", True),
-    ("receipt-bytes", "artifact identity changed", False),
-    ("source-bytes", "accepted source bytes changed", False),
+@pytest.mark.parametrize("defect,message", [
+    ("receipt-bytes", "artifact identity changed"),
+    ("bad-schema", "schema is unsupported"),
+    ("source-bytes", "accepted source bytes changed"),
 ])
 def test_optional_does_not_hide_denied_foreign_or_tampered_builds(
-        tmp_path, monkeypatch, defect, message, sticky):
+        tmp_path, monkeypatch, defect, message):
     env = _seed_planning(tmp_path, monkeypatch, candidate_count=1)
-    reference, receipt_set = _publish_build(env)
+    _reference, receipt_set = _publish_build(env)
     writer = support.Writer()
     job = build_job(infer=writer, core_factory=lambda *_: env.core, repository_root=support.ROOT)
-    context = _context(env, job, {BUILD: reference["sha256"]})
-    handoff_path = env.root / reference["path"]
-    if defect == "undeclared":
-        context = replace(context, contract=replace(
-            job.contract, inputs=tuple(item for item in job.contract.inputs if item.producer != BUILD)))
-    elif defect == "foreign":
-        handoff = json.loads(handoff_path.read_text())
-        atomic_json(handoff_path, {**handoff, "run_id": "foreign-run"})
-        reference = artifact_ref(env.root, handoff_path)
-        atomic_json(handoff_path.parents[2] / "latest.json",
-                    {"handoff_path": reference["path"], "handoff_sha256": reference["sha256"]})
-        context = replace(context, upstream_handoffs={BUILD: reference["sha256"]})
-    elif defect == "handoff-bytes":
-        handoff_path.write_bytes(handoff_path.read_bytes() + b"\n")
-    elif defect == "receipt-bytes":
+    context = _context(env, job)
+    if defect == "receipt-bytes":
         path = env.root / receipt_set["path"]
         path.write_bytes(path.read_bytes() + b"\n")
+    elif defect == "bad-schema":
+        path = env.root / receipt_set["path"]
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["schema"] = "wrong/1"
+        atomic_json(path, doc)
+        new_ref = artifact_ref(env.root, path)
+        res_path = env.root / "jobs" / BUILD / "default" / "attempt_0001" / "result.json"
+        res_doc = json.loads(res_path.read_text(encoding="utf-8"))
+        res_doc["outputs"]["acceptance.publish_handoff"]["artifact"] = new_ref
+        atomic_json(res_path, res_doc)
     else:
         env.src_file.write_bytes(b"changed source;\n")
-    result = None
-    if sticky:
-        with pytest.raises(ValueError, match=f"input contract violation:.*{message}"):
-            with input_read_scope(context) as reads:
-                result = job.execute(context)
-        assert reads.violation is not None
-    else:
-        with input_read_scope(context):
-            result = job.execute(context)
+    result = job.execute(context)
     assert result["failed_units"] == ["assess.propose"]
     assert result["skipped_units"] == ["acceptance.publish_handoff"]
     assert message in result["units"]["assess.propose"]["error"]["message"]
@@ -161,18 +151,18 @@ def test_optional_does_not_hide_denied_foreign_or_tampered_builds(
 
 
 def test_required_build_reader_still_records_missing_input_violation(tmp_path):
-    context = replace(_ctx(tmp_path / "run", support.planning_settings()),
-                      contract=POC_CONTRACT)
-    context = replace(context, config=replace(context.config, job_id="job_poc_generation"))
-    with pytest.raises(ValueError, match="input contract violation: accepted job_language_build handoff is required"):
-        with input_read_scope(context):
-            assert AcceptedBuilds(context.run_root).locate(SOURCE).code == "no_native_build"
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ValueError, match="accepted job_language_build handoff is required"):
+        load_accepted_language_build(run_dir)
+    with pytest.raises(MissingBuild):
+        _ = AcceptedBuilds(run_dir).accepted
 
 
 @pytest.mark.parametrize("outcome", ["invalid-output", "timeout", "invalid-patch", "proposal"])
 def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tmp_path, monkeypatch, outcome):
     env = _seed_planning(tmp_path, monkeypatch, candidate_count=1)
-    reference, _ = _publish_build(env)
+    _publish_build(env)
     before = env.src_file.read_bytes()
     relations = [{"relation_id": "evrel-missing", "entity_id": "entity-missing"},
                  {"relation_id": "evrel-1", "entity_id": "entity-1"}]
@@ -197,9 +187,8 @@ def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tm
         return writer(request, timeout_seconds=timeout_seconds)
 
     job = build_job(infer=infer, core_factory=lambda *_: env.core, repository_root=support.ROOT)
-    context = _context(env, job, {BUILD: reference["sha256"]})
-    with input_read_scope(context):
-        result = job.execute(context)
+    context = _context(env, job)
+    result = job.execute(context)
     published, summary, row = _published(env, result)
     assert published["terminal_status"] == result["status"] == "COMPLETED_WITH_GAPS"
     expected_gaps = [SOURCE_GAP]

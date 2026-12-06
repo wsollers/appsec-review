@@ -74,6 +74,7 @@ def test_manifest_run_path_and_shard_tampering_are_rejected(tmp_path):
     core_adapter = OperatorMcpAdapter(runs, RUN_ID)
     core_adapter.call("inspect_run", {})
     shard = next(root.glob("data/indices/source/**/*.sqlite"))
+    shard.chmod(0o644)
     with shard.open("ab") as stream:
         stream.write(b"tampered")
     with pytest.raises(ValueError):

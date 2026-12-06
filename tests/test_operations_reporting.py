@@ -405,24 +405,42 @@ CHILD = "00000000-0000-4000-8000-000000000002"
 
 
 def _published_attempt(root, job, origin, *, attempt="attempt_0001", gap=False):
-    from appsec_review.interchange import ATTEMPT_STATUS_SCHEMA, producer_gap
-    from appsec_review.runtime.repair import PUBLICATION_PROTOCOL
+    from appsec_review.interchange import producer_gap
+    from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, flip_current_symlink
     from appsec_review.storage import atomic_json, file_sha256
-    from tests.handoff_fixture import write_fixture_handoff
 
-    base = root / "data" / "jobs" / job / "attempts" / attempt
+    inst_dir = root / "jobs" / job / "default"
+    attempt_dir = inst_dir / attempt
+    attempt_dir.mkdir(parents=True, exist_ok=True)
     status = "COMPLETED_WITH_GAPS" if gap else "SUCCEEDED"
     gaps = [producer_gap("input_unavailable", "synthetic missing unit")] if gap else []
-    handoff = write_fixture_handoff(root, base / "handoff.json", {
-        "job_id": job, "attempt_id": attempt, "completion_status": status,
-        "outputs": {"scan.collect": {"terminal_status": status, "gaps": gaps}}})
-    atomic_json(base / "status.json", {"schema": ATTEMPT_STATUS_SCHEMA, "run_id": root.name, "job_id": job,
-                "attempt_id": attempt, "status": status, "orchestration": {"system": "dagster", "run_id": origin}})
-    pins = {f"{name}_sha256": file_sha256(base / f"{name}.json") for name in ("handoff", "status", "outcomes")}
-    atomic_json(base / "published.json", {"schema": PUBLICATION_PROTOCOL, "handoff_sha256": pins["handoff_sha256"],
-                                          "status_sha256": pins["status_sha256"]})
-    atomic_json(base.parents[1] / "latest.json", {"schema": "appsec-review/latest-handoff/1", "attempt_id": attempt,
-                "handoff_path": handoff.relative_to(root).as_posix(), "handoff_sha256": pins["handoff_sha256"]})
+    gaps_path = attempt_dir / "gaps.jsonl"
+    if gaps:
+        gaps_path.write_text("".join(json.dumps(g) + "\n" for g in gaps), encoding="utf-8")
+    status_doc = {
+        "schema": INSTANCE_STATUS_SCHEMA,
+        "run_id": root.name,
+        "job_id": job,
+        "instance": "default",
+        "attempt_id": attempt,
+        "terminal_status": status,
+        "gap_count": len(gaps),
+        "started_at": "2026-01-01T00:00:00Z",
+        "completed_at": "2026-01-01T00:00:01Z",
+        "duration_ms": 1000,
+    }
+    if origin is not None:
+        status_doc["orchestration"] = {"system": "dagster", "run_id": origin}
+    status_path = attempt_dir / "status.json"
+    atomic_json(status_path, status_doc)
+    flip_current_symlink(inst_dir, attempt)
+    status_sha = file_sha256(status_path)
+    outcomes_sha = file_sha256(gaps_path) if gaps_path.is_file() else status_sha
+    pins = {
+        "handoff_sha256": status_sha,
+        "status_sha256": status_sha,
+        "outcomes_sha256": outcomes_sha,
+    }
     return {"job_id": job, "attempt_id": attempt, **pins, "report_path": f"private/{job}.md"}
 
 
@@ -511,7 +529,7 @@ def test_verdict_requires_all_three_publication_pins_and_preserves_unknown_origi
     _completion(root, [record], "SUCCEEDED")
     checked = {**record, "verdict": "PASS"}
     if damage == "committed_bytes":
-        (root / "data/jobs/job_fixture/attempts/attempt_0001/outcomes.json").write_text("{}")
+        (root / "jobs/job_fixture/default/attempt_0001/gaps.jsonl").write_text("not-json\n", encoding="utf-8")
     else:
         checked[damage] = "f" * 64
     audit = _audit(tmp_path / "audit.json", root, [checked])
@@ -580,38 +598,20 @@ def test_late_progress_does_not_override_authoritative_resource_outcomes(tmp_pat
 
 
 def test_verdict_accepts_authenticated_outcomes_above_default_json_limit(tmp_path):
+    from appsec_review.interchange import producer_gap
     from appsec_review.observability.monitor_inputs import MAX_JSON_BYTES
     from appsec_review.storage import atomic_json, file_sha256
 
     root = tmp_path / "runs" / "2026-01-01-0004"
-    record = _published_attempt(root, "job_fixture", CHILD)
-    base = root / "data" / "jobs" / "job_fixture" / "attempts" / "attempt_0001"
-    outcomes_path = base / "outcomes.json"
-    outcomes_doc = json.loads(outcomes_path.read_text(encoding="utf-8"))
-    outcomes_doc["units"][0]["padding"] = "x" * (MAX_JSON_BYTES + 65536)
-    atomic_json(outcomes_path, outcomes_doc)
-    assert outcomes_path.stat().st_size > MAX_JSON_BYTES
-    outcomes_sha = file_sha256(outcomes_path)
-    outcomes_size = outcomes_path.stat().st_size
-
-    handoff_path = base / "handoff.json"
-    handoff_doc = json.loads(handoff_path.read_text(encoding="utf-8"))
-    handoff_doc["outcomes"] = {"path": handoff_doc["outcomes"]["path"], "sha256": outcomes_sha, "size_bytes": outcomes_size}
-    for item in handoff_doc["artifacts"]:
-        if item["path"] == handoff_doc["outcomes"]["path"]:
-            item["sha256"] = outcomes_sha
-            item["size_bytes"] = outcomes_size
-    atomic_json(handoff_path, handoff_doc)
-    handoff_sha = file_sha256(handoff_path)
-
-    published_doc = json.loads((base / "published.json").read_text(encoding="utf-8"))
-    published_doc["handoff_sha256"] = handoff_sha
-    atomic_json(base / "published.json", published_doc)
-    latest_doc = json.loads((base.parents[1] / "latest.json").read_text(encoding="utf-8"))
-    latest_doc["handoff_sha256"] = handoff_sha
-    atomic_json(base.parents[1] / "latest.json", latest_doc)
-
-    updated = {**record, "handoff_sha256": handoff_sha, "outcomes_sha256": outcomes_sha}
+    record = _published_attempt(root, "job_fixture", CHILD, gap=True)
+    attempt_dir = root / "jobs" / "job_fixture" / "default" / "attempt_0001"
+    gaps_path = attempt_dir / "gaps.jsonl"
+    big_gap = producer_gap("input_unavailable", "x" * (MAX_JSON_BYTES + 65536))
+    gaps_path.write_text(json.dumps(big_gap) + "\n", encoding="utf-8")
+    assert gaps_path.stat().st_size > MAX_JSON_BYTES
+    outcomes_sha = file_sha256(gaps_path)
+    status_sha = file_sha256(attempt_dir / "status.json")
+    updated = {**record, "handoff_sha256": status_sha, "status_sha256": status_sha, "outcomes_sha256": outcomes_sha}
     _completion(root, [updated], "SUCCEEDED")
     audit = _audit(tmp_path / "large-audit.json", root, [{**updated, "verdict": "PASS"}])
     evidence = OperatorFollower(root).snapshot(

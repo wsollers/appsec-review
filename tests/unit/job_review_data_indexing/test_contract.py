@@ -1,4 +1,4 @@
-"""Contract, dataset, configuration, and topology parity unit tests for job_review_data_indexing."""
+"""Contract, artifact, configuration, and topology parity unit tests for job_review_data_indexing."""
 
 from __future__ import annotations
 
@@ -10,16 +10,29 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs import job_review_data_indexing as package
-from appsec_review.jobs.job_review_data_indexing import datasets as datasets_module
+from appsec_review.jobs.artifacts import (
+    ACCEPTED_INPUT_SUMMARY,
+    COVERAGE_MATRICES,
+    CROSS_DOMAIN_LINKS,
+    DATASET_AUDIT_REPORT,
+    DATASET_INVENTORY,
+    DERIVED_CHECKPOINTS,
+    FTS_IMAGE_VALIDATION,
+    PRECOMPUTED_PRODUCTS,
+    REVIEW_INDEX_MANIFEST,
+)
 from appsec_review.jobs.job_review_data_indexing import job as job_module
-from appsec_review.jobs.job_review_data_indexing.datasets import CONTRACT, CONSUMES, DATASETS
 from appsec_review.jobs.job_review_data_indexing.job import (
+    CONSUMES,
     FOLLOW_UP_STATUS,
     GRAPH_DEPENDENT,
     GRAPH_FOLLOW_UP,
+    INDEX_MANIFEST,
     INVENTORY_RULE,
     JOB_ID,
+    PRODUCES,
     PRODUCT_SETS,
+    SCHEDULE_AFTER,
     SCHEMA,
     TOPOLOGY,
     _validate,
@@ -27,8 +40,7 @@ from appsec_review.jobs.job_review_data_indexing.job import (
     downstream_jobs,
     registry_providers,
 )
-from appsec_review.runtime.contracts import DispatchClass, EvidenceAuthority, InputChannel, TargetAccess
-from appsec_review.runtime.inputs import feed_input_identity
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 
 
@@ -60,19 +72,31 @@ def test_datasets_and_contract_match_registry_and_central_configuration() -> Non
     assert built.job_id == JOB_ID
     assert built.schema_identity == SCHEMA == "appsec-review/review-data-indexing/1"
     assert INVENTORY_RULE == "appsec-review/dataset-inventory-index/2"
-    assert built.datasets == DATASETS
-    assert built.contract == CONTRACT
-    assert built.consumes == CONSUMES == CONTRACT.consumes
-    assert built.external_input_identity is feed_input_identity
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.CHECKOUT
-    assert CONTRACT.always_execute is False
-    assert CONTRACT.propagate_handoff is True
-    assert "job_threat_model_generation" in CONTRACT.schedule_after
-    assert "job_owasp_control_assessment" in CONTRACT.schedule_after
+    assert INDEX_MANIFEST == REVIEW_INDEX_MANIFEST
+    assert built.produces == PRODUCES == (
+        ACCEPTED_INPUT_SUMMARY,
+        CROSS_DOMAIN_LINKS,
+        PRECOMPUTED_PRODUCTS,
+        DERIVED_CHECKPOINTS,
+        FTS_IMAGE_VALIDATION,
+        DATASET_AUDIT_REPORT,
+        COVERAGE_MATRICES,
+        DATASET_INVENTORY,
+        REVIEW_INDEX_MANIFEST,
+    )
+    assert built.consumes == CONSUMES
+    assert built.schedule_after == SCHEDULE_AFTER
+    assert built.dispatch is DispatchClass.REVIEW_GRAPH
+    assert built.target_access is TargetAccess.CHECKOUT
+    assert built.always_execute is False
+    assert built.propagate_handoff is True
+    assert "job_threat_model_generation" in built.schedule_after
+    assert "job_owasp_control_assessment" in built.schedule_after
+    assert "job_sanitizer_build" in built.upstream_jobs
+    assert "job_codeql_analysis" in built.upstream_jobs
 
-    kinds = {item.output_kind: item for item in DATASETS}
-    assert set(kinds) == {
+    by_name = {item.name: item for item in PRODUCES}
+    assert set(by_name) == {
         "accepted_input_summary",
         "cross_domain_links",
         "precomputed_products",
@@ -81,27 +105,13 @@ def test_datasets_and_contract_match_registry_and_central_configuration() -> Non
         "dataset_audit_report",
         "coverage_matrices",
         "dataset_inventory",
+        "index_manifest",
     }
-    assert kinds["dataset_inventory"].required is True
-    assert kinds["dataset_inventory"].disposition == "indexed"
-    assert kinds["cross_domain_links"].disposition == "indexed"
-    assert kinds["precomputed_products"].disposition == "indexed"
-    for artifact_kind in (
-        "accepted_input_summary",
-        "derived_checkpoints",
-        "fts_image_validation",
-        "dataset_audit_report",
-        "coverage_matrices",
-    ):
-        assert kinds[artifact_kind].disposition == "artifact_only"
-        assert kinds[artifact_kind].reason
-
-    external = [req for req in CONTRACT.inputs if req.channel is InputChannel.EXTERNAL]
-    assert len(external) == 1
-    assert external[0].producer == "job_third_party_data_sync"
-    assert external[0].output_kind == "feed_snapshot"
-    assert external[0].authority is EvidenceAuthority.REFERENCE
-    assert datasets_module.CONSUMES == CONSUMES
+    assert by_name["index_manifest"].optional is False
+    assert by_name["dataset_inventory"].kind == "sqlite"
+    assert by_name["cross_domain_links"].kind == "sqlite"
+    assert by_name["precomputed_products"].kind == "sqlite"
+    assert by_name["index_manifest"].kind == "json"
 
     unit_ids = tuple(unit.unit_id for unit in built.units)
     assert unit_ids == (
@@ -118,9 +128,10 @@ def test_datasets_and_contract_match_registry_and_central_configuration() -> Non
 def test_registry_providers_and_follow_up_constants() -> None:
     job_ids, declarations, consumes = registry_providers()
     registry = builtin_registry()
+    built = registry.build(JOB_ID)
     assert job_ids == registry.job_ids()
-    assert JOB_ID in declarations and declarations[JOB_ID] == DATASETS
-    assert consumes[JOB_ID] == CONSUMES
+    assert JOB_ID in declarations and declarations[JOB_ID] == PRODUCES
+    assert consumes[JOB_ID] == tuple(sorted(built.consumed_jobs))
     assert FOLLOW_UP_STATUS == "pending_follow_up"
     assert GRAPH_DEPENDENT == frozenset({"hotspot_context", "review_package"})
     assert len(GRAPH_FOLLOW_UP) == 6

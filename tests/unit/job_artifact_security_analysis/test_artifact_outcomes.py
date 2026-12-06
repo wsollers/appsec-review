@@ -124,11 +124,12 @@ def _context(root, artifacts, *, attempt="attempt_0001", releases=True, capabili
              producer_gaps=(), settings=None):
     ctx, _ = _unit_context(root, unit_id="analyze." + capability, attempt_id=attempt,
                            declared_releases=releases, settings_override=settings)
-    if "resolved_config_sha256" not in json.loads((ctx.job.attempt_root / "claim.json").read_text()):
+    if not (ctx.job.attempt_root / "status.json").is_file():
         write_fixture_handoff(root, ctx.job.attempt_root / "handoff.json", {
             "job_id": "job_artifact_security_analysis", "attempt_id": attempt,
             "source_fingerprint": ctx.job.source_fingerprint, "outputs": {}})
-        (ctx.job.attempt_root / "result.json").unlink()
+        if (ctx.job.attempt_root / "result.json").is_file():
+            (ctx.job.attempt_root / "result.json").unlink()
     for artifact in artifacts:
         artifact["canonical_identity"] = canonical_artifact_identity(
             ctx.job.source_fingerprint, artifact["build_unit_id"], artifact).value
@@ -391,7 +392,9 @@ def test_nonreusable_results_and_indexes_bind_current_content_without_mutation(t
     scan2 = second["analyze.blint"]["observations"][0]
     assert scan1["fingerprint"] == scan2["fingerprint"] and not scan2["reused"]
     assert original == {path: (root / path).read_bytes() for path in original}
-    assert first["index.observations"]["index_manifest"] != second["index.observations"]["index_manifest"]
+    assert first["index.observations"]["index_identity"] != second["index.observations"]["index_identity"]
+    if change != "same-attempt":
+        assert first["index.observations"]["index_manifest"] != second["index.observations"]["index_manifest"]
     findings = [row for row in _entities(root, second) if row.get("record_kind") == "finding"]
     assert len(findings) == second["acceptance.publish_handoff"]["finding_count"] == len(current)
     assert [row["rule_id"] for row in findings] == [row["id"] for row in current]
@@ -408,13 +411,16 @@ def test_fresh_attempt_reruns_scanner_without_checkpoint_files_and_claims_all_ou
     assert first["reused"] is False
     assert not (root / "data/artifact-security/checkpoints").exists()
     assert not (root / "data/artifact-security/attempts").exists()
-    from appsec_review.jobs.job_artifact_security_analysis.datasets import DATASETS
-    for path in sorted((root / "data/artifact-security").rglob("*.json")):
-        relative = path.relative_to(root).as_posix()
-        owners = [declaration for declaration in DATASETS
-                  if any(fnmatch(relative, pattern) for pattern in declaration.artifacts)]
-        assert len(owners) == 1
-        assert owners[0].output_kind == "artifact_security_results"
+    from appsec_review.jobs.job_artifact_security_analysis.job import (
+        ARTIFACT_SECURITY_RESULTS,
+        PRODUCES,
+    )
+    assert ARTIFACT_SECURITY_RESULTS in PRODUCES
+    results_dir = ctx.job.attempt_root / "out" / ARTIFACT_SECURITY_RESULTS.name
+    result_files = sorted(results_dir.rglob("*.json"))
+    assert result_files
+    for path in result_files:
+        assert fnmatch(path.name, ARTIFACT_SECURITY_RESULTS.pattern)
     ctx2, next_outputs = _context(root, [artifact], attempt="attempt_0002")
     _run(ctx2, next_outputs, "blint", _scanner(ctx2, [
         {"id": "CHECK_PIE", "filename": "binary", "severity": "high"}]))
@@ -436,7 +442,7 @@ def test_second_attempt_reindexes_changed_coverage_in_isolated_shard(tmp_path):
     assert second["analyze.blint"]["observations"][0]["reused"] is False
     assert first["index.observations"]["index_manifest"] != second["index.observations"]["index_manifest"]
     path = root / second["index.observations"]["index_identity"]["relative_path"]
-    assert "attempts/job_artifact_security_analysis/attempt_0002/" in path.relative_to(root).as_posix()
+    assert "jobs/job_artifact_security_analysis/default/attempt_0002/out/artifact_security_observations/" in path.relative_to(root).as_posix()
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT status FROM coverage").fetchall() == [("partial",)]
     assert "upstream incomplete" in second["acceptance.publish_handoff"]["gaps"]

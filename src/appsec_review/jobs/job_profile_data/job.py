@@ -6,11 +6,9 @@ probability, and this producer never executes the target or invokes a profile co
 
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections.abc import Mapping, Sequence
 import codecs
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import os
@@ -19,20 +17,64 @@ import re
 import stat
 from typing import Any
 
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import (
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    BUILD_ACTIONS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    PROFILE_DATA,
+    PROFILE_DATA_HANDOFF,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+)
 from appsec_review.jobs.engineering_contracts import PROFILE_DATA_HANDOFF_SCHEMA
 from appsec_review.jobs.job_artifact_indexing import load_accepted_artifact_index
 from appsec_review.jobs.job_language_build import load_accepted_language_build
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, index_fingerprint,
     write_manifest,
 )
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import canonical_json
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.shared import safe_path
 
-from .datasets import CONTRACT, DATASETS
 from .parsers import ProfileDocument, parse_profile
+
+PRODUCES = (PROFILE_DATA, PROFILE_DATA_HANDOFF)
+
+CONSUMES = (
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+)
 
 
 TOPOLOGY = {
@@ -71,7 +113,10 @@ class ProfileBounds:
 
 
 def _verified_run_path(run_root: Path, identity: Mapping[str, Any], label: str) -> tuple[Path, str]:
-    candidate = run_root / str(identity.get("path", ""))
+    try:
+        candidate = safe_path(run_root, str(identity.get("path", "")))
+    except ValueError as exc:
+        raise ProfileIntegrityError(f"{label} is unavailable, a symlink, or outside the run") from exc
     if candidate.is_symlink():
         raise ProfileIntegrityError(f"{label} is unavailable, a symlink, or outside the run")
     path = candidate.resolve()
@@ -90,34 +135,56 @@ def _safe_file(run_root: Path, identity: Mapping[str, Any], label: str) -> Path:
     return path
 
 
-def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Mapping[str, Any], str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    try:
-        return accepted_upstream(run_root, job_id).as_tuple()
-    except ValueError as exc:
-        raise ProfileIntegrityError(f"accepted {job_id} handoff is required: {exc}") from exc
+def _has_language_build(run_root: Path) -> bool:
+    return (
+        accepted_handoff(run_root, "job_language_build") is not None
+        or bool(resolve_artifact_inputs(run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True)))
+    )
+
+
+def _has_artifact_indexing(run_root: Path) -> bool:
+    return (
+        accepted_handoff(run_root, "job_artifact_indexing") is not None
+        or bool(resolve_artifact_inputs(run_root, replace(ARTIFACT_INDEX_SUMMARY, optional=True)))
+    )
 
 
 def _load_catalog_identity(run_root: Path) -> tuple[str, str | None, Mapping[str, Any] | None]:
-    handoff, handoff_sha = _accepted_handoff(run_root, "job_target_catalog")
-    published = handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
-    identity = published.get("artifact") if isinstance(published, Mapping) else None
-    if not isinstance(identity, Mapping) or not any(
-            item.get("path") == identity.get("path") and item.get("sha256") == identity.get("sha256")
-            for item in handoff.get("artifacts", ()) if isinstance(item, Mapping)):
-        raise ProfileIntegrityError("target catalog publication is not bound to its handoff")
-    catalog = json.loads(_safe_file(run_root, identity, "target catalog").read_text(encoding="utf-8"))
-    if catalog.get("schema") != "appsec-review/target-catalog/1":
-        raise ProfileIntegrityError("target catalog schema is unsupported")
-    raw_manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
-    catalog_manifest = (
-        raw_manifest if isinstance(raw_manifest, Mapping) and any(
-            item.get("path") == raw_manifest.get("path") and item.get("sha256") == raw_manifest.get("sha256")
-            for item in handoff.get("artifacts", ()) if isinstance(item, Mapping))
-        else None
+    try:
+        catalog_data = load_accepted_catalog(run_root)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ProfileIntegrityError(f"accepted job_target_catalog output is invalid: {exc}") from exc
+    catalog_manifest: Mapping[str, Any] | None = None
+    pointer = accepted_handoff(run_root, "job_target_catalog")
+    if pointer is not None:
+        published = pointer.handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {})
+        raw_manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
+        if isinstance(raw_manifest, Mapping) and (
+            not pointer.handoff.get("artifacts")
+            or any(
+                item.get("path") == raw_manifest.get("path") and item.get("sha256") == raw_manifest.get("sha256")
+                for item in pointer.handoff.get("artifacts", ()) if isinstance(item, Mapping)
+            )
+        ):
+            catalog_manifest = raw_manifest
+    if catalog_manifest is None:
+        manifest_entry = next(
+            (item for item in resolve_artifact_inputs(run_root, replace(CATALOG_DOCUMENTS, optional=True))
+             if item.path.name == "index-manifest.json"),
+            None,
+        )
+        if manifest_entry is not None:
+            catalog_manifest = {
+                "path": manifest_entry.path.relative_to(run_root).as_posix(),
+                "sha256": file_sha256(manifest_entry.path),
+                "size_bytes": manifest_entry.path.stat().st_size,
+            }
+    fingerprint = catalog_data.get("source_fingerprint")
+    return (
+        str(catalog_data["catalog_handoff_sha256"]),
+        (str(fingerprint) if fingerprint is not None else None),
+        catalog_manifest,
     )
-    fingerprint = catalog.get("source_fingerprint")
-    return handoff_sha, (str(fingerprint) if fingerprint is not None else None), catalog_manifest
 
 
 def _fallback_upstream_manifest(unit: UnitContext, catalog_manifest: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -327,16 +394,74 @@ def _validate_config(context, _result) -> None:
             raise ValueError(f"profile-data {key} is invalid")
 
 
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_write_json(job_ctx: Any, artifact_spec: Any, filename: str, payload: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_json"):
+        return job_ctx.write_json(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_json
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_json(target, payload)
+    return target
+
+
+def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: bytes, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_bytes"):
+        return job_ctx.write_bytes(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_bytes
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_bytes(target, payload)
+    return target
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
 def build_job() -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
-        from appsec_review.runtime.consume import has_accepted_upstream
         catalog_handoff_sha, catalog_fingerprint, catalog_manifest = _load_catalog_identity(unit.job.run_root)
         if catalog_fingerprint is not None and catalog_fingerprint != unit.job.source_fingerprint:
             raise ProfileIntegrityError("target catalog differs from the accepted target snapshot")
         language = (load_accepted_language_build(unit.job.run_root)
-                    if has_accepted_upstream(unit.job.run_root, "job_language_build") else None)
+                    if _has_language_build(unit.job.run_root) else None)
         artifacts = (load_accepted_artifact_index(unit.job.run_root)
-                     if has_accepted_upstream(unit.job.run_root, "job_artifact_indexing") else None)
+                     if _has_artifact_indexing(unit.job.run_root) else None)
         for value, label in ((language, "language-build"), (artifacts, "artifact-indexing")):
             if value is not None and value.get("source_fingerprint") != unit.job.source_fingerprint:
                 raise ProfileIntegrityError(f"{label} differs from the accepted target snapshot")
@@ -381,7 +506,7 @@ def build_job() -> Job:
                 parser_identity=PARSER_IDENTITY, normalizer_identity=NORMALIZER_IDENTITY,
                 mapping_identity=MAPPING_IDENTITY, upstream_manifests=(str(upstream_identity["sha256"]),))
             shard_id = f"profile-data-{value['build_unit_id']}"
-            path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id / f"{fingerprint}.sqlite"
+            path = _job_open_sqlite(unit.job, PROFILE_DATA, f"{fingerprint}.sqlite")
             if path.exists():
                 sha = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                                    target_snapshot=unit.job.source_fingerprint, shard_id=shard_id).attest_existing()
@@ -406,9 +531,9 @@ def build_job() -> Job:
                 {"job": "job_profile_data", "unit": unit.unit_id, "parser_identity": PARSER_IDENTITY,
                  "normalizer_identity": NORMALIZER_IDENTITY, "mapping_identity": MAPPING_IDENTITY,
                  "semantics": SEMANTICS}, tuple(value["gaps"]), shard_id))
-        manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / f"profile-data-{unit.job.attempt_id}.json"
-        write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                       target_root=unit.job.target_root or unit.job.repository_root,
+        manifest_path = _job_output_file(unit.job, PROFILE_DATA_HANDOFF, "index-manifest.json")
+        write_manifest(manifest_path, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+                       target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(),
                        indexes=(*existing, *current), upstream_manifests=(upstream_identity,))
         load_verified_manifest(unit.job.run_root, manifest_path, file_sha256(manifest_path))
         gaps = list(dict.fromkeys([*loaded.get("gaps", ()), *normalized["gaps"]]))
@@ -427,8 +552,10 @@ def build_job() -> Job:
                     "mapping_identity": MAPPING_IDENTITY, "semantics": SEMANTICS,
                     "interpretation": normalized["interpretation"], "build_units": normalized["units"],
                     "gaps": gaps, "index_manifest": indexed["index_manifest"]}
-        path = unit.job.attempt_root / "artifacts" / "profile-data" / "accepted-profile-data.json"
-        artifact = _artifact(unit, path, document)
+        path = _job_write_json(unit.job, PROFILE_DATA_HANDOFF, "accepted-profile-data.json", document)
+        artifact = _artifact(unit, path)
+        for gap in gaps:
+            _job_record_gap(unit.job, {"code": "profile_data_gap", "message": str(gap)}, unit_id=unit.unit_id)
         return {"schema": PROFILE_DATA_HANDOFF_SCHEMA, "artifact": artifact,
                 "index_manifest": indexed["index_manifest"], "item_count": sum(
                     len(value["rows"]) for value in normalized["units"]), "gaps": gaps,
@@ -446,25 +573,44 @@ def build_job() -> Job:
     return Job("job_profile_data", "profile_data", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=PROFILE_DATA_HANDOFF_SCHEMA,
                implementation_identity=implementation, validation_identity=implementation,
-               units=units, datasets=DATASETS, contract=CONTRACT)
+               units=units, produces=PRODUCES,
+        strict_gaps=False, consumes=CONSUMES,
+               target_access=TargetAccess.CHECKOUT,
+               schedule_after=("job_artifact_indexing",))
 
 
 def load_accepted_profile_data(run_root: Path) -> Mapping[str, Any]:
     """Load and integrity-check the accepted profile document and its immutable index manifest."""
-    handoff, handoff_sha = _accepted_handoff(Path(run_root), "job_profile_data")
-    published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
-    identity = published.get("artifact") if isinstance(published, Mapping) else None
-    manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
-    if not isinstance(identity, Mapping) or not isinstance(manifest, Mapping):
-        raise ProfileIntegrityError("profile-data publication is unavailable")
-    artifacts = handoff.get("artifacts", ())
-    for expected in (identity, manifest):
-        if not any(item.get("path") == expected.get("path") and item.get("sha256") == expected.get("sha256")
-                   for item in artifacts if isinstance(item, Mapping)):
-            raise ProfileIntegrityError("profile-data publication is not bound to its handoff")
-    document = json.loads(_safe_file(Path(run_root), identity, "profile-data handoff").read_text(encoding="utf-8"))
+    root = Path(run_root)
+    summary_inputs = [
+        item for item in resolve_artifact_inputs(root, replace(PROFILE_DATA_HANDOFF, optional=True))
+        if item.path.name != "index-manifest.json"
+    ]
+    if summary_inputs:
+        summary_path = summary_inputs[-1].path
+        handoff_sha = file_sha256(summary_path)
+        document = json.loads(summary_path.read_text(encoding="utf-8"))
+        manifest = document.get("index_manifest")
+        if not isinstance(manifest, Mapping):
+            raise ProfileIntegrityError("profile-data publication is unavailable")
+    else:
+        pointer = accepted_handoff(root, "job_profile_data")
+        if pointer is None:
+            raise ProfileIntegrityError("accepted job_profile_data handoff is required")
+        handoff, handoff_sha = pointer.handoff, pointer.sha256
+        published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
+        identity = published.get("artifact") if isinstance(published, Mapping) else None
+        manifest = published.get("index_manifest") if isinstance(published, Mapping) else None
+        if not isinstance(identity, Mapping) or not isinstance(manifest, Mapping):
+            raise ProfileIntegrityError("profile-data publication is unavailable")
+        artifacts = handoff.get("artifacts", ())
+        for expected in (identity, manifest):
+            if not any(item.get("path") == expected.get("path") and item.get("sha256") == expected.get("sha256")
+                       for item in artifacts if isinstance(item, Mapping)):
+                raise ProfileIntegrityError("profile-data publication is not bound to its handoff")
+        document = json.loads(_safe_file(root, identity, "profile-data handoff").read_text(encoding="utf-8"))
     if document.get("schema") != PROFILE_DATA_HANDOFF_SCHEMA or document.get("semantics") != SEMANTICS:
         raise ProfileIntegrityError("profile-data handoff schema or semantics is unsupported")
-    load_verified_manifest(Path(run_root), _safe_file(Path(run_root), manifest, "profile-data manifest"),
+    load_verified_manifest(root, _safe_file(root, manifest, "profile-data manifest"),
                            str(manifest["sha256"]))
     return {**document, "handoff_sha256": handoff_sha}

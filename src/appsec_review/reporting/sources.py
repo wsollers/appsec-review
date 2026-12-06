@@ -15,6 +15,7 @@ from typing import Any, Iterator, Mapping
 
 MAX_JSON_BYTES = 64 * 1024 * 1024
 JOB = "job_inference_security_review"
+PACKAGE_ASSEMBLY_JOB = "job_review_package_assembly"
 _CELL_ID = re.compile(rb'"cell_id"\s*:\s*"(cell-[0-9a-f]{16,128})"')
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 
@@ -81,6 +82,22 @@ class RunReader:
             self.gap(f"{name}: {self.rel(path)} is unreadable ({type(exc).__name__})")
         return None
 
+    def _job_attempt_dirs(self, job_id: str) -> list[Path]:
+        from appsec_review.runtime.artifacts import completed_instances
+
+        completed = [attempt_dir for _, attempt_dir, _ in completed_instances(self.run_dir, job_id)]
+        if completed:
+            return completed
+        job_root = self.run_dir / "jobs" / job_id
+        if not job_root.is_dir():
+            return []
+        latest_per_instance: list[Path] = []
+        for inst_dir in sorted(p for p in job_root.iterdir() if p.is_dir() and not p.is_symlink()):
+            attempts = sorted(p for p in inst_dir.glob("attempt_*") if p.is_dir() and not p.is_symlink())
+            if attempts:
+                latest_per_instance.append(attempts[-1])
+        return latest_per_instance
+
     def first_json(self, patterns: tuple[str, ...], name: str) -> tuple[Path, Any] | None:
         for pattern in patterns:
             found = sorted(self.run_dir.glob(pattern))
@@ -94,6 +111,13 @@ class RunReader:
     # -- final report and publication handoffs -------------------------------------------------
 
     def final_report(self) -> tuple[Path, dict[str, Any]] | None:
+        for attempt_dir in reversed(self._job_attempt_dirs("job_final_report_publication")):
+            direct = attempt_dir / "out" / "final_report" / "final-report.json"
+            candidates = [direct] if direct.is_file() else sorted(attempt_dir.glob("**/final-report.json"))
+            if candidates:
+                path = candidates[-1]
+                value = self.read_json(path, "final report")
+                return (path, value) if isinstance(value, dict) else None
         found = self.first_json(("data/jobs/job_final_report_publication/attempts/*/steps/report/tasks/assemble/final-report.json",
                                  "data/jobs/job_final_report_publication/**/final-report.json"), "final report")
         if found is None or not isinstance(found[1], dict):
@@ -101,6 +125,14 @@ class RunReader:
         return found[0], found[1]
 
     def handoff(self, job_id: str) -> dict[str, Any] | None:
+        from appsec_review.indexing.store import accepted_handoff
+
+        try:
+            accepted = accepted_handoff(self.run_dir, job_id)
+        except ValueError:
+            accepted = None
+        if accepted is not None:
+            return dict(accepted.handoff)
         found = sorted(self.run_dir.glob(f"data/jobs/{job_id}/attempts/*/handoff.json"))
         if not found:
             self.gap(f"{job_id} handoff: not found")
@@ -112,7 +144,19 @@ class RunReader:
 
     def ledger(self) -> Ledger:
         ledger = Ledger()
-        shards = sorted(self.run_dir.glob(f"data/jobs/{JOB}/attempts/*/steps/*/tasks/*/ledger.jsonl"))
+        shards: list[Path] = []
+        seen_shards: set[Path] = set()
+        for attempt_dir in self._job_attempt_dirs(JOB):
+            found_ledgers = sorted(attempt_dir.glob("**/ledger.jsonl"))
+            if not found_ledgers:
+                found_ledgers = sorted(attempt_dir.glob("**/claim-ledger.jsonl"))
+            for shard in found_ledgers:
+                resolved = shard.resolve()
+                if resolved not in seen_shards:
+                    seen_shards.add(resolved)
+                    shards.append(shard)
+        if not shards:
+            shards = sorted(self.run_dir.glob(f"data/jobs/{JOB}/attempts/*/steps/*/tasks/*/ledger.jsonl"))
         if not shards:
             self.gap("review ledger: no ledger shard found")
             return ledger
@@ -152,6 +196,13 @@ class RunReader:
         return self.read_json(path, "cell receipt")
 
     def cells_dir(self) -> Path:
+        for attempt_dir in reversed(self._job_attempt_dirs(JOB)):
+            direct = attempt_dir / "cells"
+            if direct.is_dir():
+                return direct
+            nested = sorted(p for p in attempt_dir.glob("**/cells") if p.is_dir())
+            if nested:
+                return nested[-1]
         accepted_ptr = self.data / "jobs" / JOB / "accepted.json"
         if accepted_ptr.is_file():
             try:
@@ -189,14 +240,37 @@ class RunReader:
 
     # -- model recordings ----------------------------------------------------------------------
 
+    def recording_files(self) -> list[Path]:
+        files: list[Path] = []
+        seen: set[Path] = set()
+        dirs: list[Path] = []
+        for attempt_dir in self._job_attempt_dirs(JOB):
+            dirs.append(attempt_dir / "out" / "inference_recordings")
+            dirs.append(attempt_dir / "inference-recordings")
+        dirs.append(self.data / "inference-recordings" / JOB)
+        for directory in dirs:
+            if directory.is_dir():
+                for path in sorted(directory.glob("*.json")):
+                    resolved = path.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        files.append(path)
+        return files
+
     def recording_index(self) -> dict[str, list[Path]]:
         """cell id -> recording files, found by a bounded prefix scan instead of a full parse."""
-        directory = self.data / "inference-recordings" / JOB
+        legacy_dir = self.data / "inference-recordings" / JOB
+        immutable_dirs = [
+            d
+            for attempt_dir in self._job_attempt_dirs(JOB)
+            for d in (attempt_dir / "out" / "inference_recordings", attempt_dir / "inference-recordings")
+            if d.is_dir()
+        ]
         index: dict[str, list[Path]] = {}
-        if not directory.is_dir():
-            self.gap(f"model recordings: {self.rel(directory)} is missing")
+        if not legacy_dir.is_dir() and not immutable_dirs:
+            self.gap(f"model recordings: {self.rel(legacy_dir)} is missing")
             return index
-        for path in sorted(directory.glob("*.json")):
+        for path in self.recording_files():
             try:
                 with path.open("rb") as stream:
                     head = stream.read(16384)
@@ -222,6 +296,14 @@ class RunReader:
     def assembled_package(self, package_id: str) -> tuple[Path, dict[str, Any]] | None:
         if not _SAFE_SEGMENT.match(package_id):
             return None
+        for job_id in (PACKAGE_ASSEMBLY_JOB, JOB):
+            for attempt_dir in self._job_attempt_dirs(job_id):
+                direct = attempt_dir / "out" / "assembled_review_packages" / "packages" / f"{package_id}.json"
+                candidates = [direct] if direct.is_file() else sorted(attempt_dir.glob(f"**/packages/{package_id}.json"))
+                for path in candidates:
+                    value = self.read_json(path, f"assembled package {package_id[:24]}")
+                    if isinstance(value, dict):
+                        return path, value
         for path in sorted(self.data.glob(f"jobs/{JOB}/attempts/*/steps/packages/tasks/*/assembly/packages/{package_id}.json")):
             value = self.read_json(path, f"assembled package {package_id[:24]}")
             if isinstance(value, dict):
@@ -231,6 +313,12 @@ class RunReader:
     def review_package(self, package_id: str) -> tuple[Path, dict[str, Any]] | None:
         if not _SAFE_SEGMENT.match(package_id):
             return None
+        for attempt_dir in self._job_attempt_dirs(JOB):
+            for pattern in (f"out/**/{package_id}.json", f"**/findings/{package_id}.json"):
+                for path in sorted(attempt_dir.glob(pattern)):
+                    value = self.read_json(path, f"review package {package_id[:24]}")
+                    if isinstance(value, dict):
+                        return path, value
         for path in sorted(self.data.glob(f"review-packages/*/{package_id}.json")):
             value = self.read_json(path, f"review package {package_id[:24]}")
             if isinstance(value, dict):

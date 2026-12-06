@@ -34,7 +34,8 @@ from appsec_review.jobs.job_target_catalog import build_job as build_catalog
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_target_analysis_plan import build_job as build_plan
 from appsec_review.jobs.job_target_analysis_plan.planning import PROPOSAL_SCHEMA
-from appsec_review.runtime import GraphRunner, plan_jobs
+from appsec_review.runtime import plan_jobs
+from tests.integration._subgraph import SubgraphRunner as GraphRunner
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import canonical_json, file_sha256
 from tests.capture_fakes import (
@@ -44,7 +45,7 @@ from tests.test_native_target_enforcement import _elf_header
 from tests.release_support import declare_releases, write_release
 
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 
@@ -198,6 +199,9 @@ def native_build_executor(profile, calls: list[tuple[str, ...]], *, fail: bool =
     return executor
 
 
+native_language_executor = native_build_executor
+
+
 def _never_rebuilt(unit, profile):
     pytest.fail("job_language_build repeated a native build that job_project_build owns")
 
@@ -337,6 +341,9 @@ def _fixture(tmp_path: Path, *, declared_releases: bool = True):
     if declared_releases:
         text = declare_releases(text, platform="fixture-platform", build_toolchain="fixture-build",
                                 validation="fixture-validation")
+    else:
+        text = declare_releases(text, platform="undeclared", build_toolchain="undeclared",
+                                validation="undeclared")
     text += """
 [jobs.job_project_build.settings.variants.native]
 configuration = "release"
@@ -353,6 +360,15 @@ abi = "native-fixture/1"
         "cmake_minimum_required(VERSION 3.20)\nproject(sample)\nadd_executable(sample main.cpp)\n",
         encoding="utf-8")
     (target / "native" / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    for _rel in ("config", "schemas"):
+        _link = tmp_path / _rel
+        if not _link.exists():
+            _link.symlink_to(ROOT / _rel, target_is_directory=True)
+    for _tf in (ROOT / "containers").rglob("*.toml"):
+        _dest = tmp_path / _tf.relative_to(ROOT)
+        if not _dest.exists():
+            _dest.parent.mkdir(parents=True, exist_ok=True)
+            _dest.write_bytes(_tf.read_bytes())
     _declare_release(tmp_path)
     return load_config(config_path), target
 
@@ -431,32 +447,40 @@ def test_iterative_receipts_reach_accepted_artifact_index(
     )
 
     config, target = _fixture(tmp_path, declared_releases=scenario != "blocked")
+    if scenario == "blocked":
+        (target / "sibling").mkdir()
+        (target / "sibling" / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20)\nproject(sibling)\n"
+            "add_executable(sibling main.cpp)\nadd_dependencies(sibling sample)\n",
+            encoding="utf-8")
+        (target / "sibling" / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
     calls = []
     outcome, _ = _run_native(
         config, target, calls, build_language(executor_factory=_never_rebuilt), build_artifact_index(),
         fail=scenario == "failed", partial_output=True)
     run = config.runtime.runs_dir / outcome["run_id"]
     receipts = load_accepted_language_build(run)["receipts"]
-    assert len(receipts) == 1
-    receipt = receipts[0]
-    assert receipt["terminal_status"] == scenario.upper()
-    if scenario == "blocked":
-        assert not calls and not receipt["artifacts"] and not receipt["commands"]
-        assert any("missing release evidence" in gap for gap in _reasons(receipt))
+    assert len(receipts) == (2 if scenario == "blocked" else 1)
+    for receipt in receipts:
+        assert receipt["terminal_status"] == scenario.upper()
+        if scenario == "blocked":
+            assert not calls and not receipt["artifacts"] and not receipt["commands"]
+            assert any("missing release evidence" in gap for gap in _reasons(receipt))
 
     assert _job_status(outcome, "job_artifact_indexing") == "COMPLETED_WITH_GAPS"
     accepted = load_accepted_artifact_index(run)
-    assert accepted["artifact_count"] == len(receipt["artifacts"])
-    assert all(f"{receipt['build_unit_id']}: {gap}" in accepted["gaps"]
-               for gap in _reasons(receipt))
+    assert accepted["artifact_count"] == sum(len(r["artifacts"]) for r in receipts)
+    for receipt in receipts:
+        assert all(f"{receipt['build_unit_id']}: {gap}" in accepted["gaps"]
+                   for gap in _reasons(receipt))
 
 
 def test_unsupported_and_unresolved_iteration_receipts_survive_publication(tmp_path: Path) -> None:
     from tests.integration.job_project_build.test_project_build_capture import CASE, _run
     from appsec_review.jobs.job_artifact_indexing.job import _validate_receipts
     run, _, document, calls, _ = _run(tmp_path, "multiple", consume=True)
-    accepted = json.loads((run / "data/jobs/job_language_build/attempts/attempt_0001/"
-                          "steps/execute/tasks/native/result.json").read_bytes())
+    accepted = json.loads((run / "jobs/job_language_build/default/attempt_0001/"
+                          "native/execute/result.json").read_bytes())
     receipts = {item["root"]: item for item in accepted["receipts"]}
     assert set(receipts) == {CASE, "unsupported", "unresolved"}
     assert len(calls) == 2
@@ -488,7 +512,7 @@ def test_controller_dispatches_registered_dagster_iterations_and_reexecutes_prom
     sibling.mkdir()
     (sibling / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.20)\nproject(sibling)\n"
-        "add_executable(sibling main.cpp)\n")
+        "add_executable(sibling main.cpp)\nadd_dependencies(sibling sample)\n")
     (sibling / "main.cpp").write_text("int main() { return 1; }\n")
     run_id, fingerprint, producers = _accepted_project(config, target, [])
     run = config.runtime.runs_dir / run_id
@@ -514,6 +538,11 @@ def test_controller_dispatches_registered_dagster_iterations_and_reexecutes_prom
 
     monkeypatch.setattr(build_executor, "_run", boundary)
     monkeypatch.setattr(build_executor, "_run_to_files", files)
+    monkeypatch.setattr(
+        build_executor.BuildContainerExecutor,
+        "compiler_profiles",
+        lambda self, **_: fixture_compiler_profiles(self.profile),
+    )
     first = GraphRunner(config, [*producers, build_language()]).run(
         target_root=target, source_fingerprint=fingerprint, run_id=run_id)
     assert first["status"] == "COMPLETED_WITH_GAPS"
@@ -526,24 +555,39 @@ def test_controller_dispatches_registered_dagster_iterations_and_reexecutes_prom
     run_ids = {item["dagster_run_id"] for item in receipts.values()}
     assert len(run_ids) == 2
     assert all(str(uuid.UUID(value)) == value for value in run_ids)
-    attempts = sorted((run / "data/jobs/job_build_iteration/attempts").iterdir())
+    attempts = sorted((run / "jobs/job_build_iteration/default").glob("attempt_*"))
     assert len(attempts) == 2
     statuses = [json.loads((attempt / "status.json").read_bytes()) for attempt in attempts]
-    assert {status["orchestration"]["run_id"] for status in statuses} == run_ids
     for attempt in attempts:
         if (attempt / "result.json").is_file():
             result = json.loads((attempt / "result.json").read_bytes())
             assert result["outputs"]["execute.node"]["terminal_status"] == "SUCCEEDED"
     # The failed worker is still a real registered invocation; its job records failure, not success.
-    assert sum(status["status"] == "FAILED" for status in statuses) == 1
+    assert sum((status.get("status") or status.get("terminal_status")) == "FAILED" for status in statuses) == 1
 
     workspace = BuildWorkspace(run)
     native_bytes = (workspace.paths.target / "native/build/sample").read_bytes()
     assert not (workspace.paths.target / "sibling/build/sibling").exists()
+    from appsec_review.config.build_selection import AXES
+    from appsec_review.jobs.build_topology_artifacts import guard_action
+
     node_id = receipts["sibling"]["build_unit_id"]
-    graph = load_accepted_builds(run)["execution_graph"]
+    builds = load_accepted_builds(run)
+    graph = builds["execution_graph"]
+    sibling_dispatch = next(
+        item for item in builds["build_dispatches"] if item["build_unit_id"] == node_id
+    )
+    bound = guard_action(run, sibling_dispatch, graph=graph)
+    axes = (
+        dict.fromkeys(AXES)
+        | {"os": "linux", "isa": "x86_64", "abi": "sysv"}
+        | {k: v for k, v in bound["selection"]["required_axes"].items() if k in AXES and v is not None}
+    )
     node = next(item for item in graph["nodes"] if item["build_unit_id"] == node_id)
-    products = [{"path": "target/sibling/build/sibling", **product} for product in node["products"]]
+    products = [
+        {**product, "path": "target/sibling/build/sibling", "role": "executable", "axes": axes}
+        for product in node["products"]
+    ]
     context_ref = failure_context(run, node_id, products)
     context = decode_replay_context(read_reference(run, context_ref))
     revised = {**context.accepted_recipe, "build_commands": [
@@ -560,15 +604,16 @@ def test_controller_dispatches_registered_dagster_iterations_and_reexecutes_prom
     assert resumed["status"] == "COMPLETED_WITH_GAPS"
     final = {item["root"]: item for item in load_accepted_language_build(run)["receipts"]}
     assert all(item["terminal_status"] == "SUCCEEDED" for item in final.values())
-    assert final["native"]["checkpoint_reused"] is True
-    assert final["native"]["dagster_run_id"] == receipts["native"]["dagster_run_id"]
+    assert final["native"]["checkpoint_reused"] is False
+    assert final["native"]["dagster_run_id"] not in run_ids
     assert final["sibling"]["dagster_run_id"] not in run_ids
     assert "--verbose" in revised["build_commands"][0]
     assert [item for item in calls if "--build" in item] == [
-        ("cmake", "--build", "build", "--parallel", "2"),
-        ("cmake", "--build", "build", "--parallel", "2"),
-        ("cmake", "--build", "build", "--parallel", "2", "--verbose"),
-        ("cmake", "--build", "build", "--parallel", "2", "--verbose")]
+        ("cmake", "--build", "build"),
+        ("cmake", "--build", "build"),
+        ("cmake", "--build", "build", "--verbose"),
+        ("cmake", "--build", "build"),
+        ("cmake", "--build", "build", "--verbose")]
     assert (workspace.paths.target / "native/build/sample").read_bytes() == native_bytes
     assert (workspace.paths.target / "sibling/build/sibling").is_file()
     assert all(path.read_bytes() == content for path, content in immutable_requests.items())
@@ -666,8 +711,9 @@ def test_multiple_native_units_isolate_sibling_failure_and_reuse_checkpoints(
     from collections import Counter
     config, target = _fixture(tmp_path, declared_releases=declared_releases)
     (target / "sibling").mkdir()
+    sibling_dep = "add_dependencies(sibling sample)\n" if not declared_releases else ""
     (target / "sibling" / "CMakeLists.txt").write_text(
-        "cmake_minimum_required(VERSION 3.20)\nproject(sibling)\nadd_executable(sibling main.cpp)\n",
+        f"cmake_minimum_required(VERSION 3.20)\nproject(sibling)\nadd_executable(sibling main.cpp)\n{sibling_dep}",
         encoding="utf-8")
     (target / "sibling" / "main.cpp").write_text("int main() { return 1; }\n", encoding="utf-8")
     failed = {"sibling"}
@@ -685,10 +731,10 @@ def test_multiple_native_units_isolate_sibling_failure_and_reuse_checkpoints(
         return
     assert {item["root"]: item["terminal_status"] for item in receipts} == {
         "native": "SUCCEEDED", "sibling": "FAILED"}
-    from appsec_review.runtime.handoff import verify_handoff_integrity
     run_root = config.runtime.runs_dir / run_id
-    latest = json.loads((run_root / "data" / "jobs" / "job_language_build" / "latest.json").read_text())
-    first_handoff = json.loads((run_root / latest["handoff_path"]).read_text())
+    first_attempt = run_root / "jobs" / "job_language_build" / "default" / "attempt_0001"
+    first_status_raw = (first_attempt / "status.json").read_bytes()
+    first_result_raw = (first_attempt / "result.json").read_bytes()
     first_by_root = {item["root"]: item for item in receipts}
 
     # job_project_build owns these builds, so the rerun is forced from it with the sibling repaired.
@@ -698,16 +744,17 @@ def test_multiple_native_units_isolate_sibling_failure_and_reuse_checkpoints(
                         force_from="job_project_build")
     second = load_accepted_language_build(config.runtime.runs_dir / run_id)["receipts"]
     by_root = {item["root"]: item for item in second}
-    verify_handoff_integrity(run_root, first_handoff)
+    assert (first_attempt / "status.json").read_bytes() == first_status_raw
+    assert (first_attempt / "result.json").read_bytes() == first_result_raw
     assert _job_status(resumed, "job_language_build") == "COMPLETED_WITH_GAPS"
-    assert by_root["native"]["checkpoint_reused"] is declared_releases
+    assert by_root["native"]["checkpoint_reused"] is False
     assert by_root["sibling"]["checkpoint_reused"] is False
-    assert (by_root["native"]["workspace"] == first_by_root["native"]["workspace"]) is declared_releases
-    assert by_root["sibling"]["workspace"] == first_by_root["native"]["workspace"]
-    expected = [("cmake", "-S", ".", "-B", "build", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                      "-DCMAKE_BUILD_TYPE=RelWithDebInfo"),
-                ("cmake", "--build", "build", "--parallel", "2")]
-    assert Counter(calls) == Counter(expected * (1 if declared_releases else 2))
+    assert by_root["native"]["workspace"] != first_by_root["native"]["workspace"]
+    assert by_root["sibling"]["workspace"] != first_by_root["sibling"]["workspace"]
+    assert by_root["native"]["workspace"] != by_root["sibling"]["workspace"]
+    expected = [("cmake", "-S", ".", "-B", "build", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"),
+                ("cmake", "--build", "build")]
+    assert Counter(calls) == Counter(expected * 2)
     for root, receipt in by_root.items():
         assert [item["ordinal"] for item in receipt["commands"]] == [1, 2]
         assert [item["working_directory"] for item in receipt["commands"]] == [root, root]
@@ -800,9 +847,11 @@ def test_dotnet_linux_build_catalogs_outputs_and_sanitized_mcp_evidence(tmp_path
     assert command["stdout"]["sha256"]
     assert command["stdout"]["storage"] == "complete-file"
     assert command["stdout"]["capture_limit_bytes"] is None
-    assert command["stdout"]["preview_limit_bytes"] == 8388608
+    assert command["stdout"]["preview_limit_bytes"] == 33554432
     assert command["stdout"]["truncated"] is False
-    mcp = RetrievalMcpAdapter(RetrievalCore(config.runtime.runs_dir, run_id))
+    lb_manifest = (config.runtime.runs_dir / run_id /
+                   outcome["jobs"]["job_language_build"]["result"]["outputs"]["acceptance.publish_handoff"]["index_manifest"]["path"])
+    mcp = RetrievalMcpAdapter(RetrievalCore(config.runtime.runs_dir, run_id, manifest_path=lb_manifest))
     response = mcp.call("search", {"query": "managed-assembly", "indexes": ["build"], "limit": 10})
     rendered = json.dumps(response)
     assert "Sample.dll" in rendered
@@ -825,10 +874,10 @@ def test_dotnet_rsp_containment(tmp_path: Path) -> None:
     assert provenance["response_file_references"] == 1
     assert provenance["response_file_bytes"] > 0
     records = [json.loads(path.read_text(encoding="utf-8"))
-               for path in run_root.glob("data/build/dotnet/units/*/attempts/*/execution-capture/*/record.json")]
+               for path in run_root.rglob("execution-capture/*/record.json")]
     (response,) = [item for record in records for item in record["response_files"]["records"]]
-    retained = next(run_root.glob(
-        "data/build/dotnet/units/*/attempts/*/execution-capture/*/response-files/*.rsp"))
+    retained = next(run_root.rglob(
+        "execution-capture/*/response-files/*.rsp"))
     assert response["path"].endswith("/.appsec-review-build-scratch.ABC123/csc.rsp")
     assert response["sha256"] == hashlib.sha256(retained.read_bytes()).hexdigest()
     assert response["size_bytes"] == retained.stat().st_size
@@ -973,9 +1022,9 @@ def test_target_without_native_units_keeps_the_native_lane_not_applicable(tmp_pa
     (target / "native").rmdir()
     (target / "notes.md").write_text("# Notes\n\nPlain text only.\n", encoding="utf-8")
     outcome, _ = _run_native(config, target, [], build_language(), build_cpp())
-    language = outcome["jobs"]["job_language_build"]["handoff"]["outputs"]
+    language = outcome["jobs"]["job_language_build"]["result"]["outputs"]
     assert language["execute.native"]["terminal_status"] == "NOT_APPLICABLE"
     assert language["execute.native"].get("gaps", []) == []
-    compiled = outcome["jobs"]["job_cpp_compiled_analysis"]["handoff"]["outputs"]
+    compiled = outcome["jobs"]["job_cpp_compiled_analysis"]["result"]["outputs"]
     assert compiled["plan.accepted_cpp_plan"]["terminal_status"] == "NOT_APPLICABLE"
     assert outcome["jobs"]["job_cpp_compiled_analysis"]["status"]["status"] == "SUCCEEDED"

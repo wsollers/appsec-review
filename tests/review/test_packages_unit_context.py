@@ -254,7 +254,7 @@ def test_cell_request_for_a_hunt_package_is_smaller_and_still_validates(views, t
                            receipts_root=tmp_path / name, validate_final=validate)
         assert outcome.record.status is CellStatus.SUCCEEDED
         [request] = infer.requests
-        assert request.task_input["input"]["view"]["rule"] == "appsec-review/package-view/6"
+        assert request.task_input["input"]["view"]["rule"] == "appsec-review/package-view/7"
         return len(canonical_json(asdict(request)))
 
     smaller, larger = request_size(referenced, "referenced"), request_size(inline, "inline")

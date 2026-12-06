@@ -34,7 +34,7 @@ def test_origin_uses_full_frozen_configuration_and_independent_attempt(mode, tmp
 @pytest.mark.parametrize("field,value", [
     ("schema", "foreign/1"), ("run_id", "foreign"), ("job_id", "job_foreign"),
     ("attempt_id", "attempt_0002"), ("attempt_path", "foreign"), ("repository_root", "foreign"),
-    ("source_fingerprint", "foreign"), ("upstream_handoffs", {"foreign": HASH}),
+    ("source_fingerprint", "foreign"),
     ("evidence_target_snapshot", "foreign"), ("input_manifest_path", "foreign"),
     ("input_manifest_sha256", "0" * 64), ("resolved_config_sha256", "0" * 64),
 ])

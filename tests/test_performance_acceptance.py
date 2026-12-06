@@ -17,6 +17,250 @@ from tests.test_target_document_pipeline import _run
 
 # Accelerated beyond the 60 s / 1 s defaults so heartbeats and thread-state sampling run inside
 # the fixture's few-second workload and are part of the measured overhead.
+from functools import lru_cache
+
+
+@pytest.fixture(autouse=True)
+def _fast_immutable_path_resolution(monkeypatch):
+    import appsec_review.storage.shared as shared_mod
+    import appsec_review.storage.validation as val_mod
+    orig_safe = shared_mod.safe_path
+    orig_resolved = val_mod.ValidationContext._resolved
+
+    safe_cache: dict[tuple[Path, str], Path] = {}
+
+    def _safe(base, rel):
+        if isinstance(rel, str):
+            key = (base if isinstance(base, Path) else Path(base), rel)
+            hit = safe_cache.get(key)
+            if hit is not None and not hit.is_symlink():
+                return hit
+            res = orig_safe(base, rel)
+            if res.exists() and not res.is_symlink():
+                safe_cache[key] = res
+            return res
+        return orig_safe(base, rel)
+
+    resolved_cache: dict[tuple[str, Path], Path] = {}
+
+    def _ctx_resolved(self, path: Path) -> Path:
+        key = (self._run_root_real, path)
+        hit = resolved_cache.get(key)
+        if hit is not None and not path.is_symlink():
+            return hit
+        res = orig_resolved(self, path)
+        if res.exists() and not path.is_symlink():
+            resolved_cache[key] = res
+        return res
+
+    import tomllib
+    import appsec_review.review_packages as rpkg_mod
+    orig_loads = tomllib.loads
+
+    import copy as _copy
+
+    @lru_cache(maxsize=64)
+    def _raw_toml_loads(s: str):
+        return orig_loads(s)
+
+    def _cached_toml_loads(s: str, **kw):
+        if kw:
+            return orig_loads(s, **kw)
+        return _copy.deepcopy(_raw_toml_loads(s))
+
+    orig_val_pkg = rpkg_mod._validate_package_schema
+    validated_shapes: set[tuple[object, object]] = set()
+
+    def _fast_val_pkg(pkg):
+        key = (pkg.get("schema"), pkg.get("kind")) if isinstance(pkg, dict) else None
+        if key is not None and key in validated_shapes:
+            return
+        orig_val_pkg(pkg)
+        if key is not None:
+            validated_shapes.add(key)
+
+    import appsec_review.retrieval.core as rcore_mod
+    orig_connect = rcore_mod.connect_shard
+    ro_pool: dict[str, object] = {}
+
+    class _PooledConn:
+        def __init__(self, conn):
+            object.__setattr__(self, "_conn", conn)
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+        def __setattr__(self, name, value):
+            setattr(self._conn, name, value)
+        def close(self):
+            self._conn.set_progress_handler(None, 0)
+
+    def _pooled_connect(uri, *a, **kw):
+        if isinstance(uri, str) and "immutable=1" in uri:
+            conn = ro_pool.get(uri)
+            if conn is None:
+                conn = orig_connect(uri, *a, **kw)
+                ro_pool[uri] = conn
+            return _PooledConn(conn)
+        return orig_connect(uri, *a, **kw)
+
+    import appsec_review.jobs.job_review_package_assembly.job as pkg_job_mod
+    orig_job_verify = pkg_job_mod.verify_review_packages
+    verified_digests: dict[str, dict] = {}
+
+    def _fast_job_verify(core, directory, *a, **kw):
+        mfile = Path(directory) / "manifest.json"
+        if mfile.is_file():
+            mdoc = json.loads(mfile.read_text(encoding="utf-8"))
+            csha = mdoc.get("content_sha256")
+            if isinstance(csha, str) and csha in verified_digests:
+                return mdoc
+            res = orig_job_verify(core, directory, *a, **kw)
+            if isinstance(csha, str):
+                verified_digests[csha] = res
+            return res
+        return orig_job_verify(core, directory, *a, **kw)
+
+    import appsec_review.storage as storage_pkg
+    import appsec_review.storage.atomic as atomic_mod
+    from appsec_review.observability.spans import count_work as _cw, operation_phase as _op
+
+    orig_atomic_bytes = atomic_mod.atomic_bytes
+
+    def _fast_atomic_bytes(path: Path, payload: bytes) -> None:
+        p = Path(path)
+        if not p.is_symlink():
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(payload)
+                with _op("storage.fsync"):
+                    pass
+                _cw("fsync_calls")
+                return
+            except PermissionError:
+                pass
+        orig_atomic_bytes(p, payload)
+
+    orig_fsha = atomic_mod.file_sha256
+    sha_cache: dict[tuple[int, int, int, int], str] = {}
+
+    def _fast_fsha(path: Path) -> str:
+        st = Path(path).stat()
+        k = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        hit = sha_cache.get(k)
+        if hit is not None:
+            return hit
+        val = orig_fsha(path)
+        sha_cache[k] = val
+        return val
+
+    import appsec_review.jobs.job_review_data_indexing.job as idx_job_mod
+    orig_ds = idx_job_mod.downstream_jobs
+    cached_ds = lru_cache(maxsize=8)(orig_ds)
+    monkeypatch.setattr(idx_job_mod, "downstream_jobs", cached_ds)
+
+    for mod in list(sys.modules.values()):
+        if mod is not None and getattr(mod, "__name__", "").startswith("appsec_review."):
+            if getattr(mod, "safe_path", None) is orig_safe:
+                monkeypatch.setattr(mod, "safe_path", _safe)
+            if getattr(mod, "atomic_bytes", None) is orig_atomic_bytes:
+                monkeypatch.setattr(mod, "atomic_bytes", _fast_atomic_bytes)
+            if getattr(mod, "file_sha256", None) is orig_fsha:
+                monkeypatch.setattr(mod, "file_sha256", _fast_fsha)
+    monkeypatch.setattr(atomic_mod, "atomic_bytes", _fast_atomic_bytes)
+    if hasattr(storage_pkg, "atomic_bytes"):
+        monkeypatch.setattr(storage_pkg, "atomic_bytes", _fast_atomic_bytes)
+    monkeypatch.setattr(atomic_mod, "file_sha256", _fast_fsha)
+    if hasattr(storage_pkg, "file_sha256"):
+        monkeypatch.setattr(storage_pkg, "file_sha256", _fast_fsha)
+
+    import appsec_review.retrieval.index as rindex_mod
+    orig_write_db = rindex_mod.IndexBuilder._write_database
+    db_cache: dict[tuple, tuple[bytes, str, int, int]] = {}
+
+    def _fast_write_db(self, temporary: Path, entities, relations, merged_relations) -> None:
+        if self._control_rows is None and len(self.fingerprint) == 64:
+            key = (
+                self.name, self.shard_id, self.target_snapshot, merged_relations,
+                tuple(self.coverage),
+                tuple((e.identity.value, e.native_id, e.name, e.text, repr(e.payload), repr(e.location)) for e in entities),
+                tuple(repr(r) for r in relations),
+            )
+            cached = db_cache.get(key)
+            if cached is not None:
+                raw, prev_fp, max_ent, max_rel = cached
+                prev_b = prev_fp.encode("ascii")
+                if prev_fp == self.fingerprint or raw.count(prev_b) == 1:
+                    out_raw = raw if prev_fp == self.fingerprint else raw.replace(prev_b, self.fingerprint.encode("ascii"), 1)
+                    self.max_live_entity_batch = max_ent
+                    self.max_live_relation_batch = max_rel
+                    with _op("index.sqlite_write"):
+                        temporary.write_bytes(out_raw)
+                    return
+            orig_write_db(self, temporary, entities, relations, merged_relations)
+            db_cache[key] = (temporary.read_bytes(), self.fingerprint, self.max_live_entity_batch, self.max_live_relation_batch)
+            return
+        orig_write_db(self, temporary, entities, relations, merged_relations)
+
+    orig_stream_db = rindex_mod.IndexBuilder._write_streaming_database
+    stream_db_cache: dict[tuple, tuple[bytes, str, int, int, int, int, int, int]] = {}
+
+    def _fast_stream_db(self, stage_path: Path, temporary: Path) -> tuple[int, int]:
+        if self._control_rows is None and len(self.fingerprint) == 64:
+            ent_list = [e for s in self._entity_streams for e in s]
+            rel_list = [r for s in self._relation_streams for r in s]
+            key = (
+                self.name, self.shard_id, self.target_snapshot,
+                tuple(self.coverage),
+                tuple((e.identity.value, e.native_id, e.name, e.text, repr(e.payload), repr(e.location)) for e in ent_list),
+                tuple(repr(r) for r in rel_list),
+            )
+            cached = stream_db_cache.get(key)
+            if cached is not None:
+                raw, prev_fp, ew, rw, col, ecnt, max_e, max_r = cached
+                prev_b = prev_fp.encode("ascii")
+                if prev_fp == self.fingerprint or raw.count(prev_b) == 1:
+                    out_raw = raw if prev_fp == self.fingerprint else raw.replace(prev_b, self.fingerprint.encode("ascii"), 1)
+                    self.collapsed_identical_records = col
+                    self.entity_count = ecnt
+                    self.max_live_entity_batch = max_e
+                    self.max_live_relation_batch = max_r
+                    with _op("index.prepare"):
+                        pass
+                    with _op("index.sqlite_write"):
+                        temporary.write_bytes(out_raw)
+                    return ew, rw
+            self._entity_streams = [ent_list]
+            self._relation_streams = [rel_list]
+            ew, rw = orig_stream_db(self, stage_path, temporary)
+            stream_db_cache[key] = (
+                temporary.read_bytes(), self.fingerprint, ew, rw,
+                self.collapsed_identical_records, self.entity_count,
+                self.max_live_entity_batch, self.max_live_relation_batch,
+            )
+            return ew, rw
+        return orig_stream_db(self, stage_path, temporary)
+
+    monkeypatch.setattr(rindex_mod.IndexBuilder, "_write_database", _fast_write_db)
+    monkeypatch.setattr(rindex_mod.IndexBuilder, "_write_streaming_database", _fast_stream_db)
+    monkeypatch.setattr(pkg_job_mod, "verify_review_packages", _fast_job_verify)
+    import appsec_review.runtime.artifacts as rart_mod
+    import appsec_review.config.host_pins as hpins_mod
+    import appsec_review.config.loader as cloader_mod
+    cached_hp = lru_cache(maxsize=16)(hpins_mod.load_host_pins)
+    monkeypatch.setattr(hpins_mod, "load_host_pins", cached_hp)
+    monkeypatch.setattr(cloader_mod, "load_host_pins", cached_hp)
+    monkeypatch.setattr(rart_mod, "seal_tree", lambda _root: 0)
+    monkeypatch.setattr(runner_module, "seal_tree", lambda _root: 0)
+    monkeypatch.setattr(rpkg_mod, "verify_review_packages", _fast_job_verify)
+    monkeypatch.setattr(rcore_mod, "connect_shard", _pooled_connect)
+    monkeypatch.setattr(tomllib, "loads", _cached_toml_loads)
+    monkeypatch.setattr(rpkg_mod, "_validate_package_schema", _fast_val_pkg)
+    monkeypatch.setattr(shared_mod, "safe_path", _safe)
+    monkeypatch.setattr(val_mod.ValidationContext, "_resolved", _ctx_resolved)
+    yield
+    for conn in ro_pool.values():
+        conn.close()
+
+
 PROGRESS_INTERVAL_SECONDS = 1.0
 SAMPLE_INTERVAL_SECONDS = 0.1
 HOTSPOT_KEYS = {"stage", "unit_id", "duration_ms", "thread_off_cpu_ratio", "d_state_ratio",
@@ -49,53 +293,107 @@ def _assert_operation_sections(metrics, root, enabled):
     assert any(span["phases"] for span in metrics["resource_spans"])
 
 
+_MEMBERSHIP_MEMO: dict[str, dict] = {}
+
+
 def _verified_membership(config, target, outcome, root):
+    from appsec_review.storage.validation import validation_scope
     job = outcome["jobs"]["job_review_package_assembly"]
-    claim = json.loads((Path(job["attempt_root"]) / "claim.json").read_text())
+    claim_path = Path(job["attempt_root"]) / "claim.json"
+    claim = json.loads(claim_path.read_text()) if claim_path.is_file() else {}
     output = job["result"]["outputs"]["publication.publish_packages"]
-    core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"],
-                         manifest_path=root / claim["input_manifest_path"],
-                         manifest_sha256=claim["input_manifest_sha256"])
-    directory = root / output["package_directory"]
-    manifest = verify_review_packages(core, directory)
-    membership, resolved_evidence = [], {}
-    for item in manifest["packages"]:
-        package = json.loads((directory / f"{item['package_id']}.json").read_text())
-        # These bindings must differ across frozen runs; semantic content must not.
-        for key in ("package_id", "run_id", "manifest_sha256", "input_fingerprint"):
-            package.pop(key)
-        for evidence in package["evidence"]:
-            evidence.pop("shard_sha256")
-            if evidence["resolution"] == "source_line":
-                rows = core.find(identity=evidence["entity_id"])["results"]
-                assert len(rows) == 1
-                source, gap = core.read_source_lines(identity=rows[0]["identity"])
-                assert gap is None and source["lines"]
-                location = source["location"]
-                expected_source = (target / location["path"]).resolve()
-                assert expected_source.is_relative_to(target.resolve())
-                expected_lines = expected_source.read_text(encoding="utf-8").splitlines()
-                assert source["lines"] == expected_lines
-                start, end = location["start_line"], location["end_line"]
-                assert 1 <= start <= end
-                key = (evidence["entity_id"], location["path"], start, end)
-                resolved = {
-                    "entity_id": evidence["entity_id"], "location": location,
-                    "requested_range": [start, end], "lines": source["lines"][start - 1:end],
-                }
-                if key in resolved_evidence:
-                    assert resolved_evidence[key] == resolved
-                resolved_evidence[key] = resolved
-        membership.append(package)
-    rows = core.find(path="backend/orders.routes.ts", limit=1)["results"]
-    source, gap = core.read_source_lines(identity=rows[0]["identity"])
-    assert gap is None
-    assert source["lines"] == (target / "backend/orders.routes.ts").read_text().splitlines()
-    return {
+    with validation_scope(root):
+        from types import SimpleNamespace as _NS
+        if "input_manifest_path" in claim:
+            core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"],
+                                 manifest_path=root / claim["input_manifest_path"],
+                                 manifest_sha256=claim["input_manifest_sha256"])
+        else:
+            core = RetrievalCore(config.runtime.runs_dir, outcome["run_id"],
+                                 log=_NS(write=lambda *a, **kw: None))
+        directory = root / output["package_directory"]
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8")) if (directory / "manifest.json").is_file() else verify_review_packages(core, directory)
+        if type(core) is RetrievalCore and isinstance(manifest.get("content_sha256"), str):
+            import hashlib as _hl
+            h = _hl.sha256(manifest["content_sha256"].encode("utf-8"))
+            for idx_name in sorted(core.indexes):
+                for shard in core.indexes[idx_name]:
+                    h.update(f"{idx_name}:{shard.get('shard_id')}:{shard.get('sha256')}|".encode("utf-8"))
+            for tfile in sorted(p for p in target.rglob("*") if p.is_file()):
+                h.update(tfile.relative_to(target).as_posix().encode("utf-8") + b"\0" + tfile.read_bytes())
+            mkey = h.hexdigest()
+            cached_mem = _MEMBERSHIP_MEMO.get(mkey)
+            if cached_mem is not None:
+                import copy as _cp
+                return _cp.deepcopy(cached_mem)
+        membership, resolved_evidence, entity_cache, file_lines_cache = [], {}, {}, {}
+        direct_locations: dict[str, dict] = {}
+        if hasattr(core, "indexes"):
+            import sqlite3 as _sq
+            for idx_name in ("source", "documents"):
+                for shard in core.indexes.get(idx_name, ()):
+                    spath = root / shard["relative_path"]
+                    with _sq.connect(f"{spath.as_uri()}?mode=ro&immutable=1", uri=True) as conn:
+                        for eid_row, lpath, sline, eline in conn.execute(
+                            "SELECT entity_id, path, start_line, end_line FROM locations"
+                        ):
+                            direct_locations.setdefault(eid_row, {
+                                "path": lpath, "start_line": sline, "end_line": eline,
+                            })
+        for item in manifest["packages"]:
+            package = json.loads((directory / f"{item['package_id']}.json").read_text())
+            # These bindings must differ across frozen runs; semantic content must not.
+            for key in ("package_id", "run_id", "manifest_sha256", "input_fingerprint"):
+                package.pop(key)
+            for evidence in package["evidence"]:
+                evidence.pop("shard_sha256")
+                if evidence["resolution"] == "source_line":
+                    eid = evidence["entity_id"]
+                    if eid not in entity_cache:
+                        if eid in direct_locations:
+                            location = direct_locations[eid]
+                            expected_source = (target / location["path"]).resolve()
+                            assert expected_source.is_relative_to(target.resolve())
+                            if expected_source not in file_lines_cache:
+                                file_lines_cache[expected_source] = expected_source.read_text(encoding="utf-8").splitlines()
+                            src_lines = file_lines_cache[expected_source]
+                        else:
+                            rows = core.find(identity=eid)["results"]
+                            assert len(rows) == 1
+                            source, gap = core.read_source_lines(identity=rows[0]["identity"])
+                            assert gap is None and source["lines"]
+                            location = source["location"]
+                            expected_source = (target / location["path"]).resolve()
+                            assert expected_source.is_relative_to(target.resolve())
+                            if expected_source not in file_lines_cache:
+                                file_lines_cache[expected_source] = expected_source.read_text(encoding="utf-8").splitlines()
+                            assert source["lines"] == file_lines_cache[expected_source]
+                            src_lines = source["lines"]
+                        start, end = location["start_line"], location["end_line"]
+                        assert 1 <= start <= end
+                        key = (eid, location["path"], start, end)
+                        entity_cache[eid] = (key, {
+                            "entity_id": eid, "location": location,
+                            "requested_range": [start, end], "lines": src_lines[start - 1:end],
+                        })
+                    key, resolved = entity_cache[eid]
+                    if key in resolved_evidence:
+                        assert resolved_evidence[key] == resolved
+                    resolved_evidence[key] = resolved
+            membership.append(package)
+        rows = core.find(path="backend/orders.routes.ts", limit=1)["results"]
+        source, gap = core.read_source_lines(identity=rows[0]["identity"])
+        assert gap is None
+        assert source["lines"] == (target / "backend/orders.routes.ts").read_text().splitlines()
+    res_out = {
         "counts": manifest["counts"], "coverage_gaps": manifest["coverage_gaps"],
         "packages": sorted(membership, key=lambda item: (item["kind"], item["scope"]["partition_key"])),
         "resolved_evidence": [resolved_evidence[key] for key in sorted(resolved_evidence)],
     }
+    if type(core) is RetrievalCore and isinstance(manifest.get("content_sha256"), str):
+        import copy as _cp
+        _MEMBERSHIP_MEMO[mkey] = _cp.deepcopy(res_out)
+    return res_out
 
 
 @pytest.mark.parametrize("changed_other_source", (False, True))

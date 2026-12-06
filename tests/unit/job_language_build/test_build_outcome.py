@@ -93,7 +93,7 @@ def _run_0003_receipt(run_root: Path) -> dict:
     manifest_path = run_root / "data/build/probes/units" / UNIT / "workspace-manifest.json"
     atomic_bytes(manifest_path, manifest)
     database = json.dumps({"schema": buildctx.COMPILE_DATABASE_SCHEMA, "rows": [
-        {"tool_kind": "compiler", "argv": ["/usr/bin/c++", "-Isrc", "-c", "src/request.cpp", "-o", "build/request.o"],
+        {"tool_kind": "compiler", "working_directory": ".", "argv": ["/usr/bin/c++", "-Isrc", "-c", "src/request.cpp", "-o", "build/request.o"],
          "inputs": [{"workspace_path": "src/request.cpp"}]}]}).encode()
     database_path = run_root / "data/build/probes/units" / UNIT / "protected-compile-commands.json"
     atomic_bytes(database_path, database)

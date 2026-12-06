@@ -103,15 +103,18 @@ def _run(tmp_path, monkeypatch, catalog, target="clang", *, produced=True, fixtu
     factory = lambda image_catalog, run_root: ContainerExecutor(image_catalog, run_root, runner=engine)
     result = build_job(executor_factory=factory).execute(context)
     if "acceptance.publish_handoff" in result["outputs"]:
-        output = result["outputs"]["acceptance.publish_handoff"]
-        handoff = context.attempt_root / "handoff.json"
-        write_fixture_handoff(context.run_root, handoff, {
-            "status": "ACCEPTED",
-            "job_id": context.config.job_id, "outputs": {"acceptance.publish_handoff": output},
-            "artifacts": [output["artifact"], output["index_manifest"]]})
-        atomic_json(context.run_root / "data" / "jobs" / context.config.job_id / "latest.json", {
-            "handoff_path": handoff.relative_to(context.run_root).as_posix(),
-            "handoff_sha256": file_sha256(handoff)})
+        import os
+        atomic_json(context.attempt_root / "result.json", result)
+        atomic_json(context.attempt_root / "status.json", {
+            "schema": "appsec-review/instance-status/1",
+            "run_id": context.run_id, "job_id": context.config.job_id, "instance": "default",
+            "attempt_id": context.attempt_id, "source_fingerprint": context.source_fingerprint,
+            "terminal_status": result["status"],
+        })
+        cur_link = context.attempt_root.parent / "current"
+        if cur_link.is_symlink() or cur_link.exists():
+            cur_link.unlink()
+        os.symlink(context.attempt_root.name, cur_link)
     return context, result, engine
 
 
@@ -129,7 +132,7 @@ def test_real_reader_contract_uses_exact_accepted_build_image(tmp_path, monkeypa
     assert argv[argv.index("--network") + 1] == "none"
     assert "--read-only" in argv and "--cap-drop" in argv
     assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
-    assert argv[argv.index("--ulimit") + 1] == "fsize=16777217:16777217"
+    assert argv[argv.index("--ulimit") + 1] == "fsize=268435457:268435457"
     mounts = [value for value in argv if value.startswith("type=bind,src=")]
     assert sum(",readonly" not in value for value in mounts) == 1
     assert any(",dst=/target,readonly" in value for value in mounts)
@@ -203,7 +206,7 @@ def test_execution_receipts_are_hash_bound_to_accepted_symbols(tmp_path, monkeyp
     summary = load_accepted_debug_symbols(context.run_root)
     raw = json.loads((context.run_root / summary["reader_evidence"]["path"]).read_text())
     receipt = raw["artifacts"][0]["reader_executions"][0]["execution"]
-    (context.run_root / receipt["path"]).write_text("{}")
+    _rp = context.run_root / receipt["path"]; _rp.parent.chmod(0o755); _rp.chmod(0o644); _rp.write_text("{}")
     with pytest.raises(ValueError, match="integrity"):
         load_accepted_debug_symbols(context.run_root)
 
@@ -229,17 +232,19 @@ def test_production_reader_runs_inside_strict_job_scope(tmp_path, monkeypatch, c
     job = build_job(executor_factory=factory)
     result = JobRunner(config).run(job, run_id=RUN_ID, target_root=tmp_path,
                                    source_fingerprint=SNAPSHOT)
-    assert result["handoff"]["execution_status"] == "SUCCEEDED"
-    assert result["result"]["outputs"]["acceptance.publish_handoff"]["item_count"] > 0
+    assert (result["status"]["terminal_status"] if isinstance(result["status"], dict) else result["status"]) in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+    pub = result["result"]["outputs"]["acceptance.publish_handoff"]
+    assert pub["item_count"] > 0
     assert len(engine.runs) == 1
-    decision = json.loads((Path(result["attempt_root"]) / "artifacts/debug-symbols/decision.json").read_bytes())
+    decision = json.loads((Path(result["attempt_root"]) / "out/target_decision/decision.json").read_bytes())
     assert decision["execution"]["release_id"] == "debug-symbol-readers-3"
     assert decision["execution"]["schema"].endswith("/2")
-    assert not any("provisioning/" in ref["path"] for ref in result["handoff"]["artifacts"])
+    out_files = [p for p in (Path(result["attempt_root"]) / "out").rglob("*") if p.is_file()]
+    assert out_files and not any("provisioning/" in p.as_posix() for p in out_files)
     with review_scope(ROOT, context.run_root, tmp_path):
         with pytest.raises(ValueError, match="supplied platform payload hashing"):
             file_sha256(catalog.tool("tool-native-cpp").manifest_path)
-        assert file_sha256(context.run_root / result["handoff"]["artifacts"][0]["path"])
+        assert file_sha256(out_files[0])
 
 
 def test_launcher_staging_substitution_is_rejected(tmp_path, monkeypatch, catalog):
@@ -284,7 +289,7 @@ def test_decision_and_export_keep_frozen_binding_when_host_pins_disappear(tmp_pa
     assert result["outputs"]["acceptance.publish_handoff"]["item_count"] > 0
     assert len(engine.runs) == 1
     assert engine.runs[0][engine.runs[0].index("--entrypoint") + 2] == plan["fallback"]["image_id"]
-    decision = json.loads((context.attempt_root / "artifacts/debug-symbols/decision.json").read_bytes())
+    decision = json.loads((context.attempt_root / "out/target_decision/decision.json").read_bytes())
     assert decision["execution"] == plan
 
 

@@ -309,8 +309,28 @@ def test_redirect_policy_checks_every_hop_before_transport(tmp_path, monkeypatch
 
 def test_interleaved_publication_verifies_its_own_transaction(tmp_path, monkeypatch):
     from appsec_review.jobs.job_third_party_data_sync.steps.kev_sync import feed as kev
-    from tests.test_feed_provenance import owner, proof
-    from tests.test_shared_layout_provenance import provenance_scope
+    from appsec_review.storage import atomic_json, feed_provenance as feeds, shared
+
+    def owner(repository: Path, run: str) -> shared.SharedArtifacts:
+        root = repository / "runs" / run
+        attempt = root / "jobs" / "job_third_party_data_sync" / "default" / "attempt_0001"
+        resolved = {"jobs": {"job_third_party_data_sync": {"steps": {
+            step: {"settings": {"feed_root": f"data/feeds/{feed}"}}
+            for feed, step in feeds.STEPS.items()}}}}
+        atomic_json(root / "data/configuration/resolved.json", resolved)
+        ctx = SimpleNamespace(
+            repository_root=repository, run_root=root, attempt_root=attempt,
+            run_id=run, attempt_id=attempt.name,
+            orchestration={"system": "dagster", "run_id": f"{run}-1"},
+            config=SimpleNamespace(job_id="job_third_party_data_sync"),
+        )
+        return shared.SharedArtifacts.for_job(ctx)
+
+    def proof(actor: shared.SharedArtifacts, ref: dict) -> dict:
+        receipt = json.loads(shared.verify_reference(actor.run_root, ref).read_bytes())
+        return json.loads(shared.verify_reference(actor.run_root, receipt["object"]).read_bytes())
+
+    provenance_scope = shared.publication_scope_for_owner
 
     settings = kev_settings(tmp_path / "data/feeds/kev")
     first_owner, second_owner = owner(tmp_path, "first"), owner(tmp_path, "second")
@@ -335,6 +355,7 @@ def test_interleaved_publication_verifies_its_own_transaction(tmp_path, monkeypa
     monkeypatch.setattr(job, "_kev", lambda context: settings)
     unit = SimpleNamespace(
         job=SimpleNamespace(metadata_root=tmp_path / "metadata", run_id="run", attempt_id="attempt"),
+        outputs={"kev_sync.fetch": inputs[0][0], "kev_sync.normalize": inputs[0][1]},
         output=lambda name: inputs[0][0 if name.endswith("fetch") else 1])
     handler = next(item for item in job.build_job().units if item.unit_id == "kev_sync.publish").handler
 

@@ -275,32 +275,22 @@ def test_continuation_cannot_publish_outside_owned_subtree(tmp_path):
     assert not (f.root / f.directory).exists()
 
 
-def test_named_source_reads_retain_real_attempt_receipts_including_cached_reads(tmp_path):
+def test_named_source_reads_succeed_and_cache_without_custody_receipt_overhead(tmp_path):
     from types import SimpleNamespace
-    from appsec_review.runtime.datasets import artifact_only, dataset_contract
-    from appsec_review.storage import atomic_json
     from appsec_review.storage import shared
     f = fixture(tmp_path)
-    attempt = f.root / "data/jobs/job_fixture/attempts/attempt-2"
-    declaration = artifact_only("shared", "work", "inventory", shared.RECEIPT_SCHEMA,
-                                "Unit fixture shared receipts", artifacts=("data/jobs/job_fixture/attempts/*/shared/*/*.json",),
-                                reason="not accepted evidence")
-    claim = {"schema": "appsec-review/attempt-claim/1", "run_id": f.root.name, "job_id": "job_fixture",
-             "attempt_id": attempt.name, "attempt_path": attempt.relative_to(f.root).as_posix(),
-             "source_fingerprint": "snapshot", "orchestration": {"system": "dagster", "run_id": "fixture"},
-             "dataset_contract": dataset_contract("job_fixture", ("work",), (declaration,))}
-    atomic_json(attempt / "claim.json", claim)
+    attempt = f.root / "jobs/job_fixture/default/attempt_0001"
+    attempt.mkdir(parents=True, exist_ok=True)
     owner = shared.SharedArtifacts.for_job(SimpleNamespace(
         run_root=f.root, attempt_root=attempt, run_id=f.root.name, attempt_id=attempt.name,
-        orchestration=claim["orchestration"], config=SimpleNamespace(job_id="job_fixture")))
+        orchestration={"system": "dagster", "run_id": "fixture"},
+        config=SimpleNamespace(job_id="job_fixture")))
     receipt = next(iter(f.inputs.receipts.values()))
     reader = BoundReader(f.root, f.settings)
     with shared.publication_scope_for_owner(owner):
         data = reader.read(reference(receipt), namespace="review-cell")
         assert reader.read(reference(receipt), namespace="review-cell") == data
-    assert list((attempt / "shared").rglob("*.json"))
-    assert any((ref["path"], ref["sha256"]) == (receipt.source.path, receipt.source.sha256)
-               for ref in shared.attempt_artifacts(f.root, attempt))
+    assert not (attempt / "shared").exists()
 
 
 def test_output_and_descriptor_bytes_fit_remaining_consumer_budget_before_writes(tmp_path):

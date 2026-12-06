@@ -18,6 +18,7 @@ from typing import Any, Callable, Mapping
 
 from jsonschema import Draft202012Validator
 
+from appsec_review.jobs.artifacts import OWASP_DOCUMENTS, REVIEW_INDEX_MANIFEST
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
 from appsec_review.mcp.operator_schema import ACCEPTED_OPERATOR_TOOLS, OPERATOR_TOOLS
 from appsec_review.mcp.schema import TOOLS
@@ -26,6 +27,8 @@ from appsec_review.observability.events import MAX_RECORD_BYTES
 from appsec_review.owasp_workbench.crosswalk import lookup_crosswalk
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
+from appsec_review.retrieval.index import MANIFEST_SCHEMA
+from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
 from appsec_review.storage.shared import safe_path
 
 SCHEMA = "appsec-review/operator-response/1"
@@ -39,8 +42,10 @@ _RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}")
 _HASH = re.compile(r"[0-9a-f]{64}")
 _JOB = re.compile(r"[a-z][a-z0-9_]{0,127}")
 _ATTEMPT = re.compile(r"attempt_[0-9]{4,10}")
-_STATUSES = frozenset({"RUNNING", "FAILED", "SUCCEEDED", "SKIPPED", "COMPLETED_WITH_GAPS",
-                       "ACCEPTED", "REJECTED", "CANCELED", "CANCELLED"})
+_STATUSES = frozenset({
+    "RUNNING", "FAILED", "SUCCEEDED", "SKIPPED", "NOT_APPLICABLE", "COMPLETED_WITH_GAPS",
+    "ACCEPTED", "REJECTED", "CANCELED", "CANCELLED",
+})
 
 
 def validate_selection(run_id: str, manifest_sha256: str | None = None) -> None:
@@ -141,23 +146,61 @@ class OperatorMcpAdapter:
         return value, {"path": relative, "sha256": hashlib.sha256(payload).hexdigest(),
                        "size_bytes": len(payload), "acceptance": "not_asserted"}
 
-    def _core(self) -> RetrievalCore:
-        self._root()
+    def _resolve_index_manifest(self) -> tuple[Path | None, str | None, str | None]:
+        root = self._root()
+        resolved = (
+            resolve_artifact_inputs(root, REVIEW_INDEX_MANIFEST)
+            if completed_instances(root, REVIEW_INDEX_MANIFEST.job)
+            else []
+        )
+        for item in resolved:
+            if not item.path.is_file() or item.path.suffix != ".json":
+                continue
+            rel = item.path.relative_to(root).as_posix()
+            doc, ref = self._read(rel)
+            if doc.get("schema") != MANIFEST_SCHEMA:
+                continue
+            if doc.get("run_id") != self.run_id:
+                raise RetrievalIntegrityError("accepted index manifest application run mismatch")
+            return safe_path(root, rel), str(ref["sha256"]), None
         try:
             pointer, _ = self._read("data/indices/accepted.json")
-        except FileNotFoundError as error:
-            raise RetrievalGap("accepted index manifest is unavailable") from error
+        except FileNotFoundError:
+            return None, None, "accepted_index_manifest_unavailable"
         if pointer.get("schema") != "appsec-review/accepted-index-set/1":
-            raise RetrievalGap("accepted index pointer schema is unsupported")
+            return None, None, "accepted_index_pointer_schema_unsupported"
         if pointer.get("run_id") != self.run_id:
             raise RetrievalIntegrityError("accepted pointer application run mismatch")
-        for field in ("handoff_path", "manifest_path"):
-            relative = pointer.get(field)
-            if not isinstance(relative, str):
+        manifest_rel = pointer.get("manifest_path")
+        if not isinstance(manifest_rel, str):
+            raise RetrievalIntegrityError("invalid accepted pointer path")
+        if "handoff_path" in pointer:
+            handoff_rel = pointer.get("handoff_path")
+            if not isinstance(handoff_rel, str):
                 raise RetrievalIntegrityError("invalid accepted pointer path")
-            safe_path(self.run_root, relative)
-        core = RetrievalCore(self.runs_dir, self.run_id, manifest_sha256=self.manifest_sha256,
-                             log=DiagnosticLog(self.run_root))
+            safe_path(self.run_root, handoff_rel)
+        manifest_path = safe_path(self.run_root, manifest_rel)
+        digest = pointer.get("manifest_sha256")
+        if not isinstance(digest, str) or not _HASH.fullmatch(digest):
+            raise RetrievalIntegrityError("invalid accepted pointer digest")
+        return manifest_path, digest, None
+
+    def _core(self) -> RetrievalCore:
+        manifest_path, resolved_sha, gap = self._resolve_index_manifest()
+        if gap == "accepted_index_pointer_schema_unsupported":
+            raise RetrievalGap("accepted index pointer schema is unsupported")
+        if manifest_path is None or resolved_sha is None:
+            raise RetrievalGap("accepted index manifest is unavailable")
+        expected_sha = self.manifest_sha256 if self.manifest_sha256 is not None else resolved_sha
+        if expected_sha != resolved_sha:
+            raise RetrievalIntegrityError("accepted manifest integrity mismatch")
+        core = RetrievalCore(
+            self.runs_dir,
+            self.run_id,
+            manifest_path=manifest_path,
+            manifest_sha256=expected_sha,
+            log=DiagnosticLog(self.run_root),
+        )
         self.manifest_sha256 = core.manifest_sha256
         return core
 
@@ -176,14 +219,13 @@ class OperatorMcpAdapter:
     def inspect_run(self) -> dict[str, Any]:
         if not self._root().is_dir():
             return self._response("inspect_run", [], gaps=("application_run_unavailable",))
-        try:
-            pointer, _ = self._read("data/indices/accepted.json")
-        except FileNotFoundError:
-            return self._response("inspect_run", [{"availability": "unaccepted"}],
-                                  gaps=("accepted_index_manifest_unavailable",))
-        if pointer.get("schema") != "appsec-review/accepted-index-set/1":
+        manifest_path, _sha, gap = self._resolve_index_manifest()
+        if gap == "accepted_index_pointer_schema_unsupported":
             return self._response("inspect_run", [{"availability": "unsupported"}],
                                   gaps=("accepted_index_pointer_schema_unsupported",))
+        if manifest_path is None:
+            return self._response("inspect_run", [{"availability": "unaccepted"}],
+                                  gaps=("accepted_index_manifest_unavailable",))
         self._core()
         return self._response("inspect_run", [{"availability": "accepted"}])
 
@@ -216,24 +258,80 @@ class OperatorMcpAdapter:
                               gaps=() if page else ("no_matching_job_or_attempt",), cursor=cursor)
 
     def list_jobs(self, **arguments: Any) -> dict[str, Any]:
-        return self._directory_page("list_jobs", arguments, "data/jobs", _JOB, "job_id")
+        rel = "jobs" if safe_path(self._root(), "jobs").is_dir() else "data/jobs"
+        return self._directory_page("list_jobs", arguments, rel, _JOB, "job_id")
 
     def list_attempts(self, **arguments: Any) -> dict[str, Any]:
-        return self._directory_page("list_attempts", arguments,
-                                    f"data/jobs/{arguments['job_id']}/attempts", _ATTEMPT, "attempt_id")
+        job_id = arguments["job_id"]
+        job_dir = safe_path(self._root(), f"jobs/{job_id}")
+        if not job_dir.is_dir():
+            return self._directory_page("list_attempts", arguments,
+                                        f"data/jobs/{job_id}/attempts", _ATTEMPT, "attempt_id")
+        snapshot_parts = [_identity(job_dir.stat())]
+        found: set[str] = set()
+        scanned = 0
+        with os.scandir(job_dir) as inst_entries:
+            for inst_entry in sorted(inst_entries, key=lambda e: e.name):
+                scanned += 1
+                if scanned > MAX_DIRECTORY_ENTRIES:
+                    raise ValueError("operator directory inventory exceeds scan bound")
+                if inst_entry.is_symlink() or not inst_entry.is_dir(follow_symlinks=False):
+                    raise ValueError("invalid job or attempt directory")
+                inst_path = safe_path(self._root(), f"jobs/{job_id}/{inst_entry.name}")
+                snapshot_parts.append(_identity(inst_path.stat()))
+                with os.scandir(inst_path) as att_entries:
+                    for att_entry in att_entries:
+                        scanned += 1
+                        if scanned > MAX_DIRECTORY_ENTRIES:
+                            raise ValueError("operator directory inventory exceeds scan bound")
+                        if att_entry.name == "current" and att_entry.is_symlink():
+                            continue
+                        if _ATTEMPT.fullmatch(att_entry.name):
+                            if att_entry.is_symlink() or not att_entry.is_dir(follow_symlinks=False):
+                                raise ValueError("invalid job or attempt directory")
+                            found.add(att_entry.name)
+        names = sorted(found)
+        scope = self._scope("list_attempts", arguments)
+        position = self.cursors.decode(arguments["cursor"], scope) if "cursor" in arguments else {
+            "offset": 0, "snapshot": snapshot_parts}
+        if position["snapshot"] != snapshot_parts:
+            raise ValueError("operator inventory changed; restart pagination")
+        offset, limit = position["offset"], arguments.get("limit", 20)
+        page = names[offset:offset + limit]
+        cursor = self.cursors.encode(scope, {"offset": offset + len(page), "snapshot": snapshot_parts}) \
+            if offset + len(page) < len(names) else None
+        return self._response("list_attempts", [{"attempt_id": name} for name in page],
+                              gaps=() if page else ("no_matching_job_or_attempt",), cursor=cursor)
+
+    def _locate_attempt_base(self, job_id: str, attempt_id: str) -> str:
+        root = self._root()
+        default_base = f"jobs/{job_id}/default/{attempt_id}"
+        if safe_path(root, default_base + "/status.json").is_file():
+            return default_base
+        job_dir = safe_path(root, f"jobs/{job_id}")
+        if job_dir.is_dir():
+            with os.scandir(job_dir) as entries:
+                for inst in sorted(entries, key=lambda e: e.name):
+                    if inst.is_symlink() or not inst.is_dir(follow_symlinks=False):
+                        continue
+                    candidate = f"jobs/{job_id}/{inst.name}/{attempt_id}"
+                    if safe_path(root, candidate + "/status.json").is_file():
+                        return candidate
+        return f"data/jobs/{job_id}/attempts/{attempt_id}"
 
     def inspect_attempt(self, job_id: str, attempt_id: str) -> dict[str, Any]:
-        base = f"data/jobs/{job_id}/attempts/{attempt_id}"
+        base = self._locate_attempt_base(job_id, attempt_id)
         try:
             status, ref = self._read(base + "/status.json")
         except FileNotFoundError:
             return self._response("inspect_attempt", [], gaps=("attempt_status_unavailable",))
+        status_val = status.get("terminal_status") if "terminal_status" in status else status.get("status")
         if (status.get("run_id"), status.get("job_id"), status.get("attempt_id")) != (
                 self.run_id, job_id, attempt_id):
             raise ValueError("attempt identity differs from selected run/job/attempt")
-        if status.get("status") not in _STATUSES:
+        if status_val not in _STATUSES:
             raise ValueError("unsupported attempt status")
-        result = {"job_id": job_id, "attempt_id": attempt_id, "status": status["status"],
+        result = {"job_id": job_id, "attempt_id": attempt_id, "status": status_val,
                   "status_reference": ref}
         error = status.get("error")
         if error is not None:
@@ -252,7 +350,13 @@ class OperatorMcpAdapter:
                 raise ValueError("invalid protected traceback")
             result["traceback_reference"] = {"path": base + "/logs/traceback.txt",
                                               "content_available": False, "acceptance": "not_asserted"}
-        orchestration = status.get("orchestration", {})
+        orchestration = status.get("orchestration")
+        if not isinstance(orchestration, dict):
+            try:
+                claim, _ = self._read(base + "/claim.json")
+                orchestration = claim.get("orchestration", {})
+            except FileNotFoundError:
+                orchestration = {}
         if isinstance(orchestration, dict) and orchestration.get("system") == "dagster":
             from uuid import UUID
             dispatch_id = orchestration.get("run_id")
@@ -396,6 +500,25 @@ class OperatorMcpAdapter:
         return self._response("inspect_dagster", [result], gaps=tuple(result["gaps"]))
 
     def _workbench_pointer(self) -> str | None:
+        root = self._root()
+        resolved = (
+            resolve_artifact_inputs(root, OWASP_DOCUMENTS)
+            if completed_instances(root, OWASP_DOCUMENTS.job)
+            else []
+        )
+        for item in resolved:
+            if not item.path.is_file() or item.path.suffix != ".json":
+                continue
+            rel = item.path.relative_to(root).as_posix()
+            doc, ref = self._read(rel)
+            if doc.get("schema") != "appsec-review/owasp-index-manifest/1":
+                continue
+            if doc.get("run_id") != self.run_id:
+                raise RetrievalIntegrityError("invalid accepted workbench pointer")
+            digest = str(ref["sha256"])
+            if self._workbench_identity is not None and digest != self._workbench_identity:
+                raise RetrievalIntegrityError("accepted workbench manifest changed during operator session")
+            return digest
         try:
             pointer, _ = self._read("data/indexes/owasp/accepted.json")
         except FileNotFoundError:
@@ -404,7 +527,7 @@ class OperatorMcpAdapter:
         if (pointer.get("run_id") != self.run_id or not isinstance(digest, str)
                 or not _HASH.fullmatch(digest) or not isinstance(pointer.get("manifest_path"), str)):
             raise RetrievalIntegrityError("invalid accepted workbench pointer")
-        safe_path(self._root(), pointer["manifest_path"])
+        safe_path(root, pointer["manifest_path"])
         if self._workbench_identity is not None and digest != self._workbench_identity:
             raise RetrievalIntegrityError("accepted workbench manifest changed during operator session")
         return digest

@@ -10,6 +10,13 @@ import time
 from typing import Any
 
 from appsec_review.inference import Infer
+from appsec_review.jobs.artifacts import (
+    DEPENDENCY_AUXILIARY_IO,
+    NATIVE_COMPONENT_CURATION,
+    NATIVE_DISCOVERY,
+    NATIVE_INFERENCE_METRICS,
+    NATIVE_METADATA_INVESTIGATION,
+)
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import atomic_json, canonical_json
@@ -39,10 +46,31 @@ def _publish(unit: UnitContext, result: Mapping[str, Any], proposer: Any,
              *, started: float, input_document: Mapping[str, Any]) -> dict[str, Any]:
     if len(canonical_json(result)) > unit.job.config.settings["sbom_output_bytes"]:
         raise ValueError("native inference result exceeds the publication byte bound")
-    result_path = unit.unit_root / "native-inference.json"
+    is_investigate = unit.unit_id == "resolution.investigate_components"
+    stage_slug = "investigation" if is_investigate else "curation"
+    result_artifact = (
+        NATIVE_METADATA_INVESTIGATION if is_investigate else NATIVE_COMPONENT_CURATION
+    )
+    if hasattr(unit.job, "output_file") and hasattr(unit.job, "output_dir"):
+        result_path = unit.job.output_file(result_artifact, "native-inference.json")
+        discovery_path = unit.job.output_file(
+            NATIVE_DISCOVERY,
+            f"{stage_slug}-native-discovery.json",
+        )
+        manifest_path = (
+            unit.job.output_dir(DEPENDENCY_AUXILIARY_IO) / f"{stage_slug}-model-artifacts.json"
+        )
+        metrics_path = unit.job.output_file(
+            NATIVE_INFERENCE_METRICS,
+            f"{stage_slug}-native-inference-metrics.json",
+        )
+    else:
+        result_path = unit.unit_root / "native-inference.json"
+        discovery_path = unit.unit_root / "native-discovery.json"
+        manifest_path = unit.unit_root / "model-artifacts.json"
+        metrics_path = unit.unit_root / "native-inference-metrics.json"
     atomic_json(result_path, result)
     result_ref = reference(unit.job.run_root, result_path)
-    discovery_path = unit.unit_root / "native-discovery.json"
     atomic_json(discovery_path, result["discovery"])
     discovery_ref = reference(unit.job.run_root, discovery_path)
     counters = dict.fromkeys(INFERENCE_COUNTERS, 0)
@@ -56,7 +84,6 @@ def _publish(unit: UnitContext, result: Mapping[str, Any], proposer: Any,
     artifacts = list(proposer.artifacts) if proposer is not None else []
     for artifact in artifacts:
         verify_reference(unit.job.run_root, artifact)
-    manifest_path = unit.unit_root / "model-artifacts.json"
     atomic_json(manifest_path, {"schema": "appsec-review/native-inference-artifacts/1",
                                "artifacts": artifacts})
     manifest_ref = reference(unit.job.run_root, manifest_path)
@@ -78,7 +105,6 @@ def _publish(unit: UnitContext, result: Mapping[str, Any], proposer: Any,
         "gaps_by_kind": dict(sorted(Counter(item["kind"] for item in gaps).items())),
         "result": result_ref, "discovery": discovery_ref, "model_artifacts": manifest_ref,
     }
-    metrics_path = unit.unit_root / "native-inference-metrics.json"
     atomic_json(metrics_path, receipt)
     metrics_ref = reference(unit.job.run_root, metrics_path)
     unit.job.events.write("NATIVE_INFERENCE_RESULT", unit_id=unit.unit_id,
@@ -103,10 +129,16 @@ def run_native_inference(unit: UnitContext, infer: Infer | None, *, investigate:
     settings = unit.job.config.settings
     bounds = inference_bounds(settings)
     enabled = settings["native_inference"]["enabled"] and settings["model"]["enabled"]
+    model_output_dir = (
+        unit.job.output_dir(DEPENDENCY_AUXILIARY_IO) / "native-inference"
+        if hasattr(unit.job, "output_dir")
+        else None
+    )
     proposer = (make_proposer(
         repository_root=unit.job.repository_root, run_root=unit.job.run_root,
         model=settings["model"], infer=infer, bounds=bounds,
         events=unit.job.events, unit_id=unit.unit_id,
+        output_dir=model_output_dir,
     ) if enabled and infer is not None else None)
     started = time.monotonic()
     operation = "native-sbom.metadata" if investigate else "native-sbom.curation"

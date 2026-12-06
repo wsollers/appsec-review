@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import contextvars
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import importlib
 import inspect
@@ -33,7 +33,25 @@ from appsec_review.jobs.job_artifact_indexing import (
 )
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.build_outcome import build_succeeded
-from appsec_review.indexing.store import open_shard
+from appsec_review.indexing.store import accepted_handoff, open_shard
+from appsec_review.jobs.artifacts import (
+    ARCHIVE_MEMBERS,
+    ARTIFACT_CATALOG,
+    ARTIFACT_INDEX_SUMMARY,
+    ARTIFACT_RELATIONSHIPS,
+    BUILD_ACTIONS,
+    BUILD_WORKSPACES,
+    DEBUG_RAW_ARTIFACT_REFS,
+    DEBUG_READER_EXECUTIONS,
+    DEBUG_SYMBOL_SUMMARY,
+    DEBUG_TARGET_DECISION,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    NORMALIZED_SYMBOLS,
+    SOURCE_FILES,
+    SYMBOL_COVERAGE,
+)
 from appsec_review.retrieval import (
     INDEX_SCHEMA, EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity,
     RelationKind, RelationRecord, write_manifest,
@@ -42,12 +60,32 @@ from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import canonical_json, normalize_relative_path
 from appsec_review.retrieval.debug_symbol_index import LookupLimitError, check_lookup_rows, lookup_cost
 from appsec_review.retrieval.source_resolution import generated_path
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.inputs import observe_output
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
+from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 
-from .datasets import CONTRACT, DATASETS
+PRODUCES = (
+    NORMALIZED_SYMBOLS,
+    SYMBOL_COVERAGE,
+    DEBUG_TARGET_DECISION,
+    DEBUG_RAW_ARTIFACT_REFS,
+    DEBUG_READER_EXECUTIONS,
+    DEBUG_SYMBOL_SUMMARY,
+)
+
+CONSUMES = (
+    SOURCE_FILES,
+    ARTIFACT_CATALOG,
+    ARCHIVE_MEMBERS,
+    ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_INDEX_SUMMARY,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+)
 
 
 SCHEMA = "appsec-review/debug-symbol-indexing/1"
@@ -122,9 +160,67 @@ def _verify(root: Path, ref: Mapping[str, Any], label: str, maximum: int | None 
         raise FrameworkIntegrityError(f"{label} integrity verification failed") from exc
 
 
-def _artifact(unit: UnitContext, name: str, document: Mapping[str, Any]) -> dict[str, Any]:
-    path = unit.job.attempt_root / "artifacts" / "debug-symbols" / name
-    atomic_json(path, document)
+
+def _job_run_id(job_ctx: Any) -> str:
+    return str(getattr(job_ctx, "run_id", None) or Path(job_ctx.run_root).name)
+
+
+def _job_output_dir(job_ctx: Any, artifact_spec: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_dir"):
+        return job_ctx.output_dir(artifact_spec, instance=instance)
+    inst = instance or "default"
+    attempt_root = getattr(job_ctx, "attempt_root", None)
+    if inst == "default" and isinstance(attempt_root, Path):
+        base = attempt_root
+    else:
+        attempt_id = str(getattr(job_ctx, "attempt_id", None) or "attempt_0001")
+        base = Path(job_ctx.run_root) / "jobs" / artifact_spec.job / inst / attempt_id
+    out = base / "out" / artifact_spec.name
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def _job_output_file(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "output_file"):
+        return job_ctx.output_file(artifact_spec, filename, instance=instance)
+    target = _job_output_dir(job_ctx, artifact_spec, instance=instance) / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "open_sqlite_output"):
+        return job_ctx.open_sqlite_output(artifact_spec, filename, instance=instance)
+    return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+
+
+def _job_write_json(job_ctx: Any, artifact_spec: Any, filename: str, payload: Any, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_json"):
+        return job_ctx.write_json(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_json
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_json(target, payload)
+    return target
+
+
+def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: bytes, *, instance: str = "default") -> Path:
+    if hasattr(job_ctx, "write_bytes"):
+        return job_ctx.write_bytes(artifact_spec, filename, payload, instance=instance)
+    from appsec_review.storage import atomic_bytes
+
+    target = _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
+    atomic_bytes(target, payload)
+    return target
+
+
+def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
+    if hasattr(job_ctx, "record_gap"):
+        job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _artifact(unit: UnitContext, artifact_spec: Artifact, name: str, document: Mapping[str, Any]) -> dict[str, Any]:
+    path = _job_write_json(unit.job, artifact_spec, name, document)
     return _ref(unit.job.run_root, path)
 
 
@@ -148,19 +244,18 @@ def _emit(unit: UnitContext, event: str, *, target: str, lane: str, started: flo
                           gap_count=gap_count)
 
 
+def _has_language_build(run_root: Path) -> bool:
+    return (
+        accepted_handoff(run_root, "job_language_build") is not None
+        or bool(resolve_artifact_inputs(run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True)))
+    )
+
+
 def _read_catalog(run_root: Path) -> Mapping[str, Any]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, "job_artifact_indexing")
-    reference = accepted.handoff["outputs"]["acceptance.publish_handoff"]["artifact"]
-    observe_output(run_root, "job_artifact_indexing", "artifact_index_summary", reference)
     return load_accepted_artifact_index(run_root)
 
 
 def _read_language_build(run_root: Path) -> Mapping[str, Any]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, "job_language_build")
-    reference = accepted.handoff["outputs"]["acceptance.publish_handoff"]["artifact"]
-    observe_output(run_root, "job_language_build", "language_build_receipts", reference)
     return load_accepted_language_build(run_root)
 
 
@@ -207,8 +302,7 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
             if isinstance(item, Mapping) and "canonical_identity" in item}
     language_sha = None
     build_images = {}
-    from appsec_review.runtime.consume import has_accepted_upstream
-    if has_accepted_upstream(unit.job.run_root, "job_language_build"):
+    if _has_language_build(unit.job.run_root):
         language = _read_language_build(unit.job.run_root)
         language_sha = language["language_build_handoff_sha256"]
         if (language.get("source_fingerprint") != unit.job.source_fingerprint
@@ -302,7 +396,7 @@ def _decision(unit: UnitContext, reader_identity: str, *, production: bool) -> M
                 "execution": execution_plan(unit.job.repository_root, unit.job.run_root)
                 if production else None, **inputs}
     document["input_fingerprint"] = _digest(document)
-    identity = _artifact(unit, "decision.json", document)
+    identity = _artifact(unit, DEBUG_TARGET_DECISION, "decision.json", document)
     _emit(unit, "DEBUG_SYMBOL_TARGET_SELECTED", target=target.value, lane=selected_path(target),
           started=started, artifact_count=len(inputs["artifacts"]), gap_count=len(inputs["gaps"]))
     return {"artifact": identity, "input_fingerprint": document["input_fingerprint"],
@@ -491,8 +585,7 @@ class _Sources:
                     catalog_generated[identity] = parsed
         candidates: list[tuple[str, Mapping[str, Any], str | None]] = []
         if decision.get("language_build_handoff_sha256"):
-            from appsec_review.runtime.consume import has_accepted_upstream
-            if has_accepted_upstream(self.unit.job.run_root, "job_language_build"):
+            if _has_language_build(self.unit.job.run_root):
                 language = _read_language_build(self.unit.job.run_root)
                 for receipt in language.get("receipts", ()):
                     if not isinstance(receipt, Mapping) or not build_succeeded(receipt):
@@ -563,12 +656,7 @@ class _Sources:
             self.cache[digest] = data
             return data
         root = self.unit.job.run_root
-        path = safe_path(root, f"data/shared/objects/{digest}")
-        if path.is_file():
-            if path.stat().st_size > self.maximum:
-                raise ValueError("accepted source exceeds byte limit")
-            data = path.read_bytes()
-        elif row.get("generated") and isinstance(row.get("artifact_path"), str) and row["artifact_path"]:
+        if row.get("generated") and isinstance(row.get("artifact_path"), str) and row["artifact_path"]:
             alt = safe_path(root, row["artifact_path"])
             if not alt.is_file() or alt.stat().st_size > self.maximum:
                 raise ValueError("accepted generated source unavailable")
@@ -1298,12 +1386,12 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
     base_fingerprint = _digest({"schema": RECORD_SCHEMA, "decision": decision["input_fingerprint"],
                                 "lane": lane, "reader_identity": reader_identity,
                                 "probes": [item["probe"] for item in probes]})
-    shard_dir = (unit.job.run_root / "data" / "indices" / INDEX_NAME / "attempts"
-                 / unit.job.config.job_id / unit.job.attempt_id)
+    scratch_dir = unit.unit_root / "scratch"
+    scratch_dir.mkdir(parents=True, exist_ok=True)
 
     def _new_builder(idx: int) -> tuple[str, IndexBuilder]:
         s_id = f"symbols-{lane}" if idx == 0 else f"symbols-{lane}-{idx:04d}"
-        temp_path = shard_dir / f"pending-{idx:04d}.sqlite"
+        temp_path = scratch_dir / f"pending-{idx:04d}.sqlite"
         return s_id, IndexBuilder(temp_path, name=INDEX_NAME, fingerprint=base_fingerprint,
                                   target_snapshot=unit.job.source_fingerprint, shard_id=s_id)
 
@@ -1322,7 +1410,7 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
             "shard_id": current_shard_id,
             **({"reader_executions": current_shard_executions} if extractor is None else {}),
         })
-        final_path = shard_dir / f"{shard_fp}.sqlite"
+        final_path = _job_open_sqlite(unit.job, NORMALIZED_SYMBOLS, f"{shard_fp}.sqlite")
         builder.path, builder.fingerprint = final_path, shard_fp
         digest = builder.build()
         sealed_shards.append((current_shard_id, shard_fp, final_path, digest))
@@ -1585,7 +1673,7 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
         if extractor is None else base_fingerprint
     )
     if not sealed_shards:
-        final_path = shard_dir / f"{job_fingerprint}.sqlite"
+        final_path = _job_open_sqlite(unit.job, NORMALIZED_SYMBOLS, f"{job_fingerprint}.sqlite")
         builder.path, builder.fingerprint = final_path, job_fingerprint
         digest = builder.build()
         sealed_shards.append((current_shard_id, job_fingerprint, final_path, digest))
@@ -1601,9 +1689,12 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
         ))
         for s_id, s_fp, s_path, s_digest in sealed_shards
     ]
-    raw = _artifact(unit, "raw-refs.json", {"schema": "appsec-review/debug-symbol-inputs/1",
-                                         "compiler_target": target.value, "artifacts": raw_refs})
-    coverage_ref = _artifact(unit, "coverage.json", {
+    raw = _artifact(unit, DEBUG_RAW_ARTIFACT_REFS, "raw-refs.json", {
+        "schema": "appsec-review/debug-symbol-inputs/1",
+        "compiler_target": target.value,
+        "artifacts": raw_refs,
+    })
+    coverage_ref = _artifact(unit, SYMBOL_COVERAGE, "coverage.json", {
         "schema": "appsec-review/debug-symbol-coverage/1", "compiler_target": target.value,
         "coverage": [{"artifact_identity": area, "status": status, "gap": gap}
                      for area, status, gap in authoritative_coverage]})
@@ -1628,10 +1719,9 @@ def _publish(unit: UnitContext, reader_identity: str) -> Mapping[str, Any]:
                                       decision["upstream_manifest"]["sha256"])
     current = [item for item in prior["indexes"] if item["name"] != INDEX_NAME] + selected["indexes"]
     indexes = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))}) for item in current]
-    manifest_path = (unit.job.run_root / "data" / "indices" / "manifests"
-                     / f"debug-symbol-indexing-{unit.job.attempt_id}.json")
-    write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                   target_root=unit.job.target_root or unit.job.repository_root, indexes=indexes,
+    manifest_path = _job_output_file(unit.job, DEBUG_SYMBOL_SUMMARY, "index-manifest.json")
+    write_manifest(manifest_path, run_id=_job_run_id(unit.job), target_snapshot=unit.job.source_fingerprint,
+                   target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(), indexes=indexes,
                    upstream_manifests=(decision["upstream_manifest"],))
     manifest_ref = _ref(unit.job.run_root, manifest_path)
     load_verified_manifest(unit.job.run_root, manifest_path, manifest_ref["sha256"])
@@ -1643,7 +1733,9 @@ def _publish(unit: UnitContext, reader_identity: str) -> Mapping[str, Any]:
                "artifact_handoff_sha256": decision["artifact_handoff_sha256"],
                "record_count": selected["record_count"], "artifact_count": selected["artifact_count"],
                "gaps": selected["gaps"], "index_manifest": manifest_ref}
-    artifact = _artifact(unit, "accepted-index.json", summary)
+    artifact = _artifact(unit, DEBUG_SYMBOL_SUMMARY, "accepted-index.json", summary)
+    for gap in selected["gaps"]:
+        _job_record_gap(unit.job, {"code": "debug_symbol_gap", "message": str(gap)}, unit_id=unit.unit_id)
     _emit(unit, "DEBUG_SYMBOL_INDEX_COMPLETED", target=decision["compiler_target"], lane=lane,
           started=started - selected.get("duration_ms", 0) / 1000,
           record_count=selected["record_count"], artifact_count=selected["artifact_count"],
@@ -1662,21 +1754,34 @@ def _validate_config(context, _result) -> None:
 
 
 def load_accepted_debug_symbols(run_root: Path) -> Mapping[str, Any]:
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, JOB_ID)
-    handoff = accepted.handoff
-    pointer = {"handoff_sha256": accepted.sha256}
-    published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
-    artifact = published.get("artifact", {})
-    if not any(item.get("path") == artifact.get("path") and item.get("sha256") == artifact.get("sha256")
-               for item in handoff.get("artifacts", ())):
-        raise ValueError("debug-symbol summary is not bound to accepted handoff")
-    observe_output(run_root, JOB_ID, "debug_symbol_summary", artifact)
-    document = json.loads(_verify(run_root, artifact, "accepted debug-symbol summary").read_text())
+    summary_inputs = [
+        item for item in resolve_artifact_inputs(run_root, replace(DEBUG_SYMBOL_SUMMARY, optional=True))
+        if item.path.name != "index-manifest.json"
+    ]
+    if summary_inputs:
+        summary_path = summary_inputs[-1].path
+        handoff_sha256 = file_sha256(summary_path)
+        document = json.loads(summary_path.read_text(encoding="utf-8"))
+        manifest = document.get("index_manifest")
+        if not isinstance(manifest, Mapping):
+            raise ValueError("accepted debug-symbol summary has no index_manifest")
+    else:
+        pointer = accepted_handoff(run_root, JOB_ID)
+        if pointer is None:
+            raise ValueError("accepted debug-symbol summary is unavailable")
+        handoff, handoff_sha256 = pointer.handoff, pointer.sha256
+        published = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
+        artifact = published.get("artifact", {})
+        if not any(item.get("path") == artifact.get("path") and item.get("sha256") == artifact.get("sha256")
+                   for item in handoff.get("artifacts", ())):
+            raise ValueError("debug-symbol summary is not bound to accepted handoff")
+        document = json.loads(_verify(run_root, artifact, "accepted debug-symbol summary").read_text())
+        manifest = published["index_manifest"]
+        if manifest != document["index_manifest"]:
+            raise ValueError("accepted debug-symbol manifest binding differs")
     if document.get("schema") != SCHEMA:
         raise ValueError("unsupported accepted debug-symbol schema")
     if "reader_evidence" in document:
-        observe_output(run_root, JOB_ID, "raw_artifact_refs", document["reader_evidence"])
         evidence = json.loads(_verify(
             run_root, document["reader_evidence"], "debug-symbol reader evidence").read_text())
         for item in evidence["artifacts"]:
@@ -1684,7 +1789,6 @@ def load_accepted_debug_symbols(run_root: Path) -> Mapping[str, Any]:
                 for field in ("execution", "output", "diagnostics"):
                     if field in attempt:
                         _verify(run_root, attempt[field], "debug-symbol " + field)
-    observe_output(run_root, JOB_ID, "target_decision", document["decision"])
     decision = json.loads(_verify(run_root, document["decision"], "accepted debug-symbol decision").read_text())
     body = {key: value for key, value in decision.items() if key != "input_fingerprint"}
     if (decision.get("schema") != DECISION_SCHEMA
@@ -1694,12 +1798,9 @@ def load_accepted_debug_symbols(run_root: Path) -> Mapping[str, Any]:
             or decision.get("selected_lane") != document.get("selected_lane")
             or document.get("selected_lane") != selected_path(CompilerTarget(document.get("compiler_target")))):
         raise ValueError("accepted debug-symbol decision binding differs")
-    manifest = published["index_manifest"]
-    if manifest != document["index_manifest"]:
-        raise ValueError("accepted debug-symbol manifest binding differs")
     load_verified_manifest(run_root, _verify(run_root, manifest, "accepted debug-symbol manifest"),
                            manifest["sha256"])
-    return {**document, "handoff_sha256": pointer["handoff_sha256"]}
+    return {**document, "handoff_sha256": handoff_sha256}
 
 
 def build_job(*, extractor=None, executor_factory=None) -> Job:
@@ -1728,4 +1829,7 @@ def build_job(*, extractor=None, executor_factory=None) -> Job:
                    "reader": reader_identity,
                    "execution": execution_plan(application_root("containers/catalog.toml"), run_root),
                })) if extractor is None else None,
-               datasets=DATASETS, contract=CONTRACT)
+               produces=PRODUCES,
+        strict_gaps=False, consumes=CONSUMES,
+               target_access=TargetAccess.CHECKOUT,
+               schedule_after=("job_artifact_indexing",))

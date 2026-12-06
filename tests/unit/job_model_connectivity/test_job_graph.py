@@ -12,7 +12,8 @@ from appsec_review.jobs.job_model_connectivity import job as connectivity
 from appsec_review.jobs.job_model_connectivity.job import build_job
 from appsec_review.runtime import UnitExecutor
 
-from .support import PUBLISH, RESOLVE, SCHEMA, VERIFY, configuration, context, handler, model
+import hashlib
+from .support import ATTEMPT, PUBLISH, RESOLVE, SCHEMA, VERIFY, artifact_path, configuration, context, handler, model
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -161,9 +162,12 @@ def test_verify_wires_the_callback_timeout_unit_and_output_to_the_report_writer(
         calls.append(("verify", callback, required, optional, kwargs))
         return document
 
+    payload = b"x" * 17
+
     def write(path, value):
         calls.append(("write", path, value))
-        return {"path": str(path), "sha256": "a" * 64, "size_bytes": 17}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
 
     monkeypatch.setattr(connectivity, "verify_configured_models", verify)
     monkeypatch.setattr(connectivity, "write_json", write)
@@ -171,13 +175,12 @@ def test_verify_wires_the_callback_timeout_unit_and_output_to_the_report_writer(
     assert calls == [
         ("verify", check, resolved["required"], resolved["not_required"],
          {"timeout_seconds": 49, "unit_id": VERIFY}),
-        ("write", unit.unit_root / "model-connectivity.json", document),
+        ("write", artifact_path(unit, "model-connectivity.json"), document),
     ]
     assert result == {
         "schema": SCHEMA, "artifact": {
-            "path": "data/jobs/job_model_connectivity/attempts/attempt_0001/steps/"
-                    "connectivity/tasks/verify_models/model-connectivity.json",
-            "sha256": "a" * 64, "size_bytes": 17,
+            "path": f"{ATTEMPT}/out/model_connectivity/model-connectivity.json",
+            "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": 17,
         },
         "providers": ["a", "z"], "verified": ["a/m", "z/a", "z/z"], "not_required": ["a/off", "z/off"],
         "unavailable_not_required": ["a/off", "z/off"], "gaps": [], "terminal_status": "SUCCEEDED",
@@ -200,20 +203,23 @@ def test_publish_wires_only_the_verified_summary_and_keeps_gaps_on_the_observing
     }
     unit = context(tmp_path, PUBLISH, {VERIFY: verified})
     writes = []
-    monkeypatch.setattr(connectivity, "write_json",
-                        lambda path, value: writes.append((path, value)) or {
-                            "path": str(path), "sha256": "b" * 64, "size_bytes": 29,
-                        })
+    payload = b"y" * 29
+
+    def write(path, value):
+        writes.append((path, value))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    monkeypatch.setattr(connectivity, "write_json", write)
     result = handler(PUBLISH)(unit)
-    assert writes == [(unit.unit_root / "model-connectivity-handoff.json", {
+    assert writes == [(artifact_path(unit, "model-connectivity-handoff.json"), {
         "schema": SCHEMA, "artifact": verified["artifact"], "providers": ["p"], "verified": ["p/m"],
         "not_required": ["p/off"], "unavailable_not_required": ["p/off"],
     })]
     assert result == {
         "schema": SCHEMA, "artifact": {
-            "path": "data/jobs/job_model_connectivity/attempts/attempt_0001/steps/"
-                    "publication/tasks/publish_handoff/model-connectivity-handoff.json",
-            "sha256": "b" * 64, "size_bytes": 29,
+            "path": f"{ATTEMPT}/out/model_connectivity/model-connectivity-handoff.json",
+            "sha256": hashlib.sha256(payload).hexdigest(), "size_bytes": 29,
         },
         "verified": ["p/m"], "not_required": ["p/off"], "unavailable_not_required": ["p/off"],
         "terminal_status": "SUCCEEDED", "gaps": [],

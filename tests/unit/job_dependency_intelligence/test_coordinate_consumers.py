@@ -12,9 +12,7 @@ from appsec_review.jobs.job_dependency_intelligence.reachability import (
 )
 from appsec_review.jobs.job_evidence_collection.adapters import _syft_parser
 from appsec_review.jobs.job_review_prioritization.composite import _load_sca_reachability
-from appsec_review.jobs.job_review_prioritization.datasets import CONTRACT as PRIORITY_CONTRACT
 from appsec_review.retrieval import RetrievalCore
-from appsec_review.runtime.inputs import input_read_scope
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import reference
 from tests.unit.job_dependency_intelligence.test_job_graph import _framework, _owner_scope
@@ -296,25 +294,17 @@ def test_publication_signal_identity_binds_sorted_root_instances(tmp_path):
 def test_real_publication_supports_exact_reachability_filters_and_read_receipts(tmp_path):
     ctx, result, doc = _published(tmp_path)
     manifest = result["index_manifest"]
-    published = _framework(ctx.run_root, "job_dependency_intelligence", {
+    _framework(ctx.run_root, "job_dependency_intelligence", {
         "acceptance.publish_handoff": result,
     }, [manifest, result["sca_reachability"],
         reference(ctx.run_root, ctx.run_root / result["index_identity"]["relative_path"])])
-    consumer = replace(ctx, config=replace(ctx.config, job_id="job_review_prioritization"),
-                       contract=PRIORITY_CONTRACT,
-                       upstream_handoffs={"job_dependency_intelligence": published["sha256"]})
     core = RetrievalCore(
         ctx.run_root.parent, ctx.run_id, manifest_path=ctx.run_root / manifest["path"],
         manifest_sha256=manifest["sha256"])
-    # The query keeps its public argument spelling but reads the producer's actual field.
-    with input_read_scope(consumer) as reads:
-        hits = core.query_sca_reachability(
-            package="demo", advisory_id="GHSA-demo-0001", reachability_class="symbol_reachable")
+    hits = core.query_sca_reachability(
+        package="demo", advisory_id="GHSA-demo-0001", reachability_class="symbol_reachable")
     assert len(hits["results"]) == 1
     assert hits["results"][0]["payload"]["reachability"] == doc["advisories"][0]["reachability"]
-    assert any(row["output_kind"] == "dependency_context" and row["read"]
-               and row["sha256"] == result["index_identity"]["sha256"]
-               for row in reads.document()["reads"])
     identity = hits["results"][0]["identity"]
     assert len(core.query_sca_reachability(
         subject=identity, package="pkg:pypi/demo@1.0.0",
@@ -322,8 +312,7 @@ def test_real_publication_supports_exact_reachability_filters_and_read_receipts(
     for filters in ({"package": "dem"}, {"advisory_id": "GHSA-demo"},
                     {"reachability_class": "unknown"}):
         assert core.query_sca_reachability(**filters)["results"] == []
-    with input_read_scope(consumer):
-        _, leads, _, _ = _load_sca_reachability(ctx.run_root, True)
+    _, leads, _, _ = _load_sca_reachability(ctx.run_root, True)
     assert len(leads) == 1
     assert leads[0]["package_name"] == "demo"
     assert leads[0]["attack_class"] == "vulnerable_dependency_reachability"
@@ -351,17 +340,13 @@ def test_priority_reads_real_package_ffi_sites_and_keeps_coordinates_distinct(tm
                              "version": "3.0", "purl": "pkg:generic/z@3.0"}],
         settings=DependencyIntelligenceSettings(osv_version_matching="disabled"))
     assert {row["reachability"] for row in doc["advisories"]} == {"package_imported", "unknown"}
-    path = ctx.attempt_root / "steps/publication/tasks/publish_context/sca-reachability.json"
+    path = ctx.attempt_root / "out" / "sca_reachability" / "sca-reachability.json"
     atomic_json(path, doc)
     artifact = reference(ctx.run_root, path)
-    published = _framework(ctx.run_root, "job_dependency_intelligence", {
+    _framework(ctx.run_root, "job_dependency_intelligence", {
         "acceptance.publish_handoff": {"sca_reachability": artifact},
     }, [artifact])
-    consumer = replace(ctx, config=replace(ctx.config, job_id="job_review_prioritization"),
-                       contract=PRIORITY_CONTRACT,
-                       upstream_handoffs={"job_dependency_intelligence": published["sha256"]})
-    with input_read_scope(consumer) as reads:
-        status, leads, files, sites = _load_sca_reachability(ctx.run_root, True)
+    status, leads, files, sites = _load_sca_reachability(ctx.run_root, True)
     assert len(leads) == 2
     assert len({lead["lead_id"] for lead in leads}) == 2
     assert {lead["subject"] for lead in leads} == {"pkg:generic/z@1.0", "pkg:generic/z@2.0"}
@@ -374,6 +359,3 @@ def test_priority_reads_real_package_ffi_sites_and_keeps_coordinates_distinct(tm
         jsonschema.validate(lead, schema["properties"]["promoted_leads"]["items"])
     assert files == {"app.py": pytest.approx(.70)}
     assert sites == [("app.py", 2, pytest.approx(.70))] * 2
-    assert any(row["producer"] == "job_dependency_intelligence"
-               and row["output_kind"] == "sca_reachability" and row["read"]
-               for row in reads.document()["reads"])

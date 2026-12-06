@@ -4,28 +4,30 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index", "job_codeql_analysis", "job_evidence_collection", "job_language_build", "job_project_build", "job_review_data_indexing", "job_review_prioritization"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Cross-language CodeQL analysis
 
-`job_codeql_analysis` is the sole CodeQL producer. It runs after the accepted target catalog,
+`job_codeql_analysis` is the sole CodeQL producer. It runs after the completed target catalog,
 language build, artifact index, artifact-security analysis, C++ compiled analysis, post-build
-assessment, static-evidence, and tree-sitter handoffs in Dagster's `wave1_review`. The job never
-discovers a second target snapshot: it plans from accepted artifacts and verifies every source hash
-before use. The shared implementation lives in `src/appsec_review/codeql/` and
-`src/appsec_review/jobs/job_codeql_analysis/`; language-specific jobs do not own a second CodeQL
-runtime, SARIF normalizer, or retrieval schema.
-The [canonical job page](job_codeql_analysis.md) links generated step, input and dataset
-declarations. The configured job has three steps, and its execution step schedules internal actions
-rather than separate configured steps:
+assessment, static-evidence, and tree-sitter instances in Dagster's `wave1_review`. The job never
+discovers a second target snapshot: it plans from declared `Job.consumes` `Artifact` inputs
+(`src/appsec_review/jobs/artifacts.py`, including `BUILD_WORKSPACES` with `kind="dir"`) and
+verifies every source hash before use. The shared implementation lives in `src/appsec_review/codeql/`
+and `src/appsec_review/jobs/job_codeql_analysis/`; language-specific jobs do not own a second
+CodeQL runtime, SARIF normalizer, or retrieval schema.
+The [canonical job page](job_codeql_analysis.md) links generated step, input and `Artifact`
+declarations (`CODEQL_DATABASE` with `kind="dir"` and schema `appsec-review/codeql-database-dir/1`,
+`CODEQL_OBSERVATIONS`, `CODEQL_GRAPH_EXPORT`, and `CODEQL_PLAN_AND_SUMMARY`). The configured job has
+three steps, and its execution step schedules internal actions rather than separate configured steps:
 
 1. `plan.inventory` validates the pinned runtime live and partitions accepted target/build scopes.
 2. `execution.scopes` preflights runtime declarations, then advances each ready scope concurrently
    (bounded by resource admission and execution-safety policy; an active fail-stop policy may stop
-   before a scope-local fallback is published) through database creation/reuse, independently
-   configured query profiles, bounded SARIF normalization and optional graph export.
-3. `acceptance.publish_handoff` composes the accepted retrieval manifest and publishes scope,
-   query and export dispositions.
+   before a scope-local fallback is published) through database creation/reuse, zero-copy read-only
+   `database_source` query profiles, bounded SARIF normalization and optional graph export.
+3. `acceptance.publish_handoff` composes the retrieval manifest and publishes scope, query and
+   export dispositions inside the immutable instance directory (`current/out/`).
 
 Input admission requires the accepted target-catalog, language-build, artifact-indexing and
 C++-compiled-analysis handoffs, plus the catalog-document and language-build receipt datasets
@@ -251,12 +253,19 @@ Go, C# and Rust also run independently hash-pinned `security-extended` profiles 
 under `languages.<language>.additional_queries` and present with the same suite hash in
 `containers/tools/codeql/assets.lock.json`), and C/C++ runs the discovered `cert-cpp` custom
 profile. The C/C++ default profile uses
-`cpp-code-scanning.qls`, while the custom profile uses `cert-cpp-default.qls`. Database identities
-exclude all query inputs, so a query-suite change reuses a verified database while a build recipe,
-dependency, environment,
-extractor, source, runtime, or database-limit change invalidates it. Databases and SARIF are
-run-owned and retained beneath `runs/<run-id>/data/codeql/scopes/<scope-id>/`; profile-specific
-query artifacts live under `queries/<profile-id>/`.
+`cpp-code-scanning.qls`, while the custom profile uses `cert-cpp-default.qls`. Database identities exclude all query inputs, so a query-suite change reuses a verified database
+while a build recipe, dependency, environment, extractor, source, or runtime change invalidates it.
+Each scope publishes its database as an immutable zero-copy `CODEQL_DATABASE` (`codeql_database`,
+`kind="dir"`, `appsec-review/codeql-database-dir/1`) directory clump under
+`jobs/job_codeql_analysis/<scope_instance>/current/out/codeql_database/database`, without per-file
+directory-manifest hashing or artificial database file-count or byte-size truncation caps
+for AAA scale. Query and export containers receive `database_source` via
+`_stage_readonly_database_mounts` (`src/appsec_review/codeql/runtime.py`, recording
+`database_storage = "readonly-clump-bind"`): `src.zip` and `db-<lang>/default/*` relation
+directories are bind-mounted read-only into `/scratch/...` alongside a lightweight writable
+`db-<lang>/default/cache/` directory, eliminating multi-gigabyte whole-database directory copies
+across parallel profiles. SARIF and profile-specific query artifacts are retained per scope under
+`queries/<profile-id>/`.
 
 A different query release requires a new frozen run, not an edit to an existing configuration.
 The explicitly authorized [predecessor DB path](performance-assurance.md#explicit-predecessor-database-reuse)
@@ -326,11 +335,14 @@ Configuration lives in `appsec-review.toml`:
   the supplied lock, pack tree, suite or runner. Relevant operator release declarations determine
   reuse, and missing declarations disable it.
 
-For each exportable scope, the job stages scratch under `data/codeql/scopes/<scope-id>/export/`.
-The scratch holds a disposable database copy, the pack, `columns.json` and the asset lock. The
-runner checks declared execution compatibility, not supplied payload integrity, inside a
-`--network none` container and writes
-`exports/<query_id>.json` plus `exports/export-manifest.json`. The scratch is then deleted.
+For each exportable scope, the job stages lightweight scratch under
+`data/codeql/scopes/<scope-id>/export/` and passes the scope's immutable `CODEQL_DATABASE`
+(`codeql_database`, `kind="dir"`) directory as `database_source`. `_stage_readonly_database_mounts`
+bind-mounts `src.zip` and `db-<lang>/default/*` relations read-only into the container scratch
+wrapper (with a writable `cache/` directory, never copying the database tree),
+beside the pack, `columns.json` and the asset lock. The runner checks declared execution
+compatibility, not supplied payload integrity, inside a `--network none` container and writes
+`exports/<query_id>.json` plus `exports/export-manifest.json`. The scratch wrapper is then deleted.
 `load_graph_exports` re-verifies the directory against its manifest and the export contract. The
 manifest's language, pack identity and bounds must equal the configuration.
 
@@ -594,8 +606,9 @@ absolute paths do not bind to accepted source files. The publisher's
 manifest lists this job's own observation shards and references the current accepted manifest and
 the accepted sibling manifests as verified `upstream_manifests`; it does not copy their shards into
 its own list. Later publishers compose onto it, and shards it dropped from the accepted list are
-restored from their producers' accepted handoffs by `job_code_graph_index` (clangd, IR and AST
-shards) and `job_review_data_indexing` (every producer).
+restored from their producers' completed outputs by `job_code_graph_index` (clangd, IR and AST
+shards) and `job_review_data_indexing` (every producer, consolidated into `INDEX_MANIFEST`
+`appsec-review/retrieval-manifest/2`).
 
 The producer creates databases with source root `/scratch/workspace[/<scope-root>]`; planned
 files are restricted to that scope, but nested names can still collide (`project/a.cpp` versus
@@ -690,8 +703,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.concurrency` | `2` | execution | 1..16 |
-| `settings.database_bytes_limit` | `8589934592` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.database_file_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.database_timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_ram_mb` | `8192` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_threads` | `8` | execution | positive integer; exact parser/cross-field bounds† |

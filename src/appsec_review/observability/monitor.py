@@ -106,6 +106,151 @@ def _age(now: datetime, stamp: str | None) -> float | None:
     return max(0, (now - parsed).total_seconds()) if parsed else None
 
 
+def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -> dict[str, Any]:
+    """Inspect ``runs/<run_id>/jobs/<job_id>/<instance>/`` (`current`, `status.json`, step `status.json`, `gaps.jsonl`)."""
+    from appsec_review.runtime.artifacts import (
+        ATTEMPT_DIR_RE,
+        INSTANCE_STATUS_SCHEMA,
+        iter_instance_gaps,
+        resolve_current_attempt,
+    )
+
+    jobs_root = run_root / "jobs"
+    if not jobs_root.is_dir() or jobs_root.is_symlink():
+        return {
+            "completed_instances": 0,
+            "active_attempts": [],
+            "active_steps": [],
+            "gap_count": 0,
+            "retryable_gap_count": 0,
+            "by_status": {},
+        }
+
+    by_status: Counter[str] = Counter()
+    active_attempts: list[dict[str, Any]] = []
+    active_steps: list[dict[str, Any]] = []
+    completed_count = 0
+    total_gaps = 0
+    total_retryable_gaps = 0
+
+    for job_dir in sorted(jobs_root.iterdir(), key=lambda item: item.name)[:200]:
+        if not job_dir.is_dir() or job_dir.is_symlink() or job_dir.name.startswith("."):
+            continue
+        job_id = job_dir.name
+        for inst_dir in sorted(job_dir.iterdir(), key=lambda item: item.name)[:64]:
+            if not inst_dir.is_dir() or inst_dir.is_symlink() or inst_dir.name.startswith("."):
+                continue
+            instance = inst_dir.name
+            try:
+                current_attempt = resolve_current_attempt(run_root, job_id, instance)
+            except ValueError:
+                current_attempt = None
+            if current_attempt is not None:
+                completed_count += 1
+                rel_status = current_attempt.relative_to(run_root).as_posix() + "/status.json"
+                try:
+                    status_doc, _ = read_json(run_root, rel_status, limit=65536)
+                except (OSError, ValueError):
+                    status_doc = {}
+                if status_doc.get("schema") == INSTANCE_STATUS_SCHEMA:
+                    term = str(status_doc.get("terminal_status") or "SUCCEEDED")
+                    by_status[STATUS_ALIASES.get(term, term)] += 1
+                    try:
+                        gaps_list = list(iter_instance_gaps(current_attempt))
+                        total_gaps += len(gaps_list) if gaps_list else int(status_doc.get("gap_count") or 0)
+                        total_retryable_gaps += (
+                            sum(bool(g.retryable) for g in gaps_list)
+                            if gaps_list
+                            else int(status_doc.get("retryable_gap_count") or 0)
+                        )
+                    except (OSError, ValueError):
+                        total_gaps += int(status_doc.get("gap_count") or 0)
+                        total_retryable_gaps += int(status_doc.get("retryable_gap_count") or 0)
+                continue
+
+            attempt_dirs = sorted(
+                (c for c in inst_dir.iterdir() if c.is_dir() and not c.is_symlink() and ATTEMPT_DIR_RE.fullmatch(c.name)),
+                key=lambda item: item.name,
+            )
+            if not attempt_dirs:
+                continue
+            latest_attempt = attempt_dirs[-1]
+            rel_base = latest_attempt.relative_to(run_root).as_posix()
+            status_doc = None
+            if (latest_attempt / "status.json").is_file():
+                try:
+                    status_doc, _ = read_json(run_root, f"{rel_base}/status.json", limit=65536)
+                except (OSError, ValueError):
+                    status_doc = None
+            if status_doc and status_doc.get("schema") == INSTANCE_STATUS_SCHEMA:
+                term = str(status_doc.get("terminal_status") or "UNKNOWN")
+                by_status[STATUS_ALIASES.get(term, term)] += 1
+                continue
+
+            started_at = None
+            if (latest_attempt / "claim.json").is_file():
+                try:
+                    claim_doc, _ = read_json(run_root, f"{rel_base}/claim.json", limit=65536)
+                    started_at = claim_doc.get("started_at") if isinstance(claim_doc.get("started_at"), str) else None
+                except (OSError, ValueError):
+                    started_at = None
+            by_status["RUNNING"] += 1
+            active_attempts.append({
+                "job": label(job_id),
+                "instance": label(instance),
+                "attempt": label(latest_attempt.name),
+                "status": "RUNNING",
+                "started_at": started_at,
+                "elapsed_seconds": _age(now, started_at),
+            })
+            for task_dir in sorted(latest_attempt.iterdir(), key=lambda item: item.name):
+                if (
+                    not task_dir.is_dir()
+                    or task_dir.is_symlink()
+                    or task_dir.name in {"out", "logs"}
+                    or task_dir.name.startswith(".")
+                ):
+                    continue
+                for step_dir in sorted(task_dir.iterdir(), key=lambda item: item.name):
+                    if not step_dir.is_dir() or step_dir.is_symlink() or step_dir.name.startswith("."):
+                        continue
+                    step_status_path = step_dir / "status.json"
+                    if step_status_path.is_file():
+                        try:
+                            sdoc, _ = read_json(
+                                run_root,
+                                step_status_path.relative_to(run_root).as_posix(),
+                                limit=65536,
+                            )
+                        except (OSError, ValueError):
+                            sdoc = {}
+                        st = str(sdoc.get("status") or sdoc.get("terminal_status") or "")
+                        if st and st not in {"RUNNING", "IN_PROGRESS"}:
+                            continue
+                        step_started = sdoc.get("started_at") if isinstance(sdoc.get("started_at"), str) else started_at
+                    else:
+                        step_started = started_at
+                    active_steps.append({
+                        "job": label(job_id),
+                        "instance": label(instance),
+                        "attempt": label(latest_attempt.name),
+                        "task": label(task_dir.name),
+                        "step": label(step_dir.name),
+                        "status": "RUNNING",
+                        "started_at": step_started,
+                        "elapsed_seconds": _age(now, step_started),
+                    })
+
+    return {
+        "completed_instances": completed_count,
+        "active_attempts": active_attempts[:max_rows],
+        "active_steps": active_steps[:max_rows],
+        "gap_count": total_gaps,
+        "retryable_gap_count": total_retryable_gaps,
+        "by_status": dict(sorted(by_status.items())),
+    }
+
+
 def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | None,
            *, now: datetime, complete: bool, max_rows: int) -> dict[str, Any]:
     attempts: dict[tuple[str, str], dict[str, Any]] = {}
@@ -428,6 +573,8 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
     last_event = events[-1]["timestamp"] if events else None
     state = _state(events, graph, now=now, complete=complete, max_rows=max_rows,
                    dispatch=dagster_run_id)
+    if (run_root / "jobs").is_dir() and not (run_root / "jobs").is_symlink():
+        state["instances"] = inspect_job_instances(run_root, now=now, max_rows=max_rows)
     if follower.counts["RESUME_PLANNED"] != sum(event["event_type"] == "RESUME_PLANNED" for event in events):
         state["attempts"].update(reused=None, reused_tasks=None, reuse_accounting_complete=False)
         state["attempts"]["reuse_gaps"].append("resume_observation_coverage_incomplete")

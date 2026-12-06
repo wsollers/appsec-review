@@ -13,6 +13,11 @@ from typing import Any
 from appsec_review.config.first_party import job_dispositions
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
 from appsec_review.container_runtime.measurement import TreeSitterInvocation, record_reuse
+from appsec_review.jobs.artifacts import (
+    TREE_SITTER_AST,
+    TREE_SITTER_SCOPE_RESULTS,
+    TREE_SITTER_TOOL_IO,
+)
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import immutable_bytes, safe_path
@@ -147,10 +152,18 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
     fingerprint = scope_fingerprint(target_snapshot=unit.job.source_fingerprint, scope=scope,
         grammar=grammar, image_id=loaded["image_id"], normalizer_schema=NORMALIZER_SCHEMA, limits=limits,
         cfg_builder=cfg_builder)
-    artifact_path = unit.job.run_root / "data" / "treesitter" / "attempts" / unit.job.attempt_id / "shards" / f"{fingerprint}.jsonl"
-    index_path = unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.attempt_id / f"{fingerprint}.sqlite"
-    metadata_path = unit.job.run_root / "data" / "treesitter" / "attempts" / unit.job.attempt_id / "shards" / f"{fingerprint}.json"
-    metadata = reusable_shard(metadata_path, artifact_path, index_path, fingerprint)
+    tool_io_dir = unit.job.output_dir(TREE_SITTER_TOOL_IO)
+    artifact_path = tool_io_dir / "shards" / f"{fingerprint}.jsonl"
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    index_path = unit.job.open_sqlite_output(TREE_SITTER_AST, f"{fingerprint}.sqlite")
+    metadata_path = unit.job.output_file(TREE_SITTER_SCOPE_RESULTS, f"{fingerprint}.json")
+    metadata = reusable_shard(
+        metadata_path,
+        artifact_path,
+        index_path,
+        fingerprint,
+        run_root=unit.job.run_root,
+    )
     if metadata is not None:
         if metadata.get("cfg_builder") != cfg_builder:
             raise ValueError("CFG checkpoint builder identity mismatch")
@@ -159,8 +172,7 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
         return {**metadata, "index_reused": True}
     if not generated:
         _check_target_scope_bytes(unit.job.target_root or Path(), scope, limits)
-    scratch = (unit.job.run_root / "data" / "treesitter" / "work" / unit.job.attempt_id /
-               hashlib.sha256(scope.scope_id.encode()).hexdigest()[:20])
+    scratch = unit.unit_root / "work" / hashlib.sha256(scope.scope_id.encode()).hexdigest()[:20]
     neutralized_hashes: dict[str, tuple[str, str]] = {}
     staged_overrides: dict[str, bytes] = dict(generated_bytes) if generated else {}
     if grammar.grammar in {"c", "cpp"}:
@@ -214,7 +226,7 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
     target_root = unit.job.target_root or Path()
     if generated or neutralized_hashes:
         # Keep the source mount outside writable /scratch, with no writable alias.
-        target_root = unit.job.run_root / "data/treesitter/inputs" / unit.job.attempt_id / fingerprint
+        target_root = unit.unit_root / "inputs" / fingerprint
         for item in scope.files:
             path = item["path"]
             data = (
@@ -296,7 +308,7 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
                 index_path=index_path,
                 source_bytes=source_bytes,
                 dispositions=job_dispositions(settings),
-                cfg_dir=unit.job.run_root / "data" / "treesitter" / "cfg" / unit.job.attempt_id / fingerprint,
+                cfg_dir=tool_io_dir / "cfg" / fingerprint,
                 consume_input=True,
             )
         finally:

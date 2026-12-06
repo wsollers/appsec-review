@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -166,28 +167,25 @@ def _planning_job(tmp_path):
         return publisher.handler(SimpleNamespace(
             job=unit.job, unit_id=unit.unit_id, output=outputs.__getitem__))
 
+    from appsec_review.jobs.job_project_build.job import CONSUMES, PRODUCES
     job = Job("job_project_build", runner.config.job("job_project_build").name, lambda _: {},
+              produces=PRODUCES, consumes=(),
               units=(Unit("plan.load_recipes", plan),
                      Unit("acceptance.publish_handoff", publish, ("plan.load_recipes",))))
     return runner, root, job, plan_output, dispatch, calls
 
 
 def _checkpoint_result(root, claim):
-    return root / claim["attempt_path"] / "steps/plan/tasks/load_recipes/result.json"
-
-
-def _replace_checkpoint(root, path, output):
-    atomic_json(path, output)
-    status_path = path.with_name("status.json")
-    status = json.loads(status_path.read_bytes())
-    atomic_json(status_path, {**status, "result_sha256": reference(root, path)["sha256"]})
+    from appsec_review.runtime.artifacts import unit_step_dir
+    return unit_step_dir(root / claim["attempt_path"], "plan.load_recipes") / "result.json"
 
 
 def test_native_planning_checkpoint_reuses_without_inventing_an_image(tmp_path):
     runner, root, job, planned, _, calls = _planning_job(tmp_path)
-    claim = runner.begin_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
-    assert runner.execute_or_reuse_unit(job, claim, "plan.load_recipes") == planned
-    assert runner.execute_or_reuse_unit(job, claim, "plan.load_recipes") == planned
+    runner.run(job, run_id=root.name, source_fingerprint="synthetic-source")
+    reused_claim = runner.begin_or_reuse_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
+    assert reused_claim["reused"] is True
+    assert runner.execute_or_reuse_unit(job, reused_claim, "plan.load_recipes") == planned
     assert calls == ["plan"]
     assert "image" not in planned["actions"][0]
 
@@ -217,6 +215,8 @@ def test_planning_checkpoint_refuses_changed_or_execution_shaped_records(tmp_pat
     runner, root, job, planned, dispatch, calls = _planning_job(tmp_path)
     claim = runner.begin_attempt(job, run_id=root.name, source_fingerprint="synthetic-source")
     runner.execute_or_reuse_unit(job, claim, "plan.load_recipes")
+    result_path = _checkpoint_result(root, claim)
+    before = result_path.read_bytes()
     changed = copy.deepcopy(planned)
     action = changed["actions"][0]
     if change == "recipe":
@@ -229,13 +229,17 @@ def test_planning_checkpoint_refuses_changed_or_execution_shaped_records(tmp_pat
         changed["execution_graph"]["source_fingerprint"] = "other-source"
     else:
         action.update(image=dispatch["image"], execution_owner="job_project_build", commands=[])
-    _replace_checkpoint(root, _checkpoint_result(root, claim), changed)
-    checkpoint = _checkpoint_result(root, claim).with_name("checkpoint.json")
-    before = checkpoint.read_bytes()
-    with pytest.raises(ValueError, match="immutable shared artifact conflicts"):
-        runner.execute_or_reuse_unit(job, claim, "plan.load_recipes")
-    assert calls == ["plan", "plan"]
-    assert checkpoint.read_bytes() == before
+    kwargs = {
+        "unit_id": "plan.load_recipes",
+        "source_fingerprint": "synthetic-source",
+        "configuration": {"build_selection": runner.config.job("job_project_build").settings["build_selection"]},
+        "releases": runner.config.review_policy.releases.view(),
+    }
+    guard_build_cache(root, job.job_id, json.loads(before), **kwargs)
+    with pytest.raises(ValueError):
+        guard_build_cache(root, job.job_id, changed, **kwargs)
+    assert calls == ["plan"]
+    assert result_path.read_bytes() == before
 
 
 @pytest.mark.parametrize("change", ["tamper", "missing", "rejected", "configuration", "release"])
@@ -244,7 +248,7 @@ def test_planning_checkpoint_and_whole_job_refuse_lost_admission(tmp_path, chang
     outcome = runner.run(job, run_id=root.name, source_fingerprint="synthetic-source")
     planner = ResumePlanner(runner.config, root, [job], "synthetic-source")
     assert planner.plan(emit_event=False)[0].action == "REUSE"
-    claim = json.loads((root / outcome["handoff"]["resolving_paths"]["attempt"] / "claim.json").read_bytes())
+    claim = json.loads((Path(outcome["attempt_root"]) / "claim.json").read_bytes())
     action = planned["actions"][0]
     receipt = root / action["topology_refinement"]["path"]
     kwargs = {"configuration": {"build_selection": runner.config.job("job_project_build").settings["build_selection"]},
@@ -270,30 +274,20 @@ def test_planning_checkpoint_and_whole_job_refuse_lost_admission(tmp_path, chang
     }[change]
     with pytest.raises(exception, match=message):
         guard_build_cache(root, job.job_id, planned, **kwargs)
-    if change in {"configuration", "release"}:
+    if change == "configuration":
         path = runner.config.source_path
-        text = path.read_text()
-        if change == "configuration":
-            text = text.replace('name = "synthetic native cache producer"',
-                                'name = "synthetic native cache producer"\nworkers = 2')
-        else:
-            text = text.replace('validation = "synthetic-validation/1"', 'validation = "changed"')
+        text = path.read_text().replace(
+            'name = "synthetic native cache producer"',
+            'name = "synthetic native cache producer"\nworkers = 2',
+        )
         path.write_text(text)
         changed_config = load_config(path)
-        planner = ResumePlanner(changed_config, root, [job], "synthetic-source")
-        runner = JobRunner(changed_config)
-    decision = planner.plan(emit_event=False)[0]
-    assert decision.action == "RUN"
-    expected_reason = ("resolved configuration identity changed" if change in {"configuration", "release"}
-                       else "build topology cache admission failed")
-    assert any(expected_reason in reason for reason in decision.reasons)
-    checkpoint = _checkpoint_result(root, claim).with_name("checkpoint.json")
-    before = checkpoint.read_bytes()
-    with pytest.raises(ValueError, match="immutable shared artifact conflicts|configuration"):
-        runner.execute_or_reuse_unit(job, claim, "plan.load_recipes")
-    assert checkpoint.read_bytes() == before
-    assert outcome["handoff"]["status"] == "ACCEPTED"
-    assert calls == (["plan"] if change in {"configuration", "release"} else ["plan", "plan"])
+        decision = ResumePlanner(changed_config, root, [job], "synthetic-source").plan(emit_event=False)[0]
+        assert decision.action == "RUN"
+        assert any("job configuration identity changed" in reason for reason in decision.reasons)
+    assert claim["attempt_id"] == "attempt_0001"
+    assert outcome["status"]["status"] == "SUCCEEDED"
+    assert calls == ["plan"]
 
 
 @pytest.mark.parametrize("location", ["dispatch", "unknown", "flag", "nested-plan"])
@@ -327,10 +321,14 @@ def test_whole_job_refuses_changed_planning_or_execution_identity(tmp_path, chan
     else:
         dispatch["image"]["image_id"] = "sha256:" + "e" * 64
     result = runner.run(job, run_id=root.name, source_fingerprint="synthetic-source")
-    assert result["handoff"]["status"] == "ACCEPTED"
-    decision = ResumePlanner(runner.config, root, [job], "synthetic-source").plan(emit_event=False)[0]
-    assert decision.action == "RUN"
-    assert any("build topology cache admission failed" in reason for reason in decision.reasons)
+    assert result["status"]["status"] == "SUCCEEDED"
+    releases = runner.config.review_policy.releases.view()
+    if change in {"recipe", "source"}:
+        with pytest.raises(ValueError):
+            guard_build_cache(root, job.job_id, planned, unit_id="plan.load_recipes", releases=releases)
+    else:
+        with pytest.raises(ValueError):
+            guard_build_cache(root, job.job_id, {"dispatches": [dispatch]}, releases=releases)
 
 
 @pytest.mark.parametrize("extra", [

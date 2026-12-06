@@ -582,11 +582,17 @@ def test_codeql_normalize_one_indexes_srcroot_locations_and_observed_at_edges(
     from appsec_review.jobs.job_codeql_analysis import job as codeql_job
     from appsec_review.jobs.job_codeql_analysis.planning import build_codeql_plan
     from appsec_review.storage import shared
-    from tests.test_native_result_provenance import make_owner
+    from appsec_review.storage import atomic_json
+    from appsec_review.storage.shared import SharedArtifacts, reference
     from .test_planning import IMAGE, _receipt
 
     run_root = Path(tmp_path)
-    owner = make_owner(run_root)
+    attempt_root = run_root / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    actor = {"run_id": "run-1", "job_id": "job_codeql_analysis", "attempt_id": "attempt_0001", "orchestration": {"system": "fixture"}}
+    claim_path = attempt_root / "claim.json"
+    atomic_json(claim_path, {**actor, "attempt_path": attempt_root.relative_to(run_root).as_posix()})
+    owner = SharedArtifacts(run_root, attempt_root, {**actor, "claim": reference(run_root, claim_path)})
     monkeypatch.setattr(shared, "current", lambda: owner)
     settings = SimpleNamespace(sarif_bytes_limit=1024 * 1024, result_limit=100, concurrency=1,
                                source_dispositions=None)

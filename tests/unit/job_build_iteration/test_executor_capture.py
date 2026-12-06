@@ -143,7 +143,7 @@ def test_export_publishes_actual_install_outputs_and_aliases_without_reclaiming_
         writer.begin_attempt(consumer, "b-attempt", writer.state()["generation"])
         (library.parent / "libB.so.1").write_bytes(b"B")
         (library.parent / "libB.so").symlink_to("libB.so.1")
-        node = {"variant": VARIANT, "products": [
+        node = {"build_unit_id": "b", "variant": VARIANT, "products": [
             {"kind": "library", "product_id": "b-lib", "interface": "cmake-target:B", "variant": VARIANT}]}
         specs = product_specs(node, {"artifacts": []}, workspace, install_before=before)
         assert {spec.path for spec in specs} == {"install/lib/libB.so", "install/lib/libB.so.1"}

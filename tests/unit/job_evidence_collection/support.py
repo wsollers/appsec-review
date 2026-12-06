@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import functools
 import hashlib
 import json
 from pathlib import Path
@@ -12,29 +13,44 @@ from typing import Any, Mapping
 import zipfile
 
 from appsec_review.config import load_config
+from appsec_review.config.host_pins import HostPins, host_pins_path, serialize_host_pins
+from tests.host_pins_support import fixture_bindings, fixture_preinstalled
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
-from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 from appsec_review.config.evidence_collection import EvidenceCollectionSettings
 from appsec_review.container_runtime import load_catalog
 from appsec_review.container_runtime.executor import ExecutionResult
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.job_evidence_collection.adapters import ADAPTERS, ScanCatalog, adapter_registry
-from appsec_review.jobs.job_evidence_collection.datasets import CONTRACT, DATASETS
-from appsec_review.jobs.job_evidence_collection.job import TOPOLOGY
-from appsec_review.jobs.job_third_party_data_sync.publication import publish_snapshot
-from appsec_review.retrieval import IndexIdentity, write_manifest
-from appsec_review.runtime.datasets import dataset_contract
+from appsec_review.jobs.job_evidence_collection.job import CONSUMES, PRODUCES, TOPOLOGY
+from appsec_review.retrieval import EntityKind, EntityRecord, IndexIdentity, LogicalIdentity, write_manifest
+from appsec_review.retrieval.index import IndexBuilder
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter,
+    flip_current_symlink,
+    unit_step_dir,
+    write_instance_status,
+)
+from appsec_review.runtime.job import JobContext
+from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 from tests.container_fixture import copy_containers
-from tests.handoff_fixture import write_fixture_handoff
 from tests.release_support import declare_releases
 
 
 ROOT = Path(__file__).resolve().parents[3]
 DIGEST = "sha256:" + "a" * 64
 SOURCE_FP = "f" * 64
-_BASE_CONFIG = load_config(ROOT / "appsec-review.toml")
-_BASE_RESOLVED_BYTES = _BASE_CONFIG.resolved_json
-_BASE_RESOLVED_SHA256 = _BASE_CONFIG.resolved_sha256
+def _fallback_host_pins(repo_root: Path) -> HostPins | None:
+    pins_file = host_pins_path(repo_root)
+    if pins_file.exists():
+        return None
+    return HostPins(pins_file, serialize_host_pins(fixture_bindings(), fixture_preinstalled()))
+
+
+@functools.lru_cache(maxsize=1)
+def _base_config():
+    return load_config(ROOT / "appsec-review.toml", host_pins=_fallback_host_pins(ROOT))
 
 
 EMPTY_REPORTS = {
@@ -48,6 +64,16 @@ EMPTY_REPORTS = {
     "tool-trivy": {"Results": []}, "tool-zizmor": [],
     "tool-blint": {"findings": [], "analyzed": ["app"]},
 }
+
+
+class _MutableJobContext(JobContext):
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+
+
+class _MutableUnitContext(UnitContext):
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
 
 
 class FakeExecutor:
@@ -153,7 +179,7 @@ def fixture(tmp_path: Path):
     (target / "main.tf").write_text('resource "x" "y" {}\n', encoding="utf-8")
     (target / ".github" / "workflows" / "ci.yml").write_text("on: push\njobs: {}\n", encoding="utf-8")
     (target / "package-lock.json").write_text('{"lockfileVersion":3,"packages":{}}', encoding="utf-8")
-    return load_config(config_path), target
+    return load_config(config_path, host_pins=_fallback_host_pins(tmp_path)), target
 
 
 def write_osv_feed(repository_root: Path, ecosystems: tuple[str, ...] = ("npm",)) -> Path:
@@ -191,13 +217,14 @@ def make_unit_context(
     enable_swift: bool = False,
     source_fingerprint: str = SOURCE_FP,
     outputs: Mapping[str, Any] | None = None,
-) -> tuple[SimpleNamespace, ScanCatalog, list[tuple[str, dict[str, Any]]]]:
+) -> tuple[UnitContext, ScanCatalog, list[tuple[str, dict[str, Any]]]]:
     """Construct a fast, engine-free UnitContext + ScanCatalog for direct code-level calls."""
+    del strict_platform_verification
+    tmp_path = tmp_path.resolve()
     run_root = tmp_path / "runs" / "run_0001"
-    attempt_root = run_root / "data" / "jobs" / "job_evidence_collection" / "attempts" / "attempt_0001"
+    attempt_root = run_root / "jobs" / "job_evidence_collection" / "default" / "attempt_0001"
     step_id, task_id = unit_id.split(".", 1)
-    unit_root = attempt_root / "steps" / step_id / "tasks" / task_id
-    unit_root.mkdir(parents=True, exist_ok=True)
+    unit_root = unit_step_dir(attempt_root, unit_id)
 
     target_root = tmp_path / "target"
     target_root.mkdir(parents=True, exist_ok=True)
@@ -280,50 +307,40 @@ def make_unit_context(
     config_dir.mkdir(parents=True, exist_ok=True)
     resolved_path = config_dir / "resolved.json"
     if not resolved_path.is_file():
-        resolved_path.write_bytes(_BASE_RESOLVED_BYTES)
-        atomic_json(config_dir / "manifest.json", {"resolved_sha256": _BASE_RESOLVED_SHA256})
-    claim_path = attempt_root / "claim.json"
-    atomic_json(
-        claim_path,
-        {
-            "run_id": run_root.name,
-            "job_id": "job_evidence_collection",
-            "attempt_id": "attempt_0001",
-            "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-            "repository_root": str(repository_root),
-            "resolved_config_sha256": _BASE_RESOLVED_SHA256,
-            "orchestration": {"system": "cli"},
-            "dataset_contract": dataset_contract(
-                "job_evidence_collection",
-                sorted({d.step for d in DATASETS}),
-                DATASETS,
-                job_contract=CONTRACT.document(),
-            ),
-        },
-    )
+        resolved_path.write_bytes(_base_config().resolved_json)
+        atomic_json(
+            config_dir / "manifest.json",
+            {"schema": "appsec-review/run-configuration/3", "resolved_sha256": _base_config().resolved_sha256},
+        )
 
-    unit = SimpleNamespace(
+    job_ctx = _MutableJobContext(
+        run_id=run_root.name,
+        attempt_id="attempt_0001",
+        trigger="unit",
+        repository_root=repository_root,
+        run_root=run_root,
+        attempt_root=attempt_root,
+        metadata_root=run_root / "metadata",
+        orchestration={"system": "cli"},
+        config=job_cfg,  # type: ignore[arg-type]
+        events=SimpleNamespace(write=lambda event_type, **details: events.append((event_type, details))),  # type: ignore[arg-type]
+        target_root=target_root,
+        source_fingerprint=source_fingerprint,
+        resolved_config_sha256=_base_config().resolved_sha256,
+        input_manifest_path=None,
+        input_manifest_sha256=None,
+        tools=SimpleNamespace(disable_grype=disable_grype, enable_swift=enable_swift),  # type: ignore[arg-type]
+        review_policy=policy,
+        produces=PRODUCES,
+        consumes=CONSUMES,
+    )
+    unit = _MutableUnitContext(
+        job=job_ctx,
         unit_id=unit_id,
         step_id=step_id,
         task_id=task_id,
         unit_root=unit_root,
-        output=out_map.__getitem__,
-        job=SimpleNamespace(
-            run_id=run_root.name,
-            attempt_id="attempt_0001",
-            run_root=run_root,
-            attempt_root=attempt_root,
-            repository_root=repository_root,
-            target_root=target_root,
-            source_fingerprint=source_fingerprint,
-            orchestration={"system": "cli"},
-            config=job_cfg,
-            tools=SimpleNamespace(disable_grype=disable_grype, enable_swift=enable_swift),
-            review_policy=policy,
-            events=SimpleNamespace(write=lambda event_type, **details: events.append((event_type, details))),
-            input_manifest_path=None,
-            input_manifest_sha256=None,
-        ),
+        outputs=out_map,
     )
     catalog = ScanCatalog(
         source_fingerprint=source_fingerprint,
@@ -344,6 +361,45 @@ def attempt_scope(unit: Any):
         yield
 
 
+def _finalize_instance(
+    run_root: Path,
+    job_id: str,
+    attempt_dir: Path,
+    *,
+    source_fingerprint: str,
+    outputs: Mapping[str, Any],
+    artifacts: list[dict[str, Any]] | None = None,
+) -> str:
+    gaps_path = attempt_dir / "gaps.jsonl"
+    if gaps_path.exists():
+        gaps_path.unlink()
+    writer = GapStreamWriter(gaps_path, job_id=job_id)
+    writer.close()
+    result_doc: dict[str, Any] = {"status": "SUCCEEDED", "outputs": dict(outputs)}
+    if artifacts is not None:
+        result_doc["artifacts"] = artifacts
+    atomic_json(attempt_dir / "result.json", result_doc)
+    write_instance_status(
+        attempt_dir,
+        run_id=run_root.name,
+        job_id=job_id,
+        instance=attempt_dir.parent.name,
+        attempt_id=attempt_dir.name,
+        terminal_status="SUCCEEDED",
+        source_fingerprint=source_fingerprint,
+        started_at="2026-10-28T00:00:00Z",
+        completed_at="2026-10-28T00:00:01Z",
+        duration_ms=0,
+        gap_count=0,
+        retryable_gap_count=0,
+        retry_required=False,
+    )
+    flip_current_symlink(attempt_dir.parent, attempt_dir.name)
+    accepted = accepted_handoff(run_root, job_id)
+    assert accepted is not None
+    return accepted.sha256
+
+
 def seed_accepted_catalog_and_plan(
     run_root: Path,
     target_root: Path,
@@ -357,7 +413,9 @@ def seed_accepted_catalog_and_plan(
     plan_fingerprint: str | None = None,
     include_intake: bool = True,
 ) -> dict[str, str]:
-    """Write accepted handoffs for intake, target catalog, and target analysis plan."""
+    """Stage completed immutable instances for intake, target catalog, and target analysis plan."""
+    run_root = run_root.resolve()
+    target_root = target_root.resolve()
     shas: dict[str, str] = {}
 
     def _art(path: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -370,70 +428,90 @@ def seed_accepted_catalog_and_plan(
         }
 
     if include_intake:
-        intake_attempt = run_root / "data/jobs/job_review_intake/attempts/attempt_0001"
+        intake_attempt = run_root / "jobs" / "job_review_intake" / "default" / "attempt_0001"
         intake_doc = _art(
-            intake_attempt / "steps/publish_intake/tasks/publish_handoff/review-intake.json",
+            intake_attempt / "out" / "review_intake" / "review-intake.json",
             {
                 "schema": "appsec-review/review-intake/1",
                 "source_fingerprint": source_fingerprint,
                 "target": {"path": str(target_root)},
             },
         )
-        intake_handoff = write_fixture_handoff(
+        shas["job_review_intake"] = _finalize_instance(
             run_root,
-            intake_attempt / "handoff.json",
-            {
-                "job_id": "job_review_intake",
-                "schema_identity": "appsec-review/review-intake/1",
-                "source_fingerprint": source_fingerprint,
-                "outputs": {"publish_intake.publish_handoff": {"artifact": intake_doc}},
-            },
-        )
-        shas["job_review_intake"] = file_sha256(intake_handoff)
-        atomic_json(
-            intake_attempt.parent.parent / "latest.json",
-            {
-                "schema": "appsec-review/latest-handoff/1",
-                "attempt_id": "attempt_0001",
-                "handoff_path": intake_handoff.relative_to(run_root).as_posix(),
-                "handoff_sha256": shas["job_review_intake"],
-            },
+            "job_review_intake",
+            intake_attempt,
+            source_fingerprint=source_fingerprint,
+            outputs={"publish_intake.publish_handoff": {"artifact": intake_doc}},
         )
 
-    cat_attempt = run_root / "data/jobs/job_target_catalog/attempts/attempt_0001"
+    cat_attempt = run_root / "jobs" / "job_target_catalog" / "default" / "attempt_0001"
+    docs_dir = cat_attempt / "out" / "catalog_documents"
+    bin_file = cat_attempt / "out" / "target_artifact_inputs" / "bin" / "app.bin"
+    bin_file.parent.mkdir(parents=True, exist_ok=True)
+    bin_file.write_bytes(b"\x7fELF")
+    bin_ref = {
+        "path": bin_file.relative_to(run_root).as_posix(),
+        "sha256": file_sha256(bin_file),
+        "size_bytes": bin_file.stat().st_size,
+    }
+    intake_item = {
+        "schema": "appsec-review/target-artifact-intake/1",
+        "source_fingerprint": source_fingerprint,
+        "target_relative_path": "bin/app.bin",
+        **bin_ref,
+    }
     part_ref = _art(
-        cat_attempt / "artifacts/partition.json",
+        docs_dir / "partition.json",
         {
+            "schema": "appsec-review/repository-partition/1",
+            "source_fingerprint": source_fingerprint,
             "files": files,
-            "target_artifacts": [{"path": "bin/app.bin"}],
+            "target_artifacts": [intake_item],
             "gaps": [
                 {"path": "vendor/skip", "reason": "excluded_directory"},
                 {"path": "broken/link", "reason": "symlink_outside_target"},
             ],
         },
     )
-    proj_ref = _art(cat_attempt / "artifacts/projects.json", {"projects": projects or []})
-    build_ref = _art(cat_attempt / "artifacts/builds.json", {"targets": build_targets or []})
-    cc_ref = _art(cat_attempt / "artifacts/compile_commands.json", {"files": compile_commands or []})
+    proj_ref = _art(
+        docs_dir / "projects.json",
+        {"schema": "appsec-review/project-catalog/1", "projects": projects or []},
+    )
+    comp_ref = _art(
+        docs_dir / "components.json",
+        {"schema": "appsec-review/component-catalog/1", "components": []},
+    )
+    sys_ref = _art(
+        docs_dir / "build_systems.json",
+        {"schema": "appsec-review/build-systems/4", "systems": [], "source_only_scopes": []},
+    )
+    cc_ref = _art(
+        docs_dir / "compile_commands.json",
+        {"schema": "appsec-review/compile-commands/1", "files": compile_commands or []},
+    )
+    build_ref = _art(
+        docs_dir / "builds.json",
+        {"schema": "appsec-review/build-targets/2", "targets": build_targets or []},
+    )
     cat_doc = _art(
-        cat_attempt / "steps/publish_catalog/tasks/publish_handoff/target-catalog.json",
+        docs_dir / "target-catalog.json",
         {
             "schema": "appsec-review/target-catalog/1",
             "source_fingerprint": source_fingerprint,
             "artifacts": {
                 "repository_discovery.partition_repository": part_ref,
                 "repository_discovery.discover_projects": proj_ref,
-                "build_discovery.catalog_build_targets": build_ref,
+                "component_discovery.catalog_components": comp_ref,
+                "build_discovery.discover_build_systems": sys_ref,
                 "build_discovery.discover_compile_commands": cc_ref,
+                "build_discovery.catalog_build_targets": build_ref,
             },
         },
     )
-    from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity
-    from appsec_review.retrieval.index import IndexBuilder
 
-    cat_manifest = run_root / "data/indices/manifests/catalog-attempt_0001.json"
     shard_fp = "f" * 64
-    shard_file = run_root / f"data/indices/source/source_files/{shard_fp}.sqlite"
+    shard_file = cat_attempt / "out" / "source_files" / f"{shard_fp}.sqlite"
     builder = IndexBuilder(
         shard_file,
         name="source",
@@ -450,51 +528,49 @@ def seed_accepted_catalog_and_plan(
         builder.add_entity(EntityRecord(fid, item["sha256"], item["path"], item["path"], dict(item)))
     builder.add_coverage("catalog", "complete", None)
     shard_sha = builder.build()
+    index_entries = [
+        IndexIdentity(
+            "source",
+            "appsec-review/retrieval-index/2",
+            shard_sha,
+            shard_fp,
+            shard_file.relative_to(run_root).as_posix(),
+            {"job": "job_target_catalog", "producer": "catalog"},
+            (),
+            "source_files",
+        )
+    ]
+    cat_manifest = docs_dir / "index-manifest.json"
     write_manifest(
         cat_manifest,
         run_id=run_root.name,
         target_snapshot=source_fingerprint,
         target_root=target_root,
-        indexes=[
-            IndexIdentity(
-                "source",
-                "appsec-review/retrieval-index/2",
-                shard_sha,
-                shard_fp,
-                shard_file.relative_to(run_root).as_posix(),
-                {"job": "job_target_catalog", "producer": "catalog"},
-                (),
-                "source_files",
-            )
-        ],
+        indexes=index_entries,
     )
-    cat_handoff = write_fixture_handoff(
+    legacy_manifest = run_root / "data" / "indices" / "manifests" / "catalog-attempt_0001.json"
+    write_manifest(
+        legacy_manifest,
+        run_id=run_root.name,
+        target_snapshot=source_fingerprint,
+        target_root=target_root,
+        indexes=index_entries,
+    )
+    shas["job_target_catalog"] = _finalize_instance(
         run_root,
-        cat_attempt / "handoff.json",
-        {
-            "job_id": "job_target_catalog",
-            "schema_identity": "appsec-review/target-catalog/1",
-            "source_fingerprint": source_fingerprint,
-            "outputs": {
-                "publish_catalog.publish_handoff": {
-                    "artifact": cat_doc,
-                    "index_manifest": {
-                        "path": cat_manifest.relative_to(run_root).as_posix(),
-                        "sha256": file_sha256(cat_manifest),
-                    },
-                }
-            },
+        "job_target_catalog",
+        cat_attempt,
+        source_fingerprint=source_fingerprint,
+        outputs={
+            "publish_catalog.publish_handoff": {
+                "artifact": cat_doc,
+                "index_manifest": {
+                    "path": cat_manifest.relative_to(run_root).as_posix(),
+                    "sha256": file_sha256(cat_manifest),
+                },
+            }
         },
-    )
-    shas["job_target_catalog"] = file_sha256(cat_handoff)
-    atomic_json(
-        cat_attempt.parent.parent / "latest.json",
-        {
-            "schema": "appsec-review/latest-handoff/1",
-            "attempt_id": "attempt_0001",
-            "handoff_path": cat_handoff.relative_to(run_root).as_posix(),
-            "handoff_sha256": shas["job_target_catalog"],
-        },
+        artifacts=[bin_ref, part_ref, proj_ref, comp_ref, sys_ref, cc_ref, build_ref, cat_doc],
     )
 
     if scanner_selections is not None:
@@ -511,7 +587,7 @@ def seed_accepted_catalog_and_plan(
             "coverage_gaps": [],
         }
         exec_graph["topology_id"] = _identity_graph1(exec_graph)
-        plan_attempt = run_root / "data/jobs/job_target_analysis_plan/attempts/attempt_0001"
+        plan_attempt = run_root / "jobs" / "job_target_analysis_plan" / "default" / "attempt_0001"
         plan_payload = {
             "schema": PLAN_SCHEMA,
             "source_fingerprint": plan_fp,
@@ -522,31 +598,20 @@ def seed_accepted_catalog_and_plan(
             "build_topology": {"executable_graph": exec_graph},
             "coverage_gaps": [],
         }
-        plan_ref = _art(plan_attempt / "artifacts/analysis-plan/plan.json", plan_payload)
-        plan_handoff = write_fixture_handoff(
-            run_root,
-            plan_attempt / "handoff.json",
-            {
-                "job_id": "job_target_analysis_plan",
-                "schema_identity": "appsec-review/target-analysis-plan/1",
-                "source_fingerprint": plan_fp,
-                "upstream_handoff_sha256": {"job_target_catalog": shas["job_target_catalog"]},
-                "outputs": {
-                    "plan_acceptance.publish_handoff": {
-                        "schema": "appsec-review/target-analysis-plan-handoff/1",
-                        "artifact": plan_ref,
-                    }
-                },
-            },
+        plan_ref = _art(
+            plan_attempt / "out" / "analysis_plan_documents" / "accepted-analysis-plan.json",
+            plan_payload,
         )
-        shas["job_target_analysis_plan"] = file_sha256(plan_handoff)
-        atomic_json(
-            plan_attempt.parent.parent / "latest.json",
-            {
-                "schema": "appsec-review/latest-handoff/1",
-                "attempt_id": "attempt_0001",
-                "handoff_path": plan_handoff.relative_to(run_root).as_posix(),
-                "handoff_sha256": shas["job_target_analysis_plan"],
+        shas["job_target_analysis_plan"] = _finalize_instance(
+            run_root,
+            "job_target_analysis_plan",
+            plan_attempt,
+            source_fingerprint=plan_fp,
+            outputs={
+                "plan_acceptance.publish_handoff": {
+                    "schema": "appsec-review/target-analysis-plan-handoff/1",
+                    "artifact": plan_ref,
+                }
             },
         )
 

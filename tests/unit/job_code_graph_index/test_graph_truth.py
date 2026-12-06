@@ -60,14 +60,52 @@ def _functions(*names):
 
 @pytest.mark.parametrize("call_count", [2, 24])
 def test_clangd_variable_reference_and_occurrences_survive_real_normalization(tmp_path, call_count):
+    from types import SimpleNamespace
+    from appsec_review.jobs.cpp_index_scopes import IndexScope
     from appsec_review.jobs.job_cpp_symbol_index.job import normalize_scope
-    from tests.unit.job_cpp_symbol_index.test_handlers import _make_scope_and_unit
+    from appsec_review.storage import file_sha256
 
     body = " ".join("helper();" for _ in range(call_count))
     text = f"int global;\nint helper() {{ return global; }}\nint main() {{ {body} return 0; }}\n"
     columns = [index for index in range(len(text.splitlines()[2]))
                if text.splitlines()[2].startswith("helper()", index)]
-    root, _, scope, unit = _make_scope_and_unit(tmp_path, sources={"native/a.cpp": text})
+    root = tmp_path / "run"
+    target = tmp_path / "target"
+    case_root = root / "case"
+    src_file = target / "native" / "a.cpp"
+    src_file.parent.mkdir(parents=True, exist_ok=True)
+    src_file.write_text(text, encoding="utf-8")
+    case_file = case_root / "source" / "a.cpp"
+    case_file.parent.mkdir(parents=True, exist_ok=True)
+    case_file.write_text(text, encoding="utf-8")
+    src_sha = file_sha256(src_file)
+    entry = {
+        "target_path": "native/a.cpp",
+        "sha256": src_sha,
+        "size_bytes": src_file.stat().st_size,
+        "case_path": "source/a.cpp",
+    }
+    scope = IndexScope(
+        scope_id="cpp-scope-1",
+        case_id="case-1",
+        project_id="proj-native",
+        root="native",
+        case_snapshot=SNAPSHOT,
+        case_root=case_root,
+        files=(entry,),
+        compile_commands=({"directory": "/scratch/source", "target_path": "native/a.cpp", "arguments": ["clang++", "-c", "/scratch/source/a.cpp"]},),
+        compile_database={"path": "case/compile_commands.json", "sha256": "0" * 64},
+        _by_relative={"a.cpp": entry},
+    )
+    unit = SimpleNamespace(
+        unit_id="index.scopes",
+        job=SimpleNamespace(
+            run_root=root,
+            target_root=target,
+            source_fingerprint=SNAPSHOT,
+            events=SimpleNamespace(write=lambda *_a, **_k: None),
+        ),
+    )
     documents = []
     for sid, name, kind, line in (
         ("1111111111111111", "global", "Variable", 0),

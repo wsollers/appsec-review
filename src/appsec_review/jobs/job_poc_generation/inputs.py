@@ -15,8 +15,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
-from appsec_review.jobs.accepted_review import REVIEW_JOB, VerifiedReview, load_accepted_review
+from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.accepted_review import (
+    REVIEW_JOB,
+    VerifiedReview,
+    load_accepted_review,
+    open_source_context_core,
+    read_job_outputs,
+)
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review.models import IntegrityError
 
@@ -58,7 +64,7 @@ def _require(condition: bool, message: str) -> None:
 
 
 def verify_inputs(run_root: Path, *, review_schemas: SchemaSet,
-                  max_packages: int = 10_000) -> VerifiedInputs:
+                  max_packages: int = 1_000_000) -> VerifiedInputs:
     """Re-verify the accepted review directly, without depending on publication."""
     run_root = Path(run_root).resolve()
     verified: VerifiedReview = load_accepted_review(run_root, review_schemas,
@@ -66,8 +72,7 @@ def verify_inputs(run_root: Path, *, review_schemas: SchemaSet,
     document = verified.document
     inputs = document["inputs"]
     review = read_bound_json(run_root, inputs["review_handoff"])
-    job_handoff = read_bound_json(run_root, inputs["job_handoff"])
-    outputs = job_handoff["outputs"]
+    outputs = read_job_outputs(run_root, inputs["job_handoff"])
     # The accepted handoff keeps only each unit's artifact reference; the accepted scope is that artifact.
     scope = read_bound_json(run_root, outputs["scope.accept_manifest"]["artifact"])
     _require(scope["manifest_sha256"] == document["review"]["accepted_manifest_sha256"],
@@ -97,8 +102,7 @@ def load_package(run_root: Path, inputs: VerifiedInputs, package_id: str) -> Map
 
 def retrieval_core(run_root: Path, inputs: VerifiedInputs) -> Any:
     """The retrieval core pinned to the manifest the review accepted (it reads the target through the index)."""
-    from appsec_review.jobs.bound_artifacts import source_context_core
-    return source_context_core(Path(run_root), {"path": inputs.manifest_path, "sha256": inputs.manifest_sha256})
+    return open_source_context_core(Path(run_root), {"path": inputs.manifest_path, "sha256": inputs.manifest_sha256})
 
 
 def _supports_indexes(core: Any) -> bool:

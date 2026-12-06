@@ -535,20 +535,16 @@ def _load_sca_reachability(
         return "DISABLED", [], {}, []
     if not has_handoff(run_root, "job_dependency_intelligence"):
         return "UNAVAILABLE", [], {}, []
-    from appsec_review.runtime.inputs import observe_output
 
     handoff, _ = accepted_handoff(run_root, "job_dependency_intelligence")
     out = handoff.get("outputs", {}).get("acceptance.publish_handoff") or {}
     status = _completion_status(handoff, out)
     art = out.get("sca_reachability") or out.get("sca_reachability_artifact")
     if not isinstance(art, Mapping) and isinstance(out.get("artifact"), Mapping):
-        observe_output(run_root, "job_dependency_intelligence",
-                       "dependency_intelligence_handoff", out["artifact"])
         hdoc = read_json(run_root, out["artifact"])
         art = hdoc.get("sca_reachability")
     if not isinstance(art, Mapping):
         return status, [], {}, []
-    observe_output(run_root, "job_dependency_intelligence", "sca_reachability", art)
     doc = read_json(run_root, art)
     if doc.get("schema") != "appsec-review/sca-reachability/1":
         return "UNAVAILABLE", [], {}, []

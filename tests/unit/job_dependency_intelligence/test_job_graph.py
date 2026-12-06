@@ -16,10 +16,11 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.inference import ModelResult
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.artifacts import DEPENDENCY_AUXILIARY_IO
 from appsec_review.jobs.job_dependency_intelligence import (
-    JOB_ID, TOPOLOGY, build_job, load_accepted_dependency_intelligence,
+    CONSUMES, JOB_ID, PRODUCES, TOPOLOGY, build_job, load_accepted_dependency_intelligence,
 )
-from appsec_review.jobs.job_dependency_intelligence.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_dependency_intelligence.integration import (
     NativeSbomInfrastructureError, accepted_framework, collect_unity_inventory,
     convert_syft, gap as sbom_gap, member, publish_sbom, read_json, read_native_file,
@@ -38,7 +39,7 @@ from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, write_manifest,
 )
 from appsec_review.runtime import JobContext, UnitContext
-from appsec_review.runtime.datasets import dataset_contract
+from appsec_review.runtime.artifacts import unseal_tree
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
 from tests.handoff_fixture import write_fixture_handoff
@@ -50,8 +51,8 @@ CREATED = "2026-10-28T00:00:00Z"
 _BASE_CONFIG = load_config(ROOT / "appsec-review.toml")
 
 
-def _write(root: Path, name: str, document: Any) -> dict[str, Any]:
-    path = root / "data" / "native-sbom-fixtures" / name
+def _write(root: Path, name: str, document: Any, *, out_dir: Path | None = None) -> dict[str, Any]:
+    path = (out_dir / name) if out_dir is not None else (root / "data" / "native-sbom-fixtures" / name)
     atomic_json(path, document)
     return reference(root, path)
 
@@ -66,18 +67,10 @@ def _framework(
     attempt: str = "attempt_0001",
     started_at: str = CREATED,
 ) -> dict[str, Any]:
-    path = root / "data" / "jobs" / job / "attempts" / attempt / "handoff.json"
-    declared = import_module(f"appsec_review.jobs.{job}.datasets").DATASETS
-    atomic_json(
-        path.parent / "claim.json",
-        {
-            "dataset_contract": dataset_contract(
-                job,
-                sorted({item.step for item in declared} | {u.split(".")[0] for u in outputs}),
-                declared,
-            )
-        },
-    )
+    attempt_dir = root / "jobs" / job / "default" / attempt
+    if attempt_dir.exists():
+        unseal_tree(attempt_dir)
+    path = attempt_dir / "handoff.json"
     write_fixture_handoff(
         root,
         path,
@@ -92,12 +85,13 @@ def _framework(
             "artifacts": artifacts,
         },
     )
-    identity = reference(root, path)
-    atomic_json(
-        root / "data" / "jobs" / job / "latest.json",
-        {"handoff_path": identity["path"], "handoff_sha256": identity["sha256"]},
-    )
-    return identity
+    accepted = accepted_handoff(root, job)
+    assert accepted is not None
+    return {
+        "path": accepted.path,
+        "sha256": accepted.sha256,
+        "size_bytes": (root / accepted.path).stat().st_size,
+    }
 
 
 def _manifest(
@@ -108,8 +102,10 @@ def _manifest(
     observations: list[dict[str, Any]] | None = None,
     producer: str = "tool-syft",
     snapshot: str = SNAPSHOT,
+    out_dir: Path | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    path = root / "data" / "indices" / f"{name}.sqlite"
+    base_dir = out_dir if out_dir is not None else (root / "data" / "indices")
+    path = base_dir / f"{name}.sqlite"
     builder = IndexBuilder(
         path,
         name="observations" if name.startswith("observations") else "artifacts",
@@ -131,7 +127,7 @@ def _manifest(
         (),
         name,
     )
-    manifest_path = root / "data" / "indices" / f"{name}-manifest.json"
+    manifest_path = base_dir / f"{name}-manifest.json"
     write_manifest(manifest_path, run_id=root.name, target_snapshot=snapshot, target_root=target, indexes=(index,))
     return reference(root, manifest_path), [reference(root, path), reference(root, manifest_path)]
 
@@ -147,7 +143,7 @@ def _make_job_context(
 ) -> tuple[JobContext, Path, list[dict[str, Any]]]:
     repo = repository_root or ROOT
     run_root = tmp_path / "runs" / "2026-10-28-0001"
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / attempt_id
     attempt_root.mkdir(parents=True, exist_ok=True)
     config_dir = run_root / "data" / "configuration"
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -174,9 +170,6 @@ def _make_job_context(
             "repository_root": str(repo),
             "resolved_config_sha256": resolved_sha,
             "orchestration": {"system": "cli"},
-            "dataset_contract": dataset_contract(
-                JOB_ID, sorted(TOPOLOGY.keys()), DATASETS, job_contract=CONTRACT.document()
-            ),
         },
     )
     def _thaw(val: Any) -> Any:
@@ -214,7 +207,8 @@ def _make_job_context(
         tools=_BASE_CONFIG.tools,
         orchestration={"system": "cli"},
         events=event_log,  # type: ignore[arg-type]
-        contract=CONTRACT,
+        produces=PRODUCES,
+        consumes=CONSUMES,
     )
     return ctx, run_root, events
 
@@ -253,6 +247,7 @@ def _seed_upstreams(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
         catalog_files.append({"path": relative, "sha256": file_sha256(path), "size_bytes": len(payload)})
+    cat_out = run_root / "jobs" / "job_target_catalog" / "default" / "attempt_0001" / "out" / "catalog_documents"
     partition = _write(
         run_root,
         "partition.json",
@@ -263,6 +258,7 @@ def _seed_upstreams(
             "gaps": catalog_gaps or [],
             "configured_exclusions": exclusions or [],
         },
+        out_dir=cat_out,
     )
     dependencies = _write(
         run_root,
@@ -271,6 +267,7 @@ def _seed_upstreams(
             "schema": "appsec-review/dependency-catalog/1",
             "dependencies": declared_dependencies if declared_dependencies is not None else [],
         },
+        out_dir=cat_out,
     )
     catalog = _write(
         run_root,
@@ -283,6 +280,7 @@ def _seed_upstreams(
                 "component_discovery.catalog_dependencies": dependencies,
             },
         },
+        out_dir=cat_out,
     )
     _framework(
         run_root,
@@ -290,6 +288,13 @@ def _seed_upstreams(
         {"publish_catalog.publish_handoff": {"artifact": catalog}},
         [partition, dependencies, catalog],
     )
+    lang_attempt = run_root / "jobs" / "job_language_build" / "default" / "attempt_0001" / "out"
+    for extra_ref in receipt_extra_artifacts or ():
+        src = run_root / str(extra_ref["path"])
+        if not str(extra_ref["path"]).startswith("jobs/job_language_build/"):
+            dst = lang_attempt / "build_actions" / src.name
+            atomic_bytes(dst, src.read_bytes())
+            extra_ref.update(reference(run_root, dst))
     language = _write(
         run_root,
         "language.json",
@@ -299,6 +304,7 @@ def _seed_upstreams(
             "receipts": receipts or [],
             "gaps": language_gaps or [],
         },
+        out_dir=lang_attempt / "language_build_receipts",
     )
     _framework(
         run_root,
@@ -306,7 +312,10 @@ def _seed_upstreams(
         {"acceptance.publish_handoff": {"artifact": language}},
         [language, *(receipt_extra_artifacts or [])],
     )
-    artifact_manifest, artifact_members = _manifest(run_root, target, "artifact")
+    art_out = run_root / "jobs" / "job_artifact_indexing" / "default" / "attempt_0001" / "out"
+    artifact_manifest, artifact_members = _manifest(
+        run_root, target, "artifact", out_dir=art_out / "artifact_records"
+    )
     artifact = _write(
         run_root,
         "artifact-index.json",
@@ -317,6 +326,7 @@ def _seed_upstreams(
             "gaps": artifact_gaps or [],
             "index_manifest": artifact_manifest,
         },
+        out_dir=art_out / "artifact_index_summary",
     )
     _framework(
         run_root,
@@ -329,33 +339,40 @@ def _seed_upstreams(
           "repository_url": "https://github.com/madler/zlib", "location": {"path": "third_party/zlib/zlib.h"}}]
         if file_map else []
     )
-    evidence_manifest, evidence_members = _manifest(run_root, target, "observations", observations=obs)
-    syft = _write(
-        run_root,
-        "syft.json",
-        {
-            "artifacts": [],
-            "artifactRelationships": [],
-            "descriptor": {"name": "syft", "version": "1.52.0"},
-            "source": {"id": "test", "name": "fixture", "version": "", "type": "directory", "metadata": {"path": "/target"}},
-            "schema": {"version": "16.1.10"},
-        },
-    )
-    envelope = _write(
-        run_root,
-        "syft-evidence.json",
-        {
-            "schema": "appsec-review/static-tool-evidence/2",
-            "target_fingerprint": SNAPSHOT,
-            "source_inventory": syft,
-            "raw_artifacts": [syft],
-            "exclusions_and_gaps": syft_gaps or [],
-        },
+    ev_out = run_root / "jobs" / "job_evidence_collection" / "default" / "attempt_0001" / "out"
+    evidence_manifest, evidence_members = _manifest(
+        run_root, target, "observations", observations=obs, out_dir=ev_out / "static_tool_observations"
     )
     ev_outputs: dict[str, Any] = {"evidence_publication.publish_handoff": {"index_manifest": evidence_manifest}}
+    ev_artifacts = list(evidence_members)
     if source_syft:
+        syft = _write(
+            run_root,
+            "syft.json",
+            {
+                "artifacts": [],
+                "artifactRelationships": [],
+                "descriptor": {"name": "syft", "version": "1.52.0"},
+                "source": {"id": "test", "name": "fixture", "version": "", "type": "directory", "metadata": {"path": "/target"}},
+                "schema": {"version": "16.1.10"},
+            },
+            out_dir=ev_out / "static_tool_io",
+        )
+        envelope = _write(
+            run_root,
+            "syft-evidence.json",
+            {
+                "schema": "appsec-review/static-tool-evidence/2",
+                "target_fingerprint": SNAPSHOT,
+                "source_inventory": syft,
+                "raw_artifacts": [syft],
+                "exclusions_and_gaps": syft_gaps or [],
+            },
+            out_dir=ev_out / "static_tool_evidence",
+        )
         ev_outputs["software_inventory.syft_scan"] = {"artifact": envelope, "terminal_status": "SUCCEEDED"}
-    _framework(run_root, "job_evidence_collection", ev_outputs, [*evidence_members, syft, envelope])
+        ev_artifacts.extend([syft, envelope])
+    _framework(run_root, "job_evidence_collection", ev_outputs, ev_artifacts)
 
 
 def _converter(source: dict[str, Any], *, unit: UnitContext) -> dict[str, Any]:
@@ -368,7 +385,7 @@ def _converter(source: dict[str, Any], *, unit: UnitContext) -> dict[str, Any]:
         "creationInfo": {"creators": ["Tool: syft-1.52.0"], "created": CREATED},
         "packages": [],
     }
-    path = unit.unit_root / "baseline.spdx.json"
+    path = unit.job.output_dir(DEPENDENCY_AUXILIARY_IO) / "conversion" / "baseline.spdx.json"
     atomic_json(path, document)
     return {
         "document": document,
@@ -522,13 +539,12 @@ def test_full_job_unit_graph_executes_and_validates_publication(tmp_path: Path) 
     assert any(g.get("response_artifact") for g in accepted["gaps"] if isinstance(g, dict))
 
     assert result["outputs"]["scorecards.fetch"]["cache_hit_count"] == 0
-    assert not (ctx_no_native_inf.attempt_root / "steps/scorecards/tasks/fetch/scorecard-cache").exists()
+    assert not (ctx_no_native_inf.attempt_root / "scorecards/fetch/scorecard-cache").exists()
 
 
 def test_scorecards_fetch_writes_no_unaccounted_files_in_inventory(tmp_path: Path, monkeypatch) -> None:
     from appsec_review.indexing.inventory import InventoryInputs, build_inventory
     from appsec_review.jobs.job_dependency_intelligence.scorecard import ScorecardClient
-    from appsec_review.runtime.datasets import DatasetDeclaration, artifact_only
 
     target = tmp_path / "target"
     ctx, run_root, _ = _make_job_context(tmp_path, target_root=target)
@@ -566,49 +582,37 @@ def test_scorecards_fetch_writes_no_unaccounted_files_in_inventory(tmp_path: Pat
         result = job.handler(ctx)
     _publish_result_as_handoff(ctx, result)
 
+    assert "scorecards.fetch" in result["outputs"], result["units"]
     fetch_out = result["outputs"]["scorecards.fetch"]
     assert fetch_out["terminal_status"] == "SUCCEEDED"
     assert fetch_out["cache_hit_count"] == 0
     assert len(fetch_out["records"]) == 1
     assert fetch_out["records"][0]["cache"] == {"status": "disabled"}
-    fetch_dir = ctx.attempt_root / "steps" / "scorecards" / "tasks" / "fetch"
+    fetch_dir = ctx.attempt_root / "scorecards" / "fetch"
     assert not (fetch_dir / "scorecard-cache").exists()
-    assert list((fetch_dir / "artifacts" / "scorecards").glob("*.json"))
+    assert list((ctx.attempt_root / "out" / "scorecard_responses").glob("*.json"))
 
     upstream_jobs = (
         "job_target_catalog", "job_language_build", "job_artifact_indexing",
-        "job_evidence_collection", "job_artifact_security_analysis",
+        "job_evidence_collection",
     )
-    file_declarations: dict[str, tuple[DatasetDeclaration, ...]] = {
-        JOB_ID: DATASETS,
-        "job_fixture_upstreams": (
-            artifact_only(
-                "synthetic_upstream_fixtures",
-                "work",
-                "inventory",
-                "appsec-review/fixture/1",
-                "Synthetic upstream test fixtures.",
-                artifacts=("data/native-sbom-fixtures/**", "data/indices/*.json"),
-                reason="synthetic_upstream_fixture",
-            ),
-        ),
+    artifacts_map = {
+        JOB_ID: PRODUCES,
+        **{up_job: import_module(f"appsec_review.jobs.{up_job}.job").PRODUCES for up_job in upstream_jobs},
     }
-    file_job_steps: dict[str, tuple[str, ...]] = {
-        JOB_ID: tuple(TOPOLOGY.keys()),
-        "job_fixture_upstreams": ("work",),
-    }
-    for up_job in upstream_jobs:
-        up_ds = import_module(f"appsec_review.jobs.{up_job}.datasets").DATASETS
-        file_declarations[up_job] = up_ds
-        file_job_steps[up_job] = tuple(sorted({d.step for d in up_ds}))
+    job_steps = {JOB_ID: tuple(TOPOLOGY.keys()), **{up_job: () for up_job in upstream_jobs}}
 
     report = build_inventory(InventoryInputs(
-        run_root, run_root.name, SNAPSHOT, {}, {}, {}, {}, {}, [],
-        file_job_steps=file_job_steps, file_declarations=file_declarations,
+        run_root, run_root.name, SNAPSHOT, job_steps,
+        artifacts=artifacts_map,
     ))
     unaccounted = [v for v in report["audit"]["violations"] if v["code"] == "unaccounted_file"]
     assert unaccounted == [], unaccounted
     assert report["run_tree"]["unaccounted_count"] == 0
+    assert any(
+        row["output_kind"] == "scorecard_responses" and row["file_count"] == 1
+        for row in report["file_ownership"]
+    )
 
 
 def test_validate_config_rejects_invalid_settings(tmp_path: Path) -> None:
@@ -877,6 +881,8 @@ def test_collect_inputs_and_publish_sbom_error_and_gap_branches(tmp_path: Path, 
     assert accepted["sbom"]["status"] == "FAILED"
 
     # Unbound handoff artifact & manifest checks in load_accepted_dependency_intelligence
+    unseal_tree(run_root / "jobs" / JOB_ID)
+    (run_root / "jobs" / JOB_ID / "default" / "current").unlink()
     handoff_doc = json.loads(h_path.read_bytes())
     pub_path = handoff_doc["outputs"]["acceptance.publish_handoff"]["artifact"]["path"]
     manifest_path = accepted["index_manifest"]["path"]

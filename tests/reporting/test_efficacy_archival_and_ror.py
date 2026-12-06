@@ -733,11 +733,11 @@ def test_dagster_complete_and_graph_runner_hook_ordering_and_error_safety(
     body = [ast.unparse(stmt) for stmt in complete.body]
     metrics_idx = body.index("write_run_metrics(run_root)")
     assert body[metrics_idx + 1] == (
-        "finalize_telemetry_report(run_root, config.telemetry_report, repository_root=config.runtime.repository_root)"
+        "finalize_telemetry_report(run_root, run_cfg.telemetry_report, repository_root=run_cfg.runtime.repository_root)"
     )
     assert body[metrics_idx + 2] == (
-        "finalize_efficacy_report(run_root, config.efficacy_report, runs_dir=config.runtime.runs_dir, "
-        "repository_root=config.runtime.repository_root, completed_handoffs=merged['completed_handoffs'])"
+        "finalize_efficacy_report(run_root, run_cfg.efficacy_report, runs_dir=run_cfg.runtime.runs_dir, "
+        "repository_root=run_cfg.runtime.repository_root, completed_handoffs=completed_attempts)"
     )
 
     # 2. Verify GraphRunner._finish() calls write_run_metrics -> finalize_telemetry_report -> finalize_efficacy_report

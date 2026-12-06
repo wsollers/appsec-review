@@ -1,3 +1,4 @@
+"""Pinned-image fixtures for job_third_party_data_sync integration boundary tests."""
 from __future__ import annotations
 
 from dataclasses import replace

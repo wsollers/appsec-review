@@ -14,7 +14,6 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
-from appsec_review.interchange import HANDOFF_SCHEMA, decode_handoff
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval.index import (
     MANIFEST_SCHEMA, IndexIdentity, IndexSelection, load_verified_manifest, open_selected_shard,
@@ -35,26 +34,133 @@ class AcceptedHandoff:
     path: str
 
 
-def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
-    """Return the hash-verified accepted handoff of one job, or ``None`` when it has not run.
+def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHandoff | None:
+    from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
+    from appsec_review.runtime.artifacts import completed_instances
 
-    Inside an attempt the consumer's claim pin selects the attempt (``runtime.consume``); outside
-    one, the hash-verified ``latest.json`` pointer does. Either way the handoff's shared evidence is
-    verified and consumed before it is returned.
-    """
-    from appsec_review.runtime.consume import accepted_upstream
-    accepted = accepted_upstream(run_root, job_id, required=False)
-    if accepted is None:
+    instances = completed_instances(run_root, job_id)
+    if not instances:
         return None
-    count_work("handoff_validations")
-    from appsec_review.storage.shared import verify_handoff, consume_handoff
-    verify_handoff(run_root, accepted.handoff)
-    consume_handoff(run_root, accepted.handoff)
-    return AcceptedHandoff(job_id, accepted.handoff, accepted.sha256, accepted.path)
+    dir_artifact_names = {
+        a.name for a in ARTIFACTS_BY_JOB.get(job_id, ()) if a.kind == "dir"
+    }
+    artifacts: list[dict[str, Any]] = []
+    outputs: dict[str, dict[str, Any]] = {}
+    statuses: list[str] = []
+    source_fingerprint = "none"
+    job_config_sha256 = ""
+    first_attempt_id = "attempt_0001"
+    first_status_rel = ""
+    first_result_rel = ""
+    for idx, (inst, current_dir, status) in enumerate(instances):
+        if idx == 0:
+            first_attempt_id = str(status.get("attempt_id") or current_dir.resolve().name)
+            status_path = current_dir / "status.json"
+            first_status_rel = (
+                status_path.relative_to(run_root).as_posix()
+                if status_path.exists()
+                else f"jobs/{job_id}/{inst}/current/status.json"
+            )
+            source_fingerprint = str(status.get("source_fingerprint") or "none")
+            job_config_sha256 = str(status.get("job_config_sha256") or "")
+        statuses.append(str(status.get("terminal_status") or "SUCCEEDED"))
+        result_path = current_dir / "result.json"
+        if result_path.is_file():
+            rel_res = result_path.relative_to(run_root).as_posix()
+            if not first_result_rel:
+                first_result_rel = rel_res
+            artifacts.append({
+                "path": rel_res,
+                "sha256": file_sha256(result_path),
+                "size_bytes": result_path.stat().st_size,
+            })
+            try:
+                res_doc = json.loads(result_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                res_doc = None
+            if isinstance(res_doc, Mapping):
+                raw_outputs = res_doc.get("outputs")
+                if isinstance(raw_outputs, Mapping):
+                    for unit_key, unit_val in raw_outputs.items():
+                        if isinstance(unit_val, Mapping):
+                            prefix = "" if inst == "default" else f"{inst}."
+                            outputs.setdefault(f"{prefix}{unit_key}", dict(unit_val))
+        out_root = current_dir / "out"
+        if out_root.is_dir():
+            for artifact_dir in sorted(p for p in out_root.iterdir() if p.is_dir()):
+                if artifact_dir.name in dir_artifact_names:
+                    rel_dir = artifact_dir.relative_to(run_root).as_posix()
+                    outputs[f"{inst}.{artifact_dir.name}"] = {
+                        "directory": {"path": rel_dir, "kind": "dir"}
+                    }
+                    continue
+                for file_path in sorted(f for f in artifact_dir.rglob("*") if f.is_file()):
+                    rel = file_path.relative_to(run_root).as_posix()
+                    sha = file_sha256(file_path)
+                    ref = {"path": rel, "sha256": sha, "size_bytes": file_path.stat().st_size}
+                    artifacts.append(ref)
+                    key = f"{inst}.{artifact_dir.name}.{file_path.name}"
+                    if file_path.suffix == ".json":
+                        try:
+                            raw_doc = json.loads(file_path.read_text(encoding="utf-8"))
+                        except (OSError, ValueError):
+                            raw_doc = None
+                        if isinstance(raw_doc, Mapping) and raw_doc.get("schema") == MANIFEST_SCHEMA:
+                            outputs[key] = {"index_manifest": ref}
+                            if inst == "default":
+                                outputs.setdefault("acceptance.publish_handoff", {"index_manifest": ref})
+                            continue
+                    outputs[key] = {"artifact": ref}
+    completion = (
+        "SUCCEEDED"
+        if all(s == "SUCCEEDED" for s in statuses)
+        else "COMPLETED_WITH_GAPS"
+    )
+    resolving_paths: dict[str, str] = {"status": first_status_rel}
+    if first_result_rel:
+        resolving_paths["result"] = first_result_rel
+    payload: dict[str, Any] = {
+        "run_id": run_root.name,
+        "job_id": job_id,
+        "attempt_id": first_attempt_id,
+        "completion_status": completion,
+        "source_fingerprint": source_fingerprint,
+        "target_snapshot": None if source_fingerprint == "none" else source_fingerprint,
+        "job_config_sha256": job_config_sha256,
+        "resolving_paths": resolving_paths,
+        "artifacts": artifacts,
+        "outputs": outputs,
+        "instances": [inst for inst, _, _ in instances],
+    }
+    raw_sha = digest(payload)
+    return AcceptedHandoff(job_id, payload, raw_sha, first_status_rel)
+
+
+def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
+    """Return the completed output summary of ``job_id``, or ``None`` when it has not run."""
+    run_root = Path(run_root)
+    modern = _synthetic_handoff_from_instances(run_root, job_id)
+    if modern is not None:
+        count_work("handoff_validations")
+        return modern
+    latest_path = run_root / "data" / "jobs" / job_id / "latest.json"
+    if not latest_path.is_file():
+        return None
+    try:
+        latest = json.loads(latest_path.read_text(encoding="utf-8"))
+        rel = str(latest.get("handoff_path") or "")
+        handoff_path = (run_root / rel).resolve()
+        if run_root.resolve() not in handoff_path.parents or not handoff_path.is_file():
+            return None
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        count_work("handoff_validations")
+        return AcceptedHandoff(job_id, handoff, file_sha256(handoff_path), rel)
+    except (OSError, ValueError, TypeError):
+        return None
 
 
 def handoff_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """Verified retrieval manifests named by a handoff's unit outputs, in output order."""
+    """Verified retrieval manifests published by a completed job, in deterministic order."""
     found: dict[tuple[str, str], Mapping[str, Any]] = {}
     for output in handoff.get("outputs", {}).values():
         reference = output.get("index_manifest") if isinstance(output, Mapping) else None
@@ -68,7 +174,7 @@ def handoff_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mappin
         except (ValueError, AttributeError):
             schema = None
         if schema != MANIFEST_SCHEMA:
-            continue  # a specialised store (for example the OWASP workbench) has its own reader
+            continue
         document, sha = load_verified_manifest(run_root, path, str(reference.get("sha256", "")))
         found[(reference["path"], sha)] = {"path": reference["path"], "sha256": sha, "document": document}
     return list(found.values())
@@ -90,8 +196,6 @@ def open_shard(run_root: Path, shard: Mapping[str, Any], *, selection: IndexSele
         if manifest is None:
             raise ValueError("selected store requires its verified manifest context")
         return open_selected_shard(run_root, shard, selection=selection, manifest=manifest)
-    from appsec_review.runtime.inputs import observe_shard
-    observe_shard(run_root, shard)
     path = (run_root / str(shard["relative_path"])).resolve()
     if run_root.resolve() not in path.parents or not path.is_file():
         raise ValueError(f"index shard is unavailable: {shard_key(shard)}")

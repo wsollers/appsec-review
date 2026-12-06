@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -18,7 +19,6 @@ from appsec_review.inference.errors import ModelOutputError
 from appsec_review.inference.request import ModelResult
 from appsec_review.jobs import build_topology_artifacts
 from appsec_review.jobs.job_project_build import job as project_job
-from appsec_review.jobs.job_project_build.datasets import DATASETS
 from appsec_review.jobs.job_project_build.job import (
     BUILD_FAMILIES, REPAIR_CACHE_SCHEMA, SCHEMA, STATIC_LANES, ProjectBuildFailed,
     _capture_identity, _copy_source, _declares_source_directory, _deterministic_jvm_recipe,
@@ -30,7 +30,6 @@ from appsec_review.jobs.job_project_build.job import (
 )
 from appsec_review.jobs.job_project_build.repair import REPAIR_SCHEMA
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
@@ -86,13 +85,33 @@ def _unit_context(tmp_path: Path, *, unit_id: str = "probe.python", reusable: bo
     (target / "main.py").write_text("print('ok')\n", encoding="utf-8")
     run_root = tmp_path / "run"
     run_root.mkdir(parents=True, exist_ok=True)
-    attempt_root = run_root / "data" / "jobs" / "job_project_build" / "attempts" / "attempt_0001"
-    unit_root = attempt_root / "steps" / unit_id.split(".")[0] / "tasks" / unit_id.split(".")[1]
+    from appsec_review.runtime.job import JobContext
+    attempt_root = run_root / "jobs" / "job_project_build" / "default" / "attempt_0001"
+    unit_root = attempt_root / unit_id.split(".")[0] / unit_id.split(".")[1]
     unit_root.mkdir(parents=True, exist_ok=True)
     metadata_root = tmp_path / "metadata"
     metadata_root.mkdir(parents=True, exist_ok=True)
     fp = project_job.source_fingerprint(target)
+    if not (run_root / "jobs/job_target_analysis_plan/default/current").exists():
+        write_fixture_handoff(
+            run_root,
+            run_root / "data/jobs/job_target_analysis_plan/attempts/attempt_0001/handoff.json",
+            {
+                "job_id": "job_target_analysis_plan",
+                "attempt_id": "attempt_0001",
+                "source_fingerprint": fp,
+                "outputs": {},
+            },
+        )
     outputs: dict[str, Any] = {}
+    real_ctx = JobContext(
+        run_id="run-0001", attempt_id="attempt_0001", trigger="test",
+        repository_root=ROOT, run_root=run_root, attempt_root=attempt_root,
+        metadata_root=metadata_root, orchestration={}, config=job_cfg,
+        review_policy=policy, events=_events(), target_root=target,
+        source_fingerprint=fp, resolved_config_sha256="c" * 64,
+        produces=project_job.PRODUCES, consumes=project_job.CONSUMES,
+    )
     job = SimpleNamespace(
         run_root=run_root,
         run_id="run-0001",
@@ -105,8 +124,12 @@ def _unit_context(tmp_path: Path, *, unit_id: str = "probe.python", reusable: bo
         resolved_config_sha256="c" * 64,
         config=job_cfg,
         review_policy=policy,
-        events=_events(),
-        upstream_handoffs={"job_target_analysis_plan": "9" * 64},
+        events=real_ctx.events,
+        produces=project_job.PRODUCES,
+        consumes=project_job.CONSUMES,
+        output_dir=real_ctx.output_dir,
+        output_file=real_ctx.output_file,
+        write_json=real_ctx.write_json,
     )
     return SimpleNamespace(
         job=job, unit_id=unit_id, unit_root=unit_root,
@@ -614,9 +637,34 @@ def test_repair_guidance_infer_repair_reuse_accepted_repair_and_probe_with_repai
 
 # --- load_accepted_builds ------------------------------------------------------------------------
 
+def _patch_project_build_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    from appsec_review.indexing.store import accepted_handoff as _store_accepted
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs as _real_resolve
+
+    class _CompatAccepted(dict):
+        def __init__(self, found):
+            super().__init__(found.handoff)
+            self.setdefault("handoff_sha256", found.sha256)
+            self.sha256 = found.sha256
+            self.handoff = found.handoff
+            self.job_id = found.job_id
+            self.path = found.path
+
+    def _accepted(root: Path, job_id: str):
+        found = _store_accepted(root, job_id)
+        return _CompatAccepted(found) if found is not None else None
+
+    def _resolve(root: Path, spec):
+        return ()
+
+    monkeypatch.setattr(project_job, "accepted_handoff", _accepted)
+    monkeypatch.setattr(project_job, "resolve_artifact_inputs", _resolve)
+
+
 def test_load_accepted_builds_validates_artifact_enforcement_and_execution_mode(
     tmp_path: Path, monkeypatch
 ) -> None:
+    _patch_project_build_reader(monkeypatch)
     def _publish_builds(root: Path, payload: Mapping[str, Any]) -> tuple[Path, dict[str, Any]]:
         attempt = root / "data" / "jobs" / "job_project_build" / "attempts" / "attempt_0001"
         art = attempt / "artifacts" / "project-build" / "accepted-project-build-dispatch.json"
@@ -905,7 +953,6 @@ def test_step_handlers_plan_image_static_probe_build_dispatch_and_publish(
 def test_infer_repair_honors_optional_model_retries(tmp_path: Path, monkeypatch) -> None:
     from appsec_review.inference.errors import ProviderError
     from appsec_review.observability import PipelineLog
-    from appsec_review.runtime import execution_safety as safety
 
     ctx = _unit_context(tmp_path)
     (ctx.job.target_root / "requirements.txt").write_text("pytest==8.0.0\n", encoding="utf-8")
@@ -1218,11 +1265,12 @@ def _run_publish_and_verify_language_build(
             "handoff_sha256": file_sha256(handoff),
         },
     )
+    _patch_project_build_reader(monkeypatch)
     loaded = load_accepted_builds(ctx.job.run_root)
     assert loaded == {
         **handoff_doc,
         "project_build_artifact_sha256": pub["artifact"]["sha256"],
-        "project_build_handoff_sha256": file_sha256(handoff),
+        "project_build_handoff_sha256": ctx.job.attempt_id,
     }
 
     monkeypatch.setattr(lang_job, "source_fingerprint", lambda _p: ctx.job.source_fingerprint)

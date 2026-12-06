@@ -4,12 +4,16 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Five-minute review monitoring
 
-The one-shot monitor derives a small text report from the existing authoritative
-`data/logs/pipeline.jsonl`. It is not another runner, logger, model tool or daemon.
+The one-shot monitor (`appsec_review.observability.monitor`) derives a concise read-only text or
+JSON report from `runs/<id>/run.json` (`appsec-review/run-metadata/1`), the authoritative event log
+`runs/<id>/data/logs/pipeline.jsonl`, and immutable job instance directories under
+`runs/<id>/jobs/<job_id>/<instance>/` (`current/status.json` with schema
+`appsec-review/instance-status/1`, `current/gaps.jsonl`, `current/out/<artifact_name>/`, and active
+`attempt_NNNN/` step status records). It is not another runner, logger, model tool, or daemon.
 The repository-agent [monitor skill](../../.claude/skills/monitor-review-run/SKILL.md) contains the
 standalone kickoff prompt and session scheduling/terminal cleanup procedure.
 Do not schedule against a guessed run or after a preflight that never submitted a run.
@@ -85,13 +89,16 @@ status command, names its observation time and resolves conflicting evidence exp
   new UUID/start creates a new epoch; repeated or late foreign metadata cannot reopen an older one.
   Checkpoints retain only the nested system/run identity, never workflow prose. Old checkpoints that
   lost admission correlation remain explicitly unconfirmed rather than guessing from the graph.
-- Direct GraphRunner writes the existing `JOB_REUSED` observation when it actually consumes its
-  accepted reuse decision, retaining attempt, disposition and handoff identity without reexecuting
-  work or changing admission/reuse policy. Historical `RESUME_PLANNED` records retain only bounded
-  structured job/action/hash fields in the monitor; unmatched planned reuse is unknown, not zero
-  consumption. Whole-job reuse does not emit task reuse measurements: `reused_tasks` stays null,
-  `reused_tasks_observed` remains the known count, and `reuse_gaps` / `reuse_accounting_complete`
-  disclose that limitation. Old checkpoints missing structured resume observations name the gap.
+- Direct GraphRunner writes the `JOB_REUSED` observation when it consumes a reusable upstream
+  `jobs/<job_id>/<instance>/current` instance (`appsec-review/instance-status/1`), retaining
+  `attempt_id` and terminal status without reexecuting work or changing reuse policy. `inspect_job_instances`
+  also summarizes live `jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl}` and in-progress
+  `attempt_NNNN/` step status files directly from `runs/<id>/jobs/` without reading `out/<artifact_name>/`
+  payloads. Historical `RESUME_PLANNED` records retain only bounded structured job/action/identity
+  fields in the monitor; unmatched planned reuse is unknown, not zero consumption. Whole-job reuse
+  does not emit task reuse measurements: `reused_tasks` stays null, `reused_tasks_observed` remains
+  the known count, and `reuse_gaps` / `reuse_accounting_complete` disclose that limitation. Old
+  checkpoints missing structured resume observations name the gap.
 - Models are grouped by served provider/model when available, requested pair otherwise; frozen
   configured pairs are shown separately. Roles/jobs identify hotspots. A retry count of three is
   not three new calls: only distinct invocation IDs count. Replay/cache results and reused tasks/

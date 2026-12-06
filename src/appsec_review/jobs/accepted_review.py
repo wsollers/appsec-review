@@ -7,27 +7,319 @@ accepted fields. Any disagreement is an :class:`IntegrityError`, which fails the
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from appsec_review.indexing.store import accepted_handoff
-from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
-from appsec_review.jobs.job_inference_security_review import stages
-from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.indexing.store import AcceptedHandoff, accepted_handoff
+from appsec_review.jobs import artifacts as A, bound_artifacts
+from appsec_review.jobs.bound_artifacts import (
+    artifact_ref,
+    read_bound_json,
+    resolve_bound,
+)
 from appsec_review.review import ship_block
-from appsec_review.review.decision_audit.reader import AcceptedAudit, verify_decision_audit
+from appsec_review.review.decision_audit.reader import (
+    AcceptedAudit,
+    verify_decision_audit,
+)
 from appsec_review.review.ledger import project
 from appsec_review.review.models import CellRecord, IntegrityError
 from appsec_review.review.packages import verify_package_manifest
+from appsec_review.runtime.artifacts import Artifact
 from appsec_review.storage import canonical_json
+
+if TYPE_CHECKING:
+    from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+    from appsec_review.retrieval.core import RetrievalCore
 
 REVIEW_JOB = "job_inference_security_review"
 REVIEW_SCHEMA = "appsec-review/inference-security-review/1"
 HANDOFF_SCHEMA = "appsec-review/inference-review-handoff/3"
 DIMENSIONS = ("technical_severity", "exploitability_confidence", "environmental_business_impact",
               "remediation_priority")
+
+SOURCE_CONTEXT_ARTIFACTS: tuple[Artifact, ...] = (
+    A.ARTIFACT_CATALOG,
+    A.ARCHIVE_MEMBERS,
+    A.ARTIFACT_RELATIONSHIPS,
+    A.ARTIFACT_INDEX_SUMMARY,
+    A.ARTIFACT_SECURITY_OBSERVATIONS,
+    A.BINARY_FUNCTIONS,
+    A.BINARY_PSEUDO_C,
+    A.BINARY_EVIDENCE_SUMMARY,
+    A.CBMC_PLAN,
+    A.CBMC_RESULTS,
+    A.CBMC_COVERAGE,
+    A.CBMC_SUMMARY,
+    A.CBMC_RAW,
+    A.CHANGE_CONTEXT,
+    A.CHANGE_CONTEXT_DOCUMENTS,
+    A.CHANGE_OPERATOR_EXPORTS,
+    A.CI_OBSERVATIONS,
+    A.CI_FINDINGS,
+    A.CI_DOCUMENTS,
+    A.CLANG_STATIC_OBSERVATIONS,
+    A.CLANG_STATIC_SCOPE_COVERAGE,
+    A.CODE_GRAPH_FACTS,
+    A.ALTERNATE_CPG_INDEX,
+    A.CODEQL_PREDECESSOR_IMPORT,
+    A.CODEQL_GRAPH_EXPORT,
+    A.CODEQL_OBSERVATIONS,
+    A.CODEQL_PLAN_AND_SUMMARY,
+    A.CPG_GRAPH_COVERAGE,
+    A.CPG_SCOPE_COVERAGE,
+    A.CPP_BUILD_GRAPH,
+    A.CLANG_AST,
+    A.LLVM_IR,
+    A.INFER_OBSERVATIONS,
+    A.CPP_BINARY_SYMBOLS,
+    A.CPP_BLOCKED_BRANCHES,
+    A.CLANGD_SYMBOLS,
+    A.CLANGD_COVERAGE,
+    A.NORMALIZED_SYMBOLS,
+    A.SYMBOL_COVERAGE,
+    A.NATIVE_ADVISORY_OBSERVATIONS,
+    A.DEPENDENCY_CONTEXT,
+    A.DEPENDENCY_HANDOFF,
+    A.STATIC_TOOL_OBSERVATIONS,
+    A.LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    A.BUILD_ACTIONS,
+    A.JVM_BUILD_ACTIONS,
+    A.LANGUAGE_BUILD_RECEIPTS,
+    A.BUILD_WORKSPACES,
+    A.BUILD_SECURITY,
+    A.BUILD_SECURITY_DOCUMENTS,
+    A.PROFILE_DATA,
+    A.PROFILE_DATA_HANDOFF,
+    A.ACCEPTED_INPUT_SUMMARY,
+    A.CROSS_DOMAIN_LINKS,
+    A.PRECOMPUTED_PRODUCTS,
+    A.REVIEW_INDEX_MANIFEST,
+    A.PRIORITY_ITEMS,
+    A.PRIORITIZATION_DOCUMENTS,
+    A.TAG_ASSIGNMENTS,
+    A.TAGGING_DOCUMENTS,
+    A.HISTORY_SIGNALS,
+    A.HISTORY_DOCUMENTS,
+    A.SVF_ALIAS_SETS,
+    A.SVF_ALIAS_SCOPE_COVERAGE,
+    A.PLANNING_FEEDBACK_CACHE,
+    A.ANALYSIS_PLAN,
+    A.ANALYSIS_PLAN_DOCUMENTS,
+    A.TARGET_ARTIFACT_INPUTS,
+    A.SOURCE_FILES,
+    A.DECLARATION_SYMBOLS,
+    A.COMPONENTS,
+    A.TARGET_DOCUMENTS,
+    A.BUILD_UNITS,
+    A.CATALOG_DOCUMENTS,
+    A.TEST_COVERAGE,
+    A.TEST_COVERAGE_HANDOFF,
+    A.GENERATED_DFD,
+    A.GENERATED_THREAT_MODEL,
+    A.GENERATED_MODEL_EVIDENCE,
+    A.GENERATED_MODEL_VIEWS,
+    A.GENERATED_TM7,
+    A.GENERATED_OTM,
+    A.GENERATED_THREAT_SARIF,
+    A.THREAT_MODEL_DOCUMENTS,
+    A.THREAT_MODEL_OBSERVATIONS,
+    A.TREE_SITTER_AST,
+    A.TREE_SITTER_COVERAGE,
+    A.TREE_SITTER_NODE_SHARDS,
+    A.GENERATED_SOURCE_BACKING,
+)
+
+AUDIT_SOURCE_ARTIFACTS: tuple[Artifact, ...] = (
+    A.ARTIFACT_SECURITY_OBSERVATIONS,
+    A.CI_OBSERVATIONS,
+    A.CLANG_STATIC_OBSERVATIONS,
+    A.CODEQL_OBSERVATIONS,
+    A.INFER_OBSERVATIONS,
+    A.NATIVE_ADVISORY_OBSERVATIONS,
+    A.STATIC_TOOL_OBSERVATIONS,
+    A.BUILD_SECURITY,
+    A.PRECOMPUTED_PRODUCTS,
+    A.THREAT_MODEL_OBSERVATIONS,
+)
+
+
+def dedup_artifacts(*artifacts: Artifact) -> tuple[Artifact, ...]:
+    """Return ``artifacts`` in first-seen order without duplicate ``(job, name)`` pairs."""
+    seen: set[tuple[str, str]] = set()
+    ordered: list[Artifact] = []
+    for item in artifacts:
+        key = (item.job, item.name)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(item)
+    return tuple(ordered)
+
+
+def accepted_handoff_binding(
+    run_root: Path,
+    job_id: str,
+    *,
+    lookup: Callable[[Path, str], AcceptedHandoff | None] | None = None,
+) -> tuple[AcceptedHandoff, dict[str, str]] | None:
+    """Resolve an accepted job handoff along with a real, hash-verifiable file reference."""
+    resolved_root = Path(run_root).resolve()
+    loader = accepted_handoff if lookup is None else lookup
+    legacy_pointer = resolved_root / "data" / "jobs" / job_id / "latest.json"
+    if loader is accepted_handoff and legacy_pointer.is_symlink():
+        raise ValueError(f"accepted {job_id} pointer is a symbolic link")
+    accepted = loader(resolved_root, job_id)
+    if accepted is None:
+        if loader is accepted_handoff and legacy_pointer.exists():
+            raise ValueError(f"accepted {job_id} pointer is malformed or unavailable")
+        return None
+    if not str(accepted.path).startswith("jobs/"):
+        if loader is accepted_handoff and legacy_pointer.is_file():
+            pointer = json.loads(legacy_pointer.read_text(encoding="utf-8"))
+            if (
+                not isinstance(pointer, Mapping)
+                or pointer.get("handoff_path") != accepted.path
+                or pointer.get("handoff_sha256") != accepted.sha256
+            ):
+                raise ValueError(f"accepted {job_id} handoff changed after it was recorded")
+        ref = {"path": accepted.path, "sha256": accepted.sha256}
+        return accepted, ref
+
+    result_rel = (accepted.handoff.get("resolving_paths") or {}).get("result")
+    result_path = (resolved_root / result_rel).resolve() if isinstance(result_rel, str) else None
+    status_path = (resolved_root / accepted.path).resolve()
+    if result_path is not None and result_path.is_file():
+        ref = artifact_ref(resolved_root, result_path)
+    elif status_path.is_file():
+        ref = artifact_ref(resolved_root, status_path)
+    else:
+        ref = {"path": accepted.path, "sha256": accepted.sha256}
+
+    attempt_dir = status_path.parent
+    enriched = dict(accepted.handoff)
+    status_doc: Mapping[str, Any] = {}
+    claim_doc: Mapping[str, Any] = {}
+    if status_path.is_file():
+        try:
+            loaded_status = json.loads(status_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_status, Mapping):
+                status_doc = loaded_status
+        except (OSError, ValueError):
+            pass
+    claim_path = attempt_dir / "claim.json"
+    if claim_path.is_file():
+        try:
+            loaded_claim = json.loads(claim_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_claim, Mapping):
+                claim_doc = loaded_claim
+        except (OSError, ValueError):
+            pass
+
+    resolving_paths = dict(enriched.get("resolving_paths") or {})
+    if resolved_root in attempt_dir.parents:
+        resolving_paths.setdefault("attempt", attempt_dir.relative_to(resolved_root).as_posix())
+    enriched["resolving_paths"] = resolving_paths
+    if not enriched.get("completed_at"):
+        completed_at = status_doc.get("completed_at") or claim_doc.get("started_at")
+        if isinstance(completed_at, str) and completed_at:
+            enriched["completed_at"] = completed_at
+    if not enriched.get("started_at"):
+        started_at = status_doc.get("started_at") or claim_doc.get("started_at")
+        if isinstance(started_at, str) and started_at:
+            enriched["started_at"] = started_at
+    if not enriched.get("resolved_config_sha256"):
+        cfg_sha = claim_doc.get("resolved_config_sha256")
+        if isinstance(cfg_sha, str) and cfg_sha:
+            enriched["resolved_config_sha256"] = cfg_sha
+    if not enriched.get("evidence_target_snapshot"):
+        ev_snap = (
+            claim_doc.get("evidence_target_snapshot")
+            or status_doc.get("source_fingerprint")
+            or enriched.get("target_snapshot")
+            or "none"
+        )
+        enriched["evidence_target_snapshot"] = str(ev_snap)
+    if not enriched.get("implementation_identity"):
+        impl_id = status_doc.get("implementation_identity") or claim_doc.get("implementation_identity")
+        if isinstance(impl_id, str) and impl_id:
+            enriched["implementation_identity"] = impl_id
+    if not enriched.get("schema_identity"):
+        schema_id = status_doc.get("schema_identity") or claim_doc.get("schema_identity")
+        if isinstance(schema_id, str) and schema_id:
+            enriched["schema_identity"] = schema_id
+    if not enriched.get("upstream_handoff_sha256") and isinstance(
+        claim_doc.get("upstream_attempts"), Mapping
+    ):
+        up_digests: dict[str, str] = {}
+        for up_job, entries in claim_doc["upstream_attempts"].items():
+            if not isinstance(up_job, str):
+                continue
+            inst = "default"
+            att_id = ""
+            if isinstance(entries, Mapping):
+                if "default" in entries and isinstance(entries["default"], str):
+                    att_id = entries["default"]
+                elif entries:
+                    first_k, first_v = next(iter(entries.items()))
+                    if isinstance(first_k, str) and isinstance(first_v, str):
+                        inst, att_id = first_k, first_v
+            elif isinstance(entries, Sequence) and not isinstance(entries, (str, bytes)) and entries:
+                first = entries[0]
+                if isinstance(first, Mapping):
+                    inst = str(first.get("instance") or "default")
+                    att_id = str(first.get("attempt_id") or "")
+            if not att_id:
+                continue
+            up_dir = resolved_root / "jobs" / up_job / inst / att_id
+            up_res = up_dir / "result.json"
+            up_stat = up_dir / "status.json"
+            if up_res.is_file():
+                up_digests[up_job] = artifact_ref(resolved_root, up_res)["sha256"]
+            elif up_stat.is_file():
+                up_digests[up_job] = artifact_ref(resolved_root, up_stat)["sha256"]
+        enriched["upstream_handoff_sha256"] = up_digests
+
+    aligned = AcceptedHandoff(
+        job_id=accepted.job_id,
+        handoff=enriched,
+        sha256=ref["sha256"],
+        path=ref["path"],
+    )
+    return aligned, ref
+
+
+def accepted_handoff_digests(
+    run_root: Path,
+    job_id: str,
+    *,
+    lookup: Callable[[Path, str], AcceptedHandoff | None] | None = None,
+) -> frozenset[str]:
+    """All valid handoff digests (synthetic envelope and on-disk result/handoff file) for ``job_id``."""
+    resolved_root = Path(run_root).resolve()
+    loader = accepted_handoff if lookup is None else lookup
+    raw = loader(resolved_root, job_id)
+    if raw is None:
+        return frozenset()
+    bound = accepted_handoff_binding(resolved_root, job_id, lookup=loader)
+    if bound is None:
+        return frozenset({raw.sha256})
+    return frozenset({raw.sha256, bound[1]["sha256"]})
+
+
+def open_source_context_core(
+    run_root: Path,
+    manifest: Mapping[str, Any] | Path | None = None,
+    *,
+    limits: Any | None = None,
+) -> RetrievalCore:
+    """Open the bounded source-context RetrievalCore against the verified manifest."""
+    if limits is None:
+        return bound_artifacts.source_context_core(run_root, manifest)
+    return bound_artifacts.source_context_core(run_root, manifest, limits=limits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +425,8 @@ def _verify_ledger(run_root: Path, outputs: Mapping[str, Any], review: Mapping[s
         _require(sum(1 for _ in path.read_bytes().splitlines()) == shard["rows"],
                  f"ledger shard row count changed: {shard['path']}")
         paths.append(path)
+    from appsec_review.jobs.job_inference_security_review import stages
+
     merged = stages.merge_verified(paths)                      # also proves the hash chain per shard
     _require(merged.head == review["ledger_head_sha256"], "claim ledger head does not match the handoff")
     ledger = project(merged.events)
@@ -189,6 +483,8 @@ def poc_candidate_agrees(candidate: Mapping[str, Any], package: Mapping[str, Any
     package agrees only with a candidate carrying that judge's verdict. The accepted loader supplies
     the claim's terminal judge cells: a selected judge without an admitted verdict is not nonselection.
     """
+    from appsec_review.jobs.job_inference_security_review import stages
+
     if package is None or listed_sha256 is None or listed_sha256 != candidate["finding_package"]["sha256"]:
         return False
     if package["claim_id"] != candidate["claim_id"] or package["state"] != candidate["state"]:
@@ -204,12 +500,14 @@ def poc_candidate_agrees(candidate: Mapping[str, Any], package: Mapping[str, Any
 def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: int,
                          include_decision_audit: bool = False, hunter_cell: str | None = None) -> VerifiedReview:
     """Verify accepted review state; protected audit consumption requires an explicit caller opt-in."""
+    from appsec_review.jobs.job_inference_security_review import stages
     run_root = Path(run_root).resolve()
     try:
-        accepted = accepted_handoff(run_root, REVIEW_JOB)
+        bound = accepted_handoff_binding(run_root, REVIEW_JOB, lookup=accepted_handoff)
     except ValueError as exc:
         raise IntegrityError(f"accepted {REVIEW_JOB} handoff cannot be verified: {exc}") from exc
-    _require(accepted is not None, f"an accepted {REVIEW_JOB} handoff is required")
+    _require(bound is not None, f"an accepted {REVIEW_JOB} handoff is required")
+    accepted, job_handoff_ref = bound
     job_handoff = accepted.handoff
     _require(job_handoff.get("job_id") == REVIEW_JOB, "accepted handoff belongs to a different job")
     outputs = job_handoff.get("outputs")
@@ -320,10 +618,15 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
     projected = [project_finding(reference, package, [project_score(*scores[score_id])
                                                       for score_id in sorted(package["scores"])])
                  for reference, package in sorted(findings, key=lambda row: row[1]["finding_package_id"])]
-    job_handoff_ref = {"path": accepted.path, "sha256": accepted.sha256}
+    extra_handoff_refs: list[dict[str, str]] = []
+    status_rel = (accepted.handoff.get("resolving_paths") or {}).get("status")
+    if isinstance(status_rel, str):
+        resolved_status_path = (run_root / status_rel).resolve()
+        if resolved_status_path.is_file():
+            extra_handoff_refs.append(artifact_ref(run_root, resolved_status_path))
     bindings = {(item["path"], item["sha256"]) for item in (
-        job_handoff_ref, review_ref, receipt_ref, ledger_ref, projection_ref, coverage_ref, scope_ref, chain_ref,
-        *(item["artifact"] for item in chain_manifest["items"]), *package_bindings,
+        job_handoff_ref, *extra_handoff_refs, review_ref, receipt_ref, ledger_ref, projection_ref, coverage_ref,
+        scope_ref, chain_ref, *(item["artifact"] for item in chain_manifest["items"]), *package_bindings,
         *review["shards"], *(reference for reference, _ in findings), *(reference for reference, _ in scores.values()))}
     accounting = review["accounting"]
     document = {
@@ -358,8 +661,33 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
     }
     if not include_decision_audit:
         return VerifiedReview(document)
+    audit_accepted = accepted
+    if not (run_root / "data" / "jobs" / REVIEW_JOB / "latest.json").is_file():
+        admitted_by_path: dict[str, dict[str, Any]] = {
+            str(ref["path"]): dict(ref)
+            for ref in job_handoff.get("artifacts", ())
+            if isinstance(ref, Mapping) and isinstance(ref.get("path"), str) and isinstance(ref.get("sha256"), str)
+        }
+        extra_candidates = (
+            published.get("audit_metadata_artifact"),
+            *published.get("audit_artifacts", ()),
+            *published.get("audit_source_artifacts", ()),
+            *review.get("shards", ()),
+        )
+        for candidate in extra_candidates:
+            if isinstance(candidate, Mapping) and isinstance(candidate.get("path"), str) and isinstance(candidate.get("sha256"), str):
+                admitted_by_path.setdefault(
+                    candidate["path"],
+                    {"path": candidate["path"], "sha256": candidate["sha256"]},
+                )
+        audit_accepted = AcceptedHandoff(
+            job_id=accepted.job_id,
+            handoff={**dict(job_handoff), "artifacts": list(admitted_by_path.values())},
+            sha256=accepted.sha256,
+            path=accepted.path,
+        )
     audit = verify_decision_audit(
-        run_root, accepted=accepted, published=published, review=review, scope=scope,
+        run_root, accepted=audit_accepted, published=published, review=review, scope=scope,
         projection=ledger.to_json(), projection_ref=projection_ref, findings=findings, hunter_cell=hunter_cell)
     # Gate projections may discard the typed sidecar, but never its certified byte bindings.
     bindings.update((row.path, row.sha256) for row in audit.reads)
@@ -367,5 +695,35 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
     return VerifiedReview(document, audit)
 
 
-__all__ = ["REVIEW_JOB", "VerifiedReview", "load_accepted_review",
-           "project_finding", "project_score"]
+def read_job_outputs(run_root: Path, handoff_ref: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Read unit ``outputs`` from either legacy ``handoff.json`` or modern ``status.json`` + ``result.json``."""
+    doc = read_bound_json(run_root, handoff_ref)
+    if isinstance(doc.get("outputs"), Mapping):
+        return doc["outputs"]
+    status_path = resolve_bound(run_root, handoff_ref)
+    result_path = status_path.parent / "result.json"
+    if result_path.is_file():
+        result_doc = read_bound_json(run_root, artifact_ref(run_root, result_path))
+        if isinstance(result_doc.get("outputs"), Mapping):
+            return result_doc["outputs"]
+    accepted = accepted_handoff(run_root, str(doc.get("job_id") or REVIEW_JOB))
+    if accepted is not None and isinstance(accepted.handoff.get("outputs"), Mapping):
+        return accepted.handoff["outputs"]
+    raise IntegrityError(f"job handoff at {handoff_ref.get('path')} has no unit outputs")
+
+
+__all__ = [
+    "AUDIT_SOURCE_ARTIFACTS",
+    "REVIEW_JOB",
+    "SOURCE_CONTEXT_ARTIFACTS",
+    "VerifiedReview",
+    "accepted_handoff_binding",
+    "accepted_handoff_digests",
+    "dedup_artifacts",
+    "load_accepted_review",
+    "open_source_context_core",
+    "poc_candidate_agrees",
+    "project_finding",
+    "project_score",
+    "read_job_outputs",
+]

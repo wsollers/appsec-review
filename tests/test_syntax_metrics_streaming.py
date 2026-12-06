@@ -57,9 +57,14 @@ def _fixture(tmp_path: Path, monkeypatch, files: dict, rows: list[dict], *, sett
     monkeypatch.setattr(priority, "build_tree", lambda rows: (root, 0))
     monkeypatch.setattr(priority, "_settings", lambda _: settings or SETTINGS)
     policy = ReviewPolicy(resources=budget) if budget else ReviewPolicy()
+    def _output_file(_artifact, rel: str) -> Path:
+        dest = tmp_path / "unit" / "artifacts" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return dest
+
     unit = SimpleNamespace(job=SimpleNamespace(run_root=tmp_path, target_root=tmp_path,
                                                metadata_root=tmp_path / "metadata", review_policy=policy,
-                                               events=events),
+                                               events=events, output_file=_output_file),
                            unit_id="extract.syntax_metrics", unit_root=tmp_path / "unit", output=lambda _: loaded)
     handler = next(item for item in priority.build_job().units
                    if item.unit_id == "extract.syntax_metrics").handler

@@ -19,12 +19,10 @@ from appsec_review.jobs.job_artifact_security_analysis import (
     load_accepted_artifact_security_analysis,
 )
 from appsec_review.jobs.job_artifact_security_analysis import job as security
-from appsec_review.jobs.job_artifact_security_analysis.datasets import CONTRACT, DATASETS
 from appsec_review.jobs.job_artifact_security_analysis.findings import RECORD_KIND_FINDING, Record
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.retrieval.index import INDEX_SCHEMA
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.runtime.datasets import dataset_contract
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, put_bytes
 from tests.handoff_fixture import write_fixture_handoff
@@ -65,23 +63,8 @@ def _unit_context(
         if declared_releases
         else {}
     )
-    attempt_root = run_root / "data/jobs/job_artifact_security_analysis/attempts" / attempt_id
+    attempt_root = run_root / "jobs/job_artifact_security_analysis/default" / attempt_id
     attempt_root.mkdir(parents=True, exist_ok=True)
-    claim_path = attempt_root / "claim.json"
-    if not claim_path.is_file():
-        atomic_json(
-            claim_path,
-            {
-                "run_id": run_root.name,
-                "job_id": "job_artifact_security_analysis",
-                "attempt_id": attempt_id,
-                "attempt_path": attempt_root.relative_to(run_root).as_posix(),
-                "orchestration": {"system": "cli"},
-                "dataset_contract": dataset_contract(
-                    "job_artifact_security_analysis", sorted({d.step for d in DATASETS}), DATASETS
-                ),
-            },
-        )
     default_outputs = {
         "load.accepted_artifacts": {
             "language_build_handoff_sha256": "b" * 64,
@@ -93,7 +76,7 @@ def _unit_context(
     merged = {**default_outputs, **(outputs or {})}
     ctx = SimpleNamespace(
         unit_id=unit_id,
-        unit_root=attempt_root / "steps/analyze/tasks/syft",
+        unit_root=attempt_root / unit_id.replace(".", "/"),
         job=SimpleNamespace(
             run_id=run_root.name,
             attempt_id=attempt_id,
@@ -107,6 +90,15 @@ def _unit_context(
             tools=SimpleNamespace(disable_grype=disable_grype, enable_cve_bin_tool=enable_cve_bin_tool),
             review_policy=ReviewPolicy(releases=ComponentReleases(values=releases)),
             events=SimpleNamespace(write=lambda name, **kw: events.append((name, kw))),
+            record_gap=lambda gap, *, unit_id=None: (
+                (attempt_root / "gaps.jsonl").open("a", encoding="utf-8").write(
+                    json.dumps(
+                        {"schema": "appsec-review/producer-gap/1", "unit_id": unit_id, **dict(gap)},
+                        sort_keys=True,
+                    )
+                    + "\n"
+                )
+            ),
         ),
         output=merged.__getitem__,
     )
@@ -256,11 +248,11 @@ def test_blint_native_directory_contract_is_validated_before_assembly(tmp_path, 
         assert summary.payload["findings_complete"] is False and not findings
         [raw] = ctx.unit_root.glob("containers/*/*/findings.json")
         assert raw.read_bytes() == reports[mode]
+    assert security.ARTIFACT_SCANNER_IO in security.PRODUCES
+    assert security.ARTIFACT_SCANNER_IO.disposition == "protected"
     for path in sorted(ctx.unit_root.rglob("*")):
         if path.is_file():
-            relative = path.relative_to(ctx.job.run_root).as_posix()
-            owners = [d for d in DATASETS if any(fnmatch(relative, glob) for glob in d.artifacts)]
-            assert [(d.output_kind, d.disposition) for d in owners] == [("artifact_scanner_io", "protected")]
+            assert path.is_relative_to(ctx.job.attempt_root)
 
 
 def test_safe_file_and_accepted_artifacts_enforce_lineage_custody_and_target_intake(
@@ -314,7 +306,17 @@ def test_safe_file_and_accepted_artifacts_enforce_lineage_custody_and_target_int
         "size_bytes": empty_manifest_path.stat().st_size,
     }
 
-    shared_ref = put_bytes(run_root, b"\0asm\x01\0\0\0")
+    intake_file = (
+        run_root
+        / "jobs/job_target_catalog/default/attempt_0001/out/target_artifact_inputs/vendor/mod.wasm"
+    )
+    intake_file.parent.mkdir(parents=True, exist_ok=True)
+    intake_file.write_bytes(b"\0asm\x01\0\0\0")
+    shared_ref = {
+        "path": intake_file.relative_to(run_root).as_posix(),
+        "sha256": file_sha256(intake_file),
+        "size_bytes": intake_file.stat().st_size,
+    }
     intake_base = {
         **shared_ref,
         "workspace_path": "vendor/mod.wasm",
@@ -789,7 +791,7 @@ def test_scan_one_covers_checkpoint_reuse_runner_outcomes_and_native_reports(
     )
     assert any("exited" in g or "crates.io" in g for g in osv_stderr_gap["gaps"])
 
-    blint_findings_path = run_root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001/findings.json"
+    blint_findings_path = ctx_no_rel.job.attempt_root / "findings.json"
     blint_findings_path.write_text('{"findings":[{"id":"CHECK_NX"}]}', encoding="utf-8")
     blint_rel = blint_findings_path.relative_to(run_root).as_posix()
     blint_unanalyzed = security._scan_one(
@@ -976,68 +978,61 @@ def test_index_unit_shard_reuse_and_load_accepted_artifact_security_analysis(
     # load_accepted_artifact_security_analysis validation & happy path
     consumer_root = tmp_path / "consumer_run"
     consumer_root.mkdir()
-    asa_contract = dataset_contract("job_artifact_security_analysis", sorted({d.step for d in DATASETS}), DATASETS)
-
-    def write_asa_handoff(root: Path, outputs_payload: dict, artifacts_list: list) -> str:
-        attempt = root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001"
-        handoff_path = attempt / "handoff.json"
-        atomic_json(attempt / "claim.json", {"dataset_contract": asa_contract})
-        write_fixture_handoff(
-            root,
-            handoff_path,
+    def write_asa_handoff(root: Path, outputs_payload: dict) -> str:
+        instance = root / "jobs/job_artifact_security_analysis/default"
+        attempt = instance / "attempt_0001"
+        atomic_json(
+            attempt / "status.json",
             {
+                "schema": "appsec-review/instance-status/1",
                 "run_id": root.name,
-                "source_fingerprint": fp,
-                "status": "ACCEPTED",
                 "job_id": "job_artifact_security_analysis",
+                "instance": "default",
                 "attempt_id": "attempt_0001",
-                "outputs": outputs_payload,
-                "artifacts": artifacts_list,
+                "source_fingerprint": fp,
+                "terminal_status": "SUCCEEDED",
             },
         )
-        sha = file_sha256(handoff_path)
-        atomic_json(
-            root / "data/jobs/job_artifact_security_analysis/latest.json",
-            {"handoff_path": handoff_path.relative_to(root).as_posix(), "handoff_sha256": sha},
-        )
-        return sha
+        atomic_json(attempt / "result.json", {"outputs": outputs_payload})
+        cur = instance / "current"
+        if cur.exists() or cur.is_symlink():
+            cur.unlink()
+        cur.symlink_to("attempt_0001")
+        pointer = security.accepted_handoff(root, "job_artifact_security_analysis")
+        assert pointer is not None
+        return pointer.sha256
 
     # Missing artifact identity
     r_missing = tmp_path / "r_missing"
     r_missing.mkdir()
-    write_asa_handoff(r_missing, {"acceptance.publish_handoff": {}}, [])
+    write_asa_handoff(r_missing, {"acceptance.publish_handoff": {}})
     with pytest.raises(ValueError, match="publication is unavailable"):
         load_accepted_artifact_security_analysis(r_missing)
 
-    # Bad schema
-    pub_rel = "data/jobs/job_artifact_security_analysis/attempts/attempt_0001/artifacts/artifact-security/accepted-analysis.json"
+    # Bad schema via Artifact resolution
+    pub_rel = "jobs/job_artifact_security_analysis/default/attempt_0001/out/artifact_security_acceptance/accepted-analysis.json"
     r_bad = tmp_path / "r_bad"
     r_bad.mkdir()
     bad_file = r_bad / pub_rel
     atomic_json(bad_file, {"schema": "wrong/1", "source_fingerprint": fp})
     bad_ref = {"path": pub_rel, "sha256": file_sha256(bad_file), "size_bytes": bad_file.stat().st_size}
-    write_asa_handoff(
-        r_bad, {"acceptance.publish_handoff": {"artifact": bad_ref}}, [bad_ref]
-    )
+    write_asa_handoff(r_bad, {"acceptance.publish_handoff": {"artifact": bad_ref}})
     with pytest.raises(ValueError, match="schema is unsupported"):
         load_accepted_artifact_security_analysis(r_bad)
 
-    # Valid accepted handoff
+    # Valid accepted summary via Artifact resolution
     ok_file = consumer_root / pub_rel
     atomic_json(ok_file, {"schema": security.SCHEMA, "source_fingerprint": fp, "finding_count": 3})
     ok_ref = {"path": pub_rel, "sha256": file_sha256(ok_file), "size_bytes": ok_file.stat().st_size}
-    sha_ok = write_asa_handoff(
-        consumer_root, {"acceptance.publish_handoff": {"artifact": ok_ref}}, [ok_ref]
-    )
+    sha_ok = write_asa_handoff(consumer_root, {"acceptance.publish_handoff": {"artifact": ok_ref}})
     accepted_doc = load_accepted_artifact_security_analysis(consumer_root)
-    assert accepted_doc["finding_count"] == 3 and accepted_doc["handoff_sha256"] == sha_ok
+    assert accepted_doc["finding_count"] == 3 and accepted_doc["handoff_sha256"] == file_sha256(ok_file)
 
-    # Unbound artifact in handoff
-    import appsec_review.runtime.consume as consume_mod
-
+    # Unbound artifact in fallback handoff path
+    monkeypatch.setattr(security, "resolve_artifact_inputs", lambda *_a, **_k: ())
     monkeypatch.setattr(
-        consume_mod,
-        "accepted_upstream",
+        security,
+        "accepted_handoff",
         lambda _r, _j: SimpleNamespace(
             handoff={"outputs": {"acceptance.publish_handoff": {"artifact": ok_ref}}, "artifacts": []},
             sha256=sha_ok,
@@ -1158,9 +1153,6 @@ def test_load_accepted_artifacts_declares_upstream_gaps_once_across_parallel_ana
     tmp_path: Path, monkeypatch,
 ) -> None:
     """Upstream producer_gaps declared on load.accepted_artifacts are not multiplied across analyze.* units."""
-    from appsec_review.runtime.handoff import build_outcomes
-    from appsec_review.storage.validation import validation_scope
-
     run_root = tmp_path / "run"
     run_root.mkdir()
     fp = "a" * 64
@@ -1198,7 +1190,7 @@ def test_load_accepted_artifacts_declares_upstream_gaps_once_across_parallel_ana
 
     job = build_job()
     outputs: dict[str, dict] = {}
-    attempt_root = run_root / "data/jobs/job_artifact_security_analysis/attempts/attempt_0001"
+    attempt_root = run_root / "jobs/job_artifact_security_analysis/default/attempt_0001"
     for unit in job.units:
         ctx, _ = _unit_context(
             run_root,
@@ -1210,19 +1202,6 @@ def test_load_accepted_artifacts_declares_upstream_gaps_once_across_parallel_ana
         with publication_scope_for_owner(SharedArtifacts.for_job(ctx.job)):
             result = dict(unit.handler(ctx))
         outputs[unit.unit_id] = result
-        step, task = unit.unit_id.split(".")
-        task_dir = attempt_root / "steps" / step / "tasks" / task
-        atomic_json(task_dir / "result.json", result)
-        atomic_json(
-            task_dir / "status.json",
-            {
-                "unit_id": unit.unit_id,
-                "step_id": step,
-                "task_id": task,
-                "status": "SUCCEEDED",
-                "result_sha256": file_sha256(task_dir / "result.json"),
-            },
-        )
 
     expected_load_gaps = [*upstream_gaps, expected_delivery_gap]
     assert outputs["load.accepted_artifacts"]["gaps"] == expected_load_gaps
@@ -1230,23 +1209,19 @@ def test_load_accepted_artifacts_declares_upstream_gaps_once_across_parallel_ana
     assert sum(expected_delivery_gap in outputs[f"analyze.{cap}"]["gaps"] for cap in security.CAPABILITIES) == len(
         security.CAPABILITIES
     )
-    assert set(expected_load_gaps) <= set(outputs["acceptance.publish_handoff"]["gaps"])
+    published_gaps = outputs["acceptance.publish_handoff"]["gaps"]
+    assert set(expected_load_gaps) <= set(published_gaps)
+    assert published_gaps.count(expected_delivery_gap) == 1
+    for reason in upstream_gaps:
+        assert published_gaps.count(reason) == 1
 
-    with validation_scope(run_root):
-        outcomes = build_outcomes(
-            run_root,
-            run_id=run_root.name,
-            job_id="job_artifact_security_analysis",
-            attempt_id="attempt_0001",
-            target_snapshot=fp,
-            unit_ids=[u.unit_id for u in job.units],
-            unit_dependencies={u.unit_id: list(u.dependencies) for u in job.units},
-        )
-    delivery_records = [gap for gap in outcomes["gaps"] if gap["reason"] == expected_delivery_gap]
-    assert [(gap["unit_id"], gap["reason"]) for gap in delivery_records] == [
-        ("load.accepted_artifacts", expected_delivery_gap)
+    gap_lines = (attempt_root / "gaps.jsonl").read_text(encoding="utf-8").splitlines()
+    gap_records = [json.loads(line) for line in gap_lines if line.strip()]
+    delivery_records = [gap for gap in gap_records if gap["message"] == expected_delivery_gap]
+    assert [(gap["unit_id"], gap["message"]) for gap in delivery_records] == [
+        ("acceptance.publish_handoff", expected_delivery_gap)
     ]
-    upstream_records = [gap for gap in outcomes["gaps"] if gap["reason"] in upstream_gaps]
-    assert sorted((gap["unit_id"], gap["reason"]) for gap in upstream_records) == sorted(
-        ("load.accepted_artifacts", reason) for reason in upstream_gaps
+    upstream_records = [gap for gap in gap_records if gap["message"] in upstream_gaps]
+    assert sorted((gap["unit_id"], gap["message"]) for gap in upstream_records) == sorted(
+        ("acceptance.publish_handoff", reason) for reason in upstream_gaps
     )

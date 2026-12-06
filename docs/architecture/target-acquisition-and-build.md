@@ -4,18 +4,20 @@ kind: "architecture"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_environment_analysis", "job_build_iteration", "job_language_build", "job_project_build", "job_review_intake", "job_sanitizer_build", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # Target acquisition and build
 
 ## As built today
 
-**Source boundary:** includes Wave1a's corrected
-acquisition/debug declarations, Wave1b's canonical build-cause preservation and bounded ELF
-reader, `/3`-only `build-image-repair` proposal validation, host capture non-regular-entry
-stripping and `O_NOFOLLOW` stream custody in `build_executor.py`, and reused-shard custody
-re-attestation (`IndexBuilder.attest_existing`) on JVM build indexes. The
+**Source boundary:** includes the immutable directory runtime, first-class Python `Artifact`
+contracts ([`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)),
+zero-copy `kind="dir"` workspace clumps, and unbounded AAA-scale streaming discovery (`T-5275`),
+alongside Wave1a's acquisition/debug declarations, Wave1b's canonical build-cause preservation and
+bounded ELF reader, `/3`-only `build-image-repair` proposal validation, host capture
+non-regular-entry stripping and `O_NOFOLLOW` stream custody in `build_executor.py`, and
+reused-shard custody re-attestation (`IndexBuilder.attest_existing`) on JVM build indexes. The
 [language job](../operations/job_language_build.md) distinguishes ELF fact provenance
 from private-cache invalidation. T-150's protected audit now exists downstream, without changing
 acquisition/build decisions. This reconciliation performs documentation checks, not new compiler,
@@ -44,15 +46,19 @@ alone does not invalidate intake. Git transport/hook/filter restrictions and cre
 belong to [acquisition operations](../operations/target-acquisition.md#safety). Acquisition uses
 configured host tools and network transports; it is not a scanner-container operation.
 
-Wave1a [acquisition declarations](../../src/appsec_review/jobs/job_target_acquisition/datasets.py)
-now distinguish `target_acquisition_plan` at selection, `target_acquisition_result` at
+Wave1a [acquisition `Artifact` declarations](../../src/appsec_review/jobs/artifacts.py)
+(bound on [`job_target_acquisition`](../../src/appsec_review/jobs/job_target_acquisition/job.py)
+`PRODUCES`) distinguish `target_acquisition_plan` at selection, `target_acquisition_result` at
 acquisition and final `target_acquisition` at publication, all using
 `appsec-review/target-acquisition-job/2`. The separate `target_acquisition_system_manifest`
 declaration describes the existing exact-byte system-manifest copy under
-`appsec-review/target-system-acquisition/1`. This corrects artifact ownership, not payload
-generation. The existing review-data-indexing requirement for `target_acquisition` aligns to
-the final schema; it gains no read authority for the split plan/result/system-manifest datasets.
-Intake's external acquisition records retain their own schemas and channel.
+`appsec-review/target-system-acquisition/1`. Each completed instance seals its files read-only
+under `runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/out/<artifact_name>/`, writes
+`<16 KB` `status.json` (`appsec-review/instance-status/1`) and streaming `gaps.jsonl`
+(`appsec-review/producer-gap/1`), and atomically flips `current -> attempt_<NNNN>`. The existing
+review-data-indexing consumer imports `TARGET_ACQUISITION` directly; it gains no read authority
+for the split plan/result/system-manifest artifacts. Intake's external acquisition records retain
+their own schemas and channel.
 
 Intake freezes the configuration/target binding and optional external binary-publication
 identities. Its raw snapshot includes regular non-VCS target bytes and symlink identities even
@@ -64,12 +70,16 @@ actual reads and evidence authority.
 
 ### Catalog and planning do not grant build execution authority
 
-The catalog separates bounded content inventory from descriptor discovery. It retains
-language/project/component facts, binary candidates, build points and driver membership,
-folded/demoted markers, source-only scopes and orphaned compiled sources. Loose source files
-do not manufacture a build. [Build discovery](../../src/appsec_review/jobs/build_discovery.py)
-has concrete supported rules, not a complete interpreter for every build system.
-Descriptor-package and summary bounds can still limit planning visibility.
+The catalog separates streaming content inventory from descriptor discovery without corpus-dropping
+`max_files`, `max_units`, `max_artifacts`, `artifact_count_limit`, or `max_packages` caps (`T-5275`).
+[`job_target_catalog`](../../src/appsec_review/jobs/job_target_catalog/job.py) partitions every
+accepted file in `SOURCE_FILES` (`appsec-review/retrieval-index/2`) into `FIRST_PARTY`,
+`THIRD_PARTY`, `GENERATED`, or `TEST` dispositions while retaining full target visibility for
+scanners, dependency intelligence, and build discovery. It retains language/project/component facts,
+binary candidates, build points and driver membership, folded/demoted markers, source-only scopes
+and orphaned compiled sources. Loose source files do not manufacture a build.
+[Build discovery](../../src/appsec_review/jobs/build_discovery.py) has concrete supported rules,
+not a complete interpreter for every build system.
 
 Static environment analysis reads accepted setup scripts without executing them. Literal,
 unknown and redacted declarations remain advisory; they do not prove the recipe's effective
@@ -181,9 +191,13 @@ closure, not every unrelated node. Replay uses a separate generation and cannot 
 transplant trial outputs into production.
 
 Retention removes only explicitly owned disposable workspace trees after terminal/hold/cleanup
-checks; durable products and provenance remain. Thus “immutable run evidence” does not mean
-every workspace path or controller pointer is immutable. Whole-job reuse, portable task
-checkpoints and build-product reuse are separate mechanisms; see
+checks; durable products and provenance remain. Published build workspaces (`PROBE_WORKSPACES` in
+`job_project_build`, `BUILD_WORKSPACES` in `job_language_build`, and `SANITIZER_BUILD_WORKSPACES` in
+`job_sanitizer_build`) are exposed as zero-copy `kind="dir"` `Artifact` clumps under
+`runs/<run_id>/jobs/<job_id>/<instance>/current/out/<artifact_name>/` without `shutil.copytree`
+duplication, sealed read-only (`chmod a-w`) on clean completion before flipping `current`.
+Downstream jobs resolve them via `JobContext.dir_inputs`. Whole-job reuse, portable task
+checkpoints and build-product reuse remain separate mechanisms; see
 [Wave 1 resumability](jobs-and-runtime.md#wave-1-resumability).
 
 ## Decisions
@@ -255,8 +269,9 @@ details. The generated job blocks describe possible work, not observed execution
 The downstream rows are interfaces, not an expansion of this subsystem's build authority.
 Source/index resolving mechanisms remain in [Python and retrieval](python-and-retrieval.md).
 
-Wave1a also aligns the [debug decision declaration](../../src/appsec_review/jobs/job_debug_symbol_indexing/datasets.py)
-and six existing consumers' `target_decision` requirements to
+Wave1a also aligns the [debug decision `Artifact` declaration](../../src/appsec_review/jobs/artifacts.py)
+(`TARGET_DECISION` on [`job_debug_symbol_indexing`](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py))
+and six existing consumers' `TARGET_DECISION` imports to
 `appsec-review/debug-symbol-decision/2`, matching the unchanged writer. Those consumers are
 `job_codeql_analysis`, `job_document_issue_analysis`, `job_inference_security_review`,
 `job_review_data_indexing`, `job_review_package_assembly` and `job_security_tagging`.

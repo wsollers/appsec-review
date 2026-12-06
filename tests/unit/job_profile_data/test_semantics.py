@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from appsec_review.jobs.artifacts import PROFILE_DATA
+
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -10,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.jobs.job_profile_data import ProfileBounds, build_job, parse_profile
-from appsec_review.jobs.job_profile_data.datasets import DATASETS
 from appsec_review.retrieval import write_manifest
 from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
 from appsec_review.retrieval.model import canonical_json
@@ -85,7 +86,7 @@ def test_identical_reports_keep_distinct_origins_and_reuse_independent_of_order(
         assert payload["count"] == 9
         assert (payload["hotness_rank"], payload["hotness_population"]) == (rank, 2)
     second = _publish(tmp_path, list(reversed(reports)), attempt="attempt_0002")
-    assert second.outputs["index.profile_data"]["indexes"] == first.outputs["index.profile_data"]["indexes"]
+    assert [{k: v for k, v in item.items() if k != "relative_path"} for item in second.outputs["index.profile_data"]["indexes"]] == [{k: v for k, v in item.items() if k != "relative_path"} for item in first.outputs["index.profile_data"]["indexes"]]
     assert second.document["build_units"] == first.document["build_units"]
     assert first.publication["terminal_status"] == "SUCCEEDED"
 
@@ -214,7 +215,7 @@ def test_invalid_utf8_after_detector_prefix_remains_a_named_gap(tmp_path: Path) 
 
 def test_declared_route_retrieves_real_profile_publication(tmp_path: Path) -> None:
     result = _publish(tmp_path, [("hot.folded", b"hot 9\n", "accepted-input")])
-    route = next(dataset.query_route for dataset in DATASETS if dataset.output_kind == "profile_data")
+    route = PROFILE_DATA.query_route
     method, parameter = route.split()
     key, value = parameter.split("=")
     response = getattr(result.core, method)(**{key: value})

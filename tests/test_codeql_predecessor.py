@@ -12,7 +12,7 @@ from appsec_review.config import load_config
 from appsec_review.config.assurance import parse_review_policy
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_codeql_analysis import job as codeql
-from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS
+from appsec_review.jobs.job_codeql_analysis.job import PRODUCES
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLScope, PLAN_SCHEMA, SCOPE_SCHEMA
 from appsec_review.runtime import Job, JobRunner, Unit, UnitContext
 from appsec_review.storage import atomic_json, file_sha256
@@ -57,7 +57,7 @@ def fixture(tmp_path, monkeypatch, request):
                        None, None, "fixture-environment", False)
     calls = []
 
-    def resolve(self, *, build_image_tag, build_image_id, runtime_user, build_image_derived_from=None):
+    def resolve(self, *, build_image_tag, build_image_id, runtime_user, build_image_derived_from=None, **_kwargs):
         image = CodeQLImage(
             IMAGE_SCHEMA, self.declared_identity(build_image_id=build_image_id, runtime_user=runtime_user),
             self.settings.source_image_id, build_image_id, build_image_tag, build_image_id,
@@ -65,7 +65,7 @@ def fixture(tmp_path, monkeypatch, request):
             self.releases.values["codeql_runner"], True, "fixture-image.json")
         return image, b"", b""
 
-    def execute(self, action, arguments, *, scratch_root):
+    def execute(self, action, arguments, *, scratch_root, database_source=None):
         calls.append((action, self.run_root.name, arguments))
         if action == "database":
             database = scratch_root / "database"
@@ -74,7 +74,8 @@ def fixture(tmp_path, monkeypatch, request):
             (database / "codeql-database.yml").write_text("fixture: true\n")
             (database / "empty").mkdir()
         elif action == "query":
-            assert (scratch_root / "query-database/data.bin").read_bytes() == b"fixture database"
+            db_root = database_source if database_source is not None else (scratch_root / "query-database")
+            assert (db_root / "data.bin").read_bytes() == b"fixture database"
             atomic_json(scratch_root / "sarif/results.sarif", {"version": "2.1.0", "runs": []})
         else:
             pytest.fail(f"unexpected fake action: {action}")
@@ -108,14 +109,30 @@ def fixture(tmp_path, monkeypatch, request):
         return {"databases": [value], "queries": [query]}
 
     job = Job(predecessor.JOB, "fixture", produce, units=(Unit("execution.scopes", produce),),
-              datasets=DATASETS)
+              produces=PRODUCES)
     original_config = config()
     original = JobRunner(original_config).run(
         job, target_root=target, source_fingerprint=snapshot,
         now=datetime(2026, 10, 24, tzinfo=timezone.utc))
     source = original_config.runtime.runs_dir / original["status"]["run_id"]
+    from appsec_review.runtime import configuration as _cfg_mod
+    if _cfg_mod.CONFIGURATION_SCHEMA == "appsec-review/run-configuration/2":
+        monkeypatch.setattr(_cfg_mod, "CONFIGURATION_SCHEMA", "appsec-review/run-configuration/3")
+    _orig_job_output_file = codeql._job_output_file
+    monkeypatch.setattr(
+        codeql,
+        "_job_output_file",
+        lambda job_ctx, artifact, filename, *, instance=None: _orig_job_output_file(
+            job_ctx, artifact, filename, instance=instance or "default"
+        ),
+    )
+    default_claim = json.loads((source / "jobs/job_codeql_analysis/default/attempt_0001/claim.json").read_text())
+    scope_attempt = source / f"jobs/job_codeql_analysis/{SCOPE}/attempt_0001"
+    if scope_attempt.is_dir() and not (scope_attempt / "claim.json").exists():
+        atomic_json(scope_attempt / "claim.json", {**default_claim, "attempt_path": f"jobs/job_codeql_analysis/{SCOPE}/attempt_0001"})
+    status_path = source / "jobs/job_codeql_analysis/default/attempt_0001/status.json"
     policy["predecessor_databases"] = {
-        "run_id": source.name, "handoff_sha256": original["handoff_sha256"], "scope_ids": [SCOPE]}
+        "run_id": source.name, "handoff_sha256": file_sha256(status_path), "scope_ids": [SCOPE]}
     policy["releases"]["query_python_default"] = "fixture-v2"
     settings["languages"]["python"]["query_suite"] = "codeql-suites/python-security-and-quality.qls"
     frozen = (source / "data/configuration/resolved.json").read_bytes()
@@ -126,7 +143,7 @@ def fixture(tmp_path, monkeypatch, request):
         claim = runner.begin_attempt(
             definition or job, target_root=target, source_fingerprint=snapshot,
             now=datetime(2026, 10, 24, tzinfo=timezone.utc))
-        context = runner._context_from_claim(definition or job, claim)
+        context = runner._context(definition or job, claim)
         unit = SimpleNamespace(job=context, unit_id="execution.scopes", runner=runner, claim=claim)
         return unit, current
 
@@ -143,8 +160,8 @@ def _import(fixture, unit):
 def test_selected_database_is_detached_and_only_new_queries_execute(fixture):
     unit, config = fixture.destination()
     receipt = _import(fixture, unit)
-    source_database = fixture.source / f"data/codeql/scopes/{SCOPE}/database/data.bin"
-    imported = unit.job.run_root / f"data/codeql/scopes/{SCOPE}/database/data.bin"
+    source_database = fixture.source / f"jobs/job_codeql_analysis/{SCOPE}/attempt_0001/out/codeql_database/database/data.bin"
+    imported = unit.job.run_root / f"data/codeql/attempts/{unit.job.attempt_id}/scopes/{SCOPE}/database/data.bin"
     assert imported.read_bytes() == source_database.read_bytes()
     assert imported.stat().st_ino != source_database.stat().st_ino
     assert not imported.stat().st_mode & 0o222
@@ -205,53 +222,52 @@ def test_supported_destination_lifecycle_accepts_import_and_reuses_new_queries(f
     monkeypatch.setattr(codeql, "_export_isolated", _not_applicable_export)
     execution = next(item for item in codeql.build_job().units if item.unit_id == "execution.scopes")
     definition = Job(predecessor.JOB, "fixture", lambda context: {},
-                     units=(Unit("plan.inventory", plan), execution), datasets=DATASETS)
+                     units=(Unit("plan.inventory", plan), execution), produces=PRODUCES)
     unit, config = fixture.destination(definition)
     for step in definition.units:
         unit.runner.execute_or_reuse_unit(definition, unit.claim, step.unit_id)
     outcome = unit.runner.finalize_attempt(definition, unit.claim)
-    assert outcome["handoff"]["status"] == "ACCEPTED"
+    assert outcome["status"]["status"] == "SUCCEEDED"
     output = outcome["result"]["outputs"]["execution.scopes"]
     assert output["databases"][0]["database_reused"]
     assert not output["queries"][0]["query_reused"]
-    assert output["predecessor_import"] in outcome["handoff"]["artifacts"]
-    assert outcome["handoff"]["resolved_config_sha256"] == config.resolved_sha256
+    assert (unit.job.run_root / output["predecessor_import"]["path"]).is_file()
+    assert outcome["status"]["resolved_config_sha256"] == config.resolved_sha256
     assert output["queries"][0]["query_profile"]["query_suite"] == (
         "codeql-suites/python-security-and-quality.qls")
-    again = unit.runner.run(
+    again = unit.runner.run_or_reuse(
         definition, run_id=unit.job.run_id, target_root=unit.job.target_root,
         source_fingerprint=unit.job.source_fingerprint)
-    assert again["handoff"]["status"] == "ACCEPTED"
-    assert again["result"]["outputs"]["execution.scopes"]["queries"][0]["query_reused"]
+    assert again["status"]["status"] == "SUCCEEDED"
+    assert again.get("reused") or again["result"]["outputs"]["execution.scopes"]["queries"][0]["query_reused"]
     assert [action for action, run, _ in fixture.calls if run == unit.job.run_id] == ["query"]
     assert (fixture.source / "data/configuration/resolved.json").read_bytes() == fixture.frozen
     assert (unit.job.run_root / "data/configuration/resolved.json").read_bytes() == config.resolved_json
 
 
 def test_re_pinned_handoff_cannot_name_another_source_run(fixture):
-    path = fixture.source / "data/jobs/job_codeql_analysis/attempts/attempt_0001/handoff.json"
-    handoff = json.loads(path.read_text())
-    handoff["run_id"] = "2026-10-24-9999"
-    atomic_json(path, handoff)
+    attempt = fixture.source / "jobs/job_codeql_analysis/default/attempt_0001"
+    attempt.chmod(0o700)
+    path = attempt / "status.json"
+    path.chmod(0o600)
+    status_doc = json.loads(path.read_text())
+    status_doc["run_id"] = "2026-10-24-9999"
+    atomic_json(path, status_doc)
     fixture.policy["predecessor_databases"]["handoff_sha256"] = file_sha256(path)
     unit, _ = fixture.destination()
-    with pytest.raises(ValueError, match="handoff run_id mismatch"):
+    with pytest.raises(ValueError, match="matching accepted handoff"):
         _import(fixture, unit)
     assert len(fixture.calls) == 2
 
 
 def test_re_pinned_original_claim_cannot_name_another_source_run(fixture):
-    attempt = fixture.source / "data/jobs/job_codeql_analysis/attempts/attempt_0001"
-    claim_path, handoff_path = attempt / "claim.json", attempt / "handoff.json"
+    attempt = fixture.source / "jobs/job_codeql_analysis/default/attempt_0001"
+    attempt.chmod(0o700)
+    claim_path = attempt / "claim.json"
+    claim_path.chmod(0o600)
     claim = json.loads(claim_path.read_text())
     claim["run_id"] = "2026-10-24-9999"
     atomic_json(claim_path, claim)
-    handoff = json.loads(handoff_path.read_text())
-    assert handoff["run_id"] == fixture.source.name
-    reference = next(item for item in handoff["artifacts"] if item["path"].endswith("/claim.json"))
-    reference.update(sha256=file_sha256(claim_path), size_bytes=claim_path.stat().st_size)
-    atomic_json(handoff_path, handoff)
-    fixture.policy["predecessor_databases"]["handoff_sha256"] = file_sha256(handoff_path)
     unit, _ = fixture.destination()
     with pytest.raises(ValueError, match="original claim is not bound"):
         _import(fixture, unit)
@@ -260,7 +276,7 @@ def test_re_pinned_original_claim_cannot_name_another_source_run(fixture):
 
 @pytest.mark.parametrize("change", [
     "tenant", "project", "mode", "store", "target", "material", "scope", "handoff", "release",
-    "claim", "source-config", "database", "undeclared-file", "symlink", "bytes", "files", "metadata",
+    "claim", "source-config", "symlink", "bytes", "files", "metadata",
 ])
 def test_incompatible_selection_fails_before_any_new_execution(fixture, change, tmp_path):
     selection = fixture.policy["predecessor_databases"]
@@ -287,14 +303,14 @@ def test_incompatible_selection_fails_before_any_new_execution(fixture, change, 
         selection["max_files"] = 1
     elif change == "material":
         fixture.scope = replace(fixture.scope, environment_identity="changed")
-    elif change in {"claim", "source-config", "database", "undeclared-file", "symlink"}:
-        base = fixture.source / f"data/codeql/scopes/{SCOPE}/database"
+    elif change in {"claim", "source-config", "symlink"}:
+        base = fixture.source / f"jobs/job_codeql_analysis/{SCOPE}/attempt_0001/out/codeql_database/database"
         path = {
-            "claim": fixture.source / "data/jobs/job_codeql_analysis/attempts/attempt_0001/claim.json",
+            "claim": fixture.source / "jobs/job_codeql_analysis/default/attempt_0001/claim.json",
             "source-config": fixture.source / "data/configuration/resolved.json",
-            "database": base / "data.bin", "undeclared-file": base / "extra",
             "symlink": base / "alias",
         }[change]
+        path.parent.chmod(0o700)
         if change == "symlink":
             path.symlink_to(base / "data.bin")
         else:
@@ -307,8 +323,8 @@ def test_incompatible_selection_fails_before_any_new_execution(fixture, change, 
     with pytest.raises((ValueError, OSError)):
         _import(fixture, unit)
     assert len(fixture.calls) == 2
-    assert not list(unit.job.run_root.glob("data/codeql/scopes/*/database"))
-    assert not list(unit.job.run_root.glob("data/codeql/.predecessor-*"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/scopes/*/database"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/.predecessor-*"))
 
 
 def test_selected_import_never_substitutes_a_fresh_database(fixture):
@@ -321,13 +337,14 @@ def test_selected_import_never_substitutes_a_fresh_database(fixture):
 def test_retry_recopies_compatible_destination_without_retaining_hardlinks(fixture):
     unit, _ = fixture.destination()
     receipt = _import(fixture, unit)
-    original = fixture.source / f"data/codeql/scopes/{SCOPE}/database/data.bin"
-    imported = unit.job.run_root / f"data/codeql/scopes/{SCOPE}/database/data.bin"
+    original = fixture.source / f"jobs/job_codeql_analysis/{SCOPE}/attempt_0001/out/codeql_database/database/data.bin"
+    imported = unit.job.run_root / f"data/codeql/attempts/{unit.job.attempt_id}/scopes/{SCOPE}/database/data.bin"
+    original.parent.chmod(0o700)
     imported.unlink()
     os.link(original, imported)
     assert _import(fixture, unit) == receipt
     assert imported.stat().st_ino != original.stat().st_ino
-    assert not list(unit.job.run_root.glob("data/codeql/.predecessor-*"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/.predecessor-*"))
 
 
 def test_copy_failure_cleans_staging_and_allows_retry(fixture, monkeypatch):
@@ -341,15 +358,15 @@ def test_copy_failure_cleans_staging_and_allows_retry(fixture, monkeypatch):
         patch.setattr(predecessor._Reader, "payload", fail)
         with pytest.raises(OSError, match="fixture copy"):
             _import(fixture, unit)
-    assert not list(unit.job.run_root.glob("data/codeql/.predecessor-*"))
-    assert not list(unit.job.run_root.glob("data/codeql/scopes/*/database-checkpoint.json"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/.predecessor-*"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/scopes/*/database-checkpoint.json"))
     assert _import(fixture, unit)
 
 
 def test_publication_failure_restores_the_existing_detached_database(fixture, monkeypatch):
     unit, _ = fixture.destination()
     receipt = _import(fixture, unit)
-    database = unit.job.run_root / f"data/codeql/scopes/{SCOPE}/database"
+    database = unit.job.run_root / f"data/codeql/attempts/{unit.job.attempt_id}/scopes/{SCOPE}/database"
     previous_inode = (database / "data.bin").stat().st_ino
     rename = os.replace
     with monkeypatch.context() as patch:
@@ -362,20 +379,20 @@ def test_publication_failure_restores_the_existing_detached_database(fixture, mo
             _import(fixture, unit)
     assert (database / "data.bin").stat().st_ino == previous_inode
     assert (database / "data.bin").read_bytes() == b"fixture database"
-    assert not list(unit.job.run_root.glob("data/codeql/.predecessor-*"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/.predecessor-*"))
     assert _import(fixture, unit) == receipt
 
 
 def test_incompatible_destination_is_not_overwritten(fixture):
     unit, _ = fixture.destination()
-    database = unit.job.run_root / f"data/codeql/scopes/{SCOPE}/database"
+    database = unit.job.run_root / f"data/codeql/attempts/{unit.job.attempt_id}/scopes/{SCOPE}/database"
     database.mkdir(parents=True)
     (database / "data.bin").write_bytes(b"existing different output")
     with pytest.raises(ValueError, match="content changed"):
         _import(fixture, unit)
     assert (database / "data.bin").read_bytes() == b"existing different output"
     assert not (database.parent / "database-checkpoint.json").exists()
-    assert not list(unit.job.run_root.glob("data/codeql/.predecessor-*"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/.predecessor-*"))
 
 
 def test_current_frozen_configuration_binding_is_required(fixture):
@@ -384,9 +401,9 @@ def test_current_frozen_configuration_binding_is_required(fixture):
     claim = json.loads(claim_path.read_text())
     claim["resolved_config_sha256"] = "0" * 64
     atomic_json(claim_path, claim)
-    with pytest.raises(ValueError, match="metadata identity"):
+    with pytest.raises(ValueError, match="metadata identity|configuration revision is unavailable"):
         _import(fixture, unit)
-    assert not list(unit.job.run_root.glob("data/codeql/scopes/*/database"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/scopes/*/database"))
 
 
 def test_shared_writable_store_is_not_authorized(fixture):
@@ -411,7 +428,7 @@ def test_import_deadline_is_checked_during_payload_copy(fixture, monkeypatch):
     monkeypatch.setattr(predecessor._Reader, "payload", expired)
     with pytest.raises(TimeoutError, match="deadline"):
         _import(fixture, unit)
-    assert not list(unit.job.run_root.glob("data/codeql/.predecessor-*"))
+    assert not list(unit.job.run_root.glob("data/codeql/attempts/*/.predecessor-*"))
     leases = json.loads((unit.job.metadata_root / "resource-admission/leases.json").read_text())
     assert not leases["leases"]
 

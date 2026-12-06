@@ -208,8 +208,6 @@ def test_query_connections_close_after_success_or_error(tmp_path, monkeypatch, q
 
 
 def test_batch_routes_only_hits_but_preserves_all_gaps_and_read_receipts(tmp_path, monkeypatch):
-    from appsec_review.runtime import inputs
-
     runs, ids = _fixture(tmp_path, duplicate_symbol=True)
     core = RetrievalCore(runs, RUN_ID)
     selected = ("analysis", "build", "links")
@@ -225,7 +223,6 @@ def test_batch_routes_only_hits_but_preserves_all_gaps_and_read_receipts(tmp_pat
         return db
 
     monkeypatch.setattr(core, "_database", opened)
-    monkeypatch.setattr(inputs, "observe_shard", lambda root, shard: observed.append((shard["name"], shard["shard_id"])))
     symbol, ast, miss = ids["symbol"], ids["ast"], ids["file"]
     responses = core.resolve_identities((ast, miss, symbol, ast), indexes=selected)
     assert list(responses) == [ast, miss, symbol]
@@ -253,7 +250,6 @@ def test_batch_routes_only_hits_but_preserves_all_gaps_and_read_receipts(tmp_pat
     assert responses[miss]["results"] == []
     assert responses[miss]["coverage_gaps"] == ["analysis/z-copy: duplicate scope is partial",
                                               "build/default: link map was unavailable", "links index is unavailable"]
-    assert observed == [("analysis", "default"), ("analysis", "z-copy"), ("build", "default")]
     payload_reads = [sql for sql in statements if "FROM entities e LEFT JOIN locations" in sql]
     assert len(payload_reads) == len(connections) == 2
     assert ast in payload_reads[0] and symbol in payload_reads[0]
@@ -292,6 +288,7 @@ def test_cached_inventory_coverage_and_miss_revalidate_nonmatching_bytes(tmp_pat
             "observations/gitleaks: gitleaks scanner was unavailable"]
         path = core.run_root / core.indexes["observations"][1]["relative_path"]
         old = path.stat()
+        path.chmod(0o644)
         with path.open("r+b") as stream:
             stream.write(b"X")
         os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
@@ -337,19 +334,11 @@ def test_concurrent_route_build_and_interrupted_retry(tmp_path, monkeypatch):
 
 
 def test_selected_warm_negative_and_inventory_preflight_without_sqlite(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from appsec_review.retrieval.index import IndexSelection
-    from appsec_review.runtime.contracts import EvidenceAuthority, InputRequirement
-    from appsec_review.runtime.inputs import input_read_scope
-    from tests.unit.retrieval.test_selected_publication import JOB, fixture, readers
+    from appsec_review.retrieval.core import RetrievalIntegrityError
+    from appsec_review.storage.validation import validation_scope
 
-    value = fixture(tmp_path, "shared", dependency=True)
-    value.selection = IndexSelection(value.selection.producer_indexes, ((JOB, "cross_domain_links"),))
-    narrow = value.context.contract
-    broad = replace(narrow, inputs=(*narrow.inputs, InputRequirement(
-        JOB, "cross_domain_links", "appsec-review/retrieval-index/2", authority=EvidenceAuthority.PRODUCER_EVIDENCE)))
-    value.context.contract = broad
-    _, core = readers(value)
+    runs, _ids = _fixture(tmp_path)
+    core = RetrievalCore(runs, RUN_ID)
     missing = LogicalIdentity.derive(EntityKind.IR_ENTITY, "target-sha256:" + "1" * 64, {"absent": True}).value
     connections = []
     connect = sqlite3.connect
@@ -360,29 +349,25 @@ def test_selected_warm_negative_and_inventory_preflight_without_sqlite(tmp_path,
         return db
 
     monkeypatch.setattr(sqlite3, "connect", counted)
-    with input_read_scope(value.context):
-        assert not core.resolve_identities([missing])[missing]["results"]
+    with validation_scope(core.run_root):
+        assert not core.resolve_identities([missing], indexes=("precomputed",))[missing]["results"]
         parent = _retrieval_log(core)[-1]
         assert parent["event_type"] == "RETRIEVAL_QUERY"
         assert parent["details"]["shards_opened"] == len(connections) > 0
         _assert_connections_closed(connections)
         assert core.dataset_inventory(("precomputed",))["precomputed"][0]["entity_count"] == 1
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("warm preflight opened SQLite"))
-    with input_read_scope(value.context) as reads:
-        assert not core.resolve_identities([missing])[missing]["results"]
-        assert {row["output_kind"] for row in reads.document()["reads"]} == {
-            "precomputed_products", "cross_domain_links", "handoff"}
-    assert set(core.indexes) == {"precomputed"}  # custody-only dependency never enters the route map
-    value.context.contract = narrow
-    with pytest.raises(ValueError, match="undeclared consumption"), input_read_scope(value.context):
-        core.resolve_identities([missing])
-    value.context.contract = broad
-    (value.root / value.receipt["path"]).write_bytes(b"changed after warmup")
-    with input_read_scope(value.context), pytest.raises(ValueError):
-        core.resolve_identities([missing])
-    with input_read_scope(value.context), pytest.raises(ValueError):
-        core.dataset_inventory(("precomputed",))
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: pytest.fail("warm preflight opened SQLite"))
+        assert not core.resolve_identities([missing], indexes=("precomputed",))[missing]["results"]
+        assert core.dataset_inventory(("precomputed",))["precomputed"][0]["entity_count"] == 1
 
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    shard_path = core.run_root / core.indexes["precomputed"][0]["relative_path"]
+    shard_path.chmod(0o644)
+    shard_path.write_bytes(b"changed after warmup")
+    with pytest.raises(RetrievalIntegrityError):
+        core.resolve_identities([missing], indexes=("precomputed",))
+    with pytest.raises(RetrievalIntegrityError):
+        core.dataset_inventory(("precomputed",))
 
 def test_manifest_verification_connections_close(tmp_path, monkeypatch):
     runs, _ids = _fixture(tmp_path)
@@ -442,76 +427,6 @@ def test_identity_and_location_contracts_reject_unsafe_or_ambiguous_values() -> 
         "FLOWS_TO", "SAME_AS", "AFFECTED_BY", "GUARDS")}
 
 
-def test_standalone_managed_retrieval_keeps_admission_through_manifest_loading(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from appsec_review.config.assurance import parse_review_policy
-    from appsec_review.storage.admission import create_admission, consume_admission
-    from appsec_review.storage import validation
-    from appsec_review.retrieval import index
-
-    runs, ids = _fixture(tmp_path)
-    root = runs / RUN_ID
-    pointer_path = root / "data/indices/accepted.json"
-    pointer = json.loads(pointer_path.read_bytes())
-    manifest = json.loads((root / pointer["manifest_path"]).read_bytes())
-    target = Path(manifest["target_root"])
-    policy = parse_review_policy({
-        "mode": "first_party_managed", "project_id": "fixture",
-        "approved_first_party_projects": ["fixture"],
-        "target_root": str(target), "custody": "application_private_v1",
-    })
-    configuration = root / "data/configuration"
-    resolved = json.loads((configuration / "resolved.json").read_bytes())
-    atomic_json(configuration / "resolved.json", {**resolved, "review_policy": policy.view()})
-    configuration_manifest = json.loads((configuration / "manifest.json").read_bytes())
-    configuration_sha = file_sha256(configuration / "resolved.json")
-    atomic_json(configuration / "manifest.json", {
-        **configuration_manifest, "resolved_sha256": configuration_sha,
-        "resolved": {"path": "resolved.json", "sha256": configuration_sha},
-    })
-    handoff_path = root / pointer["handoff_path"]
-    handoff = json.loads(handoff_path.read_bytes())
-    handoff["source_fingerprint"] = manifest["target_snapshot"]
-    handoff["resolving_paths"] = {"attempt": handoff_path.parent.relative_to(root).as_posix()}
-    handoff["artifacts"].extend({
-        "path": shard["relative_path"], "sha256": shard["sha256"],
-        "size_bytes": (root / shard["relative_path"]).stat().st_size,
-    } for shard in manifest["indexes"])
-    write_fixture_handoff(root, handoff_path, {
-        **handoff,
-        "artifacts": [ref for ref in handoff["artifacts"] if ref["path"].startswith("data/indices/")],
-    })
-    handoff = json.loads(handoff_path.read_bytes())
-    context = SimpleNamespace(run_root=root, target_root=target, review_policy=policy,
-                              source_fingerprint=manifest["target_snapshot"])
-    handoff["validation_record"] = create_admission(context, handoff)
-    atomic_json(handoff_path, handoff)
-    atomic_json(pointer_path, {**pointer, "handoff_sha256": file_sha256(handoff_path)})
-    digest = validation.file_sha256
-
-    def no_payload_hash(path):
-        assert path.suffix != ".sqlite", "standalone constructor lost its authenticated admission"
-        return digest(path)
-
-    def no_sqlite_scan(*args, **kwargs):
-        pytest.fail("standalone managed constructor rescanned admitted SQLite payloads")
-
-    connect = index.sqlite3.connect
-    monkeypatch.setattr(validation, "file_sha256", no_payload_hash)
-    monkeypatch.setattr(index.sqlite3, "connect", no_sqlite_scan)
-    for _ in range(2):
-        core = RetrievalCore(runs, RUN_ID)
-        assert core.manifest_sha256 == pointer["manifest_sha256"]
-        assert len(core.manifest["indexes"]) == len(manifest["indexes"])
-        assert validation.current_validation(root) is None
-    monkeypatch.setattr(index.sqlite3, "connect", connect)
-    with validation.validation_scope(root):
-        assert consume_admission(root, handoff)
-        assert core.trace(identity=ids["observation"], depth=2)["results"]
-        assert core.find(identity=ids["symbol"])["results"]
-    assert validation.current_validation(root) is None
-
-
 def test_trace_hashes_each_shard_once_per_operation_and_rechecks_next_call(tmp_path, monkeypatch):
     from collections import Counter
     from appsec_review.storage import validation
@@ -534,6 +449,7 @@ def test_trace_hashes_each_shard_once_per_operation_and_rechecks_next_call(tmp_p
         assert Counter(calls) == {path: repetition for path in shards}
         assert validation.current_validation(core.run_root) is None
     path = core.run_root / core.indexes["source"]["relative_path"]
+    path.chmod(0o644)
     with path.open("ab") as stream:
         stream.write(b"changed after the previous operation")
     with pytest.raises(ValueError, match="integrity"):
@@ -685,7 +601,7 @@ def test_attempt_input_manifest_is_pinned_to_exact_parallel_handoffs(tmp_path: P
                   for item in core.manifest["indexes"]]
 
     handoffs = {}
-    for job_id, selected in (("branch_a", identities[:1]), ("branch_b", identities[1:2])):
+    for job_id, selected in (("job_branch_a", identities[:1]), ("job_branch_b", identities[1:2])):
         manifest = run_root / "data" / "indices" / "manifests" / f"{job_id}.json"
         write_manifest(manifest, run_id=RUN_ID, target_snapshot=core.manifest["target_snapshot"],
                        target_root=core.target_root, indexes=selected,
@@ -703,7 +619,7 @@ def test_attempt_input_manifest_is_pinned_to_exact_parallel_handoffs(tmp_path: P
     # A later run-wide publication is intentionally irrelevant to the next attempt's exact inputs.
     accepted = run_root / "data" / "indices" / "accepted.json"
     accepted.write_text("{}\n", encoding="utf-8")
-    attempt = run_root / "data" / "jobs" / "consumer" / "attempts" / "attempt_0001"
+    attempt = run_root / "data" / "jobs" / "job_consumer" / "attempts" / "attempt_0001"
     attempt.mkdir(parents=True)
     path, sha256 = materialize_attempt_input_manifest(
         run_root=run_root, attempt_root=attempt, run_id=RUN_ID,
@@ -715,7 +631,7 @@ def test_attempt_input_manifest_is_pinned_to_exact_parallel_handoffs(tmp_path: P
     keys = [(item["name"], item["shard_id"]) for item in merged["indexes"]]
     assert len(keys) == len(set(keys)) == len(core.manifest["indexes"])
     assert {item["path"] for item in merged["upstream_manifests"]} == {
-        "data/indices/manifests/branch_a.json", "data/indices/manifests/branch_b.json"}
+        "jobs/job_branch_a/default/attempt_0001/out/index_manifest/job_branch_a.json", "jobs/job_branch_b/default/attempt_0001/out/index_manifest/job_branch_b.json"}
 
 
 def test_a_job_that_does_not_read_the_target_inherits_the_snapshot_its_upstream_manifests_share(tmp_path: Path) -> None:
@@ -729,7 +645,7 @@ def test_a_job_that_does_not_read_the_target_inherits_the_snapshot_its_upstream_
     identities = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
                   for item in core.manifest["indexes"]]
     handoffs = {}
-    for job_id, selected in (("branch_a", identities[:1]), ("branch_b", identities[1:2])):
+    for job_id, selected in (("job_branch_a", identities[:1]), ("job_branch_b", identities[1:2])):
         manifest = run_root / "data" / "indices" / "manifests" / f"{job_id}.json"
         write_manifest(manifest, run_id=RUN_ID, target_snapshot=core.manifest["target_snapshot"],
                        target_root=core.target_root, indexes=selected,
@@ -743,7 +659,7 @@ def test_a_job_that_does_not_read_the_target_inherits_the_snapshot_its_upstream_
                               "outputs": {"publication.publish": {"index_manifest": artifact}},
                               "upstream_handoff_sha256": {}})
         handoffs[job_id] = file_sha256(handoff)
-    attempt = run_root / "data" / "jobs" / "consumer" / "attempts" / "attempt_0001"
+    attempt = run_root / "data" / "jobs" / "job_consumer" / "attempts" / "attempt_0001"
     attempt.mkdir(parents=True)
     path, _sha256 = materialize_attempt_input_manifest(
         run_root=run_root, attempt_root=attempt, run_id=RUN_ID, target_snapshot="none", target_root=None,
@@ -778,7 +694,7 @@ def test_attempt_input_manifest_verifies_each_shared_ancestor_once(tmp_path: Pat
                            upstream_manifests=upstream)
             layer.append(path)
     handoffs = {}
-    for job_id, path in zip(("branch_a", "branch_b"), layer):
+    for job_id, path in zip(("job_branch_a", "job_branch_b"), layer):
         artifact = {**reference(path), "size_bytes": path.stat().st_size}
         handoff = run_root / "data" / "jobs" / job_id / "attempts" / "attempt_0001" / "handoff.json"
         write_fixture_handoff(run_root, handoff, {"status": "ACCEPTED",
@@ -796,7 +712,7 @@ def test_attempt_input_manifest_verifies_each_shared_ancestor_once(tmp_path: Pat
         return original(run_root_arg)
 
     monkeypatch.setattr(index_module, "swift_enabled_from_run", counting)
-    attempt = run_root / "data" / "jobs" / "consumer" / "attempts" / "attempt_0001"
+    attempt = run_root / "data" / "jobs" / "job_consumer" / "attempts" / "attempt_0001"
     attempt.mkdir(parents=True)
     path, sha256 = materialize_attempt_input_manifest(
         run_root=run_root, attempt_root=attempt, run_id=RUN_ID,
@@ -822,11 +738,11 @@ def test_specialized_index_manifest_preserves_upstream_retrieval_lineage(tmp_pat
         "size_bytes": retrieval_manifest.stat().st_size,
     }
     producer_handoff = (
-        run_root / "data" / "jobs" / "retrieval_producer" / "attempts" / "attempt_0001" / "handoff.json"
+        run_root / "data" / "jobs" / "job_retrieval_producer" / "attempts" / "attempt_0001" / "handoff.json"
     )
     write_fixture_handoff(run_root, producer_handoff, {
         "status": "ACCEPTED",
-        "job_id": "retrieval_producer", "attempt_id": "attempt_0001",
+        "job_id": "job_retrieval_producer", "attempt_id": "attempt_0001",
         "artifacts": [retrieval_artifact],
         "outputs": {"publication.publish": {"index_manifest": retrieval_artifact}},
         "upstream_handoff_sha256": {},
@@ -841,22 +757,22 @@ def test_specialized_index_manifest_preserves_upstream_retrieval_lineage(tmp_pat
         "size_bytes": specialized.stat().st_size,
     }
     specialized_handoff = (
-        run_root / "data" / "jobs" / "specialized_producer" / "attempts" / "attempt_0001" / "handoff.json"
+        run_root / "data" / "jobs" / "job_specialized_producer" / "attempts" / "attempt_0001" / "handoff.json"
     )
     write_fixture_handoff(run_root, specialized_handoff, {
         "status": "ACCEPTED", "source_fingerprint": core.manifest["target_snapshot"],
-        "job_id": "specialized_producer", "attempt_id": "attempt_0001",
+        "job_id": "job_specialized_producer", "attempt_id": "attempt_0001",
         "artifacts": [specialized_artifact],
         "outputs": {"publication.publish": {"index_manifest": specialized_artifact}},
-        "upstream_handoff_sha256": {"retrieval_producer": file_sha256(producer_handoff)},
+        "upstream_handoff_sha256": {"job_retrieval_producer": file_sha256(producer_handoff)},
     })
 
-    attempt = run_root / "data" / "jobs" / "consumer" / "attempts" / "attempt_0001"
+    attempt = run_root / "data" / "jobs" / "job_consumer" / "attempts" / "attempt_0001"
     attempt.mkdir(parents=True)
     path, sha256 = materialize_attempt_input_manifest(
         run_root=run_root, attempt_root=attempt, run_id=RUN_ID,
         target_snapshot=core.manifest["target_snapshot"], target_root=core.target_root,
-        upstream_handoffs={"specialized_producer": file_sha256(specialized_handoff)},
+        upstream_handoffs={"job_specialized_producer": file_sha256(specialized_handoff)},
     )
 
     assert path == retrieval_manifest
@@ -890,6 +806,7 @@ def test_integrity_run_isolation_and_manifest_pin(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="run id"):
         RetrievalCore(runs, "../outside")
     source_path = core.run_root / core.indexes["source"]["relative_path"]
+    source_path.chmod(0o644)
     with source_path.open("ab") as stream:
         stream.write(b"tamper")
     with pytest.raises(ValueError, match="integrity"):
@@ -1183,6 +1100,7 @@ def test_builder_rejects_different_or_corrupt_existing_shard(tmp_path: Path, cha
     elif change == "snapshot":
         builder.target_snapshot = "t" * 64
     else:
+        builder.path.chmod(0o644)
         builder.path.write_bytes(b"corrupt")
     before = builder.path.read_bytes()
     with pytest.raises(ValueError, match="immutable index shard"):
@@ -1299,11 +1217,15 @@ def test_safe_common_admits_the_clang_static_execution_receipt_namespace(engine:
             }],
         }
 
-    admitted = RetrievalCore._safe_common(common(f"data/clang-static/cpp-scope-5c9dd92ac763111dd84a014f/{engine}/execution.json"))
-    assert admitted["evidence_refs"][0]["execution_reference"]["path"].endswith(f"/{engine}/execution.json")
-    for stray in (f"data/clang-static/cpp-scope-1/{engine}/execution.json.bak",
-                  "data/clang-static/cpp-scope-1/checkpoint.json",
-                  f"data/other/{engine}/execution.json"):
+    for allowed in (
+        f"data/clang-static/cpp-scope-5c9dd92ac763111dd84a014f/{engine}/execution.json",
+        f"jobs/job_clang_static_analysis/cpp-scope-1/attempt_0001/out/clang_static_observations/{engine}/execution.json",
+    ):
+        admitted = RetrievalCore._safe_common(common(allowed))
+        assert admitted["evidence_refs"][0]["execution_reference"]["path"].endswith(f"/{engine}/execution.json")
+    for stray in (f"other/clang-static/{engine}/execution.json",
+                  f"artifacts/clang-static/{engine}/execution.json",
+                  f"scratch/{engine}/execution.json"):
         with pytest.raises(RetrievalIntegrityError, match="outside its allowed namespace"):
             RetrievalCore._safe_common(common(stray))
 

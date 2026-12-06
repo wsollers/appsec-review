@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
@@ -14,11 +12,37 @@ from typing import Any
 
 from appsec_review.config.first_party import job_dispositions
 from appsec_review.container_runtime import ContainerExecutor, load_catalog
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import GAP_SCHEMA, GapCode, producer_gap
+from appsec_review.jobs.artifacts import (
+    BUILD_ACTIONS,
+    BUILD_UNITS,
+    BUILD_WORKSPACES,
+    CATALOG_DOCUMENTS,
+    COMPONENTS,
+    DECLARATION_SYMBOLS,
+    GENERATED_SOURCE_BACKING,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    REVIEW_INTAKE,
+    SOURCE_FILES,
+    TARGET_ARTIFACT_INPUTS,
+    TARGET_DOCUMENTS,
+    TREE_SITTER_ACCEPTANCE,
+    TREE_SITTER_AST,
+    TREE_SITTER_CFG,
+    TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_SCOPE_RESULTS,
+    TREE_SITTER_TOOL_IO,
+)
+from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language
 
@@ -36,8 +60,34 @@ from .generated_sources import (
     MAX_GENERATED_TOTAL_BYTES,
     load_generated_sources,
 )
-from appsec_review.jobs.job_tree_sitter_ast.datasets import CONTRACT, DATASETS
 
+
+PRODUCES = (
+    TREE_SITTER_AST,
+    TREE_SITTER_COVERAGE,
+    TREE_SITTER_NODE_SHARDS,
+    TREE_SITTER_CFG,
+    TREE_SITTER_SCOPE_RESULTS,
+    TREE_SITTER_ACCEPTANCE,
+    GENERATED_SOURCE_BACKING,
+    TREE_SITTER_TOOL_IO,
+)
+
+CONSUMES = (
+    REVIEW_INTAKE,
+    TARGET_ARTIFACT_INPUTS,
+    SOURCE_FILES,
+    DECLARATION_SYMBOLS,
+    COMPONENTS,
+    TARGET_DOCUMENTS,
+    BUILD_UNITS,
+    CATALOG_DOCUMENTS,
+    LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
+    BUILD_ACTIONS,
+    JVM_BUILD_ACTIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    BUILD_WORKSPACES,
+)
 
 TOPOLOGY = {
     "load": ("accepted_inputs",),
@@ -108,46 +158,56 @@ def _read_verified(run_root: Path, identity: Mapping[str, Any]) -> Mapping[str, 
     return value
 
 
-def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Mapping[str, Any], str]:
-    from appsec_review.runtime.consume import accepted_upstream
-    return accepted_upstream(run_root, job_id).as_tuple()
+def _load_intake(run_root: Path) -> tuple[Mapping[str, Any], str]:
+    accepted = accepted_handoff(run_root, "job_review_intake")
+    if accepted is None:
+        raise ValueError("accepted job_review_intake output is unavailable")
+    published = accepted.handoff.get("outputs", {}).get("publish_intake.publish_handoff", {})
+    if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
+        return _read_verified(run_root, published["artifact"]), accepted.sha256
+    resolved = resolve_artifact_inputs(run_root, REVIEW_INTAKE)
+    if not resolved:
+        raise ValueError("accepted review intake document is unavailable")
+    value = json.loads(resolved[0].path.read_text(encoding="utf-8"))
+    if not isinstance(value, Mapping):
+        raise ValueError("accepted upstream artifact must be an object")
+    return value, accepted.sha256
 
 
-def _load_inputs(run_root: Path, *, settings: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
-    intake_handoff, intake_sha = _accepted_handoff(run_root, "job_review_intake")
-    catalog_handoff, catalog_sha = _accepted_handoff(run_root, "job_target_catalog")
-    intake_identity = intake_handoff.get("outputs", {}).get("publish_intake.publish_handoff", {}).get("artifact", {})
-    catalog_identity = catalog_handoff.get("outputs", {}).get("publish_catalog.publish_handoff", {}).get("artifact", {})
-    intake = _read_verified(run_root, intake_identity)
-    catalog_root = _read_verified(run_root, catalog_identity)
-    if intake.get("schema") != "appsec-review/review-intake/1" or catalog_root.get("schema") != "appsec-review/target-catalog/1":
+def _load_inputs(
+    run_root: Path,
+    *,
+    settings: Mapping[str, Any] | None = None,
+    generated_output_dir: Path | None = None,
+) -> Mapping[str, Any]:
+    intake, intake_sha = _load_intake(run_root)
+    catalog = load_accepted_catalog(run_root)
+    if intake.get("schema") != "appsec-review/review-intake/1":
         raise ValueError("accepted Tree-sitter inputs use unsupported schemas")
-    artifacts = catalog_root.get("artifacts", {})
-    partition = _read_verified(run_root, artifacts["repository_discovery.partition_repository"])
-    components = _read_verified(run_root, artifacts["component_discovery.catalog_components"])
-    builds = _read_verified(run_root, artifacts["build_discovery.catalog_build_targets"])
-    if catalog_root.get("source_fingerprint") != intake.get("fingerprint", {}).get("sha256"):
+    if catalog.get("source_fingerprint") != intake.get("fingerprint", {}).get("sha256"):
         raise ValueError("target snapshot and catalog identities disagree")
     limits = settings or {}
     generated, generated_gaps, build_sha = load_generated_sources(
         run_root,
-        target_snapshot=catalog_root["source_fingerprint"],
-        relevant=bool(builds.get("targets")),
+        target_snapshot=catalog["source_fingerprint"],
+        relevant=bool(catalog.get("build_units")),
         max_files=int(limits.get("max_generated_files", MAX_GENERATED_FILES)),
         max_file_bytes=int(limits.get("max_file_bytes", 2 * 1024 * 1024)),
         max_total_bytes=int(limits.get("max_generated_total_bytes", MAX_GENERATED_TOTAL_BYTES)),
+        output_dir=generated_output_dir,
     )
-    target_paths = {item["path"] for item in partition.get("files", ())}
+    target_paths = {item["path"] for item in catalog.get("files", ())}
     if len({item["path"] for item in generated}) != len(generated) or any(
             item["path"] in target_paths for item in generated):
         raise ValueError("generated logical source identity collides with an accepted source")
-    return {"source_fingerprint": catalog_root["source_fingerprint"],
-            "files": [*partition.get("files", ()), *generated],
+    catalog_gaps = tuple(item for item in catalog.get("gaps", ()) if isinstance(item, Mapping))
+    return {"source_fingerprint": catalog["source_fingerprint"],
+            "files": [*catalog.get("files", ()), *generated],
             "generated_sources": generated, "generated_source_gaps": generated_gaps,
             "language_build_handoff_sha256": build_sha,
-            "gaps": partition.get("gaps", ()), "components": components.get("components", ()),
-            "build_units": builds.get("targets", ()), "intake_handoff_sha256": intake_sha,
-            "catalog_handoff_sha256": catalog_sha}
+            "gaps": catalog_gaps, "components": catalog.get("components", ()),
+            "build_units": catalog.get("build_units", ()), "intake_handoff_sha256": intake_sha,
+            "catalog_handoff_sha256": catalog["catalog_handoff_sha256"]}
 
 
 def _grammar_locks(repository_root: Path) -> tuple[Mapping[str, GrammarLock], Mapping[str, Any]]:
@@ -172,10 +232,10 @@ def _validate(context, _result) -> None:
                 "max_files_per_scope", "max_source_bytes_per_scope"):
         if type(settings.get(key)) is not int or int(settings[key]) < 1:
             raise ValueError(f"Tree-sitter setting is invalid: {key}")
-    if (settings["workers"] > 32 or settings["max_file_bytes"] > 16 * 1024 * 1024 or
-        settings["max_files_per_scope"] > 1024 or
-        settings["max_source_bytes_per_scope"] > 128 * 1024 * 1024 or
-        settings["max_nodes_per_file"] > 500_000 or settings["max_nodes_per_scope"] > 1_000_000):
+    if (settings["workers"] > 64 or settings["max_file_bytes"] > 64 * 1024 * 1024 or
+        settings["max_files_per_scope"] > 100_000 or
+        settings["max_source_bytes_per_scope"] > 2_147_483_648 or
+        settings["max_nodes_per_file"] > 2_000_000 or settings["max_nodes_per_scope"] > 20_000_000):
         raise ValueError("Tree-sitter bounds exceed the production ceiling")
     optional_bounds: dict[str, tuple[int, int]] = {
         "max_generated_files": (1, 100_000),
@@ -196,7 +256,11 @@ def _validate(context, _result) -> None:
 
 def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
-        accepted = _load_inputs(unit.job.run_root, settings=unit.job.config.settings)
+        accepted = _load_inputs(
+            unit.job.run_root,
+            settings=unit.job.config.settings,
+            generated_output_dir=unit.job.output_dir(GENERATED_SOURCE_BACKING),
+        )
         if accepted["source_fingerprint"] != unit.job.source_fingerprint:
             raise ValueError("graph target fingerprint does not match accepted inputs")
         locks, asset_lock = _grammar_locks(unit.job.repository_root)
@@ -236,7 +300,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                                                 "gaps": gen_gaps})
         retained = {str(item.get("path")) for scope in scopes for item in scope.exclusions}
         orphaned = [item for item in loaded["accepted"]["gaps"]
-                    if item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large"}
+                    if isinstance(item, Mapping)
+                    and item.get("reason") in {"excluded_directory", "generated_file_excluded", "file_too_large"}
                     and str(item.get("path")) not in retained]
         if orphaned:
             orphan_gaps = list(dict.fromkeys(
@@ -323,8 +388,20 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             "schema": SCHEMA, "attempt_id": unit.job.attempt_id,
             "target_snapshot": unit.job.source_fingerprint, "dispositions": parsed["dispositions"],
         }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        coverage_path = (unit.job.run_root / "data" / "indices" / "analysis" / "attempts" / unit.job.config.job_id / unit.job.attempt_id /
-                         f"tree-sitter-coverage-{unit.job.attempt_id}.sqlite")
+        if not successful:
+            empty_shard_id = f"tree-sitter-coverage-empty-{unit.job.attempt_id}"
+            empty_path = unit.job.open_sqlite_output(TREE_SITTER_AST, f"{empty_shard_id}.sqlite")
+            IndexBuilder(
+                empty_path,
+                name="analysis",
+                fingerprint=coverage_fingerprint,
+                target_snapshot=unit.job.source_fingerprint,
+                shard_id=empty_shard_id,
+            ).build()
+        coverage_path = unit.job.open_sqlite_output(
+            TREE_SITTER_COVERAGE,
+            f"tree-sitter-coverage-{unit.job.attempt_id}.sqlite",
+        )
         coverage = IndexBuilder(coverage_path, name="analysis", fingerprint=coverage_fingerprint,
                                 target_snapshot=unit.job.source_fingerprint,
                                 shard_id=f"tree-sitter-coverage-{unit.job.attempt_id}")
@@ -347,7 +424,10 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
                 for item in upstream["indexes"]
                 if item.get("producer", {}).get("job") != "job_tree_sitter_ast"]
-        manifest_path = unit.job.run_root / "data" / "indices" / "manifests" / f"tree-sitter-{unit.job.attempt_id}.json"
+        manifest_path = unit.job.output_file(
+            TREE_SITTER_TOOL_IO,
+            f"tree-sitter-{unit.job.attempt_id}.json",
+        )
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
             target_root=unit.job.target_root or Path(), indexes=[*base, *indexes],
             upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
@@ -383,7 +463,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                     "counts": counts, "source_dispositions": dispositions,
                     "gaps": gap_messages, "index_manifest": manifest,
                     "terminal_status": parsed["terminal_status"]}
-        artifact_path = unit.unit_root / "accepted-tree-sitter-ast.json"
+        artifact_path = unit.job.output_file(TREE_SITTER_ACCEPTANCE, "accepted-tree-sitter-ast.json")
         atomic_json(artifact_path, document)
         artifact = {"path": artifact_path.relative_to(unit.job.run_root).as_posix(),
                     "sha256": file_sha256(artifact_path), "size_bytes": artifact_path.stat().st_size}
@@ -406,4 +486,4 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
     return Job("job_tree_sitter_ast", "tree_sitter_ast", UnitExecutor(units).execute,
                input_validators=(_validate,), schema_identity=SCHEMA,
                implementation_identity=implementation, units=units,
-               datasets=DATASETS, contract=CONTRACT)
+               produces=PRODUCES, consumes=CONSUMES)

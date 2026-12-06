@@ -17,7 +17,9 @@ from appsec_review.jobs.job_openvex_export import job as job_mod
 from appsec_review.jobs.job_openvex_export import reporting
 from appsec_review.jobs.job_openvex_export.projection import assemble_export
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
+from appsec_review.jobs.artifacts import OPENVEX_DOCUMENTS
 from appsec_review.runtime import UnitContext
+from appsec_review.runtime.artifacts import unit_step_dir
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.openvex_support import (
     OUTPUT_PREFIX,
@@ -185,7 +187,7 @@ def test_job_validate_write_idempotence_and_error_classifications(
 
     disk = AcceptedInputDisk(tmp_path, monkeypatch, buckets=())
     units = ExportUnits(disk)
-    step_dir = units.context.attempt_root / "steps" / "load" / "tasks" / "verify_inputs"
+    step_dir = unit_step_dir(units.context.attempt_root, "load.verify_inputs")
     step_dir.mkdir(parents=True, exist_ok=True)
     uctx = UnitContext(units.context, "load.verify_inputs", "load", "verify_inputs", step_dir, {})
 
@@ -208,7 +210,7 @@ def test_job_validate_write_idempotence_and_error_classifications(
 
     # Empty export (no_statements) must reject an unexpected openvex.json placed before publish
     units.assemble()
-    unexpected_doc = units.context.attempt_root / "steps" / "export" / "tasks" / "assemble" / c.DOCUMENT_NAME
+    unexpected_doc = units.context.output_dir(OPENVEX_DOCUMENTS) / c.DOCUMENT_NAME
     unexpected_doc.write_bytes(b"{}")
     unexpected_doc.chmod(0o600)
     with pytest.raises(c.ExportError, match="unexpected document") as exc_info:
@@ -288,7 +290,7 @@ def test_reporting_hardlink_frozen_settings_and_handoff_tamper_guards(
 
     # Accepted runtime artifacts exceeding max_bindings -> BOUND_EXCEEDED
     tight_settings = enabled_settings(max_bindings=2)
-    with pytest.raises(c.ExportError, match="exceeds its bounds") as exc_info:
+    with pytest.raises(c.ExportError, match="exceeds its bounds|binding bound exceeded") as exc_info:
         reporting.read_accepted_export(disk.root, units.reference, tight_settings, ROOT)
     assert exc_info.value.reason == c.ExportFailureReason.BOUND_EXCEEDED
 
@@ -318,20 +320,19 @@ def test_reporting_hardlink_frozen_settings_and_handoff_tamper_guards(
 
     # Missing result artifact in accepted["artifacts"] -> INPUT_TAMPERED (or handoff integrity error)
     # Upstream pointer missing -> State.STALE
-    gate_pointer = disk.root / "data" / "jobs" / "job_final_publication_gate" / "latest.json"
-    saved_gate_ptr = gate_pointer.read_bytes()
+    gate_pointer = disk.root / "jobs" / "job_final_publication_gate" / "default" / "current"
+    saved_gate_target = os.readlink(gate_pointer)
     gate_pointer.unlink()
     try:
         stale_view = units.view()
         assert stale_view.state == c.ExportReportState.STALE
         assert stale_view.gaps == ("openvex_export_stale",)
     finally:
-        gate_pointer.write_bytes(saved_gate_ptr)
-        gate_pointer.chmod(0o600)
+        gate_pointer.symlink_to(saved_gate_target)
 
     # Corrupt upstream pointer -> INPUT_TAMPERED
-    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff", side_effect=[
-        reporting.accepted_handoff(disk.root, c.JOB_ID),
+    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff_binding", side_effect=[
+        reporting.accepted_handoff_binding(disk.root, c.JOB_ID),
         ValueError("corrupt upstream pointer"),
     ]):
         with pytest.raises(c.ExportError, match="upstream pointer cannot be verified") as exc_info:
@@ -339,11 +340,11 @@ def test_reporting_hardlink_frozen_settings_and_handoff_tamper_guards(
         assert exc_info.value.reason == c.ExportFailureReason.INPUT_TAMPERED
 
     # Pointer changing concurrently during load_export -> INPUT_STALE
-    orig_accepted = reporting.accepted_handoff(disk.root, c.JOB_ID)
-    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff", side_effect=[
+    orig_accepted = reporting.accepted_handoff_binding(disk.root, c.JOB_ID)
+    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff_binding", side_effect=[
         orig_accepted,
-        reporting.accepted_handoff(disk.root, "job_final_publication_gate"),
-        reporting.accepted_handoff(disk.root, "job_inference_security_review"),
+        reporting.accepted_handoff_binding(disk.root, "job_final_publication_gate"),
+        reporting.accepted_handoff_binding(disk.root, "job_inference_security_review"),
         None,
     ]):
         with pytest.raises(c.ExportError, match="changed during report loading") as exc_info:
@@ -351,12 +352,7 @@ def test_reporting_hardlink_frozen_settings_and_handoff_tamper_guards(
         assert exc_info.value.reason == c.ExportFailureReason.INPUT_STALE
 
     # Corrupt OpenVEX pointer -> INPUT_TAMPERED
-    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff", return_value=None):
-        with pytest.raises(c.ExportError, match="pointer is unsafe") as exc_info:
-            units.view()
-        assert exc_info.value.reason == c.ExportFailureReason.INPUT_TAMPERED
-
-    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff", side_effect=ValueError("bad ptr")):
+    with patch("appsec_review.jobs.job_openvex_export.reporting.accepted_handoff_binding", side_effect=ValueError("unsafe pointer")):
         with pytest.raises(c.ExportError, match="pointer cannot be verified") as exc_info:
             units.view()
         assert exc_info.value.reason == c.ExportFailureReason.INPUT_TAMPERED

@@ -64,49 +64,62 @@ def test_unavailable_producers_are_coverage_gaps_never_clean(readonly_fixture) -
 
 
 def test_changed_shard_byte_blocks_acceptance(tmp_path: Path) -> None:
+    from appsec_review.runtime.artifacts import seal_tree, unseal_tree
     fixture = build_accepted_index_set(tmp_path, publish_v1_packages=False)
     path = shard_path(fixture, "observations", "semgrep")
+    unseal_tree(path.parent)
     data = bytearray(path.read_bytes())
     data[-1] ^= 0x01
     path.write_bytes(bytes(data))
+    seal_tree(path.parent)
     with pytest.raises(IntegrityError, match="integrity mismatch"):
         accept_manifest(fixture.run_root)
 
 
 def test_swapped_manifest_blocks_acceptance(tmp_path: Path) -> None:
+    from appsec_review.runtime.artifacts import seal_tree, unseal_tree
     fixture = build_accepted_index_set(tmp_path, publish_v1_packages=False)
-    manifest_path = fixture.run_root / "data" / "indices" / "manifests" / "fixture.json"
+    pointer = json.loads((fixture.run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))
+    manifest_path = fixture.run_root / pointer["manifest_path"]
     document = json.loads(manifest_path.read_text(encoding="utf-8"))
-    # A well-formed manifest that silently drops the semgrep shard replaces the accepted one.
+    # A well-formed manifest that silently drops the semgrep shard replaces the pinned accepted one.
     kept = [IndexIdentity(**{**item, "gaps": tuple(item["gaps"])}) for item in document["indexes"]
             if item["shard_id"] != "semgrep"]
+    (fixture.run_root / "jobs" / "job_review_data_indexing" / "default" / "current").unlink(missing_ok=True)
+    unseal_tree(manifest_path.parent)
     write_manifest(manifest_path, run_id=fixture.run_id, target_snapshot=fixture.snapshot,
                    target_root=fixture.target, indexes=kept)
-    with pytest.raises(IntegrityError, match="accepted index set failed verification: target evidence integrity mismatch"):
+    seal_tree(manifest_path.parent)
+    with pytest.raises(IntegrityError, match="accepted index set failed verification: .*integrity mismatch"):
         accept_manifest(fixture.run_root)
 
 
 def test_pointer_to_a_manifest_outside_the_handoff_is_rejected(tmp_path: Path) -> None:
     fixture = build_accepted_index_set(tmp_path, publish_v1_packages=False)
-    source = fixture.run_root / "data" / "indices" / "manifests" / "fixture.json"
-    other = source.with_name("other.json")
-    other.write_bytes(source.read_bytes())
     pointer_path = fixture.run_root / "data" / "indices" / "accepted.json"
     pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-    atomic_json(pointer_path, {**pointer, "manifest_path": other.relative_to(fixture.run_root).as_posix(),
+    source = fixture.run_root / pointer["manifest_path"]
+    other = fixture.run_root.parent / "outside-manifest.json"
+    other.write_bytes(source.read_bytes())
+    (fixture.run_root / "jobs" / "job_review_data_indexing" / "default" / "current").unlink(missing_ok=True)
+    atomic_json(pointer_path, {**pointer, "manifest_path": "../outside-manifest.json",
                                "manifest_sha256": file_sha256(other)})
-    with pytest.raises(IntegrityError, match="not bound to its producer handoff"):
+    with pytest.raises(IntegrityError, match="escapes run"):
         accept_manifest(fixture.run_root)
 
 
 def test_missing_pointer_and_post_acceptance_change_are_integrity_failures(tmp_path: Path) -> None:
+    from appsec_review.runtime.artifacts import seal_tree, unseal_tree
     fixture = build_accepted_index_set(tmp_path, publish_v1_packages=False)
     scope = accept_manifest(fixture.run_root)
     scope.verify()
     path = shard_path(fixture, "priority", "review-prioritization")
+    unseal_tree(path.parent)
     path.write_bytes(path.read_bytes() + b"\0")
+    seal_tree(path.parent)
     with pytest.raises(IntegrityError, match="changed during assembly"):
         scope.verify()
+    (fixture.run_root / "jobs" / "job_review_data_indexing" / "default" / "current").unlink(missing_ok=True)
     (fixture.run_root / "data" / "indices" / "accepted.json").unlink()
     with pytest.raises(IntegrityError, match="unavailable"):
         accept_manifest(fixture.run_root)

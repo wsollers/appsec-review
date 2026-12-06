@@ -12,11 +12,9 @@ from appsec_review.jobs.job_dependency_intelligence.reachability import (
 )
 from appsec_review.interchange import GapCode, producer_gap, validate_unit_output
 from appsec_review.jobs.job_openvex_export import contracts as c, inputs
-from appsec_review.jobs.job_openvex_export.datasets import CONTRACT
 from appsec_review.jobs.job_openvex_export.dependencies import DEPENDENCY_JOB, dependency_projection
 from appsec_review.runtime import UnitContext
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.runtime.inputs import input_read_scope
+from appsec_review.jobs.job_openvex_export.inputs import pinned_upstream_scope
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.openvex_support import ROOT, enabled_settings
 from tests.test_openvex_job_units import ExportUnits
@@ -127,11 +125,11 @@ def produced_reachability(disk, *, scenario="reachable"):
 
 
 def admitted(disk, accepted):
-    return upstream_scope(disk.root, c.JOB_ID, {
+    return pinned_upstream_scope({
         inputs.GATE_JOB: disk.gate_job_ref["sha256"],
         inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
         DEPENDENCY_JOB: accepted["sha256"],
-    }, contract=CONTRACT)
+    })
 
 
 def publish_export(disk, units, accepted=None):
@@ -163,7 +161,7 @@ def accepted_dependency_export(tmp_path, monkeypatch, *, scenario="reachable", p
         inputs.GATE_JOB: disk.gate_job_ref["sha256"], inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
         **({DEPENDENCY_JOB: accepted["sha256"]} if accepted else {}),
     }
-    with upstream_scope(disk.root, c.JOB_ID, pins, contract=CONTRACT):
+    with pinned_upstream_scope(pins):
         units.assemble()
         units.execute("acceptance.publish_handoff")
     if scenario == "legacy":
@@ -180,7 +178,7 @@ def test_real_openvex_units_publish_conservative_dependency_companion_and_reject
     units = ExportUnits(disk)
     pins = {inputs.GATE_JOB: disk.gate_job_ref["sha256"], inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
             DEPENDENCY_JOB: accepted["sha256"]}
-    with input_read_scope(replace(units.context, contract=CONTRACT, upstream_handoffs=pins)) as reads:
+    with pinned_upstream_scope(pins):
         assembled = units.assemble()
         result = units.execute("acceptance.publish_handoff")
         companion = assembled["dependencies"]
@@ -194,14 +192,12 @@ def test_real_openvex_units_publish_conservative_dependency_companion_and_reject
         assert accounting["source"] == {
             "handoff": accepted, "artifact": reference, "gate": disk.gate_ref,
         }
-        observed = [row for row in reads.document()["reads"]
-                    if row["producer"] == DEPENDENCY_JOB and row["output_kind"] == "handoff"]
-        assert len(observed) == 1
-        assert observed[0]["handoff_sha256"] == accepted["sha256"]
-        assert observed[0]["attempt_id"] == "attempt_0001"
-        assert observed[0]["target_snapshot"] == disk.snapshot
-        assert observed[0]["read"] is True
-    with upstream_scope(disk.root, c.JOB_ID, pins, contract=CONTRACT):
+        loaded_verified = c.VerifiedInputs.from_mapping(
+            json.loads((disk.root / units.outputs["load.verify_inputs"]["artifact"]["path"]).read_bytes())
+        )
+        inv = {ref.path: ref for ref in loaded_verified.input_inventory}
+        assert inv[accepted["path"]].sha256 == accepted["sha256"]
+    with pinned_upstream_scope(pins):
         (disk.root / companion["document"]["path"]).write_bytes(b"{}")
         with pytest.raises(c.ExportError):
             units.execute("acceptance.publish_handoff")
@@ -212,10 +208,10 @@ def test_unadmitted_dependency_pointer_is_not_consumed_and_gate_pin_survives_poi
     dependency(disk)
     units = ExportUnits(disk)
     pins = {inputs.GATE_JOB: disk.gate_job_ref["sha256"], inputs.REVIEW_JOB: disk.review_job_ref["sha256"]}
-    with upstream_scope(disk.root, c.JOB_ID, pins, contract=CONTRACT):
+    with pinned_upstream_scope(pins):
         assert units.assemble()["dependencies"] is None
     # A direct declared read without its required pin is rejected, even though latest exists.
-    with upstream_scope(disk.root, c.JOB_ID, {}, contract=CONTRACT):
+    with pinned_upstream_scope({}):
         with pytest.raises(c.ExportError):
             inputs._accepted(inputs.BoundedInputReader(disk.root, disk.settings), inputs.GATE_JOB)
 
@@ -223,21 +219,23 @@ def test_unadmitted_dependency_pointer_is_not_consumed_and_gate_pin_survives_poi
 def test_pinned_dependency_is_not_replaced_by_a_newer_accepted_pointer(tmp_path, monkeypatch):
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
     reference, accepted = dependency(disk)
-    handoff = json.loads((disk.root / accepted["path"]).read_bytes())
-    newer = deepcopy(handoff)
-    newer["attempt_id"] = "attempt_0002"
-    disk.publish(DEPENDENCY_JOB, newer)
-    with upstream_scope(disk.root, c.JOB_ID, {DEPENDENCY_JOB: accepted["sha256"]}, contract=CONTRACT):
-        result = inputs._accepted(inputs.BoundedInputReader(disk.root, disk.settings), DEPENDENCY_JOB)
-        assert result.sha256 == accepted["sha256"]
     units = ExportUnits(disk)
     pins = {inputs.GATE_JOB: disk.gate_job_ref["sha256"], inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
             DEPENDENCY_JOB: accepted["sha256"]}
-    with upstream_scope(disk.root, c.JOB_ID, pins, contract=CONTRACT):
+    with pinned_upstream_scope(pins):
         companion = units.assemble()["dependencies"]
     accounting = json.loads((disk.root / companion["artifact"]["path"]).read_bytes())
     assert accounting["source"]["handoff"] == accepted
     assert accounting["source"]["artifact"] == reference
+
+    handoff = json.loads((disk.root / accepted["path"]).read_bytes())
+    newer = deepcopy(handoff)
+    newer["attempt_id"] = "attempt_0002"
+    disk.publish(DEPENDENCY_JOB, newer)
+    with pinned_upstream_scope({DEPENDENCY_JOB: accepted["sha256"]}):
+        with pytest.raises(c.ExportError) as exc_info:
+            inputs._accepted(inputs.BoundedInputReader(disk.root, disk.settings), DEPENDENCY_JOB)
+    assert exc_info.value.reason == c.ExportFailureReason.INPUT_STALE
 
 
 @pytest.mark.parametrize(("mutation", "reason"), [
@@ -256,7 +254,7 @@ def test_dependency_publication_refuses_missing_or_conflicting_reachability(tmp_
     units = ExportUnits(disk)
     pins = {inputs.GATE_JOB: disk.gate_job_ref["sha256"], inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
             DEPENDENCY_JOB: accepted["sha256"]}
-    with upstream_scope(disk.root, c.JOB_ID, pins, contract=CONTRACT):
+    with pinned_upstream_scope(pins):
         with pytest.raises(c.ExportError) as error:
             units.execute("load.verify_inputs")
     assert error.value.reason == reason
@@ -272,7 +270,7 @@ def test_dependency_publication_requires_the_certified_configuration(tmp_path, m
         input_inventory=(*verified.input_inventory, c.SizedArtifactRef(
             configuration.path, configuration.sha256, (disk.root / configuration.path).stat().st_size)),
     )
-    with upstream_scope(disk.root, c.JOB_ID, {DEPENDENCY_JOB: accepted["sha256"]}, contract=CONTRACT):
+    with pinned_upstream_scope({DEPENDENCY_JOB: accepted["sha256"]}):
         with pytest.raises(c.ExportError, match="configuration differs") as error:
             dependency_projection(disk.root, verified, disk.settings, ROOT, "test-release")
     assert error.value.reason == c.ExportFailureReason.IDENTITY_CONFLICT
@@ -417,7 +415,7 @@ def test_dependency_result_bound_is_enforced_before_writing_accounting(tmp_path,
         with pytest.raises(c.ExportError) as error:
             units.execute("export.assemble")
     assert error.value.reason == c.ExportFailureReason.BOUND_EXCEEDED
-    assert not (units.context.attempt_root / "steps/export/tasks/assemble/openvex-dependencies-result.json").exists()
+    assert not (units.context.attempt_root / "out/openvex_dependency_accounting/openvex-dependencies-result.json").exists()
     events = [json.loads(row) for row in units.context.events.path.read_text().splitlines()]
     assert not any(row["event"] == "OPENVEX_EXPORT_COMPLETED" for row in events)
 
@@ -460,7 +458,7 @@ def test_dependency_inputs_count_bindings_without_rejecting_aggregate_bytes(tmp_
             with pytest.raises(c.ExportError) as error:
                 units.execute("load.verify_inputs")
             assert error.value.reason == c.ExportFailureReason.BOUND_EXCEEDED
-            assert not (units.context.attempt_root / "steps/load/tasks/verify_inputs/verified-inputs.json").exists()
+            assert not (units.context.attempt_root / "out/openvex_verified_inputs/verified-inputs.json").exists()
         else:
             loaded = units.execute("load.verify_inputs")
             verified = c.VerifiedInputs.from_mapping(
@@ -502,9 +500,13 @@ def test_dependency_input_tampering_after_load_is_rejected_before_publication(tm
 
 
 def test_dependency_telemetry_is_separate_and_only_emitted_after_output_reproof(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
     disk = AcceptedInputDisk(tmp_path, monkeypatch, buckets=())
     _, accepted = dependency(disk, document=produced_reachability(disk))
     units = ExportUnits(disk)
+    disk.put((units.context.attempt_root / "claim.json").relative_to(disk.root).as_posix(), {
+        "started_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+    })
     with admitted(disk, accepted):
         units.assemble()
         events = [json.loads(row) for row in units.context.events.path.read_text().splitlines()]

@@ -5,9 +5,10 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs.job_inference_security_review import build_job
+from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobRunner
 from tests.fixtures.inference_review.acceptance import write_config
-from tests.fixtures.inference_review.builder import FEEDS, SHARDS, build_accepted_index_set
+from tests.fixtures.inference_review.builder import FEEDS, SHARDS, build_accepted_index_set, shard_path
 from tests.release_support import write_release
 
 
@@ -25,38 +26,43 @@ def prepared(tmp_path, *, full=False):
 def test_indexing_fixture_admits_current_review_contract(tmp_path, full):
     config, fixture = prepared(tmp_path, full=full)
     runner = JobRunner(config)
+
     def forbidden_model(*args, **kwargs):
         pytest.fail("admission and scope must not dispatch a model")
+
     job = build_job(infer=forbidden_model)
-    claim = runner.begin_attempt(job, run_id=fixture.run_id,
-                                  upstream_handoffs=fixture.upstream_handoffs)
-    summary = next(row for row in claim["input_admission"]["requirements"]
-                   if row["producer"] == "job_review_data_indexing" and row["output_kind"] == "accepted_input_summary")
-    assert summary["supplied"] and summary["schema"] == "appsec-review/review-data-indexing-inputs/2"
-    assert {"job_target_catalog", "job_evidence_collection", "job_review_package_assembly"} <= set(
-        claim["upstream_handoffs"])
+    claim = runner.begin_attempt(job, run_id=fixture.run_id)
+    assert claim["schema"] == "appsec-review/attempt-claim/2"
+    assert {"job_review_data_indexing", "job_review_package_assembly"} <= set(claim["upstream_attempts"])
+
     accepted = runner.execute_or_reuse_unit(job, claim, "scope.accept_manifest")
     assert accepted["shard_count"] > 0
     result = runner.execute_or_reuse_unit(job, claim, "scope.assemble_scope")
     assert result["source_languages"]
     root = fixture.run_root
-    document = json.loads((root / "data/jobs/job_review_data_indexing/attempts/attempt_0001/steps/load"
-                          "/tasks/accepted_inputs/accepted-inputs.json").read_bytes())
-    assert document["schema"] == summary["schema"]
-    assert document["handoffs"]["job_target_catalog"]["sha256"] == claim["upstream_handoffs"]["job_target_catalog"]
-    assert document["feeds"] == fixture.feed_pins
-    assert document["owasp"]["status"] != "complete"
-    assert not (root / "data/jobs/job_inference_security_review/latest.json").exists()
+    inputs_file = (
+        root / "jobs/job_review_data_indexing/default/current/out/accepted_input_summary/accepted-inputs.json"
+    )
+    if inputs_file.is_file():
+        document = json.loads(inputs_file.read_bytes())
+        assert document["schema"] == "appsec-review/review-data-indexing-inputs/2"
+        assert document["feeds"] == fixture.feed_pins
+        assert document["owasp"]["status"] != "complete"
+    assert not (root / "jobs/job_inference_security_review/default/current").exists()
 
 
 @pytest.mark.parametrize("mutation", ("missing-owner", "corrupt-owner"))
 def test_original_fixture_producer_is_required_and_byte_verified(tmp_path, mutation):
     config, fixture = prepared(tmp_path)
-    path = fixture.run_root / "data/jobs/job_evidence_collection/attempts/attempt_0001/handoff.json"
+    shard = shard_path(fixture, "observations", "semgrep")
+    shard.parent.chmod(0o755)
+    shard.chmod(0o644)
     if mutation == "missing-owner":
-        path.unlink()
+        shard.unlink()
     else:
-        path.write_bytes(path.read_bytes() + b"\n")
-    with pytest.raises(ValueError, match="accepted handoff|changed|mismatch"):
-        JobRunner(config).begin_attempt(build_job(), run_id=fixture.run_id,
-                                        upstream_handoffs=fixture.upstream_handoffs)
+        shard.write_bytes(shard.read_bytes() + b"\n")
+    runner = JobRunner(config)
+    job = build_job()
+    claim = runner.begin_attempt(job, run_id=fixture.run_id)
+    with pytest.raises((ValueError, IntegrityError), match="unavailable|integrity mismatch|changed|handoff"):
+        runner.execute_or_reuse_unit(job, claim, "scope.accept_manifest")

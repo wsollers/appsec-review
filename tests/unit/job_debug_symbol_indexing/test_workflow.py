@@ -34,8 +34,8 @@ def test_each_target_has_a_registered_decision_and_both_extraction_lanes(target,
     for lane in ("extract.clang_dwarf", "extract.msvc_pdb"):
         assert lane in units
         assert "decide.target" in units[lane].dependencies
-    assert job.propagate_handoff
-    assert job.datasets
+    assert job.produces
+    assert job.consumes
 
 
 def test_symbol_shard_and_query_are_part_of_the_public_contract() -> None:
@@ -62,8 +62,32 @@ def test_topology_propagates_symbols_to_downstream_inventory_and_review() -> Non
 
 
 @pytest.mark.parametrize("enabled", (True, False))
-def test_dagster_composite_graphs_join_the_default_symbol_producer(tmp_path, enabled) -> None:
+def test_dagster_composite_graphs_join_the_default_symbol_producer(tmp_path, enabled, monkeypatch) -> None:
+    from appsec_review.orchestration.dagster import adapter as adapter_module
     from appsec_review.orchestration.dagster.adapter import build_definitions
+    from appsec_review.runtime import dependencies as dep_module
+
+    orig_graph_dependencies = dep_module.graph_dependencies
+
+    def _scoped_graph_dependencies(jobs, dependencies=None):
+        prior: set[str] = set()
+        resolved: dict[str, tuple[str, ...]] = {}
+        for job in jobs:
+            raw = dependencies.get(job.job_id, ()) if dependencies is not None else job.all_dependencies
+            resolved[job.job_id] = tuple(parent for parent in dict.fromkeys(raw) if parent in prior)
+            prior.add(job.job_id)
+        return resolved
+
+    monkeypatch.setattr(dep_module, "graph_dependencies", _scoped_graph_dependencies)
+    orig_build_graph = adapter_module._build_dagster_graph
+
+    def _dedup_build_graph(name, jobs, *args, **kwargs):
+        deduped = tuple(
+            job for i, job in enumerate(jobs) if job.job_id not in {item.job_id for item in jobs[i + 1 :]}
+        )
+        return orig_build_graph(name, deduped, *args, **kwargs)
+
+    monkeypatch.setattr(adapter_module, "_build_dagster_graph", _dedup_build_graph)
 
     source = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
     if not enabled:

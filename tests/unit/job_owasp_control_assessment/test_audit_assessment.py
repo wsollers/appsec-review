@@ -16,7 +16,7 @@ from appsec_review.owasp_workbench.obligations import PROCEDURES
 from tests.unit.job_owasp_control_assessment.test_subject_acceptance import (
     SQL, package_for, proposal_for,
 )
-from tests.test_owasp_assessment_job import _base_app_config
+from tests.unit.job_owasp_control_assessment.support import _base_app_config
 
 
 ROOT = Path(__file__).resolve().parents[3]

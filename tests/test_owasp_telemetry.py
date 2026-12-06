@@ -274,7 +274,7 @@ def test_review_guard_reports_real_dispatch_and_checks_budget_first(tmp_path, ro
         infer=lambda *args, **kwargs: ModelResult({}, input_tokens=5, output_tokens=2),
     )
     cell = SimpleNamespace(cell_id="cell", spec=SimpleNamespace(lane=Lane.HUNT, package_id="package"))
-    profile = SimpleNamespace(timeout_seconds=10, max_input_tokens=100, max_output_tokens=100)
+    profile = SimpleNamespace(enabled=True, timeout_seconds=10, max_input_tokens=100, max_output_tokens=100)
     guard = _Guard(ctx, cell, profile, capture=False)
     execution = Execution(
         timeout_seconds=10, max_calls=2,
@@ -318,7 +318,7 @@ def test_review_cell_terminal_metrics_cover_reuse_and_not_launched(tmp_path, mon
     from appsec_review.review.cells import CellNotLaunched, CellOutcome
     from appsec_review.review.models import CellStatus, Lane, Role
     allowed = disposition != "not_launched"
-    profile = SimpleNamespace(timeout_seconds=10, max_input_tokens=100, max_output_tokens=100)
+    profile = SimpleNamespace(enabled=True, timeout_seconds=10, max_input_tokens=100, max_output_tokens=100)
     ctx = SimpleNamespace(run_root=tmp_path, run_id="run", attempt_id="attempt",
         settings=SimpleNamespace(retry=SimpleNamespace(max_attempts=1, backoff_seconds=(),
             retry_on_timeout=True, retry_on_provider_error=True, retry_on_invalid_output=False)),
@@ -395,8 +395,12 @@ def test_publication_unit_emits_the_actual_resolving_metrics_receipt(tmp_path, m
     }
     events = EventLog(tmp_path / "attempt-events.jsonl", PipelineLog(tmp_path),
                       {"run_id": "run", "job_id": "job_owasp_control_assessment", "attempt_id": "a"})
+    def _out_file(art, name: str):
+        p = tmp_path / "jobs" / "job_owasp_control_assessment" / "default" / "attempt_0001" / "out" / art.name / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
     context = SimpleNamespace(run_root=tmp_path, run_id="run", attempt_root=tmp_path / "data" / "attempts" / "a",
-                              events=events, config=SimpleNamespace(settings={}))
+                              events=events, config=SimpleNamespace(settings={}), output_file=_out_file)
     unit = SimpleNamespace(job=context, unit_id="publication.publish_handoff", output=outputs.__getitem__)
     handler = next(unit.handler for unit in job.build_job().units if unit.unit_id == "publication.publish_handoff")
     result = handler(unit)

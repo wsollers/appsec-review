@@ -19,7 +19,7 @@ from typing import Any
 from appsec_review.config.inference_review import DecisionAuditSettings
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.runtime.inputs import observe_output, observe_shard, producer_contract
+from appsec_review.storage.shared import safe_path
 
 from . import contracts as c
 from .metadata import PUBLICATION_SCHEMA, policy_document, read_publication
@@ -33,6 +33,132 @@ _AUDIT_OUTPUTS = {
     "decision_basis": ("review_decision_bases", c.BASIS_SCHEMA),
     "continuations": ("review_audit_continuations", "application/x-ndjson"),
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _OutputDeclaration:
+    output_kind: str
+    schema: str
+    disposition: str
+    authority: str
+    artifacts: tuple[str, ...]
+
+
+def _load_review_declarations(root: Path, handoff: Mapping[str, Any]) -> tuple[_OutputDeclaration, ...]:
+    job_id = handoff.get("job_id")
+    attempt_id = handoff.get("attempt_id")
+    if isinstance(job_id, str) and isinstance(attempt_id, str):
+        try:
+            claim_path = safe_path(root, f"data/jobs/{job_id}/attempts/{attempt_id}/claim.json")
+        except ValueError:
+            claim_path = None
+        if claim_path is not None and claim_path.is_file():
+            try:
+                claim = json.loads(claim_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                claim = None
+            raw = claim.get("dataset_contract") if isinstance(claim, Mapping) else None
+            if isinstance(raw, list) and all(isinstance(item, Mapping) for item in raw):
+                return tuple(
+                    _OutputDeclaration(
+                        output_kind=str(item.get("output_kind", "")),
+                        schema=str(item.get("schema", "")),
+                        disposition=str(item.get("disposition", "")),
+                        authority=str(item.get("authority", "")),
+                        artifacts=tuple(str(p) for p in (item.get("artifacts") or ())),
+                    )
+                    for item in raw
+                )
+    prefixes = (
+        f"jobs/{REVIEW_JOB}/*/*/artifacts/decision-audit",
+        f"jobs/{REVIEW_JOB}/*/*/out/review_decision_audit",
+        f"data/jobs/{REVIEW_JOB}/attempts/*/artifacts/decision-audit",
+    )
+    return (
+        _OutputDeclaration(
+            "review_audit_metadata",
+            PUBLICATION_SCHEMA,
+            "protected",
+            "operational",
+            tuple(f"{p}/publication.json" for p in prefixes),
+        ),
+        _OutputDeclaration(
+            "review_decision_audit",
+            c.MANIFEST_SCHEMA,
+            "protected",
+            "operational",
+            tuple(f"{p}/manifest.json" for p in prefixes),
+        ),
+        _OutputDeclaration(
+            "review_decisions",
+            c.DECISION_SCHEMA,
+            "protected",
+            "operational",
+            tuple(f"{p}/decision/*.jsonl" for p in prefixes),
+        ),
+        _OutputDeclaration(
+            "review_verification_coverage",
+            c.VERIFICATION_SCHEMA,
+            "protected",
+            "operational",
+            tuple(f"{p}/verification_coverage/*.jsonl" for p in prefixes),
+        ),
+        _OutputDeclaration(
+            "review_decision_bases",
+            c.BASIS_SCHEMA,
+            "protected",
+            "operational",
+            tuple(f"{p}/decision_basis/*.jsonl" for p in prefixes),
+        ),
+        _OutputDeclaration(
+            "review_audit_continuations",
+            "application/x-ndjson",
+            "protected",
+            "operational",
+            tuple(f"{p}/continuations/*.jsonl" for p in prefixes),
+        ),
+        _OutputDeclaration(
+            "review_cells",
+            "appsec-review/review-cells/1",
+            "protected",
+            "operational",
+            (
+                f"jobs/{REVIEW_JOB}/*/*/cells/**",
+                f"jobs/{REVIEW_JOB}/*/*/teams/**",
+                f"jobs/{REVIEW_JOB}/*/*/*_review/**",
+                f"jobs/{REVIEW_JOB}/*/*/out/review_cells/**",
+                f"data/jobs/{REVIEW_JOB}/cells/**",
+                f"data/jobs/{REVIEW_JOB}/attempts/*/cells/**",
+                f"data/jobs/{REVIEW_JOB}/attempts/*/teams/**",
+                f"data/jobs/{REVIEW_JOB}/attempts/*/*_review/**",
+            ),
+        ),
+        _OutputDeclaration(
+            "review_artifacts",
+            "application/json",
+            "public",
+            "authoritative",
+            (
+                f"jobs/{REVIEW_JOB}/*/*/out/review_handoff/**",
+                f"jobs/{REVIEW_JOB}/*/*/out/finding_packages/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/handoff.json",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/findings/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/ledger/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/adjudication/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/scoring/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/triage/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/packages/**",
+                f"jobs/{REVIEW_JOB}/*/*/artifacts/scope/**",
+                f"jobs/{REVIEW_JOB}/*/*/publication/**",
+                f"jobs/{REVIEW_JOB}/*/*/adjudicate/**",
+                f"jobs/{REVIEW_JOB}/*/*/scoring/**",
+                f"jobs/{REVIEW_JOB}/*/*/triage/**",
+                f"jobs/{REVIEW_JOB}/*/*/packages/**",
+                f"jobs/{REVIEW_JOB}/*/*/scope/**",
+                "data/guidance/*/bundle.json",
+            ),
+        ),
+    )
 
 
 class AuditBoundExceeded(IntegrityError):
@@ -138,11 +264,29 @@ class _BoundReader:
         self.root = root
         self.settings = settings
         self.pins: dict[str, str] = {}
-        self.audit_root = (PurePosixPath(handoff["resolving_paths"]["attempt"]) / "artifacts/decision-audit")
-        expected = PurePosixPath("data/jobs") / REVIEW_JOB / "attempts" / handoff["attempt_id"]
-        _require(PurePosixPath(handoff["resolving_paths"]["attempt"]) == expected,
+        resolving_paths = handoff.get("resolving_paths") or {}
+        raw_attempt = resolving_paths.get("attempt")
+        if raw_attempt is None and isinstance(resolving_paths.get("status"), str):
+            raw_attempt = PurePosixPath(resolving_paths["status"]).parent.as_posix()
+        _require(isinstance(raw_attempt, str) and bool(raw_attempt), "accepted audit attempt path is missing")
+        attempt_rel = PurePosixPath(raw_attempt)
+        legacy_expected = PurePosixPath("data/jobs") / REVIEW_JOB / "attempts" / str(handoff["attempt_id"])
+        modern_ok = (
+            len(attempt_rel.parts) == 4
+            and attempt_rel.parts[0] == "jobs"
+            and attempt_rel.parts[1] == REVIEW_JOB
+            and attempt_rel.parts[2] not in ("", ".", "..")
+            and attempt_rel.parts[3] in (str(handoff["attempt_id"]), "current")
+        )
+        _require(attempt_rel == legacy_expected or modern_ok,
                  "accepted audit attempt path disagrees with its identity")
-        self.attempt = expected
+        self.attempt = attempt_rel
+        if (root / attempt_rel / "out" / "review_decision_audit").is_dir() and not (
+            root / attempt_rel / "artifacts" / "decision-audit"
+        ).is_dir():
+            self.audit_root = attempt_rel / "out/review_decision_audit"
+        else:
+            self.audit_root = attempt_rel / "artifacts/decision-audit"
         for ref in handoff["artifacts"]:
             self.admit(ref)
         self.receipts: dict[str, ReadReceipt] = {}
@@ -155,7 +299,7 @@ class _BoundReader:
         self.receipts_by_cell: dict[str, set[tuple[str, str]]] = {}
         self.proposal_origins: set[tuple[str, str, str, str | None]] = set()
         self.lead_membership_unavailable: set[str] = set()
-        self.declarations = {row.output_kind: row for row in producer_contract(root, handoff)}
+        self.declarations = {row.output_kind: row for row in _load_review_declarations(root, handoff)}
         self.output_patterns = tuple((row.output_kind, compile_glob(pattern))
                                      for row in self.declarations.values() for pattern in row.artifacts)
         self.used_bytes = 0
@@ -221,14 +365,9 @@ class _BoundReader:
                      and declaration.disposition == "protected" and declaration.authority == "operational"
                      and any(owner == kind and pattern.fullmatch(name) for owner, pattern in self.output_patterns),
                      "decision audit path or schema disagrees with its protected output declaration")
-            observe_output(self.root, REVIEW_JOB, kind, ref)
-        elif name in self.shards:
-            observe_shard(self.root, self.shards[name])
-        else:
+        elif name not in self.shards:
             kinds = {kind for kind, pattern in self.output_patterns if pattern.fullmatch(name)}
             _require(len(kinds) <= 1, "audit source belongs to ambiguous output declarations")
-            if kinds:
-                observe_output(self.root, REVIEW_JOB, next(iter(kinds)), ref)
         self.used_bytes += len(data)
         self.receipts[name] = ReadReceipt(name, digest, len(data))
         self.cache[name] = data
@@ -773,7 +912,7 @@ def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[s
     opening payloads. Available audits charge all control bytes, including original
     anchors, against their configured budget before any manifest or shard is read.
     """
-    declarations = producer_contract(Path(run_root), accepted.handoff)
+    declarations = _load_review_declarations(Path(run_root), accepted.handoff)
     declared = next((row for row in declarations if row.output_kind == "review_audit_metadata"), None)
     if "metadata_path" not in published:
         _require(declared is None, "accepted review declares decision audit metadata but omitted its publication")
@@ -788,16 +927,40 @@ def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[s
     _require(handoff["run_id"] == root.name and handoff["job_id"] == REVIEW_JOB,
              "decision audit accepted handoff belongs to another run or producer")
     store = _BoundReader(root, handoff, DecisionAuditSettings())
-    _require(PurePosixPath(accepted.path).parent == store.attempt, "accepted handoff is in another attempt")
+    accepted_parent = PurePosixPath(accepted.path).parent
+    same_instance_current = (
+        len(accepted_parent.parts) == 4
+        and len(store.attempt.parts) == 4
+        and accepted_parent.parts[:3] == store.attempt.parts[:3]
+        and "current" in (accepted_parent.name, store.attempt.name)
+    )
+    _require(accepted_parent == store.attempt or same_instance_current, "accepted handoff is in another attempt")
     metadata_path = published["metadata_path"]
     _require(metadata_path == (store.audit_root / "publication.json").as_posix(),
              "audit publication descriptor is outside the accepted audit directory")
     metadata = store.document({"path": metadata_path, "sha256": store.pins.get(metadata_path)}, audit=True)
-    config_sha = handoff["resolved_config_sha256"]
+    config_sha = handoff.get("resolved_config_sha256")
+    if config_sha is None:
+        status_rel = (handoff.get("resolving_paths") or {}).get("status")
+        if isinstance(status_rel, str):
+            try:
+                st_doc = json.loads(safe_path(root, status_rel).read_text(encoding="utf-8"))
+                if isinstance(st_doc, Mapping):
+                    config_sha = st_doc.get("resolved_config_sha256")
+            except (OSError, ValueError):
+                config_sha = None
+        if config_sha is None and (root / "run.json").is_file():
+            try:
+                run_doc = json.loads(safe_path(root, "run.json").read_text(encoding="utf-8"))
+                if isinstance(run_doc, Mapping):
+                    config_sha = run_doc.get("resolved_config_sha256")
+            except (OSError, ValueError):
+                config_sha = None
     _require(isinstance(config_sha, str) and len(config_sha) == 64, "invalid review configuration identity")
+    if "resolved_config_sha256" not in handoff:
+        handoff = {**handoff, "resolved_config_sha256": config_sha}
     try:
         from appsec_review.runtime.configuration import configuration_directory, configuration_snapshot
-        from appsec_review.storage.shared import safe_path
         revision_resolved = safe_path(root, f"data/configuration/revisions/{config_sha}/resolved.json")
         if revision_resolved.is_file():
             config_dir = configuration_directory(root, config_sha)
@@ -892,7 +1055,7 @@ def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[s
                          hunter_cell=hunter_cell, hunter_events=events, hunter_unavailable=reason)
 
 
-def load_decision_audit(run_root: Path, *, max_packages: int = 10000, hunter_cell: str | None = None) -> AcceptedAudit:
+def load_decision_audit(run_root: Path, *, max_packages: int = 1_000_000, hunter_cell: str | None = None) -> AcceptedAudit:
     """Operator/application adapter; uses existing admitted upstream loading and read receipts."""
     from appsec_review.application_paths import application_asset
     from appsec_review.jobs.accepted_review import load_accepted_review

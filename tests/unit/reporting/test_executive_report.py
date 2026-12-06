@@ -277,7 +277,7 @@ def test_real_projection_keeps_every_finding_and_complete_long_text(count: int) 
     for n in range(count):
         assert tex.count(f"END{{-}}NARRATIVE{{-}}{n}" + "}") == 1
         assert f"END{{-}}TITLE{{-}}{n}" in tex
-    assert tex.count(r"\technicalnote{Attack path: entry to vulnerable function}") == count
+    assert tex.count(r"\technicalnote{Attack path: entry to vulnerable function (cited static evidence)}") == count
     assert "more characters" not in tex and r"\resizebox" not in tex and r"\begin{minipage}" not in tex
     assert "".join(_chunks("longword" * 1000, 111)) == "longword" * 1000
 

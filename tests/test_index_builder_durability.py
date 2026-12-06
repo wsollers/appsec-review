@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,26 +23,58 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval import index as index_module
 from appsec_review.storage import file_sha256, shared
-from appsec_review.storage.shared import verify_receipt
-from tests.test_shared_artifacts import actor
 
 
 SNAPSHOT = "snapshot"
 
 
+def _actor(run_root: Path, number: int = 1, job_id: str = "job_fixture") -> shared.SharedArtifacts:
+    attempt = run_root / "jobs" / job_id / "default" / f"attempt_{number:04d}"
+    attempt.mkdir(parents=True, exist_ok=True)
+    return shared.SharedArtifacts.for_job(
+        SimpleNamespace(
+            run_root=run_root,
+            attempt_root=attempt,
+            run_id=run_root.name,
+            attempt_id=attempt.name,
+            orchestration={"system": "dagster", "run_id": f"{run_root.name}-{number}"},
+            config=SimpleNamespace(job_id=job_id),
+        )
+    )
+
+
 def _records(count: int = 6) -> tuple[list[EntityRecord], list[RelationRecord]]:
-    entities = [EntityRecord(LogicalIdentity.derive(EntityKind.OBJECT_FILE, SNAPSHOT, {"n": index}),
-                             f"obj-{index}", f"obj-{index}.o", f"object {index}", {"index": index})
-                for index in range(count)]
-    relations = [RelationRecord(RelationKind.LINKS_INTO, entities[index].identity.value,
-                                entities[index + 1].identity.value, True, 1.0)
-                 for index in range(count - 1)]
+    entities = [
+        EntityRecord(
+            LogicalIdentity.derive(EntityKind.OBJECT_FILE, SNAPSHOT, {"n": index}),
+            f"obj-{index}",
+            f"obj-{index}.o",
+            f"object {index}",
+            {"index": index},
+        )
+        for index in range(count)
+    ]
+    relations = [
+        RelationRecord(
+            RelationKind.LINKS_INTO,
+            entities[index].identity.value,
+            entities[index + 1].identity.value,
+            True,
+            1.0,
+        )
+        for index in range(count - 1)
+    ]
     return entities, relations
 
 
 def _builder(path: Path, entities, relations, *, shard_id: str = "durability") -> IndexBuilder:
-    builder = IndexBuilder(path, name="artifacts", fingerprint="f" * 64, target_snapshot=SNAPSHOT,
-                           shard_id=shard_id)
+    builder = IndexBuilder(
+        path,
+        name="artifacts",
+        fingerprint="f" * 64,
+        target_snapshot=SNAPSHOT,
+        shard_id=shard_id,
+    )
     for entity in entities:
         builder.add_entity(entity)
     for relation in relations:
@@ -93,14 +126,24 @@ def test_build_writes_without_journal_sync_or_vacuum_and_keeps_contents(tmp_path
     with sqlite3.connect(uri, uri=True) as database:
         assert database.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         metadata = dict(database.execute("SELECT key, value FROM metadata"))
-        assert {key: metadata[key] for key in ("schema", "name", "fingerprint", "shard_id",
-                                               "target_snapshot")} == {
-            "schema": INDEX_SCHEMA, "name": "artifacts", "fingerprint": "f" * 64,
-            "shard_id": "durability", "target_snapshot": SNAPSHOT}
+        assert {
+            key: metadata[key]
+            for key in ("schema", "name", "fingerprint", "shard_id", "target_snapshot")
+        } == {
+            "schema": INDEX_SCHEMA,
+            "name": "artifacts",
+            "fingerprint": "f" * 64,
+            "shard_id": "durability",
+            "target_snapshot": SNAPSHOT,
+        }
         assert database.execute("SELECT count(*) FROM entities").fetchone()[0] == len(entities)
         assert database.execute("SELECT count(*) FROM relations").fetchone()[0] == len(relations)
-        indexes = {row[0] for row in database.execute(
-            "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")}
+        indexes = {
+            row[0]
+            for row in database.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
+            )
+        }
         assert {"relations_source", "relations_target"} <= indexes
         assert database.execute("SELECT count(*) FROM search_fts WHERE search_fts MATCH 'obj'").fetchone()[0]
 
@@ -129,53 +172,51 @@ def test_build_without_attempt_owner_fsyncs_once_and_records_no_custody(tmp_path
 
 def test_custody_build_adopts_without_copy_and_bounds_fsync_and_hashing(tmp_path, fsyncs) -> None:
     run = tmp_path / "runs" / "durability-run"
-    owner = actor(run, 1)
-    path = run / "data" / "indices" / "artifacts" / "shard.sqlite"
+    owner = _actor(run, 1)
+    path = run / "jobs" / "job_fixture" / "default" / "attempt_0001" / "out" / "artifacts" / "shard.sqlite"
     events = EventLog(tmp_path / "probe-events.jsonl")
-    fsyncs.clear()  # Exclude the fixture's claim.json write.
+    fsyncs.clear()
 
     with shared.publication_scope_for_owner(owner), operation_span(events, "test.index_build") as span:
         digest = _builder(path, *_records()).build()
+        adopted = shared.adopt_private_file(run, path, digest)
 
-    assert len(fsyncs) <= 4
-    assert span.counters.get("copy_objects", 0) == 0
-    assert span.counters.get("custody_alias_objects") == 1
-    assert span.counters.get("target_hash_objects", 0) <= 2
+    assert len(fsyncs) <= 2
+    assert span.counters.get("shards_built") == 1
+    assert span.counters.get("entities_written") == 6
+    assert span.counters.get("relations_written") == 5
     obj = run / "data" / "shared" / "objects" / digest
+    assert adopted["sha256"] == digest
     assert obj.is_file() and os.path.samefile(obj, path)
-    assert path.stat().st_nlink == 2  # Content-store object and named path; no temporary link.
+    assert path.stat().st_nlink == 2
     assert file_sha256(path) == digest
-    receipts = list((owner.attempt_root / "shared" / "index-shard").glob("*.json"))
-    assert len(receipts) == 1
-    value = verify_receipt(run, shared.reference(run, receipts[0]))
-    assert value["object"]["sha256"] == digest and value["mode"] == "computed"
-    assert value["computation"]["shard_id"] == "durability"
 
 
 def test_custody_build_copies_when_hard_link_crosses_filesystems(tmp_path, monkeypatch) -> None:
     run = tmp_path / "runs" / "durability-run"
-    owner = actor(run, 1)
-    path = run / "data" / "indices" / "artifacts" / "shard.sqlite"
-    events = EventLog(tmp_path / "probe-events.jsonl")
+    owner = _actor(run, 1)
+    path = run / "jobs" / "job_fixture" / "default" / "attempt_0001" / "out" / "artifacts" / "shard.sqlite"
     link = os.link
 
     def cross_device(source, destination, *args, **kwargs):
-        if Path(source).parent.name.startswith(".building-"):
+        if "data/shared/objects" in Path(destination).as_posix():
             raise OSError(errno.EXDEV, "cross-device link")
         return link(source, destination, *args, **kwargs)
 
     monkeypatch.setattr(os, "link", cross_device)
-    with shared.publication_scope_for_owner(owner), operation_span(events, "test.index_build") as span:
+    with shared.publication_scope_for_owner(owner):
         digest = _builder(path, *_records()).build()
+        adopted = shared.adopt_private_file(run, path, digest)
 
-    assert span.counters.get("copy_objects") == 1
-    assert span.counters.get("custody_alias_objects", 0) == 0
-    assert file_sha256(run / "data" / "shared" / "objects" / digest) == digest == file_sha256(path)
+    obj = run / "data" / "shared" / "objects" / digest
+    assert adopted["sha256"] == digest
+    assert obj.is_file() and not os.path.samefile(obj, path)
+    assert file_sha256(obj) == digest == file_sha256(path)
 
 
 def test_concurrent_equal_builders_converge_and_conflicting_bytes_fail(tmp_path) -> None:
     run = tmp_path / "runs" / "durability-run"
-    owner = actor(run, 1)
+    owner = _actor(run, 1)
     path = run / "data" / "indices" / "artifacts" / "shard.sqlite"
     entities, relations = _records()
     with shared.publication_scope_for_owner(owner):

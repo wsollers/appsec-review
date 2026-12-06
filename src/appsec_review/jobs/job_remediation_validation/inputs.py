@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 from appsec_review.config.remediation import RemediationBounds
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import REMEDIATION_PLANNING_HANDOFF_SCHEMA, REMEDIATION_PLANNING_JOB
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
@@ -17,11 +18,12 @@ from appsec_review.review.models import IntegrityError
 def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
                   ) -> tuple[dict[str, str], dict[str, Any]]:
     try:
-        accepted = accepted_handoff(run_root, REMEDIATION_PLANNING_JOB)
+        bound = accepted_handoff_binding(run_root, REMEDIATION_PLANNING_JOB, lookup=accepted_handoff)
     except ValueError as exc:
         raise IntegrityError(f"accepted remediation planning handoff cannot be verified: {exc}") from exc
-    if accepted is None:
+    if bound is None:
         raise IntegrityError("an accepted remediation planning handoff is required")
+    accepted, handoff_ref = bound
     handoff = accepted.handoff
     if handoff.get("job_id") != REMEDIATION_PLANNING_JOB:
         raise IntegrityError("accepted remediation planning handoff belongs to another job")
@@ -46,7 +48,7 @@ def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
                                finding=row["finding"], schemas=schemas)
             if plan["status"] != row["status"] or plan["reason"] != row["reason"]:
                 raise IntegrityError("accepted planning outcome disagrees with its plan")
-    return {"path": accepted.path, "sha256": accepted.sha256}, summary
+    return handoff_ref, summary
 
 
 def reviewer_task(finding: Mapping[str, Any], plan: Mapping[str, Any],

@@ -112,20 +112,37 @@ def project_and_assemble(fixture) -> DownstreamArtifacts:
         raw = projection["index_identity"]
         identities.append(IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}))
         upstream = {"path": scope.manifest_path.relative_to(root).as_posix(), "sha256": scope.manifest_sha256}
-        path = root / "data" / "indices" / "manifests" / f"owasp-downstream-{projection['fingerprint']}.json"
+        idx_inst = root / "jobs" / "job_review_data_indexing" / "default"
+        existing = sorted(p.name for p in idx_inst.glob("attempt_*") if p.is_dir())
+        attempt_id = f"attempt_{len(existing) + 1:04d}"
+        attempt_dir = idx_inst / attempt_id
+        path = attempt_dir / "out" / "index_manifest" / "index-manifest.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
         original_manifest = json.loads(scope.manifest_path.read_text(encoding="utf-8"))
         write_manifest(path, run_id=scope.run_id, target_snapshot=scope.target_snapshot,
                        target_root=Path(original_manifest["target_root"]), indexes=identities,
                        upstream_manifests=[upstream])
+        handoff_path = attempt_dir / "result.json"
+        write_fixture_handoff(
+            root,
+            handoff_path,
+            {
+                "job_id": "job_review_data_indexing",
+                "attempt_id": attempt_id,
+                "source_fingerprint": scope.target_snapshot,
+                "outputs": {"publish.inventory_index": {
+                    "index_manifest": {"path": path.relative_to(root).as_posix(), "sha256": file_sha256(path)},
+                    "terminal_status": "SUCCEEDED",
+                }},
+            },
+            target_snapshot=scope.target_snapshot,
+        )
         pointer_path = root / "data" / "indices" / "accepted.json"
-        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-        handoff_path = root / pointer["handoff_path"]
-        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
-        handoff["artifacts"].append({"path": path.relative_to(root).as_posix(), "sha256": file_sha256(path),
-                                     "size_bytes": path.stat().st_size})
-        atomic_json(handoff_path, handoff)
-        atomic_json(pointer_path, {**pointer, "manifest_path": path.relative_to(root).as_posix(),
-                                  "manifest_sha256": file_sha256(path), "handoff_sha256": file_sha256(handoff_path)})
+        if pointer_path.is_file():
+            pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+            atomic_json(pointer_path, {**pointer, "manifest_path": path.relative_to(root).as_posix(),
+                                      "manifest_sha256": file_sha256(path), "handoff_path": handoff_path.relative_to(root).as_posix(),
+                                      "handoff_sha256": file_sha256(handoff_path)})
         projected_scope = accept_manifest(root)
         collection = collect_leads(projected_scope)
         assembly = assemble_packages(projected_scope, collection=collection)
@@ -263,6 +280,15 @@ def run_review_roles(fixture, downstream: DownstreamArtifacts, *, package_id: st
                                             if item.language},
                        "build_unit_languages": {item.build_unit_id: list(item.languages)
                                                 for item in downstream.scope.build_units}})
+        import time as _time
+        _last_wall = [context.budget.clock()]
+        def _nondecreasing_wall():
+            now = _time.time()
+            if now < _last_wall[0]:
+                return _last_wall[0]
+            _last_wall[0] = now
+            return now
+        context.budget.clock = _nondecreasing_wall
         context.receipts_root = attempt / "cells"
         [work] = package_works(root, packages_doc)
         result = run_team(context, work, launch=True)
@@ -613,7 +639,7 @@ def test_missing_workbench_is_unavailable_not_clean(tmp_path):
     context = products.ProductContext(tmp_path, "target-sha256:" + "7" * 64, store, {}, {}, status, 100, "test")
     derived = products.product_rule("control_evidence").build(context, ())
     assert not derived.entities and derived.coverage[0][1] == "unavailable"
-    assert "no accepted index" in derived.gaps[0]
+    assert "no completed index" in derived.gaps[0]
 
 
 def test_declaration_only_hypothesis_cannot_become_a_vulnerability_lead(tmp_path):
@@ -812,8 +838,8 @@ def test_full_pinned_catalog_reuses_verified_publication_and_component_work(tmp_
     assert len([lead for lead in downstream.collection.leads if lead.family == "owasp_control"]) == 1
     assert {identity: lookups[identity] for identity in component_ids} == {
         identity: 0 for identity in component_ids}
-    assert hashes == Counter({shard_path: 3, manifest_path: 2})
-    assert consumptions == Counter({shard_path: 3, manifest_path: 3})
+    assert hashes == Counter({shard_path: 3})
+    assert consumptions == Counter({shard_path: 3})
     assert downstream.assembly.packages
     assert all(len(package.body) <= downstream.assembly.manifest["settings"]["max_package_bytes"]
                for package in downstream.assembly.packages)

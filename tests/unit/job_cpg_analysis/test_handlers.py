@@ -14,11 +14,9 @@ import pytest
 from appsec_review import seeding
 from appsec_review.config import load_config
 from appsec_review.config.seeding import SeededSettings
-from appsec_review.indexing.inventory import Claim, FileClaims, runtime_claims, scan_run_tree
 from appsec_review.jobs.cpp_index_scopes import CheckpointIntegrityError, IndexScope, SCOPE_SCHEMA
 from appsec_review.jobs.cpp_seeded import Selection
 from appsec_review.jobs.job_cpg_analysis import JOERN_DISABLED, JOERN_GAP, build_job, seeded
-from appsec_review.jobs.job_cpg_analysis.datasets import DATASETS
 import appsec_review.jobs.job_cpg_analysis.job as job_mod
 from appsec_review.jobs.job_cpg_analysis.job import (
     JOB_ID,
@@ -112,7 +110,7 @@ def _make_scope_and_unit(
         settings=MappingProxyType(merged),
     )
 
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt_0001"
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     step_name, task_name = unit_id.split(".", 1)
     unit_root = attempt_root / "steps" / step_name / "tasks" / task_name
     unit_root.mkdir(parents=True, exist_ok=True)
@@ -260,8 +258,7 @@ def test_generate_unlinks_symlinked_cpg_and_reuses_checkpoint_plus_detects_manif
     reused_ok = _generate(unit2, scope2, lambda _u: object())
     assert reused_ok["checkpoint_reused"] is True
 
-    root2 = (run_root2 / "data" / "code-index" / "joern" / scope2.scope_id /
-             "attempts" / unit2.job.attempt_id)
+    root2 = job_mod._job_output_dir(unit2.job, job_mod.CPG_BINARY) / scope2.scope_id
     ckpt_doc = json.loads((root2 / "checkpoint.json").read_text(encoding="utf-8"))
     identity = ckpt_doc["identity"]
 
@@ -309,7 +306,7 @@ def test_export_covers_all_failure_and_empty_method_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, expected_gap: str
 ) -> None:
     run_root, scope, unit = _make_scope_and_unit(tmp_path / mode)
-    root = run_root / "data" / "code-index" / "joern" / scope.scope_id
+    root = job_mod._job_output_dir(unit.job, job_mod.CPG_BINARY) / scope.scope_id
     cpg_path = tmp_path / mode / "cpg.bin"
     cpg_path.write_bytes(b"cpg")
 
@@ -489,20 +486,11 @@ def test_build_job_load_generate_and_publish_units_plus_dataset_ownership(
     assert published3["schema"] == SCHEMA
     assert published3["counts"] == {"scopes": 1, "disabled_scopes": 0, "cpgs_generated": 1, "observations": 0}
 
-    # Verify dataset ownership across the job's attempt and data/code-index/joern tree
-    config = load_config(REPO_ROOT / "appsec-review.toml")
-    steps = list(config.job(JOB_ID).steps)
-    claims = runtime_claims({JOB_ID: steps}) + [
-        Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS
-    ]
-    tree = scan_run_tree(run_root3, FileClaims(claims), max_files=100_000)
-    unowned_job_files = [
-        rel
-        for rel in tree.unaccounted
-        if rel.startswith((f"data/jobs/{JOB_ID}/", "data/code-index/joern/"))
-    ]
-    assert unowned_job_files == []
-    assert tree.claim_errors == []
+    # Verify immutable artifact outputs live under attempt_root/out/<artifact_name>/
+    out_root = load_u3.job.attempt_root / "out"
+    assert (out_root / "cpg_summary" / "cpg-analysis-summary.json").is_file()
+    assert list((out_root / "cpg_binary").rglob("cpg.bin"))
+    assert list((out_root / "cpg_scope_coverage").glob("*.sqlite"))
 
     # 3. Empty scopes + empty unavailable produces NOT_APPLICABLE for both disabled and enabled modes!
     monkeypatch.setattr(job_mod, "accepted_cpp_scopes", lambda _r: (accepted3, [], {}))

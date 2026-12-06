@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_image_pin_verification"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # image_pin_verification
@@ -19,7 +19,7 @@ With the [optional Windows build profile](windows-msvc-build.md), the MSVC tag i
 on its named Docker context, never by looking up a same-named image on the Linux daemon.
 
 <!-- generated:begin job=job_image_pin_verification -->
-<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/datasets.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
 
 image_pin_verification
@@ -31,9 +31,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_image_pin_verification/job.py#L158) |
-| `selection` | `selection.resolve_pins` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_image_pin_verification/job.py#L75) |
-| `verification` | `verification.inspect_images` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_image_pin_verification/job.py#L126) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_image_pin_verification/job.py#L189) |
+| `selection` | `selection.resolve_pins` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_image_pin_verification/job.py#L87) |
+| `verification` | `verification.inspect_images` | 1 | `owasp_verification` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_image_pin_verification/job.py#L154) |
 
 ### Accepted input declarations
 
@@ -119,9 +119,12 @@ The operator-owned [host binding procedure](image-pin-verification.md) and
 ### `publication`
 
 1. Require successful `verification.inspect_images`.
-2. Write `image-pin-verification-handoff.json` with the verification reference and selected
-   expected/observed IDs; publish dataset `image_pin_verification` as operational metadata.
-3. Return `SUCCEEDED` with no gaps. Framework or publication failure is not a successful gate.
+2. Write `image-pin-verification-handoff.json` under `out/image_pin_verification/` with the
+   verification reference and selected expected/observed IDs inside
+   `jobs/job_image_pin_verification/default/attempt_<NNNN>/`.
+3. Write `<16 KB` `status.json` (`appsec-review/instance-status/1`) with `SUCCEEDED` and zero
+   gaps, seal `attempt_<NNNN>/` read-only (`chmod a-w`), and atomically flip
+   `current -> attempt_<NNNN>`. Framework or publication failure is not a successful gate.
 
 ## Dataflow
 
@@ -135,16 +138,16 @@ flowchart LR
   windows["Selected MSVC tag: docker --context WINDOWS image inspect"] --> inspect
   inspect --> record["image-pin-verification.json"]
   inspect -. "producer_blocked; retryable=True" .-> failure["ImagePinVerificationFailed"]
-  record --> publish["publication.publish_handoff"]
-  publish --> output["image_pin_verification"]
+  record --> publish["publication.publish_handoff -> out/image_pin_verification/"]
+  publish --> output["chmod a-w + atomic current -> attempt_<NNNN>"]
 ```
 
 ## Gaps
 
 The explicit diagnostic cause is `producer_blocked` for `missing`, `mismatched` and
 `inspect_failed` pin results, with `retryable=True`. These records live in the failed
-verification artifact; they are not permission to publish an accepted handoff with missing
-tooling. The runtime can separately account for the failed task in rejected diagnostics.
+verification artifact; they are not permission to publish an accepted `current` attempt with
+missing tooling. The runtime can separately account for the failed task in rejected diagnostics.
 Input identity and configuration errors raise before verification; no invented pin result
 stands in for an unreadable input. `present` is a passing unpinned-row status in `verify_pins`,
 not evidence of an exact pin match. A walk must investigate that distinction rather than
@@ -155,8 +158,8 @@ walk's terms; image repair and re-pinning are not actions performed by this job.
 
 1. **A. Inputs:** Compare the selected reference set against the enabled non-manual catalog,
    enabled job/report references and enabled CodeQL preinstalled build/runtime declarations;
-   verify the frozen host-pins hash. Confirm there is no target or upstream
-   payload consumption; connectivity is a scheduling predecessor.
+   verify the frozen host-pins hash. Confirm there is no target or upstream payload consumption;
+   `job_model_connectivity` is a scheduling predecessor (`Job.after`).
 2. **B. Independent comparison:** Compare each expected ID with a separately recorded daemon
    inspection, including distinct tag count versus reference count. Identify any `present`
    row without an expected ID explicitly.
@@ -169,12 +172,15 @@ walk's terms; image repair and re-pinning are not actions performed by this job.
 
 ## Resume and invalidation
 
-The gate always executes (`always_execute=True`), is target-independent (`none`), and does not
-propagate its handoff into downstream semantic identity; each dispatch runs in a fresh
-`attempts/<attempt_id>/` workspace without persistent image caching or unit salvage. A resumed
-dispatch re-inspects the daemon; changed host bindings do not rewrite a frozen run configuration.
-Follow [host bindings](image-pin-verification.md#frozen-configuration) for configuration changes,
-[Wave 1 resumability](../architecture/jobs-and-runtime.md#wave-1-resumability) for accepted-job
-identity, [job-local operational tuning](job-tuning.md) and [image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification). Signing and launch
-enforcement are unchanged, and bulk-signing `skipped_absent` policy never makes a missing image
-pass this readiness gate.
+The gate always executes (`always_execute=True`), is target-independent (`none`), and is wired via
+`Job.after` rather than semantic `Job.consumes` so a fresh gate execution does not invalidate
+downstream target-analysis `current` symlinks; each dispatch runs inside a fresh
+`jobs/job_image_pin_verification/default/attempt_<NNNN>/` directory without persistent image
+caching or unit salvage, seals `out/` read-only (`chmod a-w`), and atomically flips
+`current -> attempt_<NNNN>`. A resumed dispatch re-inspects the daemon; changed host bindings do
+not rewrite a frozen run configuration. Follow [host bindings](image-pin-verification.md#frozen-configuration)
+for configuration changes, [jobs and runtime](../architecture/jobs-and-runtime.md) for
+`ResumePlanner` identity, [job-local operational tuning](job-tuning.md) and
+[image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification).
+Signing and launch enforcement are unchanged, and bulk-signing `skipped_absent` policy never makes
+a missing image pass this readiness gate.

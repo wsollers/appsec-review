@@ -16,7 +16,17 @@ SCORECARD_GLOB = "data/jobs/job_code_graph_index/attempts/*/steps/acceptance/tas
 
 def scorecard_box(reader: RunReader, limits: Limits) -> Box | None:
     """The scorecard box, or ``None`` when the run published no scorecard."""
-    found = sorted(reader.run_dir.glob(SCORECARD_GLOB))
+    from appsec_review.runtime.artifacts import completed_instances
+
+    found = [
+        path
+        for _, attempt_dir, _ in completed_instances(reader.run_dir, "job_code_graph_index")
+        for path in sorted(attempt_dir.glob("**/graph-quality-scorecard.json"))
+    ]
+    if not found:
+        found = sorted(reader.run_dir.glob("jobs/job_code_graph_index/*/attempt_*/**/graph-quality-scorecard.json"))
+    if not found:
+        found = sorted(reader.run_dir.glob(SCORECARD_GLOB))
     if not found:
         return None
     path = found[-1]

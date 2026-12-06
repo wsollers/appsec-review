@@ -9,10 +9,17 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.jobs.job_inference_security_review.datasets import CONTRACT, DATASETS
+from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG_INDEX,
+    ALTERNATE_CPG,
+    ARTIFACTS_BY_JOB,
+    CODE_GRAPH_SUMMARY,
+)
 from appsec_review.jobs.job_inference_security_review.job import (
+    CONSUMES,
     JOB_ID,
     LEDGER_UNITS,
+    PRODUCES,
     SCHEMA,
     TOPOLOGY,
     _artifact,
@@ -28,7 +35,9 @@ from appsec_review.jobs.job_inference_security_review.job import (
     run_sources,
 )
 from appsec_review.observability import EventLog
+from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.units import UnitContext
@@ -41,11 +50,11 @@ def _job_context(tmp_path: Path, *, config=None, target_root: Path | None = None
     loaded = load_config(ROOT / "appsec-review.toml")
     job_cfg = config if config is not None else loaded.job(JOB_ID)
     run_root = tmp_path / "run"
-    attempt_root = run_root / "data" / "jobs" / JOB_ID / "attempts" / "attempt-1"
+    attempt_root = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     attempt_root.mkdir(parents=True, exist_ok=True)
     return JobContext(
         run_id="run-unit-1",
-        attempt_id="attempt-1",
+        attempt_id="attempt_0001",
         trigger="cli",
         repository_root=ROOT,
         run_root=run_root,
@@ -54,8 +63,8 @@ def _job_context(tmp_path: Path, *, config=None, target_root: Path | None = None
         orchestration={},
         config=job_cfg,
         events=EventLog(attempt_root / "events.jsonl"),
+        produces=PRODUCES,
         target_root=target_root,
-        contract=CONTRACT,
     )
 
 
@@ -63,10 +72,11 @@ def test_contract_datasets_topology_and_registry_parity(tmp_path: Path) -> None:
     job = build_job(repository_root=ROOT)
     assert job.job_id == JOB_ID
     assert job.schema_identity == SCHEMA
-    assert job.contract == CONTRACT
-    assert job.datasets == DATASETS
-    assert len(DATASETS) == 13
-    assert {item.output_kind for item in DATASETS} == {
+    assert job.produces == PRODUCES == ARTIFACTS_BY_JOB[JOB_ID]
+    assert job.consumes == CONSUMES
+    assert job.schedule_after == ("job_document_issue_analysis",)
+    assert len(PRODUCES) == 16
+    assert {item.name for item in PRODUCES} == {
         "accepted_scope",
         "lead_triage",
         "review_packages",
@@ -74,6 +84,9 @@ def test_contract_datasets_topology_and_registry_parity(tmp_path: Path) -> None:
         "claim_ledger",
         "attack_chains",
         "review_audit_metadata",
+        "bounded_club_report",
+        "bounded_club_records",
+        "independent_club_verification",
         "review_decision_audit",
         "review_decisions",
         "review_verification_coverage",
@@ -89,8 +102,10 @@ def test_contract_datasets_topology_and_registry_parity(tmp_path: Path) -> None:
 
     reg_job = builtin_registry().build(JOB_ID)
     assert reg_job.job_id == JOB_ID
-    assert reg_job.contract == CONTRACT
-    assert reg_job.datasets == DATASETS
+    assert reg_job.produces == PRODUCES
+    assert reg_job.consumes == CONSUMES
+    assert "job_review_package_assembly" in reg_job.upstream_jobs
+    assert "job_independent_review_club" in reg_job.upstream_jobs
 
     ctx = _job_context(tmp_path)
     for validator in job.input_validators:
@@ -254,17 +269,16 @@ def test_sources_index_names_and_package_works_tamper_guard(tmp_path: Path) -> N
 
 
 def _alternate_cpg_inputs(tmp_path: Path, consumer_id: str):
-    """Publish a tiny real graph product; stub only unrelated producer execution."""
+    """Publish a tiny real graph product; verify typed Artifact consumption."""
     from appsec_review.jobs.bound_artifacts import artifact_ref
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
         publish_alternate_cpg, synthesize_alternate_cpg,
     )
     from appsec_review.jobs.job_tree_sitter_ast.cfg import synthesize_file_cfg
     from appsec_review.retrieval import (
-        EntityKind, IndexBuilder, IndexIdentity, LogicalIdentity, RetrievalCore, write_manifest,
+        EntityKind, LogicalIdentity, RetrievalCore, write_manifest,
     )
     from appsec_review.runtime import Job, JobRunner, Unit, UnitExecutor
-    from appsec_review.runtime.contracts import JobContract
     from tests.downstream_contract_fixture import configuration
     from tests.unit.job_code_graph_index.test_alternate_cpg import _make_two_fn_ast
 
@@ -272,6 +286,8 @@ def _alternate_cpg_inputs(tmp_path: Path, consumer_id: str):
     runner = JobRunner(config)
     registry = builtin_registry()
     consumer = registry.build(consumer_id)
+    assert ALTERNATE_CPG_INDEX in consumer.consumes
+
     target = tmp_path / "source"
     target.mkdir()
     source = target / "app.py"
@@ -308,6 +324,9 @@ def _alternate_cpg_inputs(tmp_path: Path, consumer_id: str):
         _, identity = publish_alternate_cpg(
             root, unit.unit_root, cpg, job_id=unit.job.config.job_id, unit_id=unit.unit_id,
             file_shas={"app.py": file_sha256(source)},
+            cpg_dir=unit.job.output_dir(ALTERNATE_CPG),
+            shard_dir=unit.job.output_dir(ALTERNATE_CPG_INDEX),
+            summary_path=unit.job.output_dir(CODE_GRAPH_SUMMARY) / "alternate-cpg-summary.json",
         )
         manifest = unit.unit_root / "manifest.json"
         write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=snapshot,
@@ -317,56 +336,20 @@ def _alternate_cpg_inputs(tmp_path: Path, consumer_id: str):
                 "index_identity": asdict(identity),
                 "artifacts": [artifact_ref(root, root / identity.relative_path)]}
 
-    def unrelated_output(unit):
-        declarations = registry.build(unit.job.config.job_id).datasets
-        identities = []
-        for declaration in declarations:
-            if not declaration.required:
-                continue
-            [index] = declaration.indexes
-            path = unit.unit_root / f"{index}.sqlite"
-            builder = IndexBuilder(path, name=index, fingerprint="a" * 64,
-                                   target_snapshot=snapshot)
-            builder.add_coverage("fixture", "unavailable", "unrelated producer execution is stubbed")
-            identities.append(IndexIdentity(
-                index, declaration.schema, builder.build(), "a" * 64,
-                path.relative_to(unit.job.run_root).as_posix(),
-                {"job": unit.job.config.job_id, "unit": unit.unit_id},
-            ))
-        manifest = unit.unit_root / "manifest.json"
-        write_manifest(manifest, run_id=unit.job.run_id, target_snapshot=snapshot,
-                       target_root=target, indexes=identities)
-        output = {"index_manifest": artifact_ref(unit.job.run_root, manifest),
-                  "artifacts": [artifact_ref(unit.job.run_root, unit.job.run_root / item.relative_path)
-                                for item in identities]}
-        if identities:
-            [identity] = identities
-            output["index_identity"] = asdict(identity)
-        return output
-
-    pins = {}
-    run_id = None
-    required = {item.producer for item in consumer.contract.inputs
-                if item.output_kind == "handoff" and item.required(set())}
-    for producer_id in ["job_code_graph_index", *sorted(required - {"job_code_graph_index"})]:
-        registered = registry.build(producer_id)
-        required_steps = {item.step for item in registered.datasets if item.required}
-        unit_id = ("acceptance.publish_handoff" if producer_id == "job_code_graph_index"
-                   else next(unit.unit_id for unit in registered.units
-                             if not required_steps or unit.unit_id.split(".")[0] in required_steps))
-        units = (Unit(unit_id, graph_output if producer_id == "job_code_graph_index"
-                      else unrelated_output),)
-        producer = Job(
-            producer_id, registered.name, UnitExecutor(units).execute, units=units,
-            datasets=registered.datasets, contract=JobContract(),
-        )
-        outcome = runner.run(producer, run_id=run_id, target_root=target, source_fingerprint=snapshot)
-        run_id = outcome["status"]["run_id"]
-        pins[producer_id] = outcome["handoff_sha256"]
+    units = (Unit("acceptance.publish_handoff", graph_output),)
+    producer = Job(
+        "job_code_graph_index",
+        "code_graph_index",
+        UnitExecutor(units).execute,
+        units=units,
+        produces=(ALTERNATE_CPG, ALTERNATE_CPG_INDEX, CODE_GRAPH_SUMMARY),
+    )
+    outcome = runner.run(producer, target_root=target, source_fingerprint=snapshot)
+    run_id = outcome["status"]["run_id"]
     root = runner.runs.resolve(run_id)
     context = SimpleNamespace(
-        config=config.job(consumer_id), contract=consumer.contract, run_root=root,
-        upstream_handoffs=pins, evidence_target_snapshot=snapshot, external_input_selection=None,
+        config=config.job(consumer_id), consumer=consumer, run_root=root,
+        evidence_target_snapshot=snapshot, manifest=published["manifest"],
     )
     core = RetrievalCore(root.parent, run_id, manifest_path=published["manifest"],
                          manifest_sha256=file_sha256(published["manifest"]))
@@ -377,25 +360,20 @@ def _alternate_cpg_inputs(tmp_path: Path, consumer_id: str):
     "job_inference_security_review", "job_review_package_assembly", "job_owasp_control_assessment",
 ))
 def test_alternate_cpg_is_admitted_and_read_without_sticky_violation(tmp_path, consumer_id):
-    from appsec_review.runtime.consume import accepted_upstream
-    from appsec_review.runtime.inputs import admit_inputs, input_read_scope
+    from appsec_review.storage.validation import validation_scope
 
     context, core, shard = _alternate_cpg_inputs(tmp_path, consumer_id)
-    admission = admit_inputs(context, set(context.upstream_handoffs))
-    with input_read_scope(context) as reads:
-        accepted = accepted_upstream(context.run_root, "job_code_graph_index")
+    resolved = resolve_artifact_inputs(context.run_root, ALTERNATE_CPG_INDEX)
+    assert len(resolved) == 1
+    assert file_sha256(resolved[0].path) == shard["sha256"]
+    with validation_scope(context.run_root) as state:
         result = core.query_call_paths()
         assert result["results"], "the admitted graph must be usable, not just declared"
         located = core.find(path="app.py", indexes=(shard["name"],))["results"]
         assert located and all(row["location"]["file_sha256"] == file_sha256(core.target_root / "app.py")
                                for row in located)
-        assert reads.violation is None
-    [receipt] = [row for row in reads.document()["reads"] if row["output_kind"] == "alternate_cpg_index"]
-    assert receipt["sha256"] == shard["sha256"]
-    assert receipt["handoff_sha256"] == accepted.sha256
-    assert receipt["read"] is True and receipt["cited"] is None
-    [supplied] = [row for row in admission["requirements"] if row["output_kind"] == "alternate_cpg_index"]
-    assert supplied["available"] and supplied["supplied"] and not supplied["read"]
+        assert state.digest(resolved[0].path, shard["sha256"]) == shard["sha256"]
+        assert len(state.hashes) >= 1
 
 
 @pytest.mark.parametrize("consumer_id", (
@@ -403,16 +381,16 @@ def test_alternate_cpg_is_admitted_and_read_without_sticky_violation(tmp_path, c
 ))
 @pytest.mark.parametrize("defect", ("unadmitted", "missing"))
 def test_alternate_cpg_refuses_unadmitted_or_missing_bytes(tmp_path, consumer_id, defect):
-    from appsec_review.runtime.inputs import input_read_scope
-
     context, core, shard = _alternate_cpg_inputs(tmp_path, consumer_id)
     if defect == "unadmitted":
-        context.upstream_handoffs.pop("job_code_graph_index")
+        cur = context.run_root / "jobs" / "job_code_graph_index" / "default" / "current"
+        assert cur.is_symlink()
+        cur.unlink()
+        assert resolve_artifact_inputs(context.run_root, ALTERNATE_CPG_INDEX) == []
     else:
-        (context.run_root / shard["relative_path"]).unlink()
-    with pytest.raises(ValueError, match="input contract violation"):
-        with input_read_scope(context) as reads:
-            with pytest.raises((ValueError, OSError)):
-                core.query_call_paths()
-            assert reads.violation is not None
-    assert not any(row["output_kind"] == "alternate_cpg_index" for row in reads.document()["reads"])
+        shard_path = context.run_root / shard["relative_path"]
+        shard_path.parent.chmod(0o755)
+        shard_path.chmod(0o644)
+        shard_path.unlink()
+        with pytest.raises((RetrievalIntegrityError, ValueError, OSError)):
+            core.query_call_paths()

@@ -8,10 +8,12 @@ import pytest
 def _next_attempt(unit, job_id):
     context = copy(unit.job)
     context.attempt_id = "attempt_0002"
-    context.attempt_root = context.run_root / "data/jobs" / job_id / "attempts" / context.attempt_id
+    context.attempt_root = context.run_root / "jobs" / job_id / "default" / context.attempt_id
     step, task = unit.unit_id.split(".")
     root = context.attempt_root / "steps" / step / "tasks" / task
     root.mkdir(parents=True)
+    if hasattr(context, "output_dir"):
+        delattr(context, "output_dir")
     if is_dataclass(unit):
         return replace(unit, job=context, unit_root=root)
     result = copy(unit)
@@ -28,7 +30,7 @@ def test_new_attempt_recomputes_unchanged_scope_and_preserves_original_bytes(tmp
         scope, unit = _scope(tmp_path), _unit(tmp_path)
         executor = FakeExecutor(unit.job.run_root)
         execute = module._analyze_scope
-        scope_root = unit.job.run_root / "data/clang-static" / scope.scope_id
+        artifact_name = "clang_static_raw"
         calls_per_attempt = 2
     elif analyzer == "clangd":
         from appsec_review.jobs.job_cpp_symbol_index import job as module
@@ -39,7 +41,7 @@ def test_new_attempt_recomputes_unchanged_scope_and_preserves_original_bytes(tmp
         _, _, scope, unit = _make_scope_and_unit(tmp_path)
         executor = FakeClangdExecutor(unit.job.run_root, yaml_text=_symbol_document("1111111111111111"))
         execute = module._index_scope
-        scope_root = unit.job.run_root / "data/code-index/clangd" / scope.scope_id
+        artifact_name = "clangd_tool_io"
         calls_per_attempt = 1
     else:
         from appsec_review.jobs.job_cpg_analysis import job as module
@@ -49,12 +51,14 @@ def test_new_attempt_recomputes_unchanged_scope_and_preserves_original_bytes(tmp
         _, scope, unit = _make_scope_and_unit(tmp_path)
         executor = CpgExecutor(unit.job.run_root)
         execute = module._generate
-        scope_root = unit.job.run_root / "data/code-index/joern" / scope.scope_id
+        artifact_name = "cpg_binary"
         calls_per_attempt = 1
+
     first = execute(unit, scope, lambda _: executor)
     assert len(executor.calls) == calls_per_attempt
-    assert (scope_root / "attempts/attempt_0001/checkpoint.json").is_file()
-    original = {path: path.read_bytes() for path in scope_root.rglob("*") if path.is_file()}
+    first_scope_root = module._job_output_dir(unit.job, getattr(module, artifact_name.upper())) / scope.scope_id
+    assert (first_scope_root / "checkpoint.json").is_file()
+    original = {path: path.read_bytes() for path in first_scope_root.rglob("*") if path.is_file()}
     index = unit.job.run_root / first["index_identity"]["relative_path"]
     original[index] = index.read_bytes()
 
@@ -62,7 +66,9 @@ def test_new_attempt_recomputes_unchanged_scope_and_preserves_original_bytes(tmp
     second = execute(second_unit, scope, lambda _: executor)
     assert len(executor.calls) == calls_per_attempt * 2
     assert not second.get("checkpoint_reused", False)
-    assert (scope_root / "attempts/attempt_0002/checkpoint.json").is_file()
+    second_scope_root = module._job_output_dir(second_unit.job, getattr(module, artifact_name.upper())) / scope.scope_id
+    assert second_scope_root != first_scope_root
+    assert (second_scope_root / "checkpoint.json").is_file()
     assert {path: path.read_bytes() for path in original} == original
     assert second["index_identity"]["relative_path"] != first["index_identity"]["relative_path"]
 
@@ -74,9 +80,7 @@ def test_new_attempt_recomputes_unchanged_scope_and_preserves_original_bytes(tmp
 def test_whole_job_shard_and_derived_isolation_across_attempts(tmp_path):
     from types import SimpleNamespace
     from appsec_review.indexing.derive import Derived, fact, publish_derived
-    from appsec_review.jobs.job_document_issue_analysis import datasets as doc_ds, job as doc_job
     from appsec_review.owasp_workbench.indexes import publish_shard
-    from appsec_review.runtime.datasets import dataset_contract
     from appsec_review.storage import atomic_json
     from appsec_review.storage.shared import SharedArtifacts
 
@@ -106,25 +110,18 @@ def test_whole_job_shard_and_derived_isolation_across_attempts(tmp_path):
         return derived
 
     run_root = tmp_path / "run-doc"
-    dc = dataset_contract(
-        "job_document_issue_analysis",
-        ("analysis",),
-        doc_ds.DATASETS,
-        job_contract=doc_ds.CONTRACT.document(),
-    )
     for idx_num, attempt_id in enumerate(("attempt_0001", "attempt_0002"), start=1):
-        attempt_rel = f"data/jobs/job_document_issue_analysis/attempts/{attempt_id}"
+        attempt_rel = f"jobs/job_document_issue_analysis/default/{attempt_id}"
         attempt_root = run_root / attempt_rel
         atomic_json(
             attempt_root / "claim.json",
             {
                 "run_id": run_root.name,
                 "job_id": "job_document_issue_analysis",
+                "instance": "default",
                 "attempt_id": attempt_id,
                 "attempt_path": attempt_rel,
                 "orchestration": {"system": "direct"},
-                "recovery_boundary": "whole_job",
-                "dataset_contract": dc,
             },
         )
         ctx = SimpleNamespace(
@@ -141,6 +138,7 @@ def test_whole_job_shard_and_derived_isolation_across_attempts(tmp_path):
             job_id="job_document_issue_analysis", unit_id="analysis.publish",
             rule="doc_nav", rule_version="1", snapshot="snap-1",
             inputs={"seed": "same"}, build=_build, shared=SharedArtifacts.for_job(ctx),
+            output_dir=attempt_root / "out" / "document_issue_derived",
         )
         assert out["reused"] is False
         assert calls == idx_num

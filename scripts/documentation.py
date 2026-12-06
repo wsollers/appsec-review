@@ -30,7 +30,8 @@ GAP_ID = "T-147"
 SOURCES = (
     "appsec-review.toml", "containers/catalog.toml", "pipeline/guidance/registry.json",
     "tests/job-test-map.json", "src/appsec_review/runtime/registry.py",
-    "src/appsec_review/runtime/contracts.py", "src/appsec_review/runtime/datasets.py",
+    "src/appsec_review/runtime/contracts.py", "src/appsec_review/runtime/artifacts.py",
+    "src/appsec_review/jobs/artifacts.py",
     "src/appsec_review/guidance/workers.py", "src/appsec_review/mcp/schema.py",
     "src/appsec_review/orchestration/topology.py",
     "src/appsec_review/orchestration/dagster/adapter.py",
@@ -365,21 +366,56 @@ def build_inventory(root: Path = ROOT) -> dict:
     for job_id in sorted(config.jobs):
         job = registry.build(job_id)
         configured = config.job(job_id)
-        if job.contract is None:
-            raise ValueError(f"documentation requires a typed contract: {job_id}")
         units = {unit.unit_id: unit for unit in job.units}
+        contract_doc = {
+            "schema": "appsec-review/job-contract/2",
+            "job": job_id,
+            "dispatch": job.dispatch.value,
+            "target_access": job.target_access.value,
+            "always_execute": job.always_execute,
+            "schedule_after": list(job.schedule_after),
+            "inputs": [
+                {
+                    "producer": item.job,
+                    "output_kind": item.name,
+                    "kind": item.kind,
+                    "pattern": item.pattern,
+                    "schema": item.schema or f"appsec-review/artifact-{item.kind}/1",
+                    "channel": "current_out",
+                    "availability": "optional" if item.optional else "required",
+                    "missing": "gap" if item.optional else "reject",
+                }
+                for item in job.consumes
+            ],
+        }
         datasets = []
-        for declaration in job.datasets:
-            record = plain(declaration)
-            route = declaration.query_route or ""
+        for artifact in job.produces:
+            schema_name = artifact.schema or f"appsec-review/artifact-{artifact.kind}/1"
+            route = artifact.query_route or ""
             mcp = [name for name in sorted(tools) if re.search(rf"\b{re.escape(name)}\b", route)]
-            record["mcp_tools"] = mcp
-            record["route_gap"] = None if mcp else GAP_ID
+            record = {
+                "output_kind": artifact.name,
+                "kind": artifact.kind,
+                "pattern": artifact.pattern,
+                "optional": artifact.optional,
+                "step": artifact.step,
+                "family": artifact.family,
+                "schema": schema_name,
+                "disposition": artifact.disposition,
+                "authority": artifact.authority,
+                "sensitivity": artifact.sensitivity,
+                "store": artifact.store,
+                "indexes": list(artifact.indexes),
+                "query_route": route,
+                "description": artifact.description,
+                "mcp_tools": mcp,
+                "route_gap": None if mcp else GAP_ID,
+            }
             datasets.append(record)
-            dataset_ids.add(declaration.output_kind)
-            schemas.add(declaration.schema)
+            dataset_ids.add(artifact.name)
+            schemas.add(schema_name)
             for name in mcp:
-                route_indexes[name].update(declaration.indexes)
+                route_indexes[name].update(artifact.indexes)
         steps = {}
         for step_id, step in sorted(configured.steps.items()):
             tasks = {}
@@ -421,7 +457,7 @@ def build_inventory(root: Path = ROOT) -> dict:
             "schedule": plain(configured.schedule),
             "settings": source_settings,
             "steps": steps,
-            "contract": job.contract.document(),
+            "contract": contract_doc,
             "datasets": sorted(datasets, key=lambda row: row["output_kind"]),
             "strict_gaps": job.strict_gaps,
             "model_configuration": model_configuration,
@@ -430,14 +466,14 @@ def build_inventory(root: Path = ROOT) -> dict:
             "tests": test_map["jobs"][job_id],
             "page": f"docs/operations/{job_id}.md",
             "dagster": {
-                "dispatch": job.contract.dispatch.value,
+                "dispatch": job.dispatch.value,
                 "review_graph_member": job_id in all_edges,
                 "enabled_review_graph_member": job_id in (active_edges or {}),
                 "declared_after": list(all_edges.get(job_id, ())),
                 "enabled_after": list((active_edges or {}).get(job_id, ())),
             },
         }
-        schemas.update(item.schema for item in job.contract.inputs)
+        schemas.update(item["schema"] for item in contract_doc["inputs"])
     schemas.update(FAMILY_RULES.values())
     schemas.update(value.removeprefix("appsec-review/") for value in tuple(schemas))
     unregistered_inputs = {}
@@ -655,7 +691,7 @@ def render(root: Path, inventory: dict) -> dict[str, str]:
     documents[GUIDANCE] = files[GUIDANCE]
     if "intelligence_buckets" in inventory:
         from scripts.docs_matrices import build_matrices, matrix_documents, matrix_markdown
-        todo_ids = set(re.findall(r"^### (T-\d{3}) ", (root / "docs/TODO.md").read_text(), re.M))
+        todo_ids = set(re.findall(r"^### (T-\d{3,4}) ", (root / "docs/TODO.md").read_text(), re.M))
         taxonomy = inventory["intelligence_buckets"]
         matrices = build_matrices(inventory, taxonomy, todo_ids)
         for path, document in matrix_documents(matrices, taxonomy, inventory["tool_policy"]).items():

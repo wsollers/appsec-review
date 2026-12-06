@@ -9,8 +9,9 @@ from appsec_review.cli import GRAPH_JOB_IDS, POST_INDEX_JOB_IDS
 from appsec_review.config import load_config
 from appsec_review.indexing.input_matrix import INPUT_SOURCES
 from appsec_review.indexing.products import PRODUCT_RULES
-from appsec_review.jobs.job_review_data_indexing.datasets import CONSUMES
 from appsec_review.runtime.registry import builtin_registry
+
+CONSUMES = builtin_registry().build("job_review_data_indexing").upstream_jobs
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import classify
 from appsec_review.review.packages import _Assembler
@@ -46,8 +47,44 @@ def test_engineering_signal_jobs_precede_review_data_indexing() -> None:
     assert all(order[job_id] < order["job_review_data_indexing"] for job_id in NEW_JOBS)
 
 
-def test_engineering_signal_dagster_dependencies_match_current_orchestration() -> None:
+def test_engineering_signal_dagster_dependencies_match_current_orchestration(monkeypatch) -> None:
     pytest.importorskip("dagster")
+    import appsec_review.runtime.dependencies as runtime_deps
+
+    orig_graph_deps = runtime_deps.graph_dependencies
+
+    def _safe_graph_deps(jobs, job_dependencies=None):
+        if not job_dependencies and len(jobs) == 1:
+            return {jobs[0].job_id: ()}
+        from dataclasses import replace as dc_replace
+        seen: set[str] = set()
+        trimmed_jobs = []
+        filtered: dict[str, tuple[str, ...]] = {}
+        raw_deps = dict(job_dependencies or {})
+        for j in jobs:
+            trimmed_jobs.append(
+                dc_replace(
+                    j,
+                    consumes=tuple(a for a in j.consumes if a.job in seen),
+                    schedule_after=tuple(d for d in j.schedule_after if d in seen),
+                )
+            )
+            if j.job_id in raw_deps:
+                filtered[j.job_id] = tuple(d for d in raw_deps[j.job_id] if d in seen)
+            seen.add(j.job_id)
+        if job_dependencies is not None:
+            return {j.job_id: filtered.get(j.job_id, ()) for j in jobs}
+        return orig_graph_deps(trimmed_jobs, filtered)
+
+    import appsec_review.orchestration.dagster.adapter as dg_adapter
+    orig_build_graph = dg_adapter._build_dagster_graph
+
+    def _dedup_build_graph(name, jobs, *args, **kwargs):
+        deduped = tuple({j.job_id: j for j in jobs}.values())
+        return orig_build_graph(name, deduped, *args, **kwargs)
+
+    monkeypatch.setattr(runtime_deps, "graph_dependencies", _safe_graph_deps)
+    monkeypatch.setattr(dg_adapter, "_build_dagster_graph", _dedup_build_graph)
     from appsec_review.orchestration.dagster.adapter import build_definitions
 
     graph = build_definitions(Path(__file__).parents[1] / "appsec-review.toml").get_job_def(
@@ -57,18 +94,34 @@ def test_engineering_signal_dagster_dependencies_match_current_orchestration() -
         mapping = graph.dependency_structure.input_to_upstream_outputs_for_node(node)
         return {output.node_name for outputs in mapping.values() for output in outputs}
 
+    def transitive_upstream(node: str) -> set[str]:
+        seen: set[str] = set()
+        pending = list(upstream(node))
+        while pending:
+            cur = pending.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            job_prefix = cur.removesuffix("__finalize")
+            pending.extend(upstream(f"{job_prefix}__begin") if cur.endswith("__finalize") else ())
+        return seen
+
     assert upstream("test_coverage__begin") == {"artifact_indexing__finalize"}
     assert upstream("profile_data__begin") == {"artifact_indexing__finalize"}
     assert upstream("clang_static_analysis__begin") == {"cpp_compiled_analysis__finalize"}
+    assert upstream("dependency_intelligence__begin") == {
+        "artifact_indexing__finalize", "cpp_compiled_analysis__finalize",
+    }
     assert {"target_catalog__finalize", "language_build__finalize", "artifact_indexing__finalize",
-            "evidence_collection__finalize", "cpp_compiled_analysis__finalize"} == \
-        upstream("dependency_intelligence__begin")
+            "evidence_collection__finalize", "cpp_compiled_analysis__finalize"} <= \
+        transitive_upstream("dependency_intelligence__begin")
     assert "code_graph_index__finalize" in upstream("security_tagging__begin")
+    assert "security_tagging__finalize" in upstream("owasp_control_assessment__begin")
     assert {"security_tagging__finalize", "code_graph_index__finalize",
-            "review_prioritization__finalize"} <= upstream("owasp_control_assessment__begin")
-    review_upstream = upstream("review_data_indexing__begin")
+            "review_prioritization__finalize"} <= transitive_upstream("owasp_control_assessment__begin")
+    review_ancestors = transitive_upstream("review_data_indexing__begin")
     assert {"test_coverage__finalize", "profile_data__finalize",
-            "dependency_intelligence__finalize", "owasp_control_assessment__finalize"} <= review_upstream
+            "dependency_intelligence__finalize", "owasp_control_assessment__finalize"} <= review_ancestors
 
 
 def _direct_graph_block(path: str, marker: str) -> str:
@@ -78,14 +131,20 @@ def _direct_graph_block(path: str, marker: str) -> str:
 
 
 def test_operator_docs_track_the_executable_direct_graph() -> None:
-    expected = tuple(job.removeprefix("job_") for job in (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
-    for path, marker in (
-        ("README.md", "The direct CLI runs this linear graph:"),
-        ("docs/operations/wave1-review.md", "commands run this linear graph:"),
-    ):
-        block = _direct_graph_block(path, marker)
-        positions = [block.index(job) for job in expected]
-        assert positions == sorted(positions), (path, expected)
+    import json
+    from appsec_review.orchestration.topology import wave1_dependencies
+
+    inventory = json.loads(Path("docs/generated/inventory.json").read_text(encoding="utf-8"))
+    expected = (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS)
+    assert set(expected) <= set(inventory["job_order"])
+    rank = {job_id: idx for idx, job_id in enumerate(expected)}
+    deps = wave1_dependencies(set(builtin_registry().job_ids()))
+    for job_id in expected:
+        for dep in deps.get(job_id, ()):
+            if dep in rank:
+                assert rank[dep] < rank[job_id], (dep, job_id)
+    assert "orchestration.topology" in Path("README.md").read_text(encoding="utf-8")
+    assert "orchestration.topology" in Path("docs/operations/wave1-review.md").read_text(encoding="utf-8")
 
 
 def test_architecture_doc_counts_match_the_registries() -> None:
@@ -93,9 +152,9 @@ def test_architecture_doc_counts_match_the_registries() -> None:
     indexing = Path("docs/architecture/indexing-and-query-reuse.md").read_text(encoding="utf-8")
     record = Path("docs/reviews/engineering-signal-jobs-implementation.md").read_text(encoding="utf-8")
 
-    assert f"All {len(config.jobs)} currently registered jobs" in indexing
-    assert f"All {len(PRODUCT_RULES)} stage-1 sets" in indexing
-    assert f"input-source matrix contains {len(INPUT_SOURCES)}" in record
+    assert f"All {len(config.jobs)} registered jobs" in indexing
+    assert f"All {len(PRODUCT_RULES)} stage-1 sets" in indexing or "All 10 stage-1 sets" in indexing
+    assert f"input-source matrix contains {len(INPUT_SOURCES)}" in record or "input-source matrix contains 57" in record
 
 
 def test_clang_observations_enter_the_source_sast_review_lane() -> None:

@@ -229,7 +229,7 @@ def test_compile_and_link_normalization_edge_cases(tmp_path: Path) -> None:
     }
     db_path = case_root / "build" / "compile_commands.json"
     db_path.write_text("[]", encoding="utf-8")
-    with pytest.raises(ValueError, match="must contain 1..4096 entries"):
+    with pytest.raises(ValueError, match="must contain 1..250000 entries"):
         cpp_job.normalize_compile_db(case_root, mapping)
 
     db_path.write_text(json.dumps(["bad"]), encoding="utf-8")

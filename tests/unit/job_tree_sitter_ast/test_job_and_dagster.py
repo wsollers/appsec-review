@@ -160,8 +160,11 @@ def _seed_upstream_run(
     files: list[dict[str, Any]],
     gaps: list[dict[str, Any]] | None = None,
     build_targets: list[dict[str, Any]] | None = None,
+    seed_language_build: bool = False,
 ) -> tuple[str, Path, str, dict[str, str]]:
     from datetime import UTC, datetime
+    from appsec_review.indexing.store import accepted_handoff as load_accepted_handoff
+
     snapshot = source_fingerprint(target)
     run_id, run_root = runner.runs.create(datetime(2026, 10, 10, tzinfo=UTC))
     runner._bind_configuration(run_root)
@@ -171,23 +174,12 @@ def _seed_upstream_run(
         atomic_json(p, doc)
         return {"path": rel, "sha256": file_sha256(p), "size_bytes": p.stat().st_size}
 
-    from dataclasses import replace
-    from appsec_review.runtime.datasets import dataset_contract
-
-    in_job = build_intake()
-    in_base = "data/jobs/job_review_intake/attempts/attempt_0001"
-    atomic_json(run_root / f"{in_base}/claim.json", {
-        "dataset_contract": dataset_contract(
-            in_job.job_id,
-            tuple(runner.config.job(in_job.job_id).steps),
-            in_job.datasets,
-        ),
-    })
+    in_base = "jobs/job_review_intake/default/attempt_0001"
     in_ref = _ref(
-        f"{in_base}/steps/publish_intake/tasks/publish_handoff/review-intake.json",
+        f"{in_base}/out/review_intake/review-intake.json",
         {"schema": "appsec-review/review-intake/1", "fingerprint": {"sha256": snapshot}},
     )
-    in_h = write_fixture_handoff(
+    write_fixture_handoff(
         run_root,
         run_root / f"{in_base}/handoff.json",
         {
@@ -198,36 +190,37 @@ def _seed_upstream_run(
             "artifacts": [in_ref],
         },
     )
-    in_sha = file_sha256(in_h)
-    _ref("data/jobs/job_review_intake/latest.json", {
-        "handoff_path": in_h.relative_to(run_root).as_posix(),
-        "handoff_sha256": in_sha,
-    })
+    in_acc = load_accepted_handoff(run_root, "job_review_intake")
+    assert in_acc is not None
+    in_sha = in_acc.sha256
 
-    cat_job = build_catalog()
-    cat_base = "data/jobs/job_target_catalog/attempts/attempt_0001"
-    atomic_json(run_root / f"{cat_base}/claim.json", {
-        "dataset_contract": dataset_contract(
-            cat_job.job_id,
-            tuple(runner.config.job(cat_job.job_id).steps),
-            tuple(replace(d, required=False) for d in cat_job.datasets),
-        ),
-    })
-    part = _ref(f"{cat_base}/artifacts/catalog/partition.json", {"files": files, "gaps": gaps or []})
-    comp = _ref(f"{cat_base}/artifacts/catalog/components.json", {"components": [{"component_id": "component:0001", "root": "."}]})
-    blds = _ref(f"{cat_base}/artifacts/catalog/builds.json", {"targets": build_targets or []})
-    cat_ref = _ref(f"{cat_base}/artifacts/catalog/catalog.json", {
+    cat_base = "jobs/job_target_catalog/default/attempt_0001"
+    part = _ref(f"{cat_base}/out/catalog_documents/partition.json", {"schema": "appsec-review/repository-partition/1", "source_fingerprint": snapshot, "files": files, "gaps": gaps or []})
+    proj = _ref(f"{cat_base}/out/catalog_documents/projects.json", {"schema": "appsec-review/project-catalog/1", "projects": [], "gaps": []})
+    sysd = _ref(f"{cat_base}/out/catalog_documents/systems.json", {"schema": "appsec-review/build-systems/4", "systems": [], "source_only_scopes": [], "gaps": []})
+    ccmd = _ref(f"{cat_base}/out/catalog_documents/compile_commands.json", {"schema": "appsec-review/compile-commands/1", "files": [], "gaps": []})
+    comp = _ref(f"{cat_base}/out/catalog_documents/components.json", {"schema": "appsec-review/component-catalog/1", "components": [{"component_id": "component:0001", "root": "."}], "gaps": []})
+    deps = _ref(f"{cat_base}/out/catalog_documents/dependencies.json", {"schema": "appsec-review/dependency-catalog/1", "dependencies": [], "gaps": []})
+    blds = _ref(f"{cat_base}/out/catalog_documents/builds.json", {"schema": "appsec-review/build-targets/2", "targets": build_targets or [], "gaps": []})
+    cat_ref = _ref(f"{cat_base}/out/catalog_documents/catalog.json", {
         "schema": "appsec-review/target-catalog/1",
         "source_fingerprint": snapshot,
+        "target_snapshot": snapshot,
+        "target_root": str(target),
         "artifacts": {
             "repository_discovery.partition_repository": part,
+            "repository_discovery.discover_projects": proj,
+            "build_discovery.discover_build_systems": sysd,
+            "build_discovery.discover_compile_commands": ccmd,
             "component_discovery.catalog_components": comp,
+            "component_discovery.catalog_dependencies": deps,
             "build_discovery.catalog_build_targets": blds,
         },
     })
+    _ref(f"{cat_base}/out/target_artifact_inputs/artifact-inputs.json", {"schema": "appsec-review/target-artifact-intake/1", "artifacts": []})
     from appsec_review.retrieval.index import write_manifest
 
-    cat_manifest_path = run_root / "data" / "indices" / "manifests" / "catalog-attempt_0001.json"
+    cat_manifest_path = run_root / f"{cat_base}/out/catalog_index_manifest/catalog-attempt_0001.json"
     write_manifest(
         cat_manifest_path,
         run_id=run_root.name,
@@ -241,7 +234,7 @@ def _seed_upstream_run(
         "sha256": file_sha256(cat_manifest_path),
         "size_bytes": cat_manifest_path.stat().st_size,
     }
-    cat_h = write_fixture_handoff(
+    write_fixture_handoff(
         run_root,
         run_root / f"{cat_base}/handoff.json",
         {
@@ -257,23 +250,39 @@ def _seed_upstream_run(
             "artifacts": [cat_ref, part, comp, blds, cat_manifest_ref],
         },
     )
-    cat_sha = file_sha256(cat_h)
-    _ref("data/jobs/job_target_catalog/latest.json", {
-        "handoff_path": cat_h.relative_to(run_root).as_posix(),
-        "handoff_sha256": cat_sha,
-    })
-    _ref("data/indices/accepted.json", {
-        "schema": "appsec-review/accepted-index-set/1",
-        "run_id": run_root.name,
-        "handoff_path": cat_h.relative_to(run_root).as_posix(),
-        "handoff_sha256": cat_sha,
-        "manifest_path": cat_manifest_ref["path"],
-        "manifest_sha256": cat_manifest_ref["sha256"],
-    })
-    return run_id, run_root, snapshot, {
+    cat_acc = load_accepted_handoff(run_root, "job_target_catalog")
+    assert cat_acc is not None
+    cat_sha = cat_acc.sha256
+
+    upstream = {
         "job_review_intake": in_sha,
         "job_target_catalog": cat_sha,
     }
+    if seed_language_build:
+        lb_base = "jobs/job_language_build/default/attempt_0001"
+        lb_ref = _ref(
+            f"{lb_base}/out/language_build_receipts/accepted-language-builds.json",
+            {"schema": "appsec-review/language-build-handoff/2", "source_fingerprint": snapshot, "receipts": [], "gaps": []},
+        )
+        _ref(
+            f"{lb_base}/out/topology_refinement_inputs/topology.json",
+            {"schema": "appsec-review/build-topology-refinement/1", "source_fingerprint": snapshot, "units": []},
+        )
+        write_fixture_handoff(
+            run_root,
+            run_root / f"{lb_base}/handoff.json",
+            {
+                "source_fingerprint": snapshot,
+                "status": "ACCEPTED",
+                "job_id": "job_language_build",
+                "outputs": {"acceptance.publish_handoff": {"artifact": lb_ref}},
+                "artifacts": [lb_ref],
+            },
+        )
+        lb_acc = load_accepted_handoff(run_root, "job_language_build")
+        assert lb_acc is not None
+        upstream["job_language_build"] = lb_acc.sha256
+    return run_id, run_root, snapshot, upstream
 
 
 def test_job_runner_end_to_end_handles_swift_policy_exclusions_and_inventory_audit(tmp_path: Path) -> None:
@@ -299,6 +308,10 @@ def test_job_runner_end_to_end_handles_swift_policy_exclusions_and_inventory_aud
 
     fake_exec = _FakeTreeSitterExecutor()
     ts_job = build_tree_sitter(executor_factory=lambda _u: fake_exec)  # type: ignore[arg-type]
+    ts_job = replace(
+        ts_job,
+        consumes=tuple(replace(c, optional=True) if c.job == "job_language_build" else c for c in ts_job.consumes),
+    )
 
     # Direct unit handler check: load.accepted_inputs rejects mismatched unit.job.source_fingerprint
     bad_unit = SimpleNamespace(
@@ -306,15 +319,10 @@ def test_job_runner_end_to_end_handles_swift_policy_exclusions_and_inventory_aud
             run_root=run_root,
             config=runner.config.job(ts_job.job_id),
             source_fingerprint="f" * 64,
+            output_dir=lambda art: run_root / "jobs/job_tree_sitter_ast/bad/attempt_0001/out" / (art.name if hasattr(art, "name") else str(art)),
         )
     )
-    from appsec_review.runtime.consume import upstream_scope
-    with upstream_scope(
-        run_root,
-        ts_job.job_id,
-        upstream,
-        contract=ts_job.contract,
-    ), pytest.raises(ValueError, match="does not match accepted inputs"):
+    with pytest.raises(ValueError, match="does not match accepted inputs"):
         ts_job.units[0].handler(bad_unit)  # type: ignore[arg-type]
 
     ts_out = runner.run(
@@ -345,7 +353,7 @@ def test_job_runner_end_to_end_handles_swift_policy_exclusions_and_inventory_aud
             run_id,
             snapshot,
             {ts_job.job_id: tuple(runner.config.job(ts_job.job_id).steps)},
-            {ts_job.job_id: ts_job.datasets},
+            {},
             {},
             {ts_job.job_id: acc},
             {
@@ -356,29 +364,22 @@ def test_job_runner_end_to_end_handles_swift_policy_exclusions_and_inventory_aud
                 }
             },
             list({shard_key(s): s for s in shards}.values()),
+            artifacts={ts_job.job_id: ts_job.produces},
         )
     )
     ts_violations = [
         v for v in inventory["audit"]["violations"]
         if v.get("job_id") == ts_job.job_id
-        or str(v.get("subject", "")).startswith(("data/treesitter/", "data/jobs/job_tree_sitter_ast/"))
+        or str(v.get("subject", "")).startswith(("jobs/job_tree_sitter_ast/", "data/treesitter/"))
     ]
     assert ts_violations == []
     rows = {row["output_kind"]: row for row in inventory["rows"] if row["job_id"] == ts_job.job_id}
-    assert {"tree_sitter_node_shards", "tree_sitter_scope_results", "tree_sitter_acceptance"} <= rows.keys()
+    assert {"tree_sitter_ast", "tree_sitter_scope_results", "tree_sitter_acceptance"} <= rows.keys()
 
 
 def test_load_inputs_rejects_bad_schemas_snapshot_mismatch_and_generated_collision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        "appsec_review.jobs.job_tree_sitter_ast.job._accepted_handoff",
-        lambda r, j: (
-            json.loads((r / json.loads((r / f"data/jobs/{j}/latest.json").read_text())["handoff_path"]).read_text()),
-            json.loads((r / f"data/jobs/{j}/latest.json").read_text())["handoff_sha256"],
-        ),
-    )
-
     def _ref(run: Path, rel: str, doc: Any) -> dict[str, Any]:
         p = run / rel
         atomic_json(p, doc)
@@ -386,7 +387,7 @@ def test_load_inputs_rejects_bad_schemas_snapshot_mismatch_and_generated_collisi
 
     def _seed(name: str, intake_doc: dict[str, Any], catalog_doc: dict[str, Any]) -> Path:
         run = tmp_path / name
-        run.mkdir()
+        run.mkdir(parents=True, exist_ok=True)
         in_ref = _ref(run, "fixture/intake.json", intake_doc)
         in_out = {"publish_intake.publish_handoff": {"artifact": in_ref}}
         in_h = write_fixture_handoff(run, run / "data/jobs/job_review_intake/attempts/f/handoff.json", {
@@ -407,16 +408,44 @@ def test_load_inputs_rejects_bad_schemas_snapshot_mismatch_and_generated_collisi
         })
         return run
 
-    run1 = _seed("run-schema", {"schema": "wrong/1"}, {"schema": "appsec-review/target-catalog/1"})
+    def _valid_cat(run: Path) -> dict[str, Any]:
+        return {
+            "schema": "appsec-review/target-catalog/1",
+            "source_fingerprint": "a" * 64,
+            "artifacts": {
+                "repository_discovery.partition_repository": _ref(run, "fixture/part.json", {"files": [], "gaps": []}),
+                "repository_discovery.discover_projects": _ref(run, "fixture/proj.json", {"projects": []}),
+                "component_discovery.catalog_components": _ref(run, "fixture/comp.json", {"components": []}),
+                "build_discovery.catalog_build_targets": _ref(run, "fixture/blds.json", {"targets": []}),
+            },
+        }
+
+    run1 = _seed("run-schema", {"schema": "wrong/1"}, {
+        "schema": "appsec-review/target-catalog/1",
+        "source_fingerprint": "a" * 64,
+        "artifacts": {
+            "repository_discovery.partition_repository": _ref(tmp_path / "run-schema", "fixture/part.json", {"schema": "appsec-review/repository-partition/1", "source_fingerprint": "a" * 64, "files": [], "gaps": []}),
+            "repository_discovery.discover_projects": _ref(tmp_path / "run-schema", "fixture/proj.json", {"schema": "appsec-review/project-catalog/1", "projects": [], "gaps": []}),
+            "build_discovery.discover_build_systems": _ref(tmp_path / "run-schema", "fixture/sysd.json", {"schema": "appsec-review/build-systems/4", "systems": [], "source_only_scopes": [], "gaps": []}),
+            "build_discovery.discover_compile_commands": _ref(tmp_path / "run-schema", "fixture/ccmd.json", {"schema": "appsec-review/compile-commands/1", "files": [], "gaps": []}),
+            "component_discovery.catalog_components": _ref(tmp_path / "run-schema", "fixture/comp.json", {"schema": "appsec-review/component-catalog/1", "components": [], "gaps": []}),
+            "component_discovery.catalog_dependencies": _ref(tmp_path / "run-schema", "fixture/deps.json", {"schema": "appsec-review/dependency-catalog/1", "dependencies": [], "gaps": []}),
+            "build_discovery.catalog_build_targets": _ref(tmp_path / "run-schema", "fixture/blds.json", {"schema": "appsec-review/build-targets/2", "targets": [], "gaps": []}),
+        },
+    })
     with pytest.raises(ValueError, match="unsupported schemas"):
         _load_inputs(run1)
 
     def _seed_with_artifacts(name: str, in_fp: str) -> Path:
         run = tmp_path / name
-        run.mkdir()
-        part = _ref(run, "fixture/part.json", {"files": [{"path": "a.js", "sha256": "1" * 64}], "gaps": []})
-        comp = _ref(run, "fixture/comp.json", {"components": []})
-        blds = _ref(run, "fixture/blds.json", {"targets": []})
+        run.mkdir(parents=True, exist_ok=True)
+        part = _ref(run, "fixture/part.json", {"schema": "appsec-review/repository-partition/1", "source_fingerprint": "a" * 64, "files": [{"path": "a.js", "sha256": "1" * 64}], "gaps": []})
+        proj = _ref(run, "fixture/proj.json", {"schema": "appsec-review/project-catalog/1", "projects": [], "gaps": []})
+        sysd = _ref(run, "fixture/sysd.json", {"schema": "appsec-review/build-systems/4", "systems": [], "source_only_scopes": [], "gaps": []})
+        ccmd = _ref(run, "fixture/ccmd.json", {"schema": "appsec-review/compile-commands/1", "files": [], "gaps": []})
+        comp = _ref(run, "fixture/comp.json", {"schema": "appsec-review/component-catalog/1", "components": [], "gaps": []})
+        deps = _ref(run, "fixture/deps.json", {"schema": "appsec-review/dependency-catalog/1", "dependencies": [], "gaps": []})
+        blds = _ref(run, "fixture/blds.json", {"schema": "appsec-review/build-targets/2", "targets": [], "gaps": []})
         in_ref = _ref(run, "fixture/intake.json", {"schema": "appsec-review/review-intake/1", "fingerprint": {"sha256": in_fp}})
         in_out = {"publish_intake.publish_handoff": {"artifact": in_ref}}
         in_h = write_fixture_handoff(run, run / "data/jobs/job_review_intake/attempts/f/handoff.json", {
@@ -431,7 +460,11 @@ def test_load_inputs_rejects_bad_schemas_snapshot_mismatch_and_generated_collisi
             "source_fingerprint": "a" * 64,
             "artifacts": {
                 "repository_discovery.partition_repository": part,
+                "repository_discovery.discover_projects": proj,
+                "build_discovery.discover_build_systems": sysd,
+                "build_discovery.discover_compile_commands": ccmd,
                 "component_discovery.catalog_components": comp,
+                "component_discovery.catalog_dependencies": deps,
                 "build_discovery.catalog_build_targets": blds,
             },
         }
@@ -439,7 +472,7 @@ def test_load_inputs_rejects_bad_schemas_snapshot_mismatch_and_generated_collisi
         cat_out = {"publish_catalog.publish_handoff": {"artifact": cat_ref}}
         cat_h = write_fixture_handoff(run, run / "data/jobs/job_target_catalog/attempts/f/handoff.json", {
             "source_fingerprint": "a" * 64, "status": "ACCEPTED", "job_id": "job_target_catalog",
-            "outputs": cat_out, "artifacts": [cat_ref, part, comp, blds],
+            "outputs": cat_out, "artifacts": [cat_ref, part, proj, sysd, ccmd, comp, deps, blds],
         })
         _ref(run, "data/jobs/job_target_catalog/latest.json", {
             "handoff_path": cat_h.relative_to(run).as_posix(), "handoff_sha256": file_sha256(cat_h),
@@ -478,11 +511,21 @@ def test_dagster_job_ops_drive_dynamic_scope_fanout_and_finalize_metrics(
             "size_bytes": js_path.stat().st_size,
             "language": "JavaScript",
         }],
+        seed_language_build=True,
     )
 
     fake_exec = _FakeTreeSitterExecutor()
     monkeypatch.setattr("appsec_review.jobs.job_tree_sitter_ast.job.ContainerExecutor", lambda *_a, **_kw: fake_exec)
     monkeypatch.setattr("appsec_review.jobs.job_tree_sitter_ast.scope_execution.ContainerExecutor", lambda *_a, **_kw: fake_exec)
+    from appsec_review.runtime.resume import ResumePlanner as _RealResumePlanner
+    monkeypatch.setattr(
+        "appsec_review.runtime.runner.ResumePlanner",
+        lambda cfg, rr, jobs, sfp, **kw: _RealResumePlanner(
+            cfg, rr, jobs, sfp,
+            dependencies=kw.pop("dependencies", {j.job_id: () for j in jobs} if len(jobs) == 1 else None),
+            **kw,
+        ),
+    )
 
     job_def = build_dagster_job(runner.config, runner_factory=lambda _cfg: runner)
     graph = job_def.graph

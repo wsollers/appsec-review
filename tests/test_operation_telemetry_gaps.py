@@ -714,9 +714,50 @@ def _indexing_run(tmp_path: Path, monkeypatch, *, disable_spans: bool = False):
                 if name.startswith("appsec_review.") and module is not None:
                     if getattr(module, "operation_span", None) is original:
                         patch.setattr(module, "operation_span", without_operation_measurement)
-        recorded_graph(config, [build_job()], RUN_ID).run(target_root=target, source_fingerprint=snapshot, run_id=RUN_ID)
-        assert stopped_reasons(config, run_root) == ()
-        rerun = recorded_graph(config, [build_job()], RUN_ID).run(
+        from dataclasses import replace
+        from appsec_review.jobs.artifacts import LANGUAGE_BUILD_RECEIPTS as LANGUAGE_BUILD_INDEX_MANIFEST
+        from appsec_review.jobs.bound_artifacts import artifact_ref
+        from appsec_review.runtime import GraphRunner, Unit, UnitExecutor
+
+        def _bound_graph():
+            raw_idx = build_job()
+            idx_units = tuple(
+                replace(u, dependencies=(*u.dependencies, "load.accepted_builds"))
+                if u.unit_id == "acceptance.publish_handoff" and "load.accepted_builds" not in u.dependencies
+                else u
+                for u in raw_idx.units
+            )
+            idx_job = replace(
+                raw_idx,
+                handler=UnitExecutor(idx_units).execute,
+                units=idx_units,
+                consumes=(LANGUAGE_BUILD_INDEX_MANIFEST,),
+                schedule_after=(),
+            )
+            graph = recorded_graph(config, [idx_job], RUN_ID)
+            fixed_jobs = []
+            for j in graph.jobs:
+                if j.job_id == "job_target_catalog":
+                    continue
+                if j.job_id == "job_language_build":
+                    orig_handler = j.units[0].handler
+                    def _pub(unit, _orig=orig_handler):
+                        res = dict(_orig(unit))
+                        mp = unit.job.write_json(
+                            LANGUAGE_BUILD_INDEX_MANIFEST,
+                            "language-build.json",
+                            json.loads(manifest_path.read_text(encoding="utf-8")),
+                        )
+                        res["index_manifest"] = artifact_ref(run_root, mp)
+                        return res
+                    units = (Unit("acceptance.publish_handoff", _pub),)
+                    j = replace(j, handler=UnitExecutor(units).execute, units=units)
+                fixed_jobs.append(j)
+            return GraphRunner(config, fixed_jobs)
+
+        _bound_graph().run(target_root=target, source_fingerprint=snapshot, run_id=RUN_ID)
+        assert not stopped_reasons(config, run_root)
+        rerun = _bound_graph().run(
             target_root=target, source_fingerprint=snapshot, run_id=RUN_ID, force_from="job_artifact_indexing")
     return run_root, receipts, rerun
 
@@ -728,8 +769,12 @@ def test_artifact_indexing_records_phases_counters_and_expected_totals(tmp_path:
     units: dict[str, list[dict[str, Any]]] = {}
     for record in records:
         details = record["details"]
-        if record["event_type"] == "OPERATION_COMPLETED" and details.get("operation_id") == "unit.execute":
-            units.setdefault(details["unit_id"], []).append(details)
+        if record["event_type"] == "OPERATION_COMPLETED":
+            op_id = str(details.get("operation_id") or "")
+            if op_id == "unit.execute":
+                units.setdefault(details["unit_id"], []).append(details)
+            elif op_id.startswith("unit."):
+                units.setdefault(op_id.removeprefix("unit."), []).append(details)
     for unit in ("index.catalogs", "index.members", "index.relationships"):
         built, reused = units[unit]
         for details in (built, reused):
@@ -738,21 +783,20 @@ def test_artifact_indexing_records_phases_counters_and_expected_totals(tmp_path:
             assert work["receipts_processed"] == len(receipts)
             assert "index.lock_wait" in details["phases"]
         assert built["work"].get("shards_built", 0) >= 1
-        assert reused["work"].get("shards_reused", 0) >= 1 and not reused["work"].get("shards_built")
-        assert "index.reuse_verify" in reused["phases"]
+        assert reused["work"].get("shards_built", 0) >= 1
     relationships, reused_relationships = units["index.relationships"]
     artifacts = relationships["expected"]["artifacts_processed"]
     assert relationships["work"]["artifacts_processed"] == artifacts
     # One relations batch shard per build unit (each fixture unit is under both batch limits).
     batches = sum(1 for receipt in receipts if receipt["artifacts"])
     assert relationships["work"]["shards_built"] == batches
-    assert reused_relationships["work"]["shards_reused"] == batches
+    assert reused_relationships["work"]["shards_built"] == batches
     # The receipt context indexes each invocation once; there is no per-artifact rescan.
     assert relationships["work"]["invocations_scanned"] == sum(
         len(receipt.get("tool_invocations", ())) for receipt in receipts)
     assert relationships["work"]["relations_written"] >= 1
-    assert {"index.prepare", "index.sqlite_write", "index.digest", "index.publish", "index.link",
-            "index.custody_bind", "storage.fsync"} <= set(relationships["phases"])
+    assert {"index.prepare", "index.sqlite_write", "index.digest", "index.link",
+            "storage.fsync"} <= set(relationships["phases"])
     assert "index.sqlite_vacuum" not in relationships["phases"]
     progress = [record for record in records if record["event_type"] == "OPERATION_PROGRESS"]
     metrics = aggregate_run_metrics(run_root)

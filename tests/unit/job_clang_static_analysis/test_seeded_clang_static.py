@@ -1,6 +1,8 @@
 """Seeded Clang-Tidy and Clang Static Analyzer (docs/architecture/seeded-neighborhoods.md 5-8)."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import json
 import hashlib
 from copy import deepcopy
@@ -25,12 +27,12 @@ def _unit(staged, *, seeded_settings=sc.SEEDED):
 
 def _hood(staged, executor=None):
     """The neighborhood the seeded IR job publishes for the same project (the real handler, recorded IR)."""
-    from appsec_review.jobs.job_cpp_compiled_analysis import build_job
+    from appsec_review.jobs.job_cpp_compiled_analysis import build_job, job as cpp_job
 
     import shutil
     ir_executor = executor or sc.FixtureExecutor(staged.run_root)
     unit = staged.unit("ir.projects", {"catalog.projects": {"projects": {sc.CASE: staged.cataloged}}})
-    attempt_case = staged.run_root / "data" / "cpp" / "attempts" / unit.job.attempt_id / "projects" / sc.CASE
+    attempt_case = cpp_job._case_root(unit, sc.CASE)
     shutil.copytree(staged.case_root, attempt_case, dirs_exist_ok=True)
     ir = next(item for item in build_job(executor_factory=lambda _u: ir_executor).units
               if item.unit_id == "ir.projects").handler(unit)
@@ -401,6 +403,7 @@ def test_whole_program_mode_is_unchanged_by_the_seeded_hooks(tmp_path: Path) -> 
 
 def test_project_of_excludes_non_cpp_and_uncompiled_sources_while_retaining_headers(tmp_path: Path) -> None:
     from dataclasses import replace
+    from types import SimpleNamespace
     from appsec_review.jobs import cpp_seeded
 
     staged = sc.stage(tmp_path)
@@ -429,7 +432,6 @@ def test_host_side_batching_partial_timeout_salvage_and_outcomes_dedup(
     monkeypatch, tmp_path: Path
 ) -> None:
     import appsec_review.jobs.job_clang_static_analysis.job as csa_job
-    from appsec_review.runtime.handoff import build_outcomes
 
     monkeypatch.setattr(csa_job, "MAX_UNITS_PER_BATCH", 5)
     staged = sc.stage(tmp_path)
@@ -452,7 +454,7 @@ def test_host_side_batching_partial_timeout_salvage_and_outcomes_dedup(
                     doc = json.loads(doc_path.read_text(encoding="utf-8"))
                     doc["units"] = doc["units"][:1]
                     doc_path.write_text(json.dumps(doc), encoding="utf-8")
-                    from dataclasses import replace
+                    from types import SimpleNamespace
                     return replace(result, exit_code=124, timed_out=True)
             return result
 
@@ -496,38 +498,28 @@ def test_host_side_batching_partial_timeout_salvage_and_outcomes_dedup(
     summary = json.loads((staged.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
     assert summary["gaps"] == analyzed["gaps"]
 
-    from appsec_review.storage import canonical_json
-    for u_id, res in (
-        ("load.accepted_cpp", loaded),
-        ("analyze.scopes", analyzed),
-        ("acceptance.publish_handoff", published),
-    ):
-        step_name, task_name = u_id.split(".")
-        t_dir = staged.run_root / "data" / "jobs" / csa_job.JOB_ID / "attempts" / "attempt_0001" / "steps" / step_name / "tasks" / task_name
-        t_dir.mkdir(parents=True, exist_ok=True)
-        res_path = t_dir / "result.json"
-        res_path.write_bytes(canonical_json(res))
-        (t_dir / "status.json").write_bytes(
-            canonical_json(
-                {
-                    "unit_id": u_id,
-                    "step_id": step_name,
-                    "task_id": task_name,
-                    "status": "SUCCEEDED",
-                    "result_sha256": sc.file_sha256(res_path),
-                }
-            )
-        )
-    outcomes = build_outcomes(
-        staged.run_root,
-        run_id="run",
-        job_id=csa_job.JOB_ID,
-        attempt_id="attempt_0001",
-        target_snapshot=sc.SNAPSHOT,
-        unit_ids=("load.accepted_cpp", "analyze.scopes", "acceptance.publish_handoff"),
+    from types import SimpleNamespace
+    from appsec_review.runtime import Unit, UnitExecutor
+    from appsec_review.runtime.artifacts import GapStreamWriter, unit_step_dir
+    attempt_dir = staged.run_root / "jobs" / csa_job.JOB_ID / "default" / "attempt_0001"
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    gap_writer = GapStreamWriter(attempt_dir / "gaps.jsonl", job_id=csa_job.JOB_ID)
+    exec_job = SimpleNamespace(
+        **vars(pub_unit.job),
+        attempt_root=attempt_dir,
+        record_gap=lambda item, *, unit_id="job.execute", **kw: gap_writer.write(item, unit_id=unit_id, code=kw.get("code")),
     )
-    assert outcomes["coverage"]["disposition"] == "partial"
-    assert len(outcomes["gaps"]) == len(analyzed["gaps"])
+    exec_units = (
+        Unit("load.accepted_cpp", lambda _u: loaded),
+        Unit("analyze.scopes", lambda _u: analyzed, ("load.accepted_cpp",)),
+        Unit("acceptance.publish_handoff", lambda _u: published, ("load.accepted_cpp", "analyze.scopes")),
+    )
+    summary_res = UnitExecutor(exec_units).execute(exec_job)
+    gap_writer.close()
+    assert summary_res["status"] == "COMPLETED_WITH_GAPS"
+    assert unit_step_dir(attempt_dir, "acceptance.publish_handoff").joinpath("result.json").is_file()
+    recorded_gaps = (attempt_dir / "gaps.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(recorded_gaps) == len(analyzed["gaps"])
 
 
 def test_container_mode_stages_updated_wrapper_into_scratch_and_cleans_up(

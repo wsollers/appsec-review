@@ -20,17 +20,31 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import tomllib
 from typing import Any
 
 from appsec_review.config.target_acquisition import parse_target_acquisition
 from appsec_review.interchange import path_gap_records
+from appsec_review.jobs.artifacts import (
+    Artifact,
+    TARGET_ACQUISITION,
+    TARGET_ACQUISITION_PLAN,
+    TARGET_ACQUISITION_RESULT,
+    TARGET_ACQUISITION_SYSTEM_MANIFEST,
+)
 from appsec_review.jobs.cataloging import write_json
-from appsec_review.jobs.job_target_acquisition.datasets import CONTRACT, DATASETS
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import atomic_bytes, file_sha256
 
 
 JOB_ID = "job_target_acquisition"
+PRODUCES = (
+    TARGET_ACQUISITION,
+    TARGET_ACQUISITION_PLAN,
+    TARGET_ACQUISITION_RESULT,
+    TARGET_ACQUISITION_SYSTEM_MANIFEST,
+)
+CONSUMES = ()
 SCHEMA = "appsec-review/target-acquisition-job/2"
 PLAN_NAME = "target-acquisition-plan.json"
 RESULT_NAME = "target-acquisition-result.json"
@@ -71,17 +85,39 @@ def requested_system(environ: Mapping[str, str] | None = None) -> str | None:
     return value
 
 
-def _identity(unit: UnitContext, path: Path, document: Mapping[str, Any]) -> dict[str, Any]:
-    identity = write_json(path, document)
-    identity["path"] = path.relative_to(unit.job.run_root).as_posix()
-    return identity
+def _identity(unit: UnitContext, artifact: Artifact, name: str,
+              document: Mapping[str, Any]) -> tuple[Path, dict[str, Any]]:
+    if hasattr(unit.job, "write_json"):
+        path = unit.job.write_json(artifact, name, document)
+    else:
+        path = Path(unit.job.attempt_root) / "out" / artifact.name / name
+        write_json(path, document)
+    return path, {
+        "path": path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+        "sha256": file_sha256(path),
+        "size_bytes": path.stat().st_size,
+    }
 
 
 def _settings(unit: UnitContext):
+    import json
+    run_root = Path(unit.job.run_root)
+    expected_sha = getattr(unit.job, "resolved_config_sha256", None) or None
+    manifest_path = run_root / "data/configuration/manifest.json"
+    resolved_path = run_root / "data/configuration/resolved.json"
+    if manifest_path.is_file() and resolved_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(manifest, Mapping) and manifest.get("schema") == "appsec-review/run-configuration/3":
+            resolved_sha = str(manifest.get("resolved_sha256") or "")
+            target_sha = expected_sha or resolved_sha
+            if resolved_sha and resolved_sha == target_sha and file_sha256(resolved_path) == resolved_sha:
+                document = json.loads(resolved_path.read_text(encoding="utf-8"))
+                settings = parse_target_acquisition(document.get("target_acquisition"), unit.job.repository_root)
+                return settings, {"path": resolved_path.relative_to(run_root).as_posix(), "sha256": resolved_sha}
     from appsec_review.runtime.configuration import configuration_snapshot
-    snapshot = configuration_snapshot(unit.job.run_root, unit.job.resolved_config_sha256)
+    snapshot = configuration_snapshot(run_root, expected_sha)
     settings = parse_target_acquisition(snapshot.document.get("target_acquisition"), unit.job.repository_root)
-    return settings, {"path": (snapshot.directory / "resolved.json").relative_to(unit.job.run_root).as_posix(),
+    return settings, {"path": (snapshot.directory / "resolved.json").relative_to(run_root).as_posix(),
                       "sha256": snapshot.sha256}
 
 
@@ -105,7 +141,7 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
                 "target_path": f"{settings.targets_dir}/{system_id}",
                 "max_parallel_components": min(settings.max_parallel_components, len(system.components)),
             })
-        identity = _identity(unit, unit.unit_root / PLAN_NAME, document)
+        _, identity = _identity(unit, TARGET_ACQUISITION_PLAN, PLAN_NAME, document)
         return {"schema": SCHEMA, "artifact": identity, "requested": document["requested"],
                 "system_id": system_id}
 
@@ -113,8 +149,9 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
         plan = unit.output("selection.resolve_system")
         if not plan["requested"]:
             document = {"schema": SCHEMA, "status": "NOT_REQUESTED", "plan": plan["artifact"]}
+            _, identity = _identity(unit, TARGET_ACQUISITION_RESULT, RESULT_NAME, document)
             return {"schema": SCHEMA, "status": "NOT_REQUESTED", "terminal_status": "NOT_APPLICABLE",
-                    "artifact": _identity(unit, unit.unit_root / RESULT_NAME, document), "gaps": []}
+                    "artifact": identity, "gaps": []}
         from appsec_review.target_acquisition.acquire import acquire_system, system_paths
         settings, _configuration = _settings(unit)
         system = settings.system(plan["system_id"])
@@ -134,19 +171,29 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
                     "verification": result.get("verification"), "completed_at": result.get("completed_at"),
                     "components": components, "acquisition_gaps": result.get("gaps", []), "gaps": gaps,
                     "error": result.get("error")}
-        identity = _identity(unit, unit.unit_root / RESULT_NAME, document)
+        result_path, identity = _identity(unit, TARGET_ACQUISITION_RESULT, RESULT_NAME, document)
         manifest_identity = None
         _system_root, records = system_paths(unit.job.repository_root, settings, system.system_id)
         manifest_path = records / "manifest.json"
         if result.get("manifest") and manifest_path.is_file():
-            copy = unit.unit_root / MANIFEST_NAME
             data = manifest_path.read_bytes()
             if hashlib.sha256(data).hexdigest() != result.get("manifest_sha256"):
                 raise RuntimeError("the system manifest changed while it was being recorded")
-            copy.write_bytes(data)
-            manifest_identity = {"name": MANIFEST_NAME, "sha256": result["manifest_sha256"],
-                                 "path": copy.relative_to(unit.job.run_root).as_posix()}
+            if hasattr(unit.job, "write_bytes"):
+                copy = unit.job.write_bytes(TARGET_ACQUISITION_SYSTEM_MANIFEST, MANIFEST_NAME, data)
+            else:
+                copy = Path(unit.job.attempt_root) / "out" / TARGET_ACQUISITION_SYSTEM_MANIFEST.name / MANIFEST_NAME
+                atomic_bytes(copy, data)
+            manifest_identity = {
+                "name": MANIFEST_NAME,
+                "sha256": result["manifest_sha256"],
+                "size_bytes": len(data),
+                "path": copy.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+            }
         if result["status"] not in {"COMPLETE", "PARTIAL"}:
+            if hasattr(unit.job, "record_gap"):
+                for gap in gaps:
+                    unit.job.record_gap(gap, unit_id=unit.unit_id)
             unit.job.events.write("TARGET_ACQUISITION_FAILED", unit_id=unit.unit_id, system_id=system.system_id,
                                   status=result["status"], record=identity["path"])
             failures = [f"{component_id}: {value.get('status')}: {value.get('error')}"
@@ -154,7 +201,7 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
             raise TargetAcquisitionFailed("\n".join([
                 f"target acquisition of system {system.system_id} is {result['status']}: "
                 f"{result.get('error') or 'no component is available'}", *failures,
-                f"acquisition record: {unit.unit_root / RESULT_NAME}"]))
+                f"acquisition record: {result_path}"]))
         verified = sum(1 for value in result.get("components", {}).values() if value.get("action") == "verified")
         unit.job.events.write("TARGET_ACQUISITION_COMPLETED", unit_id=unit.unit_id, system_id=system.system_id,
                               status=result["status"], gap_count=len(gaps),
@@ -171,7 +218,7 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
         document = {key: acquired.get(key) for key in (
             "schema", "status", "artifact", "manifest", "system_id", "acquisition_id", "tree_sha256",
             "target_path", "components", "gaps")}
-        identity = _identity(unit, unit.unit_root / HANDOFF_NAME, document)
+        _, identity = _identity(unit, TARGET_ACQUISITION, HANDOFF_NAME, document)
         # Gap records stay on the unit that observed them; publication adds none.
         return {**document, "artifact": identity, "result": acquired["artifact"], "gaps": [],
                 "terminal_status": "SUCCEEDED"}
@@ -183,6 +230,8 @@ def build_job(*, environ: Mapping[str, str] | None = None, fetcher_factory=None)
     )
     return Job(
         JOB_ID, "target_acquisition", UnitExecutor(units).execute,
-        input_validators=(_validate,), schema_identity=SCHEMA, units=units, datasets=DATASETS,
-        contract=CONTRACT, always_execute=True, propagate_handoff=False, strict_gaps=True,
+        input_validators=(_validate,), schema_identity=SCHEMA, units=units,
+        produces=PRODUCES, consumes=CONSUMES, schedule_after=("job_image_pin_verification",),
+        dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.NONE,
+        always_execute=True, propagate_handoff=False, strict_gaps=True,
     )

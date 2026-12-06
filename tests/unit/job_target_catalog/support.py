@@ -30,7 +30,7 @@ def context(tmp_path: Path, unit_id: str, outputs=None):
     calls = []
     job = SimpleNamespace(
         run_root=root, target_root=target,
-        attempt_root=root / "data/jobs/job_target_catalog/attempts/attempt_0001",
+        attempt_root=root / "jobs/job_target_catalog/default/attempt_0001",
         run_id="fixture-run", attempt_id="attempt_0001", source_fingerprint="fixture-snapshot",
         config=SimpleNamespace(job_id="job_target_catalog", inventory_max_file_bytes=128, exclusions=None,
                                typed_settings=TargetDocumentSettings(

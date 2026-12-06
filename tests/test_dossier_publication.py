@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.indexing.inventory import Claim, FileClaims
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.completion_contracts import (
     DOSSIER_PUBLICATION_HANDOFF_SCHEMA, REMEDIATION_PLANNING_HANDOFF_SCHEMA, REMEDIATION_PLANNING_SCHEMA,
@@ -16,8 +15,7 @@ from appsec_review.jobs.completion_contracts import (
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_dossier_publication import JOB_ID, build_job
 from appsec_review.jobs.job_dossier_publication import inputs
-from appsec_review.jobs.job_dossier_publication.datasets import CONSUMES, DATASETS
-from appsec_review.jobs.job_dossier_publication.job import TOPOLOGY, verify_publication
+from appsec_review.jobs.job_dossier_publication.job import CONSUMES, PRODUCES, TOPOLOGY, verify_publication
 from appsec_review.observability import EventLog
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext, UnitContext
@@ -86,13 +84,14 @@ def seeded(tmp_path, monkeypatch):
 
 
 def context(fixture, name="a", **overrides):
-    config = SimpleNamespace(settings=settings(**{"render_pdf": False, **overrides}).identity(), steps=TOPOLOGY,
+    config = SimpleNamespace(job_id=JOB_ID, settings=settings(**{"render_pdf": False, **overrides}).identity(), steps=TOPOLOGY,
                              step=lambda key: SimpleNamespace(tasks=TOPOLOGY[key]))
-    attempt = fixture.root / "data" / "jobs" / JOB_ID / "attempts" / name
+    attempt = fixture.root / "jobs" / JOB_ID / "default" / f"attempt_{name}"
     attempt.mkdir(parents=True, exist_ok=True)
-    return JobContext(run_id=fixture.root.name, attempt_id=name, trigger="test", repository_root=ROOT,
+    return JobContext(run_id=fixture.root.name, attempt_id=f"attempt_{name}", trigger="test", repository_root=ROOT,
                       run_root=fixture.root, attempt_root=attempt, metadata_root=attempt,
-                      orchestration={}, config=config, events=EventLog(attempt / "events.jsonl"))
+                      orchestration={}, config=config, events=EventLog(attempt / "events.jsonl"),
+                      produces=PRODUCES, consumes=CONSUMES)
 
 
 def job(fixture, **kwargs):
@@ -285,14 +284,14 @@ def test_publication_verifier_detects_tamper_bad_counts_and_pdf_claims(seeded):
 
 def test_datasets_claim_all_outputs_as_protected_and_no_gate_dependency(seeded):
     _publication, summary = output_summary(seeded, job(seeded).execute(context(seeded)))
-    declarations = FileClaims([Claim(JOB_ID, item.step, item.output_kind, item) for item in DATASETS])
-    assert "job_final_publication_gate" not in CONSUMES
-    assert all(item.disposition == "protected" and item.sensitivity == "sensitive" for item in DATASETS)
-    attempt = seeded.root / "data" / "jobs" / JOB_ID / "attempts" / "a"
-    for path in attempt.rglob("*"):
-        if path.is_file() and path.name not in {"status.json", "result.json", "events.jsonl"}:
-            owner = declarations.file(path.relative_to(seeded.root).as_posix())
-            assert owner is not None, path
+    assert "job_final_publication_gate" not in {item.job for item in CONSUMES}
+    declared_names = {item.name for item in PRODUCES}
+    assert declared_names == {"dossier_publications"}
+    attempt = seeded.root / "jobs" / JOB_ID / "default" / "attempt_a"
+    out_root = attempt / "out"
+    assert out_root.is_dir()
+    for child in out_root.iterdir():
+        assert child.name in declared_names, child
     assert all(item["files"]["receipt"] for item in summary["items"])
 
 

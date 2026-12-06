@@ -4,21 +4,26 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_build_iteration", "job_code_graph_index", "job_codeql_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly", "job_security_tagging", "job_target_catalog"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Operating review-data indexing
 
 `job_review_data_indexing` precedes `job_review_package_assembly` in both the direct review graph
 (`appsec-review start`) and the Dagster `wave1_review` graph. It follows `job_code_graph_index`,
 `job_security_tagging` and the default-enabled OWASP assessment when those jobs are enabled on either
-surface. It accounts for declared publications of eligible producers, restores verified shards a manifest rewrite dropped, publishes cross-domain links
-and the stage-1 precomputed query sets, and publishes the dataset inventory as an indexed dataset.
+surface. It accounts for declared `Job.produces` `Artifact` publications of eligible producers,
+restores verified shards a manifest rewrite dropped, publishes cross-domain links and the stage-1
+precomputed query sets, publishes the dataset inventory as an indexed dataset, and writes the
+consolidated `INDEX_MANIFEST` (`index_manifest`, `appsec-review/retrieval-manifest/2`) at
+`jobs/job_review_data_indexing/default/current/out/index_manifest/index-manifest.json`.
 The design is in [`indexing-and-query-reuse.md`](../architecture/indexing-and-query-reuse.md).
 
-The job reads only the accepted retrieval manifest, accepted handoffs, the run-owned resolved
-configuration and hash-verified run-owned artifacts. It never parses raw scanner output, LLVM IR
+The job reads only completed `jobs/<job_id>/<instance>/current/` instances (`status.json`
+`appsec-review/instance-status/1` and `out/<artifact_name>/`), the retrieval manifest, the
+run-owned resolved configuration (`runs/<run_id>/run.json`, `appsec-review/run-metadata/1`), and
+hash-verified run-owned artifacts. It never parses raw scanner output, LLVM IR
 or a CPG, never runs target code, and never adds a search service. MCP reads only the accepted
-immutable shards it publishes.
+immutable shards referenced by `INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`).
 
 `job_target_catalog.retrieval_indexes.build_target_documents` runs earlier in both graphs. It
 consumes the catalog's hash-pinned file inventory and publishes the `documents` shard into the
@@ -141,159 +146,91 @@ identify the audit scope and the omitted scratch assurance. Supplied platform pa
 in both modes. See [performance and assurance](performance-assurance.md) for custody, release IDs,
 package validation and rollback.
 
-Each registered job declares its outputs in `src/appsec_review/jobs/<job>/datasets.py`
-(`DatasetDeclaration`, attached to `Job.datasets`). The audit enumerates the registry and the
-run-owned resolved configuration, scans the run-owned `data/` tree (bounded by `max_run_files`),
-re-hashes every handoff artifact, and summarises every accepted shard
-(row counts are recomputed, not trusted). It emits one row per dataset with its disposition
-(`indexed`, `artifact_only`, `protected`, `unavailable`), query route, exception reason, producer
-attempt, shard or artifact references and coverage state.
-Files the job runtime writes for every job are claimed as runtime receipts: attempt claims, status,
-results, handoffs, `published.json` commit markers and logs, per-task receipts and
-`checkpoint.json` reuse records, and the `inputs/retrieval-manifest.json` that
-`JobRunner` pins into an attempt inheriting more than one upstream index lineage.
-The runtime also explicitly owns `data/recovery/current.json`, `admission.lock`, `successor.json`
-and the JSON records directly under `releases/`, `workers/`, `dispatches/` and `repairs/`.
-Recovery records are protected operational metadata, not target evidence or permission to reuse
-work. Other filenames and nested directories in the recovery tree remain undeclared.
-The run-level `data/publication.lock` is an operational receipt alongside `data/resume.lock`.
+Each registered job declares its typed Python `Artifact` contracts on `Job.produces` and
+`Job.consumes` in [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
+(`ARTIFACTS_BY_JOB`). Each completed job instance promotes an immutable directory
+`jobs/<job_id>/<instance>/attempt_<NNNN>/` (`appsec-review/immutable-directory/1`, sealed read-only
+`0555`/`0444`) via an atomic `current` symlink carrying `current/status.json`
+(`appsec-review/instance-status/1`), `current/gaps.jsonl`, and `current/out/<artifact_name>/`.
+Directory-clump `Artifact` declarations (`kind="dir"`)—including `CODEQL_DATABASE`
+(`codeql_database`, `appsec-review/codeql-database-dir/1`), `BUILD_WORKSPACES`
+(`build_workspaces`), and `SANITIZER_BUILD_WORKSPACES` (`sanitizer_build_workspaces`)—are
+accounted as sealed directory artifacts without per-file directory-manifest hashing or artificial
+file, unit, or artifact-count truncation caps, while
+indexed SQLite outputs such as `SANITIZER_BUILD_INDEX` (`sanitizer_build_index`,
+`appsec-review/retrieval-index/2`) and the consolidated `INDEX_MANIFEST` (`index_manifest`,
+`appsec-review/retrieval-manifest/2`) are summarized directly from `current/out/`.
+The audit enumerates the 51-job registry and the run-owned resolved configuration, inspects
+completed `jobs/<job_id>/<instance>/current/` instances and any retained run-owned `data/` paths
+(bounded by `max_run_files`), verifies declared artifacts, and summarizes every accepted shard
+(row counts are recomputed, not trusted). It emits one row per `Artifact` dataset
+(`appsec-review/dataset-inventory/1`) with its disposition (`indexed`, `artifact_only`,
+`protected`, `unavailable`), query route, exception reason, producer attempt, shard or artifact
+references and coverage state (`appsec-review/dataset-audit/1`).
 
-File ownership and publication requirements have separate scopes. File ownership includes every
+File ownership and publication requirements have separate scopes. File ownership covers every
 registered job present in the run-bound configuration, including downstream and disabled jobs.
-Only enabled producers in the indexing stage participate in required-output checks, accepted
-handoff reconciliation and coverage rows. A resume can therefore retain downstream receipts,
-document ledgers and inference artifacts without either treating them as stray files or accepting
-them as current evidence. Unknown jobs and files outside a declared pattern still fail the audit.
+Only enabled upstream producers in the indexing stage participate in required-output checks,
+completed-instance reconciliation and coverage rows. Topological `--restart-from-job` recovery
+unlinks downstream `current` symlinks while preserving historical `attempt_<NNNN>` directories on
+disk for forensics without accepting unpromoted attempts as current evidence. Unknown jobs and
+files outside a declared `Artifact` pattern still fail the audit.
 
 `job_build_iteration` is an internal child transaction, not an unconditional graph producer.
-Its dataset contract owns the bounded controller/lease records under `data/build/iterations/`,
-workspace custody records, and immutable iteration/workspace artifacts. Strict inventory accounts
-for actual internal attempts (including failed attempts) using their pinned contracts, without
-requiring an internal handoff or emitting missing-output coverage rows when no iteration ran.
-The accepted language-build publication remains the review input. Managed inventory accounts
-only for artifacts in authenticated accepted publications, including any referenced internal
-records; it does not claim to inspect unreferenced internal attempts or scratch.
+Its `Artifact` contract owns the bounded controller/lease records, workspace custody records, and
+immutable iteration/workspace outputs. Strict inventory accounts for actual internal attempts
+(including failed attempts) without requiring an internal completion when no iteration ran.
+The completed `job_language_build` instance (`BUILD_WORKSPACES`, `LANGUAGE_BUILD_RECEIPTS`,
+`BUILD_ACTIONS`) remains the review input. Managed inventory accounts only for artifacts in
+authenticated accepted publications, including any referenced internal records; it does not claim
+to inspect unreferenced internal attempts or scratch.
 Internal and maintenance eligibility is projected from `Job.contract.dispatch`, not an
 indexing-specific exception or inference from `always_execute`/`propagate_handoff`. Readiness gates
 can share those flags and remain graph producers. Feed snapshots are external accepted inputs;
-maintenance does not need to publish a handoff in every review run.
+maintenance does not need to publish a completed instance in every review run.
 
-Every new attempt's `claim.json` pins a hash-checked `dataset_contract` containing its output
-declarations, step topology and typed input/dispatch contract (`attempt-datasets/3`). Files under that attempt are matched against the pinned contract,
-not a later implementation's declarations. Successful handoffs also hash-pin `claim.json` as an
-artifact, so later alteration invalidates accepted-artifact verification and resume reuse.
-Older attempts without this field use the current
-registered declarations and are explicitly labeled `current_declarations_legacy_attempt`; their
-claims are not rewritten. A missing claim is a provenance warning; a malformed, mismatched or
-hash-invalid claim is an audit violation.
-
-The producer-consumer matrix now distinguishes `available`, `supplied` and observed `read`
-identities. `cited` remains unknown: framework reads do not attest model reasoning. Historical
-receipts without reader observations remain unknown rather than being retroactively marked read.
-The complete registered/configured matrix includes all 48 jobs, including CBMC and disabled graph jobs,
-maintenance and internal transactions; only eligible producers enter the publication-stage audit.
+The producer-consumer matrix distinguishes `available`, `supplied` and observed `read`
+identities across all 51 registered jobs, including CBMC, disabled graph jobs, maintenance and
+internal transactions; `cited` remains unknown because framework reads do not attest model
+reasoning. Only eligible producers enter the publication-stage audit.
 See [job input contracts](../architecture/job-input-contracts.md) for missing/partial policies.
 
 The report's `file_ownership` groups files by job, step, output kind and producing attempt.
 Each group records the count, bytes, deterministic path/size listing hash, bounded example paths,
-claim path/hash, contract basis and originating Dagster run ID. The unique producer key is the
-application run ID plus job ID plus attempt ID; the existing Dagster UUID identifies the graph
-invocation. No additional UUID is needed. Ownership is accounting metadata, never an accepted
-handoff or proof of successful coverage. Aggregate artifact rows do not attribute all historical
-files to the latest accepted attempt.
-
-Dagster node names identify lifecycle/task locations, not separate invocations. Shared publication
-allows the node name to differ between begin and task execution within the same identified Dagster
-run, while still requiring matching application run, job, attempt and all other orchestration fields.
-The immutable claim and shared receipt retain the original begin-node correlation; task receipts
-retain the actual executing node. Direct execution and uncorrelated contexts retain exact matching.
-
-Files outside attempt directories are explicitly `shared_or_run_scoped` with no inferred attempt
-or Dagster ID. Their content identity is separate from attempt provenance. For the migrated
-outputs below, immutable attempt receipts provide that provenance; legacy layouts cannot prove
-which invocation first created a file. Declared ownership does not manufacture that history,
-and the listing hash is not a content-integrity hash.
+and originating Dagster run ID when present. Ownership is accounting metadata, never proof of
+successful coverage, and aggregate artifact rows do not attribute historical unpromoted
+`attempt_<NNNN>` directories to `current`.
 
 ### Shared immutable objects and attempt receipts
 
-The supported producers/consumers include lead-triage model results, review-data indexing's derived
-link/product/inventory shards and checkpoints, document-issue ledgers, review cells and their
-judge/verifier checks, shared v3 packages, pinned guidance, and producer SQLite/OWASP indexes.
-New bytes live once
-per run at `data/shared/objects/<sha256>`; the SHA-256 covers the **exact file bytes**. JSON
-producers use sorted compact UTF-8 JSON with one trailing newline. SQLite objects retain their
-exact database bytes. Private objects are never shared between application runs. Public reference
-snapshots use the independently retained publication records described below.
+Every job instance writes into a private `jobs/<job_id>/<instance>/attempt_<NNNN>/` directory,
+fsyncs its outputs, seals files (`0444`) and directories (`0555`) read-only under
+`appsec-review/immutable-directory/1`, and atomically swings `jobs/<job_id>/<instance>/current`
+only after `status.json` (`appsec-review/instance-status/1`) is durable. Downstream consumers
+resolve upstream `Job.consumes` `Artifact` inputs exclusively through `current/out/<artifact_name>/`
+(`resolve_artifact_inputs` in `src/appsec_review/runtime/artifacts.py`); private outputs are never
+shared across application runs, and public reference snapshots use the independently retained
+feed publication records below.
 
-The shared byte reader checks bounded chunks, file stat/identity and hashes; it does not impose
-an aggregate metadata cap. Selected-source custody revalidation also depends on the number of
-locations and opens, with deduplication within a scope. These checks preserve integrity, not a
-measured real-run performance guarantee; no such cost measurement is claimed here.
-
-Each producing or consuming attempt writes
-`data/jobs/<job>/attempts/<attempt>/shared/<namespace>/<fingerprint>.json`.
-The `appsec-review/shared-receipt/1` receipt records the application run/job/attempt, original
-orchestration correlation (including the actual Dagster invocation when present), hash-pinned
-claim, computation identity, object and dependency hashes, and `computed` versus `reused`.
-Fresh computation is still `computed` when the physical bytes already exist. Objects themselves
-do not claim a first producer: separate computations may independently produce identical bytes.
-A reuse receipt references the original computed receipt, never a later invocation's identity.
-Job-level reuse without executing another attempt continues to use orchestration receipts; it
-does not relabel the original claim or invent an additional computation.
-
-`data/shared/requests/<namespace>/<fingerprint>/<producer-receipt-sha256>.json` is an immutable
-lookup entry, not accepted evidence. A fingerprint identifies inputs/configuration/rules and,
-for triage, model/guidance/prompt identity; it does **not** prove deterministic model output.
-Different results for the same fingerprint remain separate objects and producing receipts.
-Selection is lexical by producer-receipt hash among complete entries visible at lookup time.
-An attempt then pins its selection permanently; later writers cannot rebind it. Competing
-different publications to the same attempt slot fail instead of clobbering evidence.
-
-Publication uses a private fsynced file followed by an atomic no-replace hardlink. Matching bytes
-are reused; conflicts, missing referenced bytes, symlinks and noncanonical/escaping paths fail.
-Caught failures remove only their private temporary file. A retry can complete a receipt's
-missing lookup entry without deleting earlier evidence. A process killed before cleanup can
-leave a `.publish-*` or private build file: it is not a lookup result or accepted artifact and
-the audit fails closed on it; this change does not purge interrupted evidence automatically.
-The filesystem and run root remain application-owned, not an adversarial concurrent mutation
-boundary.
-
-The original three jobs declare their receipt paths in their pinned dataset contracts. New
-`attempt-datasets/2` contracts also pin the runtime's enumerated publication namespaces; `/1`
-contracts keep their original declarations. The runtime declares objects, lookup entries and
-immutable named-layout bindings. The inventory verifies shared-file hashes,
-receipt/claim identities, pinned declarations and producer references, in addition to ordinary
-ownership accounting. Handoff publication pins the full receipt/object/dependency closure.
-Resume and accepted-handoff readers reverify it; shared index manifests also bind the shard
-to its original producing receipt. A valid receipt from a failed attempt may provide a
-computation-cache result, but never satisfies required accepted output by itself.
-
-Verified old triage entries and derived checkpoints can be read in place with a new consumer
-receipt marked `unknown-original-producer`. Existing document ledgers remain readable through
-their original handoffs. Old claims, manifests, paths and bytes are never rewritten.
-
-Required existing paths remain usable: guidance is still at `data/guidance/<bundle-hash>/`,
-producer indexes at `data/indices/` or `data/indexes/owasp/`, packages at `data/review-packages/`,
-and cells at `data/jobs/job_inference_security_review/cells/`. New files in these layouts are
-hardlinks to exact-byte objects, not duplicated payloads or replaceable symlinks. A named-layout
-fingerprint selects **path plus byte hash**, while the separate `computation` metadata records
-the input/model/tool/guidance fingerprint. `data/shared/named/<namespace>/<path-hash>.json`
-immutably binds the path to its bytes; an incomplete new publication cannot be silently treated
-as a legacy cache hit. Existing duplicate legacy files are not rewritten to deduplicate them.
-Fresh package assembly, guidance composition and index building remain `computed` even when
-the output bytes match. Verification-only consumers write reuse references.
-
-The classification of the examined layouts is:
+JSON producers write sorted compact UTF-8 JSON with one trailing newline, SQLite shard builders
+write exact database bytes into `out/<artifact_name>/`, and directory-clump producers (`kind="dir"`)
+expose sealed directory trees directly without duplicating payloads into a secondary content-addressed
+object store. When a compatibility or shared-layout writer (`data/guidance/<bundle-hash>/`,
+`data/indices/`, `data/indexes/owasp/`, `data/review-packages/`, or review cells) records an
+`appsec-review/shared-receipt/1` receipt, it binds the application run/job/attempt, computation
+fingerprint, and exact byte digest (`computed` versus `reused`) without overwriting existing files.
+Competing different publications to the same destination fail closed rather than clobbering
+evidence.
 
 | Layout | Writer and consumer | Classification and guarantees |
 |---|---|---|
-| Inference v6 packages; lane/team ledgers and PoC seeds | `review/packages.py`; inference job's unit directories | **(a) Attempt-local**, unchanged; do not confuse these with shared v3 packages. |
+| Immutable job instance outputs (`jobs/<job_id>/<instance>/current/out/<artifact_name>/`) | `JobRunner` / `runtime/artifacts.py`; `resolve_artifact_inputs` | Read-only sealed (`0555`/`0444`) `attempt_<NNNN>` directories promoted via atomic `current` symlink with `status.json` (`appsec-review/instance-status/1`). |
+| Inference v6 packages; lane/team ledgers and PoC seeds | `review/packages.py`; inference job's unit directories | Attempt-local; do not confuse these with shared v3 packages. |
 | Review-team semaphore locks and cell-number reservations | `review/teams.py`; `review/cells.py` | Mutable coordination, not immutable evidence. Exclusive empty reservation directories prevent concurrent cell attempts from overwriting one another. |
-| Review cells and judge/verifier sidecars | `review/cells.py`, inference `teams.py`; reuse, `stages.verify_receipts`, reporting cell readers | **(b) Closed for new publications**: original producing claim/invocation, immutable numbered results/checks and per-attempt reuse receipts. Legacy origin remains explicitly unknown. |
-| Shared v3 packages | `review_packages.publish_review_packages`; `verify_review_packages`, document-issue analysis | **(b)**: immutable exact bytes, input validation, computed-versus-reused receipts. |
-| Guidance bundles | `guidance.compose.pin_bundle`; target-plan, project-build, post-build, dependency and PoC guidance helpers | **(b)**: no-overwrite publication before inference, model-sensitive identities where model metadata is stored, attempt receipts. |
-| Non-derived SQLite and OWASP indexes | `retrieval.index.IndexBuilder`, `owasp_workbench.indexes`; manifest publication/verification and `WorkbenchIndex` | **(b)**: private build adopted by hard link into the object store (see [index shard durability](#index-shard-durability)); no-replace publication retained; physical dedupe is not a cache hit; consumers pin the selected original receipt. |
-| Public reference snapshots | Feed `publish_snapshot`, NVD `_publish`; `verify_current`, NVD incremental/verification paths, cve-bin-tool NVD resolver, indexing feed pins/products, review references and scanner feed readers | **(b)** for new claimed publications: independent immutable producer records and per-attempt consumption receipts. Legacy/imported origin remains explicitly unknown. |
+| Review cells and judge/verifier sidecars | `review/cells.py`, inference `teams.py`; reuse, `stages.verify_receipts`, reporting cell readers | Immutable numbered results/checks and per-attempt reuse receipts. |
+| Shared v3 packages and guidance bundles | `review_packages.publish_review_packages`, `guidance.compose.pin_bundle` | No-overwrite publication before inference, exact byte validation, computed-versus-reused receipts. |
+| SQLite and OWASP indexes (`INDEX_MANIFEST`, `appsec-review/retrieval-manifest/2`) | `retrieval.index.IndexBuilder`, `owasp_workbench.indexes`; `job_review_data_indexing` | Atomic no-replace shard publication (see [index shard durability](#index-shard-durability)) consolidated into `jobs/job_review_data_indexing/default/current/out/index_manifest/index-manifest.json`. |
+| Public reference snapshots | Feed `publish_snapshot`, NVD `_publish`; `verify_current`, scanner feed readers | Independent immutable producer records under repository `data/` and per-attempt consumption receipts. |
 
 #### Index shard durability
 
@@ -301,11 +238,9 @@ Every `IndexBuilder` shard is written in a private temporary file beside its fin
 `journal_mode=OFF`, `synchronous=OFF`, an exclusive lock, one transaction and no `VACUUM`. Rows are
 inserted in sorted order and secondary indexes are created after the bulk inserts. That file is not
 evidence while it is being written, so the builder establishes durability and integrity once, at
-publication: one `fsync`, then one SHA-256 over the finished bytes. For a shard under
-`data/indices/` written by a claimed attempt, `adopt_private_file` then hard-links (not copies) the
-file into `data/shared/objects/<sha256>`, falling back to a copy only across filesystems. The named
-path is then linked atomically and without replacement. Custody registration is unchanged: the
-`index-shard` named binding, the attempt receipt and the request lookup entry. `build()` returns
+publication: one `fsync`, then one SHA-256 over the finished bytes, followed by atomic no-replace
+publication into the attempt's `out/<artifact_name>/` directory (or verified hard-link adoption when
+reusing identical shard bytes on the same filesystem). `build()` returns
 only after the shard is durable, hashed, linked and registered; publication is never deferred to a
 background task. Identical inputs produce byte-identical shards, so matching existing bytes are
 reused and a mismatching named path is a conflict. The builder records its digest in the
@@ -373,9 +308,11 @@ Violation codes: `undeclared_job`, `unknown_step`, `undeclared_shard`, `ambiguou
 Warnings (`unreferenced_index_files`, `upstream_not_run`, `attempt_provenance_unavailable`) do not block
 acceptance. A restored shard is recorded as a repair.
 
-When the audit fails, read `data/jobs/job_review_data_indexing/attempts/<attempt>/steps/audit/tasks/inventory/inventory.json`,
-fix the producer declaration or the producer, and resume the graph. Do not widen a declaration to
-silence an unknown output.
+When the audit fails, read
+`jobs/job_review_data_indexing/default/<attempt_id>/out/dataset_audit_report/` (or `current/out/dataset_audit_report/` when promoted),
+fix the `Job.produces` `Artifact` declaration in `src/appsec_review/jobs/artifacts.py` or the
+producer, and restart from the affected job (`--restart-from-job <job_id>`). Do not widen a
+declaration to silence an unknown output.
 `run_tree.unaccounted_count` is the total; the violation list contains at most 50 sampled
 unaccounted paths. Preserve failed attempts and accepted pointers rather than deleting files to
 make the audit pass. Before deploying an accounting change, reproduce the failure and replay the

@@ -10,14 +10,245 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.jobs.job_openvex_export import contracts as c, metrics
+from appsec_review.jobs.job_openvex_export import contracts as c, inputs, metrics
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
 from appsec_review.observability import PipelineLog, aggregate_run_metrics
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from tests.openvex_support import RELEASE, enabled_settings, example_bundle, make_verified_inputs
-from tests.unit.job_openvex_export.test_dependency_publication import (
-    accepted_dependency_export, publish_export,
+from tests.openvex_input_support import AcceptedInputDisk
+from tests.test_openvex_job_units import ExportUnits
+from appsec_review.jobs.job_dependency_intelligence.job import build_job as _dependency_job
+from appsec_review.jobs.job_dependency_intelligence.reachability import (
+    DependencyIntelligenceSettings as _DependencyIntelligenceSettings,
+    evaluate_sca_reachability as _evaluate_sca_reachability,
 )
+from appsec_review.jobs.job_openvex_export.dependencies import DEPENDENCY_JOB as _DEPENDENCY_JOB
+from appsec_review.runtime import UnitContext as _UnitContext
+
+
+def _dependency(disk, *, include_reachability=True, source_fingerprint=None, document=None, gaps=()):
+    advisory = {
+        "advisory_id": "CVE-2026-12345", "cve_ids": ["CVE-2026-12345"],
+        "package_name": "example", "package_version": "1.0", "purl": "pkg:pypi/example@1.0",
+        "ecosystem": "pypi", "severity": "high", "direct": True, "match_sources": ["accepted-osv"],
+        "affected_symbols": ["parse"], "affected_modules": ["example"], "reachability": "symbol_reachable",
+        "ffi_mechanisms": [], "call_sites": [{"path": "source.py", "line": 3, "symbol": "parse"}],
+        "dependency_ids": ["dep-1"],
+    }
+    unreachable = {**advisory, "advisory_id": "CVE-2026-12346", "cve_ids": ["CVE-2026-12346"],
+                   "reachability": "unreachable_in_target", "call_sites": []}
+    document = document if document is not None else {
+        "schema": "appsec-review/sca-reachability/1",
+        "source_fingerprint": source_fingerprint or disk.snapshot,
+        "configured_osv_mode": "index", "osv_matching_mode": "index",
+        "advisories": [advisory, unreachable],
+        "telemetry": {"advisories_matched": 2, "osv_matching_mode": "index",
+                      "symbol_reachable_count": 1, "ffi_boundary_matches": 0},
+    }
+    prefix = f"data/jobs/{_DEPENDENCY_JOB}/attempts/attempt_0001"
+    ref = disk.put(f"{prefix}/sca-reachability.json", document)
+    discovery = disk.put(f"{prefix}/native-discovery.json", {"candidates": []})
+    outputs = {
+        "inputs.load_accepted": {
+            "upstream_handoffs": {},
+            "unity_inventory_artifact": disk.put(f"{prefix}/unity.json", {"packages": []}),
+        },
+        "resolution.detect_dependencies": {"native_discovery": discovery},
+        "resolution.curate_components": {"artifact": disk.put(f"{prefix}/curation.json", {})},
+        "resolution.investigate_components": {
+            "native_discovery": discovery, "artifact": disk.put(f"{prefix}/metadata.json", {}),
+        },
+        "resolution.infer_repositories": {"dependencies": [
+            {"dependency_id": "dep-1", "name": "example", "version": "1.0", "purl": "pkg:pypi/example@1.0"},
+        ]},
+        "repositories.deduplicate": {"repositories": []},
+        "scorecards.fetch": {"records": [], "request_count": 0, "repository_count": 0, "cache_hit_count": 0},
+        "publication.publish_context": {
+            "index_identity": {}, "index_manifest": disk.manifest_ref, "gaps": list(gaps),
+            "telemetry": document["telemetry"],
+            **({"sca_reachability": ref} if include_reachability else {}),
+        },
+        "publication.publish_sbom": {},
+        "publication.native_advisory_lookup": {},
+    }
+    unit = next(u for u in _dependency_job().units if u.unit_id == "acceptance.publish_handoff")
+    step, task = unit.unit_id.split(".")
+    unit_root = disk.root / prefix / "steps" / step / "tasks" / task
+    unit_root.mkdir(parents=True, exist_ok=True)
+    ctx = _UnitContext(
+        SimpleNamespace(run_root=disk.root, source_fingerprint=disk.snapshot),
+        unit.unit_id, step, task, unit_root, outputs,
+    )
+    published = dict(unit.handler(ctx))
+    handoff = disk.handoff(_DEPENDENCY_JOB, {unit.unit_id: published})
+    handoff["attempt_id"] = "attempt_0001"
+    accepted = disk.publish(_DEPENDENCY_JOB, handoff)
+    return ref, accepted
+
+
+def _produced_reachability(disk, *, scenario="reachable"):
+    import hashlib
+    target = disk.root / "source-fixture"
+    target.mkdir()
+    native = scenario == "native"
+    source = b'import example\nexample.parse("input")\n'
+    if native:
+        source = b'import example from "example"; example.parse("input");\n'
+    path = target / ("main.js" if native else "main.py")
+    path.write_bytes(source)
+    dependencies = [{
+        "dependency_id": "dep-1", "name": "example", "version": "1.0",
+        "purl": "pkg:pypi/example@1.0", "ecosystem": "pypi", "direct": True,
+    }]
+    observation = {
+        "advisory": "CVE-2026-12345", "package": "example", "version": "1.0",
+        "purl": "pkg:pypi/example@1.0", "ecosystem": "pypi",
+        "affected_symbols": ["example.parse"], "affected_modules": ["example"],
+    }
+    if scenario in {"null", "null-version", "no-purl", "invalid-purl"}:
+        observation["purl"] = "not-a-package-url" if scenario == "invalid-purl" else None
+        if scenario == "null":
+            observation["ecosystem"] = None
+        if scenario == "null-version":
+            observation["version"] = None
+    elif scenario == "null-metadata":
+        observation.update(purl="pkg:pypi/example", ecosystem=None, version=None)
+    elif scenario == "ambiguous":
+        dependencies.append({
+            **dependencies[0], "dependency_id": "dep-2", "version": "2.0", "purl": "pkg:pypi/example@2.0",
+        })
+    observations = [] if scenario == "empty" else [observation]
+    if scenario == "mixed":
+        observations.append({**observation, "advisory": "CVE-2026-12346", "purl": None, "ecosystem": None})
+    return _evaluate_sca_reachability(
+        source_fingerprint=disk.snapshot, repository_root=ROOT, run_root=disk.root,
+        target_root=target, dependencies=dependencies,
+        scanner_advisories=observations,
+        partition_files=[{"path": path.name, "sha256": hashlib.sha256(source).hexdigest()}],
+        settings=_DependencyIntelligenceSettings(osv_version_matching="disabled"),
+    )
+
+
+def _patch_historical_immutable_pins(monkeypatch):
+    import appsec_review.runtime.artifacts as _rt_art
+    from appsec_review.indexing.store import _synthetic_handoff_from_instances
+    from appsec_review.jobs.accepted_review import accepted_handoff_binding
+    from appsec_review.runtime.artifacts import ATTEMPT_DIR_RE
+
+    orig = inputs._accepted_immutable
+
+    def _lookup_cand(run_root, job_id, cand):
+        st_path = cand / "status.json"
+        if not st_path.is_file():
+            return None
+        st_doc = json.loads(st_path.read_text(encoding="utf-8"))
+        saved = _rt_art.completed_instances
+        try:
+            _rt_art.completed_instances = lambda r, j: [("default", cand, st_doc)] if j == job_id else saved(r, j)
+            return _synthetic_handoff_from_instances(run_root, job_id)
+        finally:
+            _rt_art.completed_instances = saved
+
+    def _historical_aware(reader, job, pins, *, optional):
+        try:
+            return orig(reader, job, pins, optional=optional)
+        except c.ExportError as exc:
+            if pins is None or job not in pins or exc.reason != c.ExportFailureReason.INPUT_STALE:
+                raise
+            target_sha = pins[job]
+            inst_dir = reader.root / "jobs" / job / "default"
+            if inst_dir.is_dir():
+                for cand in sorted(inst_dir.iterdir()):
+                    if not cand.is_dir() or cand.is_symlink() or not ATTEMPT_DIR_RE.fullmatch(cand.name):
+                        continue
+                    bound = accepted_handoff_binding(
+                        reader.root,
+                        job,
+                        lookup=lambda r, j, _c=cand: _lookup_cand(r, j, _c),
+                    )
+                    if bound is not None and bound[1]["sha256"] == target_sha:
+                        aligned, ref_dict = bound
+                        ref = c.ArtifactRef(ref_dict["path"], ref_dict["sha256"])
+                        reader._accepted_refs[job] = ref
+                        reader.json(ref)
+                        for raw in aligned.handoff.get("artifacts", ()):
+                            reader.verify(c.SizedArtifactRef.from_mapping(raw))
+                        reader.verify(ref)
+                        return aligned
+            raise
+
+    monkeypatch.setattr(inputs, "_accepted_immutable", _historical_aware)
+
+
+def publish_export(disk, units, accepted=None):
+    from appsec_review.runtime.artifacts import ATTEMPT_DIR_RE, unseal_tree
+
+    if not ATTEMPT_DIR_RE.fullmatch(units.context.attempt_id):
+        fresh = ExportUnits(disk)
+        pins = {
+            inputs.GATE_JOB: disk.gate_job_ref["sha256"],
+            inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
+            **({_DEPENDENCY_JOB: accepted["sha256"]} if accepted else {}),
+        }
+        with inputs.pinned_upstream_scope(pins):
+            fresh.assemble()
+            fresh.execute("acceptance.publish_handoff")
+        units.context = fresh.context
+        units.outputs = deepcopy(fresh.outputs)
+
+    attempt_root = units.context.attempt_root
+    if attempt_root.is_dir():
+        unseal_tree(attempt_root)
+        status_file = attempt_root / "status.json"
+        if status_file.exists():
+            status_file.unlink()
+        for uid, uout in units.outputs.items():
+            step, task = uid.split(".")
+            step_res = attempt_root / "steps" / step / "tasks" / task / "result.json"
+            if step_res.parent.is_dir():
+                disk.put(step_res.relative_to(disk.root).as_posix(), uout)
+        disk.put((attempt_root / "result.json").relative_to(disk.root).as_posix(), {
+            "status": units.outputs["acceptance.publish_handoff"]["terminal_status"],
+            "outputs": deepcopy(units.outputs),
+        })
+
+    handoff = disk.handoff(c.JOB_ID, deepcopy(units.outputs))
+    handoff.update({
+        "attempt_id": units.context.attempt_id,
+        "completion_status": units.outputs["acceptance.publish_handoff"]["terminal_status"],
+        "schema_identity": c.OPENVEX_EXPORT_HANDOFF_SCHEMA,
+        "implementation_identity": units.implementation_identity,
+        "upstream_handoff_sha256": {
+            inputs.GATE_JOB: disk.gate_job_ref["sha256"],
+            inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
+            **({_DEPENDENCY_JOB: accepted["sha256"]} if accepted else {}),
+        },
+    })
+    return c.ArtifactRef.from_mapping(disk.publish(c.JOB_ID, handoff))
+
+
+def accepted_dependency_export(tmp_path, monkeypatch, *, scenario="reachable", publish=True, settings=None):
+    _patch_historical_immutable_pins(monkeypatch)
+    disk = AcceptedInputDisk(tmp_path, monkeypatch, buckets=(), settings=settings)
+    accepted = None
+    if scenario not in {"absent", "legacy"}:
+        _, accepted = _dependency(disk, document=_produced_reachability(disk, scenario=scenario))
+    if scenario == "unadmitted":
+        accepted = None
+    units = ExportUnits(disk)
+    pins = {
+        inputs.GATE_JOB: disk.gate_job_ref["sha256"], inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
+        **({_DEPENDENCY_JOB: accepted["sha256"]} if accepted else {}),
+    }
+    with inputs.pinned_upstream_scope(pins):
+        units.assemble()
+        units.execute("acceptance.publish_handoff")
+    if scenario == "legacy":
+        for output in units.outputs.values():
+            output.pop("dependencies", None)
+            output.pop("dependency_source", None)
+    reference = publish_export(disk, units, accepted) if publish else None
+    return disk, units, accepted, reference
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -234,7 +465,8 @@ def test_dependency_metrics_reprove_historical_pins_not_newer_dependency_pointer
     from appsec_review.jobs.job_openvex_export.dependencies import DEPENDENCY_JOB
 
     disk, units, accepted, handoff = accepted_dependency_export(tmp_path, monkeypatch)
-    newer = json.loads((disk.root / accepted["path"]).read_bytes())
+    raw_prev = json.loads((disk.root / accepted["path"]).read_bytes())
+    newer = disk.handoff(DEPENDENCY_JOB, raw_prev.get("outputs", {}))
     newer["attempt_id"] = "attempt_0002"
     disk.publish(DEPENDENCY_JOB, newer)
     result = reporting.read_accepted_dependency_export(disk.root, handoff, disk.settings, ROOT)

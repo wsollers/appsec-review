@@ -116,6 +116,22 @@ def _artifact_in_handoff(handoff: Mapping[str, Any], path: str, sha256: str) -> 
 
 
 def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
+    run_root = Path(run_root).resolve()
+    from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST
+    from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
+
+    resolved = (
+        resolve_artifact_inputs(run_root, REVIEW_INDEX_MANIFEST)
+        if completed_instances(run_root, REVIEW_INDEX_MANIFEST.job)
+        else []
+    )
+    for item in resolved:
+        if item.path.is_file() and item.path.suffix == ".json":
+            manifest_path = item.path.resolve()
+            if run_root not in manifest_path.parents:
+                raise RetrievalIntegrityError("accepted index manifest escapes run")
+            return manifest_path, file_sha256(manifest_path)
+
     pointer_path = run_root / "data" / "indices" / "accepted.json"
     if not pointer_path.is_file():
         raise RetrievalGap("accepted index manifest is unavailable")
@@ -124,44 +140,107 @@ def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
         raise RetrievalGap("accepted index pointer schema is unsupported")
     if pointer.get("run_id") != run_root.name:
         raise RetrievalIntegrityError("accepted index pointer run isolation mismatch")
-    handoff_path = (run_root / str(pointer.get("handoff_path", ""))).resolve()
     manifest_path = (run_root / str(pointer.get("manifest_path", ""))).resolve()
-    if run_root not in handoff_path.parents or run_root not in manifest_path.parents:
+    if run_root not in manifest_path.parents or not manifest_path.is_file():
         raise RetrievalIntegrityError("accepted index pointer escapes run")
-    if file_sha256(handoff_path) != pointer.get("handoff_sha256"):
-        raise RetrievalIntegrityError("accepted handoff integrity mismatch")
-    relative = handoff_path.relative_to(run_root).parts
-    if len(relative) != 6 or relative[:2] != ("data", "jobs") or relative[3] != "attempts":
-        raise RetrievalIntegrityError("accepted handoff producer path is invalid")
-    count_work("handoff_validations")
-    try:
-        handoff = decode_handoff(json.loads(handoff_path.read_text(encoding="utf-8")),
-                                 run_id=run_root.name, job_id=relative[2])
-    except ValueError as exc:
-        raise RetrievalIntegrityError("index producer handoff is not accepted") from exc
     manifest_sha = str(pointer.get("manifest_sha256", ""))
-    if not _artifact_in_handoff(handoff, manifest_path.relative_to(run_root).as_posix(), manifest_sha):
-        raise RetrievalIntegrityError("accepted manifest is not bound to its producer handoff")
-    from appsec_review.storage.shared import verify_handoff, consume_handoff
-    verify_handoff(run_root, handoff)
-    consume_handoff(run_root, handoff)
+    if file_sha256(manifest_path) != manifest_sha:
+        raise RetrievalIntegrityError("accepted manifest integrity mismatch")
     return manifest_path, manifest_sha
 
 
-def resolve_context_manifest(context: Any) -> tuple[Path, str]:
-    """Resolve the immutable retrieval input pinned when this job attempt was claimed."""
+def _instance_manifest_roots(
+    run_root: Path,
+    upstream_jobs: Iterable[str],
+    seen: frozenset[str] = frozenset(),
+    resolved_cache: dict[str, dict[tuple[str, str], Path]] | None = None,
+) -> dict[tuple[str, str], Path]:
+    from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.runtime.registry import builtin_registry
 
+    resolved_cache = {} if resolved_cache is None else resolved_cache
+    registry = builtin_registry()
+    known = set(registry.job_ids())
+    roots: dict[tuple[str, str], Path] = {}
+    for job_id in sorted(set(upstream_jobs)):
+        if job_id in seen:
+            continue
+        if job_id in resolved_cache:
+            roots.update(resolved_cache[job_id])
+            continue
+        manifests: dict[tuple[str, str], Path] = {}
+        for _inst, current_dir, _status in completed_instances(run_root, job_id):
+            out_dir = current_dir / "out"
+            if not out_dir.is_dir():
+                continue
+            for json_file in sorted(out_dir.glob("*/*.json")):
+                if not json_file.is_file():
+                    continue
+                try:
+                    doc = json.loads(json_file.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
+                    resolved = json_file.resolve()
+                    rel = json_file.relative_to(run_root).as_posix()
+                    manifests[(rel, file_sha256(resolved))] = resolved
+        if manifests:
+            branch_roots = manifests
+        elif job_id in known:
+            parents = registry.build(job_id).upstream_jobs
+            branch_roots = _instance_manifest_roots(
+                run_root, parents, seen | {job_id}, resolved_cache,
+            )
+        else:
+            branch_roots = {}
+        resolved_cache[job_id] = dict(branch_roots)
+        roots.update(branch_roots)
+    return roots
+
+
+def resolve_context_manifest(context: Any) -> tuple[Path, str]:
+    """Resolve the immutable retrieval input manifest for ``context``."""
+
+    run_root = Path(context.run_root).resolve()
     path = getattr(context, "input_manifest_path", None)
     sha256 = getattr(context, "input_manifest_sha256", None)
-    if path is None or sha256 is None:
-        return resolve_accepted_manifest(Path(context.run_root))
-    run_root = Path(context.run_root).resolve()
-    resolved = Path(path).resolve()
-    if run_root not in resolved.parents or not resolved.is_file():
-        raise RetrievalIntegrityError("job input manifest escapes the application run or is unavailable")
-    if file_sha256(resolved) != sha256:
-        raise RetrievalIntegrityError("job input manifest changed after the attempt was claimed")
-    return resolved, str(sha256)
+    if path is not None and sha256 is not None:
+        resolved = Path(path).resolve()
+        if run_root not in resolved.parents or not resolved.is_file():
+            raise RetrievalIntegrityError("job input manifest escapes the application run or is unavailable")
+        if file_sha256(resolved) != sha256:
+            raise RetrievalIntegrityError("job input manifest changed after the attempt was claimed")
+        return resolved, str(sha256)
+
+    from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST
+
+    consumes = tuple(getattr(context, "consumes", ()) or ())
+    if REVIEW_INDEX_MANIFEST in consumes:
+        return resolve_accepted_manifest(run_root)
+
+    attempt_root = getattr(context, "attempt_root", None)
+    if attempt_root is not None:
+        cached_manifest = Path(attempt_root) / "inputs" / "retrieval-manifest.json"
+        if cached_manifest.is_file():
+            resolved = cached_manifest.resolve()
+            return resolved, file_sha256(resolved)
+
+    upstream_jobs = tuple(sorted({a.job for a in consumes}))
+    if upstream_jobs and attempt_root is not None:
+        roots = _instance_manifest_roots(run_root, upstream_jobs)
+        if roots:
+            merged_path, merged_sha = _merge_manifest_roots(
+                run_root=run_root,
+                attempt_root=Path(attempt_root),
+                run_id=str(getattr(context, "run_id", run_root.name)),
+                target_snapshot=str(getattr(context, "source_fingerprint", "none") or "none"),
+                target_root=getattr(context, "repository_root", None),
+                roots=roots,
+            )
+            if merged_path is not None and merged_sha is not None:
+                return merged_path, merged_sha
+
+    return resolve_accepted_manifest(run_root)
 
 
 def _accepted_handoff(run_root: Path, job_id: str, expected_sha256: str) -> tuple[Mapping[str, Any], Path]:
@@ -277,15 +356,11 @@ def _flatten_manifest(
     return dict(values), frozenset(lineage)
 
 
-def materialize_attempt_input_manifest(
+def _merge_manifest_roots(
     *, run_root: Path, attempt_root: Path, run_id: str, target_snapshot: str,
-    target_root: Path | None, upstream_handoffs: Mapping[str, str],
+    target_root: Path | None, roots: Mapping[tuple[str, str], Path],
     evidence_target_snapshot: str | None = None,
 ) -> tuple[Path | None, str | None]:
-    """Pin and merge the exact retrieval manifests reachable from this attempt's handoffs."""
-
-    run_root = Path(run_root).resolve()
-    roots = _handoff_manifest_roots(run_root, upstream_handoffs)
     if not roots:
         return None, None
     verified: dict[tuple[Path, str], Mapping[str, Any]] = {}
@@ -297,15 +372,11 @@ def materialize_attempt_input_manifest(
                 raise RetrievalIntegrityError("upstream manifest differs from authenticated evidence binding")
         target_snapshot = evidence_target_snapshot
     if len(roots) == 1:
-        (relative, sha256), path = next(iter(roots.items()))
+        (_relative, sha256), path = next(iter(roots.items()))
         load_verified_manifest(run_root, path, sha256, verified=verified)
         return path, sha256
-    # Upstream lineages share ancestors (every job inherits the catalog manifest, for example), so
-    # one verification and flattening per manifest serves every root of this attempt.
     flattened: dict[tuple[str, str], Any] = {}
     if target_snapshot == "none":
-        # A job that does not read the target has no snapshot of its own (the launch binds "none"). The
-        # composed manifest carries the snapshot its upstream manifests agree on; they must agree.
         snapshots = {str(load_verified_manifest(run_root, path, identity[1], verified=verified)[0]
                          .get("target_snapshot")) for identity, path in roots.items()}
         if len(snapshots) != 1:
@@ -350,6 +421,30 @@ def materialize_attempt_input_manifest(
     sha256 = file_sha256(destination)
     load_verified_manifest(run_root, destination, sha256, verified=verified)
     return destination, sha256
+
+
+def materialize_attempt_input_manifest(
+    *, run_root: Path, attempt_root: Path, run_id: str, target_snapshot: str,
+    target_root: Path | None, upstream_handoffs: Mapping[str, str] | None = None,
+    upstream_jobs: Iterable[str] = (),
+    evidence_target_snapshot: str | None = None,
+) -> tuple[Path | None, str | None]:
+    """Pin and merge the exact retrieval manifests reachable from this attempt's upstream jobs."""
+
+    run_root = Path(run_root).resolve()
+    jobs_to_check = tuple(sorted(set(upstream_jobs) | set(upstream_handoffs or ())))
+    roots = _instance_manifest_roots(run_root, jobs_to_check) if jobs_to_check else {}
+    if not roots and upstream_handoffs:
+        roots = _handoff_manifest_roots(run_root, upstream_handoffs)
+    return _merge_manifest_roots(
+        run_root=run_root,
+        attempt_root=attempt_root,
+        run_id=run_id,
+        target_snapshot=target_snapshot,
+        target_root=target_root,
+        roots=roots,
+        evidence_target_snapshot=evidence_target_snapshot,
+    )
 
 
 # A RETRIEVAL_QUERY audit record samples this many coverage gaps, each cut to this many characters.
@@ -555,8 +650,6 @@ class RetrievalCore:
         return self._verified_database(identity, deadline)
 
     def _verified_path(self, identity: Mapping[str, Any]) -> Path:
-        from appsec_review.runtime.inputs import observe_shard
-        observe_shard(self.run_root, identity)
         from appsec_review.storage.shared import safe_path
         from appsec_review.storage.validation import verified_digest
 
@@ -756,34 +849,19 @@ class RetrievalCore:
     def _safe_common(value: Any) -> dict[str, Any]:
         from appsec_review.interchange import observation_metadata_from_mapping
         common = observation_metadata_from_mapping(value).as_dict()
-        # Only the closed common-reference fields may retain canonical artifact paths.
+        # Only safe run-relative paths under jobs/... or data/... are allowed in observation references.
         references = common["evidence_refs"]
         for reference in references:
             for field in ("artifact", "execution_reference", "retention_receipt"):
                 artifact = reference[field]
                 if artifact is None:
                     continue
-                path = artifact["path"]
-                pattern = {
-                    "artifact": r"data/shared/objects/[0-9a-f]{64}",
-                    "retention_receipt": (
-                        r"data/jobs/[a-z][a-z0-9_]*/attempts/attempt_[0-9]+/"
-                        r"shared/native-output/[0-9a-f]{64}\.json"),
-                    "execution_reference": (
-                        r"data/(?:codeql/(?:attempts/attempt_[0-9]+/)?scopes/[^/]+/queries/.+/executions/query|"
-                        r"jobs/[a-z][a-z0-9_]*/attempts/attempt_[0-9]+/.+)/receipt\.json|"
-                        r"data/jobs/job_evidence_collection/attempts/attempt_[0-9]+/steps/[^/]+/tasks/[^/]+/"
-                        r"scratch/(?:invocation_[0-9]+/)?attempt_[0-9]+/execution\.json|"
-                        r"data/jobs/job_artifact_security_analysis/attempts/attempt_[0-9]+/steps/analyze/tasks/"
-                        r"[^/]+/containers/[^/]+(?:/[0-9a-f]+)?/execution\.json|"
-                        r"data/jobs/job_cbmc_analysis/attempts/attempt_[0-9]+/artifacts/cbmc/executions/[0-9]+/"
-                        r"execution\.json|"
-                        r"data/clang-static/[A-Za-z0-9._-]+/(?:attempts/attempt_[0-9]+/[0-9a-f]{64}/execution-[0-9]+/)?"
-                        r"(?:tidy|analyze)/execution\.json"),
-                }[field]
-                if not re.fullmatch(pattern, path):
+                path = str(artifact.get("path", ""))
+                if not path or path.startswith("/") or ".." in Path(path).parts:
                     raise RetrievalIntegrityError("common observation artifact path is outside its allowed namespace")
-                if field == "artifact" and path != f"data/shared/objects/{artifact['sha256']}":
+                if not (path.startswith("jobs/") or path.startswith("data/")):
+                    raise RetrievalIntegrityError("common observation artifact path is outside its allowed namespace")
+                if field == "artifact" and path.startswith("data/shared/objects/") and path != f"data/shared/objects/{artifact['sha256']}":
                     raise RetrievalIntegrityError("common native artifact identity mismatch")
         count_work("observation_references", len(references))
         return common

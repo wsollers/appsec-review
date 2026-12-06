@@ -234,8 +234,8 @@ class PocGenerationSettings:
             parsed_bounds[key] = (_int(bounds[key], f"bounds.{key}", low=low, high=high)
                                   if key in bounds else default)
         return cls(
-            _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=16),
-            _int(top["max_candidates"], "max_candidates", high=1000), verdicts, models, str(role["model_profile"]),
+            _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=64),
+            _int(top["max_candidates"], "max_candidates", high=100_000), verdicts, models, str(role["model_profile"]),
             _int(retry["max_attempts"], "retry.max_attempts", high=5),
             _bool(retry["retry_on_timeout"], "retry.retry_on_timeout"),
             _bool(retry["retry_on_provider_error"], "retry.retry_on_provider_error"),

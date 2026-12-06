@@ -14,7 +14,7 @@ from appsec_review.jobs.job_security_tagging import job as job_module
 from appsec_review.jobs.job_security_tagging.cloud import build_cloud
 from appsec_review.jobs.job_security_tagging.collation import collect_facets
 from appsec_review.jobs.job_security_tagging.crosswalk import parse_crosswalk, scope_key
-from appsec_review.jobs.job_security_tagging.datasets import CONSUMES, CONTRACT, DATASETS
+from appsec_review.jobs.job_security_tagging.job import CONSUMES, PRODUCES, SCHEDULE_AFTER
 from appsec_review.jobs.job_security_tagging.model_pass import (
     PROPOSAL_SCHEMA,
     ProposalRejected,
@@ -33,7 +33,8 @@ from appsec_review.jobs.job_security_tagging.producers import (
 )
 from appsec_review.jobs.job_security_tagging.taxonomy import TaxonomyError, assignment
 from appsec_review.retrieval import EntityKind, LogicalIdentity, RetrievalCore
-from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime import JobContext
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import atomic_json
 from tests.test_security_tagging import RUN_ID, SNAPSHOT, _run_fixture
@@ -53,33 +54,42 @@ from tests.unit.job_security_tagging.helpers import (
 def _job_context(config, run_root: Path, target: Path, *, attempt_id: str = "attempt_0001",
                  source_fingerprint: str = SNAPSHOT):
     job_cfg = config.job("job_security_tagging")
-    attempt_root = run_root / "data" / "jobs" / "job_security_tagging" / "attempts" / attempt_id
+    attempt_root = run_root / "jobs" / "job_security_tagging" / "default" / attempt_id
     attempt_root.mkdir(parents=True, exist_ok=True)
-    return SimpleNamespace(
-        repository_root=config.runtime.runs_dir.parent,
-        run_root=run_root,
+    metadata_root = run_root / "metadata"
+    metadata_root.mkdir(parents=True, exist_ok=True)
+    return JobContext(
         run_id=RUN_ID,
         attempt_id=attempt_id,
+        trigger="unit-test",
+        repository_root=config.runtime.runs_dir.parent,
+        run_root=run_root,
         attempt_root=attempt_root,
+        metadata_root=metadata_root,
+        orchestration={},
         config=job_cfg,
-        tools=config.tools,
-        source_fingerprint=source_fingerprint,
-        target_root=target,
         events=SimpleNamespace(write=lambda *args, **kwargs: None),
+        tools=config.tools,
+        target_root=target,
+        source_fingerprint=source_fingerprint,
+        produces=PRODUCES,
+        consumes=CONSUMES,
     )
 
 
-def test_contract_datasets_and_registry_parity() -> None:
+def test_contract_artifacts_and_registry_parity() -> None:
     built = build_job()
+    validate_job_artifacts(built)
     assert built.job_id == "job_security_tagging"
     assert built.schema_identity == job_module.SCHEMA
-    assert built.datasets == DATASETS
-    assert built.contract == CONTRACT
-    assert CONSUMES == CONTRACT.consumes
-    assert CONTRACT.dispatch is DispatchClass.REVIEW_GRAPH
-    assert CONTRACT.target_access is TargetAccess.CHECKOUT
-    assert CONTRACT.schedule_after == ("job_codeql_analysis", "job_review_prioritization", "job_code_graph_index")
-    assert {item.output_kind for item in DATASETS} == {"tag_assignments", "tagging_documents"}
+    assert built.produces == PRODUCES
+    assert built.consumes == CONSUMES
+    assert built.dispatch is DispatchClass.REVIEW_GRAPH
+    assert built.target_access is TargetAccess.CHECKOUT
+    assert built.schedule_after == SCHEDULE_AFTER
+    assert built.schedule_after == ("job_codeql_analysis", "job_review_prioritization", "job_code_graph_index")
+    assert {item.name for item in PRODUCES} == {"tag_assignments", "tagging_documents"}
+    assert "job_code_graph_index" in built.upstream_jobs
     assert builtin_registry().build("job_security_tagging").job_id == "job_security_tagging"
 
 
@@ -157,11 +167,11 @@ def test_settings_config_and_custody_validators_fail_closed(tmp_path: Path) -> N
     ctx = _job_context(config, run_root, target)
     bad_steps = replace(ctx.config, steps={})
     with pytest.raises(ValueError, match="topology does not match"):
-        job_module._validate_config(SimpleNamespace(**{**ctx.__dict__, "config": bad_steps}), None)
+        job_module._validate_config(replace(ctx, config=bad_steps), None)
     bad_task = dict(ctx.config.steps)
     bad_task["taxonomy"] = replace(bad_task["taxonomy"], tasks={})
     with pytest.raises(ValueError, match="task order mismatch: taxonomy"):
-        job_module._validate_config(SimpleNamespace(**{**ctx.__dict__, "config": replace(ctx.config, steps=bad_task)}), None)
+        job_module._validate_config(replace(ctx, config=replace(ctx.config, steps=bad_task)), None)
 
     unit = unit_context(tmp_path, "scope.resolve_inputs")
     escaped = tmp_path / "outside.json"

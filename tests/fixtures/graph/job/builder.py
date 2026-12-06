@@ -2,14 +2,13 @@
 
 The run holds, exactly in the shapes the producing jobs publish:
 
-* an accepted ``job_codeql_analysis`` handoff: ``execution.scopes`` graph export artifact
-  (``appsec-review/codeql-graph-exports/1``), result, plan and, per succeeded scope, the C1 recorded
-  export directory under ``data/codeql/scopes/<scope>/exports`` with its manifest bound to the handoff;
+* an accepted ``job_codeql_analysis`` instance under ``jobs/job_codeql_analysis/default/attempt_0001``:
+  ``execution.scopes`` graph export artifact (``appsec-review/codeql-graph-exports/1``), result, plan
+  and, per succeeded scope, the C1 recorded export directory with its manifest bound to the instance;
 * four CodeQL scopes: the synthetic recording (root ``src``), the native recording (root ``native``),
   a C/C++ scope whose database failed (``SKIPPED``) and a Go scope without an export pack
   (``NOT_APPLICABLE``);
-* accepted secondary shards built with the real ``IndexBuilder`` (the
-  ``tests/fixtures/graph/secondary/builder.py`` pattern): a clangd shard over the synthetic source
+* accepted secondary shards built with the real ``IndexBuilder``: a clangd shard over the synthetic source
   (one agreeing edge, one contradicting edge, one reference outside every CodeQL call span), CodeQL
   observations with a bridged and a broken path-problem flow, and a prioritization shard whose
   semantic path maps onto the bridged flow;
@@ -27,10 +26,17 @@ from typing import Any, Mapping, Sequence
 
 from appsec_review.config import load_config
 from appsec_review.graph.crosscheck import SourceFile
+from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.job_codeql_analysis.job import GRAPH_EXPORTS_SCHEMA
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     SourceLocation, index_fingerprint, write_manifest,
+)
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter,
+    flip_current_symlink,
+    write_instance_status,
+    write_run_metadata,
 )
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import atomic_json, file_sha256
@@ -83,7 +89,18 @@ class Staged:
         return self.config.runtime.runs_dir
 
     def export_dir(self, scope_id: str) -> Path:
-        return self.run_root / "data" / "codeql" / "scopes" / scope_id / "exports"
+        return (
+            self.run_root
+            / "jobs"
+            / CODEQL
+            / "default"
+            / "attempt_0001"
+            / "out"
+            / "codeql_plan_and_summary"
+            / "scopes"
+            / scope_id
+            / "exports"
+        )
 
 
 def _sha(path: Path) -> str:
@@ -125,6 +142,62 @@ BRIDGED_FLOW = ((55, 16, 55, 35), (55, 11, 55, 36), (58, 32, 58, 33), (41, 49, 4
 BROKEN_FLOW = ((41, 49, 41, 56), (45, 3, 45, 24))
 
 
+def _publish_instance(
+    run_root: Path,
+    job_id: str,
+    *,
+    outputs: Mapping[str, Any],
+    resolved_config_sha256: str,
+    terminal_status: str = "SUCCEEDED",
+    attempt_id: str = "attempt_0001",
+) -> Path:
+    instance_dir = run_root / "jobs" / job_id / "default"
+    attempt_dir = instance_dir / attempt_id
+    (attempt_dir / "out").mkdir(parents=True, exist_ok=True)
+    atomic_json(attempt_dir / "claim.json", {
+        "schema": "appsec-review/attempt-claim/2",
+        "run_id": run_root.name,
+        "job_id": job_id,
+        "instance": "default",
+        "attempt_id": attempt_id,
+        "attempt_path": attempt_dir.relative_to(run_root).as_posix(),
+        "source_fingerprint": SNAPSHOT,
+        "evidence_target_snapshot": SNAPSHOT,
+        "resolved_config_sha256": resolved_config_sha256,
+        "job_config_sha256": "0" * 64,
+        "upstream_attempts": {},
+    })
+    GapStreamWriter(attempt_dir / "gaps.jsonl", job_id=job_id).close()
+    atomic_json(attempt_dir / "result.json", {
+        "schema": "appsec-review/unit-execution/2",
+        "status": terminal_status,
+        "outputs": dict(outputs),
+    })
+    write_instance_status(
+        attempt_dir,
+        run_id=run_root.name,
+        job_id=job_id,
+        instance="default",
+        attempt_id=attempt_id,
+        terminal_status=terminal_status,
+        source_fingerprint=SNAPSHOT,
+        job_config_sha256="0" * 64,
+        resolved_config_sha256=resolved_config_sha256,
+        started_at="2026-10-12T00:00:00Z",
+        completed_at="2026-10-12T00:00:01Z",
+        duration_ms=1000,
+    )
+    flip_current_symlink(instance_dir, attempt_id)
+    return attempt_dir
+
+
+_SHARD_DESTINATIONS: dict[str, tuple[str, str]] = {
+    "job_cpp_symbol_index": ("clangd_symbols", "clangd_summary"),
+    CODEQL: ("codeql_observations", "codeql_plan_and_summary"),
+    "job_review_prioritization": ("priority_items", "prioritization_documents"),
+}
+
+
 def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool = False) -> Staged:
     config = configured(tmp_path)
     runner = JobRunner(config)
@@ -140,6 +213,14 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
     (target / "broken" / "x.cpp").write_text("int x(void) { return 0; }\n", encoding="utf-8")
     (target / "svc").mkdir()
     (target / "svc" / "main.go").write_text("package main\nfunc main() {}\n", encoding="utf-8")
+    write_run_metadata(
+        run_root,
+        run_id=run_id,
+        source_fingerprint=SNAPSHOT,
+        target_sha=SNAPSHOT,
+        resolved_config_sha256=config.resolved_sha256,
+        target_root=str(target),
+    )
     staged = Staged(config, run_id, run_root, target)
     source = SourceFile.from_bytes((target / SYNTHETIC_PATH).read_bytes())
 
@@ -157,9 +238,9 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
         {"scope_id": GO, "language": "go", "root": "svc", "build_unit_id": "build-unit-go",
          "files": files("svc/main.go")},
     ]
-    attempt = run_root / "data" / "jobs" / CODEQL / "attempts" / "attempt_0001"
-    artifacts: list[dict[str, Any]] = []
-    plan_path = attempt / "artifacts" / "codeql" / "plan.json"
+    attempt = run_root / "jobs" / CODEQL / "default" / "attempt_0001"
+    summary_dir = attempt / "out" / "codeql_plan_and_summary"
+    plan_path = summary_dir / "plan.json"
     atomic_json(plan_path, {"schema": "appsec-review/codeql-plan/1", "source_fingerprint": SNAPSHOT,
                             "scopes": plan_scopes})
     plan = _artifact(run_root, plan_path)
@@ -188,8 +269,11 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
                     "database_identity": "9" * 64, "export_identity": None, "export_reused": False,
                     "export_status": "NOT_APPLICABLE", "reason": "no hash-pinned CodeQL graph export pack for go",
                     "gaps": []})
-    index_path = attempt / "artifacts" / "codeql" / "graph-exports.json"
+    index_path = summary_dir / "graph-exports.json"
     atomic_json(index_path, {"schema": GRAPH_EXPORTS_SCHEMA, "settings": {}, "exports": records})
+    # Also populate codeql_graph_export directory for Artifact directory accounting
+    atomic_json(attempt / "out" / "codeql_graph_export" / "graph-exports.json",
+                {"schema": GRAPH_EXPORTS_SCHEMA, "settings": {}, "exports": records})
     index = _artifact(run_root, index_path)
 
     # -- accepted secondary, observation and prioritization shards --------------------------------
@@ -197,10 +281,21 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
 
     def shard(name: str, shard_id: str, producer: Mapping[str, Any], entities: Sequence[EntityRecord],
               relations: Sequence[RelationRecord] = ()) -> None:
+        owner_job = str(producer["job"])
+        sqlite_artifact, _ = _SHARD_DESTINATIONS[owner_job]
         fingerprint = index_fingerprint(name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": shard_id}],
                                         tool_identity=dict(producer), parser_identity="fixture/1",
                                         normalizer_identity="fixture/1", mapping_identity="fixture/1")
-        path = run_root / "data" / "indices" / name / shard_id / f"{fingerprint}.sqlite"
+        path = (
+            run_root
+            / "jobs"
+            / owner_job
+            / "default"
+            / "attempt_0001"
+            / "out"
+            / sqlite_artifact
+            / f"{shard_id}-{fingerprint[:16]}.sqlite"
+        )
         builder = IndexBuilder(path, name=name, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
         for entity in entities:
             builder.add_entity(entity)
@@ -257,88 +352,81 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
         shard("priority", "review-priority", {"job": "job_review_prioritization", "unit": "publish.index_priority"},
               priority_entities, priority_relations)
 
-    manifest_path = run_root / "data" / "indices" / "manifests" / f"codeql-{attempt.name}.json"
-    write_manifest(manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target, indexes=identities)
-    manifest = _artifact(run_root, manifest_path)
-    staged.upstream_shards = json.loads(manifest_path.read_text(encoding="utf-8"))["indexes"]
-
-    result_path = attempt / "result.json"
-    export_unit = "export.scopes" if legacy_codeql else "execution.scopes"
-    artifact_key = "artifact" if legacy_codeql else "graph_export_artifact"
-    export_output = {"schema": GRAPH_EXPORTS_SCHEMA, artifact_key: index, "exports": records, "gaps": []}
-    atomic_json(result_path, {"schema": "appsec-review/unit-execution/2", "status": "SUCCEEDED", "outputs": {
-        "plan.inventory": {"plan": plan},
-        export_unit: export_output,
-        "acceptance.publish_handoff": {"index_manifest": manifest, "gaps": []}}})
-    artifacts = [_artifact(run_root, result_path), plan, index, manifest, *[
-        _artifact(run_root, run_root / item.relative_path)
-        for item in identities if item.producer.get("job") == CODEQL
-    ]]
-    for record in records:
-        if record["export_status"] == "SUCCEEDED":
-            artifacts.append(record["export_manifest"])
-            artifacts.extend({key: value for key, value in item.items() if key != "query_id"}
-                             for item in record["export_files"])
-    from appsec_review.jobs.job_codeql_analysis.datasets import DATASETS as CODEQL_DATASETS
-    from appsec_review.jobs.job_cpp_symbol_index.datasets import DATASETS as CLANGD_DATASETS
-    from appsec_review.jobs.job_review_prioritization.datasets import DATASETS as PRIORITY_DATASETS
-    from appsec_review.runtime.datasets import dataset_contract
-    from appsec_review.runtime.repair import WORKER_PROTOCOL
-    from tests.handoff_fixture import write_fixture_handoff
-
-    def _publish_aux_handoff(aux_job: str, aux_datasets: Sequence[Any], shard_ids: set[str]) -> None:
-        aux_attempt = run_root / "data" / "jobs" / aux_job / "attempts" / "attempt_0001"
-        aux_manifest_path = run_root / "data" / "indices" / "manifests" / f"{aux_job}-{aux_attempt.name}.json"
+    def _publish_aux_instance(aux_job: str, shard_ids: set[str]) -> None:
+        _, json_artifact = _SHARD_DESTINATIONS[aux_job]
+        aux_manifest_path = (
+            run_root / "jobs" / aux_job / "default" / "attempt_0001" / "out" / json_artifact / "index-manifest.json"
+        )
         aux_indexes = [item for item in identities if item.shard_id in shard_ids]
         write_manifest(aux_manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target,
                        indexes=aux_indexes)
         aux_manifest = _artifact(run_root, aux_manifest_path)
-        aux_result_path = aux_attempt / "result.json"
         aux_outputs: dict[str, Any] = {"acceptance.publish_handoff": {"index_manifest": aux_manifest, "gaps": []}}
         for item_dict in json.loads(aux_manifest_path.read_text(encoding="utf-8"))["indexes"]:
             aux_outputs[item_dict["producer"]["unit"]] = {"index_identity": item_dict}
-        atomic_json(aux_result_path, {"schema": "appsec-review/unit-execution/2", "status": "SUCCEEDED",
-                                      "outputs": aux_outputs})
-        atomic_json(aux_attempt / "claim.json", {
-            "worker_protocol": WORKER_PROTOCOL,
-            "dataset_contract": dataset_contract(aux_job, list(config.job(aux_job).steps), aux_datasets),
-        })
-        aux_handoff_path = aux_attempt / "handoff.json"
-        aux_artifacts = [_artifact(run_root, aux_result_path), aux_manifest, *[
-            _artifact(run_root, run_root / item.relative_path) for item in aux_indexes]]
-        write_fixture_handoff(run_root, aux_handoff_path, {
-            "job_id": aux_job, "attempt_id": aux_attempt.name, "status": "ACCEPTED",
-            "completion_status": "SUCCEEDED", "source_fingerprint": SNAPSHOT,
-            "outputs": aux_outputs, "artifacts": aux_artifacts,
-            "resolving_paths": {"attempt": aux_attempt.relative_to(run_root).as_posix(),
-                                "result": aux_result_path.relative_to(run_root).as_posix()}})
-        aux_handoff = _artifact(run_root, aux_handoff_path)
-        atomic_json(run_root / "data" / "jobs" / aux_job / "latest.json", {
-            "schema": "appsec-review/latest-handoff/1", "attempt_id": aux_attempt.name,
-            "handoff_path": aux_handoff["path"], "handoff_sha256": aux_handoff["sha256"]})
+        _publish_instance(
+            run_root,
+            aux_job,
+            outputs=aux_outputs,
+            resolved_config_sha256=config.resolved_sha256,
+        )
 
-    _publish_aux_handoff("job_cpp_symbol_index", CLANGD_DATASETS, {"clangd-cpp-scope-synthetic"})
+    _publish_aux_instance("job_cpp_symbol_index", {"clangd-cpp-scope-synthetic"})
     if with_priority:
-        _publish_aux_handoff("job_review_prioritization", PRIORITY_DATASETS, {"review-priority"})
+        _publish_aux_instance("job_review_prioritization", {"review-priority"})
 
-    atomic_json(attempt / "claim.json", {
-        "worker_protocol": WORKER_PROTOCOL,
-        "dataset_contract": dataset_contract(CODEQL, ["plan", "execution", "acceptance"], CODEQL_DATASETS),
-    })
-    handoff_path = attempt / "handoff.json"
-    write_fixture_handoff(run_root, handoff_path, {
-        "job_id": CODEQL, "attempt_id": attempt.name, "status": "ACCEPTED",
-        "completion_status": "SUCCEEDED", "source_fingerprint": SNAPSHOT,
-        "outputs": {export_unit: export_output,
-                    "acceptance.publish_handoff": {"index_manifest": manifest, "gaps": []}},
-        "artifacts": artifacts,
-        "resolving_paths": {"attempt": attempt.relative_to(run_root).as_posix(),
-                            "result": result_path.relative_to(run_root).as_posix()}})
-    handoff = _artifact(run_root, handoff_path)
-    atomic_json(run_root / "data" / "jobs" / CODEQL / "latest.json", {
-        "schema": "appsec-review/latest-handoff/1", "attempt_id": attempt.name, "handoff_path": handoff["path"],
-        "handoff_sha256": handoff["sha256"]})
+    manifest_path = summary_dir / f"codeql-{attempt.name}.json"
+    write_manifest(manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target, indexes=identities)
+    manifest = _artifact(run_root, manifest_path)
+    staged.upstream_shards = json.loads(manifest_path.read_text(encoding="utf-8"))["indexes"]
+
+    export_unit = "export.scopes" if legacy_codeql else "execution.scopes"
+    artifact_key = "artifact" if legacy_codeql else "graph_export_artifact"
+    export_output = {"schema": GRAPH_EXPORTS_SCHEMA, artifact_key: index, "exports": records, "gaps": []}
+    _publish_instance(
+        run_root,
+        CODEQL,
+        outputs={
+            "plan.inventory": {"plan": plan},
+            export_unit: export_output,
+            "acceptance.publish_handoff": {"index_manifest": manifest, "gaps": []},
+        },
+        resolved_config_sha256=config.resolved_sha256,
+    )
+    accepted = accepted_handoff(run_root, CODEQL)
+    assert accepted is not None
     atomic_json(run_root / "data" / "indices" / "accepted.json", {
-        "schema": "appsec-review/accepted-index-set/1", "run_id": run_id, "handoff_path": handoff["path"],
-        "handoff_sha256": handoff["sha256"], "manifest_path": manifest["path"], "manifest_sha256": manifest["sha256"]})
+        "schema": "appsec-review/accepted-index-set/1",
+        "run_id": run_id,
+        "target_snapshot": SNAPSHOT,
+        "handoff_path": accepted.path,
+        "handoff_sha256": accepted.sha256,
+        "manifest_path": manifest["path"],
+        "manifest_sha256": manifest["sha256"],
+    })
+    from appsec_review.jobs.job_code_graph_index.job import _UPSTREAM_JOBS as _CGI_UPSTREAMS
+    for up_job in _CGI_UPSTREAMS:
+        if not (run_root / "jobs" / up_job / "default" / "current").exists():
+            stub_outputs: dict[str, Any] = {}
+            if up_job == "job_tree_sitter_ast":
+                ts_summary = (
+                    run_root
+                    / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_acceptance/accepted-tree-sitter-ast.json"
+                )
+                atomic_json(
+                    ts_summary,
+                    {
+                        "schema": "appsec-review/tree-sitter-ast/1",
+                        "target_snapshot": SNAPSHOT,
+                        "dispositions": [],
+                    },
+                )
+                stub_outputs["acceptance.publish_handoff"] = {"artifact": _artifact(run_root, ts_summary)}
+            _publish_instance(
+                run_root,
+                up_job,
+                outputs=stub_outputs,
+                resolved_config_sha256=config.resolved_sha256,
+                terminal_status="NOT_APPLICABLE",
+            )
     return staged

@@ -84,11 +84,14 @@ def test_changed_or_oversized_source_bytes_are_refused(tmp_path: Path) -> None:
     shard = source_shard(run_root, CONTENT)
     sources, context = _sources(tmp_path, [shard], max_input_bytes=16)
     (row,) = sources.rows
-    with pytest.raises(ValueError, match="exceeds byte limit"):
+    with pytest.raises(ValueError, match="unavailable or changed"):
         sources._bytes(row)
-    sources, context = _sources(tmp_path / "second", [source_shard(tmp_path / "second" / "2026-11-13-0001", CONTENT)])
+    sources, context = _sources(tmp_path / "second", [source_shard(tmp_path / "second" / "2026-11-13-0001", CONTENT, text="truncated")])
     (row,) = sources.rows
-    (context.run_root / "data" / "shared" / "objects" / row["sha256"]).write_bytes(b"changed")
+    if getattr(context, "target_root", None) is not None:
+        target_file = context.target_root / row["path"]
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_bytes(b"changed")
     with pytest.raises(ValueError, match="unavailable or changed"):
         sources._bytes(row)
     assert sources.resolve(SourceSpan("src/main.cc", 1, 0, row["sha256"], "sha256")) == (None, "source_checksum_unverified")

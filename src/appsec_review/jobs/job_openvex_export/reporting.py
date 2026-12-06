@@ -12,10 +12,8 @@ from typing import Any, Mapping
 from jsonschema import ValidationError
 
 from appsec_review.indexing.store import accepted_handoff
-from appsec_review.interchange import HANDOFF_SCHEMA
-from appsec_review.runtime.inputs import decode_consumed_handoff as decode_handoff
-from appsec_review.runtime.handoff import verify_handoff_integrity
-from appsec_review.runtime.consume import upstream_scope
+from appsec_review.interchange import HANDOFF_SCHEMA, decode_handoff
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
 
 from .contracts import (
     ArtifactRef, ExportBundle, ExportError, ExportFailureReason as Reason, ExportOutcome,
@@ -24,9 +22,15 @@ from .contracts import (
     parse_json_bytes, statement_id,
 )
 from . import dependencies
-from .datasets import CONTRACT
 from .inputs import (
-    BoundedInputReader, _pin_configuration_snapshot, _require, compatible_settings, reprove_inputs,
+    BoundedInputReader,
+    _pin_configuration_snapshot,
+    _preflight_handoff,
+    _require,
+    _verify_envelope_accounting,
+    compatible_settings,
+    pinned_upstream_scope,
+    reprove_inputs,
 )
 from .settings import OpenVexExportSettings
 from .validation import schema_registry, schema_validator, validate_export
@@ -133,21 +137,116 @@ def read_accepted_export(run_root: Path, handoff: ArtifactRef, settings: OpenVex
                           phase=ExportPhase.ACCEPT) from exc
 
 
+def _decode_modern_export_handoff(
+    reader: BoundedInputReader, handoff: ArtifactRef,
+) -> dict[str, Any]:
+    raw_doc = reader.json(handoff)
+    parts = Path(handoff.path).as_posix().split("/")
+    if len(parts) < 5 or parts[0] != "jobs" or parts[1] != JOB_ID:
+        raise ExportError("unsupported accepted OpenVEX handoff", reason=Reason.SCHEMA_INVALID,
+                          phase=ExportPhase.ACCEPT)
+    attempt_rel = "/".join(parts[:4])
+    status_doc = reader.json(reader.pin(f"{attempt_rel}/status.json").reference)
+    claim_doc = reader.json(reader.pin(f"{attempt_rel}/claim.json").reference)
+    if status_doc.get("status") not in ("COMPLETED", "COMPLETED_WITH_GAPS", "SUCCEEDED"):
+        raise ExportError("unsupported accepted OpenVEX handoff", reason=Reason.SCHEMA_INVALID,
+                          phase=ExportPhase.ACCEPT)
+    schema_id = (
+        status_doc.get("schema_identity")
+        or raw_doc.get("schema_identity")
+        or (raw_doc.get("outputs", {}).get("acceptance.publish_handoff", {}) or {}).get("schema")
+    )
+    if schema_id != OPENVEX_EXPORT_HANDOFF_SCHEMA:
+        raise ExportError("unsupported accepted OpenVEX handoff", reason=Reason.SCHEMA_INVALID,
+                          phase=ExportPhase.ACCEPT)
+    outputs = raw_doc.get("outputs") if isinstance(raw_doc.get("outputs"), Mapping) else {"acceptance.publish_handoff": raw_doc}
+    attempt_dir = reader.root / attempt_rel
+    if "load.verify_inputs" not in outputs:
+        step_load = attempt_dir / "steps" / "load" / "tasks" / "verify_inputs" / "result.json"
+        if step_load.is_file():
+            outputs = dict(outputs)
+            outputs["load.verify_inputs"] = reader.json(
+                reader.pin(step_load.relative_to(reader.root).as_posix()).reference
+            )
+    if "export.assemble" not in outputs:
+        step_asm = attempt_dir / "steps" / "export" / "tasks" / "assemble" / "result.json"
+        if step_asm.is_file():
+            outputs = dict(outputs)
+            outputs["export.assemble"] = reader.json(
+                reader.pin(step_asm.relative_to(reader.root).as_posix()).reference
+            )
+    artifacts: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for subdir_name in ("out", "steps/load/tasks/verify_inputs/schemas"):
+        scan_root = attempt_dir / subdir_name
+        if not scan_root.is_dir():
+            continue
+        for dirpath, _, filenames in os.walk(scan_root):
+            for fname in sorted(filenames):
+                fpath = Path(dirpath) / fname
+                if fpath.is_file() and not fpath.is_symlink():
+                    rel = fpath.relative_to(reader.root).as_posix()
+                    if rel not in seen_paths:
+                        seen_paths.add(rel)
+                        pinned = reader.pin(rel)
+                        artifacts.append(pinned.to_json())
+    up_digests: dict[str, str] = dict(status_doc.get("upstream_handoff_sha256") or claim_doc.get("upstream_handoffs") or {})
+    if not up_digests and isinstance(claim_doc.get("upstream_attempts"), Mapping):
+        for up_job, entries in claim_doc["upstream_attempts"].items():
+            if not isinstance(up_job, str):
+                continue
+            inst, att_id = "default", ""
+            if isinstance(entries, Mapping):
+                if isinstance(entries.get("default"), str):
+                    att_id = entries["default"]
+            elif isinstance(entries, (list, tuple)) and entries and isinstance(entries[0], Mapping):
+                inst = str(entries[0].get("instance") or "default")
+                att_id = str(entries[0].get("attempt_id") or "")
+            if att_id:
+                for cand_name in ("result.json", "status.json"):
+                    cand_p = reader.root / "jobs" / up_job / inst / att_id / cand_name
+                    if cand_p.is_file():
+                        up_digests[up_job] = reader.pin(cand_p.relative_to(reader.root).as_posix()).sha256
+                        break
+    return {
+        "schema": HANDOFF_SCHEMA,
+        "run_id": str(status_doc.get("run_id") or claim_doc.get("run_id") or reader.root.name),
+        "job_id": JOB_ID,
+        "status": "ACCEPTED",
+        "schema_identity": OPENVEX_EXPORT_HANDOFF_SCHEMA,
+        "implementation_identity": str(
+            status_doc.get("implementation_identity")
+            or claim_doc.get("implementation_identity")
+            or "undeclared"
+        ),
+        "resolved_config_sha256": str(
+            status_doc.get("resolved_config_sha256") or claim_doc.get("resolved_config_sha256") or ""
+        ),
+        "upstream_handoff_sha256": up_digests,
+        "outputs": outputs,
+        "artifacts": artifacts,
+    }
+
+
 def _read_accepted_export(run_root: Path, handoff: ArtifactRef, settings: OpenVexExportSettings,
                           repository_root: Path) -> ExportBundle:
     schema_registry(repository_root=repository_root)
     reader = BoundedInputReader(run_root, settings, phase=ExportPhase.ACCEPT)
-    accepted = reader.json(handoff)
-    if (accepted.get("schema") != HANDOFF_SCHEMA
-            or accepted.get("job_id") != JOB_ID or accepted.get("status") != "ACCEPTED"
-            or accepted.get("schema_identity") != OPENVEX_EXPORT_HANDOFF_SCHEMA):
-        raise ExportError("unsupported accepted OpenVEX handoff", reason=Reason.SCHEMA_INVALID,
-                          phase=ExportPhase.ACCEPT)
-    try:
-        accepted = decode_handoff(accepted, run_id=run_root.name, job_id=JOB_ID)
-    except ValueError as exc:
-        raise ExportError("accepted OpenVEX common envelope is invalid", reason=Reason.SCHEMA_INVALID,
-                          phase=ExportPhase.ACCEPT) from exc
+    is_modern = handoff.path.startswith("jobs/")
+    if is_modern:
+        accepted = _decode_modern_export_handoff(reader, handoff)
+    else:
+        accepted = reader.json(handoff)
+        if (accepted.get("schema") != HANDOFF_SCHEMA
+                or accepted.get("job_id") != JOB_ID or accepted.get("status") != "ACCEPTED"
+                or accepted.get("schema_identity") != OPENVEX_EXPORT_HANDOFF_SCHEMA):
+            raise ExportError("unsupported accepted OpenVEX handoff", reason=Reason.SCHEMA_INVALID,
+                              phase=ExportPhase.ACCEPT)
+        try:
+            accepted = decode_handoff(accepted, run_id=run_root.name, job_id=JOB_ID)
+        except ValueError as exc:
+            raise ExportError("accepted OpenVEX common envelope is invalid", reason=Reason.SCHEMA_INVALID,
+                              phase=ExportPhase.ACCEPT) from exc
     caller_max_bindings = settings.max_bindings
     settings = _recorded_settings(reader, accepted)
     if len(accepted["artifacts"]) > min(settings.max_bindings, caller_max_bindings):
@@ -219,7 +318,14 @@ def _read_accepted_export(run_root: Path, handoff: ArtifactRef, settings: OpenVe
     for item in accepted["artifacts"]:
         reference = SizedArtifactRef.from_mapping(item)
         read_output(run_root, reference, settings, max_bytes=bounds.get(reference.path))
-    verify_handoff_integrity(run_root, accepted)
+    if not is_modern:
+        envelope_reader = BoundedInputReader(run_root, settings, phase=ExportPhase.ACCEPT)
+        _preflight_handoff(envelope_reader, accepted)
+        try:
+            _verify_envelope_accounting(envelope_reader, accepted)
+        except ValueError as exc:
+            raise ExportError("accepted OpenVEX common envelope accounting failed",
+                              reason=Reason.INPUT_TAMPERED, phase=ExportPhase.ACCEPT) from exc
     reader.reprove()
     for item in accepted["artifacts"]:
         reference = SizedArtifactRef.from_mapping(item)
@@ -259,7 +365,11 @@ def _read_accepted_dependency_export(
     run_root: Path, handoff: ArtifactRef, settings: OpenVexExportSettings, repository_root: Path,
 ) -> dict[str, Any] | None:
     reader = BoundedInputReader(run_root, settings, phase=ExportPhase.ACCEPT)
-    accepted = reader.json(handoff)
+    accepted = (
+        _decode_modern_export_handoff(reader, handoff)
+        if handoff.path.startswith("jobs/")
+        else reader.json(handoff)
+    )
     settings = _recorded_settings(reader, accepted)
     outputs = accepted["outputs"]
     companion = outputs["acceptance.publish_handoff"].get("dependencies")
@@ -296,7 +406,7 @@ def _read_accepted_dependency_export(
     pins = accepted["upstream_handoff_sha256"]
     require(pins.get(dependencies.DEPENDENCY_JOB) == result["source"]["handoff"]["sha256"],
             "dependency companion source was not admitted by the accepted export")
-    with upstream_scope(run_root, JOB_ID, pins, contract=CONTRACT):
+    with pinned_upstream_scope(pins):
         for item in verified.input_inventory:
             reader.verify(item)
         loaded = dependencies.read_dependency_inputs(
@@ -346,22 +456,42 @@ def load_export(run_root: Path, settings: OpenVexExportSettings, repository_root
         return _unavailable(State.DISABLED)
     reader = BoundedInputReader(run_root, settings, phase=ExportPhase.ACCEPT)
     pointer = "data/jobs/job_openvex_export/latest.json"
-    try:
-        reader.path(pointer)
-    except ExportError as exc:
-        if exc.reason == Reason.INPUT_MISSING:
+    legacy_pointer_path = run_root / pointer
+    is_modern = (
+        not legacy_pointer_path.exists()
+        and not legacy_pointer_path.is_symlink()
+        and (run_root / "jobs" / JOB_ID).is_dir()
+    )
+    if is_modern:
+        try:
+            bound = accepted_handoff_binding(run_root, JOB_ID)
+        except (ValueError, OSError) as exc:
+            raise ExportError("accepted OpenVEX pointer cannot be verified", reason=Reason.INPUT_TAMPERED,
+                              phase=ExportPhase.ACCEPT) from exc
+        if bound is None:
             return _unavailable(State.NOT_RUN, "openvex_export_not_run")
-        raise
-    try:
-        accepted = accepted_handoff(run_root, JOB_ID)
-    except (ValueError, OSError) as exc:
-        raise ExportError("accepted OpenVEX pointer cannot be verified", reason=Reason.INPUT_TAMPERED,
-                          phase=ExportPhase.ACCEPT) from exc
-    if accepted is None:
-        raise ExportError("existing OpenVEX pointer is unsafe", reason=Reason.INPUT_TAMPERED,
-                          phase=ExportPhase.ACCEPT)
-    reference = ArtifactRef(accepted.path, accepted.sha256)
-    settings = _recorded_settings(reader, accepted.handoff)
+        accepted, ref_dict = bound
+        reference = ArtifactRef(ref_dict["path"], ref_dict["sha256"])
+        decoded_env = _decode_modern_export_handoff(reader, reference)
+    else:
+        try:
+            reader.path(pointer)
+        except ExportError as exc:
+            if exc.reason == Reason.INPUT_MISSING:
+                return _unavailable(State.NOT_RUN, "openvex_export_not_run")
+            raise
+        try:
+            accepted = accepted_handoff(run_root, JOB_ID)
+        except (ValueError, OSError) as exc:
+            raise ExportError("accepted OpenVEX pointer cannot be verified", reason=Reason.INPUT_TAMPERED,
+                              phase=ExportPhase.ACCEPT) from exc
+        if accepted is None:
+            raise ExportError("existing OpenVEX pointer is unsafe", reason=Reason.INPUT_TAMPERED,
+                              phase=ExportPhase.ACCEPT)
+        reference = ArtifactRef(accepted.path, accepted.sha256)
+        decoded_env = accepted.handoff
+
+    settings = _recorded_settings(reader, decoded_env)
     bundle = read_accepted_export(run_root, reference, settings, repository_root)
     provenance = bundle.manifest["provenance"]
     from appsec_review.runtime.configuration import configurations_compatible
@@ -378,33 +508,48 @@ def load_export(run_root: Path, settings: OpenVexExportSettings, repository_root
         return _unavailable(State.STALE, "openvex_export_stale")
     for job_id, key in (("job_final_publication_gate", "gate_handoff"),
                         ("job_inference_security_review", "review_handoff")):
-        pointer_path = f"data/jobs/{job_id}/latest.json"
-        try:
-            reader.path(pointer_path)
-        except ExportError as exc:
-            if exc.reason == Reason.INPUT_MISSING:
+        if is_modern:
+            try:
+                up_bound = accepted_handoff_binding(run_root, job_id)
+            except (ValueError, OSError) as exc:
+                raise ExportError("current upstream pointer cannot be verified", reason=Reason.INPUT_TAMPERED,
+                                  phase=ExportPhase.ACCEPT) from exc
+            if up_bound is None or up_bound[1] != provenance[key]:
                 return _unavailable(State.STALE, "openvex_export_stale")
-            raise
-        try:
-            current = accepted_handoff(run_root, job_id)
-        except (ValueError, OSError) as exc:
-            raise ExportError("current upstream pointer cannot be verified", reason=Reason.INPUT_TAMPERED,
-                              phase=ExportPhase.ACCEPT) from exc
-        if current is None or {"path": current.path, "sha256": current.sha256} != provenance[key]:
-            return _unavailable(State.STALE, "openvex_export_stale")
-    verified_ref = ArtifactRef.from_mapping(accepted.handoff["outputs"]["load.verify_inputs"]["artifact"])
+        else:
+            pointer_path = f"data/jobs/{job_id}/latest.json"
+            try:
+                reader.path(pointer_path)
+            except ExportError as exc:
+                if exc.reason == Reason.INPUT_MISSING:
+                    return _unavailable(State.STALE, "openvex_export_stale")
+                raise
+            try:
+                current = accepted_handoff(run_root, job_id)
+            except (ValueError, OSError) as exc:
+                raise ExportError("current upstream pointer cannot be verified", reason=Reason.INPUT_TAMPERED,
+                                  phase=ExportPhase.ACCEPT) from exc
+            if current is None or {"path": current.path, "sha256": current.sha256} != provenance[key]:
+                return _unavailable(State.STALE, "openvex_export_stale")
+    verified_ref = ArtifactRef.from_mapping(decoded_env["outputs"]["load.verify_inputs"]["artifact"])
     verified_document, _ = _json_output(run_root, verified_ref, settings, max_bytes=settings.max_manifest_bytes)
     verified = VerifiedInputs.from_mapping(verified_document)
-    with upstream_scope(run_root, JOB_ID, accepted.handoff["upstream_handoff_sha256"], contract=CONTRACT):
+    with pinned_upstream_scope(decoded_env["upstream_handoff_sha256"]):
         reprove_inputs(
             run_root, upstream_inputs(verified), settings, repository_root,
             resolved_config_sha256=verified.provenance.resolved_config_sha256,
         )
-    reader.verify(reader.pin(pointer).reference)
-    latest = accepted_handoff(run_root, JOB_ID)
-    if latest is None or latest.sha256 != reference.sha256 or latest.path != reference.path:
-        raise ExportError("OpenVEX acceptance changed during report loading", reason=Reason.INPUT_STALE,
-                          phase=ExportPhase.ACCEPT)
+    if is_modern:
+        latest_bound = accepted_handoff_binding(run_root, JOB_ID)
+        if latest_bound is None or (latest_bound[0].path, latest_bound[0].sha256) != (reference.path, reference.sha256):
+            raise ExportError("OpenVEX acceptance changed during report loading", reason=Reason.INPUT_STALE,
+                              phase=ExportPhase.ACCEPT)
+    else:
+        reader.verify(reader.pin(pointer).reference)
+        latest = accepted_handoff(run_root, JOB_ID)
+        if latest is None or latest.sha256 != reference.sha256 or latest.path != reference.path:
+            raise ExportError("OpenVEX acceptance changed during report loading", reason=Reason.INPUT_STALE,
+                              phase=ExportPhase.ACCEPT)
     outcome = ExportOutcome(bundle.result["outcome"])
     return ExportReportView(
         State.NO_STATEMENTS if outcome == ExportOutcome.NO_STATEMENTS else State.AVAILABLE, outcome,

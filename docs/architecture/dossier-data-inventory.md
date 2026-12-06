@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "historical"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
-last reconciled: "ea03df9695991eafe37065717624278af845a74c"
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Dossier data, queries and provenance
 
@@ -86,7 +86,7 @@ The distinction between **available**, **admissible**, and **publishable** is es
 
 | Layer | What it establishes | Resolver / rule |
 | --- | --- | --- |
-| Dataset declaration | A producer may emit this kind of output, with a stated visibility and query route. It does not establish that bytes exist. | [`runtime/datasets.py`](../../src/appsec_review/runtime/datasets.py), `DatasetDeclaration`, `dataset_contract` |
+| `Artifact` declaration | A producer may emit this kind of output, with a stated visibility and query route. It does not establish that bytes exist. | [`runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py), [`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py), `Artifact`, `Job.contract_dict()` |
 | Accepted artifact / shard | Exact run-owned bytes, schema, producing attempt and upstream identities have been accepted. Acceptance alone is not a security finding. | [`indexing/store.py`](../../src/appsec_review/indexing/store.py), `accepted_handoff`; [`jobs/bound_artifacts.py`](../../src/appsec_review/jobs/bound_artifacts.py), `resolve_bound`, `read_bound_json`; [`retrieval/index.py`](../../src/appsec_review/retrieval/index.py), `load_verified_manifest` |
 | Evidence relation | A citation resolves to accepted bytes with a predicate-specific admissibility class and completeness flag. | [`review/evidence.py`](../../src/appsec_review/review/evidence.py), `resolve_relation`, `classify`, `satisfies`; [`review/admission.py`](../../src/appsec_review/review/admission.py) |
 | Adjudication / finding | Deterministic obligations and independent verification determine state, independently of model agreement or document rendering. | [`review/adjudication.py`](../../src/appsec_review/review/adjudication.py), `adjudicate`; [`review/independence.py`](../../src/appsec_review/review/independence.py), `verify_independence` |
@@ -423,10 +423,17 @@ the pin a finding used. See [dependency intelligence](dependency-intelligence.md
 
 ## 6. Per-dataset visibility and retention
 
-This table accounts for all 145 `DATASETS` output kinds in the 44 integrated job `datasets.py` modules:
-47 indexed, 64 artifact-only and 34 protected declarations
-(120 kinds / 37 modules at the original contract baseline; 126 / 40 before the main integration).
-Each producer name links to that declaration, which owns artifact patterns, schema and query route;
+All 51 registered jobs now declare first-class Python `Artifact` constants in
+[`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`ARTIFACTS_BY_JOB`,
+defined via [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)
+and bound on each job's `PRODUCES` / `Job.produces` tuple), replacing the retired per-job
+`datasets.py` modules (`T-5275`). Published outputs live under
+`runs/<run_id>/jobs/<job_id>/<instance>/current/out/<artifact_name>/`, including zero-copy
+`kind="dir"` clumps (`codeql_database`, `build_workspaces`, `probe_workspaces`,
+`sanitizer_build_workspaces`, `cpp_case_material`, and `cpg_binary`).
+Each producer name below links to its `job.py` module, while
+[`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) owns artifact globs, `kind`,
+schema, disposition, and query route;
 the [physical index catalog](#4-physical-indexes-shards-and-producer-ownership) identifies its shards.
 These declarations are **not** actual run
 inventory rows.
@@ -441,62 +448,67 @@ sanitized public references do not make those bytes public.
 
 | Producer declaration | I: indexed datasets | A: artifact-only datasets | P: protected datasets |
 | --- | --- | --- | --- |
-| [`job_model_connectivity`](../../src/appsec_review/jobs/job_model_connectivity/datasets.py) | none | `model_connectivity` | none |
-| [`job_image_pin_verification`](../../src/appsec_review/jobs/job_image_pin_verification/datasets.py) | none | `image_pin_verification` | none |
-| [`job_target_acquisition`](../../src/appsec_review/jobs/job_target_acquisition/datasets.py) | none | `target_acquisition`, `target_acquisition_plan`, `target_acquisition_result`, `target_acquisition_system_manifest` | none |
-| [`job_review_intake`](../../src/appsec_review/jobs/job_review_intake/datasets.py) | none | `model_preflight`, `binary_evidence`, `review_intake` | none |
-| [`job_target_catalog`](../../src/appsec_review/jobs/job_target_catalog/datasets.py) | `source_files`, `declaration_symbols`, `components`, `target_documents`, `build_units` | `target_artifact_inputs`, `catalog_documents` | none |
-| [`job_build_environment_analysis`](../../src/appsec_review/jobs/job_build_environment_analysis/datasets.py) | none | `build_environment` A(s) | none |
-| [`job_build_iteration`](../../src/appsec_review/jobs/job_build_iteration/datasets.py) | none | none | `iteration_records`, `workspace_records` |
-| [`job_target_analysis_plan`](../../src/appsec_review/jobs/job_target_analysis_plan/datasets.py) | `analysis_plan` | `analysis_plan_documents` A(s) | `planning_feedback_cache` |
-| [`job_source_history_analysis`](../../src/appsec_review/jobs/job_source_history_analysis/datasets.py) | `history_signals` | `history_documents` | `raw_git_history`, `history_tool_io` |
-| [`job_change_context_analysis`](../../src/appsec_review/jobs/job_change_context_analysis/datasets.py) | `change_context` | `change_context_documents` A(s) | `operator_exports`, `change_context_tool_io` |
-| [`job_ci_configuration_analysis`](../../src/appsec_review/jobs/job_ci_configuration_analysis/datasets.py) | `ci_observations`, `ci_findings` | `ci_documents` | `ci_tool_io` |
-| [`job_tree_sitter_ast`](../../src/appsec_review/jobs/job_tree_sitter_ast/datasets.py) | `tree_sitter_ast`, `tree_sitter_coverage` | `tree_sitter_node_shards`, `tree_sitter_cfg`, `tree_sitter_scope_results`, `tree_sitter_acceptance`, `generated_source_backing` | `tree_sitter_tool_io` |
-| [`job_project_build`](../../src/appsec_review/jobs/job_project_build/datasets.py) | none | `project_build_dispatch` A(s) | `topology_refinement_inputs`, `probe_workspaces`, `image_build_streams` |
-| [`job_language_build`](../../src/appsec_review/jobs/job_language_build/datasets.py) | `build_actions`, `jvm_build_actions` | `language_build_receipts` A(s) | `topology_refinement_inputs`, `build_workspaces` |
-| [`job_artifact_indexing`](../../src/appsec_review/jobs/job_artifact_indexing/datasets.py) | `artifact_catalog`, `archive_members`, `artifact_relationships` | `artifact_index_summary` | none |
-| [`job_debug_symbol_indexing`](../../src/appsec_review/jobs/job_debug_symbol_indexing/datasets.py) | `normalized_symbols` | `symbol_coverage`, `target_decision`, `debug_symbol_summary` | `raw_artifact_refs`, `reader_executions` |
-| [`job_artifact_security_analysis`](../../src/appsec_review/jobs/job_artifact_security_analysis/datasets.py) | `artifact_security_observations` | `artifact_security_results`, `artifact_security_acceptance` | `artifact_scanner_io` |
-| [`job_cpp_compiled_analysis`](../../src/appsec_review/jobs/job_cpp_compiled_analysis/datasets.py) | `cpp_build_graph`, `clang_ast`, `llvm_ir`, `infer_observations`, `binary_symbols`, `cpp_blocked_branches` | `cpp_plan_and_summary` A(s) | `cpp_case_material` |
-| [`job_cbmc_analysis`](../../src/appsec_review/jobs/job_cbmc_analysis/datasets.py) | `cbmc_results`, `cbmc_coverage` | `cbmc_plan`, `cbmc_summary` | `cbmc_raw` |
-| [`job_clang_static_analysis`](../../src/appsec_review/jobs/job_clang_static_analysis/datasets.py) | `clang_static_observations`, `clang_static_scope_coverage` | `clang_static_summary` | `clang_static_raw` |
-| [`job_cpp_symbol_index`](../../src/appsec_review/jobs/job_cpp_symbol_index/datasets.py) | `clangd_symbols`, `clangd_coverage` | `clangd_summary` | `clangd_tool_io` |
-| [`job_binary_evidence_indexing`](../../src/appsec_review/jobs/job_binary_evidence_indexing/datasets.py) | `binary_functions` | `binary_pseudo_c`, `binary_evidence_summary` | none |
-| [`job_svf_alias_analysis`](../../src/appsec_review/jobs/job_svf_alias_analysis/datasets.py) | `svf_alias_sets`, `svf_alias_scope_coverage` | `svf_alias_summary` | `svf_alias_raw` |
-| [`job_cpg_analysis`](../../src/appsec_review/jobs/job_cpg_analysis/datasets.py) | `cpg_graph_coverage`, `cpg_scope_coverage` | `cpg_summary` | `cpg_binary` |
-| [`job_sanitizer_build`](../../src/appsec_review/jobs/job_sanitizer_build/datasets.py) | none | `sanitizer_build_summary` | `sanitizer_build_workspaces` |
-| [`job_post_build_security_assessment`](../../src/appsec_review/jobs/job_post_build_security_assessment/datasets.py) | `build_security` | `build_security_documents` | none |
-| [`job_evidence_collection`](../../src/appsec_review/jobs/job_evidence_collection/datasets.py) | `static_tool_observations` | `static_tool_evidence`, `corroborated_sast_evidence` | `static_tool_io` |
-| [`job_codeql_analysis`](../../src/appsec_review/jobs/job_codeql_analysis/datasets.py) | `codeql_observations` | `codeql_predecessor_import`, `codeql_graph_export`, `codeql_plan_and_summary`, `codeql_cache_initialization` | `codeql_scope_material` |
-| [`job_code_graph_index`](../../src/appsec_review/jobs/job_code_graph_index/datasets.py) | `code_graph_facts`, `alternate_cpg_index` | `code_graph_stages`, `code_graph_checkpoints`, `code_graph_summary`, `code_graph_scorecard`, `alternate_cpg` | none |
-| [`job_test_coverage`](../../src/appsec_review/jobs/job_test_coverage/datasets.py) | `test_coverage` | `test_coverage_handoff` | none |
-| [`job_profile_data`](../../src/appsec_review/jobs/job_profile_data/datasets.py) | `profile_data` | `profile_data_handoff` | none |
-| [`job_dependency_intelligence`](../../src/appsec_review/jobs/job_dependency_intelligence/datasets.py) | `native_advisory_observations`, `dependency_context` | `native_discovery`, `native_component_curation`, `native_metadata_investigation`, `native_inference_metrics`, `native_spdx`, `native_sbom_provenance`, `native_sbom_metrics`, `native_advisory_lookup`, `sca_reachability`, `scorecard_responses`, `unity_inventory`, `native_inference_inputs`, `dependency_intelligence_handoff` | `native_inputs`, `native_inference_io`, `native_sbom_conversion` |
-| [`job_owasp_control_assessment`](../../src/appsec_review/jobs/job_owasp_control_assessment/datasets.py) | `owasp_workbench` (separate store) | `owasp_documents`, `owasp_control_gaps` | `owasp_model_receipts` |
-| [`job_review_prioritization`](../../src/appsec_review/jobs/job_review_prioritization/datasets.py) | `priority_items` | `prioritization_documents`, `prioritization_signals` | none |
-| [`job_security_tagging`](../../src/appsec_review/jobs/job_security_tagging/datasets.py) | `tag_assignments` | `tagging_documents` | none |
-| [`job_threat_model_generation`](../../src/appsec_review/jobs/job_threat_model_generation/datasets.py) | none | `generated_dfd`, `generated_threat_model`, `generated_model_evidence`, `generated_model_views`, `generated_tm7`, `generated_otm`, `threat_model_documents` (generated routing context, never a supplied document) | none |
-| [`job_threat_model_report`](../../src/appsec_review/jobs/job_threat_model_report/datasets.py) | none | `threat_model_reports` | none |
-| [`job_third_party_data_sync`](../../src/appsec_review/jobs/job_third_party_data_sync/datasets.py) | none | none | `feed_sync_work` (published snapshots are pinned separately) |
-| [`job_review_data_indexing`](../../src/appsec_review/jobs/job_review_data_indexing/datasets.py) | `cross_domain_links`, `precomputed_products`, `dataset_inventory` | `accepted_input_summary`, `derived_checkpoints`, `fts_image_validation`, `dataset_audit_report`, `coverage_matrices` | none |
-| [`job_review_package_assembly`](../../src/appsec_review/jobs/job_review_package_assembly/datasets.py) | none | `review_packages` | none |
-| [`job_document_issue_analysis`](../../src/appsec_review/jobs/job_document_issue_analysis/datasets.py) | `document_navigation` | `document_issue_ledger`, `document_drift_issues` | none |
-| [`job_inference_security_review`](../../src/appsec_review/jobs/job_inference_security_review/datasets.py) | none | `accepted_scope`, `review_packages`, `claim_ledger`, `scores_and_findings` | `lead_triage`, `review_cells`, `attack_chains`, `review_audit_metadata`, `review_decision_audit`, `review_decisions`, `review_verification_coverage`, `review_decision_bases`, `review_audit_continuations` |
-| [`job_poc_generation`](../../src/appsec_review/jobs/job_poc_generation/datasets.py) | none | `poc_generation_summary` | `poc_writer_cells`, `poc_reproducers` |
-| [`job_remediation_planning`](../../src/appsec_review/jobs/job_remediation_planning/datasets.py) | none | `remediation_planning_summary` | `remediation_proposals` |
-| [`job_remediation_validation`](../../src/appsec_review/jobs/job_remediation_validation/datasets.py) | none | `remediation_validation_summary` | `remediation_validation_receipts` |
-| [`job_dossier_publication`](../../src/appsec_review/jobs/job_dossier_publication/datasets.py) | none | none | `dossier_publications` |
-| [`job_final_publication_gate`](../../src/appsec_review/jobs/job_final_publication_gate/datasets.py) | none | `publication_gate_decisions` | none |
-| [`job_openvex_export`](../../src/appsec_review/jobs/job_openvex_export/datasets.py) | none | none | `openvex_dependency_documents`, `openvex_dependency_accounting`, `openvex_verified_inputs`, `openvex_documents`, `openvex_export_accounting` |
-| [`job_final_report_publication`](../../src/appsec_review/jobs/job_final_report_publication/datasets.py) | none | `final_report_publications`, `final_report_sarif_accounting` | `final_report_sarif` |
-| [`job_detailed_finding_report`](../../src/appsec_review/jobs/job_detailed_finding_report/datasets.py) | none | `detailed_finding_reports` | none |
+| [`job_model_connectivity`](../../src/appsec_review/jobs/job_model_connectivity/job.py) | none | `model_connectivity` | none |
+| [`job_image_pin_verification`](../../src/appsec_review/jobs/job_image_pin_verification/job.py) | none | `image_pin_verification` | none |
+| [`job_target_acquisition`](../../src/appsec_review/jobs/job_target_acquisition/job.py) | none | `target_acquisition`, `target_acquisition_plan`, `target_acquisition_result`, `target_acquisition_system_manifest` | none |
+| [`job_review_intake`](../../src/appsec_review/jobs/job_review_intake/job.py) | none | `model_preflight`, `binary_evidence`, `review_intake` | none |
+| [`job_target_catalog`](../../src/appsec_review/jobs/job_target_catalog/job.py) | `source_files`, `declaration_symbols`, `components`, `target_documents`, `build_units` | `target_artifact_inputs`, `catalog_documents` | none |
+| [`job_build_environment_analysis`](../../src/appsec_review/jobs/job_build_environment_analysis/job.py) | none | `build_environment` A(s) | none |
+| [`job_build_iteration`](../../src/appsec_review/jobs/job_build_iteration/job.py) | none | none | `iteration_records`, `workspace_records` |
+| [`job_target_analysis_plan`](../../src/appsec_review/jobs/job_target_analysis_plan/job.py) | `analysis_plan` | `analysis_plan_documents` A(s) | `planning_feedback_cache` |
+| [`job_source_history_analysis`](../../src/appsec_review/jobs/job_source_history_analysis/job.py) | `history_signals` | `history_documents` | `raw_git_history`, `history_tool_io` |
+| [`job_change_context_analysis`](../../src/appsec_review/jobs/job_change_context_analysis/job.py) | `change_context` | `change_context_documents` A(s) | `operator_exports`, `change_context_tool_io` |
+| [`job_ci_configuration_analysis`](../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py) | `ci_observations`, `ci_findings` | `ci_documents` | `ci_tool_io` |
+| [`job_tree_sitter_ast`](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py) | `tree_sitter_ast`, `tree_sitter_coverage` | `tree_sitter_node_shards`, `tree_sitter_cfg`, `tree_sitter_scope_results`, `tree_sitter_acceptance`, `generated_source_backing` | `tree_sitter_tool_io` |
+| [`job_project_build`](../../src/appsec_review/jobs/job_project_build/job.py) | none | `project_build_dispatch` A(s) | `topology_refinement_inputs`, `probe_workspaces`, `image_build_streams` |
+| [`job_language_build`](../../src/appsec_review/jobs/job_language_build/job.py) | `build_actions`, `jvm_build_actions` | `language_build_receipts` A(s) | `topology_refinement_inputs`, `build_workspaces` |
+| [`job_artifact_indexing`](../../src/appsec_review/jobs/job_artifact_indexing/job.py) | `artifact_catalog`, `archive_members`, `artifact_relationships` | `artifact_index_summary` | none |
+| [`job_debug_symbol_indexing`](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py) | `normalized_symbols` | `symbol_coverage`, `target_decision`, `debug_symbol_summary` | `raw_artifact_refs`, `reader_executions` |
+| [`job_artifact_security_analysis`](../../src/appsec_review/jobs/job_artifact_security_analysis/job.py) | `artifact_security_observations` | `artifact_security_results`, `artifact_security_acceptance` | `artifact_scanner_io` |
+| [`job_cpp_compiled_analysis`](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py) | `cpp_build_graph`, `clang_ast`, `llvm_ir`, `infer_observations`, `binary_symbols`, `cpp_blocked_branches` | `cpp_plan_and_summary` A(s) | `cpp_case_material` |
+| [`job_cbmc_analysis`](../../src/appsec_review/jobs/job_cbmc_analysis/job.py) | `cbmc_results`, `cbmc_coverage` | `cbmc_plan`, `cbmc_summary` | `cbmc_raw` |
+| [`job_clang_static_analysis`](../../src/appsec_review/jobs/job_clang_static_analysis/job.py) | `clang_static_observations`, `clang_static_scope_coverage` | `clang_static_summary` | `clang_static_raw` |
+| [`job_cpp_symbol_index`](../../src/appsec_review/jobs/job_cpp_symbol_index/job.py) | `clangd_symbols`, `clangd_coverage` | `clangd_summary` | `clangd_tool_io` |
+| [`job_binary_evidence_indexing`](../../src/appsec_review/jobs/job_binary_evidence_indexing/job.py) | `binary_functions` | `binary_pseudo_c`, `binary_evidence_summary` | none |
+| [`job_svf_alias_analysis`](../../src/appsec_review/jobs/job_svf_alias_analysis/job.py) | `svf_alias_sets`, `svf_alias_scope_coverage` | `svf_alias_summary` | `svf_alias_raw` |
+| [`job_cpg_analysis`](../../src/appsec_review/jobs/job_cpg_analysis/job.py) | `cpg_graph_coverage`, `cpg_scope_coverage` | `cpg_summary` | `cpg_binary` |
+| [`job_sanitizer_build`](../../src/appsec_review/jobs/job_sanitizer_build/job.py) | none | `sanitizer_build_summary` | `sanitizer_build_workspaces` |
+| [`job_post_build_security_assessment`](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py) | `build_security` | `build_security_documents` | none |
+| [`job_evidence_collection`](../../src/appsec_review/jobs/job_evidence_collection/job.py) | `static_tool_observations` | `static_tool_evidence`, `corroborated_sast_evidence` | `static_tool_io` |
+| [`job_codeql_analysis`](../../src/appsec_review/jobs/job_codeql_analysis/job.py) | `codeql_observations` | `codeql_predecessor_import`, `codeql_graph_export`, `codeql_plan_and_summary`, `codeql_cache_initialization` | `codeql_database` |
+| [`job_code_graph_index`](../../src/appsec_review/jobs/job_code_graph_index/job.py) | `code_graph_facts`, `alternate_cpg_index` | `code_graph_stages`, `code_graph_checkpoints`, `code_graph_summary`, `code_graph_scorecard`, `alternate_cpg` | none |
+| [`job_test_coverage`](../../src/appsec_review/jobs/job_test_coverage/job.py) | `test_coverage` | `test_coverage_handoff` | none |
+| [`job_profile_data`](../../src/appsec_review/jobs/job_profile_data/job.py) | `profile_data` | `profile_data_handoff` | none |
+| [`job_dependency_intelligence`](../../src/appsec_review/jobs/job_dependency_intelligence/job.py) | `native_advisory_observations`, `dependency_context` | `native_discovery`, `native_component_curation`, `native_metadata_investigation`, `native_inference_metrics`, `native_spdx`, `native_sbom_provenance`, `native_sbom_metrics`, `native_advisory_lookup`, `sca_reachability`, `scorecard_responses`, `unity_inventory`, `native_inference_inputs`, `dependency_intelligence_handoff` | `native_inputs`, `native_inference_io`, `native_sbom_conversion` |
+| [`job_owasp_control_assessment`](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) | `owasp_workbench` (separate store) | `owasp_documents`, `owasp_control_gaps` | `owasp_model_receipts` |
+| [`job_review_prioritization`](../../src/appsec_review/jobs/job_review_prioritization/job.py) | `priority_items` | `prioritization_documents`, `prioritization_signals` | none |
+| [`job_security_tagging`](../../src/appsec_review/jobs/job_security_tagging/job.py) | `tag_assignments` | `tagging_documents` | none |
+| [`job_threat_model_generation`](../../src/appsec_review/jobs/job_threat_model_generation/job.py) | none | `generated_dfd`, `generated_threat_model`, `generated_model_evidence`, `generated_model_views`, `generated_tm7`, `generated_otm`, `threat_model_documents` (generated routing context, never a supplied document) | none |
+| [`job_threat_model_report`](../../src/appsec_review/jobs/job_threat_model_report/job.py) | none | `threat_model_reports` | none |
+| [`job_third_party_data_sync`](../../src/appsec_review/jobs/job_third_party_data_sync/job.py) | none | none | `feed_sync_work` (published snapshots are pinned separately) |
+| [`job_review_data_indexing`](../../src/appsec_review/jobs/job_review_data_indexing/job.py) | `cross_domain_links`, `precomputed_products`, `dataset_inventory` | `accepted_input_summary`, `derived_checkpoints`, `fts_image_validation`, `dataset_audit_report`, `coverage_matrices`, `review_index_manifest` | none |
+| [`job_review_package_assembly`](../../src/appsec_review/jobs/job_review_package_assembly/job.py) | none | `review_packages` | none |
+| [`job_document_issue_analysis`](../../src/appsec_review/jobs/job_document_issue_analysis/job.py) | `document_navigation` | `document_issue_ledger`, `document_drift_issues` | none |
+| [`job_independent_review_club`](../../src/appsec_review/jobs/job_independent_review_club/job.py) | none | `club_board_and_coverage`, `autonomous_followup_ledger`, `club_accounting_and_metrics` | `sealed_observations`, `embedded_blue_challenges`, `verifier_handoffs`, `club_operator_timeline`, `club_coordination_store` |
+| [`job_inference_security_review`](../../src/appsec_review/jobs/job_inference_security_review/job.py) | none | `accepted_scope`, `review_packages`, `claim_ledger`, `scores_and_findings` | `lead_triage`, `review_cells`, `attack_chains`, `review_audit_metadata`, `review_decision_audit`, `review_decisions`, `review_verification_coverage`, `review_decision_bases`, `review_audit_continuations` |
+| [`job_poc_generation`](../../src/appsec_review/jobs/job_poc_generation/job.py) | none | `poc_generation_summary` | `poc_writer_cells`, `poc_reproducers` |
+| [`job_remediation_planning`](../../src/appsec_review/jobs/job_remediation_planning/job.py) | none | `remediation_planning_summary` | `remediation_proposals` |
+| [`job_remediation_validation`](../../src/appsec_review/jobs/job_remediation_validation/job.py) | none | `remediation_validation_summary` | `remediation_validation_receipts` |
+| [`job_dossier_publication`](../../src/appsec_review/jobs/job_dossier_publication/job.py) | none | none | `dossier_publications` |
+| [`job_final_publication_gate`](../../src/appsec_review/jobs/job_final_publication_gate/job.py) | none | `publication_gate_decisions` | none |
+| [`job_openvex_export`](../../src/appsec_review/jobs/job_openvex_export/job.py) | none | none | `openvex_dependency_documents`, `openvex_dependency_accounting`, `openvex_verified_inputs`, `openvex_documents`, `openvex_export_accounting` |
+| [`job_final_report_publication`](../../src/appsec_review/jobs/job_final_report_publication/job.py) | none | `final_report_publications`, `final_report_sarif_accounting` | `final_report_sarif` |
+| [`job_detailed_finding_report`](../../src/appsec_review/jobs/job_detailed_finding_report/job.py) | none | `detailed_finding_reports` | none |
 
-The runtime also owns configuration, attempt/status/unit/handoff/claim and orchestration receipts,
-bounded event logs, sanitized retrieval audit receipts, and shared-object custody receipts.
-[`runtime/datasets.py::RUNTIME_SHARED_NAMESPACES`](../../src/appsec_review/runtime/datasets.py)
-accounts for `index-shard`, `owasp-shard`, `guidance`, `review-package`, `review-cell`, `cell-check`,
-`feed-snapshot`, `shared-input`. These bookkeeping identities are not an additional source of
+The runtime also owns `run.json` (`appsec-review/run-metadata/1`), `data/configuration/`,
+`data/guidance/<bundle-sha256>/`, per-instance `status.json` (`appsec-review/instance-status/1`),
+streaming `gaps.jsonl` (`appsec-review/producer-gap/1`), `claim.json`
+(`appsec-review/attempt-claim/2`), `<task>/<step>/status.json` (`appsec-review/task-receipt/1`),
+bounded event logs, sanitized retrieval audit receipts, and shared-object custody receipts
+([`runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)).
+[`storage/shared.py::NAMED_LAYOUTS`](../../src/appsec_review/storage/shared.py)
+accounts for `index-shard`, `owasp-shard`, `guidance`, `review-package`, `review-cell`, and
+`cell-check`. These bookkeeping identities are not an additional source of
 security truth. The pre-review indexing audit excludes downstream review/publication jobs; a
 future dossier manifest and gate must account for their outputs directly rather than pretending
 they were present in that earlier inventory.

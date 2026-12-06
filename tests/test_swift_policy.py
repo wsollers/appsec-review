@@ -116,9 +116,11 @@ def test_disabled_policy_rejects_unicode_escaped_swift_and_malformed_sqlite_json
         builder.add_entity(EntityRecord(e2, "cpp", "obs 2", "summary", {"language": "C++", "path": "src/request.cpp"}, loc))
         builder.add_relation(RelationRecord(RelationKind.CALLS, e1.value, e2.value, True, 1.0, payload={"path": "src/request.cpp"}))
         builder.build()
+        path.chmod(0o644)
         with sqlite3.connect(path) as conn:
             conn.execute(mutate_sql, params)
             conn.commit()
+        path.chmod(0o444)
         sha = file_sha256(path)
         idx = IndexIdentity("observations", "appsec-review/retrieval-index/2", sha, "e" * 64,
                             path.relative_to(run_root).as_posix(), {"job": "external"}, (), shard_id)

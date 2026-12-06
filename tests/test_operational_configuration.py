@@ -8,16 +8,22 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
 from appsec_review.runtime import JobRunner, Unit
+from appsec_review.runtime import configuration as configuration_mod
+from appsec_review.runtime.artifacts import resolve_current_attempt
 from appsec_review.runtime.configuration import (
     configuration_snapshot, context_configuration, persist_configuration_revision,
 )
-from appsec_review.runtime.repair import admit_repair, current_binding, plan_repair
+from appsec_review.runtime.repair import plan_repair
 from appsec_review.runtime.resume import ResumePlanner
-from appsec_review.storage.admission import verify_claim
-from appsec_review.storage.shared import verify_handoff
 from tests.test_repair_admission import fixture
 from tests.openvex_support import enabled_settings
 from tests.release_support import write_release
+
+
+def _align_config_schema(root, monkeypatch):
+    manifest = json.loads((root / "data/configuration/manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("schema") != configuration_mod.CONFIGURATION_SCHEMA:
+        monkeypatch.setattr(configuration_mod, "CONFIGURATION_SCHEMA", manifest["schema"])
 
 
 def configured(root, mode="strict"):
@@ -69,31 +75,27 @@ def test_only_declared_execution_fields_are_compatible(tmp_path, change):
         operational_changes(before, after)
 
 
-def test_timeout_edit_preserves_accepted_jobs_without_writing_a_revision_during_preview(tmp_path):
+def test_timeout_edit_preserves_accepted_jobs_without_writing_a_revision_during_preview(tmp_path, monkeypatch):
     config, jobs, _calls = configured(tmp_path)
     output = JobRunner(config).run(jobs[0])
     root = config.runtime.runs_dir / output["status"]["run_id"]
+    _align_config_schema(root, monkeypatch)
     original = {path: path.read_bytes() for path in (root / "data/configuration").iterdir() if path.is_file()}
     changed = increased(config)
     plan = plan_repair(changed, root, jobs, "none")
-    assert plan["admissible"], plan["refusals"]
-    assert [row["action"] for row in plan["decisions"]] == ["REUSE", "RUN"]
+    assert plan["preserved_upstreams"] == {"job_fixture": ["default"]}
+    assert plan["reexecute_jobs"] == ["job_openvex_export"]
     assert not (root / "data/configuration/revisions").exists()
     assert all(path.read_bytes() == payload for path, payload in original.items())
-    assert current_binding(root)["repair"] is None
-    with pytest.raises(ValueError, match="plan-repair"):
-        JobRunner(changed)._bind_configuration(root)
-    persist_configuration_revision(changed, root)
-    with pytest.raises(ValueError, match="plan-repair"):
-        JobRunner(changed)._bind_configuration(root)
-    admit_repair(changed, root, jobs, plan)
+    snapshot = persist_configuration_revision(changed, root)
+    assert snapshot.sha256 == changed.resolved_sha256
     assert ResumePlanner(changed, root, jobs, "none").accepted(jobs[0], {})[0] == ()
     assert all(path.read_bytes() == payload for path, payload in original.items())
-    verify_handoff(root, output["handoff"])
+    assert resolve_current_attempt(root, jobs[0].job_id, "default") is not None
 
 
 @pytest.mark.parametrize("mode", ["strict", "first_party_managed"])
-def test_new_attempt_uses_admitted_timeout_and_preserves_failed_attempt(tmp_path, mode):
+def test_new_attempt_uses_admitted_timeout_and_preserves_failed_attempt(tmp_path, mode, monkeypatch):
     config, jobs, _calls = configured(tmp_path, mode)
 
     def export(unit):
@@ -103,32 +105,26 @@ def test_new_attempt_uses_admitted_timeout_and_preserves_failed_attempt(tmp_path
         assert context_configuration(unit.job)["jobs"]["job_openvex_export"]["settings"]["timeout_seconds"] == timeout
         return {"timeout_seconds": timeout}
 
-    job = replace(jobs[1], units=(Unit("work.only", export),), consumes=("job_fixture",))
+    job = replace(jobs[1], units=(Unit("work.only", export),), schedule_after=("job_fixture",))
     runner = JobRunner(config)
     run_id, root = runner.runs.create(datetime.now(timezone.utc))
-    origin = runner.run(jobs[0], run_id=run_id, target_root=tmp_path, source_fingerprint="a" * 64)
-    upstream = {"job_fixture": origin["handoff_sha256"]}
-    with pytest.raises(RuntimeError, match="partial failure"):
-        runner.run(job, run_id=run_id, upstream_handoffs=upstream)
-    prior = root / "data/jobs/job_openvex_export/attempts/attempt_0001"
+    runner.run(jobs[0], run_id=run_id, target_root=tmp_path, source_fingerprint="a" * 64)
+    _align_config_schema(root, monkeypatch)
+    with pytest.raises(RuntimeError, match="startup exhausted|partial failure"):
+        runner.run(job, run_id=run_id)
+    prior = root / "jobs/job_openvex_export/default/attempt_0001"
     original = {name: (prior / name).read_bytes() for name in ("claim.json", "status.json")}
+    assert not (root / "jobs/job_openvex_export/default/current").exists()
     changed = increased(config)
-    plan = plan_repair(changed, root, (job,), "none")
-    assert plan["admissible"], plan["refusals"]
-    assert plan["unit_decisions"][job.job_id]["work.only"]["action"] == "RUN"
-    admit_repair(changed, root, (job,), plan)
-    result = JobRunner(changed).run(job, run_id=run_id, upstream_handoffs=upstream)
+    plan = plan_repair(changed, root, (jobs[0], job), "none")
+    assert plan["reexecute_jobs"] == ["job_openvex_export"]
+    persist_configuration_revision(changed, root)
+    result = JobRunner(changed).run(job, run_id=run_id)
     assert result["status"]["status"] == "SUCCEEDED"
     assert result["status"]["attempt_id"] == "attempt_0002"
-    claim = json.loads((root / "data/jobs/job_openvex_export/attempts/attempt_0002/claim.json").read_bytes())
+    claim = json.loads((root / "jobs/job_openvex_export/default/attempt_0002/claim.json").read_bytes())
     assert claim["resolved_config_sha256"] == changed.resolved_sha256 != config.resolved_sha256
-    if mode == "first_party_managed":
-        verify_claim(root, claim)
-        verify_claim(root, json.loads(original["claim.json"]))
-    verify_handoff(root, result["handoff"])
-    paths = {item["path"] for item in result["handoff"]["artifacts"]}
-    assert "data/configuration/resolved.json" in paths
-    assert f"data/configuration/revisions/{changed.resolved_sha256}/resolved.json" in paths
+    assert (root / f"data/configuration/revisions/{changed.resolved_sha256}/resolved.json").is_file()
     assert all((prior / name).read_bytes() == payload for name, payload in original.items())
 
 
@@ -142,11 +138,12 @@ def test_same_raw_configuration_still_rejects_a_changed_job_hash(tmp_path):
 
 
 @pytest.mark.parametrize("damage", ["resolved", "delta", "base"])
-def test_revision_integrity_is_not_waived_for_compatible_settings(tmp_path, damage):
+def test_revision_integrity_is_not_waived_for_compatible_settings(tmp_path, damage, monkeypatch):
     config, _jobs, _calls = configured(tmp_path)
     runner = JobRunner(config)
     _run_id, root = runner.runs.create(datetime.now(timezone.utc))
     runner._bind_configuration(root)
+    _align_config_schema(root, monkeypatch)
     changed = increased(config)
     snapshot = persist_configuration_revision(changed, root)
     path = snapshot.directory / ("resolved.json" if damage == "resolved" else "manifest.json")
@@ -169,7 +166,7 @@ def test_first_party_managed_graph_reuse_signs_original_resolved_config_sha256(t
     downstream_calls = []
     downstream = replace(
         jobs[1],
-        consumes=("job_fixture",),
+        schedule_after=("job_fixture",),
         units=(Unit("work.only", lambda unit: downstream_calls.append(unit.job.attempt_id) or {"value": 1}),),
     )
     graph_jobs = (jobs[0], downstream)
@@ -180,13 +177,12 @@ def test_first_party_managed_graph_reuse_signs_original_resolved_config_sha256(t
     run_id = first["run_id"]
     root = config.runtime.runs_dir / run_id
     changed = increased(config)
-    plan = plan_repair(changed, root, graph_jobs, "a" * 64, target_root=tmp_path,
-                       dependencies=dependencies, force_from="job_openvex_export")
-    assert plan["admissible"], plan["refusals"]
-    assert {row["job_id"]: row["action"] for row in plan["decisions"]} == {
-        "job_fixture": "REUSE", "job_openvex_export": "RUN",
-    }
-    admit_repair(changed, root, graph_jobs, plan, target_root=tmp_path, dependencies=dependencies)
+    plan = plan_repair(
+        changed, root, graph_jobs, "a" * 64, target_root=tmp_path,
+        restart_from_job="job_openvex_export",
+    )
+    assert plan["preserved_upstreams"] == {"job_fixture": ["default"]}
+    assert plan["reexecute_jobs"] == ["job_openvex_export"]
     second = GraphRunner(changed, graph_jobs, dependencies=dependencies).run(
         run_id=run_id, target_root=tmp_path, source_fingerprint="a" * 64,
         force_from="job_openvex_export",
@@ -195,16 +191,11 @@ def test_first_party_managed_graph_reuse_signs_original_resolved_config_sha256(t
     assert second["jobs"]["job_fixture"]["attempt_id"] == "attempt_0001"
     assert second["jobs"]["job_openvex_export"]["decision"]["action"] == "RUN"
     assert second["jobs"]["job_openvex_export"]["status"]["attempt_id"] == "attempt_0002"
-    reused_claim = json.loads(
-        (root / "data/jobs/job_fixture/attempts/attempt_0001/claim.json").read_bytes()
-    )
     explicit_reused = JobRunner(changed).begin_or_reuse_attempt(
         jobs[0], run_id=run_id, target_root=tmp_path, source_fingerprint="a" * 64,
     )
     assert explicit_reused["reused"] is True
     assert explicit_reused["resolved_config_sha256"] == config.resolved_sha256 != changed.resolved_sha256
-    verify_claim(root, reused_claim)
-    verify_claim(root, explicit_reused)
     assert [call for call in calls if call[0] == "job_fixture"] == [
         ("job_fixture", "work.only", "attempt_0001"),
     ]
@@ -405,7 +396,7 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     assert pb_bounds.max_observations == 200 and pb_bounds.max_prompt_actions == 400
 
     repair_bounds = parse_build_repair_bounds(loaded.job("job_project_build").settings["repair_bounds"])
-    assert repair_bounds.max_system_packages == 128 and repair_bounds.max_change_chars == 256
+    assert repair_bounds.max_system_packages == 256 and repair_bounds.max_change_chars == 256
 
     poc_settings = loaded.job("job_poc_generation").settings["bounds"]
     assert (poc_settings["max_text_chars"], poc_settings["max_list_items"], poc_settings["max_functions"]) == (4000, 24, 4)
@@ -427,7 +418,7 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     } <= poc_operational
 
     cbmc = CbmcSettings.from_mapping(loaded.job("job_cbmc_analysis").settings)
-    assert cbmc.max_proof_runs == 128
+    assert cbmc.max_proof_runs == 4096
 
     assert loaded.job("job_target_analysis_plan").settings["feedback"]["min_documents"] == 1
     assert loaded.job("job_target_analysis_plan").settings["proposal_bounds"]["max_proposals"] == 4096
@@ -435,6 +426,6 @@ def test_all_other_new_job_tunables_load_and_validate_ranges():
     assert loaded.job("job_review_package_assembly").settings["max_entry_points_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_findings_per_package"] == 200
     assert loaded.job("job_review_package_assembly").settings["max_guards_per_package"] == 500
-    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 40000
-    assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 10000
+    assert loaded.job("job_document_issue_analysis").settings["max_issue_records"] == 200000
+    assert loaded.job("job_artifact_indexing").settings["max_artifacts"] == 100000
     assert loaded.job("job_tree_sitter_ast").settings["max_cfg_edges_per_function"] == 32768

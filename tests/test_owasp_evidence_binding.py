@@ -35,38 +35,41 @@ def publication(tmp_path):
 
 
 def repin(publication, manifest_path):
+    from appsec_review.indexing.store import accepted_handoff
     from tests.handoff_fixture import write_fixture_handoff
     pointer_path = publication.run_root / "data" / "indices" / "accepted.json"
     pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
     pointer["manifest_path"] = manifest_path.relative_to(publication.run_root).as_posix()
     previous_path = publication.run_root / pointer["handoff_path"]
-    handoff = json.loads(previous_path.read_text(encoding="utf-8"))
-    attempts = previous_path.parent.parent
-    serial = max(int(path.name.removeprefix("attempt_")) for path in attempts.iterdir()) + 1
+    prior_doc = json.loads(previous_path.read_text(encoding="utf-8"))
+    job_id = str(prior_doc.get("job_id") or "job_review_data_indexing")
+    prior_acc = accepted_handoff(publication.run_root, job_id)
+    handoff = prior_acc.handoff if prior_acc is not None else prior_doc
+    attempts = (publication.run_root / "jobs" / job_id / "default"
+                if previous_path.is_relative_to(publication.run_root / "jobs") else previous_path.parent.parent)
+    serial = max(int(path.name.removeprefix("attempt_")) for path in attempts.iterdir()
+                 if path.name.startswith("attempt_")) + 1
     attempt_id = f"attempt_{serial:04d}"
     handoff_path = attempts / attempt_id / "handoff.json"
     manifest_ref = {"path": pointer["manifest_path"], "sha256": file_sha256(manifest_path),
                     "size_bytes": manifest_path.stat().st_size}
-    outputs = deepcopy(handoff["outputs"])
+    outputs = deepcopy(handoff.get("outputs", {}))
     for output in outputs.values():
-        if "index_manifest" in output:
+        if isinstance(output, dict) and "index_manifest" in output:
             output["index_manifest"] = manifest_ref
-    prior_claim = json.loads(previous_path.with_name("claim.json").read_bytes())
-    atomic_json(handoff_path.with_name("claim.json"), {"dataset_contract": prior_claim["dataset_contract"]})
-    # Publish a new synthetic generation; previously accepted producer histories stay byte-identical.
-    atomic_json(handoff_path.parent / "result.json", {
-        "status": handoff["completion_status"], "outputs": outputs})
+    outputs.setdefault("publish.inventory_index", {"index_manifest": manifest_ref})
+    completion = handoff.get("completion_status") or prior_doc.get("terminal_status") or "SUCCEEDED"
     write_fixture_handoff(publication.run_root, handoff_path, {
-        "job_id": handoff["job_id"], "attempt_id": attempt_id,
-        "completion_status": handoff["completion_status"], "source_fingerprint": publication.snapshot,
-        "upstream_handoff_sha256": handoff["upstream_handoff_sha256"],
-        "artifacts": [manifest_ref, *(item for item in handoff["artifacts"]
+        "job_id": job_id, "attempt_id": attempt_id,
+        "completion_status": completion, "source_fingerprint": publication.snapshot,
+        "upstream_handoff_sha256": handoff.get("upstream_handoff_sha256", {}),
+        "artifacts": [manifest_ref, *(item for item in handoff.get("artifacts", ())
                                    if item["path"].startswith("data/indices/"))], "outputs": outputs})
-    pointer.update(manifest_sha256=file_sha256(manifest_path), handoff_sha256=file_sha256(handoff_path),
-                   handoff_path=handoff_path.relative_to(publication.run_root).as_posix())
+    updated_acc = accepted_handoff(publication.run_root, job_id)
+    assert updated_acc is not None
+    pointer.update(manifest_sha256=file_sha256(manifest_path), handoff_sha256=updated_acc.sha256,
+                   handoff_path=updated_acc.path)
     atomic_json(pointer_path, pointer)
-    atomic_json(attempts.parent / "latest.json", {
-        "handoff_path": pointer["handoff_path"], "handoff_sha256": pointer["handoff_sha256"]})
 
 
 def resolver(publication, **kwargs):
@@ -164,7 +167,7 @@ def test_fixture_republication_keeps_original_producer_histories(publication):
     root = publication.run_root
     before = {
         path: path.read_bytes()
-        for path in sorted((root / "data/jobs").glob("*/attempts/**/*")) if path.is_file()
+        for path in sorted((root / "jobs").glob("*/default/attempt_0001/**/*")) if path.is_file()
     }
     manifests = {path: path.read_bytes() for path in sorted((root / "data/indices/manifests").glob("*.json"))}
     original_pointer = json.loads((root / "data/indices/accepted.json").read_bytes())
@@ -473,12 +476,13 @@ def fingerprints(value):
 
 def test_component_evidence_fingerprint_survives_unrelated_manifest_repin(publication):
     before = inputs(publication)
-    original = publication.run_root / "data" / "indices" / "manifests" / "fixture.json"
+    pointer = json.loads((publication.run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))
+    original = publication.run_root / pointer["manifest_path"]
     manifest = json.loads(original.read_text(encoding="utf-8"))
     manifest.pop("content_sha256")
     manifest["unrelated_root_metadata_note"] = "republished unchanged accepted component shards"
     manifest["content_sha256"] = hashlib.sha256(canonical_json(manifest)).hexdigest()
-    republished = original.with_name("fixture-repin.json")
+    republished = publication.run_root / "data" / "indices" / "manifests" / "fixture-repin.json"
     atomic_json(republished, manifest)
     repin(publication, republished)
     after = inputs(publication)

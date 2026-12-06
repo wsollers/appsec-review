@@ -4,7 +4,7 @@
 edited copy under ``data/development/input-overrides/<job>/``. The table is accepted only from the
 layer of an explicitly selected development profile (``DEVELOPMENT_PROFILES``); the base recipe, a
 capacity overlay and every other profile reject it. Resolution, snapshotting and reads live in
-``appsec_review.runtime.job`` (``Job.resolve_development_inputs`` / ``JobContext.input_file``).
+``appsec_review.runtime.job`` (``Job.resolve_development_inputs`` / ``JobContext.inputs``).
 """
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,127}")
 _FIELDS = ("producer", "output_kind", "artifact", "replacement")
 # Control records and signing material are never data inputs, whatever a glob would admit.
 _CONTROL_NAMES = frozenset({
-    "claim.json", "handoff.json", "status.json", "result.json", "latest.json", "published.json",
-    "outcomes.json", "failure-finalized.json", "rejected-handoff.json", "rejected-outcomes.json",
-    "checkpoint.json", "lifecycle.json", "manifest.json", "current.json"})
+    "claim.json", "handoff.json", "status.json", "result.json", "gaps.jsonl", "latest.json",
+    "published.json", "outcomes.json", "failure-finalized.json", "rejected-handoff.json",
+    "rejected-outcomes.json", "checkpoint.json", "lifecycle.json", "manifest.json", "current.json"})
 _EXECUTABLE_SUFFIXES = frozenset({
     ".py", ".pyc", ".so", ".dll", ".dylib", ".exe", ".sh", ".bash", ".bat", ".cmd", ".ps1",
     ".jar", ".class", ".sig", ".pem", ".key", ".crt"})
@@ -82,7 +82,9 @@ def parse_job_development(job_id: str, value: object) -> JobDevelopment:
         if not _NAME.fullmatch(row["output_kind"]) or row["output_kind"] == "handoff":
             raise ValueError(f"{field}.output_kind must name a declared data output, not the handoff envelope")
         artifact = _relative(row["artifact"], f"{field}.artifact")
-        if (not artifact.startswith("data/") or artifact.startswith(_CONTROL_PREFIXES)
+        is_artifact_name = bool(_NAME.fullmatch(artifact))
+        if ((not is_artifact_name and not artifact.startswith(("jobs/", "data/")))
+                or artifact.startswith(_CONTROL_PREFIXES)
                 or PurePosixPath(artifact).name in _CONTROL_NAMES):
             raise ValueError(f"{field}.artifact must be a run data artifact, not a control or signing record")
         replacement = _relative(row["replacement"], f"{field}.replacement")

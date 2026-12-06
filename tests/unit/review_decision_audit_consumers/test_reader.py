@@ -11,8 +11,6 @@ from appsec_review.jobs.job_final_publication_gate.verify import verify_gate_sna
 from appsec_review.review.decision_audit import contracts as c
 from appsec_review.review.decision_audit.reader import AuditBoundExceeded, REVIEW_JOB, _BoundReader
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.runtime.consume import upstream_scope
-from appsec_review.runtime.contracts import InputRequirement, JobContract
 from appsec_review.storage import atomic_bytes
 
 from .helpers import Fixture, continued_verifier, digest, link
@@ -193,31 +191,35 @@ def test_cached_reads_recheck_requested_shard_bound(tmp_path):
         reader.read(fixture.finding_ref, maximum=1)
 
 
-def test_accepted_upstream_requires_a_declared_admitted_pin(tmp_path):
+def test_accepted_upstream_requires_current_symlink_to_completed_attempt(tmp_path):
+    from appsec_review.review.decision_audit.reader import load_decision_audit
     fixture = Fixture(tmp_path)
-    accepted = accepted_handoff(fixture.root, REVIEW_JOB)
-    contract = JobContract(inputs=(InputRequirement(REVIEW_JOB, "handoff", "appsec-review/job-handoff/2"),))
-    with upstream_scope(fixture.root, "consumer", {REVIEW_JOB: accepted.sha256}, contract=contract):
-        assert fixture.load().available
-    with upstream_scope(fixture.root, "consumer", {}, contract=contract):
-        with pytest.raises((AttributeError, ValueError)):
-            fixture.load()
-    with upstream_scope(fixture.root, "consumer", {REVIEW_JOB: accepted.sha256}, contract=JobContract()):
-        with pytest.raises(ValueError, match="undeclared"):
-            fixture.load()
+    assert fixture.load().available
+    current_link = fixture.root / "jobs" / REVIEW_JOB / "default" / "current"
+    assert current_link.is_symlink()
+    current_link.unlink()
+    assert accepted_handoff(fixture.root, REVIEW_JOB) is None
+    with pytest.raises((IntegrityError, ValueError)):
+        load_decision_audit(fixture.root)
 
 
 def test_accepted_envelope_tamper_and_foreign_run_rejected(tmp_path):
+    from appsec_review.review.decision_audit.reader import load_decision_audit
+    from appsec_review.runtime.artifacts import unseal_tree
     fixture = Fixture(tmp_path)
-    path = fixture.root / fixture.attempt / "handoff.json"
-    path.write_bytes(path.read_bytes() + b" ")
-    with pytest.raises(ValueError, match="changed"):
-        fixture.load()
+    unseal_tree(fixture.root / fixture.attempt)
+    status_path = fixture.root / fixture.attempt / "status.json"
+    status_doc = json.loads(status_path.read_text(encoding="utf-8"))
+    status_doc["terminal_status"] = "FAILED"
+    atomic_bytes(status_path, json.dumps(status_doc).encode("utf-8"))
+    assert accepted_handoff(fixture.root, REVIEW_JOB) is None
+    with pytest.raises((IntegrityError, ValueError)):
+        load_decision_audit(fixture.root)
     fixture.accept()
     moved = fixture.root.with_name("foreign-run")
     fixture.root.rename(moved)
-    with pytest.raises(ValueError, match="accepted handoff"):
-        accepted_handoff(moved, REVIEW_JOB)
+    with pytest.raises((IntegrityError, ValueError)):
+        load_decision_audit(moved)
 
 
 def test_canonical_jsonl_is_required_after_hash_pin_rebinding(tmp_path):

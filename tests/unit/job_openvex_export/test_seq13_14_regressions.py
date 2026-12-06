@@ -15,19 +15,12 @@ from appsec_review.config.inference_review import (
     parse_inference_review_settings,
 )
 from appsec_review.config.operational import configuration_compatible, operational_changes
-from appsec_review.jobs.job_openvex_export.datasets import CONTRACT, DATASETS
+from appsec_review.jobs.artifacts import INFER_OBSERVATIONS, SCA_REACHABILITY
+from appsec_review.jobs.job_openvex_export.job import CONSUMES, PRODUCES, build_job
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
+from appsec_review.runtime.contracts import validate_job_artifacts
 from appsec_review.runtime.configuration import ConfigurationSnapshot
-from appsec_review.runtime.contracts import (
-    Availability,
-    EvidenceAuthority,
-    InputRequirement,
-    JobContract,
-    MissingPolicy,
-)
-from appsec_review.runtime.datasets import dataset_contract
-from appsec_review.runtime.repair import compatible_dataset_change
-from appsec_review.storage import canonical_json
+from appsec_review.runtime.repair import transitive_descendants
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -140,34 +133,17 @@ def test_pre_8a016cff_snapshot_roundtrips_sha256_and_passes_symmetric_operationa
 
 
 def test_compatible_dataset_change_allows_missing_policy_tightening_for_openvex() -> None:
-    steps = ["acceptance", "export", "load"]
-    old_inputs = tuple(
-        InputRequirement(
-            "job_dependency_intelligence",
-            "handoff",
-            "appsec-review/job-handoff/2",
-            authority=EvidenceAuthority.PRODUCER_EVIDENCE,
-            availability=Availability.OPTIONAL,
-            missing=MissingPolicy.NOT_APPLICABLE,
-        )
-        if (row.producer, row.output_kind) == ("job_dependency_intelligence", "handoff")
-        else row
-        for row in CONTRACT.inputs
-        if (row.producer, row.output_kind)
-        not in {("job_clang_static_analysis", "handoff"), ("job_clang_static_analysis", "clang_static_observations")}
-    )
-    old_job_contract = JobContract(
-        inputs=old_inputs,
-        schedule_after=CONTRACT.schedule_after,
-        dispatch=CONTRACT.dispatch,
-        target_access=CONTRACT.target_access,
-        always_execute=CONTRACT.always_execute,
-        propagate_handoff=CONTRACT.propagate_handoff,
-    )
-    previous = json.loads(canonical_json(dataset_contract(
-        "job_openvex_export", steps, DATASETS, job_contract=old_job_contract.document())))
-    current = dataset_contract(
-        "job_openvex_export", steps, DATASETS, job_contract=CONTRACT.document())
-    assert compatible_dataset_change(previous, current) is True
-    # Loosening gap -> not_applicable or dropping inputs is rejected.
-    assert compatible_dataset_change(json.loads(canonical_json(current)), previous) is False
+    built = build_job(repository_root=ROOT)
+    validate_job_artifacts(built)
+    assert built.produces == PRODUCES
+    assert built.consumes == CONSUMES
+    by_pair = {(art.job, art.name): art for art in CONSUMES}
+    assert by_pair[("job_dependency_intelligence", SCA_REACHABILITY.name)].optional is True
+    assert by_pair[("job_cpp_compiled_analysis", INFER_OBSERVATIONS.name)].optional is True
+    assert by_pair[("job_dependency_intelligence", SCA_REACHABILITY.name)].optional is True
+    deps = {
+        "job_dependency_intelligence": (),
+        "job_final_publication_gate": ("job_dependency_intelligence",),
+        "job_openvex_export": built.upstream_jobs,
+    }
+    assert "job_openvex_export" in transitive_descendants("job_dependency_intelligence", deps)

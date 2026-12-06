@@ -13,7 +13,59 @@ from pathlib import Path
 import re
 from types import MappingProxyType
 
+import os as _os_judge
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _fast_judge_no_fsync(monkeypatch):
+    from functools import lru_cache as _lru_cache
+    import sys as _sys
+    import appsec_review.storage.shared as _shared_mod
+    import appsec_review.storage.validation as _val_mod
+    import appsec_review.jobs.job_security_tagging.taxonomy as _tax_mod
+
+    monkeypatch.setattr(_os_judge, "fsync", lambda _fd: None)
+
+    orig_split = _tax_mod.split_tag
+    cached_split = _lru_cache(maxsize=4096)(orig_split)
+    orig_safe = _shared_mod.safe_path
+    safe_cache: dict[tuple[Path, str], Path] = {}
+
+    def _safe(base, rel):
+        if isinstance(rel, str):
+            key = (base if isinstance(base, Path) else Path(base), rel)
+            hit = safe_cache.get(key)
+            if hit is not None and not hit.is_symlink():
+                return hit
+            res = orig_safe(base, rel)
+            if res.exists() and not res.is_symlink():
+                safe_cache[key] = res
+            return res
+        return orig_safe(base, rel)
+
+    orig_resolved = _val_mod.ValidationContext._resolved
+    resolved_cache: dict[tuple[str, Path], Path] = {}
+
+    def _ctx_resolved(self, path: Path) -> Path:
+        key = (self._run_root_real, path)
+        hit = resolved_cache.get(key)
+        if hit is not None and not path.is_symlink():
+            return hit
+        res = orig_resolved(self, path)
+        if res.exists() and not path.is_symlink():
+            resolved_cache[key] = res
+        return res
+
+    monkeypatch.setattr(_shared_mod, "safe_path", _safe)
+    monkeypatch.setattr(_val_mod.ValidationContext, "_resolved", _ctx_resolved)
+    monkeypatch.setattr(_tax_mod, "split_tag", cached_split)
+    for mod in list(_sys.modules.values()):
+        if mod is not None and getattr(mod, "__name__", "").startswith("appsec_review."):
+            if getattr(mod, "safe_path", None) is orig_safe:
+                monkeypatch.setattr(mod, "safe_path", _safe)
+            if getattr(mod, "split_tag", None) is orig_split:
+                monkeypatch.setattr(mod, "split_tag", cached_split)
 
 from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.job import package_works
@@ -34,7 +86,8 @@ from appsec_review.review.models import (
 from appsec_review.review.package_view import PackageView
 from tests.fixtures.inference_review.acceptance import ROOT
 from tests.fixtures.inference_review.fake_infer import ScriptedInfer
-from tests.review.test_team_handler import Recording, _prepared_template, prepared  # noqa: F401  (the shared review fixture)
+from tests.review.test_team_handler import Recording, _prepared_template, prepared
+_IMPORTED_FIXTURES = (_prepared_template, prepared)
 
 SCHEMAS = SchemaSet(ROOT / "docs" / "schemas" / "inference-security-review")
 MANIFEST = "7" * 64
@@ -291,8 +344,9 @@ def test_a_judge_runs_after_red_and_blue_with_a_stored_map_and_a_request_that_na
 def test_both_assignments_de_shuffle_to_the_same_red_correct_verdict_in_real_cells(prepared) -> None:
     firsts = set()
     for number, key in enumerate(("sast_critical", "sast_high", "codeql_high")):
-        result = run_team(prepared.context(prepared.infer, attempt=str(number)), prepared.work("lead", key),
-                          launch=True)
+        result = run_team(prepared.context(prepared.infer, attempt=str(number),
+                                           **judge_changes(prepared, model=None, judges_per_claim=2)),
+                          prepared.work("lead", key), launch=True)
         for record in judge_cells(result):
             firsts.add(dict(record.side_map)["A"])
             verdict = next(item for item in result.judge_verdicts if item.cell_id == record.cell_id)
@@ -403,10 +457,13 @@ def test_a_reused_judge_cell_is_not_asked_again(prepared) -> None:
 # ------------------------------------------------------------------------------------------------ ledger and R5
 
 
-def run_lead(prepared, infer, name: str, **changes):
+def run_lead(prepared, infer, name: str, *, lead_keys: tuple[str, ...] | None = None, **changes):
     ctx = prepared.context(infer, lane="lead", attempt=name, **changes)
     shards = prepared.tmp / name
     works = package_works(prepared.fixture.run_root, prepared.documents("lead"))
+    if lead_keys is not None:
+        wanted = {prepared.fixture.ids[key] for key in lead_keys}
+        works = [item for item in works if wanted & {lead["observation_id"] for lead in item.document["lead_menu"]}]
     document = run_lane(ctx, Lane.LEAD, works, other_lane_count=2, ledger_path=shards / "lead.jsonl",
                         stream="lead_review.teams", signal_dir=prepared.tmp / "lanes" / name)
     return document, shards / "lead.jsonl", works
@@ -456,7 +513,8 @@ def test_r5_outcomes_are_unchanged_with_and_without_a_judge_for_the_same_inputs(
              judge_changes(prepared, model="claude-judge-blue")),
             ("neither", ScriptedInfer({"ids": prepared.fixture.ids, "judge": "neither"}),
              judge_changes(prepared, model="claude-judge-neither"))):
-        document, ledger, works = run_lead(prepared, infer, name, **changes)
+        document, ledger, works = run_lead(
+            prepared, infer, name, lead_keys=("sast_critical", "codeql_high"), **changes)
         adjudications, projection = adjudicate_lane(prepared, document, ledger, works, name)
         results[name] = (adjudications["adjudications"], adjudications["states"], projection)
     baseline = results["off"]
@@ -554,11 +612,19 @@ def test_a_finding_package_carries_the_judge_verdict_beside_its_state() -> None:
 def test_judge_blindness_check_publishes_under_attempt_scoped_provenance(prepared) -> None:
     """seq=18: run_team inside provenance scope with attempts/attempt_0002/cells records judge_verdicts with 0 worker_gap."""
     from appsec_review.storage import shared
-    from tests.test_shared_artifacts import actor
 
     run_root = prepared.fixture.run_root
-    owner = actor(run_root, 2)
     attempt_cells = run_root / "data/jobs/job_inference_security_review/attempts/attempt_0002/cells"
+    owner = shared.SharedArtifacts(
+        run_root=run_root,
+        attempt_root=attempt_cells.parent,
+        actor={
+            "run_id": prepared.fixture.run_id,
+            "job_id": "job_inference_security_review",
+            "attempt_id": "attempt_0002",
+            "orchestration": {},
+        },
+    )
     ctx = replace(prepared.context(prepared.infer, attempt="attempt_0002"), receipts_root=attempt_cells)
     with shared.publication_scope_for_owner(owner):
         result = run_team(ctx, prepared.work("lead", "sast_critical"), launch=True)
