@@ -130,7 +130,7 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
             _regular_file(safe_path(run_root, relative + "/host-pins.toml"))) != host_pins["sha256"]:
         raise ValueError("configuration host-pins hash mismatch")
     if "sources" not in manifest:
-        from appsec_review.config.loader import HOST_PINS_LAYER
+        from appsec_review.config.loader import HOST_PINS_LAYER, OVERLAY_LAYER, PROFILE_LAYER
 
         raw_sources = document.get("configuration_sources")
         src_path: str | None = None
@@ -144,6 +144,36 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
         sources_list: list[dict[str, Any]] = [
             {"path": src_path, "sha256": str(manifest.get("source_sha256") or "")}
         ]
+        profile_rec = document.get("configuration_profile")
+        if (
+            isinstance(profile_rec, Mapping)
+            and isinstance(profile_rec.get("path"), str)
+            and profile_rec["path"]
+            and isinstance(profile_rec.get("sha256"), str)
+            and profile_rec["sha256"]
+        ):
+            sources_list.append(
+                {
+                    "layer": PROFILE_LAYER,
+                    "path": profile_rec["path"],
+                    "sha256": profile_rec["sha256"],
+                }
+            )
+        overlay_rec = document.get("configuration_overlay")
+        if (
+            isinstance(overlay_rec, Mapping)
+            and isinstance(overlay_rec.get("path"), str)
+            and overlay_rec["path"]
+            and isinstance(overlay_rec.get("sha256"), str)
+            and overlay_rec["sha256"]
+        ):
+            sources_list.append(
+                {
+                    "layer": OVERLAY_LAYER,
+                    "path": overlay_rec["path"],
+                    "sha256": overlay_rec["sha256"],
+                }
+            )
         hp_file = directory / "host-pins.toml"
         if hp_file.is_file():
             hp_path = (

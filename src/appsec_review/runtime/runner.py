@@ -470,30 +470,36 @@ class JobRunner:
             return
         destination.mkdir(parents=True, exist_ok=True)
         if self.config.source_path.is_file():
-            atomic_bytes(destination / "appsec-review.toml", self.config.source_path.read_bytes())
+            source_bytes = self.config.source_path.read_bytes()
+            if hashlib.sha256(source_bytes).hexdigest() != self.config.source_sha256:
+                raise ValueError("configuration source changed before run admission")
+            atomic_bytes(destination / "appsec-review.toml", source_bytes)
         atomic_bytes(destination / "resolved.json", self.config.resolved_json)
-        from appsec_review.config.loader import HOST_PINS_LAYER
-
-        sources_list: list[dict[str, Any]] = [
-            {"path": str(self.config.source_path), "sha256": self.config.source_sha256}
-        ]
         if self.config.host_pins is not None:
-            hp_dst = destination / "host-pins.toml"
-            atomic_bytes(hp_dst, self.config.host_pins.content)
-            sources_list.append(
-                {
-                    "layer": HOST_PINS_LAYER,
-                    "path": str(self.config.host_pins.path),
-                    "sha256": file_sha256(hp_dst),
-                }
-            )
+            atomic_bytes(destination / "host-pins.toml", self.config.host_pins.content)
+        source_layers: list[dict[str, str]] = []
+        for name, source_path, expected in (
+            ("profile", self.config.profile_path, self.config.profile_sha256),
+            ("overlay", self.config.overlay_path, self.config.overlay_sha256),
+        ):
+            if source_path is None:
+                continue
+            content = source_path.read_bytes()
+            if not isinstance(expected, str) or hashlib.sha256(content).hexdigest() != expected:
+                raise ValueError("configuration source layer changed before run admission")
+            filename = f"{name}.toml"
+            atomic_bytes(destination / filename, content)
+            source_layers.append({"file": filename, "sha256": expected})
         atomic_json(
             manifest_path,
             {
                 "schema": "appsec-review/run-configuration/3",
+                "failure_finalization": "appsec-review/split-failure-finalization/1",
+                "source_layers": source_layers,
                 "source_sha256": self.config.source_sha256,
                 "resolved_sha256": self.config.resolved_sha256,
-                "sources": sources_list,
+                "resolved": {"path": "resolved.json", "sha256": self.config.resolved_sha256},
+                "sources": [dict(layer) for layer in self.config.layers],
                 "selection": {
                     "profile": self.config.profile,
                     "overlay": str(self.config.overlay_path) if self.config.overlay_path else None,
