@@ -199,11 +199,39 @@ def _materialize_retrieval_manifest(
     target_root: Path | None,
     consumes: Sequence[Artifact],
 ) -> tuple[Path | None, str | None, str]:
+    from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
+    from appsec_review.runtime.artifacts import completed_instances
+
+    resolved_run_root = Path(run_root).resolve()
+    if any(
+        artifact.job == "job_document_issue_analysis" and artifact.name == "document_navigation"
+        for artifact in consumes
+    ):
+        for _inst, cur_dir, _st in completed_instances(
+            resolved_run_root, "job_document_issue_analysis"
+        ):
+            doc_nav_manifest = (
+                cur_dir / "out" / "document_navigation" / "retrieval-manifest.json"
+            ).resolve()
+            if not doc_nav_manifest.is_file() or resolved_run_root not in doc_nav_manifest.parents:
+                continue
+            try:
+                doc = json.loads(doc_nav_manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
+                snap = (
+                    doc["target_snapshot"]
+                    if isinstance(doc.get("target_snapshot"), str)
+                    else source_fingerprint
+                )
+                return doc_nav_manifest, file_sha256(doc_nav_manifest), snap
+
     for artifact in consumes:
         if artifact.job == "job_review_data_indexing" and artifact.name == "index_manifest":
             resolved = resolve_artifact_inputs(run_root, artifact)
             if resolved:
-                manifest_path = resolved[0].path
+                manifest_path = resolved[0].path.resolve()
                 manifest_sha = file_sha256(manifest_path)
                 snap = source_fingerprint
                 try:
@@ -212,7 +240,7 @@ def _materialize_retrieval_manifest(
                         snap = doc["target_snapshot"]
                 except (OSError, ValueError):
                     pass
-                return manifest_path.resolve(), manifest_sha, snap
+                return manifest_path, manifest_sha, snap
 
     from dataclasses import replace as dc_replace
 
@@ -233,28 +261,39 @@ def _materialize_retrieval_manifest(
     if not sqlite_artifacts and not catalog_manifests:
         return None, None, source_fingerprint
 
-    from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
-    from appsec_review.runtime.artifacts import completed_instances
-
-    resolved_run_root = Path(run_root).resolve()
     rich_by_sha: dict[str, dict[str, Any]] = {}
     rich_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    gaps_by_sha: dict[str, tuple[str, ...]] = {}
+    gaps_by_key: dict[tuple[str, str], tuple[str, ...]] = {}
 
     def _collect_producer_meta(obj: Any, depth: int = 0) -> None:
         if depth > 8:
             return
         if isinstance(obj, Mapping):
+            sha = obj.get("sha256")
+            nm, sid = obj.get("name"), obj.get("shard_id")
             prod = obj.get("producer")
             if isinstance(prod, Mapping) and len(prod) > 1:
                 prod_dict = dict(prod)
-                sha = obj.get("sha256")
                 if isinstance(sha, str) and sha:
                     if len(prod_dict) >= len(rich_by_sha.get(sha, {})):
                         rich_by_sha[sha] = prod_dict
-                nm, sid = obj.get("name"), obj.get("shard_id")
                 if isinstance(nm, str) and isinstance(sid, str) and nm and sid:
                     if len(prod_dict) >= len(rich_by_key.get((nm, sid), {})):
                         rich_by_key[(nm, sid)] = prod_dict
+            raw_gaps = obj.get("gaps")
+            if (
+                isinstance(raw_gaps, list)
+                and raw_gaps
+                and all(isinstance(g, str) for g in raw_gaps)
+            ):
+                gaps_tuple = tuple(raw_gaps)
+                if isinstance(sha, str) and sha:
+                    if len(gaps_tuple) >= len(gaps_by_sha.get(sha, ())):
+                        gaps_by_sha[sha] = gaps_tuple
+                if isinstance(nm, str) and isinstance(sid, str) and nm and sid:
+                    if len(gaps_tuple) >= len(gaps_by_key.get((nm, sid), ())):
+                        gaps_by_key[(nm, sid)] = gaps_tuple
             for val in obj.values():
                 if isinstance(val, (Mapping, list)):
                     _collect_producer_meta(val, depth + 1)
@@ -263,8 +302,35 @@ def _materialize_retrieval_manifest(
                 if isinstance(val, (Mapping, list)):
                     _collect_producer_meta(val, depth + 1)
 
-    upstream_jobs = sorted({a.job for a in consumes})
     upstream_manifests: list[Mapping[str, Any]] = []
+    direct_manifest_refs: set[tuple[str, str]] = set()
+    visited_manifest_paths: set[Path] = set()
+
+    def _ingest_manifest_file(mpath: Path, *, record_direct_ref: bool) -> None:
+        resolved_mpath = mpath.resolve()
+        if resolved_run_root not in resolved_mpath.parents or not resolved_mpath.is_file():
+            return
+        if record_direct_ref:
+            mrel = resolved_mpath.relative_to(resolved_run_root).as_posix()
+            direct_manifest_refs.add((mrel, file_sha256(resolved_mpath)))
+        if resolved_mpath in visited_manifest_paths:
+            return
+        visited_manifest_paths.add(resolved_mpath)
+        try:
+            if resolved_mpath.stat().st_size > 8_000_000:
+                return
+            mdoc = json.loads(resolved_mpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(mdoc, Mapping) or mdoc.get("schema") != MANIFEST_SCHEMA:
+            return
+        _collect_producer_meta(mdoc)
+        upstream_manifests.append(mdoc)
+        for uref in mdoc.get("upstream_manifests", ()):
+            if isinstance(uref, Mapping) and isinstance(uref.get("path"), str) and uref["path"]:
+                _ingest_manifest_file(resolved_run_root / uref["path"], record_direct_ref=False)
+
+    upstream_jobs = sorted({a.job for a in consumes})
     for up_job in upstream_jobs:
         for _inst, cur_dir, _st in completed_instances(resolved_run_root, up_job):
             cand_files = [cur_dir / "result.json"]
@@ -282,7 +348,7 @@ def _materialize_retrieval_manifest(
                     continue
                 _collect_producer_meta(jdoc)
                 if isinstance(jdoc, Mapping) and jdoc.get("schema") == MANIFEST_SCHEMA:
-                    upstream_manifests.append(jdoc)
+                    _ingest_manifest_file(jf, record_direct_ref=jf != (cur_dir / "result.json"))
 
     identities: list[IndexIdentity] = []
     seen_keys: set[tuple[str, str]] = set()
@@ -297,6 +363,8 @@ def _materialize_retrieval_manifest(
                 continue
             if not isinstance(doc, Mapping):
                 continue
+            if doc.get("schema") == MANIFEST_SCHEMA:
+                _ingest_manifest_file(item.path, record_direct_ref=True)
             if target_snapshot == "none" and isinstance(doc.get("target_snapshot"), str):
                 target_snapshot = doc["target_snapshot"]
             if inferred_target_root is None and isinstance(doc.get("target_root"), str) and doc["target_root"]:
@@ -342,6 +410,11 @@ def _materialize_retrieval_manifest(
             rich_prod = rich_by_sha.get(sha) or rich_by_key.get((meta["name"], shard_id))
             if rich_prod:
                 base_producer = {**base_producer, **rich_prod}
+            shard_gaps = (
+                meta["gaps"]
+                or gaps_by_sha.get(sha, ())
+                or gaps_by_key.get((meta["name"], shard_id), ())
+            )
             identities.append(
                 IndexIdentity(
                     name=meta["name"],
@@ -350,19 +423,26 @@ def _materialize_retrieval_manifest(
                     fingerprint=meta["fingerprint"],
                     relative_path=rel_path,
                     producer=base_producer,
-                    gaps=meta["gaps"],
+                    gaps=shard_gaps,
                     shard_id=shard_id,
                 )
             )
 
-    present_names = {ident.name for ident in identities}
     for udoc in upstream_manifests:
+        if target_snapshot == "none" and isinstance(udoc.get("target_snapshot"), str):
+            target_snapshot = udoc["target_snapshot"]
+        if (
+            inferred_target_root is None
+            and isinstance(udoc.get("target_root"), str)
+            and udoc["target_root"]
+        ):
+            inferred_target_root = Path(udoc["target_root"]).resolve()
         for uix in udoc.get("indexes", ()):
             if not isinstance(uix, Mapping) or "name" not in uix:
                 continue
             uname = str(uix["name"])
             uk = (uname, str(uix.get("shard_id", "default")))
-            if uk in seen_keys or uname not in present_names:
+            if uk in seen_keys:
                 continue
             sp = (resolved_run_root / str(uix.get("relative_path", ""))).resolve()
             if (
@@ -391,6 +471,9 @@ def _materialize_retrieval_manifest(
         target_snapshot=target_snapshot,
         target_root=inferred_target_root or run_root,
         indexes=identities,
+        upstream_manifests=tuple(
+            {"path": rel, "sha256": sha} for rel, sha in sorted(direct_manifest_refs)
+        ),
     )
     manifest_sha = file_sha256(manifest_path)
     return manifest_path, manifest_sha, target_snapshot

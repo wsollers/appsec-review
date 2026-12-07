@@ -381,6 +381,14 @@ class RunData:
             from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
 
             manifest_paths: list[Path] = []
+            for _inst, cur_dir, _st in completed_instances(
+                self.run_dir, "job_document_issue_analysis"
+            ):
+                doc_nav = (
+                    cur_dir / "out" / "document_navigation" / "retrieval-manifest.json"
+                ).resolve()
+                if doc_nav.is_file():
+                    manifest_paths.append(doc_nav)
             if completed_instances(self.run_dir, REVIEW_INDEX_MANIFEST.job):
                 for item in resolve_artifact_inputs(self.run_dir, REVIEW_INDEX_MANIFEST):
                     if item.path.is_file() and item.path.suffix == ".json":

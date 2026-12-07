@@ -781,8 +781,9 @@ def load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | No
 def _collect_ancestor_shard_paths(
     run_root: Path,
     document: Mapping[str, Any],
-    verified: Mapping[tuple[Path, str], Mapping[str, Any]],
+    verified: dict[tuple[Path, str], Mapping[str, Any]],
     out: dict[tuple[str, str], Path],
+    _seen: frozenset[Path] = frozenset(),
 ) -> None:
     from appsec_review.storage.shared import safe_path
     for raw in document.get("indexes", ()):
@@ -792,10 +793,17 @@ def _collect_ancestor_shard_paths(
                 out[key] = safe_path(run_root, raw["relative_path"])
     for upstream in document.get("upstream_manifests", ()):
         upstream_path = (run_root / str(upstream.get("path", ""))).resolve()
+        if upstream_path in _seen:
+            raise ValueError("index manifest dependency cycle")
         upstream_sha = str(upstream.get("sha256", ""))
         parent = verified.get((upstream_path, upstream_sha))
-        if parent is not None:
-            _collect_ancestor_shard_paths(run_root, parent, verified, out)
+        if parent is None:
+            parent, _ = _load_verified_manifest(
+                run_root, upstream_path, upstream_sha, _seen, verified
+            )
+        _collect_ancestor_shard_paths(
+            run_root, parent, verified, out, _seen | {upstream_path}
+        )
 
 
 def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | None = None,
@@ -830,7 +838,9 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
         cache_identity += ":envelope"
     manifest_key = ("manifest", str(resolved), cache_identity)
     if validation is not None and manifest_key in validation.records:
-        return validation.records[manifest_key], actual
+        cached_doc = validation.records[manifest_key]
+        verified[(resolved, cache_identity)] = cached_doc
+        return cached_doc, actual
     from appsec_review.observability.spans import count_work
     count_work("manifest_validations")
     if (resolved, cache_identity) in verified:
@@ -856,6 +866,7 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 candidate = safe_path(run_root, raw["relative_path"])
                 if not candidate.is_file():
                     raise ValueError("admitted index output is unavailable")
+            verified[(resolved, cache_identity)] = document
             validation.records[manifest_key] = document
             return document, actual
     swift_enabled = swift_enabled_from_run(run_root)
@@ -872,7 +883,9 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 document["run_id"], document["target_snapshot"]):
             raise ValueError("selected manifest ancestry run/target mismatch")
         if selection is None:
-            _collect_ancestor_shard_paths(run_root, parent, verified, ancestor_shard_paths)
+            _collect_ancestor_shard_paths(
+                run_root, parent, verified, ancestor_shard_paths, seen_manifests | {upstream_path}
+            )
     seen: set[tuple[str, str]] = set()
     admitted_shard_paths: dict[tuple[str, str], Path] = dict(ancestor_shard_paths)
     external_relations: list[tuple[str, tuple[str, ...], str]] = []

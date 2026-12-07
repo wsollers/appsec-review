@@ -148,6 +148,17 @@ class OperatorMcpAdapter:
 
     def _resolve_index_manifest(self) -> tuple[Path | None, str | None, str | None]:
         root = self._root()
+        for _inst, cur_dir, _st in completed_instances(root, "job_document_issue_analysis"):
+            cand = (cur_dir / "out" / "document_navigation" / "retrieval-manifest.json").resolve()
+            if not cand.is_file() or root not in cand.parents:
+                continue
+            rel = cand.relative_to(root).as_posix()
+            doc, ref = self._read(rel)
+            if doc.get("schema") != MANIFEST_SCHEMA:
+                continue
+            if doc.get("run_id") != self.run_id:
+                raise RetrievalIntegrityError("accepted index manifest application run mismatch")
+            return safe_path(root, rel), str(ref["sha256"]), None
         resolved = (
             resolve_artifact_inputs(root, REVIEW_INDEX_MANIFEST)
             if completed_instances(root, REVIEW_INDEX_MANIFEST.job)
@@ -156,7 +167,10 @@ class OperatorMcpAdapter:
         for item in resolved:
             if not item.path.is_file() or item.path.suffix != ".json":
                 continue
-            rel = item.path.relative_to(root).as_posix()
+            cand = item.path.resolve()
+            if root not in cand.parents:
+                continue
+            rel = cand.relative_to(root).as_posix()
             doc, ref = self._read(rel)
             if doc.get("schema") != MANIFEST_SCHEMA:
                 continue

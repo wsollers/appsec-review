@@ -115,10 +115,29 @@ def _artifact_in_handoff(handoff: Mapping[str, Any], path: str, sha256: str) -> 
     return any(item.get("path") == path and item.get("sha256") == sha256 for item in handoff.get("artifacts", []))
 
 
-def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
-    run_root = Path(run_root).resolve()
+def _resolve_immutable_accepted_manifest(
+    run_root: Path,
+    *,
+    include_document_navigation: bool = True,
+) -> tuple[Path, str] | None:
     from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST
     from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
+
+    if include_document_navigation:
+        for _inst, cur_dir, _st in completed_instances(run_root, "job_document_issue_analysis"):
+            doc_nav_manifest = (
+                cur_dir / "out" / "document_navigation" / "retrieval-manifest.json"
+            ).resolve()
+            if not doc_nav_manifest.is_file():
+                continue
+            if run_root not in doc_nav_manifest.parents:
+                raise RetrievalIntegrityError("accepted index manifest escapes run")
+            try:
+                doc = json.loads(doc_nav_manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
+                return doc_nav_manifest, file_sha256(doc_nav_manifest)
 
     resolved = (
         resolve_artifact_inputs(run_root, REVIEW_INDEX_MANIFEST)
@@ -131,6 +150,14 @@ def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
             if run_root not in manifest_path.parents:
                 raise RetrievalIntegrityError("accepted index manifest escapes run")
             return manifest_path, file_sha256(manifest_path)
+    return None
+
+
+def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
+    run_root = Path(run_root).resolve()
+    immutable = _resolve_immutable_accepted_manifest(run_root, include_document_navigation=True)
+    if immutable is not None:
+        return immutable
 
     pointer_path = run_root / "data" / "indices" / "accepted.json"
     if not pointer_path.is_file():
@@ -182,7 +209,7 @@ def _instance_manifest_roots(
                     continue
                 if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
                     resolved = json_file.resolve()
-                    rel = json_file.relative_to(run_root).as_posix()
+                    rel = resolved.relative_to(run_root).as_posix()
                     manifests[(rel, file_sha256(resolved))] = resolved
         if manifests:
             branch_roots = manifests
@@ -212,10 +239,17 @@ def resolve_context_manifest(context: Any) -> tuple[Path, str]:
             raise RetrievalIntegrityError("job input manifest changed after the attempt was claimed")
         return resolved, str(sha256)
 
-    from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST
+    from appsec_review.jobs.artifacts import DOCUMENT_NAVIGATION, REVIEW_INDEX_MANIFEST
 
     consumes = tuple(getattr(context, "consumes", ()) or ())
+    if DOCUMENT_NAVIGATION in consumes:
+        return resolve_accepted_manifest(run_root)
     if REVIEW_INDEX_MANIFEST in consumes:
+        base_manifest = _resolve_immutable_accepted_manifest(
+            run_root, include_document_navigation=False
+        )
+        if base_manifest is not None:
+            return base_manifest
         return resolve_accepted_manifest(run_root)
 
     attempt_root = getattr(context, "attempt_root", None)

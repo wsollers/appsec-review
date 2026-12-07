@@ -697,3 +697,296 @@ def test_manifestless_handoff_traversal_detects_cycles_and_isolates_attempts(
             _handoff_manifest_roots(root, {"job_cycle_a": stub_sha_a})
         with pytest.raises(RetrievalIntegrityError, match="accepted handoff dependency cycle"):
             _handoff_manifest_roots(root, {"job_clean": sha_clean, "job_cycle_a": stub_sha_a})
+
+
+def test_multihop_ancestor_shards_resolve_on_validation_scope_cache_hit(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "runs" / "2026-12-07-0001"
+    target = tmp_path / "target"
+    target.mkdir()
+
+    ent_a = _symbol("anc-a")
+    ent_b = _symbol("anc-b")
+    ent_c = _symbol("leaf-c")
+    rel_c_to_a = RelationRecord(RelationKind.DERIVED_FROM, ent_c.value, ent_a.value, True, 1.0)
+
+    with publication_scope_for_owner(_owner(root)):
+        shard_a = _build_analysis_shard(root, "scope-a", [ent_a], [])
+        shard_b = _build_analysis_shard(root, "scope-b", [ent_b], [])
+        shard_c = _build_analysis_shard(root, "scope-c", [ent_c], [rel_c_to_a])
+
+    manifest_a = root / "data/indices/manifests/m_a.json"
+    write_manifest(
+        manifest_a, run_id=root.name, target_snapshot=SNAPSHOT, target_root=target, indexes=[shard_a]
+    )
+    sha_a = file_sha256(manifest_a)
+
+    manifest_b = root / "data/indices/manifests/m_b.json"
+    write_manifest(
+        manifest_b,
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        indexes=[shard_b],
+        upstream_manifests=[{"path": manifest_a.relative_to(root).as_posix(), "sha256": sha_a}],
+    )
+    sha_b = file_sha256(manifest_b)
+
+    manifest_c = root / "data/indices/manifests/m_c.json"
+    write_manifest(
+        manifest_c,
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        indexes=[shard_c],
+        upstream_manifests=[{"path": manifest_b.relative_to(root).as_posix(), "sha256": sha_b}],
+    )
+    sha_c = file_sha256(manifest_c)
+
+    with validation_scope(root):
+        _, actual_b = load_verified_manifest(root, manifest_b, sha_b)
+        assert actual_b == sha_b
+        doc_c, actual_c = load_verified_manifest(root, manifest_c, sha_c)
+        assert actual_c == sha_c
+        assert len(doc_c["indexes"]) == 1
+
+
+def _seal_instance_attempt(
+    run_root: Path,
+    job_id: str,
+    instance: str = "default",
+    attempt_id: str = "attempt_0001",
+    terminal_status: str = "SUCCEEDED",
+    result_payload: dict[str, object] | None = None,
+) -> Path:
+    from appsec_review.runtime.artifacts import flip_current_symlink, seal_tree, write_instance_status
+
+    inst_root = run_root / "jobs" / job_id / instance
+    attempt_dir = inst_root / attempt_id
+    (attempt_dir / "out").mkdir(parents=True, exist_ok=True)
+    if result_payload is not None:
+        atomic_json(attempt_dir / "result.json", result_payload)
+    write_instance_status(
+        attempt_dir,
+        run_id=run_root.name,
+        job_id=job_id,
+        instance=instance,
+        attempt_id=attempt_id,
+        terminal_status=terminal_status,
+        started_at="2026-12-07T00:00:00Z",
+        completed_at="2026-12-07T00:00:01Z",
+        duration_ms=10,
+    )
+    seal_tree(attempt_dir)
+    flip_current_symlink(inst_root, attempt_id)
+    return attempt_dir
+
+
+def _restore_writable(root: Path) -> None:
+    for entry in [root, *root.rglob("*")]:
+        if not entry.is_symlink():
+            entry.chmod(entry.stat().st_mode | 0o200)
+
+
+def test_materialize_retrieval_manifest_preserves_upstream_shard_names_gaps_and_lineage(
+    tmp_path: Path, request: pytest.FixtureRequest,
+) -> None:
+    request.addfinalizer(lambda: _restore_writable(tmp_path))
+    from appsec_review.jobs.artifacts import NATIVE_ADVISORY_OBSERVATIONS
+    from appsec_review.runtime.runner import _materialize_retrieval_manifest
+
+    root = tmp_path / "runs" / "2026-12-07-0001"
+    target = tmp_path / "target"
+    target.mkdir()
+    dep_job = "job_dependency_intelligence"
+    attempt_dir = root / "jobs" / dep_job / "default" / "attempt_0001"
+    inv_path = attempt_dir / "out" / "dependency_handoff" / "dep.sqlite"
+    obs_path = attempt_dir / "out" / "native_advisory_observations" / "advisory.sqlite"
+
+    dep_ent = _symbol("zlib-dep")
+    obs_ent = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"adv": "CVE-0000"})
+    obs_rel = RelationRecord(RelationKind.DERIVED_FROM, obs_ent.value, dep_ent.value, True, 1.0)
+
+    inv_builder = IndexBuilder(
+        inv_path,
+        name="inventory",
+        fingerprint="1" * 64,
+        target_snapshot=SNAPSHOT,
+        shard_id="dependency-intelligence",
+    )
+    inv_builder.add_entity(EntityRecord(dep_ent, "zlib", "zlib", "pkg", {}))
+    inv_builder.add_coverage("dependency-intelligence", "complete")
+    inv_sha = inv_builder.build()
+
+    obs_builder = IndexBuilder(
+        obs_path,
+        name="observations",
+        fingerprint="2" * 64,
+        target_snapshot=SNAPSHOT,
+        shard_id="native-advisory",
+    )
+    obs_builder.add_entity(EntityRecord(obs_ent, "CVE-0000", "CVE-0000", "advisory", {}))
+    obs_builder.add_relation(obs_rel)
+    obs_builder.add_coverage("native-advisory", "complete")
+    obs_sha = obs_builder.build()
+
+    inv_ident = IndexIdentity(
+        "inventory",
+        "appsec-review/retrieval-index/2",
+        inv_sha,
+        "1" * 64,
+        inv_path.relative_to(root).as_posix(),
+        {"job": dep_job, "tool": "syft"},
+        shard_id="dependency-intelligence",
+    )
+    obs_ident = IndexIdentity(
+        "observations",
+        "appsec-review/retrieval-index/2",
+        obs_sha,
+        "2" * 64,
+        obs_path.relative_to(root).as_posix(),
+        {"job": dep_job, "tool": "osv"},
+        gaps=("tools.disable_grype",),
+        shard_id="native-advisory",
+    )
+    dep_manifest_path = attempt_dir / "out" / "index_manifest" / "dependency-manifest.json"
+    write_manifest(
+        dep_manifest_path,
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        indexes=[inv_ident, obs_ident],
+    )
+    dep_manifest_sha = file_sha256(dep_manifest_path)
+    from dataclasses import asdict
+
+    _seal_instance_attempt(
+        root,
+        dep_job,
+        terminal_status="COMPLETED_WITH_GAPS",
+        result_payload={"shards": [asdict(obs_ident), asdict(inv_ident)]},
+    )
+
+    consumer_attempt = root / "jobs" / "job_code_graph_index" / "default" / "attempt_0001"
+    m_path, m_sha, snap = _materialize_retrieval_manifest(
+        root,
+        consumer_attempt,
+        root.name,
+        "none",
+        None,
+        (NATIVE_ADVISORY_OBSERVATIONS,),
+    )
+    assert m_path is not None and m_sha is not None
+    assert snap == SNAPSHOT
+    doc, verified_sha = load_verified_manifest(root, m_path, m_sha)
+    assert verified_sha == m_sha
+    by_key = {(ix["name"], ix["shard_id"]): ix for ix in doc["indexes"]}
+    assert ("inventory", "dependency-intelligence") in by_key
+    assert ("observations", "native-advisory") in by_key
+    assert by_key[("observations", "native-advisory")]["gaps"] == ["tools.disable_grype"]
+    assert doc["upstream_manifests"] == [
+        {
+            "path": dep_manifest_path.relative_to(root).as_posix(),
+            "sha256": dep_manifest_sha,
+        }
+    ]
+
+
+def test_document_navigation_manifest_selected_for_downstream_review_and_operator(
+    tmp_path: Path, request: pytest.FixtureRequest,
+) -> None:
+    request.addfinalizer(lambda: _restore_writable(tmp_path))
+    from appsec_review.jobs.artifacts import DOCUMENT_NAVIGATION, REVIEW_INDEX_MANIFEST
+    from appsec_review.mcp.operator import OperatorMcpAdapter
+    from appsec_review.retrieval.core import resolve_accepted_manifest, resolve_context_manifest
+    from appsec_review.runtime.runner import _materialize_retrieval_manifest
+
+    runs_dir = tmp_path / "runs"
+    root = runs_dir / "2026-12-07-0001"
+    target = tmp_path / "target"
+    target.mkdir()
+
+    idx_attempt = root / "jobs" / "job_review_data_indexing" / "default" / "attempt_0001"
+    base_shard_path = idx_attempt / "out" / "shards" / "source.sqlite"
+    base_ent = _symbol("base-sym")
+    b1 = IndexBuilder(
+        base_shard_path, name="source", fingerprint="3" * 64, target_snapshot=SNAPSHOT, shard_id="default"
+    )
+    b1.add_entity(EntityRecord(base_ent, "base", "base", "sym", {}))
+    b1.add_coverage("default", "complete")
+    base_ident = IndexIdentity(
+        "source",
+        "appsec-review/retrieval-index/2",
+        b1.build(),
+        "3" * 64,
+        base_shard_path.relative_to(root).as_posix(),
+        {"job": "job_review_data_indexing"},
+        shard_id="default",
+    )
+    m35_path = idx_attempt / "out" / "index_manifest" / "index-manifest.json"
+    write_manifest(
+        m35_path, run_id=root.name, target_snapshot=SNAPSHOT, target_root=target, indexes=[base_ident]
+    )
+    m35_sha = file_sha256(m35_path)
+    _seal_instance_attempt(root, "job_review_data_indexing")
+
+    doc_attempt = root / "jobs" / "job_document_issue_analysis" / "default" / "attempt_0001"
+    doc_shard_path = doc_attempt / "out" / "document_navigation" / "document-issues.sqlite"
+    doc_ent = _symbol("doc-issue")
+    b2 = IndexBuilder(
+        doc_shard_path,
+        name="precomputed",
+        fingerprint="4" * 64,
+        target_snapshot=SNAPSHOT,
+        shard_id="document-issues",
+    )
+    b2.add_entity(EntityRecord(doc_ent, "doc", "doc", "issue", {}))
+    b2.add_coverage("document-issues", "complete")
+    doc_ident = IndexIdentity(
+        "precomputed",
+        "appsec-review/retrieval-index/2",
+        b2.build(),
+        "4" * 64,
+        doc_shard_path.relative_to(root).as_posix(),
+        {"job": "job_document_issue_analysis"},
+        shard_id="document-issues",
+    )
+    m37_path = doc_attempt / "out" / "document_navigation" / "retrieval-manifest.json"
+    write_manifest(
+        m37_path,
+        run_id=root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target,
+        indexes=[base_ident, doc_ident],
+        upstream_manifests=[{"path": m35_path.relative_to(root).as_posix(), "sha256": m35_sha}],
+    )
+    m37_sha = file_sha256(m37_path)
+    _seal_instance_attempt(root, "job_document_issue_analysis")
+
+    # Upstream consumer without DOCUMENT_NAVIGATION (e.g., job_review_package_assembly) gets M_35.
+    p36, s36, _ = _materialize_retrieval_manifest(
+        root, root / "jobs/job_review_package_assembly/default/attempt_0001", root.name, SNAPSHOT, target, (REVIEW_INDEX_MANIFEST,)
+    )
+    assert (p36, s36) == (m35_path.resolve(), m35_sha)
+
+    # Downstream consumer with DOCUMENT_NAVIGATION (club & inference review) gets M_37.
+    p39, s39, _ = _materialize_retrieval_manifest(
+        root,
+        root / "jobs/job_inference_security_review/default/attempt_0001",
+        root.name,
+        SNAPSHOT,
+        target,
+        (REVIEW_INDEX_MANIFEST, DOCUMENT_NAVIGATION),
+    )
+    assert (p39, s39) == (m37_path.resolve(), m37_sha)
+
+    ctx_m35 = SimpleNamespace(run_root=root, consumes=(REVIEW_INDEX_MANIFEST,))
+    ctx_m37 = SimpleNamespace(run_root=root, consumes=(REVIEW_INDEX_MANIFEST, DOCUMENT_NAVIGATION))
+    assert resolve_context_manifest(ctx_m35) == (m35_path.resolve(), m35_sha)
+    assert resolve_context_manifest(ctx_m37) == (m37_path.resolve(), m37_sha)
+    assert resolve_accepted_manifest(root) == (m37_path.resolve(), m37_sha)
+
+    reader = OperatorMcpAdapter(runs_dir, root.name)
+    op_path, op_sha, op_gap = reader._resolve_index_manifest()
+    assert (op_path, op_sha, op_gap) == (m37_path.resolve(), m37_sha, None)
