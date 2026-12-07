@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
+import os
 import json
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -205,6 +206,38 @@ def member(
             return dict(candidate)
     rel_path = identity.get("path") if isinstance(identity, Mapping) else None
     if run_root is not None and isinstance(rel_path, str) and rel_path:
+        candidate_paths = [rel_path]
+        try:
+            checked = safe_path(run_root, rel_path)
+            if checked.exists():
+                real_root = Path(os.path.realpath(run_root))
+                real_checked = Path(os.path.realpath(checked))
+                if real_checked.is_relative_to(real_root):
+                    resolved_rel = real_checked.relative_to(real_root).as_posix()
+                    if resolved_rel != rel_path:
+                        candidate_paths.append(resolved_rel)
+        except (ValueError, OSError):
+            pass
+        if len(candidate_paths) > 1:
+            for candidate in handoff.get("artifacts", ()):
+                if (
+                    isinstance(candidate, Mapping)
+                    and candidate.get("path") == candidate_paths[1]
+                    and candidate.get("sha256") == identity.get("sha256")
+                ):
+                    try:
+                        resolved = verify_reference(run_root, identity)
+                    except (ValueError, KeyError, OSError) as exc:
+                        raise NativeInputIntegrityError(
+                            "native input artifact failed verification"
+                        ) from exc
+                    size = resolved.stat().st_size
+                    if (
+                        identity.get("size_bytes", candidate.get("size_bytes")) != candidate.get("size_bytes")
+                        or candidate.get("size_bytes", size) != size
+                    ):
+                        raise NativeInputIntegrityError("accepted publication size binding changed")
+                    return {**candidate, "path": rel_path}
         outputs = handoff.get("outputs")
         if isinstance(outputs, Mapping):
             for entry in outputs.values():
@@ -212,8 +245,9 @@ def member(
                     continue
                 dir_info = entry.get("directory")
                 dir_rel = dir_info.get("path") if isinstance(dir_info, Mapping) else None
-                if isinstance(dir_rel, str) and dir_rel and (
-                    rel_path == dir_rel or rel_path.startswith(f"{dir_rel}/")
+                if isinstance(dir_rel, str) and dir_rel and any(
+                    cand_rel == dir_rel or cand_rel.startswith(f"{dir_rel}/")
+                    for cand_rel in candidate_paths
                 ):
                     try:
                         resolved = verify_reference(run_root, identity)
@@ -269,11 +303,16 @@ def _resolve_handoff_json_ref(
     artifact_spec: Artifact,
     *,
     preferred_names: Sequence[str] = (),
-    expected_schema: str | None = None,
+    expected_schema: str | Sequence[str] | None = None,
 ) -> dict[str, Any]:
     published = handoff.get("outputs", {}).get(unit_key, {})
     if isinstance(published, Mapping) and isinstance(published.get("artifact"), Mapping):
         return member(handoff, published["artifact"], run_root=run_root)
+    allowed_schemas = (
+        (expected_schema,)
+        if isinstance(expected_schema, str)
+        else tuple(expected_schema) if expected_schema is not None else ()
+    )
     resolved_items = resolve_artifact_inputs(run_root, artifact_spec)
     for name in preferred_names:
         for item in resolved_items:
@@ -282,12 +321,12 @@ def _resolve_handoff_json_ref(
     for item in resolved_items:
         if item.path.suffix != ".json":
             continue
-        if expected_schema is not None:
+        if allowed_schemas:
             try:
                 doc = json.loads(item.path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if not isinstance(doc, Mapping) or doc.get("schema") != expected_schema:
+            if not isinstance(doc, Mapping) or doc.get("schema") not in allowed_schemas:
                 continue
         return member(handoff, reference(run_root, item.path), run_root=run_root)
     raise NativeInputIntegrityError(f"native input {artifact_spec.job}.{artifact_spec.name} is unavailable")
@@ -440,7 +479,12 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
     for job_id in ("job_target_catalog", "job_language_build", "job_artifact_indexing",
                    "job_evidence_collection"):
         framework, identity = accepted_framework(run_root, job_id, limit)
-        if framework.get("source_fingerprint") != snapshot:
+        framework_snapshot = (
+            framework.get("target_snapshot")
+            if job_id == "job_artifact_indexing" and framework.get("source_fingerprint") == "none"
+            else framework.get("source_fingerprint")
+        )
+        if framework_snapshot != snapshot:
             raise NativeInputIntegrityError(f"{job_id} native input snapshot differs")
         frameworks[job_id] = framework
         inputs.append(identity)
@@ -646,7 +690,12 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         artifact_handoff,
         "acceptance.publish_handoff",
         ARTIFACT_INDEX_SUMMARY,
-        preferred_names=("artifact-index-handoff.json", "artifact-index-summary.json"),
+        preferred_names=(
+            "accepted-index.json",
+            "artifact-index-handoff.json",
+            "artifact-index-summary.json",
+        ),
+        expected_schema=("appsec-review/artifact-indexing/1", "appsec-review/artifact-index/1"),
     )
     artifact_document = read_json(run_root, artifact_ref, limit)
     if artifact_document.get("source_fingerprint") != snapshot:

@@ -40,8 +40,12 @@ _PUBLICATIONS = (
 
 @dataclass(frozen=True)
 class _PinnedJobContext(JobContext):
-    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
+    _upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
     external_input_selection: Mapping[str, Any] | None = None
+
+    @property
+    def upstream_handoffs(self) -> Mapping[str, str]:
+        return self._upstream_handoffs
 
 
 def _context(tmp_path, *, missing_publication=None):
@@ -143,7 +147,7 @@ def _context(tmp_path, *, missing_publication=None):
             outputs["retrieval_indexes.publish_indexes"] = {"index_manifest": manifest}
         _framework(root, producer, outputs, artifacts, attempt="attempt_0002")
     pins = {producer: accepted_handoff(root, producer).sha256 for producer in _REQUIRED}  # type: ignore[union-attr]
-    ctx = replace(ctx, upstream_handoffs=pins,
+    ctx = replace(ctx, _upstream_handoffs=pins,
                   tools=replace(ctx.tools, enable_native_advisory_lookup=False))
     return ctx
 
@@ -213,7 +217,7 @@ def test_admitted_optional_cpp_compiled_analysis_recorded_in_upstream_handoffs(t
     pinned_cpp_sha = pinned_cpp.sha256
     pinned_ctx = replace(
         pinned_base,
-        upstream_handoffs={**pinned_base.upstream_handoffs, "job_cpp_compiled_analysis": pinned_cpp_sha},
+        _upstream_handoffs={**pinned_base.upstream_handoffs, "job_cpp_compiled_analysis": pinned_cpp_sha},
     )
     with _owner_scope(pinned_ctx):
         admitted_loaded = job.units[0].handler(_unit(pinned_ctx, "inputs.load_accepted", {}))

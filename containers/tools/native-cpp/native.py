@@ -189,16 +189,31 @@ def _walk_subtree_locations(node: dict, state: list[str | None], *, stamp_missin
                     stack.append(child)
 
 
-def _make_ast_selector(wanted: set[str], state: list[str | None]):
+def _normalize_ast_wanted(
+    filters: list[str] | tuple[str, ...],
+    linkages: list[str] | tuple[str, ...] = (),
+) -> tuple[set[str], set[str], set[str]]:
+    exact_names = {item for raw in filters if (item := str(raw))}
+    tail_names = {item.rsplit("::", 1)[-1] for item in exact_names if item.rsplit("::", 1)[-1]}
+    wanted_linkages = {lnk for raw in linkages if (lnk := str(raw))}
+    return exact_names, tail_names, wanted_linkages
+
+
+def _make_ast_selector(
+    exact_names: set[str],
+    state: list[str | None],
+    *,
+    tail_names: set[str] | None = None,
+    wanted_linkages: set[str] | None = None,
+):
+    tails = tail_names if tail_names is not None else {
+        item.rsplit("::", 1)[-1] for item in exact_names if item.rsplit("::", 1)[-1]
+    }
+    linkages = wanted_linkages or set()
+
     def select_node(node: object) -> dict | None:
         if not isinstance(node, dict):
             return None
-        name = str(node.get("name") or "")
-        tail = name.rsplit("::", 1)[-1] if name else ""
-        mangled = str(node.get("mangledName") or "")
-        if (name and name in wanted) or (tail and tail in wanted) or (mangled and mangled in wanted):
-            _walk_subtree_locations(node, state, stamp_missing=True)
-            return node
         if node.get("kind") in _AST_CONTAINERS and isinstance(node.get("inner"), list):
             _advance_ast_locations(node, state, stamp_missing=True)
             kept_children = [
@@ -207,14 +222,38 @@ def _make_ast_selector(wanted: set[str], state: list[str | None]):
             if kept_children:
                 return {**node, "inner": kept_children}
             return None
+        name = str(node.get("name") or "")
+        tail = name.rsplit("::", 1)[-1] if name else ""
+        mangled = str(node.get("mangledName") or "")
+        if linkages:
+            if mangled:
+                matched = mangled in linkages or mangled in exact_names
+            else:
+                matched = bool(
+                    (name and (name in exact_names or name in tails))
+                    or (tail and tail in tails)
+                )
+        else:
+            matched = bool(
+                (name and (name in exact_names or name in tails))
+                or (tail and tail in tails)
+                or (mangled and (mangled in exact_names or mangled in tails))
+            )
+        if matched:
+            _walk_subtree_locations(node, state, stamp_missing=True)
+            return node
         _walk_subtree_locations(node, state, stamp_missing=False)
         return None
 
     return select_node
 
 
-def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
-    if not filters:
+def _filter_ast_json(
+    stdout: bytes,
+    filters: list[str],
+    linkages: list[str] | tuple[str, ...] = (),
+) -> tuple[bytes, bool]:
+    if not filters and not linkages:
         return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
     if not stdout.lstrip().startswith(b"{"):
         return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
@@ -224,10 +263,12 @@ def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
         return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
     if not isinstance(document, dict) or document.get("kind") != "TranslationUnitDecl":
         return stdout[:AST_STDOUT_LIMIT], len(stdout) > AST_STDOUT_LIMIT
-    wanted = set(filters)
+    exact_names, tail_names, wanted_linkages = _normalize_ast_wanted(filters, linkages)
     state: list[str | None] = [None]
     _advance_ast_locations(document, state, stamp_missing=False)
-    select_node = _make_ast_selector(wanted, state)
+    select_node = _make_ast_selector(
+        exact_names, state, tail_names=tail_names, wanted_linkages=wanted_linkages
+    )
     kept = [
         selected
         for child in (document.get("inner") or ())
@@ -237,8 +278,12 @@ def _filter_ast_json(stdout: bytes, filters: list[str]) -> tuple[bytes, bool]:
     return encoded[:AST_STDOUT_LIMIT], len(encoded) > AST_STDOUT_LIMIT
 
 
-def _stream_filter_ast_stream(stream, filters: list[str]) -> tuple[bytes, bool]:
-    if not filters:
+def _stream_filter_ast_stream(
+    stream,
+    filters: list[str],
+    linkages: list[str] | tuple[str, ...] = (),
+) -> tuple[bytes, bool]:
+    if not filters and not linkages:
         chunks: list[bytes] = []
         total = 0
         truncated = False
@@ -284,7 +329,7 @@ def _stream_filter_ast_stream(stream, filters: list[str]) -> tuple[bytes, bool]:
         if total > AST_STDOUT_LIMIT * 2:
             joined = b"".join(rest_chunks)
             return joined[:AST_STDOUT_LIMIT], True
-        return _filter_ast_json(b"".join(rest_chunks), filters)
+        return _filter_ast_json(b"".join(rest_chunks), filters, linkages)
 
     stub_bytes = b"".join(header_lines[:-1]) + b'  "inner": []\n}'
     try:
@@ -298,10 +343,12 @@ def _stream_filter_ast_stream(stream, filters: list[str]) -> tuple[bytes, bool]:
             pass
         return stub_bytes[:AST_STDOUT_LIMIT], False
 
-    wanted = set(filters)
+    exact_names, tail_names, wanted_linkages = _normalize_ast_wanted(filters, linkages)
     state: list[str | None] = [None]
     _advance_ast_locations(root_stub, state, stamp_missing=False)
-    select_node = _make_ast_selector(wanted, state)
+    select_node = _make_ast_selector(
+        exact_names, state, tail_names=tail_names, wanted_linkages=wanted_linkages
+    )
 
     kept_parts: list[bytes] = []
     out_len = len(b'{"kind":"TranslationUnitDecl","inner":[]}')
@@ -351,15 +398,24 @@ def _stream_filter_ast_stream(stream, filters: list[str]) -> tuple[bytes, bool]:
     return result, False
 
 
-def _run_ast_streaming(argv: list[str], *, cwd: Path, env: dict[str, str],
-                       filters: list[str], timeout: int) -> tuple[int, bytes, bool, bytes]:
+def _run_ast_streaming(
+    argv: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    filters: list[str],
+    linkages: list[str] | tuple[str, ...] = (),
+    timeout: int,
+) -> tuple[int, bytes, bool, bytes]:
     if subprocess.run is not _ORIG_SUBPROCESS_RUN:
         completed = subprocess.run(
             argv, cwd=cwd, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=timeout, check=False, env=env,
         )
-        ast_bytes, truncated = _stream_filter_ast_stream(io.BytesIO(completed.stdout), filters)
+        ast_bytes, truncated = _stream_filter_ast_stream(
+            io.BytesIO(completed.stdout), filters, linkages
+        )
         return completed.returncode, ast_bytes, truncated, completed.stderr[:8192]
     proc = subprocess.Popen(
         argv, cwd=cwd, stdin=subprocess.DEVNULL,
@@ -395,7 +451,7 @@ def _run_ast_streaming(argv: list[str], *, cwd: Path, env: dict[str, str],
     timer.start()
     try:
         assert proc.stdout is not None
-        ast_bytes, truncated = _stream_filter_ast_stream(proc.stdout, filters)
+        ast_bytes, truncated = _stream_filter_ast_stream(proc.stdout, filters, linkages)
         proc.wait()
         err_thread.join(timeout=5)
     finally:
@@ -434,8 +490,8 @@ def replay(mode: str) -> int:
         source = row["file"]
         stem = f"tu-{index:04d}"
         filters = [str(name) for name in row.get("ast_filters") or () if str(name)] if mode == "ast" else []
-        filters_truncated = len(filters) > 400
-        filters = filters[:400]
+        linkages = [str(name) for name in row.get("ast_linkages") or () if str(name)] if mode == "ast" else []
+        filters_truncated = False
         if mode == "ast":
             output = destination / f"{stem}.json"
             argv = [*arguments, "-Xclang", "-ast-dump=json", "-fsyntax-only"]
@@ -457,7 +513,7 @@ def replay(mode: str) -> int:
             if mode == "ast":
                 code, ast_bytes, truncated, stderr = _run_ast_streaming(
                     argv, cwd=Path(row.get("directory", SOURCE)), env=env,
-                    filters=filters, timeout=180,
+                    filters=filters, linkages=linkages, timeout=180,
                 )
                 output.write_bytes(ast_bytes)
             else:

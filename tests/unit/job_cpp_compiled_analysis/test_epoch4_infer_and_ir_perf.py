@@ -333,3 +333,168 @@ def test_streaming_ast_filter_matches_batch_filter_and_oom_partial_reason(tmp_pa
         tmp_path, "ast", commands, allow_partial=True, interruption_reason="ran out of memory"
     )
     assert salvaged == {1: "b.c: ast replay ran out of memory before completion"}
+
+
+def test_streaming_ast_filter_retains_namespaced_cpp_linkages_and_over_400_filters(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import importlib.util
+    import subprocess
+
+    spec = importlib.util.spec_from_file_location(
+        "_native_driver_test_cpp", Path("containers/tools/native-cpp/native.py")
+    )
+    assert spec is not None and spec.loader is not None
+    native_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native_mod)
+    doc = {
+        "kind": "TranslationUnitDecl",
+        "loc": {"file": "/scratch/source/src/udp_server.cpp", "line": 1, "col": 1},
+        "inner": [
+            {
+                "kind": "NamespaceDecl",
+                "name": "studio_udp",
+                "loc": {"file": "/scratch/source/include/udp.hpp", "line": 5, "col": 1},
+                "inner": [
+                    {
+                        "kind": "FunctionDecl",
+                        "id": "0xhmac",
+                        "name": "hmac_sha256",
+                        "mangledName": "_ZN10studio_udp11hmac_sha256Ev",
+                        "loc": {"line": 8, "col": 5},
+                        "inner": [],
+                    },
+                    {
+                        "kind": "FunctionDecl",
+                        "id": "0xunwanted",
+                        "name": "unused_helper",
+                        "mangledName": "_ZN10studio_udp13unused_helperEv",
+                        "loc": {"line": 12, "col": 5},
+                        "inner": [],
+                    },
+                ],
+            },
+            {
+                "kind": "NamespaceDecl",
+                "loc": {"file": "/scratch/source/src/udp_server.cpp", "line": 20, "col": 1},
+                "inner": [
+                    {
+                        "kind": "CXXRecordDecl",
+                        "name": "StudioUdpServer",
+                        "loc": {"line": 22, "col": 1},
+                        "inner": [
+                            {
+                                "kind": "CXXMethodDecl",
+                                "id": "0xensure",
+                                "name": "ensure_session",
+                                "mangledName": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionEi",
+                                "loc": {"line": 25, "col": 9},
+                                "inner": [],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "kind": "CXXRecordDecl",
+                "name": "Server",
+                "loc": {"file": "/scratch/source/third_party/httplib.h", "line": 100, "col": 1},
+                "inner": [
+                    {
+                        "kind": "CXXConstructorDecl",
+                        "id": "0xserver_ctor_wanted",
+                        "name": "Server",
+                        "mangledName": "_ZN7httplib6ServerC1Ev",
+                        "loc": {"line": 105, "col": 5},
+                        "inner": [],
+                    },
+                    {
+                        "kind": "CXXConstructorDecl",
+                        "id": "0xserver_ctor_overload",
+                        "name": "Server",
+                        "mangledName": "_ZN7httplib6ServerC1Ei",
+                        "loc": {"line": 108, "col": 5},
+                        "inner": [],
+                    },
+                    {
+                        "kind": "CXXMethodDecl",
+                        "id": "0xserver_bloated",
+                        "name": "unreferenced_method",
+                        "mangledName": "_ZN7httplib6Server19unreferenced_methodEv",
+                        "loc": {"line": 200, "col": 5},
+                        "inner": [],
+                    },
+                ],
+            },
+            {
+                "kind": "FunctionDecl",
+                "id": "0x450",
+                "name": "func_0449",
+                "mangledName": "_Z9func_0449v",
+                "loc": {"file": "/scratch/source/src/udp_server.cpp", "line": 90, "col": 1},
+                "inner": [],
+            },
+        ],
+    }
+    raw_pretty = json.dumps(doc, indent=2).encode("utf-8")
+    filters = [
+        *(f"ns::func_{idx:04d}" for idx in range(450)),
+        "studio_udp::hmac_sha256",
+        "StudioUdpServer::ensure_session",
+        "httplib::Server::Server",
+    ]
+    linkages = [
+        *(f"_Z9func_{idx:04d}v" for idx in range(450)),
+        "_ZN10studio_udp11hmac_sha256Ev",
+        "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionEi",
+        "_ZN7httplib6ServerC1Ev",
+    ]
+
+    scratch = tmp_path / "scratch"
+    (scratch / "source").mkdir(parents=True)
+    monkeypatch.setattr(native_mod, "ROOT", scratch)
+    monkeypatch.setattr(native_mod, "SOURCE", scratch / "source")
+    monkeypatch.setattr(native_mod, "OUT", scratch / "analysis")
+
+    def fake_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=raw_pretty, stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    (scratch / "replay-ast.json").write_text(
+        json.dumps(
+            [
+                {
+                    "index": 0,
+                    "directory": str(scratch / "source"),
+                    "file": "/scratch/source/src/udp_server.cpp",
+                    "target_path": "src/udp_server.cpp",
+                    "arguments": ["clang++-18", "-c", "/scratch/source/src/udp_server.cpp"],
+                    "ast_filters": filters,
+                    "ast_linkages": linkages,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    assert native_mod.replay("ast") == 0
+    receipt = json.loads((scratch / "analysis" / "ast" / "receipt.json").read_text(encoding="utf-8"))
+    assert receipt[0]["output_truncated"] is False
+
+    out_doc = json.loads((scratch / "analysis" / "ast" / "tu-0000.json").read_text(encoding="utf-8"))
+    kept_mangled: set[str] = set()
+
+    def collect_mangled(node: dict) -> None:
+        if node.get("mangledName"):
+            kept_mangled.add(str(node["mangledName"]))
+        for child in node.get("inner", ()):
+            if isinstance(child, dict):
+                collect_mangled(child)
+
+    collect_mangled(out_doc)
+    assert kept_mangled == {
+        "_ZN10studio_udp11hmac_sha256Ev",
+        "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionEi",
+        "_ZN7httplib6ServerC1Ev",
+        "_Z9func_0449v",
+    }

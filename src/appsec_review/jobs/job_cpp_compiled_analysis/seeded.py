@@ -581,7 +581,7 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
     if len(names_by_row) > len(selected):
         gaps.append(f"{unit_selection.UNIT_LIMIT_REACHED}: unit_limit {settings.unit_limit} reached; "
                     f"{len(names_by_row) - len(selected)} translation unit(s) were not replayed for the AST")
-    subset = [{**commands[index], "ast_filters": sorted(set(names_by_row[index]))[:400],
+    subset = [{**commands[index], "ast_filters": sorted(set(names_by_row[index])),
                "ast_linkages": sorted(set(linkages_by_row.get(index, ())))} for index in selected]
     replay = _write_replay(unit, case_id, "ast", subset)
     execution = base._run_tool(unit, case_id, ("ast",), executor_factory)

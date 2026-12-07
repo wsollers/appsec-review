@@ -1456,3 +1456,107 @@ def test_collect_inputs_filters_meson_probes_internal_build_metadata_and_unparti
 
     ws_files = [f["path"] for f in collected["native_files"] if f["domain"] == "workspace"]
     assert ws_files == ["build/fc_config.h"]
+def test_collect_inputs_accepts_target_access_none_artifact_indexing_and_rejects_foreign_snapshot(
+    tmp_path: Path,
+) -> None:
+    """job_artifact_indexing runs with TargetAccess.NONE (source_fingerprint='none', evidence_target_snapshot=snapshot)."""
+    from appsec_review.runtime.artifacts import (
+        flip_current_symlink,
+        seal_tree,
+        unseal_tree,
+        write_instance_status,
+    )
+
+    target = tmp_path / "target"
+    ctx, run_root, _ = _make_job_context(tmp_path, target_root=target)
+    _seed_upstreams(run_root, target)
+
+    # Rewrite job_artifact_indexing instance to match real TargetAccess.NONE JobRunner publication:
+    # status.json has source_fingerprint="none", claim.json carries evidence_target_snapshot=SNAPSHOT,
+    # and out/artifact_index_summary holds both accepted-index.json and index-manifest.json without result.json.
+    art_inst = run_root / "jobs" / "job_artifact_indexing" / "default"
+    art_attempt = art_inst / "attempt_0001"
+    unseal_tree(art_attempt)
+    if (art_inst / "current").is_symlink():
+        (art_inst / "current").unlink()
+    for p in ("result.json", "handoff.json"):
+        if (art_attempt / p).exists():
+            (art_attempt / p).unlink()
+
+    summary_dir = art_attempt / "out" / "artifact_index_summary"
+    for f in list(summary_dir.glob("*")):
+        f.unlink()
+    atomic_json(
+        summary_dir / "index-manifest.json",
+        {
+            "schema": "appsec-review/index-manifest/1",
+            "run_id": run_root.name,
+            "target_snapshot": SNAPSHOT,
+            "indexes": [],
+        },
+    )
+    atomic_json(
+        summary_dir / "accepted-index.json",
+        {
+            "schema": "appsec-review/artifact-index/1",
+            "source_fingerprint": SNAPSHOT,
+            "target_artifacts": [],
+            "gaps": [],
+        },
+    )
+    atomic_json(
+        art_attempt / "claim.json",
+        {
+            "run_id": run_root.name,
+            "job_id": "job_artifact_indexing",
+            "attempt_id": "attempt_0001",
+            "source_fingerprint": "none",
+            "evidence_target_snapshot": SNAPSHOT,
+            "started_at": CREATED,
+        },
+    )
+    write_instance_status(
+        art_attempt,
+        run_id=run_root.name,
+        job_id="job_artifact_indexing",
+        instance="default",
+        attempt_id="attempt_0001",
+        terminal_status="SUCCEEDED",
+        source_fingerprint="none",
+        started_at=CREATED,
+        completed_at=CREATED,
+        duration_ms=1,
+    )
+    (art_attempt / "gaps.jsonl").write_bytes(b"")
+    seal_tree(art_attempt)
+    flip_current_symlink(art_inst, "attempt_0001")
+
+    unit = SimpleNamespace(job=ctx, unit_root=ctx.attempt_root / "scratch-none")
+    unit.unit_root.mkdir(parents=True, exist_ok=True)
+    collected = collect_inputs(unit, [])  # type: ignore[arg-type]
+    assert collected["native_created"] == CREATED
+
+    # Foreign or missing evidence_target_snapshot on TargetAccess.NONE job_artifact_indexing must fail closed
+    for bad_claim in (
+        {"source_fingerprint": "none", "evidence_target_snapshot": "0" * 64},
+        {"source_fingerprint": "none"},
+    ):
+        unseal_tree(art_attempt)
+        if (art_inst / "current").is_symlink():
+            (art_inst / "current").unlink()
+        atomic_json(
+            art_attempt / "claim.json",
+            {
+                "run_id": run_root.name,
+                "job_id": "job_artifact_indexing",
+                "attempt_id": "attempt_0001",
+                "started_at": CREATED,
+                **bad_claim,
+            },
+        )
+        seal_tree(art_attempt)
+        flip_current_symlink(art_inst, "attempt_0001")
+        unit_bad = SimpleNamespace(job=ctx, unit_root=ctx.attempt_root / f"scratch-bad-{len(bad_claim)}")
+        unit_bad.unit_root.mkdir(parents=True, exist_ok=True)
+        with pytest.raises(NativeInputIntegrityError, match="job_artifact_indexing native input snapshot differs"):
+            collect_inputs(unit_bad, [])  # type: ignore[arg-type]
