@@ -7151,7 +7151,7 @@
     "job_build_iteration": {
       "contract": {
         "always_execute": true,
-        "dispatch": "review_graph",
+        "dispatch": "internal_transaction",
         "inputs": [
           {
             "availability": "required",
@@ -7340,15 +7340,11 @@
         "target_access": "checkout"
       },
       "dagster": {
-        "declared_after": [
-          "job_project_build"
-        ],
-        "dispatch": "review_graph",
-        "enabled_after": [
-          "job_project_build"
-        ],
-        "enabled_review_graph_member": true,
-        "review_graph_member": true
+        "declared_after": [],
+        "dispatch": "internal_transaction",
+        "enabled_after": [],
+        "enabled_review_graph_member": false,
+        "review_graph_member": false
       },
       "datasets": [
         {
@@ -45321,7 +45317,7 @@
     "src/appsec_review/jobs/job_build_environment_analysis/__init__.py": "2279a1c2e0b8bbaf99034ac7283d816d1b115d49dbab795ea6e3153d38ac4bf9",
     "src/appsec_review/jobs/job_build_environment_analysis/job.py": "671934978bf2a53d49c4c7709632d2e61ad178d729dbf6e6991389bad757c846",
     "src/appsec_review/jobs/job_build_iteration/__init__.py": "4416558077b4fca9d006c43d47122241c68c2d8934706fa637dc71f71a17805d",
-    "src/appsec_review/jobs/job_build_iteration/job.py": "d63c7f98b34b746a35d29cb0e2d49bdbb54f08e970df149b72d87444e8293a24",
+    "src/appsec_review/jobs/job_build_iteration/job.py": "6c741a35e8b8c691fc53b98c8f9693fc56b7a15668af4bbf84b8720c9f57de28",
     "src/appsec_review/jobs/job_cbmc_analysis/__init__.py": "0a3681b2473a36c1a6f4d552a5d5324b15a9d04ab05d693dde5f739719417bc7",
     "src/appsec_review/jobs/job_cbmc_analysis/analysis.py": "2488e5efb70ea90d39322e18e908c27b477f8521af6aff79997df98f42844f35",
     "src/appsec_review/jobs/job_cbmc_analysis/job.py": "4aa57ca207b2631fbf5f5522effe21914ef74e489f9670b9e857b1cf0c676064",

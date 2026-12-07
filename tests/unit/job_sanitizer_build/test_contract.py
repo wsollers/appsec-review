@@ -83,7 +83,7 @@ def test_topology_places_the_job_after_language_build_with_one_terminal_job() ->
     assert jobs[JOB_ID]["dependencies"] == ["job_language_build"]
     assert "job_language_build" in {c["job"] for c in jobs[JOB_ID]["consumes"]}
     depended = {dependency for item in jobs.values() for dependency in item["dependencies"]}
-    assert set(jobs) - depended == {"job_final_report_publication", "job_openvex_export", "job_detailed_finding_report", "job_build_iteration"}
+    assert set(jobs) - depended == {"job_final_report_publication", "job_openvex_export", "job_detailed_finding_report"}
     consumers = [job_id for job_id, item in jobs.items() if JOB_ID in item["dependencies"]]
     assert consumers == ["job_review_data_indexing"]
     for sibling in (

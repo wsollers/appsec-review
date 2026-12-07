@@ -139,9 +139,19 @@ def test_the_run_input_identity_is_the_claimed_request_or_an_explicit_absence(tm
 
 
 def test_the_job_carries_the_contract_and_declarations_it_was_built_from() -> None:
+    from appsec_review.indexing import input_matrix
+    from appsec_review.orchestration.topology import wave1_dependencies
+    from appsec_review.runtime import DispatchClass, TargetAccess
+    from appsec_review.runtime.registry import builtin_registry
+
     job = build_job()
     assert job.produces == PRODUCES and job.consumes == CONSUMES
     assert (job.job_id, job.name) == ("job_build_iteration", "build_iteration")
+    assert job.dispatch is DispatchClass.INTERNAL_TRANSACTION
+    assert job.target_access is TargetAccess.CHECKOUT
     assert job.always_execute is True and job.propagate_handoff is False and job.strict_gaps is True
     assert job.run_input_identity is iteration_input_identity
     assert [unit.unit_id for unit in job.units] == ["execute.node"]
+    assert "job_build_iteration" in input_matrix.internal_producers()
+    deps = wave1_dependencies(set(builtin_registry().job_ids()))
+    assert deps is not None and "job_build_iteration" not in deps

@@ -336,7 +336,7 @@ def test_poc_precedes_the_gate_and_the_report_reads_only_the_gate() -> None:
     order = list(on)
     assert order.index(JOB_ID) < order.index("job_final_publication_gate") < order.index("job_final_report_publication")
     # terminal leaf jobs in both graphs (final report + OpenVEX export when enabled)
-    expected_leaves = {"job_final_report_publication", *({j for j in ("job_openvex_export", "job_build_iteration", "job_detailed_finding_report") if j in enabled})}
+    expected_leaves = {"job_final_report_publication", *({j for j in ("job_openvex_export", "job_detailed_finding_report") if j in enabled})}
     for graph in (off, on):
         depended = {dependency for values in graph.values() for dependency in values}
         assert set(graph) - depended == expected_leaves

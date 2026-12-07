@@ -35,7 +35,7 @@ from appsec_review.jobs.artifacts import (
     TARGET_ARTIFACT_INPUTS,
     TARGET_DOCUMENTS,
 )
-from appsec_review.runtime import Job, Unit, UnitExecutor
+from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 
 PRODUCES = (
@@ -194,6 +194,7 @@ def build_job() -> Job:
     units = (Unit("execute.node", execute),)
     return Job("job_build_iteration", "build_iteration", UnitExecutor(units).execute,
                units=units, produces=PRODUCES, consumes=CONSUMES,
+               dispatch=DispatchClass.INTERNAL_TRANSACTION, target_access=TargetAccess.CHECKOUT,
                always_execute=True, propagate_handoff=False, strict_gaps=True,
                run_input_identity=iteration_input_identity)
 

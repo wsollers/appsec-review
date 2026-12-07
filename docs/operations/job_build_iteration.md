@@ -82,9 +82,9 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 ### Dagster placement
 
-Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
+Dispatch: `internal_transaction`. Review graph member: **false**. Enabled graph member: **false**.
 
-Declared predecessors: `job_project_build`.
+Declared predecessors: None.
 
 ### Declared dataflow
 

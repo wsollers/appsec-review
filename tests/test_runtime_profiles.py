@@ -595,7 +595,7 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
     deps = enabled_wave1_dependencies(set(active_job_ids(config, config.jobs)), set(registry.job_ids()))
     assert deps is not None
     enabled = sorted(deps)
-    assert len(enabled) == 48
+    assert len(enabled) == 47
 
     class _ValidatorContextProxy:
         def __init__(self, inner, upstream_handoffs):
