@@ -40,7 +40,7 @@ def _observation(path: str | None, line: int = 10, end: int | None = None, *, sh
     key = {"p": path or "none", "l": line, "s": sha or ""}
     identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, key)
     location = None if path is None else SourceLocation(
-        SNAPSHOT, path, sha or "a" * 64, 0, 1, line, end or line, 1, 1, None, "sarif", 1.0,
+        SNAPSHOT, path, sha or "a" * 64, 0, 1, line, end or line, 1, 1, {}, "sarif", 1.0,
     )
     return EntityRecord(identity, "obs", "obs", "obs", {"tool_id": "semgrep"}, location)
 

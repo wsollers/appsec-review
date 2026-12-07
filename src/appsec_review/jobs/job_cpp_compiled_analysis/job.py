@@ -2225,9 +2225,13 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
                     raise ValueError(f"Infer observation source changed after accepted mapping: {target_path}")
                 verified = (actual_sha256, len(data))
                 verified_targets[target_path] = verified
+            safe_line = max(1, line)
+            safe_column = max(1, column)
             obs_location: SourceLocation | None = SourceLocation(
                 unit.job.source_fingerprint, target_path, verified[0], 0, verified[1],
-                max(1, line), max(1, line), max(1, column), max(1, column), None, "exact-path", 1.0,
+                safe_line, safe_line, safe_column, safe_column,
+                {"tool": "infer", "path": target_path, "line": safe_line, "column": safe_column},
+                "exact-path", 1.0,
             )
         else:
             assert build_source is not None

@@ -1298,3 +1298,33 @@ def test_default_retrieval_limits_do_not_truncate_excerpts_or_responses(tmp_path
     capped_excerpt = capped_core.read_excerpt(identity=ids["symbol"], context_lines=5)
     assert capped_excerpt["results"][0]["excerpt_truncated"] is True
     assert len(capped_excerpt["results"][0]["excerpt"].encode("utf-8")) <= 512
+
+
+def test_index_builder_requires_producer_location_mapping_and_sanitizes_interchange_paths(tmp_path: Path) -> None:
+    snapshot = "target-sha256:" + "1" * 64
+    bad_loc = SourceLocation(
+        snapshot, "src/auth.c", "a" * 64, 0, 10, 1, 1, 1, 1,
+        None, "exact-path", 1.0,  # type: ignore[arg-type]
+    )
+    ent = EntityRecord(
+        LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, snapshot, {"native": "bad:1"}),
+        "bad:1", "bad", "bad", {"tool": "infer"}, bad_loc,
+    )
+    builder = IndexBuilder(tmp_path / "batch.sqlite", name="observations", fingerprint="b" * 64, target_snapshot=snapshot)
+    builder.add_entity(ent)
+    builder.add_coverage("infer", "complete")
+    with pytest.raises(ValueError, match="producer_location must be a mapping"):
+        builder.build()
+
+    stream_builder = IndexBuilder(tmp_path / "stream.sqlite", name="observations", fingerprint="c" * 64, target_snapshot=snapshot)
+    stream_builder.add_entities([ent])
+    stream_builder.add_coverage("infer", "complete")
+    with pytest.raises(ValueError, match="producer_location must be a mapping"):
+        stream_builder.build()
+
+    descriptor = {
+        "path": "jobs/job_cpp_compiled_analysis/default/current/out/infer_observations/shard.sqlite",
+        "sha256": "b" * 64,
+        "size_bytes": 4096,
+    }
+    assert sanitize_producer_data({"artifact": descriptor}) == {"artifact": descriptor}

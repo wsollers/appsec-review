@@ -284,8 +284,9 @@ def _is_secret_key(name: str) -> bool:
         return False
     return norm in _EXACT_SECRET_KEYS or norm.endswith(_SECRET_KEY_SUFFIXES)
 _RUN_ARTIFACT_PATH = re.compile(
+    r"(?:jobs/[a-z][a-z0-9_]*/[A-Za-z0-9_.-]+/(?:attempt_[0-9]+|current)/[A-Za-z0-9_./-]+|"
     r"data/(?:jobs/[a-z][a-z0-9_]*/attempts/attempt_[0-9]+/[A-Za-z0-9_./-]+|"
-    r"(?:shared|indices)/[A-Za-z0-9_./-]+)"
+    r"(?:shared|indices)/[A-Za-z0-9_./-]+))"
 )
 
 

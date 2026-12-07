@@ -161,6 +161,33 @@ def test_infer_index_disambiguates_same_key_same_line_pulse_findings_and_dedups_
     assert result["observation_count"] == 3
     assert not any("did not resolve" in g for g in result["gaps"])
 
+    import sqlite3
+    from appsec_review.retrieval.index import IndexSelection, _selected_custody_rows, open_selected_shard
+    from appsec_review.retrieval.source_resolution import source_native
+
+    shard_meta = dict(result["index_identity"])
+    shard_meta["producer"] = {"job": "job_cpp_compiled_analysis"}
+    shard_path = run_root / shard_meta["relative_path"]
+    with sqlite3.connect(shard_path) as conn:
+        raw_locs = [row[0] for row in conn.execute("SELECT producer_location_json FROM locations").fetchall()]
+        assert list(_selected_custody_rows(conn)) == []
+    assert raw_locs
+    for raw in raw_locs:
+        parsed = json.loads(raw)
+        assert isinstance(parsed, dict) and parsed.get("tool") == "infer"
+        assert source_native(parsed) == {}
+    selection = IndexSelection(
+        producer_indexes=(("job_cpp_compiled_analysis", "observations"),),
+        custody_outputs=(("job_binary_evidence_indexing", "binary_pseudo_c"),),
+    )
+    manifest = {
+        "run_id": run_root.name,
+        "target_snapshot": unit.job.source_fingerprint,
+        "target_root": str(target_root),
+    }
+    with open_selected_shard(run_root, shard_meta, selection=selection, manifest=manifest) as db:
+        assert db.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 3
+
 
 def test_ir_source_filters_sysroot_and_system_headers_and_reuses_cached_line_index(
     tmp_path: Path,

@@ -293,14 +293,16 @@ def test_partial_producer_coverage_does_not_hide_eligible_scoped_operations():
 
 
 def test_analyzer_diagnostic_points_are_one_aggregated_inexact_location_gap_per_shard():
-    """215 clang analyzer points with confidence 0.5 and zero width are not 215 malformed facts."""
+    """215 clang analyzer points with confidence 0.5, zero width, and ambiguous=True are not malformed facts."""
     rows = []
     for offset in (0, 4, 9):
         row = fact("memory_write", language="cpp", start=offset, end=offset + 3)
         rows.append(replace(row, location={**row.location, "confidence": 0.5, "end_byte": row.location["start_byte"],
-                                           "mapping_method": "analyzer-diagnostic-point"}))
+                                           "ambiguous": True, "mapping_method": "analyzer-diagnostic-point"}))
     foreign = fact("sql_query")
     rows.append(replace(foreign, location={**foreign.location, "target_snapshot": "foreign"}))
+    ambiguous_exact = fact("command_execution")
+    rows.append(replace(ambiguous_exact, location={**ambiguous_exact.location, "ambiguous": True}))
     records, gaps = collect(rows)
     assert not records
     inexact = [gap for gap in gaps if "inexact_location" in gap]
@@ -308,8 +310,10 @@ def test_analyzer_diagnostic_points_are_one_aggregated_inexact_location_gap_per_
     assert inexact[0] == ("graph-capability:inexact_location: scope: 3 sink_site fact(s) carry an inexact source "
                           "location (analyzer-diagnostic-point); the sites are not tagged")
     malformed = [gap for gap in gaps if "malformed_fact" in gap]
-    assert len(malformed) == 1 and "belongs to another snapshot" in malformed[0]
-    assert len(gaps) == 2
+    assert len(malformed) == 2
+    assert any("belongs to another snapshot" in gap for gap in malformed)
+    assert any("invalid graph site" in gap for gap in malformed)
+    assert len(gaps) == 3
 
 
 def test_allocation_size_mapping_is_native_only():

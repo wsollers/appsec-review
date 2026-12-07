@@ -317,10 +317,10 @@ def _exact_location(row: Row, snapshot: str) -> SourceLocation:
         raise ValueError("source location coordinates are malformed")
     if location.target_snapshot != snapshot:
         raise ValueError("source location belongs to another snapshot")
-    if location.ambiguous:
-        raise ValueError("source location is ambiguous")
     if location.confidence != 1.0 or location.end_byte <= location.start_byte:
         raise InexactLocation(str(location.mapping_method))
+    if location.ambiguous:
+        raise ValueError("source location is ambiguous")
     return location
 
 

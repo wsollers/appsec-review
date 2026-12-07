@@ -132,6 +132,8 @@ def _entity_equality_digest(record: EntityRecord, raw_payload: Mapping[str, Any]
     loc_data: Mapping[str, Any] | None = None
     if record.location is not None:
         loc = record.location
+        if not isinstance(loc.producer_location, Mapping):
+            raise ValueError("producer_location must be a mapping")
         loc_data = {
             "target_snapshot": loc.target_snapshot, "path": loc.path, "file_sha256": loc.file_sha256,
             "start_byte": loc.start_byte, "end_byte": loc.end_byte,
@@ -343,6 +345,8 @@ class IndexBuilder:
                 if record.location is None:
                     continue
                 loc = record.location
+                if not isinstance(loc.producer_location, Mapping):
+                    raise ValueError("producer_location must be a mapping")
                 loc_batch.append((
                     loc.location_id, record.identity.value, loc.target_snapshot, loc.path,
                     loc.file_sha256, loc.start_byte, loc.end_byte,
@@ -477,6 +481,8 @@ class IndexBuilder:
                             loc_row: tuple[Any, ...] | None = None
                             if record.location is not None:
                                 loc = record.location
+                                if not isinstance(loc.producer_location, Mapping):
+                                    raise ValueError("producer_location must be a mapping")
                                 loc_path = loc.path
                                 loc_row = (
                                     loc.location_id, identity, loc.target_snapshot, loc.path,
