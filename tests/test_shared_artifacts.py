@@ -165,3 +165,84 @@ def test_triage_fake_model_reuses_exact_result(tmp_path: Path) -> None:
     value, receipt = looked_up
     assert receipt == ref
     assert storage.verify_reference(tmp_path, value["object"]).read_bytes() == b'{"lead_id":"lead-1"}'
+
+
+def test_shared_artifacts_exposes_attempt_id_and_claim(tmp_path):
+    attempt_dir = tmp_path / "jobs" / "job_owasp_control_assessment" / "default" / "attempt_0001"
+    attempt_dir.mkdir(parents=True)
+    owner = storage.SharedArtifacts(
+        run_root=tmp_path,
+        attempt_root=attempt_dir,
+        actor={"run_id": "2026-12-07-0001", "job_id": "job_owasp_control_assessment"},
+    )
+    assert owner.attempt_id == "attempt_0001"
+    assert owner.claim() == {}
+    assert owner._claim() == {}
+
+    (attempt_dir / "claim.json").write_text(
+        '{"schema": "appsec-review/attempt-claim/2", "recovery_boundary": "whole_job"}',
+        encoding="utf-8",
+    )
+    named = storage.SharedArtifacts(
+        run_root=tmp_path,
+        attempt_root=attempt_dir,
+        actor={"run_id": "2026-12-07-0001", "job_id": "job_owasp_control_assessment", "attempt_id": "attempt_0001"},
+    )
+    assert named.attempt_id == "attempt_0001"
+    assert named.claim()["recovery_boundary"] == "whole_job"
+    assert named._claim()["recovery_boundary"] == "whole_job"
+
+
+def test_synthetic_handoff_admits_sidecar_output_artifact_refs(tmp_path):
+    import hashlib
+    import json
+    from appsec_review.indexing.store import accepted_handoff
+
+    att_dir = tmp_path / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+    audit_dir = att_dir / "artifacts" / "decision-audit"
+    out_dir = att_dir / "out" / "scores_and_findings"
+    audit_dir.mkdir(parents=True)
+    out_dir.mkdir(parents=True)
+
+    pub_bytes = b'{"schema": "appsec-review/decision-audit-publication/1"}'
+    pub_file = audit_dir / "publication.json"
+    pub_file.write_bytes(pub_bytes)
+    pub_sha = hashlib.sha256(pub_bytes).hexdigest()
+    pub_rel = pub_file.relative_to(tmp_path).as_posix()
+
+    (out_dir / "scores.json").write_text('{"schema": "test"}', encoding="utf-8")
+    (att_dir / "status.json").write_text(
+        json.dumps({
+            "schema": "appsec-review/instance-status/1",
+            "run_id": "2026-12-07-0001",
+            "job_id": "job_inference_security_review",
+            "instance": "default",
+            "attempt_id": "attempt_0001",
+            "terminal_status": "SUCCEEDED",
+            "source_fingerprint": "a" * 64,
+            "resolved_config_sha256": "b" * 64,
+        }),
+        encoding="utf-8",
+    )
+    (att_dir / "result.json").write_text(
+        json.dumps({
+            "schema": "appsec-review/job-result/1",
+            "status": "SUCCEEDED",
+            "outputs": {
+                "publication.publish_handoff": {
+                    "metadata_path": pub_rel,
+                    "audit_metadata_artifact": {
+                        "path": pub_rel,
+                        "sha256": pub_sha,
+                        "size_bytes": len(pub_bytes),
+                    },
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (att_dir.parent / "current").symlink_to("attempt_0001")
+
+    accepted = accepted_handoff(tmp_path, "job_inference_security_review")
+    admitted = {row["path"]: row["sha256"] for row in accepted.handoff["artifacts"]}
+    assert admitted.get(pub_rel) == pub_sha

@@ -59,35 +59,10 @@ def _base_app_config() -> AppConfig:
     return load_config(ROOT / "appsec-review.toml")
 
 
-@dataclass(frozen=True)
-class _ClaimAwareArtifacts(SharedArtifacts):
-    @property
-    def attempt_id(self) -> str:
-        return str(self.actor.get("attempt_id", "-"))
-
-    def _claim(self) -> dict[str, Any]:
-        claim_path = self.attempt_root / "claim.json"
-        if not claim_path.is_file():
-            return {}
-        return json.loads(claim_path.read_text(encoding="utf-8"))
-
-
 @contextmanager
 def publication_scope(context: JobContext):
     with _base_publication_scope(context):
-        owner = _ClaimAwareArtifacts(
-            run_root=Path(context.run_root),
-            attempt_root=Path(context.attempt_root),
-            actor={
-                "run_id": context.run_id,
-                "job_id": context.config.job_id,
-                "attempt_id": context.attempt_id,
-                "orchestration": dict(context.orchestration),
-            },
-            context=context,
-        )
-        with publication_scope_for_owner(owner):
-            yield
+        yield
 
 
 class ScriptedAssessment:

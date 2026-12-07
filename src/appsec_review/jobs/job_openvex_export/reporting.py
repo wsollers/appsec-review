@@ -148,7 +148,8 @@ def _decode_modern_export_handoff(
     attempt_rel = "/".join(parts[:4])
     status_doc = reader.json(reader.pin(f"{attempt_rel}/status.json").reference)
     claim_doc = reader.json(reader.pin(f"{attempt_rel}/claim.json").reference)
-    if status_doc.get("status") not in ("COMPLETED", "COMPLETED_WITH_GAPS", "SUCCEEDED"):
+    terminal_status = status_doc.get("terminal_status") or status_doc.get("status")
+    if terminal_status not in ("COMPLETED", "COMPLETED_WITH_GAPS", "SUCCEEDED"):
         raise ExportError("unsupported accepted OpenVEX handoff", reason=Reason.SCHEMA_INVALID,
                           phase=ExportPhase.ACCEPT)
     schema_id = (
@@ -161,20 +162,23 @@ def _decode_modern_export_handoff(
                           phase=ExportPhase.ACCEPT)
     outputs = raw_doc.get("outputs") if isinstance(raw_doc.get("outputs"), Mapping) else {"acceptance.publish_handoff": raw_doc}
     attempt_dir = reader.root / attempt_rel
-    if "load.verify_inputs" not in outputs:
-        step_load = attempt_dir / "steps" / "load" / "tasks" / "verify_inputs" / "result.json"
-        if step_load.is_file():
-            outputs = dict(outputs)
-            outputs["load.verify_inputs"] = reader.json(
-                reader.pin(step_load.relative_to(reader.root).as_posix()).reference
-            )
-    if "export.assemble" not in outputs:
-        step_asm = attempt_dir / "steps" / "export" / "tasks" / "assemble" / "result.json"
-        if step_asm.is_file():
-            outputs = dict(outputs)
-            outputs["export.assemble"] = reader.json(
-                reader.pin(step_asm.relative_to(reader.root).as_posix()).reference
-            )
+    for unit_key, candidates in (
+        ("load.verify_inputs", (
+            attempt_dir / "verify_inputs" / "load" / "result.json",
+            attempt_dir / "steps" / "load" / "tasks" / "verify_inputs" / "result.json",
+        )),
+        ("export.assemble", (
+            attempt_dir / "assemble" / "export" / "result.json",
+            attempt_dir / "steps" / "export" / "tasks" / "assemble" / "result.json",
+        )),
+    ):
+        if unit_key not in outputs:
+            step_res = next((cand for cand in candidates if cand.is_file()), None)
+            if step_res is not None:
+                outputs = dict(outputs)
+                outputs[unit_key] = reader.json(
+                    reader.pin(step_res.relative_to(reader.root).as_posix()).reference
+                )
     artifacts: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
     for subdir_name in ("out", "steps/load/tasks/verify_inputs/schemas"):
@@ -199,6 +203,10 @@ def _decode_modern_export_handoff(
             if isinstance(entries, Mapping):
                 if isinstance(entries.get("default"), str):
                     att_id = entries["default"]
+                elif entries:
+                    first_k, first_v = next(iter(entries.items()))
+                    if isinstance(first_k, str) and isinstance(first_v, str):
+                        inst, att_id = first_k, first_v
             elif isinstance(entries, (list, tuple)) and entries and isinstance(entries[0], Mapping):
                 inst = str(entries[0].get("instance") or "default")
                 att_id = str(entries[0].get("attempt_id") or "")
@@ -208,20 +216,23 @@ def _decode_modern_export_handoff(
                     if cand_p.is_file():
                         up_digests[up_job] = reader.pin(cand_p.relative_to(reader.root).as_posix()).sha256
                         break
+    resolved_cfg_sha = str(
+        status_doc.get("resolved_config_sha256") or claim_doc.get("resolved_config_sha256") or ""
+    )
+    impl_identity = status_doc.get("implementation_identity") or claim_doc.get("implementation_identity")
+    if not impl_identity:
+        try:
+            _, impl_identity = frozen_export_settings(reader.root, resolved_cfg_sha or None)
+        except (OSError, ValueError, KeyError, ExportError):
+            impl_identity = "undeclared"
     return {
         "schema": HANDOFF_SCHEMA,
         "run_id": str(status_doc.get("run_id") or claim_doc.get("run_id") or reader.root.name),
         "job_id": JOB_ID,
         "status": "ACCEPTED",
         "schema_identity": OPENVEX_EXPORT_HANDOFF_SCHEMA,
-        "implementation_identity": str(
-            status_doc.get("implementation_identity")
-            or claim_doc.get("implementation_identity")
-            or "undeclared"
-        ),
-        "resolved_config_sha256": str(
-            status_doc.get("resolved_config_sha256") or claim_doc.get("resolved_config_sha256") or ""
-        ),
+        "implementation_identity": str(impl_identity or "undeclared"),
+        "resolved_config_sha256": resolved_cfg_sha,
         "upstream_handoff_sha256": up_digests,
         "outputs": outputs,
         "artifacts": artifacts,

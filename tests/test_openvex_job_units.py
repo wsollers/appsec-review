@@ -598,3 +598,57 @@ def test_real_accepted_reader_is_the_only_authority_for_semantic_metrics(tmp_pat
     path.write_bytes(path.read_bytes() + b" ")
     corrupted = aggregate_openvex_metrics(disk.root, records, repository_root=ROOT)
     assert corrupted["openvex_export_statements_total"]["affected"] is None
+
+
+def test_load_export_accepts_live_runner_status_and_claim_without_fixture_extras(tmp_path, monkeypatch):
+    import json
+    from appsec_review.jobs.job_openvex_export.reporting import load_export
+
+    disk = AcceptedInputDisk(tmp_path, monkeypatch)
+    units = ExportUnits(disk)
+    units.assemble()
+    units.accept()
+
+    att_dir = (disk.root / "jobs" / "job_openvex_export" / "default" / "current").resolve()
+    status_path = att_dir / "status.json"
+    status_doc = json.loads(status_path.read_text(encoding="utf-8"))
+    status_doc.pop("status", None)
+    status_doc.pop("implementation_identity", None)
+    status_doc["terminal_status"] = "SUCCEEDED"
+    status_path.write_text(json.dumps(status_doc, indent=2), encoding="utf-8")
+
+    claim_path = att_dir / "claim.json"
+    claim_doc = json.loads(claim_path.read_text(encoding="utf-8"))
+    claim_doc.pop("implementation_identity", None)
+    claim_path.write_text(json.dumps(claim_doc, indent=2), encoding="utf-8")
+
+    result_path = att_dir / "result.json"
+    res_doc = json.loads(result_path.read_text(encoding="utf-8"))
+    load_out = res_doc["outputs"].pop("load.verify_inputs")
+    asm_out = res_doc["outputs"].pop("export.assemble")
+    result_path.write_text(json.dumps(res_doc, indent=2), encoding="utf-8")
+
+    for legacy_res in (
+        att_dir / "steps" / "load" / "tasks" / "verify_inputs" / "result.json",
+        att_dir / "steps" / "export" / "tasks" / "assemble" / "result.json",
+    ):
+        if legacy_res.is_file():
+            legacy_res.unlink()
+
+    modern_load = att_dir / "verify_inputs" / "load"
+    modern_asm = att_dir / "assemble" / "export"
+    modern_load.mkdir(parents=True, exist_ok=True)
+    modern_asm.mkdir(parents=True, exist_ok=True)
+    (modern_load / "result.json").write_text(json.dumps(load_out, indent=2), encoding="utf-8")
+    (modern_asm / "result.json").write_text(json.dumps(asm_out, indent=2), encoding="utf-8")
+
+    report = units.view()
+    assert report.state == ExportReportState.AVAILABLE
+    import hashlib
+    fresh_ref = ArtifactRef(
+        path=result_path.relative_to(disk.root).as_posix(),
+        sha256=hashlib.sha256(result_path.read_bytes()).hexdigest(),
+    )
+    accepted = read_accepted_export(disk.root, fresh_ref, disk.settings, ROOT)
+    assert accepted.manifest["provenance"]["exporter_release"] == units.release
+    assert len(accepted.document["statements"]) >= 1

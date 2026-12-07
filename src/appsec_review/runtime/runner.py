@@ -673,6 +673,7 @@ class JobRunner:
             "job_config_sha256": job_cfg_hash,
             "upstream_attempts": upstream_attempts,
             "input_identity": input_identity,
+            "recovery_boundary": "whole_job",
             "unit_ids": [u.unit_id for u in job.units],
             "unit_dependencies": {u.unit_id: list(u.dependencies) for u in job.units},
             "started_at": instant.isoformat(),

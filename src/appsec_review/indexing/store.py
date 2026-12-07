@@ -121,31 +121,39 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                             continue
                     outputs[key] = {"artifact": ref}
 
+    known_paths = {str(item["path"]) for item in artifacts if isinstance(item.get("path"), str)}
+
+    def _collect_output_refs(node: Any, *, allow_missing_file: bool = False) -> None:
+        if isinstance(node, Mapping):
+            raw_p = node.get("path")
+            raw_sha = node.get("sha256")
+            if isinstance(raw_p, str) and raw_p and isinstance(raw_sha, str) and len(raw_sha) == 64:
+                if raw_p not in known_paths:
+                    cand_file = (resolved_run_root / raw_p).resolve()
+                    in_run = resolved_run_root in cand_file.parents and cand_file.is_file()
+                    if in_run or allow_missing_file:
+                        entry: dict[str, Any] = {"path": raw_p, "sha256": raw_sha}
+                        if in_run:
+                            entry["size_bytes"] = cand_file.stat().st_size
+                        elif isinstance(node.get("size_bytes"), int):
+                            entry["size_bytes"] = node["size_bytes"]
+                        artifacts.append(entry)
+                        known_paths.add(raw_p)
+            for child in node.values():
+                _collect_output_refs(child)
+        elif isinstance(node, (list, tuple)):
+            for child in node:
+                _collect_output_refs(child)
+
     published_acceptance = outputs.get("acceptance.publish_handoff")
     raw_manifest = (
         published_acceptance.get("index_manifest")
         if isinstance(published_acceptance, Mapping)
         else None
     )
-    if (
-        isinstance(raw_manifest, Mapping)
-        and raw_manifest.get("path")
-        and raw_manifest.get("sha256")
-    ):
-        manifest_rel = str(raw_manifest["path"])
-        manifest_sha = str(raw_manifest["sha256"])
-        if not any(
-            item.get("path") == manifest_rel and item.get("sha256") == manifest_sha
-            for item in artifacts
-        ):
-            manifest_entry: dict[str, Any] = {
-                "path": manifest_rel,
-                "sha256": manifest_sha,
-            }
-            manifest_file = (resolved_run_root / manifest_rel).resolve()
-            if resolved_run_root in manifest_file.parents and manifest_file.is_file():
-                manifest_entry["size_bytes"] = manifest_file.stat().st_size
-            artifacts.append(manifest_entry)
+    if isinstance(raw_manifest, Mapping):
+        _collect_output_refs(raw_manifest, allow_missing_file=True)
+    _collect_output_refs(outputs)
 
     claim_doc: Mapping[str, Any] = {}
     claim_path = primary_dir / "claim.json"

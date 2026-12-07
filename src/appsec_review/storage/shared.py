@@ -297,6 +297,22 @@ class SharedArtifacts:
             context=context,
         )
 
+    @property
+    def attempt_id(self) -> str:
+        raw = self.actor.get("attempt_id")
+        if isinstance(raw, str) and raw:
+            return raw
+        return self.attempt_root.name
+
+    def claim(self) -> dict[str, Any]:
+        claim_path = self.attempt_root / "claim.json"
+        if not claim_path.is_file():
+            return {}
+        loaded = json.loads(claim_path.read_text(encoding="utf-8"))
+        return dict(loaded) if isinstance(loaded, Mapping) else {}
+
+    _claim = claim
+
     def lookup(self, namespace: str, fingerprint: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         slot = f"{REQUESTS}/{namespace}/{_hash(fingerprint)}.json"
         path = safe_path(self.run_root, slot)

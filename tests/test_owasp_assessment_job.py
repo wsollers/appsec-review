@@ -214,33 +214,9 @@ def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> No
     })
 
 
-from contextlib import contextmanager
-from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
-
-
-class _OwaspSharedArtifacts(SharedArtifacts):
-    @property
-    def attempt_id(self) -> str:
-        return str(self.actor.get("attempt_id", ""))
-
-    def _claim(self) -> dict:
-        claim_path = self.attempt_root / "claim.json"
-        return json.loads(claim_path.read_text(encoding="utf-8")) if claim_path.is_file() else {}
-
-
-@contextmanager
-def _owasp_publication_scope(context: JobContext):
-    with publication_scope(context):
-        owner = SharedArtifacts.for_job(context)
-        with publication_scope_for_owner(
-            _OwaspSharedArtifacts(owner.run_root, owner.attempt_root, owner.actor, owner.context)
-        ):
-            yield
-
-
 def execute(fixture, transport, *, attempt=1, manifest_path=None, publish_handoff=False, **overrides):
     context = context_for(fixture, attempt=attempt, manifest_path=manifest_path, **overrides)
-    with _owasp_publication_scope(context):
+    with publication_scope(context):
         result = build_job(infer=transport).execute(context)
     from appsec_review.runtime.artifacts import unit_step_dir
     assert not result["failed_units"], {
@@ -467,7 +443,7 @@ def test_explicit_mode_does_not_autoselect_qualification_input(tmp_path):
     fixture_input.write_text('{"schema":"appsec-review/owasp-workbench-input/1"}')
     transport = ScriptedAssessment()
     context = context_for(fixture)
-    with _owasp_publication_scope(context):
+    with publication_scope(context):
         result = build_job(infer=transport).execute(context)
     assert "characterization.load_inputs" in result["failed_units"]
     assert not transport.calls
@@ -574,7 +550,7 @@ def test_qualification_is_explicit_and_never_eligible(tmp_path):
         "retrieval_manifest": {"fixture": "explicit synthetic qualification"},
     })
     transport = ScriptedAssessment()
-    with _owasp_publication_scope(context):
+    with publication_scope(context):
         result = build_job(infer=transport).execute(context)
     assert not result["failed_units"]
     _publish_accepted_handoff(fixture, context, result["outputs"])

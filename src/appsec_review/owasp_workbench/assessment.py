@@ -535,7 +535,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     _whole_job = False
     if _active is not None:
         try:
-            _whole_job = _active._claim().get("recovery_boundary") == "whole_job"
+            _whole_job = _active.claim().get("recovery_boundary") == "whole_job"
         except (ValueError, KeyError, OSError):
             _whole_job = False
     _receipt_rel = (
