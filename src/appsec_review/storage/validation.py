@@ -12,12 +12,12 @@ from typing import Any, Callable, Iterator, ParamSpec, TypeVar
 
 from .atomic import file_sha256
 
-AliasKey = tuple[int, int, int, int]
+AliasKey = tuple[int, int, int, int, int]
 
 
 def _alias_key(path: Path) -> AliasKey:
     status = path.stat()
-    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
 
 @dataclass

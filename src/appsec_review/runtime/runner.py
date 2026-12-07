@@ -1044,7 +1044,12 @@ class JobRunner:
         if not trace.exists():
             trace.write_text("".join(traceback.format_exception(exc)), encoding="utf-8")
 
-        gap_count = sum(1 for _ in iter_instance_gaps(context.attempt_root))
+        gap_count = 0
+        retryable_gap_count = 0
+        for gap in iter_instance_gaps(context.attempt_root):
+            gap_count += 1
+            if gap.retryable is True:
+                retryable_gap_count += 1
         write_instance_status(
             context.attempt_root,
             run_id=context.run_id,
@@ -1056,6 +1061,7 @@ class JobRunner:
             completed_at=completed_at,
             duration_ms=duration_ms,
             gap_count=gap_count,
+            retryable_gap_count=retryable_gap_count,
             retry_required=True,
             source_fingerprint=context.source_fingerprint,
             error={"type": type(exc).__name__, "message": str(exc)[:512]},
@@ -1169,18 +1175,18 @@ class JobRunner:
                 active_instances.insert(0, ("default", context.attempt_root))
 
             total_gaps = 0
-            any_retryable = False
-            per_instance_gaps: dict[str, tuple[int, bool]] = {}
+            total_retryable_gaps = 0
+            per_instance_gaps: dict[str, tuple[int, int]] = {}
             for inst_name, inst_attempt in active_instances:
                 count = 0
-                retry = False
+                retryable_count = 0
                 for gap in iter_instance_gaps(inst_attempt):
                     count += 1
                     if gap.retryable is True:
-                        retry = True
-                per_instance_gaps[inst_name] = (count, retry)
+                        retryable_count += 1
+                per_instance_gaps[inst_name] = (count, retryable_count)
                 total_gaps += count
-                any_retryable = any_retryable or retry
+                total_retryable_gaps += retryable_count
 
             terminal_status = raw_status
             if terminal_status == "SUCCEEDED" and total_gaps > 0:
@@ -1193,7 +1199,7 @@ class JobRunner:
                 out_root = inst_attempt / "out"
                 if out_root.exists():
                     seal_tree(out_root)
-                inst_gaps, inst_retry = per_instance_gaps[inst_name]
+                inst_gaps, inst_retryable = per_instance_gaps[inst_name]
                 inst_terminal = terminal_status
                 if inst_name != "default" and inst_terminal == "COMPLETED_WITH_GAPS" and inst_gaps == 0:
                     inst_terminal = "SUCCEEDED"
@@ -1209,7 +1215,8 @@ class JobRunner:
                     duration_ms=duration_ms,
                     counts=counts if inst_name == "default" else {},
                     gap_count=(total_gaps if inst_name == "default" else inst_gaps),
-                    retry_required=(any_retryable if inst_name == "default" else inst_retry),
+                    retryable_gap_count=(total_retryable_gaps if inst_name == "default" else inst_retryable),
+                    retry_required=((total_retryable_gaps > 0) if inst_name == "default" else (inst_retryable > 0)),
                     source_fingerprint=context.source_fingerprint,
                     job_config_sha256=str(claim.get("job_config_sha256", "")),
                     resolved_config_sha256=str(context.resolved_config_sha256 or ""),

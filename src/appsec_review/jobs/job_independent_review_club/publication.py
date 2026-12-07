@@ -235,11 +235,19 @@ def publish_club_artifacts(
 
     coord_db = Path(attempt_root).resolve() / "coordination" / "club_board.sqlite3"
     if coord_db.is_file():
-        import shutil
+        from contextlib import closing
+        import sqlite3
 
         store_dir = out_root / "club_coordination_store"
         store_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(coord_db, store_dir / "club_board.sqlite")
+        dest_db = store_dir / "club_board.sqlite"
+        if dest_db.exists():
+            dest_db.unlink()
+        with closing(sqlite3.connect(str(coord_db))) as src_conn:
+            with closing(sqlite3.connect(str(dest_db))) as dst_conn:
+                src_conn.backup(dst_conn)
+                dst_conn.execute("PRAGMA journal_mode=DELETE")
+                dst_conn.commit()
 
     return {
         "schema": PUBLISHED_REFS_SCHEMA,

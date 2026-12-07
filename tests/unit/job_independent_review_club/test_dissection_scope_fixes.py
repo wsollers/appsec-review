@@ -709,3 +709,136 @@ def test_evaluator_roots_and_club_retrieval_cross_index_relations(
     found = cell_core.find(identity=src_ent.identity.value)
     assert found["status"] == "ok" and len(found["results"]) == 1
     assert json.loads(json.dumps(found["results"][0]))["identity"] == src_ent.identity.value
+def test_publish_club_artifacts_converts_wal_sqlite_for_sealed_readonly_open_and_shares_validation_scope(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import os
+    import sqlite3
+    import appsec_review.storage.validation as validation_mod
+    from appsec_review.jobs.job_independent_review_club.publication import (
+        CLUB_RUN_STATE_SCHEMA,
+        publish_club_artifacts,
+    )
+    from appsec_review.review.independent_club import (
+        BOARD_SCHEMA,
+        COHORT_ACCOUNTING_SCHEMA,
+        METRICS_SCHEMA,
+        TIMELINE_SCHEMA,
+    )
+    from appsec_review.storage.shared import PublicationThreadPoolExecutor
+    from appsec_review.storage.validation import validation_scope
+
+    run_root = (tmp_path / "runs" / "2026-12-07-0099").resolve()
+    target_root = tmp_path / "target"
+    (target_root / "src").mkdir(parents=True)
+    src_file = target_root / "src" / "app.cpp"
+    src_file.write_text("int main() { return 0; }\n", encoding="utf-8")
+    src_sha = file_sha256(src_file)
+
+    src_ent = EntityRecord(
+        LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": "src/app.cpp", "sha256": src_sha}),
+        "src/app.cpp",
+        "app.cpp",
+        "int main() { return 0; }",
+        {"path": "src/app.cpp", "ownership": "first_party"},
+        _loc("src/app.cpp", src_sha),
+    )
+    cat_shard = _write_shard(
+        run_root,
+        name="inventory",
+        shard_id="default",
+        producer={"job": "job_target_catalog"},
+        entities=[src_ent],
+    )
+    manifest_path = run_root / "data" / "indices" / "manifests" / "accepted.json"
+    write_manifest(
+        manifest_path,
+        run_id=run_root.name,
+        target_snapshot=SNAPSHOT,
+        target_root=target_root,
+        indexes=(cat_shard,),
+    )
+    m_sha = file_sha256(manifest_path)
+
+    hash_calls: list[str] = []
+    real_sha = validation_mod.file_sha256
+
+    def track_sha(path: Path) -> str:
+        if path.suffix == ".sqlite":
+            hash_calls.append(path.name)
+        return real_sha(path)
+
+    monkeypatch.setattr(validation_mod, "file_sha256", track_sha)
+
+    with validation_scope(run_root):
+        scope = assemble_dissection_board(
+            run_root=run_root,
+            manifest_path=manifest_path,
+            manifest_sha256=m_sha,
+        )
+        hash_calls_after_board = list(hash_calls)
+        assert len(hash_calls_after_board) == 1
+        dummy_unit = SimpleNamespace(job=SimpleNamespace(run_root=run_root, run_id=run_root.name))
+        core = _open_club_retrieval_core(dummy_unit, scope, log=PipelineLog(tmp_path))
+        names = tuple(sorted(core.indexes))
+        with PublicationThreadPoolExecutor(max_workers=4) as pool:
+            pops = list(pool.map(lambda _: core.dataset_inventory(names), range(4)))
+        assert hash_calls == hash_calls_after_board
+        assert all(p == pops[0] for p in pops[1:])
+
+    attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001"
+    coord_dir = attempt_root / "coordination"
+    coord_dir.mkdir(parents=True)
+    wal_db = coord_dir / "club_board.sqlite3"
+    with sqlite3.connect(str(wal_db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE component_board(area_id TEXT PRIMARY KEY)")
+        conn.execute("INSERT INTO component_board VALUES ('area:root')")
+        conn.commit()
+    assert tuple(wal_db.read_bytes()[18:20]) == (2, 2)
+
+    accounting_dict = {
+        "schema": COHORT_ACCOUNTING_SCHEMA,
+        "run_id": run_root.name,
+        "attempt_id": "attempt_0001",
+        "target_snapshot": SNAPSHOT,
+        "manifest_sha256": m_sha,
+        "read_view_sha256": scope.read_view_sha256,
+        "areas_closed": 1,
+        "sast_blind": True,
+        "leaked_sast_fields": [],
+    }
+    state_doc = {
+        "schema": CLUB_RUN_STATE_SCHEMA,
+        "run_id": run_root.name,
+        "attempt_id": "attempt_0001",
+        "target_snapshot": SNAPSHOT,
+        "manifest_sha256": m_sha,
+        "read_view_sha256": scope.read_view_sha256,
+        "board_document": {**scope.to_dict(), "schema": BOARD_SCHEMA},
+        "sealed_observations": [],
+        "reconciliations": [],
+        "blue_challenges": [],
+        "followup_records": [],
+        "verifier_propositions": [],
+        "verifier_views": [],
+        "accounting": accounting_dict,
+        "metrics_document": {"schema": METRICS_SCHEMA, "run_id": run_root.name},
+        "timeline_document": {"schema": TIMELINE_SCHEMA, "run_id": run_root.name, "events": []},
+        "producer_gaps": [],
+    }
+    publish_club_artifacts(run_root=run_root, attempt_root=attempt_root, state_doc=state_doc)
+    published_db = attempt_root / "out" / "club_coordination_store" / "club_board.sqlite"
+    assert published_db.is_file()
+    assert tuple(published_db.read_bytes()[18:20]) == (1, 1)
+
+    store_dir = published_db.parent
+    os.chmod(published_db, 0o444)
+    os.chmod(store_dir, 0o555)
+    try:
+        with sqlite3.connect(f"file:{published_db}?mode=ro", uri=True) as ro_conn:
+            assert ro_conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert ro_conn.execute("SELECT count(*) FROM component_board").fetchone()[0] == 1
+    finally:
+        os.chmod(store_dir, 0o755)
+        os.chmod(published_db, 0o644)

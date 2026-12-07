@@ -44,11 +44,24 @@ def is_swift_path(value: object) -> bool:
 
 def swift_enabled_from_run(run_root: Path) -> bool:
     """Read the hash-verified immutable run setting; fail closed if it is malformed."""
+    from appsec_review.storage.validation import _alias_key, current_validation
+
     configuration = Path(run_root) / "data" / "configuration"
     manifest_path = configuration / "manifest.json"
     resolved_path = configuration / "resolved.json"
     if not manifest_path.exists() and not resolved_path.exists():
         return False
+    validation = current_validation(Path(run_root))
+    cache_key: tuple[str, str, str] | None = None
+    if validation is not None:
+        try:
+            cache_key = ("swift-enabled", repr(_alias_key(manifest_path)), repr(_alias_key(resolved_path)))
+        except OSError:
+            cache_key = None
+        else:
+            with validation.lock:
+                if cache_key in validation.records:
+                    return bool(validation.records[cache_key])
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if file_sha256(resolved_path) != manifest.get("resolved_sha256"):
@@ -59,6 +72,9 @@ def swift_enabled_from_run(run_root: Path) -> bool:
         raise ValueError("run-owned Swift execution policy is unavailable") from exc
     if not isinstance(value, bool):
         raise ValueError("run-owned tools.enable_swift must be a Boolean")
+    if validation is not None and cache_key is not None:
+        with validation.lock:
+            validation.records[cache_key] = value
     return value
 
 

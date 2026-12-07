@@ -476,11 +476,19 @@ def _resolve_source_dispositions(
 
 
 def _open_readonly_shard(run_root: Path, shard: Mapping[str, Any]) -> sqlite3.Connection:
+    from appsec_review.storage.validation import verified_digest
+
     rel = str(shard.get("relative_path") or "")
+    resolved_root = run_root.resolve()
     resolved = (run_root / rel).resolve()
-    if run_root.resolve() not in resolved.parents or not resolved.is_file():
+    if resolved_root not in resolved.parents or not resolved.is_file():
         raise IntegrityError(f"admitted shard is unavailable: {shard.get('name')}/{shard.get('shard_id', 'default')}")
-    if not hmac.compare_digest(file_sha256(resolved), str(shard.get("sha256") or "")):
+    expected_sha = str(shard.get("sha256") or "")
+    try:
+        actual_sha = verified_digest(resolved_root, resolved, expected_sha or None)
+    except ValueError as exc:
+        raise IntegrityError(f"admitted shard hash mismatch: {shard.get('name')}/{shard.get('shard_id', 'default')}") from exc
+    if not hmac.compare_digest(actual_sha, expected_sha):
         raise IntegrityError(f"admitted shard hash mismatch: {shard.get('name')}/{shard.get('shard_id', 'default')}")
     uri = f"file:{resolved.as_posix()}?mode=ro&immutable=1"
     conn = sqlite3.connect(uri, uri=True, timeout=5.0)
@@ -855,7 +863,35 @@ def assemble_dissection_board(
     """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board."""
     if isinstance(max_areas, bool) or not isinstance(max_areas, int) or max_areas < 1:
         raise ValueError("max_areas must be a positive integer")
+    from appsec_review.storage.validation import current_validation, validation_scope
+
     resolved_run_root = Path(run_root).resolve()
+    if current_validation(resolved_run_root) is None:
+        with validation_scope(resolved_run_root):
+            return _assemble_dissection_board_impl(
+                resolved_run_root,
+                manifest_path=manifest_path,
+                manifest_sha256=manifest_sha256,
+                max_areas=max_areas,
+                source_dispositions=source_dispositions,
+            )
+    return _assemble_dissection_board_impl(
+        resolved_run_root,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha256,
+        max_areas=max_areas,
+        source_dispositions=source_dispositions,
+    )
+
+
+def _assemble_dissection_board_impl(
+    resolved_run_root: Path,
+    *,
+    manifest_path: Path,
+    manifest_sha256: str,
+    max_areas: int = 64,
+    source_dispositions: SourceDispositions | None = None,
+) -> DissectionBoardScope:
     resolved_manifest_path = Path(manifest_path).resolve()
     dispositions = _resolve_source_dispositions(resolved_run_root, source_dispositions)
 

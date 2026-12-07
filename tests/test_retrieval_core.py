@@ -1328,3 +1328,59 @@ def test_index_builder_requires_producer_location_mapping_and_sanitizes_intercha
         "size_bytes": 4096,
     }
     assert sanitize_producer_data({"artifact": descriptor}) == {"artifact": descriptor}
+def test_warm_shard_digests_prevents_concurrent_inventory_rehashing_and_detects_in_place_mutation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import appsec_review.storage.validation as validation_mod
+    from appsec_review.storage.shared import PublicationThreadPoolExecutor
+    from appsec_review.storage.validation import validation_scope
+
+    runs, _ = _fixture(tmp_path)
+    run_root = (runs / RUN_ID).resolve()
+
+    # Outside validation_scope, warm_shard_digests is a strict no-op:
+    unscoped = RetrievalCore(runs, RUN_ID)
+    unscoped.warm_shard_digests()
+    assert all(c.snapshot is None for c in unscoped._shard_cache.values())
+
+    shard_hash_calls: list[str] = []
+    real_sha = validation_mod.file_sha256
+
+    def counting_sha(path: Path) -> str:
+        if path.suffix == ".sqlite":
+            shard_hash_calls.append(path.name)
+        return real_sha(path)
+
+    monkeypatch.setattr(validation_mod, "file_sha256", counting_sha)
+
+    with validation_scope(run_root):
+        core = RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(timeout_ms=10_000))
+        shard_hash_calls.clear()
+        core.warm_shard_digests(max_workers=4)
+        # All admitted shards already had digests verified during load_verified_manifest in this scope:
+        assert shard_hash_calls == []
+        assert all(
+            c.snapshot is not None and c.snapshot.kind_counts is not None
+            for c in core._shard_cache.values()
+        )
+
+        names = tuple(sorted(core.indexes))
+        with PublicationThreadPoolExecutor(max_workers=8) as pool:
+            inventories = list(pool.map(lambda _: core.dataset_inventory(names), range(8)))
+        assert shard_hash_calls == []
+        assert all(inv == inventories[0] for inv in inventories[1:])
+
+        # In-place mutation with restored (atime_ns, mtime_ns) updates st_ctime_ns and fails closed:
+        first_shard = next(shard for group in core.indexes.values() for shard in group)
+        shard_file = run_root / first_shard["relative_path"]
+        os.chmod(shard_file, 0o644)
+        orig_stat = shard_file.stat()
+        with shard_file.open("r+b") as fh:
+            fh.seek(24)
+            byte = fh.read(1)
+            fh.seek(24)
+            fh.write(bytes([byte[0] ^ 0xFF]))
+        os.utime(shard_file, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+        from appsec_review.retrieval.core import RetrievalIntegrityError
+        with pytest.raises(RetrievalIntegrityError, match="integrity mismatch"):
+            core.dataset_inventory(names)

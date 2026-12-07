@@ -352,6 +352,7 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     registry = load_registry(root)
     core = RetrievalCore(Path(run_root).parent, run_id, manifest_sha256=manifest_sha256,
                          manifest_path=manifest_path, limits=_REVIEW_RETRIEVAL_LIMITS)
+    core.warm_shard_digests()
     index_names = review_index_names(core.manifest["indexes"])
     query_sets = set(_read(Path(run_root), scope_out["artifact"])["query_sets"])
     ctx = ReviewContext(
@@ -488,6 +489,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                              manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                              manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                              limits=_REVIEW_RETRIEVAL_LIMITS)
+        core.warm_shard_digests()
         collection = sorted_collection(triaged_collection(unit, scope))
         package_settings = PackageSettings.from_review_settings(settings)
         blind_hunt = bool(settings.lanes.hunt_scanner_blind)
@@ -543,6 +545,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                  manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                  manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                                  limits=_REVIEW_RETRIEVAL_LIMITS)
+            core.warm_shard_digests()
             collection = triaged_collection(unit, scope)
             # The hunting campaign plan orders both lanes' hunt selection (the lead lane's manifest carries the
             # same hunted flags, so excluded-leads.json agrees); disabled or fallen back, the rank selects.

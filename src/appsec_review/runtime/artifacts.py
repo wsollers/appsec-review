@@ -464,9 +464,29 @@ class GapStreamWriter:
         self.gap_count = 0
         self.retryable_gap_count = 0
         self._handle: Any = None
+        self._seen_gap_ids: set[str] | None = None
+
+    def _ensure_seen_loaded(self) -> set[str]:
+        if self._seen_gap_ids is None:
+            seen: set[str] = set()
+            if self.path.is_file():
+                with self.path.open("r", encoding="utf-8") as existing:
+                    for raw_line in existing:
+                        stripped = raw_line.strip()
+                        if not stripped:
+                            continue
+                        try:
+                            doc = json.loads(stripped)
+                        except ValueError:
+                            continue
+                        if isinstance(doc, Mapping) and isinstance(doc.get("gap_id"), str):
+                            seen.add(doc["gap_id"])
+            self._seen_gap_ids = seen
+        return self._seen_gap_ids
 
     def _ensure_open(self) -> Any:
         if self._handle is None:
+            self._ensure_seen_loaded()
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._handle = self.path.open("a", encoding="utf-8", buffering=65536)
         return self._handle
@@ -488,6 +508,10 @@ class GapStreamWriter:
             code=code,
             retryable=retryable,
         )
+        seen = self._ensure_seen_loaded()
+        if record.gap_id in seen:
+            return record
+        seen.add(record.gap_id)
         wire = {
             "schema": GAP_SCHEMA,
             "gap_id": record.gap_id,

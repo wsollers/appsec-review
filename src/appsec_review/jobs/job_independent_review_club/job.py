@@ -298,7 +298,7 @@ def open_club_retrieval_core(
 
     runs_parent = resolved_run_root.parent
     try:
-        return RetrievalCore(
+        core = RetrievalCore(
             runs_parent,
             effective_run_id,
             manifest_path=manifest_path,
@@ -308,6 +308,8 @@ def open_club_retrieval_core(
             limits=effective_limits,
             log=log,
         )
+        core.warm_shard_digests()
+        return core
     except RetrievalIntegrityError as exc:
         if "selected relation endpoint unavailable or unadmitted" not in str(exc):
             raise
@@ -325,6 +327,7 @@ def open_club_retrieval_core(
                 log=log,
             )
         core.view_identity = read_view_sha256
+        core.warm_shard_digests()
         return core
 
 
@@ -459,16 +462,19 @@ def build_job(
         }
 
     def run_teams(unit: UnitContext) -> Mapping[str, Any]:
+        from appsec_review.storage.validation import validation_scope
+
         settings = _resolve_settings(unit)
         board_out = unit.output("board.assemble_board")
-        scope = _assemble_verified_scope(unit, settings)
-        if (
-            scope.manifest_sha256 != board_out["manifest_sha256"]
-            or scope.read_view_sha256 != board_out["read_view_sha256"]
-        ):
-            raise IntegrityError("dissection board identity changed between board.assemble_board and club.run_teams")
+        with validation_scope(unit.job.run_root.resolve()):
+            scope = _assemble_verified_scope(unit, settings)
+            if (
+                scope.manifest_sha256 != board_out["manifest_sha256"]
+                or scope.read_view_sha256 != board_out["read_view_sha256"]
+            ):
+                raise IntegrityError("dissection board identity changed between board.assemble_board and club.run_teams")
 
-        core = _open_club_retrieval_core(unit, scope)
+            core = _open_club_retrieval_core(unit, scope)
         manager_kwargs: dict[str, Any] = {
             "run_root": unit.job.run_root,
             "attempt_root": unit.job.attempt_root,
@@ -507,12 +513,13 @@ def build_job(
             verifier_handoffs_emitted=acct.verifier_handoffs_emitted,
             duration_ms=acct.club_elapsed_ms,
         )
-        gaps = list(result.producer_gaps)
+        prior_gap_ids = {str(g.get("gap_id")) for g in scope.producer_gaps}
+        unit_gaps = [g for g in result.producer_gaps if str(g.get("gap_id")) not in prior_gap_ids]
         return {
             "artifact": state_ref,
             "item_count": len(result.verifier_propositions),
-            "gaps": gaps,
-            "terminal_status": _terminal_status(gaps),
+            "gaps": unit_gaps,
+            "terminal_status": _terminal_status(result.producer_gaps),
         }
 
     def publish_ledger_and_timeline(unit: UnitContext) -> Mapping[str, Any]:
@@ -560,7 +567,7 @@ def build_job(
             "schema": JOB_SCHEMA,
             "artifact": handoff_ref,
             "item_count": int(counts["verifier_handoffs"]),
-            "gaps": gaps,
+            "gaps": [],
             "terminal_status": _terminal_status(gaps),
         }
 

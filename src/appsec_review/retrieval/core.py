@@ -504,10 +504,21 @@ class _ShardSnapshot:
         ]))
 
 
+_DENIED_PAYLOAD_FIELD = re.compile(
+    r"(?i)^(argv|command(?:_line|_text)?|credentials?|environment|model(?:_output|_text)?|"
+    r"raw_artifacts?|source_text|stderr|stdout|protected(?:_artifacts?|_data)?)$"
+)
+
+
 @dataclass(slots=True)
 class _ShardCache:
     lock: RLock = field(default_factory=RLock)
     snapshot: _ShardSnapshot | None = None
+    verified_stamp: tuple[int, ...] | None = None
+    selected_facts_key: bytes | None = None
+    selected_record_key: tuple[str, str, str] | None = None
+    selected_facts: SelectedShardFacts | None = None
+    safe_producer_json: str | None = None
 
 
 @dataclass(slots=True)
@@ -571,7 +582,10 @@ class RetrievalCore:
             except RunConfigurationError as exc:
                 raise RetrievalIntegrityError(str(exc)) from exc
         self.graph_settings = graph_settings
-        from appsec_review.storage.validation import validation_scope
+        from appsec_review.storage.shared import safe_path
+        from appsec_review.storage.validation import current_validation, validation_scope
+        outer_validation = current_validation(self.run_root)
+        selected_capture: dict[bytes, SelectedShardFacts] = {}
         with validation_scope(self.run_root):
             if manifest_path is None:
                 manifest_path, accepted_sha = resolve_accepted_manifest(self.run_root)
@@ -585,7 +599,8 @@ class RetrievalCore:
                 raise RetrievalIntegrityError("MCP session manifest pin does not match accepted index set")
             try:
                 self.manifest, self.manifest_sha256 = load_verified_manifest(
-                    self.run_root, manifest_path, accepted_sha, selection=selection)
+                    self.run_root, manifest_path, accepted_sha, selection=selection,
+                    selected_capture=selected_capture if selection is not None else None)
             except RetrievalIntegrityError:
                 raise
             except ValueError as exc:
@@ -616,7 +631,42 @@ class RetrievalCore:
         self.indexes = _IndexGroups({name: ShardGroup(sorted(items, key=lambda item: str(item.get("shard_id", "default"))))
                         for name, items in grouped.items()})
         self._routes = {name: _IndexRoutes() for name in self.indexes}
-        self._shard_cache = {_shard_key(shard): _ShardCache() for group in self.indexes.values() for shard in group}
+        from .index import _facts_key, _selection_identity
+        sel_identity = _selection_identity(selection, self.manifest) if selection is not None else None
+        shard_cache: dict[tuple[str, str, str], _ShardCache] = {}
+        for group in self.indexes.values():
+            for shard in group:
+                key = _shard_key(shard)
+                shard_path = safe_path(self.run_root, shard["relative_path"])
+                verified_stamp = _file_stamp(shard_path)
+                fk: bytes | None = None
+                rec_key: tuple[str, str, str] | None = None
+                sel_facts: SelectedShardFacts | None = None
+                if selection is not None:
+                    fk = _facts_key(shard, selection, self.manifest, selection_identity=sel_identity)
+                    rec_key = ("selected-shard", fk.hex(), str(shard["sha256"]))
+                    sel_facts = selected_capture.get(fk)
+                    if outer_validation is not None:
+                        outer_validation.remember(shard_path, str(shard["sha256"]))
+                        if sel_facts is not None:
+                            with outer_validation.lock:
+                                outer_validation.records[rec_key] = sel_facts
+                raw_producer = shard.get("producer", {})
+                safe_prod_json = (
+                    json.dumps(self._safe_payload(raw_producer))
+                    if isinstance(raw_producer, Mapping) and "common" not in raw_producer
+                    else None
+                )
+                shard_cache[key] = _ShardCache(
+                    verified_stamp=verified_stamp,
+                    selected_facts_key=fk,
+                    selected_record_key=rec_key,
+                    selected_facts=sel_facts,
+                    safe_producer_json=safe_prod_json,
+                )
+        self._shard_cache = shard_cache
+        self._inventory_cursor_lock = RLock()
+        self._inventory_cursor = 0
         view_identity = f"{run_id}:{self.view_identity}"
         if shard_filter is not None:
             view_identity += ":" + hashlib.sha256(canonical_json([
@@ -628,6 +678,32 @@ class RetrievalCore:
         self.log = log if log is not None else PipelineLog(self.run_root)
         self.mcp_session_id = hashlib.sha256(
             view_identity.encode()).hexdigest()
+
+    def warm_shard_digests(self, *, max_workers: int = 4) -> None:
+        """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
+        from appsec_review.storage.shared import PublicationThreadPoolExecutor, safe_path
+        from appsec_review.storage.validation import current_validation
+
+        if current_validation(self.run_root) is None:
+            return
+        shards = [shard for group in self.indexes.values() for shard in group]
+        if not shards:
+            return
+
+        def _warm_one(shard: Mapping[str, Any]) -> None:
+            path = safe_path(self.run_root, shard["relative_path"])
+            if not path.is_file():
+                return
+            with self._routed_read(shard, self.clock() + 3600.0, counts=True):
+                pass
+
+        workers = max(1, min(int(max_workers), len(shards)))
+        if workers == 1:
+            for shard in shards:
+                _warm_one(shard)
+            return
+        with PublicationThreadPoolExecutor(max_workers=workers, thread_name_prefix="retrieval-warm") as pool:
+            list(pool.map(_warm_one, shards))
 
     def begin_mcp_invocation(self, tool: str, parameters: Mapping[str, Any]) -> tuple[tuple[Token, Token], Mapping[str, str]]:
         invocation = {"mcp_session_id": self.mcp_session_id,
@@ -668,11 +744,25 @@ class RetrievalCore:
         if work is not None and work.indexes == self.indexes:
             # A caller may already have a descriptor (e.g. a verified citation).
             work.consider(identity["name"])
+        cache = self._shard_cache.get(_shard_key(identity))
+        if cache is not None:
+            from appsec_review.storage.shared import safe_path
+            try:
+                db_path = safe_path(self.run_root, identity["relative_path"])
+                before_stamp = _file_stamp(db_path)
+            except OSError as exc:
+                raise RetrievalIntegrityError(f"index is unavailable: {identity['name']}") from exc
+            expected_stamp = cache.snapshot.stamp if cache.snapshot is not None else cache.verified_stamp
+            if expected_stamp is not None and before_stamp != expected_stamp:
+                raise RetrievalIntegrityError(f"index integrity mismatch: {identity['name']}")
         if self.selection is not None:
             from appsec_review.retrieval.index import open_selected_shard
             try:
-                database = open_selected_shard(self.run_root, identity, selection=self.selection,
-                                               manifest=self.manifest, capture=capture)
+                database = open_selected_shard(
+                    self.run_root, identity, selection=self.selection,
+                    manifest=self.manifest, capture=capture,
+                    precomputed_facts_key=cache.selected_facts_key if cache is not None else None,
+                )
             except ValueError as exc:
                 raise RetrievalIntegrityError(str(exc)) from exc
             try:
@@ -693,6 +783,11 @@ class RetrievalCore:
         path = safe_path(self.run_root, identity["relative_path"])
         if not path.is_file():
             raise ValueError(f"index is unavailable: {name}")
+        cache = self._shard_cache.get(_shard_key(identity))
+        if cache is not None:
+            expected_stamp = cache.snapshot.stamp if cache.snapshot is not None else cache.verified_stamp
+            if expected_stamp is not None and _file_stamp(path) != expected_stamp:
+                raise RetrievalIntegrityError(f"index integrity mismatch: {name}")
         try:
             verified_digest(self.run_root, path, str(identity["sha256"]))
         except ValueError as exc:
@@ -745,6 +840,16 @@ class RetrievalCore:
                     else:
                         work.snapshot_cache_hits += 1
                 needs_database = snapshot is None or build_counts or read_rows
+                path = safe_path(self.run_root, shard["relative_path"])
+                try:
+                    before = _file_stamp(path)
+                except OSError as exc:
+                    raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
+                # verified_digest can reuse a digest/admission in an ambient validation scope.
+                # Don't let that attest an in-place rewrite, even with size and mtime restored.
+                expected_stamp = snapshot.stamp if snapshot is not None else cache.verified_stamp
+                if expected_stamp is not None and before != expected_stamp:
+                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
                 captured = {}
                 if self.selection is not None:
                     if snapshot is None:
@@ -755,24 +860,27 @@ class RetrievalCore:
                         from .index import _preflight_selected_shard
                         assert snapshot.selected is not None
                         try:
-                            _preflight_selected_shard(self.run_root, shard, selection=self.selection,
-                                                     manifest=self.manifest, facts=snapshot.selected)
+                            _preflight_selected_shard(
+                                self.run_root, shard, selection=self.selection,
+                                manifest=self.manifest, facts=snapshot.selected,
+                                precomputed_facts_key=cache.selected_facts_key,
+                            )
                         except ValueError as exc:
                             raise RetrievalIntegrityError(str(exc)) from exc
-                path = safe_path(self.run_root, shard["relative_path"])
-                try:
-                    before = _file_stamp(path)
-                except OSError as exc:
-                    raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
-                # verified_digest can reuse a digest/admission in an ambient validation scope.
-                # Don't let that attest an in-place rewrite, even with size and mtime restored.
-                if snapshot is not None and before != snapshot.stamp:
-                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
                 if self.selection is None:
                     if needs_database:
                         database = stack.enter_context(closing(self._database(shard, deadline)))
                     else:
-                        self._verified_path(shard)
+                        from appsec_review.storage.validation import verified_digest
+                        name = str(shard["name"])
+                        if name not in INDEX_NAMES:
+                            raise ValueError("invalid index name")
+                        if not path.is_file():
+                            raise ValueError(f"index is unavailable: {name}")
+                        try:
+                            verified_digest(self.run_root, path, str(shard["sha256"]))
+                        except ValueError as exc:
+                            raise RetrievalIntegrityError(f"index integrity mismatch: {name}") from exc
                 if snapshot is None:
                     assert database is not None
                     metadata = tuple((k, v) for k, v in database.execute("SELECT key, value FROM metadata"))
@@ -903,17 +1011,13 @@ class RetrievalCore:
     @staticmethod
     def _safe_payload(value: Any, *, depth: int = 0) -> Any:
         """Defense in depth: never serialize protected command or raw-content fields."""
-        denied = re.compile(
-            r"(?i)^(argv|command(?:_line|_text)?|credentials?|environment|model(?:_output|_text)?|"
-            r"raw_artifacts?|source_text|stderr|stdout|protected(?:_artifacts?|_data)?)$"
-        )
         if depth > 6:
             return "<truncated>"
         if isinstance(value, Mapping):
             return {str(key)[:128]: (RetrievalCore._safe_common(child) if key == "common" and depth == 0
                                    else RetrievalCore._safe_payload(child, depth=depth + 1))
                     for key, child in list(value.items())[:200]
-                    if not denied.fullmatch(str(key)) and str(key) != "path"}
+                    if not _DENIED_PAYLOAD_FIELD.fullmatch(str(key)) and str(key) != "path"}
         if isinstance(value, (list, tuple)):
             return [RetrievalCore._safe_payload(child, depth=depth + 1) for child in list(value)[:500]]
         return sanitize_producer_data(value, depth=depth)
@@ -1083,11 +1187,11 @@ class RetrievalCore:
             return response
 
     def _execute_response(self, work: _QueryWork, operation: Callable[[float], tuple]) -> dict[str, Any]:
-        from appsec_review.storage.validation import validation_scope
-
         started = work.started
         deadline = started + self.limits.timeout_ms / 1000
         page_cursors = None
+        from appsec_review.storage.validation import validation_scope
+
         try:
             with validation_scope(self.run_root):
                 outcome = operation(deadline)
@@ -1285,18 +1389,44 @@ class RetrievalCore:
         from appsec_review.storage.validation import validation_scope
 
         inventory = {index: [] for index in names}
+        ordered_shards = [shard for index in names for shard in self.indexes.get(index, ())]
+        has_cold = any(
+            (c := self._shard_cache.get(_shard_key(s))) is None
+            or c.snapshot is None
+            or c.snapshot.kind_counts is None
+            for s in ordered_shards
+        )
+        offset = 0
+        if has_cold and len(ordered_shards) > 1:
+            with self._inventory_cursor_lock:
+                slot = self._inventory_cursor
+                self._inventory_cursor += 1
+            if slot > 0:
+                offset = (slot * max(1, len(ordered_shards) // 8)) % len(ordered_shards)
+        read_order = ordered_shards[offset:] + ordered_shards[:offset] if offset else ordered_shards
+        facts_by_key: dict[tuple[str, str, str], _ShardSnapshot] = {}
         try:
             with validation_scope(self.run_root):
+                for shard in read_order:
+                    with self._routed_read(shard, deadline, counts=True) as (facts, _):
+                        facts_by_key[_shard_key(shard)] = facts
                 for index, records in inventory.items():
                     for shard in self.indexes.get(index, ()):
-                        with self._routed_read(shard, deadline, counts=True) as (facts, _):
-                            assert facts.kind_counts is not None
-                            counts = dict(facts.kind_counts)
-                            records.append({"shard_id": shard.get("shard_id", "default"), "sha256": shard["sha256"],
-                                            "producer": self._safe_payload(shard.get("producer", {})),
-                                            "entity_count": sum(counts.values()), "kind_counts": counts,
-                                            "projection_counts": dict(facts.projection_counts),
-                                            "coverage_gaps": facts.gaps(shard)})
+                        skey = _shard_key(shard)
+                        facts = facts_by_key[skey]
+                        cache = self._shard_cache.get(skey)
+                        assert facts.kind_counts is not None
+                        counts = dict(facts.kind_counts)
+                        producer = (
+                            json.loads(cache.safe_producer_json)
+                            if cache is not None and cache.safe_producer_json is not None
+                            else self._safe_payload(shard.get("producer", {}))
+                        )
+                        records.append({"shard_id": shard.get("shard_id", "default"), "sha256": shard["sha256"],
+                                        "producer": producer,
+                                        "entity_count": sum(counts.values()), "kind_counts": counts,
+                                        "projection_counts": dict(facts.projection_counts),
+                                        "coverage_gaps": facts.gaps(shard)})
                 self._check_deadline(deadline)
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc).lower():

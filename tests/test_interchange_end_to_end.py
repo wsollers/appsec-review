@@ -276,3 +276,59 @@ def test_native_scanner_provenance_survives_publication_indexing_and_bounded_ret
     assert row["payload"]["common"]["evidence_refs"] == [native]
     assert "raw-fixture-value" not in json.dumps(response)
     assert "not an adjudicated finding" in row["authority"]
+def test_gap_stream_deduplicates_ids_and_status_records_retryable_gap_count(tmp_path: Path) -> None:
+    from appsec_review.interchange import ProducerStatus, producer_gap
+
+    config = _config(tmp_path)
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "a.txt").write_text("x\n", encoding="utf-8")
+    snapshot = "target-sha256:" + "9" * 64
+
+    g_static = producer_gap(
+        "producer_blocked",
+        "expected static omission",
+        scope_id="board:static",
+        retryable=False,
+    )
+    g_retry = producer_gap(
+        "producer_failed",
+        "transient timeout",
+        scope_id="team:1",
+        retryable=True,
+    )
+
+    def unit_one(unit):
+        return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "gaps": [g_static]}
+
+    def unit_two(unit):
+        # Cumulative re-emission of g_static alongside new retryable gap g_retry:
+        return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "gaps": [g_static, g_retry]}
+
+    def unit_three(unit):
+        out = unit.job.output_file(LARGE_DATASET, "dataset.bin")
+        out.write_bytes(b"ok")
+        return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "gaps": [g_static, g_retry]}
+
+    job = Job(
+        "job_fixture",
+        "fixture",
+        unit_one,
+        produces=(LARGE_DATASET,),
+        units=(
+            Unit("u1", unit_one),
+            Unit("u2", unit_two, dependencies=("u1",)),
+            Unit("u3", unit_three, dependencies=("u2",)),
+        ),
+        target_access=TargetAccess.CHECKOUT,
+    )
+    outcome = JobRunner(config).run(job, target_root=target, source_fingerprint=snapshot)
+    attempt = Path(outcome["attempt_root"])
+    gaps = [json.loads(line) for line in (attempt / "gaps.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [g["gap_id"] for g in gaps] == [g_static["gap_id"], g_retry["gap_id"]]
+    status = read_instance_status(attempt.parents[3], "job_fixture", "default")
+    assert status is not None
+    assert status["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
+    assert status["retry_required"] is True
+    assert status["gap_count"] == 2
+    assert status["retryable_gap_count"] == 1
