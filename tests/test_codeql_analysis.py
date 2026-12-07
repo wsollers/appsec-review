@@ -1436,9 +1436,14 @@ def test_database_tree_manifest_detects_changes(tmp_path: Path) -> None:
     scratch.mkdir()
     image = CodeQLImage(IMAGE_SCHEMA, "a" * 64, IMAGE, IMAGE, "tag", IMAGE, "tag", "10001:10001", "v1", "v1", True, "img.json")
     executor = CodeQLExecutor(image=image, run_root=tmp_path, settings=parse_codeql_settings(_settings_value()))
-    mounts = executor._stage_readonly_database_mounts(database, scratch, "query-database", native=True, container_uid=1000)
+    mounts = executor._stage_readonly_database_mounts(database, scratch, "query-database", native=False, container_uid=1000)
     assert '--mount' in mounts
+    assert any(m.endswith("dst=/ro-database,readonly") for m in mounts)
     assert (scratch / "query-database" / "codeql-database.yml").is_file()
+    native_mounts = executor._stage_readonly_database_mounts(database, scratch, "native-query-db", native=True, container_uid=1000)
+    assert native_mounts == []
+    assert (scratch / "native-query-db" / "src.zip").is_symlink()
+    assert (scratch / "native-query-db" / "src.zip").read_bytes() == b"PK"
 
 
 def test_codeql_execution_leaves_nothing_in_the_scope_world_writable_even_when_the_runner_opens_it(tmp_path: Path) -> None:

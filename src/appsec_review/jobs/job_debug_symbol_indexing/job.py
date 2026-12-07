@@ -33,7 +33,7 @@ from appsec_review.jobs.job_artifact_indexing import (
 )
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.jobs.build_outcome import build_succeeded
-from appsec_review.indexing.store import accepted_handoff, open_shard
+from appsec_review.indexing.store import accepted_handoff, gap_reason_text, open_shard
 from appsec_review.jobs.artifacts import (
     ARCHIVE_MEMBERS,
     ARTIFACT_CATALOG,
@@ -323,7 +323,7 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
                 refs[logical.value] = {**item, "canonical_identity": logical.value}
     candidates = []
     seen_artifacts = set()
-    gaps = list(accepted.get("gaps", ()))
+    gaps = [gap_reason_text(g) for g in accepted.get("gaps", ())]
     limit = settings["max_artifacts"]
     scan_limit = max(limit * 8, 16_384) + 1
     exceeded = False

@@ -1721,3 +1721,28 @@ def test_block_scoped_semantic_fusion_and_multilanguage_path_budgets() -> None:
     assert len(py_sinks) == 1
     assert py_sinks[0]["name"] == "fetch [server_side_request]"
     assert {p["language"] for p in cpg["paths"]} == {"cpp", "python"}
+
+
+
+def test_accepted_cfg_extracts_producer_gap_reason_and_filters_third_party(tmp_path: Path) -> None:
+    from appsec_review.review.dispositions import SourceDispositions
+
+    _, shard, _ = _accepted_tree_sitter(
+        tmp_path,
+        gaps=[
+            "app/src/parser.cpp: cfg_unmodeled_construct:try_statement",
+            "third_party/zlib/inflate.c: cfg_unmodeled_construct:goto_statement",
+        ],
+    )
+    dispositions = SourceDispositions(vendored=("third_party/**",))
+    cpg, _ = build_run_alternate_cpg(
+        tmp_path,
+        run_id=tmp_path.name,
+        target_snapshot=SNAPSHOT,
+        upstream_shards=[shard],
+        graph_shards=[],
+        dispositions=dispositions,
+    )
+    assert "tree_sitter_cfg_partial: app/src/parser.cpp: cfg_unmodeled_construct:try_statement" in cpg["gaps"]
+    assert not any("third_party/zlib/inflate.c" in g for g in cpg["gaps"])
+    assert not any("{'code':" in g for g in cpg["gaps"])

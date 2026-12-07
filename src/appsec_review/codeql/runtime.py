@@ -546,66 +546,126 @@ class CodeQLExecutor:
         rel_db = PurePosixPath(database_arg)
         if rel_db.is_absolute() or not rel_db.parts or any(p in {"", ".", ".."} for p in rel_db.parts):
             raise ValueError("CodeQL database path is invalid")
+
         target_db = scratch / Path(*rel_db.parts)
+        if target_db.is_symlink():
+            target_db.unlink()
+        elif target_db.exists():
+            shutil.rmtree(target_db)
         target_db.mkdir(parents=True, exist_ok=True)
-        extra_mounts: list[str] = []
-        created_paths: list[Path] = [target_db]
+
+        if native:
+            extra_mounts: list[str] = []
+            ro_base: Path | PurePosixPath = resolved_src
+        else:
+            host_db_src = resolve_host_bind_path(resolved_src, self.runner)
+            extra_mounts = [
+                "--mount",
+                f"type=bind,src={host_db_src},dst=/ro-database,readonly",
+            ]
+            ro_base = PurePosixPath("/ro-database")
+
+        created_dirs: list[Path] = [target_db]
+        created_files: list[Path] = []
+        top_writable_dirs = ("log", "diagnostic", "results", "working", "temp")
+        for top_dir in top_writable_dirs:
+            dpath = target_db / top_dir
+            dpath.mkdir(parents=True, exist_ok=True)
+            created_dirs.append(dpath)
+
+        def _copy_writable_subtree(src_dir: Path, dst_dir: Path) -> None:
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            created_dirs.append(dst_dir)
+            if not src_dir.exists():
+                return
+            if src_dir.is_symlink():
+                raise ValueError("CodeQL database contains an unsupported symlink")
+            for root_str, dirnames, filenames in os.walk(src_dir, topdown=True, followlinks=False):
+                root_p = Path(root_str)
+                rel_p = root_p.relative_to(src_dir)
+                cur_dst = dst_dir / rel_p if rel_p != Path(".") else dst_dir
+                if cur_dst != dst_dir:
+                    cur_dst.mkdir(parents=True, exist_ok=True)
+                    created_dirs.append(cur_dst)
+                for dname in sorted(dirnames):
+                    if (root_p / dname).is_symlink():
+                        raise ValueError("CodeQL database contains an unsupported symlink")
+                for fname in sorted(filenames):
+                    sfile = root_p / fname
+                    if sfile.is_symlink():
+                        raise ValueError("CodeQL database contains an unsupported symlink")
+                    dfile = cur_dst / fname
+                    shutil.copyfile(sfile, dfile)
+                    created_files.append(dfile)
 
         for item in sorted(resolved_src.iterdir()):
             if item.is_symlink():
                 raise ValueError("CodeQL database contains an unsupported symlink")
+            if item.name in top_writable_dirs or item.name == ".lock":
+                continue
             if item.is_file():
-                if item.name == "src.zip":
-                    placeholder = target_db / "src.zip"
-                    placeholder.touch(exist_ok=True)
-                    created_paths.append(placeholder)
-                    host_src = resolve_host_bind_path(item, self.runner)
-                    extra_mounts.extend((
-                        "--mount",
-                        f"type=bind,src={host_src},dst=/scratch/{rel_db.as_posix()}/src.zip,readonly",
-                    ))
-                elif item.stat().st_size <= 1024 * 1024 and item.name != ".lock":
+                if item.name != "src.zip" and item.stat().st_size <= 1024 * 1024:
                     dst_meta = target_db / item.name
                     shutil.copyfile(item, dst_meta)
-                    created_paths.append(dst_meta)
+                    created_files.append(dst_meta)
+                else:
+                    os.symlink(str(ro_base / item.name), target_db / item.name)
             elif item.is_dir() and item.name.startswith("db-"):
                 db_dst = target_db / item.name
-                cache_dst = db_dst / "default" / "cache"
-                cache_dst.mkdir(parents=True, exist_ok=True)
-                created_paths.extend((db_dst, db_dst / "default", cache_dst))
+                default_dst = db_dst / "default"
+                default_dst.mkdir(parents=True, exist_ok=True)
+                created_dirs.extend((db_dst, default_dst))
                 for db_item in sorted(item.iterdir()):
                     if db_item.is_symlink():
                         raise ValueError("CodeQL database contains an unsupported symlink")
-                    if db_item.is_file():
+                    if db_item.name == "default":
+                        continue
+                    if db_item.is_file() and db_item.stat().st_size <= 1024 * 1024:
                         copied = db_dst / db_item.name
                         shutil.copyfile(db_item, copied)
-                        created_paths.append(copied)
+                        created_files.append(copied)
+                    else:
+                        os.symlink(str(ro_base / item.name / db_item.name), db_dst / db_item.name)
                 default_src = item / "default"
-                if default_src.is_dir() and not default_src.is_symlink():
+                default_writable_empty = ("cache", "results", "working", "temp")
+                default_writable_copied = ("pools", "strings")
+                for wname in default_writable_empty:
+                    wdir = default_dst / wname
+                    wdir.mkdir(parents=True, exist_ok=True)
+                    created_dirs.append(wdir)
+                for cname in default_writable_copied:
+                    _copy_writable_subtree(default_src / cname, default_dst / cname)
+                if default_src.is_dir():
+                    if default_src.is_symlink():
+                        raise ValueError("CodeQL database contains an unsupported symlink")
+                    skip_names = {*default_writable_empty, *default_writable_copied}
                     for child in sorted(default_src.iterdir()):
-                        if child.name == "cache":
+                        if child.name in skip_names:
                             continue
                         if child.is_symlink():
                             raise ValueError("CodeQL database contains an unsupported symlink")
-                        mp = db_dst / "default" / child.name
-                        if child.is_dir():
-                            mp.mkdir(parents=True, exist_ok=True)
-                        else:
-                            mp.touch(exist_ok=True)
-                        created_paths.append(mp)
-                        host_child = resolve_host_bind_path(child, self.runner)
-                        extra_mounts.extend((
-                            "--mount",
-                            f"type=bind,src={host_child},dst=/scratch/{rel_db.as_posix()}/{item.name}/default/{child.name},readonly",
-                        ))
+                        os.symlink(
+                            str(ro_base / item.name / "default" / child.name),
+                            default_dst / child.name,
+                        )
+            elif item.is_dir():
+                os.symlink(str(ro_base / item.name), target_db / item.name)
 
-        for path in created_paths:
-            mode = path.stat().st_mode
+        dir_mode = 0o700 if native else 0o777
+        file_mode = 0o600 if native else 0o666
+        for path in created_dirs:
+            if path.is_symlink():
+                continue
             try:
-                permissions = (0o700 if path.is_dir() else 0o600) if native else (
-                    0o007 if path.is_dir() else 0o006
-                )
-                path.chmod(((mode & ~0o022) if native else mode) | permissions)
+                path.chmod(dir_mode)
+            except PermissionError:
+                if path.stat().st_uid != container_uid:
+                    raise
+        for path in created_files:
+            if path.is_symlink():
+                continue
+            try:
+                path.chmod(file_mode)
             except PermissionError:
                 if path.stat().st_uid != container_uid:
                     raise

@@ -205,6 +205,16 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     return AcceptedHandoff(job_id, payload, raw_sha, first_status_rel)
 
 
+def gap_reason_text(value: Any) -> str:
+    """Extract the human-readable reason string from a producer-gap/1 mapping or string."""
+    if isinstance(value, Mapping):
+        for key in ("reason", "summary", "detail", "message", "code"):
+            text = value.get(key)
+            if isinstance(text, str) and text:
+                return text
+    return str(value)
+
+
 def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     """Return the completed output summary of ``job_id``, or ``None`` when it has not run."""
     resolved_run_root = Path(run_root).resolve()

@@ -8,6 +8,7 @@ A high score means "review first"; nothing here is a vulnerability finding.
 
 from __future__ import annotations
 
+from appsec_review.indexing.store import gap_reason_text
 from appsec_review.interchange import bounded_gap_messages
 
 from bisect import bisect_left
@@ -1000,9 +1001,9 @@ def build_job() -> Job:
         histories = ([read_json(unit.job.run_root, source["artifact"]) for source in repositories]
                      if repositories is not None else [history])
         values: dict[str, dict[Any, float]] = {"files": {}, "symbols": {}}
-        raw_gaps: list[str] = [str(gap) for gap in history.get("gaps", ()) or ()]
+        raw_gaps: list[str] = [gap_reason_text(gap) for gap in history.get("gaps", ()) or ()]
         for pub_gap in publication.get("gaps", ()) or ():
-            text = str(pub_gap)
+            text = gap_reason_text(pub_gap)
             if text not in raw_gaps:
                 raw_gaps.append(text)
         gaps = [gap if gap.startswith("history: ") else f"history: {gap}" for gap in raw_gaps]

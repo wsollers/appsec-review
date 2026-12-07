@@ -236,11 +236,17 @@ def accepted_handoff_binding(
         if isinstance(cfg_sha, str) and cfg_sha:
             enriched["resolved_config_sha256"] = cfg_sha
     if not enriched.get("evidence_target_snapshot"):
-        ev_snap = (
-            claim_doc.get("evidence_target_snapshot")
-            or status_doc.get("source_fingerprint")
-            or enriched.get("target_snapshot")
-            or "none"
+        ev_snap = next(
+            (
+                v
+                for v in (
+                    claim_doc.get("evidence_target_snapshot"),
+                    status_doc.get("source_fingerprint"),
+                    enriched.get("target_snapshot"),
+                )
+                if isinstance(v, str) and v and v != "none"
+            ),
+            "none",
         )
         enriched["evidence_target_snapshot"] = str(ev_snap)
     if not enriched.get("implementation_identity"):

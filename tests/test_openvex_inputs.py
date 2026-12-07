@@ -1470,3 +1470,60 @@ def test_chain_preflight_resolves_attempt_scoped_actor_cell_receipts(tmp_path, m
     reader = inputs.BoundedInputReader(disk.root, disk.settings)
     inputs._preflight_review(reader, disk.review_handoff)
     assert composer["path"] in {ref.path for ref in reader.inventory}
+
+
+
+def test_preflight_review_accepts_accepted_evidence_none_source_fingerprint(tmp_path, monkeypatch) -> None:
+    """TargetAccess.ACCEPTED_EVIDENCE jobs record source_fingerprint='none' alongside evidence_target_snapshot."""
+    from appsec_review.indexing.store import AcceptedHandoff
+    from appsec_review.jobs.accepted_review import accepted_handoff_binding
+
+    disk = AcceptedInputDisk(tmp_path, monkeypatch)
+    target_snap = disk.review_handoff["target_snapshot"]
+
+    # 1. Verify accepted_handoff_binding resolves evidence_target_snapshot when status.json has source_fingerprint='none'
+    attempt_dir = disk.root / "jobs" / inputs.REVIEW_JOB / "default" / "attempt_0001"
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    status_path = attempt_dir / "status.json"
+    status_path.write_text(
+        json.dumps({"schema": "appsec-review/instance-status/1", "source_fingerprint": "none"}),
+        encoding="utf-8",
+    )
+    (attempt_dir / "claim.json").write_text(
+        json.dumps({"source_fingerprint": "none", "evidence_target_snapshot": target_snap}),
+        encoding="utf-8",
+    )
+    raw_handoff = dict(disk.review_handoff)
+    raw_handoff["source_fingerprint"] = "none"
+    raw_handoff.pop("evidence_target_snapshot", None)
+    fake_accepted = AcceptedHandoff(
+        job_id=inputs.REVIEW_JOB,
+        handoff=raw_handoff,
+        sha256=hashlib.sha256(status_path.read_bytes()).hexdigest(),
+        path="jobs/job_independent_review_club/default/attempt_0001/status.json",
+    )
+    bound = accepted_handoff_binding(disk.root, inputs.REVIEW_JOB, lookup=lambda _r, _j: fake_accepted)
+    assert bound is not None
+    enriched_handoff, _ref = bound
+    assert enriched_handoff.handoff["evidence_target_snapshot"] == target_snap
+
+    # 2. Verify OpenVEX _verify_envelope_accounting accepts source_fingerprint='none' when claim has evidence_target_snapshot
+    claim_rel = disk.review_handoff["resolving_paths"]["attempt"] + "/claim.json"
+    claim_doc = json.loads((disk.root / claim_rel).read_bytes())
+    claim_doc["source_fingerprint"] = "none"
+    claim_doc["evidence_target_snapshot"] = target_snap
+    raw_ref = disk.put(claim_rel, claim_doc)
+    claim_ref = {**raw_ref, "size_bytes": (disk.root / claim_rel).stat().st_size}
+    disk.review_handoff["artifacts"] = [
+        claim_ref if a["path"] == claim_rel else a for a in disk.review_handoff["artifacts"]
+    ]
+    disk.review_handoff["source_fingerprint"] = "none"
+    disk.review_handoff["evidence_target_snapshot"] = target_snap
+    reader = inputs.BoundedInputReader(disk.root, disk.settings)
+    inputs._verify_envelope_accounting(reader, disk.review_handoff)
+
+    # 3. Still rejects a real mismatched non-'none' source_fingerprint
+    bad_handoff = dict(disk.review_handoff)
+    bad_handoff["source_fingerprint"] = "f" * 64
+    with pytest.raises(ValueError, match="differs from"):
+        inputs._verify_envelope_accounting(inputs.BoundedInputReader(disk.root, disk.settings), bad_handoff)

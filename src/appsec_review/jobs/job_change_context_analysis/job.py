@@ -37,7 +37,7 @@ from .sources import (
     deployments_from_export, identity_hash, load_export, normalize_review_record, organization_from_export,
     review_records_from_export,
 )
-from appsec_review.indexing.store import accepted_handoff
+from appsec_review.indexing.store import accepted_handoff, gap_reason_text
 from appsec_review.jobs.artifacts import (
     BUILD_UNITS, CATALOG_DOCUMENTS, CHANGE_CONTEXT, CHANGE_CONTEXT_DOCUMENTS,
     CHANGE_CONTEXT_TOOL_IO, CHANGE_OPERATOR_EXPORTS, COMPONENTS, DECLARATION_SYMBOLS,
@@ -304,7 +304,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         resolved = outputs["resolve_sources.resolve_history_source"]
         git = dict(resolved["git"])
         normalized = outputs["acquire.normalize_changes"]
-        source_gaps = list(outputs["publish.publish_handoff"].get("gaps", ()))
+        source_gaps = [gap_reason_text(g) for g in outputs["publish.publish_handoff"].get("gaps", ())]
         base = {"history_handoff_sha256": handoff_sha, "history_identity": document["history_identity"],
                 "history_gaps": source_gaps, "git": git,
                 "source": resolved.get("source", {}), "review_records": resolved.get("review_records"),
@@ -354,11 +354,11 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         rank_output = outputs.get("analyze.rank", {})
         return {**base, "available": True, "eligible": eligible, "changes": normalized["artifact"],
                 "classification": outputs["analyze.classify_changes"].get("artifact"),
-                "classification_gaps": list(outputs["analyze.classify_changes"].get("gaps", ())),
+                "classification_gaps": [gap_reason_text(g) for g in outputs["analyze.classify_changes"].get("gaps", ())],
                 "github": outputs["acquire.github_enrichment"].get("artifact"),
                 "github_status": outputs["acquire.github_enrichment"].get("terminal_status"),
                 "github_reason": outputs["acquire.github_enrichment"].get("reason"),
-                "github_gaps": list(outputs["acquire.github_enrichment"].get("gaps", ())),
+                "github_gaps": [gap_reason_text(g) for g in outputs["acquire.github_enrichment"].get("gaps", ())],
                 "history_signals": rank_output.get("artifact"), "lifetime": _write(unit, "lifetime.json", lifetime_doc),
                 "gaps": gaps, "terminal_status": _status(gaps)}
 

@@ -37,7 +37,7 @@ import tempfile
 from typing import Any
 import zlib
 
-from appsec_review.indexing.store import ShardSet, accepted_handoff, open_shard
+from appsec_review.indexing.store import ShardSet, accepted_handoff, gap_reason_text, open_shard
 from appsec_review.graph.correlate import _flow_groups
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
@@ -2936,10 +2936,11 @@ def _accepted_cfg(
     if (accepted.handoff.get("target_snapshot") or accepted.handoff.get("source_fingerprint")) != target_snapshot:
         raise IntegrityError("Tree-sitter CFG producer target snapshot mismatch")
     gaps.extend(
-        f"tree_sitter_cfg_partial: {gap}"
+        f"tree_sitter_cfg_partial: {text}"
         for output in accepted.handoff["outputs"].values() if isinstance(output, Mapping)
-        for gap in output.get("gaps", ())
-        if _include_tree_sitter_gap(gap, dispositions)
+        for raw_gap in output.get("gaps", ())
+        for text in (gap_reason_text(raw_gap),)
+        if _include_tree_sitter_gap(text, dispositions)
     )
     output = accepted.handoff["outputs"].get("acceptance.publish_handoff")
     reference = output.get("artifact") if isinstance(output, Mapping) else None

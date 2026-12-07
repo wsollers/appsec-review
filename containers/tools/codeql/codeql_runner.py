@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from contextlib import contextmanager
 import argparse
+import errno
 import csv
 import hashlib
 import json
@@ -764,10 +765,12 @@ def _make_host_accessible() -> None:
         try:
             mode = path.stat().st_mode
             path.chmod(mode | (0o007 if path.is_dir() else 0o004))
-        except (FileNotFoundError, PermissionError):
-            # Host-owned inputs need no ownership change; concurrent tool cleanup can remove
-            # transient files while the final permission pass walks the completed tree.
-            continue
+        except OSError as exc:
+            # Host-owned or read-only inputs need no ownership change; concurrent tool cleanup can
+            # remove transient files while the final permission pass walks the completed tree.
+            if exc.errno in (errno.ENOENT, errno.EPERM, errno.EACCES, errno.EROFS):
+                continue
+            raise
 
 
 if __name__ == "__main__":

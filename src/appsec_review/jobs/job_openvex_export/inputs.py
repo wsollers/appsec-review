@@ -417,15 +417,17 @@ def _verify_envelope_accounting(reader: BoundedInputReader, handoff: Mapping[str
             raise ValueError("claim evidence identity differs from handoff")
     target_snap = handoff.get("target_snapshot")
     if target_snap is not None:
-        if handoff.get("source_fingerprint") not in (None, target_snap):
+        if handoff.get("source_fingerprint") not in (None, "none", target_snap):
             raise ValueError("handoff evidence identity differs from target snapshot")
-        if claim.get("source_fingerprint") not in (None, target_snap):
+        if claim.get("source_fingerprint") not in (None, "none", target_snap):
             raise ValueError("claim evidence identity differs from target snapshot")
         if outcomes.get("target_snapshot") not in (None, target_snap):
             raise ValueError("outcomes evidence identity differs from target snapshot")
     if "evidence_target_snapshot" in claim or "source_fingerprint" in claim:
         claim_ev = claim.get("evidence_target_snapshot", claim.get("source_fingerprint"))
-        handoff_ev = handoff.get("evidence_target_snapshot", handoff.get("source_fingerprint"))
+        handoff_ev = handoff.get("evidence_target_snapshot")
+        if handoff_ev in (None, "", "none"):
+            handoff_ev = handoff.get("target_snapshot") or handoff.get("source_fingerprint")
         if claim_ev is not None and claim_ev != handoff_ev:
             raise ValueError("claim evidence identity differs from handoff")
     resolved_cfg_sha = handoff.get("resolved_config_sha256")
