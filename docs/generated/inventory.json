@@ -45743,7 +45743,7 @@
     "src/appsec_review/reporting/sarif_export.py": "9a7caea3722e7e5dfe5569d030868819740651d44fb762f0c7f8196506b0701d",
     "src/appsec_review/reporting/smoke_benchmark.py": "640e1cf9563cd64cdf595f033aa41a50458bb051ee69892d84d109ade2199d4a",
     "src/appsec_review/reporting/smoke_effectiveness.py": "57936ccc1b9db7f6c52b7b3534d6cd9163c85a1cb8bad2e25a739483d5843369",
-    "src/appsec_review/reporting/smoke_score.py": "7ba61496244d0bbec46f4bd70867e79ba46d09aa21b6ecfc1e7ed24f58d24ec7",
+    "src/appsec_review/reporting/smoke_score.py": "00ca83e929a316260fed146ff0ff5929a25cd7785117a3f13ce0a4619280ea84",
     "src/appsec_review/reporting/smoke_scorecard.py": "369489b2ad2d70ca3dda5da877e79a777f2fb305953916ba788cd74dea78cfab",
     "src/appsec_review/reporting/sources.py": "cf7b0ae7f07d49aa709aac4c7322e26755208eefe7ad57504fc04e31b59cbd45",
     "src/appsec_review/reporting/technical_evidence.py": "088d243ed1bb41b96644a9bdb134f1d29402824491c78f2d5b6254d6607d1539",

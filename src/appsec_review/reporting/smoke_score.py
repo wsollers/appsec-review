@@ -1243,7 +1243,7 @@ def _duration_seconds(record: Mapping[str, Any]) -> float | None:
     started, completed = record.get("started_at"), record.get("completed_at")
     try:
         if isinstance(started, str) and isinstance(completed, str):
-            return round((datetime.fromisoformat(completed) - datetime.fromisoformat(started)).total_seconds(), 3)
+            return max(0.0, round((datetime.fromisoformat(completed) - datetime.fromisoformat(started)).total_seconds(), 3))
     except ValueError:
         return None
     return None
@@ -1295,7 +1295,7 @@ def job_table(run: RunData) -> list[dict[str, Any]]:
                 if isinstance(lifecycle, Mapping):
                     steps.append({"step_id": str(lifecycle.get("step_id") or lifecycle_path.parent.name),
                                   "status": _string(lifecycle.get("status")),
-                                  "duration_ms": int(lifecycle.get("duration_ms") or 0)})
+                                  "duration_ms": max(0, int(lifecycle.get("duration_ms") or 0))})
             for status_path in sorted(attempt.glob("steps/*/tasks/*/status.json")):
                 status = run.read_json(status_path, f"{job_id} task status")
                 if isinstance(status, Mapping):
@@ -1326,7 +1326,7 @@ def job_table(run: RunData) -> list[dict[str, Any]]:
                         steps.append({
                             "step_id": unit_label,
                             "status": _string(raw_term),
-                            "duration_ms": int(st_doc.get("duration_ms") or int((sec or 0.0) * 1000)),
+                            "duration_ms": max(0, int(st_doc["duration_ms"]) if st_doc.get("duration_ms") is not None else int((sec or 0.0) * 1000)),
                         })
                         if not any(u["unit_id"] == unit_label for u in units):
                             units.append({
@@ -1340,7 +1340,7 @@ def job_table(run: RunData) -> list[dict[str, Any]]:
                      "duration_seconds": _duration_seconds(handoff),
                      "gap_count": int(coverage.get("gap_count") or sum(gaps_by_code.values())),
                      "gaps_by_code": dict(sorted(gaps_by_code.items())), "units": units, "steps": steps,
-                     "task_seconds": round(task_seconds, 3), "published": True})
+                     "task_seconds": max(0.0, round(task_seconds, 3)), "published": True})
     return rows
 
 

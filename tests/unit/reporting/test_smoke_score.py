@@ -637,3 +637,36 @@ def test_main_renders_the_scorecard_by_default_with_a_key_and_compares_two_score
     out = capsys.readouterr().out
     assert f"trend: {other.name} -> {run.name}" in out and "control_injection" in out and "(+0.0000)" in out
     assert len(rendered) == 1
+
+
+def test_job_table_clamps_backward_wall_clock_step_durations(tmp_path) -> None:
+    run = build_run(tmp_path)
+    inst_dir = run / "jobs" / "job_ci_configuration_analysis" / "default" / ATTEMPT
+    out_dir = inst_dir / "out" / "ci_configuration_analysis"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "summary.json").write_text("{}", encoding="utf-8")
+    (inst_dir / "status.json").write_text(json.dumps({
+        "schema": "appsec-review/instance-status/1",
+        "job_id": "job_ci_configuration_analysis",
+        "instance": "default",
+        "attempt_id": ATTEMPT,
+        "terminal_status": "SUCCEEDED",
+        "started_at": "2026-12-08T04:07:55.505524+00:00",
+        "completed_at": "2026-12-08T04:07:55.450521+00:00",
+    }), encoding="utf-8")
+    unit_status = inst_dir / "bitbucket_checkov_scan" / "ci_analysis" / "status.json"
+    unit_status.parent.mkdir(parents=True, exist_ok=True)
+    unit_status.write_text(json.dumps({
+        "unit_id": "ci_analysis.bitbucket_checkov_scan",
+        "terminal_status": "NOT_APPLICABLE",
+        "started_at": "2026-12-08T04:07:55.505524+00:00",
+        "completed_at": "2026-12-08T04:07:55.450521+00:00",
+    }), encoding="utf-8")
+    (inst_dir.parent / "current").symlink_to(ATTEMPT)
+
+    doc = score_run(run, load_answer_key(answer_key(tmp_path)), key_path=tmp_path / "answer-key.json")
+    validate_document(doc)
+    ci_row = next(j for j in doc["jobs"] if j["job_id"] == "job_ci_configuration_analysis")
+    assert ci_row["duration_seconds"] == 0.0
+    assert ci_row["task_seconds"] == 0.0
+    assert ci_row["steps"] == [{"step_id": "ci_analysis.bitbucket_checkov_scan", "status": "NOT_APPLICABLE", "duration_ms": 0}]
