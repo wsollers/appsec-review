@@ -169,3 +169,61 @@ def test_exhaustion_blocks_new_calls_but_keeps_verified_receipt_reuse(tmp_path):
     fresh = cell("new-work")
     _run(ctx, fresh, validate)
     assert fresh.record.status is CellStatus.NOT_LAUNCHED and len(calls) == 1
+def test_await_ordered_fails_fast_and_aborts_sibling_launches(tmp_path):
+    from appsec_review.jobs.job_inference_security_review.teams import _await_ordered, _is_aborted
+    from appsec_review.storage.shared import PublicationThreadPoolExecutor
+    from tests.review.test_cells import retrieve
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    dispatched_tasks = []
+
+    def multi_turn_infer(req, **kw):
+        if "broken-second" in json.dumps(req.task_input, default=str) or req.role == "broken":
+            raise TypeError("synthetic contract bug")
+        dispatched_tasks.append(req)
+        first_started.set()
+        assert release_first.wait(3)
+        return ModelResult(
+            {"schema": req.schema, **retrieve({"tool": "search", "parameters": {"query": "x"}})},
+            input_tokens=50, output_tokens=10,
+        )
+
+    ctx = context(tmp_path, multi_turn_infer)
+    first_cell = cell("slow-first")
+    second_cell = _Cell(replace(spec(), task="broken-second", role=second_role()) if False else replace(spec(), task="broken-second"), capability(), "red")
+    third_cell = cell("queued-third")
+
+    def run_broken():
+        assert first_started.wait(3)
+        def broken_infer(*a, **kw):
+            raise TypeError("synthetic contract bug")
+        broken_ctx = replace_ctx(ctx, broken_infer)
+        _run(broken_ctx, second_cell, validate)
+
+    def replace_ctx(base, infer_fn):
+        ns = SimpleNamespace(**vars(base))
+        ns.infer = infer_fn
+        return ns
+
+    ctx._abort_event = threading.Event()
+
+    with pytest.raises(IntegrityError, match="TypeError"):
+        with PublicationThreadPoolExecutor(max_workers=2) as pool:
+            f0 = pool.submit(_run, ctx, first_cell, validate)
+            f1 = pool.submit(run_broken)
+            f2 = pool.submit(_run, ctx, third_cell, validate)
+            try:
+                _await_ordered([f0, f1, f2], ctx=ctx)
+            finally:
+                release_first.set()
+
+    assert _is_aborted(ctx)
+    # Slow first cell finished its single in-flight call cleanly, did not dispatch turn 2, and paused its owner:
+    assert len(dispatched_tasks) == 1
+    assert first_cell.record is not None
+    # Queued third cell either got cancelled on the queue or observed _is_aborted(ctx) before dispatching:
+    assert f2.cancelled() or (third_cell.record is not None and third_cell.record.status is CellStatus.NOT_LAUNCHED)
+    assert all(second_cell.cell_id in o for o in ctx.budget.snapshot().active_owners)
+    assert all(first_cell.cell_id not in o and third_cell.cell_id not in o for o in ctx.budget.snapshot().active_owners)
+    assert ctx.budget.snapshot().live_reservations == 0

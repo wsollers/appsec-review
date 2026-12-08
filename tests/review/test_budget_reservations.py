@@ -687,3 +687,36 @@ def test_new_run_timing_option_preserves_existing_or_imported_wall_clock(tmp_pat
     imported = JobBudget.for_run(imported_root, _limits(), clock=lambda: 1010.0, new_timing_mode="active_v2")
     assert imported.snapshot().timing_mode == "wall_clock_v1" and imported.snapshot().elapsed_seconds == 10
     assert imported.snapshot().input_tokens == 100
+def test_default_system_clock_clamps_bounded_wall_clock_slew_without_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as time_mod
+
+    now = [1_765_000_000.500]
+    monkeypatch.setattr(time_mod, "time", lambda: now[0])
+    budget = JobBudget(tmp_path, _limits(), timing_mode="active_v2")
+
+    now[0] -= 0.350  # WSL2/NTP backward step before resume_execution
+    budget.resume_execution("owner-1")
+    now[0] += 2.000
+    reservation = budget.reserve_call(owner_id="owner-1", input_tokens=100, output_tokens=20)
+    assert reservation is not None
+
+    now[0] -= 0.480  # WSL2/NTP backward step during settle_call
+    budget.settle_call(reservation, usage=Usage(80, 15, 0), dispatched=True)
+
+    now[0] -= 0.120  # WSL2/NTP backward step during cell_launch_allowed & pause_execution
+    assert budget.cell_launch_allowed()
+    budget.pause_execution("owner-1", cessation_evidence="cells/cell-1/attempt-1.json#sha256=deadbeef")
+
+    snapshot = budget.snapshot()
+    assert snapshot.active_owners == ()
+    assert snapshot.live_reservations == 0
+    assert snapshot.model_turns == 1
+    assert snapshot.input_tokens == 80 and snapshot.output_tokens == 15
+    assert snapshot.active_execution_seconds == pytest.approx(1.65, abs=1e-5)
+
+    # Unbounded clock rollback (> 60s) still fails closed on the system clock.
+    now[0] -= 61.0
+    with pytest.raises(ExecutionContractError, match="regressed"):
+        budget.snapshot()

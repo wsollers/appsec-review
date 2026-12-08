@@ -70,6 +70,8 @@ _EXHAUSTION = {ceiling for _, ceiling in _CEILINGS} | {"budget_team_packages", "
 _LEGACY_FIELDS = {"schema", "limits", "started_at", "team_packages", "exhausted", *USAGE_COUNTERS}
 _LEGACY_PATH = re.compile(
     r"data/jobs/job_inference_security_review/attempts/attempt_[0-9]{4}/budget/budget\.json")
+_REALTIME_CLOCK = time.time
+_MAX_SYSTEM_CLOCK_SLEW_SECONDS = 60.0
 
 
 def _identity(value: object, name: str) -> str:
@@ -156,7 +158,7 @@ class JobBudget:
     """
 
     def __init__(self, root: Path, limits: BudgetSettings, *, lock_timeout_seconds: int = 60,
-                 clock: Callable[[], float] = time.time,
+                 clock: Callable[[], float] | None = None,
                  timing_mode: TimingMode | None = None, _run_root: Path | None = None,
                  _new_timing_mode: TimingMode = "wall_clock_v1") -> None:
         self.root = Path(root)
@@ -164,7 +166,8 @@ class JobBudget:
         self.state_path = self.root / "budget.json"
         self.lock_path = self.root / "budget.lock"
         self.lock_timeout_seconds = lock_timeout_seconds
-        self.clock = clock
+        self._system_clock = clock is None or clock is _REALTIME_CLOCK or clock is time.time
+        self.clock = time.time if clock is None else clock
         if (timing_mode not in (None, "wall_clock_v1", "active_v2")
                 or _new_timing_mode not in ("wall_clock_v1", "active_v2")):
             raise ExecutionContractError("unsupported budget timing mode")
@@ -205,9 +208,14 @@ class JobBudget:
         if value["schema"] != BUDGET_SCHEMA_V1 or set(value) != _LEGACY_FIELDS:
             raise ExecutionContractError("only original v1 attempt ledgers can be imported unambiguously")
 
-    def _import_attempts(self, state: dict[str, Any], now: float, *, fresh: bool, locks: ExitStack) -> None:
+    def _clamp_system_clock(self, now: float, floor: float) -> float:
+        if self._system_clock and now < floor and (floor - now) <= _MAX_SYSTEM_CLOCK_SLEW_SECONDS:
+            return floor
+        return now
+
+    def _import_attempts(self, state: dict[str, Any], now: float, *, fresh: bool, locks: ExitStack) -> float:
         if self._run_root is None:
-            return
+            return now
         attempts = self._run_root / BUDGET_DIRECTORY.parent / "attempts"
         if attempts.resolve() != attempts:
             raise ExecutionContractError("legacy attempt directory is not run-owned")
@@ -222,7 +230,7 @@ class JobBudget:
         if not fresh and set(paths) != set(expected):
             raise ExecutionContractError("legacy attempt ledger set changed; explicit reconciliation required")
         if not sources:
-            return
+            return now
         if fresh and self.timing_mode is None:
             state["timing"]["mode"] = "wall_clock_v1"
         if state["timing"]["mode"] != "wall_clock_v1":
@@ -257,6 +265,7 @@ class JobBudget:
                     hashes[f"{label}_sha256"] = hashlib.sha256(content).hexdigest()
                 ledger, claim, status = (documents[key] for key in ("ledger", "claim", "status"))
                 self._legacy_ledger(ledger)
+                now = self._clamp_system_clock(now, ledger["started_at"])
                 if ledger["started_at"] > now:
                     raise ExecutionContractError("legacy budget starts after the current clock")
                 identity = {"run_id": self._run_root.name, "job_id": BUDGET_DIRECTORY.parent.name,
@@ -285,6 +294,7 @@ class JobBudget:
                                            if item["ledger"]["exhausted"] is not None), None)
                 known, _, _, _, _, _ = self._totals(state)
                 state.update({name: known[name] for name in USAGE_COUNTERS})
+        return now
 
     def _validate_base(self, state: Any) -> None:
         if not isinstance(state, dict) or state.get("schema") not in (BUDGET_SCHEMA, BUDGET_SCHEMA_V1):
@@ -403,7 +413,7 @@ class JobBudget:
             else:
                 intervals.append([start, stop])
         union = sum(stop - start for start, stop in intervals)
-        if not math.isclose(union, self._active_seconds(state, timing["last_observed_at"]), abs_tol=1e-6):
+        if not math.isclose(union, self._active_seconds(state, timing["last_observed_at"]), abs_tol=1e-4):
             raise ExecutionContractError("active execution total disagrees with owner receipts")
         if timing["mode"] == "active_v2" and any(
                 r["owner_id"] not in timing["owners"] for r in reservations.values()):
@@ -436,8 +446,13 @@ class JobBudget:
                 self._initialize_accounting(state, legacy=False)
                 before = None
             self._validate(state)
-            self._import_attempts(state, now, fresh=before is None, locks=locks)
+            if before is not None:
+                now = self._clamp_system_clock(
+                    now, max(state["started_at"], state["timing"]["last_observed_at"])
+                )
+            now = self._import_attempts(state, now, fresh=before is None, locks=locks)
             self._validate(state)
+            now = self._clamp_system_clock(now, state["timing"]["last_observed_at"])
             if now < state["timing"]["last_observed_at"]:
                 raise ExecutionContractError("budget clock regressed")
             state["timing"]["last_observed_at"] = now

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
+from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 import json
@@ -223,6 +224,7 @@ class ReviewContext:
     _native_continuity_loaded: bool = False
     _bundles: dict[str, dict[str, Any]] = field(default_factory=dict)
     _populations: dict[tuple[str, ...], dict[str, Any]] = field(default_factory=dict)
+    _abort_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
     _symbols: dict[str, str | None] = field(default_factory=dict)
     _path_symbols: dict[str, tuple[tuple[int, int | None, str], ...]] = field(default_factory=dict)
     _pinned: set[str] = field(default_factory=set)
@@ -727,8 +729,8 @@ class CellCallAccounting:
     def reserve(self, request: ModelRequest | ReviewModelRequest) -> str:
         from appsec_review.runtime import execution_safety as safety
         safety.check_running()
-        if not getattr(self.ctx, "allow_new_calls", True):
-            self.denial_reason = "team_package_not_admitted"
+        if _is_aborted(self.ctx) or not getattr(self.ctx, "allow_new_calls", True):
+            self.denial_reason = "lane_aborted" if _is_aborted(self.ctx) else "team_package_not_admitted"
             raise CellBudgetExceeded(self.denial_reason)
         if not self.active_started and self.ctx.budget.snapshot().timing_mode == "active_v2":
             self.ctx.budget.resume_execution(self.owner_id)
@@ -771,6 +773,33 @@ class _Guard(CellCallAccounting):
             return usage.normalize(result)
         finally:
             self.settle(reservation, usage=usage, dispatched=dispatched)
+
+
+def _is_aborted(ctx: Any) -> bool:
+    event = getattr(ctx, "_abort_event", None)
+    return bool(event.is_set()) if isinstance(event, threading.Event) else bool(getattr(ctx, "_aborted", False))
+
+
+def _mark_aborted(ctx: Any) -> None:
+    event = getattr(ctx, "_abort_event", None)
+    if isinstance(event, threading.Event):
+        event.set()
+        return
+    try:
+        ctx._aborted = True
+    except Exception:
+        pass
+
+
+def _await_ordered(futures: Sequence[Any], *, ctx: Any | None = None) -> list[Any]:
+    for done in as_completed(futures):
+        if done.exception() is not None:
+            if ctx is not None:
+                _mark_aborted(ctx)
+            for pending in futures:
+                pending.cancel()
+            done.result()
+    return [future.result() for future in futures]
 
 
 def _not_launched(cell: _Cell, reason: str, gap_class: GapClass = GapClass.BUDGET_GAP) -> tuple[CellRecord, Gap]:
@@ -821,22 +850,26 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
                                max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
                                max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
                                accounting=guard,
-                               launch_allowed=lambda: getattr(ctx, "allow_new_calls", True)
+                               launch_allowed=lambda: not _is_aborted(ctx)
+                                   and getattr(ctx, "allow_new_calls", True)
                                    and ctx.budget.cell_launch_allowed(),
                                execution_context=CallContext(ctx.run_root, ctx.run_id,
                                    "job_inference_security_review", ctx.attempt_id,
                                    f"{cell.spec.lane.value}_review", "teams",
                                    package_id=cell.spec.package_id, lane=cell.spec.lane.value))
     except CellNotLaunched:
-        reason = ("team package is not admitted" if not getattr(ctx, "allow_new_calls", True) else
+        reason = ("lane aborted after contract failure" if _is_aborted(ctx) else
+                  "team package is not admitted" if not getattr(ctx, "allow_new_calls", True) else
                   f"job budget exhausted ({ctx.budget.usage_exhausted()})")
         cell.record, gap = _not_launched(cell, reason)
         cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
         completed(cell.outcome, 0)
         return
     except IntegrityError:
+        _mark_aborted(ctx)
         raise
     except Exception as exc:
+        _mark_aborted(ctx)
         raise IntegrityError(f"review execution contract failed: {type(exc).__name__}") from exc
     if not outcome.reused and outcome.counts.get("queries"):
         ctx.budget.charge(retrieval_queries=int(outcome.counts["queries"]))
@@ -1221,17 +1254,24 @@ def _run_team_scoped(ctx: ReviewContext, work: PackageWork, *, launch: bool,
         if not launch:
             _skip(result, work, reds, not_launched_reason or "not launched", GapClass.BUDGET_GAP)
             return result
+        if _is_aborted(ctx):
+            _skip(result, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
+            return result
         admitted = ctx.budget.reserve(work.lane)
         if not admitted:
             ctx = replace(ctx, allow_new_calls=False)
             result.gaps.append(make_gap(GapClass.BUDGET_GAP, work.package_id,
                                         f"new team work not admitted: job budget exhausted ({ctx.budget.snapshot().exhausted})"))
         with ctx.semaphore.acquire(work.lane):
+            if _is_aborted(ctx):
+                _skip(result, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
+                return result
             result.launched = admitted
             _run_rounds(ctx, work, routing, reds, result)
     except TeamUnavailable:
         _skip(result, work, reds, "no review team became free within the wait bound", GapClass.WORKER_GAP)
     except IntegrityError:
+        _mark_aborted(ctx)
         raise
     except Exception as exc:  # Preserve completed rounds and their accounting when later work fails.
         from appsec_review.runtime import execution_safety as safety
@@ -1360,6 +1400,9 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
         if stable >= ctx.settings.rounds.stable_rounds_required:
             stop = "stable"
             break
+        if _is_aborted(ctx):
+            stop = "lane_aborted"
+            break
         if not ctx.budget.cell_launch_allowed():
             stop = str(ctx.budget.usage_exhausted())
             break
@@ -1446,8 +1489,7 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
     with ThreadPoolExecutor(max_workers=max(1, teams.red_per_team), thread_name_prefix="red") as pool:
         futures = [pool.submit(_run, ctx, cell, _validator(ctx, cell.spec.role, invocation=cell.invocation))
                    for cell in reds]
-        for future in futures:
-            future.result()
+        _await_ordered(futures, ctx=ctx)
     for cell in reds:
         _record(result, cell)
         if work.lane is Lane.HUNT:
@@ -1506,8 +1548,7 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                     ctx, Role.BLUE_TEAM_REFUTER, claim_id=claim_id, task=blue.spec.task)))
             futures.append(pool.submit(_run, ctx, verifier, _validator(
                 ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id), capture=True))
-        for future in futures:
-            future.result()
+        _await_ordered(futures, ctx=ctx)
     judges = _plan_judges(ctx, work, routing, reviews, result)
     _run_judges(ctx, judges)
     warrant_scope = _warrant_scope(work) if _warrants_enabled(ctx) else None
@@ -1605,8 +1646,7 @@ def _run_judges(ctx: ReviewContext, plans: Sequence[_JudgePlan]) -> None:
         futures = [pool.submit(_run, ctx, plan.cell, _validator(ctx, Role.ADJUDICATION_JUDGE,
                                                                 claim_id=plan.group["claim"].claim_id),
                                capture=True) for plan in plans]
-        for future in futures:
-            future.result()
+        _await_ordered(futures, ctx=ctx)
     for plan in plans:
         # The side-to-role map is part of the terminal record and of nothing the model sees.
         plan.cell.record = replace(plan.cell.record, side_map=tuple(sorted(plan.assignment.items())))
@@ -2042,7 +2082,7 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
             limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
             futures.append(pool.submit(run_team, ctx, work, launch=index < launches,
                                        not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})"))
-        teams = [future.result() for future in futures]
+        teams = _await_ordered(futures, ctx=ctx)
     _signal(signal_dir, lane, ordered, allocation, queue_empty=True)
     return _seal(ctx, lane, teams, allocation, ledger_path, stream)
 
