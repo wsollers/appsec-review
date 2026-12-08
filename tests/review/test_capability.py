@@ -141,3 +141,20 @@ def test_capability_is_hash_bound_and_tampering_is_an_integrity_error() -> None:
 def test_the_application_cannot_issue_an_unbounded_or_unknown_capability(overrides) -> None:
     with pytest.raises(ValueError):
         _capability(**overrides)
+
+
+def test_resolve_evidence_accepts_only_evidence_bearing_identities() -> None:
+    evidence_art = "asr:evidence_artifact:" + "d" * 64
+    finding_pkg = "asr:finding_package:" + "e" * 64
+    precomputed = "asr:precomputed_fact:" + "f" * 64
+    cap = _capability(
+        tools=("resolve_evidence", "find"),
+        indexes=("source", "observations", "evidence", "precomputed"),
+        entities=(IN_SCOPE, OBSERVATION, evidence_art, finding_pkg, precomputed),
+    )
+    assert isinstance(cap.authorize({"tool": "resolve_evidence", "parameters": {"identity": evidence_art}}), Authorized)
+    assert isinstance(cap.authorize({"tool": "resolve_evidence", "parameters": {"identity": finding_pkg}}), Authorized)
+    assert isinstance(cap.authorize({"tool": "resolve_evidence", "parameters": {"identity": OBSERVATION}}), Authorized)
+    for bad_id in (IN_SCOPE, precomputed):
+        denied = cap.authorize({"tool": "resolve_evidence", "parameters": {"identity": bad_id}})
+        assert isinstance(denied, AuthorityDenied) and denied.code == "schema_violation"

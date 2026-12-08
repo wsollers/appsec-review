@@ -22,6 +22,9 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.capability import (
+    EVIDENCE_BEARING_PREFIXES,
+    _LOGICAL_ID,
+    RESOLVE_EVIDENCE,
     EXPAND_TOOL,
     INDEX_PARAMETER_TOOLS,
     LOCATOR_TOOLS,
@@ -488,6 +491,25 @@ def corrected_shape(
     if code in {"entity_out_of_scope", "unknown_label"}:
         return {"tool": EXPAND_TOOL, "parameters": {"label": "<a label shown in the package or a Q label>"}}
     path = parameters.get("path") if isinstance(parameters.get("path"), str) else None
+    if (
+        tool == RESOLVE_EVIDENCE
+        and code == "schema_violation"
+        and isinstance(parameters.get("identity"), str)
+        and _LOGICAL_ID.fullmatch(parameters["identity"])
+        and not parameters["identity"].startswith(EVIDENCE_BEARING_PREFIXES)
+    ):
+        if "find" in set(granted_tools):
+            return {
+                "tool": "find",
+                "parameters": {"identity": parameters["identity"]},
+                "note": "resolve_evidence accepts only evidence-bearing identities; use find or trace for other entity kinds",
+            }
+        allowed_kinds = ["evidence_artifact", "finding_package"] + ([] if blind else ["tool_observation"])
+        return {
+            "tool": RESOLVE_EVIDENCE,
+            "parameters": {"identity": "<one of: " + ", ".join(allowed_kinds) + ">"},
+            "note": "resolve_evidence accepts only evidence-bearing identities",
+        }
     if tool in LOCATOR_TOOLS and (path is not None or code == "invalid_locator"):
         return {"tool": tool, "parameters": {"locator": {"path": path or "<a file path shown in the package>",
                                                          "line": "<line number>"}}}

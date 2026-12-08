@@ -165,3 +165,21 @@ def test_expand_logs_one_cell_query_and_attributes_find_and_trace(tmp_path):
     [lookup] = [event for event in events if event["details"].get("caller_kind") == "identity_resolution"]
     assert lookup["event_type"] == "RETRIEVAL_QUERY" and lookup["job_id"] == "job_inference_security_review"
     assert lookup["details"].get("cell_id") is None and lookup["details"].get("parent_tool") is None
+
+
+def test_resolve_evidence_non_evidence_redirects_to_find() -> None:
+    hint = corrected_shape(
+        {"tool": "resolve_evidence", "parameters": {"identity": SYMBOL}},
+        "schema_violation",
+        ("find", "resolve_evidence"),
+        scanner_blind=True,
+    )
+    assert hint["tool"] == "find" and hint["parameters"] == {"identity": SYMBOL}
+    fallback = corrected_shape(
+        {"tool": "resolve_evidence", "parameters": {"identity": SYMBOL}},
+        "schema_violation",
+        ("resolve_evidence",),
+        scanner_blind=True,
+    )
+    assert fallback["tool"] == "resolve_evidence"
+    assert "tool_observation" not in fallback["parameters"]["identity"]

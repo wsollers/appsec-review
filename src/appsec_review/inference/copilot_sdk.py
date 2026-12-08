@@ -10,7 +10,10 @@ import os
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Sequence
+import time
+from typing import Any, Mapping, Sequence
+
+from appsec_review.runtime import execution_safety as safety
 
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
@@ -185,6 +188,7 @@ _CONTEXT_LENGTH_MARKERS = (
     "exceeds the limit of",
 )
 _EXECUTION_STATUS_RE = re.compile(r"(?:^|\bExecution failed:\s*)([1-5]\d\d)\b")
+_REQUESTED_MODEL_ERROR_RE = re.compile(r'requested model ["\']([^"\']+)["\']', re.IGNORECASE)
 
 
 def _context_tier_for_request(model: Any, max_input_tokens: int) -> str | None:
@@ -206,7 +210,12 @@ def _context_tier_for_request(model: Any, max_input_tokens: int) -> str | None:
     return None
 
 
-def _classify_session_error(error_data: Any | None, raw_message: str | None = None) -> ProviderError | ExecutionLimit:
+def _classify_session_error(
+    error_data: Any | None,
+    raw_message: str | None = None,
+    *,
+    requested_model: str | None = None,
+) -> ProviderError | ExecutionLimit:
     event_message = str(getattr(error_data, "message", None) or "")
     if raw_message is None:
         raw_message = event_message
@@ -277,6 +286,15 @@ def _classify_session_error(error_data: Any | None, raw_message: str | None = No
             code="upstream_error",
             provider_detail=provider_detail,
         )
+    model_match = _REQUESTED_MODEL_ERROR_RE.search(raw_combined)
+    routed_model = model_match.group(1).strip() if model_match else ""
+    if requested_model and routed_model and routed_model.lower() != requested_model.strip().lower():
+        return ProviderError(
+            "Copilot upstream routed the request to an unrequested model",
+            retryable=True,
+            code="upstream_error",
+            provider_detail={**provider_detail, "requested_model": requested_model, "routed_model": routed_model},
+        )
     if (
         (status_code is not None and 400 <= status_code < 500 and status_code not in _RETRYABLE_CLIENT_STATUS_CODES)
         or error_code in _PERMANENT_SESSION_ERROR_CODES
@@ -305,7 +323,31 @@ def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
 
 async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int,
                 observation: ConnectionObservation) -> ModelResult:
+    started = time.monotonic()
     client, catalog = await _connection(observation)
+    try:
+        return await _send_once(client, catalog, request, timeout_seconds, observation)
+    except ProviderError as exc:
+        remaining = timeout_seconds - (time.monotonic() - started)
+        if (
+            exc.code == "upstream_error"
+            and isinstance(exc.provider_detail, Mapping)
+            and exc.provider_detail.get("routed_model")
+            and remaining > 5.0
+            and not safety.active()
+        ):
+            safety.check_running()
+            await asyncio.sleep(min(1.0, remaining * 0.1))
+            safety.check_running()
+            remaining = timeout_seconds - (time.monotonic() - started)
+            if remaining > 1.0:
+                return await _send_once(client, catalog, request, remaining, observation)
+        raise
+
+
+async def _send_once(client: Any, catalog: Mapping[str, Any],
+                     request: ModelRequest | ReviewModelRequest, timeout_seconds: float,
+                     observation: ConnectionObservation) -> ModelResult:
     async with _managed(_private_directory("appsec-copilot-turn-"), "turn directory") as working:
         from copilot.session import (
             ModelCapabilitiesOverride, ModelLimitsOverride, PermissionDecisionUserNotAvailable,
@@ -336,7 +378,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
             elif session_error_cls is not None and isinstance(data, session_error_cls):
                 last_session_error = data
                 if observation.policy_refusal is None:
-                    error = _classify_session_error(data)
+                    error = _classify_session_error(data, requested_model=request.model)
                     if error.code == "content_filter":
                         observation.policy_refusal = error
             elif (observation.policy_refusal is None and session_warning_cls is not None
@@ -396,28 +438,28 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                     msg = str(exc)
                     if msg in _DISCONNECTED_SESSION_MESSAGES:
                         if last_session_error is not None:
-                            raise _classify_session_error(last_session_error) from None
+                            raise _classify_session_error(last_session_error, requested_model=request.model) from None
                         raise ProviderError(
                             "Copilot session disconnected before response completed",
                             retryable=True,
                             code="network",
                         ) from None
                     if msg.startswith("Session error:"):
-                        raise _classify_session_error(last_session_error, msg) from None
+                        raise _classify_session_error(last_session_error, msg, requested_model=request.model) from None
                     if msg == "Run completed without a structured assistant response":
                         if last_session_error is not None:
-                            raise _classify_session_error(last_session_error) from None
+                            raise _classify_session_error(last_session_error, requested_model=request.model) from None
                         raise ModelOutputError("Copilot returned no final assistant message") from None
                 raise
             except Exception as exc:
                 if type(exc) is Exception and (last_session_error is not None or str(exc).startswith("Session error:")):
-                    raise _classify_session_error(last_session_error, str(exc)) from None
+                    raise _classify_session_error(last_session_error, str(exc), requested_model=request.model) from None
                 raise
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal
             if response is None or not isinstance(response.data, AssistantMessageData):
                 if last_session_error is not None:
-                    raise _classify_session_error(last_session_error)
+                    raise _classify_session_error(last_session_error, requested_model=request.model)
                 raise ModelOutputError("Copilot returned no final assistant message")
             data = response.data
             if data.tool_requests:

@@ -14,7 +14,7 @@
     },
     "challenges": {
       "type": "array",
-      "maxItems": 8,
+      "maxItems": 16,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -29,7 +29,7 @@
           "proposition_index": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 7
+            "maximum": 15
           },
           "disposition": {
             "enum": [

@@ -19,7 +19,8 @@ Only the closed schema matching the assigned task, citing cell-local labels:
   `selection_reason`, `outside_in_question`, `inside_out_question`, and `shared_boundaries_noted`.
 - For reconciliation (`appsec-review/club-lead-reconciliation/1`), emit `schema`, `outcome` from
   the closed set (`propositions_emitted`, `no_claim`, `unresolved_missing_evidence`),
-  `reconciliation_summary`, `propositions`, `cross_team_questions`, and `followup_requests`.
+  `reconciliation_summary`, `propositions` (at most 16), `cross_team_questions` (at most 8), and
+  `followup_requests` (at most 8; prioritize the 2 highest-leverage deciding questions).
 - Every proposition requires `neutral_predicate`, `security_predicate` from the closed vocabulary
   (memory_corruption, out_of_bounds_read, use_after_free, integer_error, injection,
   command_injection, sql_injection, code_injection, path_traversal, ssrf, deserialization,

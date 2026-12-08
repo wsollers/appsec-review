@@ -15,7 +15,8 @@ statement must cite a range fact, guard fact, CodeQL or SVF graph fact, or sanit
 Only a sealed `appsec-review/club-reviewer-observation/1` object with `direction` set to
 `inside_out` (the closed `direction` set is `outside_in`, `inside_out`), `prediction`,
 `observation_summary`, non-empty `citations` (cell-local labels), `strongest_counterevidence`,
-`counterevidence_citations`, `uncertainty_and_limits`, `missing_fact` (string or null), and
+`counterevidence_citations`, `uncertainty_and_limits` (single string, never an array),
+`missing_fact` (string or null), and
 `missing_supplier` (string or null).
 
 ## Prohibited decisions

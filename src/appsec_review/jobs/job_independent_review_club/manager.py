@@ -550,9 +550,16 @@ def _classify_failure(
             return AssignmentLifecycle.CLI_FAILED, FailureLayer.CLI, f"{type(exc).__name__}: {str(exc)[:200]}"
         if isinstance(exc, ProviderError):
             code = str(getattr(exc, "code", "") or "").lower()
+            detail = getattr(exc, "provider_detail", None)
+            status = detail.get("status_code") if isinstance(detail, Mapping) else None
+            routed = detail.get("routed_model") if isinstance(detail, Mapping) else None
+            extra = f", status={status}" if status is not None else ""
+            if routed:
+                extra += f", routed_model={routed}"
+            label = f"ProviderError({code}{extra}): {str(exc)[:200]}"
             if "cli" in code or "subprocess" in code or "executable" in code:
-                return AssignmentLifecycle.CLI_FAILED, FailureLayer.CLI, f"ProviderError({code}): {str(exc)[:200]}"
-            return AssignmentLifecycle.MODEL_FAILED, FailureLayer.MODEL, f"ProviderError({code}): {str(exc)[:200]}"
+                return AssignmentLifecycle.CLI_FAILED, FailureLayer.CLI, label
+            return AssignmentLifecycle.MODEL_FAILED, FailureLayer.MODEL, label
         if isinstance(exc, ModelOutputError):
             return AssignmentLifecycle.SCHEMA_FAILED, FailureLayer.SCHEMA, f"ModelOutputError: {str(exc)[:200]}"
         if isinstance(exc, (TimeoutError, CellBudgetExceeded, ExecutionLimit)):
@@ -596,6 +603,38 @@ def _make_selection_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, A
     return _expand
 
 
+def _is_retryable_assignment_failure(exc: BaseException | None, fail_layer: FailureLayer) -> bool:
+    if isinstance(exc, ProviderError) and not exc.retryable:
+        return False
+    return fail_layer in {FailureLayer.CLI, FailureLayer.MODEL, FailureLayer.WRAPPER}
+
+
+def _resolve_club_citations(
+    raw_tokens: Sequence[Any],
+    labels: LabelTable,
+    exp: Expansion,
+    field_name: str,
+    *,
+    require_non_empty: bool,
+) -> list[str]:
+    if any(isinstance(tok, str) and tok.startswith(TOOL_OBSERVATION_PREFIX) for tok in raw_tokens):
+        exp.errors.append(f"{field_name} contains forbidden SAST tool_observation identity")
+    resolved, dropped = labels.resolve_all(raw_tokens)
+    if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in resolved):
+        exp.errors.append(f"{field_name} contains forbidden SAST tool_observation identity")
+    if require_non_empty:
+        if not resolved:
+            exp.errors.append(f"{field_name} unresolved: {', '.join(dropped) or 'empty'}")
+        elif dropped:
+            exp.note(f"{field_name} dropped unresolved labels: {', '.join(dropped)}")
+    else:
+        if raw_tokens and not resolved:
+            exp.errors.append(f"{field_name} unresolved: {', '.join(dropped)}")
+        elif dropped:
+            exp.note(f"{field_name} dropped unresolved labels: {', '.join(dropped)}")
+    return resolved
+
+
 def _make_observation_expander(
     schemas: ClubSchemaSet,
     expected_direction: ReadingDirection,
@@ -605,39 +644,44 @@ def _make_observation_expander(
         if not isinstance(raw, Mapping):
             exp.errors.append("reviewer observation must be a JSON object")
             return exp
-        errs = schemas.errors("reviewer-observation", dict(raw))
+        candidate = dict(raw)
+        raw_limits = candidate.get("uncertainty_and_limits")
+        if (
+            isinstance(raw_limits, list)
+            and raw_limits
+            and all(isinstance(item, str) and item.strip() for item in raw_limits)
+        ):
+            candidate["uncertainty_and_limits"] = "; ".join(item.strip() for item in raw_limits)[:2000]
+            exp.note("uncertainty_and_limits normalized from string list")
+        errs = schemas.errors("reviewer-observation", candidate)
         if errs:
             exp.errors.extend(errs)
             return exp
-        if raw.get("direction") != expected_direction.value:
+        if candidate.get("direction") != expected_direction.value:
             exp.errors.append(
-                f"observation direction {raw.get('direction')!r} must equal {expected_direction.value!r}"
+                f"observation direction {candidate.get('direction')!r} must equal {expected_direction.value!r}"
             )
             return exp
-        cites, dropped_cites = labels.resolve_all(raw["citations"])
-        if dropped_cites or not cites:
-            exp.errors.append(f"unresolved or out-of-scope citations: {', '.join(dropped_cites) or 'empty'}")
-        if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in cites):
-            exp.errors.append("SAST tool_observation citations are forbidden")
-        counter_cites, dropped_counter = labels.resolve_all(raw["counterevidence_citations"])
-        if dropped_counter:
-            exp.errors.append(f"unresolved counterevidence_citations: {', '.join(dropped_counter)}")
-        if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in counter_cites):
-            exp.errors.append("SAST tool_observation counterevidence_citations are forbidden")
+        cites = _resolve_club_citations(
+            candidate["citations"], labels, exp, "citations", require_non_empty=True
+        )
+        counter_cites = _resolve_club_citations(
+            candidate["counterevidence_citations"], labels, exp, "counterevidence_citations", require_non_empty=False
+        )
         if exp.errors:
             return exp
         exp.result = {
             "schema": REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
             "direction": expected_direction.value,
-            "prediction": str(raw["prediction"]).strip(),
-            "observation_summary": str(raw["observation_summary"]).strip(),
+            "prediction": str(candidate["prediction"]).strip(),
+            "observation_summary": str(candidate["observation_summary"]).strip(),
             "citations": cites,
-            "strongest_counterevidence": str(raw["strongest_counterevidence"]).strip(),
+            "strongest_counterevidence": str(candidate["strongest_counterevidence"]).strip(),
             "counterevidence_citations": counter_cites,
-            "uncertainty_and_limits": str(raw["uncertainty_and_limits"]).strip(),
-            "missing_fact": None if raw["missing_fact"] is None else str(raw["missing_fact"]).strip() or None,
+            "uncertainty_and_limits": str(candidate["uncertainty_and_limits"]).strip(),
+            "missing_fact": None if candidate["missing_fact"] is None else str(candidate["missing_fact"]).strip() or None,
             "missing_supplier": (
-                None if raw["missing_supplier"] is None else str(raw["missing_supplier"]).strip() or None
+                None if candidate["missing_supplier"] is None else str(candidate["missing_supplier"]).strip() or None
             ),
         }
         return exp
@@ -651,12 +695,21 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
         if not isinstance(raw, Mapping):
             exp.errors.append("lead reconciliation must be a JSON object")
             return exp
-        errs = schemas.errors("lead-reconciliation", dict(raw))
+        candidate = dict(raw)
+        raw_fups = candidate.get("followup_requests")
+        if isinstance(raw_fups, list) and len(raw_fups) > 8:
+            candidate["followup_requests"] = list(raw_fups[:8])
+            exp.note(f"followup_requests truncated from {len(raw_fups)} to schema cap 8")
+        raw_qs = candidate.get("cross_team_questions")
+        if isinstance(raw_qs, list) and len(raw_qs) > 8:
+            candidate["cross_team_questions"] = list(raw_qs[:8])
+            exp.note(f"cross_team_questions truncated from {len(raw_qs)} to schema cap 8")
+        errs = schemas.errors("lead-reconciliation", candidate)
         if errs:
             exp.errors.extend(errs)
             return exp
-        outcome = str(raw["outcome"])
-        raw_props = raw["propositions"]
+        outcome = str(candidate["outcome"])
+        raw_props = candidate["propositions"]
         if outcome == "propositions_emitted" and not raw_props:
             exp.errors.append("outcome 'propositions_emitted' requires at least one proposition")
         if outcome != "propositions_emitted" and raw_props:
@@ -677,18 +730,12 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
                 if norm_cwe is None:
                     exp.errors.append(f"propositions[{idx}].cwe_id {raw_cwe!r} is malformed")
                     continue
-            aff, dropped_aff = labels.resolve_all(prop["affected_entities"])
-            if dropped_aff or not aff:
-                exp.errors.append(
-                    f"propositions[{idx}].affected_entities unresolved: {', '.join(dropped_aff) or 'empty'}"
-                )
-            cites, dropped_cites = labels.resolve_all(prop["citations"])
-            if dropped_cites or not cites:
-                exp.errors.append(
-                    f"propositions[{idx}].citations unresolved: {', '.join(dropped_cites) or 'empty'}"
-                )
-            if any(x.startswith(TOOL_OBSERVATION_PREFIX) for x in (*aff, *cites)):
-                exp.errors.append(f"propositions[{idx}] contains forbidden SAST tool_observation identity")
+            aff = _resolve_club_citations(
+                prop["affected_entities"], labels, exp, f"propositions[{idx}].affected_entities", require_non_empty=True
+            )
+            cites = _resolve_club_citations(
+                prop["citations"], labels, exp, f"propositions[{idx}].citations", require_non_empty=True
+            )
             clean_props.append({
                 "neutral_predicate": str(prop["neutral_predicate"]).strip(),
                 "security_predicate": sec_pred,
@@ -699,10 +746,10 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
             })
 
         clean_questions: list[dict[str, Any]] = []
-        for idx, q in enumerate(raw["cross_team_questions"]):
-            qcites, qdropped = labels.resolve_all(q["citations"])
-            if qdropped:
-                exp.errors.append(f"cross_team_questions[{idx}].citations unresolved: {', '.join(qdropped)}")
+        for idx, q in enumerate(candidate["cross_team_questions"]):
+            qcites = _resolve_club_citations(
+                q["citations"], labels, exp, f"cross_team_questions[{idx}].citations", require_non_empty=False
+            )
             clean_questions.append({
                 "target_area_id": str(q["target_area_id"]).strip(),
                 "boundary_question": str(q["boundary_question"]).strip(),
@@ -710,12 +757,14 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
             })
 
         clean_followups: list[dict[str, Any]] = []
-        for idx, req in enumerate(raw["followup_requests"]):
-            examined, edropped = labels.resolve_all(req["evidence_already_examined"])
-            if edropped or not examined:
-                exp.errors.append(
-                    f"followup_requests[{idx}].evidence_already_examined unresolved: {', '.join(edropped) or 'empty'}"
-                )
+        for idx, req in enumerate(candidate["followup_requests"]):
+            examined = _resolve_club_citations(
+                req["evidence_already_examined"],
+                labels,
+                exp,
+                f"followup_requests[{idx}].evidence_already_examined",
+                require_non_empty=True,
+            )
             raw_anchor = str(req["subject_anchor"]).strip()
             resolved_anchor = labels.resolve(raw_anchor)
             clean_followups.append({
@@ -731,7 +780,7 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
         exp.result = {
             "schema": LEAD_RECONCILIATION_OUTPUT_SCHEMA,
             "outcome": outcome,
-            "reconciliation_summary": str(raw["reconciliation_summary"]).strip(),
+            "reconciliation_summary": str(candidate["reconciliation_summary"]).strip(),
             "propositions": clean_props,
             "cross_team_questions": clean_questions,
             "followup_requests": clean_followups,
@@ -767,11 +816,9 @@ def _make_blue_expander(
                 exp.errors.append(f"duplicate challenge for proposition_index {pidx}")
                 continue
             seen_indices.add(pidx)
-            cites, dropped = labels.resolve_all(ch["citations"])
-            if dropped or not cites:
-                exp.errors.append(f"challenges[{idx}].citations unresolved: {', '.join(dropped) or 'empty'}")
-            if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in cites):
-                exp.errors.append(f"challenges[{idx}] cites forbidden SAST tool_observation identity")
+            cites = _resolve_club_citations(
+                ch["citations"], labels, exp, f"challenges[{idx}].citations", require_non_empty=True
+            )
             clean_challenges.append({
                 "proposition_index": pidx,
                 "disposition": str(ch["disposition"]),
@@ -808,6 +855,7 @@ class _AssignmentOutcome:
     receipt_sha256: str | None
     seen_identities: frozenset[str]
     returned_before_cutoff: bool = False
+    retryable_failure: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1238,6 +1286,7 @@ class ClubManager:
             pending_returned_refs: list[str] = []
             last_exc: list[BaseException] = []
             turn_counter = [0]
+            cell_attempt = [0]
 
             def _on_tool(tool_name: str, params: Mapping[str, Any], resp: Any) -> None:
                 refs = _extract_response_identities(resp)
@@ -1277,9 +1326,16 @@ class ClubManager:
             def _club_infer(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
                 if self._store.is_expired() or self._store.effective_worker_timeout() <= 0:
                     raise CellBudgetExceeded("club_deadline_expired")
+                if not request.transcript:
+                    turn_counter[0] = 0
+                    pending_returned_refs.clear()
+                    cell_attempt[0] += 1
                 turn_counter[0] += 1
                 tnum = turn_counter[0]
                 if tnum == 1:
+                    shown_meta: dict[str, Any] = {"turn": 1, "sast_blind": True}
+                    if cell_attempt[0] > 1:
+                        shown_meta["cell_attempt"] = cell_attempt[0]
                     self._timeline.record_evidence_shown(
                         team_id=team_id,
                         participant_id=token.participant_id,
@@ -1289,7 +1345,7 @@ class ClubManager:
                         area_id=area.area_id,
                         evidence_refs=all_entities,
                         limits=limits_view,
-                        metadata={"turn": 1, "sast_blind": True},
+                        metadata=shown_meta,
                     )
                 else:
                     if request.transcript:
@@ -1371,10 +1427,12 @@ class ClubManager:
                     capability=capability,
                     receipts_root=self._receipts_root,
                     validate_final=lambda _final: (),
-                    max_attempts=1,
-                    retry_on_timeout=False,
-                    retry_on_provider_error=False,
-                    retry_on_invalid_output=False,
+                    max_attempts=3,
+                    retry_on_timeout=True,
+                    retry_on_provider_error=True,
+                    retry_on_invalid_output=True,
+                    backoff_seconds=(2, 5),
+                    launch_allowed=lambda: not self._store.is_expired(),
                     execution_context=CallContext(
                         self._run_root,
                         self._run_id,
@@ -1522,12 +1580,13 @@ class ClubManager:
                 receipt_sha256=receipt_sha,
                 metadata={"lifecycle": fail_lifecycle.value, "failure_layer": fail_layer.value},
             )
+            is_retryable = _is_retryable_assignment_failure(root_exc, fail_layer)
             self._add_gap(producer_gap(
                 GapCode.PRODUCER_FAILED,
                 f"club worker {role.value} failed in {phase_name} on {area.area_id} ({fail_layer.value}): {err_detail}",
                 unit_id=self._unit_id,
                 scope_id=area.area_id,
-                retryable=fail_layer in {FailureLayer.CLI, FailureLayer.MODEL, FailureLayer.WRAPPER},
+                retryable=is_retryable,
             ))
             return _AssignmentOutcome(
                 lease=lease,
@@ -1537,6 +1596,7 @@ class ClubManager:
                 actor_record=None,
                 receipt_sha256=receipt_sha,
                 seen_identities=frozenset(),
+                retryable_failure=is_retryable,
             )
 
     def _select_and_claim_area(
@@ -2145,12 +2205,13 @@ class ClubManager:
                         lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
                         payload=rev_res.payload,
                     )
+            cascade_retryable = any((not r.succeeded) and r.retryable_failure for r in (out_res, in_res))
             self._add_gap(producer_gap(
                 GapCode.PRODUCER_FAILED,
                 f"area {area.area_id} could not proceed to reconciliation because both directional observations were not sealed",
                 unit_id=self._unit_id,
                 scope_id=area.area_id,
-                retryable=True,
+                retryable=cascade_retryable,
             ))
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
             self._budget.record_area_turnaround(

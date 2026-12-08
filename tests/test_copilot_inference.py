@@ -1505,3 +1505,53 @@ def test_unclassified_session_error_retries_while_400_stays_permanent_and_receip
     assert "upstream stream closed unexpectedly" in logged_detail["provider_message"]
     assert "ghu_transientSecretToken987654" not in json.dumps(events)
     assert completed[1]["details"]["provider_detail"] is None
+
+
+def test_unrequested_deprecated_model_routing_is_retryable_and_retried_once(sdk, monkeypatch):
+    from copilot.session_events import SessionErrorData
+
+    err_msg = 'Execution failed: 400 The requested model "claude-opus-4.8" has been deprecated and is no longer available.'
+    err_data = SessionErrorData(status_code=400, message=err_msg, error_code="invalid_request_error")
+
+    # Mismatched routed model -> retryable upstream_error with routed_model detail
+    classified = copilot_sdk._classify_session_error(err_data, f"Session error: {err_msg}", requested_model="claude-opus-5.5")
+    assert isinstance(classified, ProviderError)
+    assert classified.retryable is True and classified.code == "upstream_error"
+    assert classified.provider_detail["requested_model"] == "claude-opus-5.5"
+    assert classified.provider_detail["routed_model"] == "claude-opus-4.8"
+
+    # Matching requested model -> genuinely permanent session_error
+    same_model = copilot_sdk._classify_session_error(err_data, f"Session error: {err_msg}", requested_model="claude-opus-4.8")
+    assert isinstance(same_model, ProviderError)
+    assert same_model.retryable is False and same_model.code == "session_error"
+
+    # Live send() retries once on a fresh ephemeral session when session 1 misroutes to claude-opus-4.8
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(copilot_sdk.asyncio, "sleep", no_sleep)
+    sdk.models = ["claude-opus-5.5"]
+    sdk.reasoning = ["high"]
+    sdk.served = "claude-opus-5.5"
+    req = replace(request(), model="claude-opus-5.5", reasoning="high")
+
+    orig_create = None
+    import copilot
+    orig_cls = copilot.CopilotClient
+
+    class FlakyRouteClient(orig_cls):
+        async def create_session(self, **options):
+            sess = await super().create_session(**options)
+            if sdk.session_count == 1:
+                async def fail_first(prompt, *, timeout):
+                    sdk.sends += 1
+                    options["on_event"](SimpleNamespace(agent_id=None, data=err_data))
+                    raise RuntimeError(f"Session error: {err_msg}")
+                sess.send_and_wait = fail_first
+            return sess
+
+    monkeypatch.setattr(copilot, "CopilotClient", FlakyRouteClient)
+    res = copilot_sdk.send(req, timeout_seconds=30)
+    assert res.proposal == VALUE
+    assert sdk.session_count == 2 and sdk.sends == 2
+    assert sdk.deleted == ["test-session-1", "test-session-2"]

@@ -83,7 +83,9 @@ TOOL_INDEXES: Mapping[str, frozenset[str]] = {
     "query_sanitizer_readiness": frozenset({"inventory"}),
 }
 INDEX_PARAMETER_TOOLS = frozenset({"search", "find", "coverage"})
-IDENTITY_TOOLS = frozenset({"read_excerpt", "trace", "resolve_evidence"})
+RESOLVE_EVIDENCE = "resolve_evidence"
+EVIDENCE_BEARING_PREFIXES = ("asr:evidence_artifact:", "asr:finding_package:", "asr:tool_observation:")
+IDENTITY_TOOLS = frozenset({"read_excerpt", "trace", RESOLVE_EVIDENCE})
 IDENTITY_PARAMETERS = frozenset({"identity", "subject", "source", "artifact", "artifact_identity",
                                  "producing_build_action", "database", "observation", "ref"})
 # Parameter names that address the filesystem or a query language are never grantable.
@@ -450,6 +452,12 @@ class CellCapability:
             return deny("schema_violation", error)
         if tool == QUERY_DEBUG_SYMBOLS and (error := debug_symbol_request_error(parameters)):
             return deny("schema_violation", error)
+        if tool == RESOLVE_EVIDENCE and not str(parameters.get("identity") or "").startswith(EVIDENCE_BEARING_PREFIXES):
+            return deny(
+                "schema_violation",
+                "resolve_evidence requires an evidence_artifact, finding_package or tool_observation identity; "
+                "use find or trace for other entity kinds",
+            )
         for key, value in parameters.items():
             for text in _strings(value):
                 if key in _PARAMETER_EXEMPT_FROM_TEXT_CHECK or (key in IDENTITY_PARAMETERS and

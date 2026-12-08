@@ -30,7 +30,7 @@
     },
     "propositions": {
       "type": "array",
-      "maxItems": 8,
+      "maxItems": 16,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -92,7 +92,7 @@
     },
     "cross_team_questions": {
       "type": "array",
-      "maxItems": 4,
+      "maxItems": 8,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -126,7 +126,7 @@
     },
     "followup_requests": {
       "type": "array",
-      "maxItems": 2,
+      "maxItems": 8,
       "items": {
         "type": "object",
         "additionalProperties": false,

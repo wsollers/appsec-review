@@ -21,7 +21,8 @@ Emit one `appsec-review/club-lead-reconciliation/1` object with `outcome` (`prop
 `no_claim`, or `unresolved_missing_evidence`), `reconciliation_summary`, neutral in-scope
 `propositions` (`neutral_predicate`, closed `security_predicate`, `cwe_id`, cell-local
 `affected_entities` and `citations`, and `lead_position` in `agrees_narrowed`, `disagrees_proceed`,
-or `unresolved_preserved`), bounded `cross_team_questions`, and bounded `followup_requests` (each
+or `unresolved_preserved`; at most 16 `propositions`), bounded `cross_team_questions` (at most 8),
+and bounded `followup_requests` (at most 8; each
 naming `subject_anchor`, `deciding_question`, `evidence_already_examined`,
 `missing_evidence_description`, and `appropriate_supplier`). Never turn a missing-evidence question
 into unapproved scope expansion.
