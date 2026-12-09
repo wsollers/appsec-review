@@ -158,7 +158,7 @@ without inference. It does not call Claude or borrow the GitHub CLI account. Fol
 `--target` takes a name under `targets/` or a container path (`/opt/app/targets/...`); `--overlay`
 takes a capacity overlay file under `test/acceptance` (or `none`); `--recording` is `record`, `replay`
 or `off`; `--profile` is `dev` (default), `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
-`copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. They set `APPSEC_REVIEW_TARGET`,
+`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. They set `APPSEC_REVIEW_TARGET`,
 `APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING` and `APPSEC_REVIEW_PROFILE` for the recreate (see
 [`../processes/local-dagster-parity.md`](../processes/local-dagster-parity.md)). `replay` additionally
 needs `APPSEC_REVIEW_MODEL_REPLAY_DIR`, which the compose file does not pass; the parity walk replays

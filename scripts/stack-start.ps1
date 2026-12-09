@@ -15,7 +15,7 @@ param(
     [string]$Target,
     [string]$Overlay,
     [ValidateSet('record', 'replay', 'off')][string]$Recording,
-    [ValidateSet('dev', 'prod', 'copilot-dev', 'copilot-prod', 'copilot-carbon-prod', 'copilot-dev-astra-6.2', 'copilot-dev-gemini', 'copilot-dev-opus-5.5', 'wsollers1-dev')][string]$Profile,
+    [ValidateSet('dev', 'prod', 'copilot-dev', 'copilot-prod', 'copilot-carbon-prod', 'copilot-prod-astra-6.2', 'copilot-prod-opus-5.5', 'copilot-dev-astra-6.2', 'copilot-dev-gemini', 'copilot-dev-opus-5.5', 'wsollers1-dev')][string]$Profile,
     [string]$Url,
     [switch]$Wsl,
     [string]$Distro = 'Ubuntu-24.04',

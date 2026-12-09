@@ -170,6 +170,8 @@ def test_o1_runtime_profiles_enable_post_build_model_and_admit_same_run_recovery
         "prod",
         "copilot-prod",
         "copilot-carbon-prod",
+        "copilot-prod-astra-6.2",
+        "copilot-prod-opus-5.5",
         "copilot-dev",
         "copilot-dev-astra-6.2",
         "copilot-dev-gemini",

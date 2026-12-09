@@ -301,7 +301,8 @@ def test_capacity_overlay_sets_the_resource_budget(tmp_path: Path) -> None:
     assert resolved["configuration_overlay"]["keys"] == ["review_policy.resources.io_slots"]
 
 
-@pytest.mark.parametrize("profile", ["prod", "copilot-prod", "copilot-carbon-prod"])
+@pytest.mark.parametrize("profile", ["prod", "copilot-prod", "copilot-carbon-prod",
+                                    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5"])
 def test_checked_in_prod_capacity_overlay_loads(profile: str) -> None:
     base = load_config(ROOT / "appsec-review.toml", profile=profile)
     config = load_config(ROOT / "appsec-review.toml", overlay=ROOT / "test/acceptance/prod-capacity-overlay.toml",

@@ -1398,6 +1398,12 @@ class ClubManager:
                     return usage.normalize(res)
                 except (TimeoutError, subprocess.TimeoutExpired, CellBudgetExceeded, ExecutionLimit) as exc:
                     call_status = "timed_out"
+                    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) and (
+                        self._store.is_expired() or self._store.effective_worker_timeout() <= 0
+                    ):
+                        deadline_exc = CellBudgetExceeded("club_deadline_expired")
+                        last_exc.append(deadline_exc)
+                        raise deadline_exc from exc
                     last_exc.append(exc)
                     raise
                 except BaseException as exc:
@@ -1432,7 +1438,9 @@ class ClubManager:
                     retry_on_provider_error=True,
                     retry_on_invalid_output=True,
                     backoff_seconds=(2, 5),
-                    launch_allowed=lambda: not self._store.is_expired(),
+                    launch_allowed=lambda: (
+                        not self._store.is_expired() and self._store.effective_worker_timeout() > 0
+                    ),
                     execution_context=CallContext(
                         self._run_root,
                         self._run_id,

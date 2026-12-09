@@ -380,14 +380,19 @@ def test_verification_refuses_any_inherited_non_copilot_model_before_catalog_acc
         copilot_sdk.verify()
 
 
-def test_carbon_production_verification_checks_gemini_carbon_without_inference(sdk, monkeypatch):
+@pytest.mark.parametrize("profile,model", [
+    ("copilot-carbon-prod", "gemini-4-carbon"),
+    ("copilot-prod-astra-6.2", "gpt-6.2-astra"),
+    ("copilot-prod-opus-5.5", "claude-opus-5.5"),
+])
+def test_uniform_production_verification_checks_model_without_inference(sdk, monkeypatch, profile, model):
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-dev")
-    sdk.models = ["gemini-4-carbon"]
+    sdk.models = [model]
     sdk.reasoning = ["low", "medium", "high"]
-    assert copilot_sdk.verify("copilot-carbon-prod") == {
+    assert copilot_sdk.verify(profile) == {
         "provider": "copilot-sdk",
         "method": "catalog",
-        "models": ["gemini-4-carbon"],
+        "models": [model],
     }
     assert sdk.options is None
 

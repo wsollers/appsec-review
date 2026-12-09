@@ -155,6 +155,10 @@ timeout_seconds = 900
 [jobs.job_independent_review_club.settings]
 teams = 4
 
+[jobs.job_independent_review_club.settings.deadlines]
+club_deadline_seconds = 28800
+worker_assignment_timeout_seconds = 900
+
 [jobs.job_independent_review_club.settings.models.default]
 provider = "copilot-sdk"
 model = "gemini-4-carbon"

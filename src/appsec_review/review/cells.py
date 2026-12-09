@@ -278,6 +278,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         if (attempt.status is CellStatus.SUCCEEDED or attempt.gap_class is GapClass.AUTHORITY_ERROR
                 or attempt.reason.startswith("cell_budget_exceeded:")):
             break
+        if launch_allowed is not None and not launch_allowed():
+            break
         try:
             retry = execution.retry(retry_index + 1, attempt.retry_error, policy)
         except BaseException as exc:
@@ -294,6 +296,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 raise
             break
         if not retry:
+            break
+        if launch_allowed is not None and not launch_allowed():
             break
         repair = attempt.repair_errors
     final = attempts[-1]

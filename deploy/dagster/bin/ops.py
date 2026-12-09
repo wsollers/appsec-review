@@ -52,7 +52,7 @@ RECORDING_VARIABLE = "APPSEC_REVIEW_MODEL_RECORDING"
 PROFILE_VARIABLE = "APPSEC_REVIEW_PROFILE"
 DEFAULT_PROFILE = "dev"
 PROFILES = RUNTIME_PROFILES
-PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod"}
+PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5"}
 COPILOT_DEV_PROFILES = {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
 PROFILE_TAG = "appsec/profile"
 OVERLAY_TAG = "appsec/overlay"
@@ -63,6 +63,8 @@ PROFILE_NOTICE = ("profile {profile} uses the more capable models ({models}) and
                   "see docs/operations/model-profiles.md")
 PROFILE_NOTICE_MODELS = {
     "copilot-carbon-prod": "Gemini 4 Carbon high across all roles",
+    "copilot-prod-astra-6.2": "GPT 6.2 Astra high across all roles",
+    "copilot-prod-opus-5.5": "Claude Opus 5.5 high across all roles",
     "copilot-dev-astra-6.2": "GPT 6.2 Astra high across all roles",
     "copilot-dev-gemini": "Gemini 4 Carbon high across all roles",
     "copilot-dev-opus-5.5": "Claude Opus 5.5 high across all roles",

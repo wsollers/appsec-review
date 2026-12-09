@@ -1903,16 +1903,23 @@ def test_stack_status_shows_the_profile(box: Sandbox) -> None:
 
 
 @pytest.mark.parametrize("profile", ["copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini",
-                                    "copilot-dev-opus-5.5", "copilot-prod", "copilot-carbon-prod"])
+                                    "copilot-dev-opus-5.5", "copilot-prod", "copilot-carbon-prod",
+                                    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5"])
 def test_copilot_stack_keeps_its_overlay_image_and_account_probe(box: Sandbox, profile: str) -> None:
     box.stack(settings={ops.PROFILE_VARIABLE: profile},
               files=[str(box.deploy / "compose.yaml"), str(box.deploy / "compose.copilot.yaml")])
     box.dagster.runs()
     result = box.run("stack-start", "--profile", profile)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert ("more capable models" in result.stdout) == (profile in {"copilot-prod", "copilot-carbon-prod"})
+    assert ("more capable models" in result.stdout) == (
+        profile in {"copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5"}
+    )
     if profile == "copilot-carbon-prod":
         assert "Gemini 4 Carbon high across all roles" in result.stdout
+    if profile == "copilot-prod-astra-6.2":
+        assert "GPT 6.2 Astra high across all roles" in result.stdout
+    if profile == "copilot-prod-opus-5.5":
+        assert "Claude Opus 5.5 high across all roles" in result.stdout
     if profile in {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}:
         assert "prod-like per-call token limits, timeouts, turns" in result.stdout
         assert "24h review timeout, all packages" in result.stdout

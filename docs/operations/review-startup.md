@@ -130,7 +130,7 @@ These are **`review-start` script options**, not `appsec-review start` options.
 | `-Help` | `--help` | Show the script's current option list. |
 
 Profile choices are `dev`, `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
-`copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` and `wsollers1-dev`. The
+`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` and `wsollers1-dev`. The
 [profile guide](model-profiles.md) and checked-in profile TOMLs own their exact provider, model,
 reasoning and budget selections rather than a second version table here.
 

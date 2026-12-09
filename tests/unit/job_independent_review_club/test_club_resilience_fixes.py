@@ -392,3 +392,107 @@ def test_club_manager_marks_content_filter_gaps_non_retryable(tmp_path: Path, mo
     failed_gaps = [g for g in res.producer_gaps if g["code"] == "producer_failed"]
     assert len(failed_gaps) == 2
     assert all(g["retryable"] is False for g in failed_gaps)
+
+
+def test_copilot_prod_opus_and_astra_profiles_bind_strong_models_and_8h_club_deadline() -> None:
+    from appsec_review.config.development import DEVELOPMENT_PROFILES
+    from appsec_review.config.loader import load_config
+
+    for profile, expected_model in (
+        ("copilot-prod-opus-5.5", "claude-opus-5.5"),
+        ("copilot-prod-astra-6.2", "gpt-6.2-astra"),
+    ):
+        assert profile not in DEVELOPMENT_PROFILES
+        cfg = load_config(REPO_ROOT / "appsec-review.toml", profile=profile)
+        isr_settings = cfg.jobs["job_inference_security_review"].settings
+        assert isr_settings["models"]["default"]["model"] == expected_model
+        assert isr_settings["models"]["strong"]["model"] == expected_model
+        assert isr_settings["roles"]["independent_verifier"]["model_profile"] == "strong"
+        assert isr_settings["roles"]["adjudication_judge"]["model_profile"] == "strong"
+        club_settings = parse_independent_club_settings(
+            cfg.jobs["job_independent_review_club"].settings
+        )
+        assert club_settings.club_deadline_seconds == 28800
+        assert club_settings.worker_assignment_timeout_seconds == 900
+        assert club_settings.models["default"].model == expected_model
+        assert club_settings.models["default"].reasoning == "high"
+
+
+def test_club_deadline_expired_timeout_does_not_spawn_dead_retry_attempt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import appsec_review.review.cells as cells_mod
+
+    monkeypatch.setattr(cells_mod.time, "sleep", lambda _s: None)
+    run_root = tmp_path / "runs" / "2026-12-08-9999"
+    attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    core, scope = _build_minimal_club_fixture(run_root)
+    area_id = scope.board_items[0].area_id
+    calls = {"outside_in": 0}
+
+    base_settings = parse_independent_club_settings(
+        tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))[
+            "jobs"
+        ]["job_independent_review_club"]["settings"]
+    )
+    settings = replace(base_settings, teams=1, max_concurrent_inflight_calls=1)
+    now_ns = [1_000_000_000]
+
+    def deadline_clipped_infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        area_ents = req.task_input.get("area_entities") or []
+        first_label = area_ents[0]["label"] if area_ents else "A1"
+        if req.role == "club_team_lead":
+            payload = {
+                "schema": "appsec-review/club-lead-selection/1",
+                "area_id": area_id,
+                "selection_reason": "Primary app component",
+                "outside_in_question": "What does app promise?",
+                "inside_out_question": "What does app execute?",
+                "shared_boundaries_noted": [],
+            }
+        elif req.role == "club_outside_in_reviewer":
+            calls["outside_in"] += 1
+            now_ns[0] += (settings.club_deadline_seconds + 5) * 1_000_000_000
+            raise TimeoutError("clipped by club deadline")
+        else:
+            payload = {
+                "schema": "appsec-review/club-reviewer-observation/1",
+                "direction": "inside_out",
+                "prediction": "Returns 0.",
+                "observation_summary": "Main returns 0.",
+                "citations": [first_label],
+                "strongest_counterevidence": "None.",
+                "counterevidence_citations": [],
+                "uncertainty_and_limits": "Single file fixture.",
+                "missing_fact": None,
+                "missing_supplier": None,
+            }
+        raw = json.dumps({"schema": req.schema, "action": "final", "result": payload})
+        return ModelResult(
+            proposal=json.loads(raw),
+            input_tokens=40,
+            output_tokens=20,
+            cache_tokens=0,
+            raw_response=raw,
+        )
+
+    mgr = ClubManager(
+        run_root=run_root,
+        attempt_root=attempt_root,
+        repository_root=REPO_ROOT,
+        run_id="2026-12-08-9999",
+        attempt_id="attempt_0001",
+        settings=settings,
+        scope=scope,
+        core=core,
+        infer=deadline_clipped_infer,
+        clock_ns=lambda: now_ns[0],
+    )
+    res = mgr.run()
+    assert calls["outside_in"] == 1
+    accounting = res.accounting.to_dict()
+    assert accounting["deadline_expired"] is True
+    failed_gaps = [g for g in res.producer_gaps if g["code"] == "producer_failed"]
+    assert len(failed_gaps) == 1
+    assert "CellBudgetExceeded: club_deadline_expired" in failed_gaps[0]["reason"]

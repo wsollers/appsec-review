@@ -22,7 +22,7 @@ complete telemetry and metrics catalog.
 setting with closed table schemas and explicit integer/enum bounds. Team counts and budgets are
 explicit configuration fields, never inferred from model names.
 
-| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All six `copilot-*` profiles | Notes |
+| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All eight `copilot-*` profiles | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | `true` / `false` | `true` | `true` | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
@@ -31,7 +31,7 @@ explicit configuration fields, never inferred from model names.
 | `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
 | `team_composition.managers_per_club` | `int` | `1..1` | `1` | `1` | Deterministic Python `ClubManager` (zero LLM calls) |
-| `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `1800` | Monotonic whole-attempt club wall-clock ceiling (30 minutes) |
+| `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `28800` | Monotonic whole-attempt club wall-clock ceiling (`30m` base, `8h` Copilot) |
 | `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..900` (`<= club_deadline_seconds`) | `900` | `900` | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
 | `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | configured capacity bound | configured capacity bound | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
 | `coordination.max_areas_per_run` | `int` (areas) | `1..1024` | explicit area cap | explicit area cap | Maximum `ComponentBoardItem` areas claimable across the club |
@@ -63,8 +63,8 @@ in-flight execution concurrency without changing the semantic contract.
 
 ## Profile overrides and benchmark parity guidance
 
-All six Copilot profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
-`copilot-dev-opus-5.5`, `copilot-prod`, and `copilot-carbon-prod`) set `teams = 4` (`17` logical
+All eight Copilot profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
+`copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, and `copilot-prod-opus-5.5`) set `teams = 4` (`17` logical
 participants), whereas `dev` (`appsec-review.toml`), `prod` (`profiles/prod.toml`), and
 `wsollers1-dev` (`profiles/wsollers1-dev.toml`) set `teams = 2` (`9` logical participants).
 

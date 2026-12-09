@@ -355,7 +355,8 @@ def test_profile_keys_outside_the_allowlist_are_rejected(tmp_path: Path, text: s
 @pytest.mark.parametrize("profile,expected", [
     ("dev", 200), ("copilot-dev", "all"), ("copilot-dev-astra-6.2", "all"), ("copilot-dev-gemini", "all"),
     ("copilot-dev-opus-5.5", "all"),
-    ("prod", "all"), ("copilot-prod", "all"), ("copilot-carbon-prod", "all")])
+    ("prod", "all"), ("copilot-prod", "all"), ("copilot-carbon-prod", "all"),
+    ("copilot-prod-astra-6.2", "all"), ("copilot-prod-opus-5.5", "all")])
 def test_package_budget_profile_selection_preserves_other_safeguards(profile, expected) -> None:
     config = load_config(ROOT / "appsec-review.toml", profile=profile)
     review = _review(config)
@@ -375,7 +376,8 @@ def test_package_budget_profile_selection_preserves_other_safeguards(profile, ex
     assert config.job("job_owasp_control_assessment").settings["enabled"] is True
 
 
-@pytest.mark.parametrize("profile", ["dev", "copilot-dev", "prod", "copilot-prod", "copilot-carbon-prod"])
+@pytest.mark.parametrize("profile", ["dev", "copilot-dev", "prod", "copilot-prod", "copilot-carbon-prod",
+                                    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5"])
 def test_profiles_preserve_automatic_completion_defaults(profile) -> None:
     config = load_config(ROOT / "appsec-review.toml", profile=profile)
     for job_id in ("job_poc_generation", "job_remediation_planning",
@@ -563,6 +565,7 @@ def test_run_profile_reads_the_frozen_configuration(tmp_path: Path) -> None:
 @pytest.mark.parametrize("profile", [
     "dev", "prod", "wsollers1-dev",
     "copilot-dev", "copilot-prod", "copilot-carbon-prod",
+    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5",
     "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5",
 ])
 def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(

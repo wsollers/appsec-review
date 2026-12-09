@@ -124,8 +124,8 @@ application/configuration/guidance assets. Changes to mounted application code r
 
 ## Build, start, verify, and stop
 
-For the opt-in `copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-prod`
-and `copilot-carbon-prod` profiles, follow
+For the opt-in `copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-prod`,
+`copilot-carbon-prod`, `copilot-prod-astra-6.2` and `copilot-prod-opus-5.5` profiles, follow
 [the separate Copilot account setup](../../docs/operations/model-profiles.md#copilot-with-a-separate-github-identity).
 Bootstrap records `APPSEC_COPILOT_CONFIG_DIR`, and lifecycle/smoke commands select
 `compose.copilot.yaml` instead of the Claude overlays. Its `runtime-copilot` image includes the
@@ -134,8 +134,8 @@ Linux x64 or ARM64 CLI archive, checks its pinned SHA-256 and byte size, and ver
 version; credentials are never part of the image. Only the code location mounts the dedicated
 worker login. Set
 `APPSEC_REVIEW_PROFILE=copilot-dev-astra-6.2`, `copilot-dev-gemini` or `copilot-dev-opus-5.5` for development comparisons,
-or explicitly select `copilot-prod` /
-`copilot-carbon-prod` for production; the operator scripts accept the same names with `--profile`.
+or explicitly select `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2` or
+`copilot-prod-opus-5.5` for production; the operator scripts accept the same names with `--profile`.
 `copilot-prod` uses Sonnet 5.5 with an Opus 5.5 `strong` verifier/judge, but inherits the base
 Claude CLI hunt-planner profile. `copilot-dev` also inherits the Claude CLI verifier.
 The all-Copilot catalog guard refuses these mixed-provider configurations. The new comparison

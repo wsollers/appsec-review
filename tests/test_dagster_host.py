@@ -139,6 +139,7 @@ def test_review_host_pins_are_not_committed_and_compose_mounts_them_read_only():
 
 
 @pytest.mark.parametrize("profile", ["copilot-dev", "copilot-prod", "copilot-carbon-prod",
+                                    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5",
                                     "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"])
 def test_copilot_overlay_and_environment_precedence(tmp_path, monkeypatch, profile):
     environment = tmp_path / ".env"
