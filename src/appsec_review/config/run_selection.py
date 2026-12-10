@@ -22,7 +22,7 @@ from typing import Any, Mapping
 
 from .loader import AppConfig, PROFILES, load_config
 from .compiler_target import COMPILER_TARGET_TAG, compiler_target
-from .collection import COLLECTION_GRAPH, COLLECTORS
+from .collection import COLLECTION_GRAPH, publication_prefix
 
 PROFILE_TAG = "appsec/profile"
 OVERLAY_TAG = "appsec/overlay"
@@ -107,9 +107,10 @@ class RunConfigurations:
                            selection_source=SELECTION_SOURCE)
         if collection_only:
             from appsec_review.runtime.selection import active_job_ids
-            available = COLLECTORS & self.base.jobs.keys()
-            if set(active_job_ids(self.base, available)) != set(active_job_ids(resolved, available)):
-                raise ValueError("profile changes the collector set of the deployed collection graph")
+            from appsec_review.orchestration.topology import wave1_dependencies
+            deployed = wave1_dependencies(set(active_job_ids(self.base, self.base.jobs)))
+            if publication_prefix(deployed or {}, self.base.jobs) != resolved.collection_graph:
+                raise ValueError("profile changes the deployed collection graph's jobs or dependencies")
         with self._lock:
             if len(self._cache) >= _CACHE_LIMIT:
                 self._cache.pop(next(iter(self._cache)))

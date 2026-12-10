@@ -623,7 +623,7 @@ def build_job(*, providers: Providers = registry_providers,
         collection = {}
         if resolved_doc.get("collection_only") is True:
             from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
-            if set(handoffs) != set(resolved_jobs) - disabled - {JOB_ID}:
+            if set(handoffs) != set(resolved_doc["collection_graph"]) - {JOB_ID}:
                 raise ValueError("collection inventory does not cover the frozen producer set")
             for job_id in handoffs:
                 instances = completed_instances(run_root, job_id)
@@ -682,7 +682,11 @@ def build_job(*, providers: Providers = registry_providers,
             "registry_jobs": list(job_ids), "registry_configuration_mismatch": mismatch, "job_steps": job_steps,
             "registered_jobs": list(registered_jobs),
             **({"collection": {"review_performed": False, "resolved_config_sha256": config_sha,
-                               "producers": collection}} if collection else {}),
+                               "producers": collection, "source_shards": [
+                                   {"name": shard["name"], "shard_id": shard_key(shard)[1],
+                                    "producer": shard["producer"], "relative_path": shard["relative_path"],
+                                    "sha256": shard["sha256"]}
+                                   for shard in (*accepted, *restored)]}} if collection else {}),
             "dispatch_classes": {name: jobs_map[name].dispatch.value for name in registered_jobs
                                  if name in jobs_map},
             "file_job_steps": file_job_steps,

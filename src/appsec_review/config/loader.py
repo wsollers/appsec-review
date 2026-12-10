@@ -35,7 +35,7 @@ from .development import (
     DEVELOPMENT_PROFILES, JobDevelopment, parse_job_development, reject_development, split_profile_development,
 )
 from . import cppcheck
-from .collection import select_collection
+from .collection import publication_prefix
 
 
 class ProcessingMode(str, Enum):
@@ -878,6 +878,7 @@ class AppConfig:
     # (``appsec_review.config.run_selection``). Recorded in a run's configuration manifest; not hashed.
     selection_source: str = "environment"
     collection_only: bool = False
+    collection_graph: Mapping[str, tuple[str, ...]] | None = None
     compiler_target: CompilerTarget = CompilerTarget.CLANG
     telemetry_report: TelemetryReportSettings = TelemetryReportSettings()
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
@@ -1413,8 +1414,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         ("clang" if compiler_target is None else compiler_target) if _snapshot is None else
         _snapshot.manifest["selection"]["compiler_target"])
     resolved_document["compiler_target"] = selected_compiler.value
-    if "collection_only" in document:
-        raise ValueError("collection_only is a run launch selection, not a base configuration setting")
+    if {"collection_only", "collection_graph"} & document.keys():
+        raise ValueError("collection selection is determined at launch, not by a base configuration setting")
     if _snapshot is not None:
         collection_only = _snapshot.document.get("collection_only", False)
     if type(collection_only) is not bool:
@@ -1422,7 +1423,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     if collection_only:
         from .native_dagster import native_execution_requested
         if native_execution_requested() or os.environ.get("APPSEC_REVIEW_SYSTEM"):
-            raise ValueError("offline collection requires a local checkout, not native execution or system acquisition")
+            raise ValueError("collection requires a local checkout, not native execution or system acquisition")
         resolved_document["collection_only"] = True
     review_policy = parse_review_policy(document.get("review_policy", {}))
     resolved_document["review_policy"] = review_policy.view()
@@ -1452,7 +1453,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     build_capture = _build_capture(document.get("build_capture"), field="build_capture")
     binary_decompilation = parse_binary_decompilation(document.get("binary_decompilation"), repository_root)
     if collection_only and binary_decompilation.binaries:
-        raise ValueError("offline collection refuses external binary publications")
+        raise ValueError("collection refuses external binary publications")
     target_acquisition = parse_target_acquisition(document.get("target_acquisition"), repository_root)
     banned_functions = parse_banned_functions(document.get("banned_functions"))
     reporting_value = document.get("reporting", {})
@@ -1956,8 +1957,6 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                 jobs[seeded_job_id] = replace(seeded_job, settings=MappingProxyType(resolve_seeded_settings(
                     seeded_job_id, seeded_job.settings, codeql_job.typed_settings.export_queries)))
     orchestration = document.get("orchestration", {})
-    if collection_only:
-        select_collection(jobs)
     if not isinstance(orchestration, dict):
         raise ValueError("[orchestration] must be a table")
     dagster_value = orchestration.get("dagster", {})
@@ -1985,6 +1984,14 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     if pending:
         resolved_document["pending_jobs"] = {
             job_id: resolved_document["jobs"].pop(job_id) for job_id in pending}
+    collection_graph = None
+    if collection_only:
+        from appsec_review.orchestration.topology import wave1_dependencies
+        if "defensive_evidence_arm" in resolved_document:
+            raise ValueError("collection and comparison are separate launch selections")
+        enabled = {name for name, job in jobs.items() if job.settings.get("enabled", True)}
+        collection_graph = publication_prefix(wave1_dependencies(enabled) or {}, jobs)
+        resolved_document["collection_graph"] = collection_graph
     resolved_json = (json.dumps(resolved_document, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=False) + "\n").encode("utf-8")
     if _snapshot is not None and hashlib.sha256(resolved_json).hexdigest() != _snapshot.sha256:
@@ -2013,6 +2020,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         banned_functions=banned_functions,
         review_policy=review_policy,
         collection_only=collection_only,
+        collection_graph=MappingProxyType(collection_graph) if collection_graph is not None else None,
         compiler_target=selected_compiler,
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,

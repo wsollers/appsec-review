@@ -39,10 +39,8 @@ class GraphRunner:
         if len({job.job_id for job in self.jobs}) != len(self.jobs):
             raise ValueError("graph job ids must be unique")
         if config.collection_only:
-            from appsec_review.orchestration.topology import collection_dependencies
-            from appsec_review.runtime.selection import active_job_ids
-            selected = collection_dependencies(set(active_job_ids(config, config.jobs)))
-            if {job.job_id for job in self.jobs} != selected.keys() or (
+            selected = config.collection_graph
+            if selected is None or {job.job_id for job in self.jobs} != selected.keys() or (
                 dependencies is not None and dependencies != selected
             ):
                 raise ValueError("collection requires the complete selected collection graph")

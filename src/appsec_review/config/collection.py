@@ -1,11 +1,9 @@
-"""Closed selection for offline collection on an already available checkout."""
+"""Admission of a normal graph's publication prefix, without rewriting producer settings."""
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 if TYPE_CHECKING:
     from .loader import JobConfig
@@ -13,32 +11,44 @@ if TYPE_CHECKING:
 
 COLLECTION_GRAPH = "wave1_collection"
 PUBLICATION_JOB = "job_review_data_indexing"
-REQUIRED = frozenset({
+SUPPORTED_PRODUCERS = frozenset({
     "job_model_connectivity", "job_image_pin_verification", "job_target_acquisition",
     "job_review_intake", "job_target_catalog", "job_target_analysis_plan", PUBLICATION_JOB,
-})
-COLLECTORS = REQUIRED | {
     "job_source_history_analysis", "job_change_context_analysis", "job_build_environment_analysis",
     "job_ci_configuration_analysis", "job_tree_sitter_ast", "job_evidence_collection",
-    "job_binary_evidence_indexing",
-}
+    "job_binary_evidence_indexing", "job_project_build", "job_language_build", "job_artifact_indexing",
+    "job_debug_symbol_indexing", "job_test_coverage", "job_profile_data", "job_artifact_security_analysis",
+    "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_clang_static_analysis",
+    "job_cpp_symbol_index", "job_post_build_security_assessment", "job_codeql_analysis",
+    "job_sanitizer_build", "job_review_prioritization", "job_code_graph_index", "job_security_tagging",
+    "job_owasp_control_assessment", "job_threat_model_generation", "job_threat_model_report",
+    "job_cpg_analysis", "job_svf_alias_analysis",
+})
 
 
-def select_collection(jobs: dict[str, JobConfig]) -> None:
-    enabled = {name for name, job in jobs.items() if job.settings.get("enabled", True)}
-    if missing := REQUIRED - enabled:
-        raise ValueError(f"collection requires enabled jobs: {sorted(missing)}")
-    for name, job in jobs.items():
-        settings = dict(job.settings)
-        if name not in COLLECTORS:
-            settings["enabled"] = False
-        elif job.development is not None:
-            raise ValueError(f"collection refuses development input overrides: {name}")
-        elif name == "job_source_history_analysis":
-            settings["github"] = {**settings["github"], "enabled": False}
-        elif name == "job_target_analysis_plan":
-            settings["model"] = {**settings["model"], "enabled": False}
-        jobs[name] = replace(job, settings=MappingProxyType(settings))
+class CollectionUnavailable(ValueError):
+    """The full graph is valid, but its exact publication prefix is not admitted for collection."""
+
+
+def publication_prefix(graph: Mapping[str, tuple[str, ...]], jobs: Mapping[str, JobConfig]) -> dict[str, tuple[str, ...]]:
+    from appsec_review.orchestration.topology import upstream_closure
+
+    if PUBLICATION_JOB not in graph:
+        raise CollectionUnavailable(f"collection requires an enabled {PUBLICATION_JOB}")
+    selected = {PUBLICATION_JOB, *upstream_closure(PUBLICATION_JOB, graph, set(graph))}
+    if "job_cbmc_analysis" in selected:
+        raise CollectionUnavailable("collection does not admit job_cbmc_analysis: scanner-seeded counterexample traces")
+    if unsupported := selected - SUPPORTED_PRODUCERS:
+        raise CollectionUnavailable(f"collection does not admit upstream dispatch: {sorted(unsupported)}")
+    if overrides := sorted(name for name in selected if jobs[name].development is not None):
+        raise CollectionUnavailable(f"collection refuses development input overrides: {overrides}")
+    if "job_owasp_control_assessment" in selected and jobs["job_owasp_control_assessment"].settings["dynamic_authorized"]:
+        raise CollectionUnavailable("collection refuses dynamically authorized OWASP assessment")
+    if "job_language_build" in selected and (
+        "job_build_iteration" not in jobs or not jobs["job_build_iteration"].settings.get("enabled", True)
+    ):
+        raise CollectionUnavailable("collection requires the registered internal build iteration for language builds")
+    return {name: parents for name, parents in graph.items() if name in selected}
 
 
 def check_collection_binding(root: Path, collection_only: bool, config_sha: str) -> None:

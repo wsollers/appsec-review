@@ -277,13 +277,28 @@ For **collection without a review**, use `scripts/review-start.sh --collection-o
 (`-CollectionOnly` in PowerShell) with an existing target checkout. `--dry-run` prints the
 selected jobs and `-j wave1_collection` without submitting. The direct CLI equivalent is
 `appsec-review start --target PATH --collection-only`. Without the switch the review graph
-is unchanged. Collection is a fresh, separate graph, not a cancellation or a resumable
-prefix of a review. Native execution, system acquisition, target builds, model calls, online
-history enrichment and review workers are not part of this mode.
+is unchanged. Collection runs the normal profile's exact ancestors of `job_review_data_indexing`,
+then the publisher itself. Build inputs, scanner settings, model preflight and history settings
+are unchanged. No downstream review, hunt or PoC job runs. Collection is a fresh run, not a
+cancellation or a resumable prefix of a review.
+
+An incompatible prefix is refused, not trimmed. In particular, a profile that includes
+`job_cbmc_analysis` (scanner-seeded counterexample traces) or dynamically authorized OWASP
+assessment is not admitted for collection. Unknown upstream jobs, native execution, system
+acquisition, external binary publications and development input overrides are also refused.
+The deployment and selected profile must agree on the publication prefix.
+
+For example, on a deployment using `dev` and the standard base recipe **except** for
+`enabled = false` in `[jobs.job_cbmc_analysis.settings]`, preview the collection with
+`scripts/review-start.sh --profile dev --collection-only --dry-run`. That configuration
+has 34 jobs through publication, versus 46 in the entire review. The same setting applies
+to both modes; the flag does not disable CBMC. With the shipped `enabled = true` recipe
+the same preview refuses `job_cbmc_analysis`, while the normal 47-job review remains available.
+This is a base-recipe choice, not a capacity-overlay override.
 
 The last job is `job_review_data_indexing`. Its accepted, read-only inventory records
-producer identities, counts and references to named gap streams. The terminal receipt pins the
-catalog and inventory by attempt path and SHA-256 and says **review not performed**. Gaps do
+producer identities, input shard hashes, counts and references to named gap streams. The terminal
+receipt pins the catalog and inventory by attempt path and SHA-256 and says **review not performed**. Gaps do
 not imply a clean target; a failed required job or publication fails the run. Job timing,
 metrics and final telemetry use the usual reporting paths. Start a fresh run for a review;
 do not resume a collection as a review.

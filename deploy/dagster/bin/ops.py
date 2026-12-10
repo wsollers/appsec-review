@@ -848,6 +848,9 @@ def host_budget(profile: str, overlay: str, *, collection_only: bool = False, co
         return load_config(ROOT / "appsec-review.toml", profile=profile, overlay=host_overlay,
                            collection_only=collection_only, compiler_target=compiler_target)
     except (OSError, ValueError, KeyError, TypeError) as error:
+        if collection_only:
+            raise OpsError(f"collection refused for profile {profile}, overlay {overlay or 'none'}: {error}",
+                           REFUSED) from error
         raise OpsError(f"cannot resolve the resource budget of profile {profile}, overlay {overlay or 'none'} "
                        f"to check it against active work: {error}", REFUSED) from error
 
@@ -944,10 +947,11 @@ def _review_start(args: argparse.Namespace) -> int:
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
     compiler_target = run_compiler_target(args)
     if collection_only:
-        from appsec_review.orchestration.topology import collection_dependencies
-        from appsec_review.runtime import active_job_ids
         config = host_budget(profile, overlay, collection_only=True, compiler_target=compiler_target)
-        selected = collection_dependencies(set(active_job_ids(config, config.jobs)))
+        selected = config.collection_graph
+        deployed = running_value(code, PROFILE_VARIABLE), code.settings.get(OVERLAY_VARIABLE, "")
+        if deployed != (profile, overlay) and host_budget(*deployed, collection_only=True).collection_graph != selected:
+            raise OpsError("profile changes the deployed collection graph's jobs or dependencies", REFUSED)
         say(f"{graph_name}: {len(selected)} jobs; review not performed. " + ", ".join(selected))
     active = guard_active_runs(args.url, containers, args.force, "start another review")
     guard_resource_budget(active, code, profile, overlay)
@@ -1054,7 +1058,7 @@ def _review_start(args: argparse.Namespace) -> int:
         say(f"+ docker exec {code.id} python <guarded-parent-reexecution> {dagster_run_id}")
     else:
         say("+ docker " + shlex.join(command))
-    probe = not collection_only and not getattr(args, "no_probe", False)
+    probe = not getattr(args, "no_probe", False)
     if args.dry_run:
         if probe:
             say("model login: not probed in a dry run (the launch probes it first; --no-probe skips that)")
@@ -1064,7 +1068,7 @@ def _review_start(args: argparse.Namespace) -> int:
         # After every other guard, before any intent or Dagster call: an unanswered probe leaves nothing behind.
         require_model_login(containers, profile)
     else:
-        say("model login: not probed (offline collection)" if collection_only else "model login: not probed (--no-probe)")
+        say("model login: not probed (--no-probe)")
     if reexecution is not None:
         from appsec_review.storage import canonical_json
         from appsec_review.storage.shared import immutable_bytes
@@ -1580,7 +1584,7 @@ def build_parser() -> argparse.ArgumentParser:
         "refused, even with --force, because the shared lease ledger would clamp both to the smaller budget.")
     add_review_options(review)
     review.add_argument("--collection-only", action="store_true",
-                        help="launch the offline collection graph; finish at catalog publication without review")
+                        help="finish normally at catalog publication instead of running the downstream review")
     review.add_argument("--run-id", help="resume this existing application run (adds the appsec/application_run_id tag)")
     review.add_argument("--parent-run-id", help="terminal Dagster parent whose successful outputs are retained")
     review.add_argument("--restart-from-job", action="append",

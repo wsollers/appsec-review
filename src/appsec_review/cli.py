@@ -77,7 +77,7 @@ def parser() -> argparse.ArgumentParser:
     start = commands.add_parser("start", help="start the deterministic review graph")
     target_choice(start)
     start.add_argument("--collection-only", action="store_true",
-                       help="collect offline evidence and publish its catalog without performing a review")
+                       help="stop at the accepted catalog without performing the downstream review")
     start.add_argument("--compiler-target", choices=("clang", "msvc"), default="clang",
                        help="native debug-symbol compiler family for this run (default: clang)")
 
@@ -402,9 +402,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         registry = builtin_registry()
         registry.require_matches(config.jobs, surface="CLI")
         selected = active_job_ids(config, (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
-        if collection_only:
-            from appsec_review.orchestration.topology import collection_dependencies
-            selected = tuple(collection_dependencies(set(selected)))
+        if config.collection_graph is not None:
+            selected = tuple(config.collection_graph)
         restart_from = getattr(args, "restart_from_job", None)
         if restart_from and restart_from not in selected:
             raise ValueError(f"cannot restart from disabled job: {restart_from}")

@@ -70,21 +70,38 @@ def test_tags_select_the_runs_profile_and_overlay(checkout: Path) -> None:
     assert configs.for_tags({PROFILE_TAG: "prod", OVERLAY_TAG: _overlay(checkout)}) is prod
 
 
-def test_collection_is_selected_by_graph_not_tag_and_has_no_review_probes(checkout: Path) -> None:
-    from appsec_review.config.collection import COLLECTION_GRAPH, COLLECTORS, PUBLICATION_JOB
+@pytest.mark.parametrize("profile", ["dev", "copilot-prod-astra-6.2"])
+def test_collection_preserves_the_full_profiles_publication_prefix(checkout: Path, profile: str) -> None:
+    from appsec_review.config.collection import COLLECTION_GRAPH, PUBLICATION_JOB, CollectionUnavailable
     from appsec_review.jobs.job_review_intake.job import required_models
-    from appsec_review.orchestration.topology import collection_dependencies
+    from appsec_review.orchestration.topology import wave1_dependencies
     from appsec_review.runtime.selection import active_job_ids
 
-    configs = RunConfigurations(load_config(checkout / "appsec-review.toml"))
+    recipe = checkout / "appsec-review.toml"
+    with pytest.raises(CollectionUnavailable, match="job_cbmc_analysis: scanner-seeded counterexample traces"):
+        load_config(recipe, profile=profile, collection_only=True)
+    original = recipe.read_text()
+    stanza = "[jobs.job_cbmc_analysis.settings]\nenabled = true"
+    assert original.count(stanza) == 1
+    recipe.write_text(original.replace(stanza, stanza.replace("true", "false")))
+    configs = RunConfigurations(load_config(recipe, profile=profile))
     review = configs.for_run(SimpleNamespace(job_name="wave1_review", tags={"collection_only": "true"}))
     collection = configs.for_run(SimpleNamespace(job_name=COLLECTION_GRAPH, tags={}))
     assert review is configs.base and collection.resolved_sha256 != review.resolved_sha256
     assert collection.collection_only and "collection_only" not in json.loads(review.resolved_json)
-    graph = collection_dependencies(set(active_job_ids(collection, collection.jobs)))
-    assert graph.keys() <= COLLECTORS
-    assert set(graph) - {parent for parents in graph.values() for parent in parents} == {PUBLICATION_JOB}
-    assert required_models(json.loads(collection.resolved_json)) == ([], [])
+    normal = wave1_dependencies(set(active_job_ids(review, review.jobs)))
+    ancestors, pending = set(), [PUBLICATION_JOB]
+    while pending:
+        child = pending.pop()
+        if child not in ancestors:
+            ancestors.add(child)
+            pending.extend(normal[child])
+    assert collection.collection_graph == {name: normal[name] for name in ancestors}
+    assert {"job_language_build", "job_dependency_intelligence", "job_debug_symbol_indexing"} <= ancestors
+    assert not {"job_inference_security_review", "job_poc_generation"} & ancestors
+    before, after = json.loads(review.resolved_json), json.loads(collection.resolved_json)
+    assert before["jobs"] == after["jobs"]
+    assert required_models(before) == required_models(after)
     with pytest.raises(ValueError, match="complete graph"):
         configs.for_run(SimpleNamespace(job_name=COLLECTION_GRAPH, tags={}, op_selection=["*intake"]))
 

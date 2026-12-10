@@ -19,12 +19,13 @@ from dagster import (
 )
 
 from appsec_review.config import AppConfig, load_config
-from appsec_review.config.collection import COLLECTION_GRAPH, PUBLICATION_JOB, REQUIRED, check_collection_binding
+from appsec_review.config.collection import (
+    COLLECTION_GRAPH, PUBLICATION_JOB, CollectionUnavailable, check_collection_binding, publication_prefix,
+)
 from appsec_review.config.native_dagster import reject_uncommissioned_native_execution
 from appsec_review.config.run_selection import RunConfigurations, configurations
 from appsec_review.observability import PipelineLog, write_run_metrics
 from appsec_review.orchestration.topology import (
-    collection_dependencies,
     enabled_wave1_dependencies,
     gate_dependencies,
     gate_ids,
@@ -688,8 +689,12 @@ def build_definitions(
         )
         jobs.append(wave_job)
         collection_job = None
-        if REQUIRED <= registered:
-            selected = collection_dependencies(registered)
+        try:
+            selected = publication_prefix(wave_dependencies, config.jobs)
+        except CollectionUnavailable:
+            # The operator and direct CLI surface the exact refusal; keep unrelated definitions available.
+            selected = None
+        if selected is not None:
             collection_job = _build_dagster_graph(
                 COLLECTION_GRAPH, tuple(registry.build(job_id) for job_id in selected), config,
                 runner_factory, node_namespace="collection", job_dependencies=selected)

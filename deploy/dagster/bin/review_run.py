@@ -316,7 +316,7 @@ def main() -> int:
                         "<APPSEC_DAGSTER_WEB_PORT, default 3000>/graphql)")
     parser.add_argument("--interval-seconds", type=int, default=30)
     parser.add_argument("--stop-on-first-error", action="store_true")
-    parser.add_argument("--collection-only", action="store_true", help="submit the offline collection graph")
+    parser.add_argument("--collection-only", action="store_true", help="submit only through catalog publication")
     parser.add_argument("--no-probe", action="store_true",
                         help="submit only: skip the model login probe that runs before the submission is recorded")
     args = parser.parse_args()

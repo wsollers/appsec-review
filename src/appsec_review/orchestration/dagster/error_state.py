@@ -236,8 +236,8 @@ def build_error_state_definitions(wave_job, runs_dir: Path, *,
         if cursor != context.cursor:
             context.update_cursor(cursor)
         if not written:
-            return SkipReason("no new wave1_review step failures")
-        return SkipReason(f"recorded {len(written)} wave1_review step failure file(s)")
+            return SkipReason("no new review or collection step failures")
+        return SkipReason(f"recorded {len(written)} step failure file(s)")
 
     sensors.append(on_step_failure)
     return error_job, sensors

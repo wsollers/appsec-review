@@ -703,10 +703,12 @@ class JobRunner:
     ) -> Mapping[str, Any]:
         instant = now or datetime.now(timezone.utc)
         if self.config.collection_only:
-            from appsec_review.config.collection import COLLECTORS
-            from appsec_review.runtime.selection import job_is_enabled
-            if job.job_id not in COLLECTORS or not job_is_enabled(self.config, job.job_id):
-                raise ValueError(f"offline collection refuses job: {job.job_id}")
+            graph = self.config.collection_graph or {}
+            # This is a request-bound child of language build, not a standalone graph node.
+            iteration = (job.job_id == "job_build_iteration" and "job_language_build" in graph
+                         and run_id is not None and (orchestration or {}).get("iteration_request"))
+            if job.job_id not in graph and not iteration:
+                raise ValueError(f"collection refuses job: {job.job_id}")
         if job.target_access is not TargetAccess.CHECKOUT:
             target_root = None
             source_fingerprint = "none"
