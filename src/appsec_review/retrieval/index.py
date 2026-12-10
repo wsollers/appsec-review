@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from appsec_review.retrieval._query_work import connect_shard
+from appsec_review.observability.inventory import phase
 from appsec_review.storage.validation import validation_operation
 
 from collections import Counter
@@ -1060,11 +1061,12 @@ def _preflight_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selec
 def _verify_payload_publication(run_root: Path, identity: IndexIdentity) -> Path:
     from appsec_review.storage.shared import safe_path
     from appsec_review.storage.validation import verified_digest
-    candidate = safe_path(run_root, identity.relative_path)
-    if not candidate.is_file():
-        raise ValueError(f"index is unavailable: {identity.name}")
-    if verified_digest(run_root, candidate, identity.sha256) != identity.sha256:
-        raise ValueError(f"index integrity mismatch: {identity.name}")
+    with phase("file_checks"):
+        candidate = safe_path(run_root, identity.relative_path)
+        if not candidate.is_file():
+            raise ValueError(f"index is unavailable: {identity.name}")
+        if verified_digest(run_root, candidate, identity.sha256) != identity.sha256:
+            raise ValueError(f"index integrity mismatch: {identity.name}")
     return candidate
 
 

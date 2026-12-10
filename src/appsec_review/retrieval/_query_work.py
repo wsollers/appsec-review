@@ -25,6 +25,7 @@ class _QueryWork:
     route_cache_hit: bool | None = None
     snapshot_cache_hits: int = 0
     snapshot_cache_misses: int = 0
+    diagnostics: dict[str, Any] | None = None
 
     def complete(self, response: Mapping[str, Any], *, duration_ms: int | None = None,
                  result_count: int | None = None) -> None:

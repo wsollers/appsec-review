@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from appsec_review.interchange import TASK_RECEIPT_SCHEMA, UNIT_EXECUTION_SCHEMA
 from appsec_review.observability import EventLog
+from appsec_review.observability.diagnostics import inventory_error_fields
 from appsec_review.runtime.artifacts import split_unit_task_step, unit_step_dir
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_json
@@ -187,16 +188,17 @@ class UnitExecutor:
                 unit_events.write(terminal_event, unit_id=unit.unit_id, disposition=disposition)
             except Exception as exc:
                 (unit_root / "traceback.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                ref = inventory_error_fields(exc)
                 receipt = {
                     **running,
                     "status": "FAILED",
                     "completed_at": _stamp(),
-                    "error": {"type": type(exc).__name__, "message": str(exc)},
+                    "error": {"type": type(exc).__name__, "message": str(exc), **ref},
                 }
                 atomic_json(unit_root / "status.json", receipt)
                 receipts[unit.unit_id] = receipt
-                context.events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__)
-                unit_events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__)
+                context.events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__, **ref)
+                unit_events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__, **ref)
             remaining[step_id] -= 1
             if remaining[step_id] == 0:
                 states = [

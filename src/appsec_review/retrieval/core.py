@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Se
 from appsec_review.interchange import decode_handoff
 from appsec_review.identifiable_data import privacy_tag
 from appsec_review.observability import PipelineLog
+from appsec_review.observability.inventory import inventory_call, phase, shard_done
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import dfd_controls
 from appsec_review.retrieval._query_work import _QUERY, _QueryWork, connect_shard
@@ -532,7 +533,8 @@ def _shard_key(shard: Mapping[str, Any]) -> tuple[str, str, str]:
 
 
 def _file_stamp(path: Path) -> tuple[int, ...]:
-    stat = path.stat()
+    with phase("file_checks"):
+        stat = path.stat()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
@@ -748,8 +750,9 @@ class RetrievalCore:
         if cache is not None:
             from appsec_review.storage.shared import safe_path
             try:
-                db_path = safe_path(self.run_root, identity["relative_path"])
-                before_stamp = _file_stamp(db_path)
+                with phase("file_checks"):
+                    db_path = safe_path(self.run_root, identity["relative_path"])
+                    before_stamp = _file_stamp(db_path)
             except OSError as exc:
                 raise RetrievalIntegrityError(f"index is unavailable: {identity['name']}") from exc
             expected_stamp = cache.snapshot.stamp if cache.snapshot is not None else cache.verified_stamp
@@ -758,11 +761,12 @@ class RetrievalCore:
         if self.selection is not None:
             from appsec_review.retrieval.index import open_selected_shard
             try:
-                database = open_selected_shard(
-                    self.run_root, identity, selection=self.selection,
-                    manifest=self.manifest, capture=capture,
-                    precomputed_facts_key=cache.selected_facts_key if cache is not None else None,
-                )
+                with phase("selected_validation"):
+                    database = open_selected_shard(
+                        self.run_root, identity, selection=self.selection,
+                        manifest=self.manifest, capture=capture,
+                        precomputed_facts_key=cache.selected_facts_key if cache is not None else None,
+                    )
             except ValueError as exc:
                 raise RetrievalIntegrityError(str(exc)) from exc
             try:
@@ -771,7 +775,8 @@ class RetrievalCore:
                 database.close()
                 raise
             return database
-        return self._verified_database(identity, deadline)
+        with phase("sqlite"):
+            return self._verified_database(identity, deadline)
 
     def _verified_path(self, identity: Mapping[str, Any]) -> Path:
         from appsec_review.storage.shared import safe_path
@@ -795,7 +800,8 @@ class RetrievalCore:
         return path
 
     def _verified_database(self, identity: Mapping[str, Any], deadline: float) -> sqlite3.Connection:
-        path = self._verified_path(identity)
+        with phase("file_checks"):
+            path = self._verified_path(identity)
         name = identity["name"]
         uri = f"{path.as_uri()}?mode=ro&immutable=1"
         database = connect_shard(uri, timeout=0.1)
@@ -826,8 +832,9 @@ class RetrievalCore:
         key = _shard_key(shard)
         cache = self._shard_cache[key]
         with ExitStack() as stack:
-            if not cache.lock.acquire(timeout=max(0, deadline - self.clock())):
-                raise sqlite3.OperationalError("interrupted")
+            with phase("shard_lock"):
+                if not cache.lock.acquire(timeout=max(0, deadline - self.clock())):
+                    raise sqlite3.OperationalError("interrupted")
             try:
                 self._check_deadline(deadline)
                 database = None
@@ -840,11 +847,12 @@ class RetrievalCore:
                     else:
                         work.snapshot_cache_hits += 1
                 needs_database = snapshot is None or build_counts or read_rows
-                path = safe_path(self.run_root, shard["relative_path"])
-                try:
-                    before = _file_stamp(path)
-                except OSError as exc:
-                    raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
+                with phase("file_checks"):
+                    path = safe_path(self.run_root, shard["relative_path"])
+                    try:
+                        before = _file_stamp(path)
+                    except OSError as exc:
+                        raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
                 # verified_digest can reuse a digest/admission in an ambient validation scope.
                 # Don't let that attest an in-place rewrite, even with size and mtime restored.
                 expected_stamp = snapshot.stamp if snapshot is not None else cache.verified_stamp
@@ -860,11 +868,12 @@ class RetrievalCore:
                         from .index import _preflight_selected_shard
                         assert snapshot.selected is not None
                         try:
-                            _preflight_selected_shard(
-                                self.run_root, shard, selection=self.selection,
-                                manifest=self.manifest, facts=snapshot.selected,
-                                precomputed_facts_key=cache.selected_facts_key,
-                            )
+                            with phase("selected_validation"):
+                                _preflight_selected_shard(
+                                    self.run_root, shard, selection=self.selection,
+                                    manifest=self.manifest, facts=snapshot.selected,
+                                    precomputed_facts_key=cache.selected_facts_key,
+                                )
                         except ValueError as exc:
                             raise RetrievalIntegrityError(str(exc)) from exc
                 if self.selection is None:
@@ -875,24 +884,27 @@ class RetrievalCore:
                         name = str(shard["name"])
                         if name not in INDEX_NAMES:
                             raise ValueError("invalid index name")
-                        if not path.is_file():
-                            raise ValueError(f"index is unavailable: {name}")
-                        try:
-                            verified_digest(self.run_root, path, str(shard["sha256"]))
-                        except ValueError as exc:
-                            raise RetrievalIntegrityError(f"index integrity mismatch: {name}") from exc
+                        with phase("file_checks"):
+                            if not path.is_file():
+                                raise ValueError(f"index is unavailable: {name}")
+                            try:
+                                verified_digest(self.run_root, path, str(shard["sha256"]))
+                            except ValueError as exc:
+                                raise RetrievalIntegrityError(f"index integrity mismatch: {name}") from exc
                 if snapshot is None:
                     assert database is not None
-                    metadata = tuple((k, v) for k, v in database.execute("SELECT key, value FROM metadata"))
-                    coverage = tuple((a, s, g) for a, s, g in database.execute(
-                        "SELECT area, status, gap FROM coverage ORDER BY area, status, gap"))
+                    with phase("sqlite"):
+                        metadata = tuple((k, v) for k, v in database.execute("SELECT key, value FROM metadata"))
+                        coverage = tuple((a, s, g) for a, s, g in database.execute(
+                            "SELECT area, status, gap FROM coverage ORDER BY area, status, gap"))
                     snapshot = _ShardSnapshot(before, metadata, coverage,
                                               MappingProxyType(captured) if self.selection is not None else None)
                 if build_counts:
                     assert database is not None
-                    kinds = tuple((k, n) for k, n in database.execute(
-                        "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"))
-                    snapshot = replace(snapshot, kind_counts=kinds, projection_counts=_projection_counts(database, shard))
+                    with phase("sqlite"):
+                        kinds = tuple((k, n) for k, n in database.execute(
+                            "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"))
+                        snapshot = replace(snapshot, kind_counts=kinds, projection_counts=_projection_counts(database, shard))
                 self._check_deadline(deadline)
                 if before != _file_stamp(path):
                     raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
@@ -1113,7 +1125,7 @@ class RetrievalCore:
         caller = _CALLER.get()
         self.log.write(event, run_id=self.run_id, job_id=caller.get("job_id", "retrieval"), trigger="mcp",
                        orchestrator="retrieval", details={
-                            **caller, **work.metrics(), "status": response.get("status", "ok"),
+                            **caller, **work.metrics(), **(work.diagnostics or {}), "status": response.get("status", "ok"),
                             "mcp_tool": work.tool, "manifest_sha256": self.manifest_sha256,
                             "query_sha256": work.request_hash, "filters": filters,
                             "result_count": len(response.get("results", ())) if result_count is None else result_count,
@@ -1378,12 +1390,20 @@ class RetrievalCore:
         names = self._names(indexes, empty_is_all=False)
         filters = {"indexes": names}
         with self._query_scope("dataset_inventory", filters, indexes=names) as work:
-            inventory = self._dataset_inventory(names, work.started + self.limits.timeout_ms / 1000)
-            work.complete({
-                "coverage_gaps": dict.fromkeys(gap for rows in inventory.values() for row in rows
-                                               for gap in row["coverage_gaps"]),
-            }, result_count=sum(map(len, inventory.values())))
-            return inventory
+            job_id = _CALLER.get().get("job_id", "retrieval")
+
+            def threshold(details: dict[str, Any]) -> None:
+                self.log.write("RETRIEVAL_INVENTORY_SLOW", run_id=self.run_id, job_id=job_id,
+                               orchestrator="retrieval", details=details)
+
+            with inventory_call(work.shards_candidate, threshold) as work.diagnostics:
+                inventory = self._dataset_inventory(names, work.started + self.limits.timeout_ms / 1000)
+                with phase("assembly"):
+                    work.complete({
+                        "coverage_gaps": dict.fromkeys(gap for rows in inventory.values() for row in rows
+                                                       for gap in row["coverage_gaps"]),
+                    }, result_count=sum(map(len, inventory.values())))
+                return inventory
 
     def _dataset_inventory(self, names: tuple[str, ...], deadline: float) -> dict[str, list[dict[str, Any]]]:
         from appsec_review.storage.validation import validation_scope
@@ -1410,23 +1430,25 @@ class RetrievalCore:
                 for shard in read_order:
                     with self._routed_read(shard, deadline, counts=True) as (facts, _):
                         facts_by_key[_shard_key(shard)] = facts
-                for index, records in inventory.items():
-                    for shard in self.indexes.get(index, ()):
-                        skey = _shard_key(shard)
-                        facts = facts_by_key[skey]
-                        cache = self._shard_cache.get(skey)
-                        assert facts.kind_counts is not None
-                        counts = dict(facts.kind_counts)
-                        producer = (
-                            json.loads(cache.safe_producer_json)
-                            if cache is not None and cache.safe_producer_json is not None
-                            else self._safe_payload(shard.get("producer", {}))
-                        )
-                        records.append({"shard_id": shard.get("shard_id", "default"), "sha256": shard["sha256"],
-                                        "producer": producer,
-                                        "entity_count": sum(counts.values()), "kind_counts": counts,
-                                        "projection_counts": dict(facts.projection_counts),
-                                        "coverage_gaps": facts.gaps(shard)})
+                    shard_done()
+                with phase("assembly"):
+                    for index, records in inventory.items():
+                        for shard in self.indexes.get(index, ()):
+                            skey = _shard_key(shard)
+                            facts = facts_by_key[skey]
+                            cache = self._shard_cache.get(skey)
+                            assert facts.kind_counts is not None
+                            counts = dict(facts.kind_counts)
+                            producer = (
+                                json.loads(cache.safe_producer_json)
+                                if cache is not None and cache.safe_producer_json is not None
+                                else self._safe_payload(shard.get("producer", {}))
+                            )
+                            records.append({"shard_id": shard.get("shard_id", "default"), "sha256": shard["sha256"],
+                                            "producer": producer,
+                                            "entity_count": sum(counts.values()), "kind_counts": counts,
+                                            "projection_counts": dict(facts.projection_counts),
+                                            "coverage_gaps": facts.gaps(shard)})
                 self._check_deadline(deadline)
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc).lower():

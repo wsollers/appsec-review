@@ -55,6 +55,39 @@ there are no requested-mode or skipped-check fields. Do not infer that a particu
 For the contract that distinguishes a valid reference from accepted evidence, see
 [job interchange](../architecture/job-interchange.md#native-result-and-common-observation).
 
+## Diagnosing a slow dataset inventory
+
+For the in-process `RetrievalCore.dataset_inventory` call (not the `query_dataset_inventory`
+model tool), join the existing `RETRIEVAL_QUERY` or `RETRIEVAL_SUBOP_COMPLETED` record to a
+`TASK_FAILED` or `JOB_FAILED` event by `inventory_request_id`. The ID identifies one execution;
+`query_sha256` can be the same across calls. No paths, evidence rows or model inputs are added.
+
+After **5 seconds**, a process-local sampler attempts one `RETRIEVAL_INVENTORY_SLOW` record in
+`data/logs/pipeline.jsonl` **without waiting for the caller to return**. It watches at most 32
+pending calls with one thread. Saturation, scheduling or a blocked log sink can delay or prevent a
+snapshot; absence is not evidence that the call was fast. At completion, all failures and slow
+calls carry `details.inventory_timing` on the existing retrieval audit. Healthy calls carry it
+only when their entry number in the process is 1, 129, 257, and so on (all inventories count).
+To inspect waits below 5 seconds, select `inventory_timing.reason == "healthy"` and compare
+`inventory_timing.phases.<phase>.wall_ns` with `.thread_cpu_ns`. This is systematic sampling,
+not a p95 estimator; a short warm batch may contain no healthy sample. There is no event or
+pressure sample per shard.
+
+Phase totals are **exclusive**, in nanoseconds: acquisition of the shard and validation locks,
+file/path checks, digest, SQLite work, result assembly, mixed selected-view validation, and
+unaccounted work. Wall time is monotonic. Live thread CPU is a lower bound through the last
+phase transition; terminal CPU is measured on the calling thread. `shards_completed` counts
+finished reads, not hits or findings. `active_inventories_at_entry` and `active_inventories_process`
+include this call, at entry and when sampled respectively; neither is peak or host-wide concurrency.
+Linux PSI `some` 10-second averages describe the host, not the cause of an individual wait.
+Missing pressure values are unavailable. SQLite time includes its I/O; selected-view custody
+and SQL validation not individually timed remain mixed. Instrumentation excludes core creation,
+the final audit write and work before entering the inventory recorder.
+
+For an on/off wall-time comparison, use the recorder commit and its direct parent in separate
+processes with the same fixture, concurrency, limits and cache state. Compare external elapsed
+times across repeated trials. This recorder changes neither deadline policy nor cache admission.
+
 ## Streaming project discovery
 
 Intake and cataloging enumerate eligible target paths with a deterministic streaming walk, not

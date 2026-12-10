@@ -17,6 +17,7 @@ from appsec_review.config import AppConfig
 from appsec_review.inference.recording import unit_scope
 from appsec_review.interchange import TASK_RECEIPT_SCHEMA
 from appsec_review.observability import EventLog, PipelineLog
+from appsec_review.observability.diagnostics import inventory_error_fields
 from appsec_review.observability.spans import configure_operation_sampling, operation_span
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.artifacts import (
@@ -981,15 +982,16 @@ class JobRunner:
         except BaseException as exc:
             context.close_gap_streams()
             (unit_root / "traceback.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            ref = inventory_error_fields(exc)
             receipt = {
                 **running,
                 "status": "FAILED",
                 "completed_at": datetime.now(timezone.utc).isoformat(),
-                "error": {"type": type(exc).__name__, "message": str(exc)},
+                "error": {"type": type(exc).__name__, "message": str(exc), **ref},
             }
             atomic_json(unit_root / "status.json", receipt)
-            context.events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__)
-            unit_events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__)
+            context.events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__, **ref)
+            unit_events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__, **ref)
             raise
 
     def execute_handler_attempt(
@@ -1050,6 +1052,7 @@ class JobRunner:
             gap_count += 1
             if gap.retryable is True:
                 retryable_gap_count += 1
+        ref = inventory_error_fields(exc)
         write_instance_status(
             context.attempt_root,
             run_id=context.run_id,
@@ -1064,7 +1067,7 @@ class JobRunner:
             retryable_gap_count=retryable_gap_count,
             retry_required=True,
             source_fingerprint=context.source_fingerprint,
-            error={"type": type(exc).__name__, "message": str(exc)[:512]},
+            error={"type": type(exc).__name__, "message": str(exc)[:512], **ref},
         )
         context.events.write(
             "JOB_FAILED",
@@ -1072,6 +1075,7 @@ class JobRunner:
             run_id=context.run_id,
             attempt_id=context.attempt_id,
             error_type=type(exc).__name__,
+            **ref,
         )
 
     def finalize_attempt(self, job: Job, claim: Mapping[str, Any]) -> Mapping[str, Any]:

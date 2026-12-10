@@ -54,14 +54,18 @@ class ValidationContext:
             self.aliases[_alias_key(path)] = digest
 
     def _observe_resolved(self, path: Path) -> str:
-        with self.lock:
-            before = _alias_key(path)
+        from appsec_review.observability.inventory import phase, validation_lock
+        with validation_lock(self.lock):
+            with phase("file_checks"):
+                before = _alias_key(path)
             cached = self.aliases.get(before)
             if cached is not None:
                 return cached
-            actual = file_sha256(path)
-            if _alias_key(path) == before:
-                self.aliases[before] = actual
+            with phase("digest"):
+                actual = file_sha256(path)
+            with phase("file_checks"):
+                if _alias_key(path) == before:
+                    self.aliases[before] = actual
             return actual
 
     def observe(self, path: Path) -> str:
@@ -70,13 +74,16 @@ class ValidationContext:
         return self._observe_resolved(path)
 
     def digest(self, path: Path, expected: str) -> str:
-        resolved = self._resolved(path)
+        from appsec_review.observability.inventory import phase, validation_lock
+        with phase("file_checks"):
+            resolved = self._resolved(path)
         key = (resolved, expected)
-        with self.lock:
+        with validation_lock(self.lock):
             if self.admitted:
                 admitted = self.admitted.get((resolved.relative_to(self.run_root).as_posix(), expected))
-                if admitted is not None and path.stat().st_size == admitted:
-                    return expected
+                with phase("file_checks"):
+                    if admitted is not None and path.stat().st_size == admitted:
+                        return expected
             if key not in self.hashes:
                 actual = self._observe_resolved(path)
                 if actual != expected:

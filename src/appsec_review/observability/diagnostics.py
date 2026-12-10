@@ -7,6 +7,19 @@ from typing import Any, Mapping
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
+def inventory_error_fields(exc: BaseException) -> dict[str, str]:
+    """Keep only an opaque audit key when a job boundary wraps a retrieval error."""
+    for _ in range(8):
+        request_id = vars(exc).get("inventory_request_id")
+        if isinstance(request_id, str) and re.fullmatch(r"[a-f0-9]{32}", request_id):
+            return {"inventory_request_id": request_id}
+        cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+        if cause is None:
+            break
+        exc = cause
+    return {}
+
+
 def execution_category(value: Mapping[str, Any]) -> str:
     status = str(value.get("terminal_status") or value.get("status") or "").upper()
     error = value.get("error_class") or value.get("error_type")

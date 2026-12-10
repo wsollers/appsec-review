@@ -161,6 +161,188 @@ def _retrieval_log(core):
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
+@pytest.mark.parametrize("blocked", ["shard_lock", "validation_lock", "file_checks", "digest"])
+def test_inventory_threshold_persists_while_reader_is_blocked(tmp_path, monkeypatch, blocked):
+    from contextlib import nullcontext
+    from contextvars import copy_context
+    from appsec_review.observability import inventory as recorder
+    from appsec_review.storage import shared, validation
+
+    runs, _ = _fixture(tmp_path)
+    core = RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(timeout_ms=9000))
+    indexes = ("analysis", "source") if blocked == "shard_lock" else ("source",)
+    # Exercise the real five-second timer once. The other cases exercise the same timer at 100ms.
+    if blocked != "shard_lock":
+        monkeypatch.setattr(recorder, "_SLOW_NS", 100_000_000)
+    ready, release = threading.Event(), threading.Event()
+    write = core.log.write
+
+    def persist(event, **kwargs):
+        record = write(event, **kwargs)
+        if event == "RETRIEVAL_INVENTORY_SLOW":
+            ready.set()
+        return record
+
+    monkeypatch.setattr(core.log, "write", persist)
+    if blocked in ("file_checks", "digest"):
+        module, name = (shared, "safe_path") if blocked == "file_checks" else (validation, "file_sha256")
+        original = getattr(module, name)
+
+        def delayed(*args, **kwargs):
+            assert release.wait(7)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, delayed)
+
+    with validation.validation_scope(core.run_root) as scope, ThreadPoolExecutor(1) as pool:
+        lock = nullcontext()
+        if blocked == "validation_lock":
+            lock = scope.lock
+        elif blocked == "shard_lock":
+            lock = core._shard_cache[("source", "default", core.indexes["source"][0]["sha256"])].lock
+        with lock:
+            result = pool.submit(copy_context().run, core.dataset_inventory, indexes)
+            try:
+                assert ready.wait(7) and not result.done()
+                [pending] = [r["details"] for r in _retrieval_log(core) if r["event_type"] == "RETRIEVAL_INVENTORY_SLOW"]
+                assert pending["current_phase"] == blocked
+                assert pending["thread_cpu_lower_bound"] and pending["shards_completed"] == len(indexes) - 1
+                assert pending["shards_expected"] == len(indexes)
+                assert pending["phases"][blocked]["wall_ns"] >= 0.8 * recorder._SLOW_NS
+                assert pending["active_inventories_process"] >= 1
+            finally:
+                release.set()
+        assert result.result()["source"][0]["entity_count"] == 1
+    [done] = [r["details"] for r in _retrieval_log(core) if r["event_type"] == "RETRIEVAL_QUERY"]
+    sample = done["inventory_timing"]
+    assert done["inventory_request_id"] == pending["inventory_request_id"] == sample["inventory_request_id"]
+    assert sample["reason"] == "slow" and not sample["thread_cpu_lower_bound"]
+    assert sample["shards_completed"] == sample["shards_expected"] == len(indexes)
+    if blocked == "shard_lock":
+        assert sample["phases"]["shard_lock"]["thread_cpu_ns"] < sample["phases"]["shard_lock"]["wall_ns"] / 2
+    assert sample["wall_ns"] == sum(p["wall_ns"] for p in sample["phases"].values())
+    assert sample["thread_cpu_ns"] == sum(p["thread_cpu_ns"] for p in sample["phases"].values())
+    assert "auth.c" not in json.dumps(sample) and str(tmp_path) not in json.dumps(sample)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "integrity"])
+def test_inventory_failure_reference_reaches_job_status(tmp_path, failure):
+    from datetime import datetime, timezone
+    from appsec_review.config import load_config
+    from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
+    from appsec_review.runtime import Job, JobRunner, Unit
+    from tests.test_job_runtime import write_config
+
+    # The handler publishes only inert fixture indexes in its own application run.
+    def fail(_unit):
+        runs, _ = _fixture(tmp_path)
+        core = RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(timeout_ms=0 if failure == "timeout" else 2000))
+        if failure == "integrity":
+            shard = core.run_root / core.indexes["source"][0]["relative_path"]
+            shard.chmod(0o600)
+            with shard.open("ab") as stream:
+                stream.write(b"changed")
+        try:
+            core.dataset_inventory(("source",))
+        except (RetrievalGap, RetrievalIntegrityError) as exc:
+            raise RuntimeError("unit boundary") from exc
+
+    job = Job("job_fixture", "fixture", fail, units=(Unit("work.only", fail),))
+    runner = JobRunner(load_config(write_config(tmp_path)))
+    with pytest.raises(RuntimeError, match="unit boundary") as caught:
+        runner.run(job, now=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    boundary = caught.value.__cause__
+    assert isinstance(boundary, RuntimeError) and str(boundary) == "unit boundary"
+    original = boundary.__cause__
+    if failure == "timeout":
+        assert isinstance(original, RetrievalGap) and isinstance(original.__cause__, sqlite3.OperationalError)
+        assert str(original) == "dataset inventory execution-time budget exceeded"
+    else:
+        assert isinstance(original, RetrievalIntegrityError) and "integrity mismatch" in str(original)
+    root = tmp_path / "runs" / RUN_ID
+    events = [json.loads(l) for l in (root / "data/logs/pipeline.jsonl").read_text().splitlines()]
+    [audit] = [r["details"] for r in events if r["event_type"] == "RETRIEVAL_QUERY"]
+    assert audit["status"] == ("timeout" if failure == "timeout" else "error")
+    assert audit["inventory_timing"]["reason"] == "failure"
+    for event in ("TASK_FAILED", "JOB_FAILED"):
+        rows = [r["details"] for r in events if r["event_type"] == event]
+        assert rows and all(row["inventory_request_id"] == audit["inventory_request_id"] for row in rows)
+    attempt = root / "jobs/job_fixture/default/attempt_0001"
+    assert json.loads((attempt / "status.json").read_bytes())["error"]["inventory_request_id"] == audit["inventory_request_id"]
+
+
+def test_inventory_diagnostics_do_not_log_per_shard_or_sample_every_healthy_call(tmp_path, monkeypatch):
+    from appsec_review.observability import inventory as recorder
+
+    monkeypatch.setattr(recorder, "_WATCH", recorder._Watch())
+    runs, _ = _fixture(tmp_path, duplicate_symbol=True)
+    core = RetrievalCore(runs, RUN_ID)
+    pressure_reads = []
+    open_path = Path.open
+
+    def no_psi(path, *args, **kwargs):
+        if path.parent == Path("/proc/pressure"):
+            pressure_reads.append(path.name)
+            raise FileNotFoundError("PSI unavailable")
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_psi)
+    results = [core.dataset_inventory(("analysis", "observations")) for _ in range(3)]
+    assert results[0] == results[1] == results[2]
+    audits = [r["details"] for r in _retrieval_log(core)]
+    assert len(audits) == len({row["inventory_request_id"] for row in audits}) == 3
+    [sample] = [row["inventory_timing"] for row in audits if "inventory_timing" in row]
+    assert sample["reason"] == "healthy" and sample["shards_completed"] == 5
+    assert sample["host_psi_some_avg10_pct"] is None and sorted(pressure_reads) == ["cpu", "io", "memory"]
+    assert sample["phases"]["sqlite"]["wall_ns"] > 0 and sample["phases"]["assembly"]["wall_ns"] > 0
+    assert not recorder._WATCH.pending and recorder._WATCH.active == 0
+
+
+def test_saturated_inventory_watch_never_blocks_or_loses_terminal_diagnostics(tmp_path, monkeypatch):
+    from appsec_review.observability import inventory as recorder
+
+    runs, _ = _fixture(tmp_path)
+    core = RetrievalCore(runs, RUN_ID)
+    monkeypatch.setattr(recorder, "_WATCH", recorder._Watch())
+    monkeypatch.setattr(recorder, "_CAPACITY", 1)
+    monkeypatch.setattr(recorder, "_SLOW_NS", 150_000_000)
+    both_entered = threading.Barrier(3)
+    release, persisted = threading.Event(), threading.Event()
+    inventory, write = core._dataset_inventory, core.log.write
+
+    def wait_then_read(names, deadline):
+        both_entered.wait(timeout=2)
+        assert release.wait(2)
+        return inventory(names, deadline)
+
+    def signal_after_write(event, **kwargs):
+        record = write(event, **kwargs)
+        if event == "RETRIEVAL_INVENTORY_SLOW":
+            persisted.set()
+        return record
+
+    monkeypatch.setattr(core, "_dataset_inventory", wait_then_read)
+    monkeypatch.setattr(core.log, "write", signal_after_write)
+    with ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(core.dataset_inventory, ("source",)) for _ in range(2)]
+        try:
+            both_entered.wait(timeout=2)
+            # Ensure both calls, including the unwatched one, exceed the terminal sampling threshold.
+            release.wait(recorder._SLOW_NS / 1e9)
+            assert persisted.wait(1)
+        finally:
+            release.set()
+        assert futures[0].result() == futures[1].result()
+    rows = _retrieval_log(core)
+    [live] = [r["details"] for r in rows if r["event_type"] == "RETRIEVAL_INVENTORY_SLOW"]
+    assert live["active_inventories_process"] == 2
+    done = [r["details"]["inventory_timing"] for r in rows if r["event_type"] == "RETRIEVAL_QUERY"]
+    assert {r["watch"] for r in done} == {"capacity", "registered"}
+    assert {r["active_inventories_at_entry"] for r in done} == {1, 2}
+    assert len({r["inventory_request_id"] for r in done}) == 2
+    assert all(r["reason"] == "slow" and r["shards_completed"] == 1 for r in done)
+
+
 def _assert_connections_closed(connections):
     closed = []
     for database in connections:
