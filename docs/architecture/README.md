@@ -64,6 +64,7 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 | [Review prioritization](review-prioritization.md) | review inference and guidance | current |
 | [Review protocol v2: the model-facing layer](review-protocol-v2.md) | review inference and guidance | current |
 | [Review protocol v3: two intakes, one review](review-protocol-v3.md) | review inference and guidance | current |
+| [Review tools: purpose, expected output and model use](review-tooling.md) | scanners and evidence collection | current |
 | [Runtime interchange](runtime-interchange.md) | runtime interchange | current |
 | [Scanners and evidence collection](scanners-and-evidence-collection.md) | scanners and evidence collection | current |
 | [Security tag taxonomy](security-tag-taxonomy.md) | review inference and guidance | current |

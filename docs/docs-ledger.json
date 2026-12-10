@@ -868,6 +868,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "architecture",
+      "path": "docs/architecture/review-tooling.md",
+      "reason": "Per-tool summary of why each review SAST engine, scanner and analysis tool runs, what evidence it produces and what the model receives from it.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
       "path": "docs/architecture/runtime-interchange.md",
       "reason": "Keep the T-132 source-grounded runtime, input authority, canonical outcome and manifest boundary view.",
       "subsystem": "runtime interchange"
