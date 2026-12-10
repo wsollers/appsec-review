@@ -13,6 +13,7 @@ from dagster import (
 )
 
 from appsec_review.config.telemetry_report import TelemetryReportSettings
+from appsec_review.config.collection import COLLECTION_GRAPH
 from appsec_review.observability import PipelineLog, write_run_metrics
 from appsec_review.reporting.telemetry_finalize import finalize_telemetry_report
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json
@@ -47,8 +48,8 @@ def record_error_state(instance, source_run_id: str, runs_dir: Path, *,
     With ``telemetry_report`` settings, a finalized run also gets its best-effort telemetry report
     after its terminal metrics are written (outside the receipt lock)."""
     source = instance.get_run_by_id(source_run_id)
-    if source is None or source.job_name != "wave1_review":
-        raise ValueError(f"unknown wave1_review run: {source_run_id}")
+    if source is None or source.job_name not in {WAVE_JOB, COLLECTION_GRAPH}:
+        raise ValueError(f"unknown review or collection run: {source_run_id}")
     if source.status not in {DagsterRunStatus.FAILURE, DagsterRunStatus.CANCELED}:
         raise ValueError(f"review run is not in an error state: {source_run_id}: {source.status.value}")
     events = instance.get_records_for_run(
@@ -174,8 +175,8 @@ def record_step_failures(instance, runs_dir: Path, cursor: str | None) -> tuple[
         state = {}
     if not isinstance(state, dict):
         state = {}
-    runs = {run.run_id: run for run in instance.get_runs(
-        RunsFilter(job_name=WAVE_JOB, statuses=_ACTIVE_STATUSES), limit=_MAX_ACTIVE_RUNS)}
+    runs = {run.run_id: run for name in (WAVE_JOB, COLLECTION_GRAPH) for run in instance.get_runs(
+        RunsFilter(job_name=name, statuses=_ACTIVE_STATUSES), limit=_MAX_ACTIVE_RUNS)}
     for run_id in state:
         if run_id not in runs and (run := instance.get_run_by_id(run_id)) is not None:
             runs[run_id] = run
@@ -193,6 +194,7 @@ def record_step_failures(instance, runs_dir: Path, cursor: str | None) -> tuple[
 
 
 def build_error_state_definitions(wave_job, runs_dir: Path, *,
+                                  collection_job=None,
                                   telemetry_report: TelemetryReportSettings | None = None,
                                   repository_root: Path | None = None) -> tuple[object, list[object]]:
     @op(name="record_wave1_error_state")
@@ -212,7 +214,7 @@ def build_error_state_definitions(wave_job, runs_dir: Path, *,
     for status in (DagsterRunStatus.FAILURE, DagsterRunStatus.CANCELED):
         @run_status_sensor(
             run_status=status, name=f"wave1_{status.value.lower()}_state",
-            monitored_jobs=[wave_job], request_job=error_job,
+            monitored_jobs=[wave_job, collection_job] if collection_job is not None else [wave_job], request_job=error_job,
             default_status=DefaultSensorStatus.RUNNING,
         )
         def on_error(context):

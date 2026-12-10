@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from appsec_review.runtime.artifacts import completed_instances
+from appsec_review.config.collection import COLLECTION_GRAPH, COLLECTORS, PUBLICATION_JOB, REQUIRED
 
 WAVE1_GRAPH = "wave1_review"
 WAVE1_REQUIRED = frozenset({
@@ -135,6 +136,17 @@ def upstream_closure(
     return tuple(sorted(seen & set(propagating)))
 
 
+def collection_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]]:
+    selected = registered & COLLECTORS
+    if missing := REQUIRED - selected:
+        raise ValueError(f"collection requires enabled jobs: {sorted(missing)}")
+    dependencies = wave1_dependencies(selected)
+    if (dependencies is None or set(dependencies) != selected
+            or set(upstream_closure(PUBLICATION_JOB, dependencies, selected)) != selected - {PUBLICATION_JOB}):
+        raise ValueError("every collection job must feed the terminal catalog publication")
+    return dependencies
+
+
 def verify_completed_upstreams(run_root: Path, job_ids: Iterable[str], *, optional: Set[str] = frozenset()) -> dict[str, str]:
     """Verify required upstream jobs have at least one completed ``current/`` instance."""
     resolved: dict[str, str] = {}
@@ -154,7 +166,8 @@ def describe_wave1(config: Any, registry: Any, include: Iterable[str] = ()) -> d
 
     registered = {job_id for job_id in registry.job_ids() if job_is_enabled(config, job_id)}
     registered |= {job_id for job_id in include if job_id in set(registry.job_ids())}
-    dependencies = enabled_wave1_dependencies(registered, set(registry.job_ids()))
+    dependencies = (collection_dependencies(registered) if config.collection_only else
+                    enabled_wave1_dependencies(registered, set(registry.job_ids())))
     if dependencies is None:
         raise ValueError("wave1_review is not defined by this configuration")
     jobs_out: list[dict[str, Any]] = []
@@ -190,13 +203,14 @@ def describe_wave1(config: Any, registry: Any, include: Iterable[str] = ()) -> d
         })
     return {
         "schema": "appsec-review/graph-topology/2",
-        "graph": WAVE1_GRAPH,
+        "graph": COLLECTION_GRAPH if config.collection_only else WAVE1_GRAPH,
         "jobs": jobs_out,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print the wave1_review topology as JSON.")
+    parser.add_argument("--collection-only", action="store_true", help="describe the offline collection graph")
     parser.add_argument(
         "--config",
         default=os.environ.get("APPSEC_REVIEW_CONFIG", "appsec-review.toml"),
@@ -205,7 +219,8 @@ def main(argv: list[str] | None = None) -> int:
     from appsec_review.config import load_config
     from appsec_review.runtime.registry import builtin_registry
 
-    json.dump(describe_wave1(load_config(args.config), builtin_registry()), sys.stdout, indent=2)
+    json.dump(describe_wave1(load_config(args.config, collection_only=args.collection_only), builtin_registry()),
+              sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0
 

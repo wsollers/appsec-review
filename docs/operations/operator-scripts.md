@@ -273,6 +273,21 @@ compiled profiles `native`, `java`, `go`, `dotnet`), and the model login probe (
 either); its `--run-id` supplies a Dagster UUID, whereas
 `review-start --run-id` selects an existing application run to resume.
 
+For **collection without a review**, use `scripts/review-start.sh --collection-only`
+(`-CollectionOnly` in PowerShell) with an existing target checkout. `--dry-run` prints the
+selected jobs and `-j wave1_collection` without submitting. The direct CLI equivalent is
+`appsec-review start --target PATH --collection-only`. Without the switch the review graph
+is unchanged. Collection is a fresh, separate graph, not a cancellation or a resumable
+prefix of a review. Native execution, system acquisition, target builds, model calls, online
+history enrichment and review workers are not part of this mode.
+
+The last job is `job_review_data_indexing`. Its accepted, read-only inventory records
+producer identities, counts and references to named gap streams. The terminal receipt pins the
+catalog and inventory by attempt path and SHA-256 and says **review not performed**. Gaps do
+not imply a clean target; a failed required job or publication fails the run. Job timing,
+metrics and final telemetry use the usual reporting paths. Start a fresh run for a review;
+do not resume a collection as a review.
+
 The last check before anything is recorded is the model login (safety rule 7). A mounted Claude
 login that has expired answers `401` in seconds; without the check that surfaced only as a failed
 `job_model_connectivity`, after a run, a submission intent and a failed attempt existed. The

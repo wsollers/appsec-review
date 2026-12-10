@@ -514,6 +514,8 @@ class JobRunner:
     ) -> None:
         destination = run_root / "data" / "configuration"
         manifest_path = destination / "manifest.json"
+        from appsec_review.config.collection import check_collection_binding
+        check_collection_binding(run_root, self.config.collection_only, self.config.resolved_sha256)
         safety_path = destination / "execution-safety.json"
         envelope = safety.current_policy()
         if safety_path.exists():
@@ -589,6 +591,7 @@ class JobRunner:
                     "overlay": str(self.config.overlay_path) if self.config.overlay_path else None,
                     "compiler_target": self.config.compiler_target.value,
                     "source": self.config.selection_source,
+                    **({"collection_only": True} if self.config.collection_only else {}),
                 },
             },
         )
@@ -699,6 +702,11 @@ class JobRunner:
         upstream_handoffs: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
         instant = now or datetime.now(timezone.utc)
+        if self.config.collection_only:
+            from appsec_review.config.collection import COLLECTORS
+            from appsec_review.runtime.selection import job_is_enabled
+            if job.job_id not in COLLECTORS or not job_is_enabled(self.config, job.job_id):
+                raise ValueError(f"offline collection refuses job: {job.job_id}")
         if job.target_access is not TargetAccess.CHECKOUT:
             target_root = None
             source_fingerprint = "none"
@@ -799,6 +807,8 @@ class JobRunner:
 
     def begin_or_reuse_attempt(self, job: Job, **kwargs: Any) -> Mapping[str, Any]:
         kwargs.pop("revalidate", None)
+        if self.config.collection_only:
+            return self.begin_attempt(job, **kwargs)
         run_id = kwargs.get("run_id")
         if run_id is not None:
             run_root = self.runs.resolve(str(run_id))

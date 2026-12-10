@@ -38,6 +38,15 @@ class GraphRunner:
         self.jobs = tuple(jobs)
         if len({job.job_id for job in self.jobs}) != len(self.jobs):
             raise ValueError("graph job ids must be unique")
+        if config.collection_only:
+            from appsec_review.orchestration.topology import collection_dependencies
+            from appsec_review.runtime.selection import active_job_ids
+            selected = collection_dependencies(set(active_job_ids(config, config.jobs)))
+            if {job.job_id for job in self.jobs} != selected.keys() or (
+                dependencies is not None and dependencies != selected
+            ):
+                raise ValueError("collection requires the complete selected collection graph")
+            dependencies = selected
         self.dependencies = graph_dependencies(self.jobs, dependencies)
         self.propagating = {job.job_id for job in self.jobs if job.propagate_handoff}
 
@@ -127,6 +136,8 @@ class GraphRunner:
         terminal: dict[str, Path] = {}
         completed: dict[str, str] = {}
         restart_target = restart_from_job or force_from
+        if self.config.collection_only and (run_id is not None or restart_target is not None):
+            raise ValueError("collection requires a fresh run; re-execution is refused")
         try:
             result = self._run(
                 target_root=target_root,
@@ -366,6 +377,12 @@ class GraphRunner:
                     attempt_id = str(outcome["attempt_id"])
                     completed_attempts[job.job_id] = attempt_id
                     outcomes[job.job_id] = {"decision": decision.as_dict(), **outcome}
+                extra = {}
+                if self.config.collection_only:
+                    from appsec_review.config.collection import PUBLICATION_JOB
+                    from appsec_review.reporting.collection import collection_result
+                    extra["collection"] = collection_result(
+                        run_root, completed_attempts[PUBLICATION_JOB], self.config.resolved_sha256)
             except BaseException as exc:
                 PipelineLog(run_root).write(
                     "GRAPH_FAILED",
@@ -410,7 +427,7 @@ class GraphRunner:
                 run_id=run_id,
                 trigger=trigger,
                 orchestrator=correlation.get("system", "application"),
-                details={"completion_status": graph_status, "attempts": completed_attempts},
+                details={"completion_status": graph_status, "attempts": completed_attempts, **extra},
             )
             terminal["run_root"] = run_root
             orchestration_receipt = None
@@ -432,6 +449,7 @@ class GraphRunner:
                         "orchestrator": correlation,
                         "decisions": [decision.as_dict() for decision in decisions],
                         "attempts": completed_attempts,
+                        **extra,
                     },
                 )
                 orchestration_receipt = str(receipt_path)
@@ -441,4 +459,5 @@ class GraphRunner:
                 "decisions": [decision.as_dict() for decision in decisions],
                 "jobs": outcomes,
                 "orchestration_receipt": orchestration_receipt,
+                **extra,
             }

@@ -194,6 +194,11 @@ def required_models(document: Mapping[str, Any]) -> tuple[list[dict[str, Any]], 
         else:
             reason = "job disabled" if not job_enabled else "model setting disabled"
             not_required.append({**item, "reason": reason})
+    if document.get("collection_only") is True:
+        if required:
+            raise ValueError("offline collection cannot dispatch a configured model")
+        # Neither the connectivity gate nor intake should probe providers for excluded jobs.
+        return [], []
     return required, not_required
 
 

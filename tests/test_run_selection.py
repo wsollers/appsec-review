@@ -70,6 +70,25 @@ def test_tags_select_the_runs_profile_and_overlay(checkout: Path) -> None:
     assert configs.for_tags({PROFILE_TAG: "prod", OVERLAY_TAG: _overlay(checkout)}) is prod
 
 
+def test_collection_is_selected_by_graph_not_tag_and_has_no_review_probes(checkout: Path) -> None:
+    from appsec_review.config.collection import COLLECTION_GRAPH, COLLECTORS, PUBLICATION_JOB
+    from appsec_review.jobs.job_review_intake.job import required_models
+    from appsec_review.orchestration.topology import collection_dependencies
+    from appsec_review.runtime.selection import active_job_ids
+
+    configs = RunConfigurations(load_config(checkout / "appsec-review.toml"))
+    review = configs.for_run(SimpleNamespace(job_name="wave1_review", tags={"collection_only": "true"}))
+    collection = configs.for_run(SimpleNamespace(job_name=COLLECTION_GRAPH, tags={}))
+    assert review is configs.base and collection.resolved_sha256 != review.resolved_sha256
+    assert collection.collection_only and "collection_only" not in json.loads(review.resolved_json)
+    graph = collection_dependencies(set(active_job_ids(collection, collection.jobs)))
+    assert graph.keys() <= COLLECTORS
+    assert set(graph) - {parent for parents in graph.values() for parent in parents} == {PUBLICATION_JOB}
+    assert required_models(json.loads(collection.resolved_json)) == ([], [])
+    with pytest.raises(ValueError, match="complete graph"):
+        configs.for_run(SimpleNamespace(job_name=COLLECTION_GRAPH, tags={}, op_selection=["*intake"]))
+
+
 def test_none_drops_the_containers_overlay(checkout: Path) -> None:
     base = load_config(checkout / "appsec-review.toml", overlay=_overlay(checkout))
     selected = RunConfigurations(base).for_tags({OVERLAY_TAG: "none"})

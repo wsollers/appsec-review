@@ -19,6 +19,7 @@ param(
     [ValidateSet('clang', 'msvc')][string]$CompilerTarget,
     [string]$RunId,
     [double]$IdWait,
+    [switch]$CollectionOnly,
     [switch]$StopOnFirstError,
     [switch]$NoProbe,
     [switch]$DryRun,

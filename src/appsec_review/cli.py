@@ -76,6 +76,8 @@ def parser() -> argparse.ArgumentParser:
 
     start = commands.add_parser("start", help="start the deterministic review graph")
     target_choice(start)
+    start.add_argument("--collection-only", action="store_true",
+                       help="collect offline evidence and publish its catalog without performing a review")
     start.add_argument("--compiler-target", choices=("clang", "msvc"), default="clang",
                        help="native debug-symbol compiler family for this run (default: clang)")
 
@@ -208,6 +210,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if socket.gethostname().partition(".")[0].casefold() == "wsollers1":
             args.profile = "wsollers1-dev"
     compiler = getattr(args, "compiler_target", None)
+    collection_only = getattr(args, "collection_only", False)
+    if collection_only and args.system is not None:
+        parser().error("--collection-only requires an existing --target checkout")
     if args.command in {"run", "plan-resume", "resume", "plan-repair",
                         "build-failure-context", "check-dev-input",
                         "replay-build-recipe", "promote-build-recipe"} and getattr(args, "run_id", None):
@@ -215,9 +220,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         manifest_path = (preliminary.runtime.runs_dir / args.run_id /
                          "data" / "configuration" / "manifest.json")
         if manifest_path.is_file():
-            compiler = json.loads(manifest_path.read_text(encoding="utf-8")).get(
-                "selection", {}).get("compiler_target", "clang")
-    config = load_config(args.config, profile=args.profile, compiler_target=compiler)
+            recorded = json.loads(manifest_path.read_text(encoding="utf-8")).get("selection", {})
+            if recorded.get("collection_only"):
+                raise ValueError("collection-only runs do not admit re-execution or standalone jobs; start a fresh run")
+            compiler = recorded.get("compiler_target", "clang")
+    config = load_config(args.config, profile=args.profile, compiler_target=compiler,
+                         collection_only=collection_only)
     if args.command == "check-dev-input":
         from appsec_review.runtime.development import check_lookup, lookup_function
         from appsec_review.storage import RunStore
@@ -394,6 +402,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         registry = builtin_registry()
         registry.require_matches(config.jobs, surface="CLI")
         selected = active_job_ids(config, (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
+        if collection_only:
+            from appsec_review.orchestration.topology import collection_dependencies
+            selected = tuple(collection_dependencies(set(selected)))
         restart_from = getattr(args, "restart_from_job", None)
         if restart_from and restart_from not in selected:
             raise ValueError(f"cannot restart from disabled job: {restart_from}")
@@ -423,6 +434,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             run_id=getattr(args, "run_id", None),
                             restart_from_job=restart_from)
         summary = {"run_id": outcome["run_id"], "status": outcome["status"],
+                   **({"collection": outcome["collection"]} if collection_only else {}),
                    "decisions": outcome["decisions"],
                    "jobs": {job_id: {"attempt_id": value.get("attempt_id") or value.get("status", {}).get("attempt_id"),
                                       "decision": value["decision"]}

@@ -50,6 +50,7 @@ def _envelope(run, config):
     profile = resolved["configuration_profile"]
     overlay = resolved.get("configuration_overlay", {})
     if (expected.get("base_sha256") != config.source_sha256
+            or expected.get("collection_only", False) != resolved.get("collection_only", False)
             or expected.get("profile") != profile["name"]
             or expected.get("profile_sha256") != profile.get("sha256")
             or expected.get("overlay_sha256") != overlay.get("sha256")
@@ -96,6 +97,10 @@ class SafetyExecutor(Executor):
 
     def execute(self, plan_context, execution_plan):
         config = _config_for(self.config, plan_context.dagster_run)
+        if getattr(config, "collection_only", False) and (
+            set(execution_plan.step_keys_to_execute) != set(execution_plan.step_dict_by_key)
+        ):
+            raise ValueError("partial execution of a collection graph is refused")
         delegate = self._delegate_for(config)
         envelope = _envelope(plan_context.dagster_run, config)
         if envelope is None:

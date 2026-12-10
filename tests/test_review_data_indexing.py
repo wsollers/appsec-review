@@ -465,6 +465,43 @@ def test_config_snapshot_consumers_resolve_operational_revision(tmp_path: Path) 
 
 
 
+def test_collection_completion_requires_a_matching_sealed_catalog(tmp_path: Path) -> None:
+    from appsec_review.config.collection import PUBLICATION_JOB
+    from appsec_review.jobs.artifacts import DATASET_AUDIT_REPORT, REVIEW_INDEX_MANIFEST
+    from appsec_review.reporting.collection import collection_result
+
+    root = tmp_path / "run"
+    instance = root / "jobs" / PUBLICATION_JOB / "default"
+    instance.mkdir(parents=True)
+    aid, attempt = next_attempt_dir(instance)
+    outputs = {}
+    for spec, filename, unit, field in (
+        (REVIEW_INDEX_MANIFEST, "index-manifest.json", "publish.inventory_index", "index_manifest"),
+        (DATASET_AUDIT_REPORT, "inventory.json", "audit.inventory", "artifact"),
+    ):
+        path = attempt / "out" / spec.name / filename
+        atomic_json(path, {"run_id": root.name, "target_snapshot": SNAPSHOT})
+        path.chmod(0o444)
+        outputs[unit] = {field: {"path": path.relative_to(root).as_posix(), "sha256": file_sha256(path)}}
+    outputs["audit.inventory"].update(audit_status="PASSED", row_count=2)
+    atomic_json(attempt / "result.json", {"outputs": outputs})
+    write_instance_status(attempt, run_id=root.name, job_id=PUBLICATION_JOB, instance="default", attempt_id=aid,
+                          terminal_status="COMPLETED_WITH_GAPS", source_fingerprint=SNAPSHOT,
+                          resolved_config_sha256="config", started_at="start", completed_at="end", duration_ms=1)
+    flip_current_symlink(instance, aid)
+    receipt = collection_result(root, aid, "config")
+    assert receipt["review_performed"] is False and receipt["inventory_rows"] == 2
+    assert receipt["catalog"] == outputs["publish.inventory_index"]["index_manifest"]
+    with pytest.raises(ValueError, match="no accepted catalog"):
+        collection_result(root, aid, "other")
+    catalog = root / receipt["catalog"]["path"]
+    catalog.chmod(0o644)
+    catalog.write_bytes(b"{}")
+    catalog.chmod(0o444)
+    with pytest.raises(ValueError, match="disagrees"):
+        collection_result(root, aid, "config")
+
+
 def test_inventory_audits_shard_producer_and_counts(tmp_path: Path) -> None:
     run_root = tmp_path / "run"
     shard_path = run_root / "jobs/job_target_catalog/default/attempt_0001/out/source_index/s.sqlite"

@@ -35,6 +35,7 @@ from .development import (
     DEVELOPMENT_PROFILES, JobDevelopment, parse_job_development, reject_development, split_profile_development,
 )
 from . import cppcheck
+from .collection import select_collection
 
 
 class ProcessingMode(str, Enum):
@@ -876,6 +877,7 @@ class AppConfig:
     # How the profile and overlay were chosen: the process environment, or a run's launch tags
     # (``appsec_review.config.run_selection``). Recorded in a run's configuration manifest; not hashed.
     selection_source: str = "environment"
+    collection_only: bool = False
     compiler_target: CompilerTarget = CompilerTarget.CLANG
     telemetry_report: TelemetryReportSettings = TelemetryReportSettings()
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
@@ -1317,7 +1319,7 @@ def _config_source(path: str | Path) -> Path:
 
 
 def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path | None = None,
-                profile: str | None = None, compiler_target: str | None = None,
+                profile: str | None = None, compiler_target: str | None = None, collection_only: bool = False,
                 host_pins: str | Path | HostPins | None = None,
                 _snapshot: Any | None = None) -> AppConfig:
     """Load the explicit (or repository default) configuration, a runtime profile and an optional capacity overlay.
@@ -1411,6 +1413,17 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         ("clang" if compiler_target is None else compiler_target) if _snapshot is None else
         _snapshot.manifest["selection"]["compiler_target"])
     resolved_document["compiler_target"] = selected_compiler.value
+    if "collection_only" in document:
+        raise ValueError("collection_only is a run launch selection, not a base configuration setting")
+    if _snapshot is not None:
+        collection_only = _snapshot.document.get("collection_only", False)
+    if type(collection_only) is not bool:
+        raise ValueError("collection_only must be a boolean")
+    if collection_only:
+        from .native_dagster import native_execution_requested
+        if native_execution_requested() or os.environ.get("APPSEC_REVIEW_SYSTEM"):
+            raise ValueError("offline collection requires a local checkout, not native execution or system acquisition")
+        resolved_document["collection_only"] = True
     review_policy = parse_review_policy(document.get("review_policy", {}))
     resolved_document["review_policy"] = review_policy.view()
     resolved_document["configuration_profile"] = profile_record
@@ -1438,6 +1451,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
 
     build_capture = _build_capture(document.get("build_capture"), field="build_capture")
     binary_decompilation = parse_binary_decompilation(document.get("binary_decompilation"), repository_root)
+    if collection_only and binary_decompilation.binaries:
+        raise ValueError("offline collection refuses external binary publications")
     target_acquisition = parse_target_acquisition(document.get("target_acquisition"), repository_root)
     banned_functions = parse_banned_functions(document.get("banned_functions"))
     reporting_value = document.get("reporting", {})
@@ -1941,6 +1956,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                 jobs[seeded_job_id] = replace(seeded_job, settings=MappingProxyType(resolve_seeded_settings(
                     seeded_job_id, seeded_job.settings, codeql_job.typed_settings.export_queries)))
     orchestration = document.get("orchestration", {})
+    if collection_only:
+        select_collection(jobs)
     if not isinstance(orchestration, dict):
         raise ValueError("[orchestration] must be a table")
     dagster_value = orchestration.get("dagster", {})
@@ -1995,6 +2012,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         target_acquisition=target_acquisition,
         banned_functions=banned_functions,
         review_policy=review_policy,
+        collection_only=collection_only,
         compiler_target=selected_compiler,
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,

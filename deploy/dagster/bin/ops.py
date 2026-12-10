@@ -44,6 +44,7 @@ ALL_SERVICES = SERVICES + OPTIONAL_SERVICES
 TERMINAL = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
 FAILED_FINAL = frozenset({"FAILURE", "CANCELED"})
 JOB_NAME = "wave1_review"
+COLLECTION_GRAPH = "wave1_collection"
 CONTAINER_TARGETS = "/opt/app/targets"
 CONTAINER_ACCEPTANCE = "/opt/app/test/acceptance"
 TARGET_VARIABLE = "APPSEC_REVIEW_TARGET"
@@ -837,14 +838,15 @@ def run_compiler_target(args: argparse.Namespace) -> str:
     return target
 
 
-def host_budget(profile: str, overlay: str):
+def host_budget(profile: str, overlay: str, *, collection_only: bool = False, compiler_target: str | None = None):
     """Resolve the run's configuration on the host (container overlay path mapped to test/acceptance)."""
     from appsec_review.config import load_config
 
     host_overlay = (str(ROOT / "test" / "acceptance" / overlay.removeprefix(CONTAINER_ACCEPTANCE + "/"))
                     if overlay else "")
     try:
-        return load_config(ROOT / "appsec-review.toml", profile=profile, overlay=host_overlay)
+        return load_config(ROOT / "appsec-review.toml", profile=profile, overlay=host_overlay,
+                           collection_only=collection_only, compiler_target=compiler_target)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise OpsError(f"cannot resolve the resource budget of profile {profile}, overlay {overlay or 'none'} "
                        f"to check it against active work: {error}", REFUSED) from error
@@ -904,6 +906,10 @@ def cmd_review_start(args: argparse.Namespace) -> int:
 
 
 def _review_start(args: argparse.Namespace) -> int:
+    collection_only = getattr(args, "collection_only", False)
+    graph_name = COLLECTION_GRAPH if collection_only else JOB_NAME
+    if collection_only and args.run_id:
+        raise OpsError("collection-only publication requires a fresh run", USAGE)
     parent_run_id = getattr(args, "parent_run_id", None)
     restart_jobs = getattr(args, "restart_from_job", None) or []
     if isinstance(restart_jobs, str):
@@ -932,8 +938,17 @@ def _review_start(args: argparse.Namespace) -> int:
             raise OpsError(f"--run-id {args.run_id!r} is not an application run id like 2026-10-21-0007", USAGE)
         if not (ROOT / "runs" / args.run_id).is_dir():
             raise OpsError(f"no application run runs/{args.run_id} to resume", NOT_FOUND)
+        manifest = ROOT / "runs" / args.run_id / "data/configuration/manifest.json"
+        if manifest.is_file() and json.loads(manifest.read_bytes()).get("selection", {}).get("collection_only"):
+            raise OpsError("a collection-only run cannot be resumed as a review; start a fresh run", REFUSED)
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
     compiler_target = run_compiler_target(args)
+    if collection_only:
+        from appsec_review.orchestration.topology import collection_dependencies
+        from appsec_review.runtime import active_job_ids
+        config = host_budget(profile, overlay, collection_only=True, compiler_target=compiler_target)
+        selected = collection_dependencies(set(active_job_ids(config, config.jobs)))
+        say(f"{graph_name}: {len(selected)} jobs; review not performed. " + ", ".join(selected))
     active = guard_active_runs(args.url, containers, args.force, "start another review")
     guard_resource_budget(active, code, profile, overlay)
     configuration = ROOT / "appsec-review.toml"
@@ -942,7 +957,8 @@ def _review_start(args: argparse.Namespace) -> int:
         try:
             document = review_run.effective_configuration(configuration)
             review_run.verify_build_profile_images(document)
-            codeql_warnings = review_run.verify_codeql_runtimes(document)
+            codeql_warnings = review_run.verify_codeql_runtimes(
+                json.loads(config.resolved_json) if collection_only else document)
         except (RuntimeError, ValueError, OSError) as error:
             raise OpsError(str(error), REFUSED) from error
         for line in codeql_warnings:
@@ -957,7 +973,7 @@ def _review_start(args: argparse.Namespace) -> int:
         profile=profile, overlay=overlay,
         recording=code.settings.get(RECORDING_VARIABLE, ""), image_id=code.image_id,
         project=project, url=args.url, application_run_id=args.run_id,
-        compiler_target=compiler_target)
+        compiler_target=compiler_target, collection_only=collection_only)
     reexecution = None
     if parent_run_id:
         import reexecute_run
@@ -1012,7 +1028,7 @@ def _review_start(args: argparse.Namespace) -> int:
         tags["appsec/safety_identity"] = execution_safety.identity(safety_policy)
         tags["dagster/max_retries"] = "0"
     command = ["exec", webserver.id, "dagster", "job", "launch", "-w",
-               "/opt/dagster/home/workspace.yaml", "-l", "appsec_review", "-j", JOB_NAME, "--run-id", dagster_run_id]
+               "/opt/dagster/home/workspace.yaml", "-l", "appsec_review", "-j", graph_name, "--run-id", dagster_run_id]
     command += ["--tags", json.dumps(tags, sort_keys=True)]
     if safety_policy is not None:
         command += ["--config-json", json.dumps(
@@ -1038,7 +1054,7 @@ def _review_start(args: argparse.Namespace) -> int:
         say(f"+ docker exec {code.id} python <guarded-parent-reexecution> {dagster_run_id}")
     else:
         say("+ docker " + shlex.join(command))
-    probe = not getattr(args, "no_probe", False)
+    probe = not collection_only and not getattr(args, "no_probe", False)
     if args.dry_run:
         if probe:
             say("model login: not probed in a dry run (the launch probes it first; --no-probe skips that)")
@@ -1048,7 +1064,7 @@ def _review_start(args: argparse.Namespace) -> int:
         # After every other guard, before any intent or Dagster call: an unanswered probe leaves nothing behind.
         require_model_login(containers, profile)
     else:
-        say("model login: not probed (--no-probe)")
+        say("model login: not probed (offline collection)" if collection_only else "model login: not probed (--no-probe)")
     if reexecution is not None:
         from appsec_review.storage import canonical_json
         from appsec_review.storage.shared import immutable_bytes
@@ -1111,6 +1127,8 @@ class Watch:
             lines.append(f"FINAL {run['status']} after {(end - origin) / 60:.1f} min, "
                          f"{len(self.seen)}/{self.total or '?'} jobs started "
                          f"(application run {tag_map(run).get('appsec/application_run_id', 'unallocated')})")
+            if run.get("pipelineName") == COLLECTION_GRAPH:
+                lines.append("Collection only; review not performed.")
         return lines
 
 
@@ -1561,6 +1579,8 @@ def build_parser() -> argparse.ArgumentParser:
         "A run whose review_policy.resources budget differs from an active run or a recorded resource lease is "
         "refused, even with --force, because the shared lease ledger would clamp both to the smaller budget.")
     add_review_options(review)
+    review.add_argument("--collection-only", action="store_true",
+                        help="launch the offline collection graph; finish at catalog publication without review")
     review.add_argument("--run-id", help="resume this existing application run (adds the appsec/application_run_id tag)")
     review.add_argument("--parent-run-id", help="terminal Dagster parent whose successful outputs are retained")
     review.add_argument("--restart-from-job", action="append",

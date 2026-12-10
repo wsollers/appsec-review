@@ -22,6 +22,7 @@ from typing import Any, Mapping
 
 from .loader import AppConfig, PROFILES, load_config
 from .compiler_target import COMPILER_TARGET_TAG, compiler_target
+from .collection import COLLECTION_GRAPH, COLLECTORS
 
 PROFILE_TAG = "appsec/profile"
 OVERLAY_TAG = "appsec/overlay"
@@ -82,10 +83,10 @@ class RunConfigurations:
 
     def __init__(self, base: AppConfig):
         self.base = base
-        self._cache: dict[tuple[str, str, str], AppConfig] = {}
+        self._cache: dict[tuple[str, str, str, bool], AppConfig] = {}
         self._lock = threading.Lock()
 
-    def for_tags(self, tags: Mapping[str, str]) -> AppConfig:
+    def for_tags(self, tags: Mapping[str, str], *, collection_only: bool = False) -> AppConfig:
         target = compiler_target(tags.get(COMPILER_TARGET_TAG, self.base.compiler_target.value))
         if target != self.base.compiler_target:
             from .native_dagster import native_execution_requested
@@ -93,17 +94,22 @@ class RunConfigurations:
                 raise ValueError("native execution pins one configuration and resource budget per operator "
                                  "contract; a per-run compiler target is refused")
         selection = requested_selection(self.base, tags)
-        if selection is None and target == self.base.compiler_target:
+        if selection is None and target == self.base.compiler_target and collection_only == self.base.collection_only:
             return self.base
         profile, overlay = selection or (self.base.profile, _base_overlay(self.base))
-        key = (profile, str(overlay) if overlay is not None else "", target.value)
+        key = (profile, str(overlay) if overlay is not None else "", target.value, collection_only)
         with self._lock:
             cached = self._cache.get(key)
         if cached is not None:
             return cached
         resolved = replace(load_config(self.base.source_path, profile=profile, overlay=key[1],
-                                       compiler_target=target.value),
+                                       compiler_target=target.value, collection_only=collection_only),
                            selection_source=SELECTION_SOURCE)
+        if collection_only:
+            from appsec_review.runtime.selection import active_job_ids
+            available = COLLECTORS & self.base.jobs.keys()
+            if set(active_job_ids(self.base, available)) != set(active_job_ids(resolved, available)):
+                raise ValueError("profile changes the collector set of the deployed collection graph")
         with self._lock:
             if len(self._cache) >= _CACHE_LIMIT:
                 self._cache.pop(next(iter(self._cache)))
@@ -111,7 +117,10 @@ class RunConfigurations:
         return resolved
 
     def for_run(self, run: Any) -> AppConfig:
-        return self.for_tags(dict(getattr(run, "tags", None) or {}))
+        collection = getattr(run, "job_name", None) == COLLECTION_GRAPH
+        if collection and (getattr(run, "parent_run_id", None) or getattr(run, "op_selection", None)):
+            raise ValueError("collection requires a fresh, complete graph; subsets and re-execution are refused")
+        return self.for_tags(dict(getattr(run, "tags", None) or {}), collection_only=collection)
 
 
 def configurations(config: AppConfig | RunConfigurations) -> RunConfigurations:

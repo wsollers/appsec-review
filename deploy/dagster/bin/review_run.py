@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
 from appsec_review.storage import atomic_json, bounded_file_lock
+from appsec_review.config.collection import COLLECTION_GRAPH
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -80,7 +81,8 @@ def write_submission(root: Path, record: dict) -> None:
 
 def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
                         recording: str, image_id: str, project: str, url: str,
-                        application_run_id: str | None, compiler_target: str = "clang") -> dict:
+                        application_run_id: str | None, compiler_target: str = "clang",
+                        collection_only: bool = False) -> dict:
     if compiler_target not in ("clang", "msvc"):
         raise ValueError("compiler_target must be clang or msvc")
     def git_identity(path: Path, *, target_checkout: bool = False) -> str:
@@ -128,6 +130,7 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
             "profile_sha256": digest(profile_path) if profile != "dev" else None,
             "overlay_sha256": digest(overlay_path) if overlay_path else None,
             "overlay": overlay, "recording": recording, "compiler_target": compiler_target,
+            **({"collection_only": True} if collection_only else {}),
         },
     }
 
@@ -169,7 +172,8 @@ def reconcile_submission(run_id: str, url: str) -> None:
             raise ValueError("reconciliation requires the occupied submission's exact UUID and endpoint")
         run = get_run(url, run_id)
         tags = {item["key"]: item["value"] for item in run.get("tags", [])}
-        if (run.get("runId") != run_id or run.get("pipelineName") != "wave1_review"
+        expected_job = COLLECTION_GRAPH if record["identity"]["configuration"].get("collection_only") else "wave1_review"
+        if (run.get("runId") != run_id or run.get("pipelineName") != expected_job
                 or run.get("status") not in TERMINAL
                 or tags.get("appsec/submission_identity") != record["identity_sha256"]):
             raise ValueError("submission is not a confirmed terminal run with matching identity; intent retained")
@@ -279,6 +283,8 @@ def show_run(run: dict) -> None:
     print(f"dagster_run_id={run['runId']} application_run_id="
           f"{tags.get('appsec/application_run_id', 'unallocated')} "
           f"status={run['status']} active_steps={','.join(active[:5]) or '-'}", flush=True)
+    if run.get("pipelineName") == COLLECTION_GRAPH:
+        print("Collection only; review not performed.", flush=True)
     if run["status"] in {"FAILURE", "CANCELED"}:
         path = ROOT / "runs" / "metadata" / "dagster-error-state" / f"{run['runId']}.log"
         if path.is_file():
@@ -290,11 +296,12 @@ def show_run(run: dict) -> None:
 
 
 def submit(run_id: str, url: str, *,
-           stop_on_first_error: bool = False, no_probe: bool = False) -> None:
+           stop_on_first_error: bool = False, no_probe: bool = False, collection_only: bool = False) -> None:
     import ops
 
     args = ops.build_parser().parse_args(["review-start", "--url", url, "--id-wait", "0"])
     args.dagster_run_id = run_id
+    args.collection_only = collection_only
     args.stop_on_first_error = stop_on_first_error
     args.no_probe = no_probe  # default: the same model login probe review-start runs before the intent
     ops.cmd_review_start(args)
@@ -309,6 +316,7 @@ def main() -> int:
                         "<APPSEC_DAGSTER_WEB_PORT, default 3000>/graphql)")
     parser.add_argument("--interval-seconds", type=int, default=30)
     parser.add_argument("--stop-on-first-error", action="store_true")
+    parser.add_argument("--collection-only", action="store_true", help="submit the offline collection graph")
     parser.add_argument("--no-probe", action="store_true",
                         help="submit only: skip the model login probe that runs before the submission is recorded")
     args = parser.parse_args()
@@ -327,7 +335,8 @@ def main() -> int:
             if args.action == "reconcile":
                 reconcile_submission(run_id, args.url)
                 return 0
-            submit(run_id, args.url, stop_on_first_error=args.stop_on_first_error, no_probe=args.no_probe)
+            submit(run_id, args.url, stop_on_first_error=args.stop_on_first_error, no_probe=args.no_probe,
+                   collection_only=args.collection_only)
         except ops.OpsError as error:
             print(f"error: {error}", file=sys.stderr, flush=True)
             return error.code
@@ -336,8 +345,8 @@ def main() -> int:
             return 1
     while True:
         run = get_run(args.url, run_id)
-        if run["pipelineName"] != "wave1_review":
-            raise RuntimeError(f"run {run_id} is not wave1_review")
+        if run["pipelineName"] not in {"wave1_review", COLLECTION_GRAPH}:
+            raise RuntimeError(f"run {run_id} is not a review or collection graph")
         show_run(run)
         if args.action != "watch" or run["status"] in TERMINAL:
             return 0 if run["status"] not in {"FAILURE", "CANCELED"} else 1

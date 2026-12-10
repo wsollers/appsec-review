@@ -620,6 +620,40 @@ def build_job(*, providers: Providers = registry_providers,
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
                     for job_id, values in consumes.items() if job_id in active}
         handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in job_ids if job_id != JOB_ID}
+        collection = {}
+        if resolved_doc.get("collection_only") is True:
+            from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
+            if set(handoffs) != set(resolved_jobs) - disabled - {JOB_ID}:
+                raise ValueError("collection inventory does not cover the frozen producer set")
+            for job_id in handoffs:
+                instances = completed_instances(run_root, job_id)
+                default = next((status for inst, _, status in instances if inst == "default"), None)
+                if default is None:
+                    raise ValueError(f"collection has no accepted publication for {job_id}")
+                receipts = []
+                total_gaps = 0
+                expected_target = (unit.job.source_fingerprint if jobs_map[job_id].target_access is TargetAccess.CHECKOUT
+                                   else "none")
+                for instance, attempt, status in instances:
+                    if (status["run_id"], status["job_id"], status["instance"], status["attempt_id"],
+                        status["resolved_config_sha256"], status["source_fingerprint"]) != (
+                            unit.job.run_id, job_id, instance, default["attempt_id"], config_sha, expected_target
+                        ) or attempt.name != default["attempt_id"]:
+                        raise ValueError(f"collection input identity mismatch: {job_id}/{instance}")
+                    gaps = attempt / "gaps.jsonl"
+                    if gaps.is_symlink() or (attempt / "status.json").is_symlink():
+                        raise ValueError(f"collection input is not an attempt-owned file: {job_id}/{instance}")
+                    count = sum(1 for _ in iter_instance_gaps(attempt))
+                    if instance != "default" and count != status["gap_count"]:
+                        raise ValueError(f"collection gap stream disagrees with status: {job_id}/{instance}")
+                    total_gaps += count
+                    receipts.append({"instance": instance, "attempt_id": attempt.name,
+                                     "status": _artifact(run_root, attempt / "status.json"),
+                                     "gap_count": count,
+                                     "gaps": _artifact(run_root, gaps) if gaps.is_file() else None})
+                if default["gap_count"] != total_gaps:
+                    raise ValueError(f"collection gap streams disagree with job total: {job_id}")
+                collection[job_id] = receipts
         accepted, restored, conflicts = reconcile_shards(run_root, manifest["indexes"], handoffs)
         for shard in restored:
             candidate = (run_root / str(shard["relative_path"])).resolve()
@@ -647,6 +681,8 @@ def build_job(*, providers: Providers = registry_providers,
             "shards": accepted, "restored_shards": restored, "shard_conflicts": conflicts,
             "registry_jobs": list(job_ids), "registry_configuration_mismatch": mismatch, "job_steps": job_steps,
             "registered_jobs": list(registered_jobs),
+            **({"collection": {"review_performed": False, "resolved_config_sha256": config_sha,
+                               "producers": collection}} if collection else {}),
             "dispatch_classes": {name: jobs_map[name].dispatch.value for name in registered_jobs
                                  if name in jobs_map},
             "file_job_steps": file_job_steps,
@@ -903,6 +939,8 @@ def build_job(*, providers: Providers = registry_providers,
                 violations.append({"code": "undeclared_job", "job_id": job_id, "subject": job_id,
                                    "detail": "registered job declares no artifacts"})
         inventory["audit"]["status"] = "FAILED" if violations else "PASSED"
+        if "collection" in document:
+            inventory["collection"] = document["collection"]
         path = unit.job.output_file(DATASET_AUDIT_REPORT, "inventory.json")
         atomic_json(path, inventory)
         unit.job.events.write("DATASET_AUDIT_COMPLETED", status=inventory["audit"]["status"],

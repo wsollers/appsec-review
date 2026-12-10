@@ -19,10 +19,12 @@ from dagster import (
 )
 
 from appsec_review.config import AppConfig, load_config
+from appsec_review.config.collection import COLLECTION_GRAPH, PUBLICATION_JOB, REQUIRED, check_collection_binding
 from appsec_review.config.native_dagster import reject_uncommissioned_native_execution
 from appsec_review.config.run_selection import RunConfigurations, configurations
 from appsec_review.observability import PipelineLog, write_run_metrics
 from appsec_review.orchestration.topology import (
+    collection_dependencies,
     enabled_wave1_dependencies,
     gate_dependencies,
     gate_ids,
@@ -280,6 +282,8 @@ def _build_dagster_graph(
                 if selected.job_id == "job_build_iteration" and not iteration_request:
                     raise ValueError("internal build iteration requires an immutable request tag")
                 run_id = upstream.get("run_id") or tags.get("appsec/application_run_id")
+                if run_cfg.collection_only and (force_from or (run_id and not upstream.get("run_id"))):
+                    raise ValueError("collection requires a fresh run; re-execution is refused")
                 monitor_jobs, partial_jobs = _monitor_job_selection(
                     context.job_def,
                     context.dagster_run.step_keys_to_execute,
@@ -291,6 +295,7 @@ def _build_dagster_graph(
                     run_root = RunStore(run_cfg.runtime.runs_dir).resolve(str(run_id))
                     if force_from == selected.job_id:
                         with FileLock(run_root / "data" / "resume.lock"):
+                            check_collection_binding(run_root, run_cfg.collection_only, run_cfg.resolved_sha256)
                             prepare_topological_restart(run_root, force_from, dependencies_by_job)
                     try:
                         from appsec_review.observability.monitor_inputs import record_graph_selection
@@ -514,6 +519,12 @@ def _build_dagster_graph(
         started = min(datetime.fromisoformat(value["graph_started_at"]) for value in values)
         run_root = run_cfg.runtime.runs_dir / run_id
         log = PipelineLog(run_root)
+        extra = {}
+        if run_cfg.collection_only:
+            from appsec_review.reporting.collection import collection_result
+            extra["collection"] = collection_result(
+                run_root, completed_attempts[PUBLICATION_JOB], run_cfg.resolved_sha256)
+            context.add_output_metadata(extra["collection"])
         if len(jobs) > 1:
             from appsec_review.container_runtime.derived_images import cleanup_run_derived_images
             from appsec_review.jobs.build_iterations import finish_build_workspaces
@@ -543,7 +554,7 @@ def _build_dagster_graph(
             run_id=run_id,
             trigger=trigger,
             orchestrator="dagster",
-            details={"dagster_run_id": context.run_id, "completion_status": completion},
+            details={"dagster_run_id": context.run_id, "completion_status": completion, **extra},
         )
         atomic_json(
             run_root / "data" / "orchestration" / "dagster" / f"{context.run_id}.json",
@@ -555,6 +566,7 @@ def _build_dagster_graph(
                 "orchestrator": {"system": "dagster", "run_id": context.run_id},
                 "decisions": ordered_decisions,
                 "attempts": completed_attempts,
+                **extra,
             },
         )
         write_run_metrics(run_root)
@@ -577,6 +589,7 @@ def _build_dagster_graph(
             "completion_status": completion,
             "graph_started_at": started.isoformat(),
             "resume_decisions": ordered_decisions,
+            **extra,
         }
 
     @graph(name=name)
@@ -674,9 +687,17 @@ def build_definitions(
             job_dependencies=wave_dependencies,
         )
         jobs.append(wave_job)
+        collection_job = None
+        if REQUIRED <= registered:
+            selected = collection_dependencies(registered)
+            collection_job = _build_dagster_graph(
+                COLLECTION_GRAPH, tuple(registry.build(job_id) for job_id in selected), config,
+                runner_factory, node_namespace="collection", job_dependencies=selected)
+            jobs.append(collection_job)
         error_job, error_sensors = build_error_state_definitions(
             wave_job,
             config.runtime.runs_dir,
+            collection_job=collection_job,
             telemetry_report=config.telemetry_report,
             repository_root=config.runtime.repository_root,
         )
