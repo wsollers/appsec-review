@@ -161,8 +161,11 @@ def _retrieval_log(core):
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
-@pytest.mark.parametrize("blocked", ["shard_lock", "validation_lock", "file_checks", "digest"])
-def test_inventory_threshold_persists_while_reader_is_blocked(tmp_path, monkeypatch, blocked):
+@pytest.mark.parametrize(("blocked", "profiled"), [
+    ("shard_lock", False), ("validation_lock", False), ("file_checks", False), ("digest", False),
+    ("validation_lock", True),
+])
+def test_inventory_threshold_persists_while_reader_is_blocked(tmp_path, monkeypatch, blocked, profiled):
     from contextlib import nullcontext
     from contextvars import copy_context
     from appsec_review.observability import inventory as recorder
@@ -170,6 +173,9 @@ def test_inventory_threshold_persists_while_reader_is_blocked(tmp_path, monkeypa
 
     runs, _ = _fixture(tmp_path)
     core = RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(timeout_ms=9000))
+    watch = recorder._Watch()
+    watch.sequence = 0 if profiled else 1
+    monkeypatch.setattr(recorder, "_WATCH", watch)
     indexes = ("analysis", "source") if blocked == "shard_lock" else ("source",)
     # Exercise the real five-second timer once. The other cases exercise the same timer at 100ms.
     if blocked != "shard_lock":
@@ -206,32 +212,44 @@ def test_inventory_threshold_persists_while_reader_is_blocked(tmp_path, monkeypa
                 assert ready.wait(7) and not result.done()
                 [pending] = [r["details"] for r in _retrieval_log(core) if r["event_type"] == "RETRIEVAL_INVENTORY_SLOW"]
                 assert pending["current_phase"] == blocked
-                assert pending["thread_cpu_lower_bound"] and pending["shards_completed"] == len(indexes) - 1
+                assert pending["shards_completed"] == len(indexes) - 1
                 assert pending["shards_expected"] == len(indexes)
-                assert pending["phases"][blocked]["wall_ns"] >= 0.8 * recorder._SLOW_NS
                 assert pending["active_inventories_process"] >= 1
+                if profiled:
+                    assert pending["phase_timing"] == "exclusive" and pending["thread_cpu_lower_bound"]
+                    assert pending["phases"][blocked]["wall_ns"] >= 0.8 * recorder._SLOW_NS
+                else:
+                    assert pending["phase_timing"] == "not_measured" and pending["phases"] is None
+                    assert pending["thread_cpu_ns"] is None and pending["thread_cpu_lower_bound"] is None
             finally:
                 release.set()
         assert result.result()["source"][0]["entity_count"] == 1
     [done] = [r["details"] for r in _retrieval_log(core) if r["event_type"] == "RETRIEVAL_QUERY"]
     sample = done["inventory_timing"]
     assert done["inventory_request_id"] == pending["inventory_request_id"] == sample["inventory_request_id"]
-    assert sample["reason"] == "slow" and not sample["thread_cpu_lower_bound"]
+    assert sample["reason"] == "slow" and sample["thread_cpu_lower_bound"] is False
     assert sample["shards_completed"] == sample["shards_expected"] == len(indexes)
-    if blocked == "shard_lock":
-        assert sample["phases"]["shard_lock"]["thread_cpu_ns"] < sample["phases"]["shard_lock"]["wall_ns"] / 2
-    assert sample["wall_ns"] == sum(p["wall_ns"] for p in sample["phases"].values())
-    assert sample["thread_cpu_ns"] == sum(p["thread_cpu_ns"] for p in sample["phases"].values())
+    assert sample["wall_ns"] >= recorder._SLOW_NS and sample["thread_cpu_ns"] > 0
+    if profiled:
+        assert sample["wall_ns"] == sum(p["wall_ns"] for p in sample["phases"].values())
+        assert sample["thread_cpu_ns"] == sum(p["thread_cpu_ns"] for p in sample["phases"].values())
+    else:
+        assert sample["phase_timing"] == "not_measured" and sample["phases"] is None
     assert "auth.c" not in json.dumps(sample) and str(tmp_path) not in json.dumps(sample)
 
 
 @pytest.mark.parametrize("failure", ["timeout", "integrity"])
-def test_inventory_failure_reference_reaches_job_status(tmp_path, failure):
+def test_inventory_failure_reference_reaches_job_status(tmp_path, monkeypatch, failure):
     from datetime import datetime, timezone
     from appsec_review.config import load_config
+    from appsec_review.observability import inventory as recorder
     from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
     from appsec_review.runtime import Job, JobRunner, Unit
     from tests.test_job_runtime import write_config
+
+    watch = recorder._Watch()
+    watch.sequence = 1  # Even unprofiled failures below the watch threshold need a terminal diagnostic.
+    monkeypatch.setattr(recorder, "_WATCH", watch)
 
     # The handler publishes only inert fixture indexes in its own application run.
     def fail(_unit):
@@ -263,7 +281,9 @@ def test_inventory_failure_reference_reaches_job_status(tmp_path, failure):
     events = [json.loads(l) for l in (root / "data/logs/pipeline.jsonl").read_text().splitlines()]
     [audit] = [r["details"] for r in events if r["event_type"] == "RETRIEVAL_QUERY"]
     assert audit["status"] == ("timeout" if failure == "timeout" else "error")
-    assert audit["inventory_timing"]["reason"] == "failure"
+    timing = audit["inventory_timing"]
+    assert timing["reason"] == "failure" and timing["phase_timing"] == "not_measured"
+    assert timing["phases"] is None and timing["thread_cpu_ns"] > 0
     for event in ("TASK_FAILED", "JOB_FAILED"):
         rows = [r["details"] for r in events if r["event_type"] == event]
         assert rows and all(row["inventory_request_id"] == audit["inventory_request_id"] for row in rows)
@@ -272,6 +292,7 @@ def test_inventory_failure_reference_reaches_job_status(tmp_path, failure):
 
 
 def test_inventory_diagnostics_do_not_log_per_shard_or_sample_every_healthy_call(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from appsec_review.observability import inventory as recorder
 
     monkeypatch.setattr(recorder, "_WATCH", recorder._Watch())
@@ -287,12 +308,31 @@ def test_inventory_diagnostics_do_not_log_per_shard_or_sample_every_healthy_call
         return open_path(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", no_psi)
-    results = [core.dataset_inventory(("analysis", "observations")) for _ in range(3)]
+    # Count only recorder clocks on the caller, not retrieval deadlines, the sampler, or pipeline logging.
+    clock_reads = []
+    clock = recorder.time
+    caller = threading.get_ident()
+
+    def counted_clock(name):
+        def read():
+            if threading.get_ident() == caller:
+                clock_reads.append(name)
+            return getattr(clock, name)()
+        return read
+
+    monkeypatch.setattr(recorder, "time", SimpleNamespace(
+        monotonic_ns=counted_clock("monotonic_ns"), thread_time_ns=counted_clock("thread_time_ns")))
+    results = [core.dataset_inventory(("analysis", "observations"))]
+    assert clock_reads.count("thread_time_ns") > 5
+    for _ in range(2):
+        clock_reads.clear()
+        results.append(core.dataset_inventory(("analysis", "observations")))
+        assert clock_reads.count("monotonic_ns") <= 2 and clock_reads.count("thread_time_ns") <= 2
     assert results[0] == results[1] == results[2]
     audits = [r["details"] for r in _retrieval_log(core)]
     assert len(audits) == len({row["inventory_request_id"] for row in audits}) == 3
     [sample] = [row["inventory_timing"] for row in audits if "inventory_timing" in row]
-    assert sample["reason"] == "healthy" and sample["shards_completed"] == 5
+    assert sample["reason"] == "healthy" and sample["shards_completed"] == 5 and sample["phase_timing"] == "exclusive"
     assert sample["host_psi_some_avg10_pct"] is None and sorted(pressure_reads) == ["cpu", "io", "memory"]
     assert sample["phases"]["sqlite"]["wall_ns"] > 0 and sample["phases"]["assembly"]["wall_ns"] > 0
     assert not recorder._WATCH.pending and recorder._WATCH.active == 0

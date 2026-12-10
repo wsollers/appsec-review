@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 import logging
 import os
@@ -47,15 +47,17 @@ class InventoryCall:
         self.completed = 0
         self.lock = threading.Lock()
         self.started = self.wall = time.monotonic_ns()
-        self.cpu = time.thread_time_ns()
+        self.started_cpu = self.cpu = time.thread_time_ns()
         self.phase = "unaccounted"
+        self.labels = ["unaccounted"]
         self.failure_phase = None
-        self.totals = {name: [0, 0] for name in _PHASES}
+        self.totals: dict[str, list[int]] | None = None
         self.finished = False
         self.watch = "registered"
         self.active_at_entry = 0
 
     def switch(self, name: str) -> str:
+        assert self.totals is not None
         with self.lock:
             wall, cpu = time.monotonic_ns(), time.thread_time_ns()
             old = self.phase
@@ -76,10 +78,6 @@ class InventoryCall:
         finally:
             self.switch(previous)
 
-    def shard_done(self) -> None:
-        with self.lock:
-            self.completed += 1
-
     def snapshot(self, reason: str, active: int) -> dict[str, Any] | None:
         with self.lock:
             if self.finished:
@@ -87,20 +85,29 @@ class InventoryCall:
             terminal = reason != "in_flight"
             self.finished = terminal
             now = time.monotonic_ns()
-            phases = {name: list(pair) for name, pair in self.totals.items()}
-            phases[self.phase][0] += now - self.wall
-            if terminal:
-                phases[self.phase][1] += time.thread_time_ns() - self.cpu
-            completed, phase = self.completed, self.phase
-        return {"schema": "appsec-review/inventory-timing/1", "reason": reason,
+            end_cpu = time.thread_time_ns() if terminal else None
+            cpu_ns = end_cpu - self.started_cpu if end_cpu is not None else None
+            phase, completed = self.labels[-1], self.completed
+            phases = None
+            if self.totals is not None:
+                phase = self.phase
+                phases = {name: {"wall_ns": wall, "thread_cpu_ns": cpu}
+                          for name, (wall, cpu) in self.totals.items()}
+                phases[phase]["wall_ns"] += now - self.wall
+                if end_cpu is None:
+                    cpu_ns = self.cpu - self.started_cpu
+                else:
+                    phases[phase]["thread_cpu_ns"] += end_cpu - self.cpu
+        return {"schema": "appsec-review/inventory-timing/2", "reason": reason,
                 "inventory_request_id": self.id, "active_inventories_process": active,
                 "active_inventories_at_entry": self.active_at_entry,
                 "shards_completed": completed, "shards_expected": self.total,
                 "current_phase": phase, "watch": self.watch, "wall_ns": now - self.started,
                 **({"failure_phase": self.failure_phase or "unaccounted"} if reason == "failure" else {}),
-                "thread_cpu_ns": sum(pair[1] for pair in phases.values()),
-                "thread_cpu_lower_bound": not terminal,
-                "phases": {k: {"wall_ns": w, "thread_cpu_ns": c} for k, (w, c) in phases.items()},
+                "thread_cpu_ns": cpu_ns,
+                "thread_cpu_lower_bound": not terminal if cpu_ns is not None else None,
+                "phase_timing": "exclusive" if phases is not None else "not_measured",
+                "phases": phases,
                 "host_psi_some_avg10_pct": _pressure()}
 
 
@@ -118,6 +125,8 @@ class _Watch:
             call.active_at_entry = self.active
             healthy_sample = self.sequence % _HEALTHY_STRIDE == 0
             self.sequence += 1
+            if healthy_sample:
+                call.totals = {name: [0, 0] for name in _PHASES}
             if len(self.pending) >= _CAPACITY:
                 call.watch = "capacity"
             else:
@@ -200,25 +209,57 @@ def inventory_call(total: int, emit: Callable[[dict[str, Any]], None]) -> Iterat
             audit["inventory_timing"] = call.snapshot("failure" if failed else "slow" if slow else "healthy", active)
 
 
+class _PhaseLabel:
+    """Reusable scope for non-profiled calls: only the caller mutates its own phase stack."""
+    __slots__ = ("name",)
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __enter__(self):
+        call = _CURRENT.get()
+        assert call is not None
+        call.labels.append(self.name)
+
+    def __exit__(self, exc_type, exc, tb):
+        call = _CURRENT.get()
+        assert call is not None
+        if exc_type is not None and call.failure_phase is None:
+            call.failure_phase = self.name
+        call.labels.pop()
+
+
+_LABELS = {name: _PhaseLabel(name) for name in _PHASES}
+
+
 def phase(name: str):
     call = _CURRENT.get()
-    return call.during(name) if call is not None and call.phase != name else _NO_PHASE
+    if call is None:
+        return _NO_PHASE
+    if call.totals is None:
+        return _LABELS[name] if call.labels[-1] != name else _NO_PHASE
+    return call.during(name) if call.phase != name else _NO_PHASE
 
 
 def shard_done() -> None:
     call = _CURRENT.get()
     if call is not None:
-        call.shard_done()
+        call.completed += 1
 
 
 def validation_lock(lock):
-    call = _CURRENT.get()
-    return _timed_acquisition(call, lock) if call is not None else lock
+    return lock if _CURRENT.get() is None else _ObservedLock(lock)
 
 
-@contextmanager
-def _timed_acquisition(call, lock):
-    with ExitStack() as stack:
-        with call.during("validation_lock"):
-            stack.enter_context(lock)
-        yield
+class _ObservedLock:
+    __slots__ = ("lock",)
+
+    def __init__(self, lock):
+        self.lock = lock
+
+    def __enter__(self):
+        with phase("validation_lock"):
+            return self.lock.__enter__()
+
+    def __exit__(self, exc_type, exc, tb):
+        return self.lock.__exit__(exc_type, exc, tb)

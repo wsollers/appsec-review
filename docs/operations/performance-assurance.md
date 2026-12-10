@@ -68,15 +68,22 @@ pending calls with one thread. Saturation, scheduling or a blocked log sink can 
 snapshot; absence is not evidence that the call was fast. At completion, all failures and slow
 calls carry `details.inventory_timing` on the existing retrieval audit. Healthy calls carry it
 only when their entry number in the process is 1, 129, 257, and so on (all inventories count).
-To inspect waits below 5 seconds, select `inventory_timing.reason == "healthy"` and compare
-`inventory_timing.phases.<phase>.wall_ns` with `.thread_cpu_ns`. This is systematic sampling,
-not a p95 estimator; a short warm batch may contain no healthy sample. There is no event or
-pressure sample per shard.
+There is no event or pressure sample per shard.
 
-Phase totals are **exclusive**, in nanoseconds: acquisition of the shard and validation locks,
-file/path checks, digest, SQLite work, result assembly, mixed selected-view validation, and
-unaccounted work. Wall time is monotonic. Live thread CPU is a lower bound through the last
-phase transition; terminal CPU is measured on the calling thread. `shards_completed` counts
+In `appsec-review/inventory-timing/2`, only those numbered calls read clocks at each phase
+boundary (`phase_timing: "exclusive"`). To inspect a wait below 5 seconds, compare
+`inventory_timing.phases.<phase>.wall_ns` with `.thread_cpu_ns` in a sampled terminal record.
+These are exclusive measured totals for shard- and validation-lock acquisition, file/path
+checks, digest, SQLite, assembly, mixed selected-view validation and unaccounted work. During
+the call, CPU is a lower bound through its last phase transition. This systematic sample is
+not a p95 estimator; a short warm batch may contain no profiled call.
+
+Other calls update only a phase label and shard count as work progresses. An in-flight
+`current_phase` is one observation at the threshold, **not** time spent in that phase.
+`phase_timing: "not_measured"` with `phases: null` means no breakdown, not zero work.
+Their live `thread_cpu_ns` and `thread_cpu_lower_bound` are also null. On either kind of
+call, `wall_ns` is measured elapsed time and terminal `thread_cpu_ns` is measured on the
+caller. Neither is extrapolated from the sample. `shards_completed` counts
 finished reads, not hits or findings. `active_inventories_at_entry` and `active_inventories_process`
 include this call, at entry and when sampled respectively; neither is peak or host-wide concurrency.
 Linux PSI `some` 10-second averages describe the host, not the cause of an individual wait.
@@ -84,9 +91,11 @@ Missing pressure values are unavailable. SQLite time includes its I/O; selected-
 and SQL validation not individually timed remain mixed. Instrumentation excludes core creation,
 the final audit write and work before entering the inventory recorder.
 
-For an on/off wall-time comparison, use the recorder commit and its direct parent in separate
-processes with the same fixture, concurrency, limits and cache state. Compare external elapsed
-times across repeated trials. This recorder changes neither deadline policy nor cache admission.
+For an on/off wall-time comparison, use the commit under test and the **recorder-free**
+revision `f0352828a` in separate processes with the same fixture, concurrency, limits and
+cache state. `d7d78ffa6` is recorder v1 (all calls timed every phase), not OFF. Compare
+external elapsed times across repeated trials. The recorder changes neither deadline policy
+nor cache admission.
 
 ## Streaming project discovery
 
