@@ -9,7 +9,7 @@ FINAL_REPORT_SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
     "final-publication-gate.schema.json": "14b45f53dbde7265573137bbe1b458e167f9e298953c67a4510475e9241af252",
     "final-report-pdf-receipt.schema.json": "e7251e7025f9effd79a7390a1ae6119bd101eaf69d91c31d9b3f1ef57199134a",
     "final-report-v3.schema.json": "29b90fff016a61b890c4040438810d6f09a4f8c10036825857b390370d21f261",
-    "final-report-v4.schema.json": "63b5f14999ef85f46737200e49b46f4a58176de604ada0b543c2620f77e4a8bf",
+    "final-report-v4.schema.json": "5c899d6072e27f314eea36102b462f8846ae7f156a96e73f7c7c68e012ddd1a0",
     "final-report.schema.json": "1b1bf3fcc75285dec35691899fe37134005c37698833a5786f559250f12331a2",
     "sarif-export-result.schema.json": "19dbe1a8cef8df87592cec91898d31c61fc9d38817dab59c3ecde0f1c81ac7ae",
     "security-radar-tracker-v2.schema.json": "b5540a3c172c752ce9168e736815dfea5c38c87516a89795a11a7b5d7f1f7271",

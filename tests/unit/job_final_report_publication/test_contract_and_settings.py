@@ -167,3 +167,18 @@ def test_contract_datasets_registry_topology_and_input_validator_parity() -> Non
 
     direct = build_job(repository_root=ROOT)
     assert direct.job_id == JOB_ID
+
+
+def test_schema_digests_and_profile_enum_match_repository_contracts() -> None:
+    import hashlib
+    import json
+    from appsec_review.config.loader import PROFILES
+    from appsec_review.jobs.job_final_report_publication.contracts import FINAL_REPORT_SCHEMA_SHA256
+
+    schema_dir = ROOT / "docs" / "schemas" / "final-report"
+    on_disk = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(schema_dir.glob("*.schema.json"))}
+    assert dict(FINAL_REPORT_SCHEMA_SHA256) == on_disk
+
+    v4 = json.loads((schema_dir / "final-report-v4.schema.json").read_text(encoding="utf-8"))
+    enum_profiles = set(v4["properties"]["provenance"]["properties"]["configuration_profile"]["properties"]["name"]["enum"])
+    assert set(PROFILES).issubset(enum_profiles)
