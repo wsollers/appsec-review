@@ -1,16 +1,21 @@
 """Bounded projections of admitted state, never a new source of retrieval authority."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import PurePosixPath
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from appsec_review.storage import canonical_json
 from .fragments import GuidanceError
+
+if TYPE_CHECKING:
+    from appsec_review.review.capability import CellCapability
+
+GrantPopulationLookup = Callable[[Any, "CellCapability"], Mapping[str, Any]]
 
 CARD_SCHEMA = "appsec-review/capability-artifact-card/1"
 REVIEWER_DIRECTORY = "appsec-review/reported-issue-evidence-directory/1"
@@ -336,13 +341,17 @@ def review_query_sources(tools: Sequence[str], population: Mapping[str, Any]) ->
 
 
 def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admission",
-                     reviewer_directory: bool = False) -> dict[str, Any]:
+                     reviewer_directory: bool = False, grant_population: GrantPopulationLookup | None = None
+                     ) -> dict[str, Any]:
     capability.verify()
     if core.manifest_sha256 != capability.manifest_sha256:
         raise GuidanceError("card manifest differs from the issued capability")
     if reviewer_directory and (capability.scanner_blind or capability.role not in {r for r, _ in REPORTED_ISSUE_TASKS}):
         raise GuidanceError("reported-issue directory is not available to this capability")
-    population = review_population(core, capability.indexes, job_id=job_id, index_families=reviewer_directory)
+    if reviewer_directory and grant_population is not None:
+        population = grant_population(core, capability)
+    else:
+        population = review_population(core, capability.indexes, job_id=job_id, index_families=reviewer_directory)
     # This is an attribution lookup, not the availability decision. A miss cannot certify
     # the absence of a dataset. Retain each checked response's own qualification in the hash.
     seeds = sorted(capability.entities)[:MAX_ITEMS]

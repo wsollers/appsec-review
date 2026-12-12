@@ -30,7 +30,7 @@ import time
 import traceback
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY
+from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
 from appsec_review.inference.errors import (
     ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
@@ -238,6 +238,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
              max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
+             grant_population: GrantPopulationLookup | None = None,
              execution_context: CallContext | None = None,
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
@@ -268,6 +269,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             attempt.previous_receipt = {"attempt": attempts[-1].number, "sha256": file_sha256(paths[-1])}
         try:
             attempt = _run_attempt(spec, cell_id, number, infer=infer, core=core, capability=capability,
+                                   grant_population=grant_population,
                                    validate_final=validate_final, repair_errors=repair, attempt=attempt,
                                    execution=execution, retry_index=retry_index,
                                    retry_reason=(failure_category(attempts[-1].retry_error).value
@@ -481,6 +483,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  capability: CellCapability, validate_final: ValidateFinal,
                  repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
                  retry_reason: str | None = None, attempt: _Attempt | None = None,
+                 grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
                  max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> _Attempt:
@@ -491,7 +494,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     attempt.labels = (view.table(citable_package) if view is not None else LabelTable({}, known=citable_package))
     from appsec_review.guidance.cards import review_admission, review_tool_catalog
     admission = review_admission(core, capability, job_id="job_inference_security_review",
-                                 reviewer_directory=spec.uses_reviewer_directory(capability))
+                                 reviewer_directory=spec.uses_reviewer_directory(capability),
+                                 grant_population=grant_population)
     grant = capability.public_view()
     task_input = {
         "protocol": PROTOCOL, "task": spec.task, "round": spec.round, "input": _plain(spec.task_input),

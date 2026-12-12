@@ -121,6 +121,11 @@ receives `capability_artifact_card.reviewer_directory`. No scanner-blind, huntin
 or comparator cell receives it. A verifier still sees its neutral claim and its own evidence, not
 another worker's argument, answer or lookups. The directory does not run any lookup.
 
+On this job path, admission and retries use the population already measured for the grant:
+the run, accepted manifest, selected read view and admitted index set must all match.
+There is no second inventory walk. Each attempt still resolves its own granted seeds, and
+reading evidence still uses the normal authorization and file-integrity checks.
+
 Read `datasets` as a directory, not as findings. Each `index/<name>` row describes one admitted
 index: measured entity kinds (`find_kinds`), known producer jobs, accepted shard or shard-set hash,
 backing counts and coverage. `kinds_measured: false` means the list is a lower bound. Other rows
