@@ -30,6 +30,7 @@ import time
 import traceback
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
@@ -126,6 +127,17 @@ class CellSpec:
     # Observed grant and bundle selection, for receipts only (not a request or fingerprint input).
     admission: Mapping[str, Any] | None = field(default=None, compare=False, repr=False)
 
+    def uses_reviewer_directory(self, capability: CellCapability) -> bool:
+        return (self.lane == Lane.LEAD and bool(self.claim_id) and not capability.scanner_blind
+                and (self.role, self.task) in REPORTED_ISSUE_TASKS)
+
+    def task_identity(self, task_input: Mapping[str, Any], capability: CellCapability) -> dict[str, Any]:
+        identity = {"id": self.task, "input_sha256": sha256_hex(task_input)}
+        if self.uses_reviewer_directory(capability):
+            identity["reviewer_directory"] = REVIEWER_DIRECTORY
+            identity["directory_view_sha256"] = capability.read_view_sha256 or capability.manifest_sha256
+        return identity
+
 
 @dataclass(frozen=True, slots=True)
 class CellOutcome:
@@ -158,7 +170,7 @@ def cell_fingerprint(spec: CellSpec, capability: CellCapability) -> str:
         "persona": spec.persona,
         "stack_profile": spec.stack_profile,
         "strategy": spec.strategy,
-        "task": {"id": spec.task, "input_sha256": sha256_hex(_plain(spec.task_input))},
+        "task": spec.task_identity(_plain(spec.task_input), capability),
         "round": spec.round,
         "round_delta": spec.round_delta_sha256,
         "readable_evidence_set": sorted(set(spec.evidence_set)),
@@ -226,6 +238,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
              max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
+             grant_population: GrantPopulationLookup | None = None,
              execution_context: CallContext | None = None,
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
@@ -256,6 +269,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             attempt.previous_receipt = {"attempt": attempts[-1].number, "sha256": file_sha256(paths[-1])}
         try:
             attempt = _run_attempt(spec, cell_id, number, infer=infer, core=core, capability=capability,
+                                   grant_population=grant_population,
                                    validate_final=validate_final, repair_errors=repair, attempt=attempt,
                                    execution=execution, retry_index=retry_index,
                                    retry_reason=(failure_category(attempts[-1].retry_error).value
@@ -481,6 +495,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  capability: CellCapability, validate_final: ValidateFinal,
                  repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
                  retry_reason: str | None = None, attempt: _Attempt | None = None,
+                 grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
                  max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> _Attempt:
@@ -489,10 +504,15 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     citable_package = set(spec.evidence_set)
     view = spec.view
     attempt.labels = (view.table(citable_package) if view is not None else LabelTable({}, known=citable_package))
+    from appsec_review.guidance.cards import review_admission, review_tool_catalog
+    admission = review_admission(core, capability, job_id="job_inference_security_review",
+                                 reviewer_directory=spec.uses_reviewer_directory(capability),
+                                 grant_population=grant_population)
+    grant = capability.public_view()
     task_input = {
         "protocol": PROTOCOL, "task": spec.task, "round": spec.round, "input": _plain(spec.task_input),
         "output_schema": spec.output_schema,
-        "capability": capability.public_view(),
+        "capability": grant, "artifact_admission": admission,
         "capability_limits": {
             "min_requests_per_turn": min_requests_per_turn,
             "max_requests_per_turn": max_requests_per_turn,
@@ -505,10 +525,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                           "retrieve_shape": {"action": "retrieve", "requests": [_request_example(capability)]},
                           "request_rule": "each request is exactly {tool, parameters}; use only the parameter names "
                                           "listed for that tool in tool_catalog",
-                          "tool_catalog": _tool_catalog(capability)},
+                          "tool_catalog": review_tool_catalog(capability.tools, capability=grant,
+                                                              lookup_page_size=admission.get("lookup_page_size"))},
     }
-    from appsec_review.guidance.cards import review_admission
-    task_input["artifact_admission"] = review_admission(core, capability, job_id="job_inference_security_review")
     if view is not None:
         task_input["artifact_admission"]["material_gap_count"] = len(view.document.get("material_gaps", ()))
         task_input["artifact_admission"]["view_omitted"] = dict(view.document.get("omitted", {}))

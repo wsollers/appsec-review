@@ -80,7 +80,7 @@ def memo_key(spec: "CellSpec", capability: "CellCapability", run_id: str) -> str
         "persona": spec.persona,
         "stack_profile": spec.stack_profile,
         "strategy": spec.strategy,
-        "task": {"id": spec.task, "input_sha256": sha256_hex(task_input)},
+        "task": spec.task_identity(task_input, capability),
         "readable_evidence_set": sorted(set(spec.evidence_set)),
         "guidance_bundle": spec.guidance_bundle_sha256,
         "model": {"provider": spec.provider, "model": spec.model, "reasoning": spec.reasoning},

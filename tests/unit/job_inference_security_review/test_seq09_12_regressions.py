@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import threading
 from contextlib import nullcontext
@@ -44,7 +44,12 @@ from appsec_review.storage import atomic_json, file_sha256
 from tests.fixtures.inference_review.acceptance import JOB, ROOT
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.handoff_fixture import write_fixture_handoff
+from tests.unit.job_inference_security_review.test_t173_evidence_and_budgets import (
+    evidence_core, review_context,  # noqa: F401
+)
 from tests.unit.review_decision_audit_consumers.source_permission_fixture import POST_BUILD, SourceRun
+
+_IMPORTED_FIXTURES = (evidence_core, review_context)
 
 
 def _common_payload_with_exec_ref(exec_path: str) -> dict[str, object]:
@@ -81,10 +86,12 @@ def test_seq09_review_grant_memoizes_population_and_isolates_caller_mutation(mon
 
     calls: list[tuple[str, ...]] = []
     lock = threading.Lock()
+    cold_fills = threading.Barrier(2)
     barrier = threading.Barrier(6)
 
-    def fake_review_population(core, indexes, *, job_id):
+    def fake_review_population(core, indexes, *, job_id, index_families):
         assert job_id == JOB_ID
+        cold_fills.wait(timeout=2)
         with lock:
             calls.append(tuple(indexes))
         return {
@@ -102,7 +109,7 @@ def test_seq09_review_grant_memoizes_population_and_isolates_caller_mutation(mon
     ctx.settings = settings
     ctx.role_tools = {Role.RED_TEAM_ANALYST.value: ("read_source",)}
     ctx._populations = {}
-    ctx._lock = threading.Lock()
+    ctx._population_lock = threading.Lock()
 
     def worker(order: tuple[str, ...]):
         barrier.wait(timeout=5)
@@ -119,11 +126,84 @@ def test_seq09_review_grant_memoizes_population_and_isolates_caller_mutation(mon
         ("code_graph", "observations"),
     ]
     with ThreadPoolExecutor(max_workers=6) as pool:
+        # Distinct cold index sets can both reach inventory before either returns.
+        list(pool.map(lambda indexes: ctx.review_grant(Role.RED_TEAM_ANALYST, indexes),
+                      (orders[0], ("source",))))
         list(pool.map(worker, orders))
 
-    assert calls == [("code_graph", "observations")]
+    assert sorted(calls) == [("code_graph", "observations"), ("source",)]
     _c, _t, clean = ctx.review_grant(Role.RED_TEAM_ANALYST, ("observations", "code_graph"))
     assert clean["counts_by_kind"]["source_file"] == 4
+
+
+def test_reported_issue_attempts_reuse_grant_counts_but_resolve_their_own_seeds(
+    review_context, evidence_core, monkeypatch,
+) -> None:
+    from appsec_review.inference import ModelResult
+    from appsec_review.review.models import CellStatus
+    from appsec_review.review.package_view import PackageView
+
+    ctx = review_context
+    core, ids = evidence_core
+    ctx.settings = replace(ctx.settings, retry=replace(
+        ctx.settings.retry, max_attempts=2, retry_on_invalid_output=True, backoff_seconds=(0,)))
+    ctx.review_grant(Role.BLUE_TEAM_REFUTER, ctx.index_names)
+    monkeypatch.setattr(core, "dataset_inventory", lambda *_: pytest.fail("second inventory walk"))
+    attributed = []
+    resolve = core.resolve_identities
+
+    def resolve_seeds(seeds, **kwargs):
+        attributed.append(tuple(seeds))
+        return resolve(seeds, **kwargs)
+
+    monkeypatch.setattr(core, "resolve_identities", resolve_seeds)
+    claim = SimpleNamespace(claim_id="claim-" + "c" * 64)
+    for role, task, seed in ((Role.BLUE_TEAM_REFUTER, "blue_control", ids["parse_token"]),
+                             (Role.INDEPENDENT_VERIFIER, "blind_verifier", ids["run_export_query"])):
+        work = PackageWork("package", Lane.LEAD, "a" * 64, {}, (1, "package"), "basis", (seed,), None)
+        view = PackageView({}, {"K1": seed}, {}, frozenset(), (), frozenset((seed,)))
+        cell = team_handler._cell(ctx, work, {"stack": "generic"}, role=role, persona="generalist",
+                                  task=task, kind="reviewer", claim=claim, view=view,
+                                  task_input={"claim_id": claim.claim_id, "datasets": [{"row_count": 999}]})
+        calls = []
+
+        def respond(request, **_):
+            admission = request.task_input["artifact_admission"]
+            assert set(admission["seed_receipts"]) == {seed}
+            assert admission["seed_receipts"][seed]["content_sha256"]
+            index, = (r for r in request.capability_artifact_card["datasets"] if r["name"] == "index/analysis")
+            assert index["row_count"] == 3 and index["find_kinds"] == ["symbol"]
+            calls.append(request)
+            if len(calls) == 1:
+                return ModelResult({"action": "invalid"}, 20, 5)
+            position = {"stance": "qualifies", "cites": ["K1"], "why": "The package identifies this symbol."}
+            result = ({"predicate": "affected_construct", **position} if role == Role.BLUE_TEAM_REFUTER
+                      else {"disposition": "insufficient_evidence", "per_predicate": {"affected_construct": position}})
+            return ModelResult({"action": "final", "result": result}, 20, 5)
+
+        ctx.infer = respond
+        team_handler._run(ctx, cell, team_handler._validator(ctx, role, claim_id=claim.claim_id))
+        assert cell.record.status == CellStatus.SUCCEEDED and len(calls) == 2
+        assert cell.outcome.result["citations"]["affected_construct"] == [seed]
+    assert attributed == [(ids["parse_token"],)] * 2 + [(ids["run_export_query"],)] * 2
+
+
+def test_reported_issue_population_cannot_cross_grant_identity(review_context):
+    from tests.review.test_cells import capability
+
+    ctx = review_context
+    ctx.review_grant(Role.INDEPENDENT_VERIFIER, ctx.index_names)
+    pins = {"run_id": ctx.run_id, "manifest_sha256": ctx.core.manifest_sha256,
+            "read_view_sha256": ctx.core.read_view_sha256}
+    for changed in ({"run_id": "other-run"}, {"manifest_sha256": "e" * 64},
+                    {"read_view_sha256": "f" * 64}, {"indexes": ()}):
+        binding = {**pins, "indexes": ctx.index_names, **changed}
+        cap = capability(role=Role.INDEPENDENT_VERIFIER, **binding)
+        # Both core and capability agree; the job cache still belongs to the original grant.
+        other_core = SimpleNamespace(**binding)
+        other = replace(ctx, core=other_core, run_id=cap.run_id)
+        with pytest.raises(IntegrityError, match="no grant population"):
+            other.reported_issue_population(other_core, cap)
 
 
 def test_seq09_run_team_contains_pre_cell_retrieval_gap_and_propagates_integrity_error(

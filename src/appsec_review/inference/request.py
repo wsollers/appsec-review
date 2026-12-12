@@ -107,26 +107,33 @@ def _parameter_type(schema: Mapping[str, Any]) -> str:
     return str(kind)
 
 
-# Some application-enforced alternatives are not expressible as ordinary required properties.
-_SELECTORS = {
-    "expand": "exactly one of label, ref, files; offset pages files",
-    "query_codeql_neighborhood": "database plus exactly one of seed, symbol, observation",
-    "query_debug_symbols": "exact subject or artifact_identity; coverage and address require artifact_identity",
-    "query_cfg_function": "subject, function_name or locator",
-    "query_guard_dominators": "subject, locator or node_id; line identifies a site",
-    "query_cpg_slice": "criterion_node_id, locator, line or function_name",
-}
-
-
 def _signature(operation: Mapping[str, Any]) -> dict[str, Any]:
+    from appsec_review.guidance.cards import REVIEW_SELECTORS
     from appsec_review.review.capability import FORBIDDEN_PARAMETERS
     schema = operation["parameters"]
     signature = {"name": operation["name"], "required": schema.get("required", []),
                  "fields": {name: _parameter_type(prop) for name, prop in schema["properties"].items()
                             if name not in FORBIDDEN_PARAMETERS}}
-    if alternatives := _SELECTORS.get(operation["name"]):
+    if alternatives := REVIEW_SELECTORS.get(operation["name"]):
         signature["selectors"] = alternatives
     return signature
+
+
+def _reviewer_protocol(protocol: dict[str, Any], card: Mapping[str, Any], capability: Mapping[str, Any]) -> None:
+    protocol.pop("retrieve_shape", None)  # No invented K1 or empty structured filter.
+    if card["remaining"].get("final_required") or not card["operations"]:
+        protocol["actions"] = ["final"]
+        return
+    if "find" in card["operations"] and capability["indexes"]:
+        example = next(({"kind": r["find_kinds"][0], "indexes": [r["name"].removeprefix("index/")], "limit": 1}
+                        for r in card["datasets"] if r.get("find_kinds")), None)
+        if example is None and capability.get("entities"):
+            example = {"identity": capability["entities"][0], "limit": 1}
+        if example:
+            protocol["request_example"] = {"tool": "find", "parameters": example}
+    protocol["request_rule"] = ('For a retrieval turn return {"action":"retrieve","requests":[...]} as JSON; each '
+                                "request is exactly {tool, parameters} from tool_catalog. The example, if shown, "
+                                "illustrates one request, not a required route. Respect this turn's batch bounds.")
 
 
 def review_prompt(request: ReviewModelRequest, *, include_guidance: bool) -> dict[str, Any]:
@@ -154,6 +161,8 @@ def review_prompt(request: ReviewModelRequest, *, include_guidance: bool) -> dic
         catalog = protocol.get("tool_catalog", ())
         if catalog_digest(catalog) != card["catalog_sha256"]:
             raise GuidanceError("review catalog changed after admission")
+        if "reviewer_directory" in card:
+            _reviewer_protocol(protocol, card, task["capability"])
         previous = request.task_input.get("artifact_admission", {}).get("previous_catalog_sha256")
         if request.transcript and previous == card["catalog_sha256"]:
             protocol["tool_catalog"] = [_signature(op) for op in catalog]

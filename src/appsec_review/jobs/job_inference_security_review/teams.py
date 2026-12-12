@@ -187,6 +187,19 @@ class PackageWork:
 
 
 
+@dataclass(frozen=True, slots=True)
+class _PopulationKey:
+    run_id: str | None
+    manifest_sha256: str | None
+    read_view_sha256: str | None
+    indexes: tuple[str, ...]
+
+    @classmethod
+    def from_binding(cls, binding: Any, indexes: Sequence[str]) -> _PopulationKey:
+        return cls(getattr(binding, "run_id", None), getattr(binding, "manifest_sha256", None),
+                   getattr(binding, "read_view_sha256", None), tuple(sorted(set(indexes))))
+
+
 @dataclass
 class ReviewContext:
     run_root: Path
@@ -223,7 +236,8 @@ class ReviewContext:
     native_continuity: Any = None
     _native_continuity_loaded: bool = False
     _bundles: dict[str, dict[str, Any]] = field(default_factory=dict)
-    _populations: dict[tuple[str, ...], dict[str, Any]] = field(default_factory=dict)
+    _populations: dict[_PopulationKey, dict[str, Any]] = field(default_factory=dict)
+    _population_lock: threading.Lock = field(default_factory=threading.Lock)
     _abort_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
     _symbols: dict[str, str | None] = field(default_factory=dict)
     _path_symbols: dict[str, tuple[tuple[int, int | None, str], ...]] = field(default_factory=dict)
@@ -242,13 +256,27 @@ class ReviewContext:
         cache = getattr(self, "_populations", None)
         if core is None or cache is None:
             return review_population(core, indexes, job_id="job_inference_security_review")
-        key = tuple(sorted(set(indexes)))
-        with self._lock:
+        key = _PopulationKey.from_binding(core, indexes)
+        with self._population_lock:
             cached = cache.get(key)
         if cached is None:
-            computed = review_population(core, key, job_id="job_inference_security_review")
-            with self._lock:
-                cached = cache.setdefault(key, computed)
+            measured = review_population(core, key.indexes, job_id="job_inference_security_review",
+                                         index_families=key.read_view_sha256 is not None)
+            with self._population_lock:
+                cached = cache.setdefault(key, measured)
+        # Per-index directory rows do not change grant selection, bundle inputs or receipt totals.
+        return copy.deepcopy({name: row for name, row in cached.items() if not name.startswith("index/")})
+
+    def reported_issue_population(self, core: Any, capability: CellCapability) -> dict[str, Any]:
+        """Only published population metadata is shared; no cell evidence or seed receipts."""
+        key = _PopulationKey.from_binding(capability, capability.indexes)
+        if (self.run_id != capability.run_id or capability.read_view_sha256 is None
+                or key != _PopulationKey.from_binding(core, capability.indexes)):
+            raise IntegrityError("reviewer population differs from the accepted run, manifest or read view")
+        with self._population_lock:
+            cached = self._populations.get(key)
+        if cached is None:
+            raise IntegrityError("no grant population for the reviewer's exact admitted indexes and view")
         return copy.deepcopy(cached)
 
     def review_grant(self, role: Role, indexes: Sequence[str], *, expand: bool = False):
@@ -842,6 +870,7 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
                                receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
+                               grant_population=lambda core, cap: ctx.reported_issue_population(core, cap),
                                max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
                                retry_on_provider_error=retry.retry_on_provider_error,
                                retry_on_invalid_output=retry.retry_on_invalid_output,

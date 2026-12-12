@@ -114,6 +114,53 @@ forms. Existing `remaining_queries`, `remaining_turns`, and `final_required` are
 application turns, not recalculated from a second counter or accepted from worker prose.
 Specialized protocol bounds remain those already supplied by the owning job.
 
+### Using the reported-issue evidence directory
+
+Only a claim-bound **lead-lane** `blue_team_refuter/blue_control` or `independent_verifier/blind_verifier`
+receives `capability_artifact_card.reviewer_directory`. No scanner-blind, hunting, chain, reproduction
+or comparator cell receives it. A verifier still sees its neutral claim and its own evidence, not
+another worker's argument, answer or lookups. The directory does not run any lookup.
+
+On this job path, admission and retries use the population already measured for the grant:
+the run, accepted manifest, selected read view and admitted index set must all match.
+There is no second inventory walk. Each attempt still resolves its own granted seeds, and
+reading evidence still uses the normal authorization and file-integrity checks.
+
+Read `datasets` as a directory, not as findings. Each `index/<name>` row describes one admitted
+index: measured entity kinds (`find_kinds`), known producer jobs, accepted shard or shard-set hash,
+backing counts and coverage. `kinds_measured: false` means the list is a lower bound. Other rows
+describe overlapping retrieval families, the admitted indices backing them and their **granted**
+specialized operations. `indexed_entities` lists cross-family navigation. Counts are for the
+accepted index view, before the cell's filters or entity-scope checks; do not sum overlapping
+families. An empty `operations` list is not a grant. For example, an unavailable CodeQL database
+does not invalidate independent source, compile-unit or build evidence.
+
+The reviewer chooses the question, tool and stopping point. To use the directory:
+
+1. If the labelled package already settles the predicate, cite that evidence and finish. Otherwise
+   consult the granted tool's `turn_protocol.tool_catalog` entry. For `find`, use an exact `identity`,
+   `name`, measured `kind`, or a package `locator` with `path` and `line`. `indexes`, `cursor` and
+   `limit` alone are not selectors. For example, **if** `index/build` lists `compile_unit` and
+   grants `find`, one request is `{"tool":"find","parameters":{"indexes":["build"],"kind":"compile_unit","limit":1}}`.
+   Put it in the `requests` list of a `retrieve` turn and respect the current batch bounds.
+2. Set `limit` within the displayed maximum. Page by copying `next_cursor` into `cursor` on the
+   **same** tool with the same filters and limit. `expand` on a listed package file uses `next_offset`
+   instead. With no continuation, a clipped or withheld page is not exhaustive. Narrow it or stop.
+3. If a body matters and `read_excerpt` is granted, copy the exact identity of the relevant
+   source-mapped row into `parameters.identity`. Inspect the returned excerpt and lines, not just
+   a symbol, call, declaration or file name. Cite a supplied or returned cell-local label in the
+   compact predicate's `cites`. Directory names, counts and binding hashes are not citations.
+4. A complete empty result means **no match in that lookup**. No accepted shard, unknown population,
+   producer gaps, denied reads and truncated excerpts each leave a different limit on the answer.
+   Name the missing fact rather than treating it as support for either side.
+
+`review/cells.py` selects this presentation from the cell specification, before model input.
+`guidance/cards.py` joins the existing measured admission and grant; it never loads protected
+product bodies or supplies shell, filesystem, network or provider tools. The first turn carries the
+checked, scope-specific schemas; subsequent turns use typed signatures only when the catalog hash
+matches. Both carry the same directory and current budget. The 32 KiB card bound fails explicitly
+if complete directory rows cannot fit. This limit is on the card, not the package or transcript.
+
 ## Verification and limits
 
 Unit coverage includes every specialized family/family-specific build role, all registered review
