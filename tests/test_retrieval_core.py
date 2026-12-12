@@ -212,6 +212,11 @@ def test_inventory_threshold_persists_while_reader_is_blocked(tmp_path, monkeypa
                 assert ready.wait(7) and not result.done()
                 [pending] = [r["details"] for r in _retrieval_log(core) if r["event_type"] == "RETRIEVAL_INVENTORY_SLOW"]
                 assert pending["current_phase"] == blocked
+                sample = pending["activity_sample"]
+                assert sample["state"] == "sampled"
+                [shard] = [op for op in sample["operations"] if op["phase"] == "inventory.shard"]
+                assert shard["object_sha256"] == core.indexes["source"][0]["sha256"]
+                assert shard["inventory_request_id"] == pending["inventory_request_id"]
                 assert pending["shards_completed"] == len(indexes) - 1
                 assert pending["shards_expected"] == len(indexes)
                 assert pending["active_inventories_process"] >= 1
@@ -252,9 +257,11 @@ def test_inventory_failure_reference_reaches_job_status(tmp_path, monkeypatch, f
     monkeypatch.setattr(recorder, "_WATCH", watch)
 
     # The handler publishes only inert fixture indexes in its own application run.
+    expected = {}
     def fail(_unit):
         runs, _ = _fixture(tmp_path)
         core = RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(timeout_ms=0 if failure == "timeout" else 2000))
+        expected.update(core.indexes["source"][0])
         if failure == "integrity":
             shard = core.run_root / core.indexes["source"][0]["relative_path"]
             shard.chmod(0o600)
@@ -284,11 +291,23 @@ def test_inventory_failure_reference_reaches_job_status(tmp_path, monkeypatch, f
     timing = audit["inventory_timing"]
     assert timing["reason"] == "failure" and timing["phase_timing"] == "not_measured"
     assert timing["phases"] is None and timing["thread_cpu_ns"] > 0
+    from hashlib import sha256
+    [fault] = [r["details"] for r in events if r["event_type"] == "FAULT_CONTEXT"]
+    assert fault["fault_context_id"] == audit["fault_context_id"]
+    [seen] = [op for op in fault["operations"] if op["operation_id"] == fault["observing_operation_id"]]
+    assert seen["phase"] == ("retrieval.deadline" if failure == "timeout" else "file.metadata")
+    assert seen["run_relative_path_sha256"] == sha256(expected["relative_path"].encode()).hexdigest()
+    assert seen["inventory_request_id"] == audit["inventory_request_id"]
+    [shard_op] = [op for op in fault["operations"] if op["phase"] == "inventory.shard"]
+    assert shard_op["object_sha256"] == expected["sha256"]
+    assert not any(op["phase"].startswith(("model.", "sqlite.")) for op in fault["operations"])
     for event in ("TASK_FAILED", "JOB_FAILED"):
         rows = [r["details"] for r in events if r["event_type"] == event]
+        assert rows and all(row["fault_context_id"] == audit["fault_context_id"] for row in rows)
         assert rows and all(row["inventory_request_id"] == audit["inventory_request_id"] for row in rows)
     attempt = root / "jobs/job_fixture/default/attempt_0001"
     assert json.loads((attempt / "status.json").read_bytes())["error"]["inventory_request_id"] == audit["inventory_request_id"]
+    assert json.loads((attempt / "status.json").read_bytes())["error"]["fault_context_id"] == fault["fault_context_id"]
 
 
 def test_inventory_diagnostics_do_not_log_per_shard_or_sample_every_healthy_call(tmp_path, monkeypatch):
@@ -518,6 +537,16 @@ def test_cached_inventory_coverage_and_miss_revalidate_nonmatching_bytes(tmp_pat
             core.resolve_identities((ids["file"],), indexes=("observations",))
         with pytest.raises(RetrievalIntegrityError, match="integrity"):
             core.dataset_inventory(("observations",))
+        logs = _retrieval_log(core)
+        audit = logs[-1]["details"]
+        assert audit["shards_opened"] == 0 and audit["snapshot_cache_hits"] > 0
+        [fault] = [row["details"] for row in logs if row["event_type"] == "FAULT_CONTEXT"
+                   and row["details"]["fault_context_id"] == audit["fault_context_id"]]
+        [observer] = [op for op in fault["operations"] if op["operation_id"] == fault["observing_operation_id"]]
+        assert observer["phase"] == "file.metadata"
+        assert observer["object_sha256"] == core.indexes["observations"][1]["sha256"]
+        assert not any(op["phase"].startswith(("sqlite.", "file.open", "file.read", "model."))
+                       for op in fault["operations"])
         with pytest.raises(RetrievalIntegrityError, match="integrity"):
             core.coverage(indexes=("observations",))
 

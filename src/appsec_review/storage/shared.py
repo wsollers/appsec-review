@@ -16,6 +16,8 @@ import shutil
 import tempfile
 from typing import Any, Mapping, TYPE_CHECKING
 
+from appsec_review.fault_context import activity, fault_context_fields, fault_scope
+
 from .atomic import canonical_json, file_sha256, timed_fsync
 from .validation import (
     observed_digest,
@@ -176,23 +178,26 @@ def immutable_bytes(root: Path, relative: str, payload: bytes) -> dict[str, Any]
     path = safe_path(root, relative)
     digest = hashlib.sha256(payload).hexdigest()
     if path.exists() or path.is_symlink():
-        if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
-            raise ValueError(f"immutable shared artifact conflicts: {relative}")
+        with activity("file.verify_existing", path=path):
+            if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
+                raise ValueError(f"immutable shared artifact conflicts: {relative}")
         remember_digest(root, path, digest)
         return reference(root, path, expected_sha256=digest)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".publish-", dir=path.parent)
+    with activity("file.open_temporary", path=path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".publish-", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "wb") as stream:
+        with activity("file.write_temporary", path=path), os.fdopen(descriptor, "wb") as stream:
             stream.write(payload)
             stream.flush()
             timed_fsync(stream.fileno())
         safe_path(root, relative)
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
-                raise ValueError(f"immutable shared artifact conflicts: {relative}") from None
+        with activity("file.publish_link", path=path):
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                if not path.is_file() or path.is_symlink() or path.read_bytes() != payload:
+                    raise ValueError(f"immutable shared artifact conflicts: {relative}") from None
         remember_digest(root, path, digest)
         return reference(root, path, expected_sha256=digest)
     finally:
@@ -239,19 +244,22 @@ def put_file(root: Path, source: Path) -> dict[str, Any]:
     if path.is_file() and not path.is_symlink():
         _conflict_free(root, path, relative, digest)
         return reference(root, path, expected_sha256=digest)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".publish-", dir=path.parent)
+    with activity("file.open_temporary", path=path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".publish-", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "wb") as output, source.open("rb") as stream:
+        with (activity("file.write_temporary", path=path), os.fdopen(descriptor, "wb") as output,
+              activity("file.read_for_copy", path=source), source.open("rb") as stream):
             shutil.copyfileobj(stream, output)
             output.flush()
             timed_fsync(output.fileno())
         if file_sha256(Path(temporary)) != digest:
             raise ValueError("shared artifact changed during publication")
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            _conflict_free(root, path, relative, digest)
+        with activity("file.publish_link", path=path):
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                _conflict_free(root, path, relative, digest)
         return reference(root, path, expected_sha256=digest)
     finally:
         if os.path.exists(temporary):
@@ -395,8 +403,13 @@ class PublicationThreadPoolExecutor(ThreadPoolExecutor):
         from appsec_review.runtime.execution_safety import operation
 
         def guarded():
-            with operation(f"thread.{getattr(fn, '__name__', type(fn).__name__)}"):
-                return fn(*args, **kwargs)
+            try:
+                with (operation(f"thread.{getattr(fn, '__name__', type(fn).__name__)}"),
+                      activity("worker.task")):
+                    return fn(*args, **kwargs)
+            except BaseException as exc:
+                fault_context_fields(exc)
+                raise
 
         return super().submit(copy_context().run, guarded)
 
@@ -419,6 +432,8 @@ def publication_scope(context: "JobContext"):
     from appsec_review.runtime.scope import review_scope
 
     with (
+        fault_scope(context.run_root, context.run_id, job_id=context.config.job_id, attempt_id=context.attempt_id),
+        activity("job.publication_scope"),
         review_resource_scope(
             context.metadata_root,
             context.review_policy.resources,

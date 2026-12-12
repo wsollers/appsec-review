@@ -18,6 +18,7 @@ import time
 from typing import Any, Protocol
 from uuid import uuid4
 
+from appsec_review.fault_context import fault_context_fields, model_activity
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
@@ -306,6 +307,7 @@ class Execution:
         call_latency_ms: int | None = None
         prompt_metrics = {}
         from .recording import MODE_ENVIRONMENT
+        model_root = self.context.run_root if self.context is not None else None
         usage = (Usage(source="replay", unavailable_reason="recorded_replay")
                  if os.environ.get(MODE_ENVIRONMENT) == "replay" else Usage.from_result(None))
         try:
@@ -317,7 +319,8 @@ class Execution:
             if self.accounting is not None:
                 queued = self.deadline.clock()
                 try:
-                    reservation = self.accounting.reserve(request)
+                    with model_activity(model_root, "model.reserve", fields):
+                        reservation = self.accounting.reserve(request)
                 finally:
                     queue_delay_ms = max(0, int((self.deadline.clock() - queued) * 1000))
             with prepared_prompt(request) as prompt_metrics:
@@ -340,7 +343,9 @@ class Execution:
                             retry_reason=retry_reason,
                         )
                     ):
-                        result = infer(request, timeout_seconds=timeout)
+                        dispatch_phase = "model.replay" if usage.source == "replay" else "model.dispatch"
+                        with model_activity(model_root, dispatch_phase, fields):
+                            result = infer(request, timeout_seconds=timeout)
                 finally:
                     call_latency_ms = max(0, int((self.deadline.clock() - call_started) * 1000))
             usage = Usage.from_result(result)
@@ -428,6 +433,8 @@ class Execution:
                     canonical_json({**asdict(receipt), "run_id": context.run_id,
                                     "job_id": context.job_id, "attempt_id": context.attempt_id,
                                     "step_id": context.step_id, "task_id": context.task_id})))
+            if error is not None:
+                fields.update(fault_context_fields(error))
             if dispatched:
                 self._emit("MODEL_CALL_COMPLETED", fields, terminal_status=status,
                     duration_ms=receipt.elapsed_ms, error_class=receipt.error_class,

@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import RLock
 from typing import Any, Callable, Iterator, ParamSpec, TypeVar
 
+from appsec_review.fault_context import activity
+
 from .atomic import file_sha256
 
 AliasKey = tuple[int, int, int, int, int]
@@ -56,14 +58,14 @@ class ValidationContext:
     def _observe_resolved(self, path: Path) -> str:
         from appsec_review.observability.inventory import phase, validation_lock
         with validation_lock(self.lock):
-            with phase("file_checks"):
+            with phase("file_checks"), activity("file.metadata", path=path):
                 before = _alias_key(path)
             cached = self.aliases.get(before)
             if cached is not None:
                 return cached
             with phase("digest"):
                 actual = file_sha256(path)
-            with phase("file_checks"):
+            with phase("file_checks"), activity("file.metadata", path=path):
                 if _alias_key(path) == before:
                     self.aliases[before] = actual
             return actual
@@ -75,13 +77,13 @@ class ValidationContext:
 
     def digest(self, path: Path, expected: str) -> str:
         from appsec_review.observability.inventory import phase, validation_lock
-        with phase("file_checks"):
+        with phase("file_checks"), activity("file.metadata", path=path):
             resolved = self._resolved(path)
         key = (resolved, expected)
         with validation_lock(self.lock):
             if self.admitted:
                 admitted = self.admitted.get((resolved.relative_to(self.run_root).as_posix(), expected))
-                with phase("file_checks"):
+                with phase("file_checks"), activity("file.metadata", path=path):
                     if admitted is not None and path.stat().st_size == admitted:
                         return expected
             if key not in self.hashes:

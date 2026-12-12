@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from appsec_review.retrieval._query_work import connect_shard
+from appsec_review.fault_context import activity
 from appsec_review.observability.inventory import phase
 from appsec_review.storage.validation import validation_operation
 
@@ -1014,7 +1015,8 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
     cached_facts = validation.records.get(record_key) if validation is not None else None
     if not isinstance(cached_facts, SelectedShardFacts) or cached_facts.swift_enabled != swift_enabled:
         cached_facts = None
-    database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
+    with activity("sqlite.open", path=path):
+        database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
     try:
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA query_only=ON")
@@ -1061,7 +1063,7 @@ def _preflight_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selec
 def _verify_payload_publication(run_root: Path, identity: IndexIdentity) -> Path:
     from appsec_review.storage.shared import safe_path
     from appsec_review.storage.validation import verified_digest
-    with phase("file_checks"):
+    with phase("file_checks"), activity("file.metadata_validation", path=identity.relative_path):
         candidate = safe_path(run_root, identity.relative_path)
         if not candidate.is_file():
             raise ValueError(f"index is unavailable: {identity.name}")

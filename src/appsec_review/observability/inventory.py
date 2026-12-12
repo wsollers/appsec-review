@@ -12,6 +12,8 @@ import time
 from typing import Any
 import uuid
 
+from appsec_review.fault_context import fault_context_fields
+
 
 _SLOW_NS = 5_000_000_000
 _CAPACITY = 32
@@ -194,19 +196,22 @@ def inventory_call(total: int, emit: Callable[[dict[str, Any]], None]) -> Iterat
     watch = _WATCH
     healthy_sample = watch.enter(call)
     token = _CURRENT.set(call)
-    failed = False
+    failure: BaseException | None = None
     try:
         yield audit
-    except Exception as exc:
-        failed = True
+    except BaseException as exc:
+        failure = exc
         vars(exc)["inventory_request_id"] = call.id
         raise
     finally:
         _CURRENT.reset(token)
         active = watch.leave(call)
         slow = time.monotonic_ns() - call.started >= _SLOW_NS
-        if failed or slow or healthy_sample:
-            audit["inventory_timing"] = call.snapshot("failure" if failed else "slow" if slow else "healthy", active)
+        if failure is not None or slow or healthy_sample:
+            reason = "failure" if failure is not None else "slow" if slow else "healthy"
+            audit["inventory_timing"] = call.snapshot(reason, active)
+        if failure is not None:
+            audit.update(fault_context_fields(failure))
 
 
 class _PhaseLabel:

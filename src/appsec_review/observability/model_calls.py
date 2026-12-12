@@ -10,6 +10,7 @@ import time
 from typing import Any
 import uuid
 
+from appsec_review.fault_context import fault_context_fields, model_activity
 from appsec_review.inference.request import Infer, ModelResult, ReviewModelRequest
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.observability.events import PipelineLog
@@ -37,8 +38,10 @@ def call_model(infer: Infer, request: ReviewModelRequest, *, timeout_seconds: in
     emit_model_event(log, event_type="MODEL_CALL_STARTED", **fields)
     started = time.monotonic()
     try:
-        result = infer(request, timeout_seconds=timeout_seconds)
+        with model_activity(run_root, "model.replay" if replay else "model.dispatch", fields):
+            result = infer(request, timeout_seconds=timeout_seconds)
     except BaseException as exc:
+        fields.update(fault_context_fields(exc))
         status = ("TIMED_OUT" if isinstance(exc, (TimeoutError, TimeoutExpired)) else
                   "CANCELLED" if not isinstance(exc, Exception) else "FAILED")
         emit_model_event(log, event_type="MODEL_CALL_COMPLETED", **fields,

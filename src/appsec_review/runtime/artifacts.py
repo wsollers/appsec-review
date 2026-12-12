@@ -15,6 +15,7 @@ import stat
 from typing import Any, Literal
 import uuid
 
+from appsec_review.fault_context import activity
 from appsec_review.interchange import GAP_SCHEMA, GapCode, ProducerGap
 from appsec_review.storage.atomic import atomic_json
 
@@ -87,16 +88,20 @@ class ResolvedInput:
     relative_path: str = "."
 
     def read_bytes(self) -> bytes:
-        return self.path.read_bytes()
+        with activity("file.read_bytes", path=self.path):
+            return self.path.read_bytes()
 
     def read_text(self, encoding: str = "utf-8") -> str:
-        return self.path.read_text(encoding=encoding)
+        with activity("file.read_text", path=self.path):
+            return self.path.read_text(encoding=encoding)
 
     def read_json(self) -> Any:
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        return json.loads(self.read_text())
 
     def iter_jsonl(self) -> Iterator[dict[str, Any]]:
-        with self.path.open("r", encoding="utf-8") as handle:
+        with activity("file.open_read", path=self.path):
+            handle = self.path.open("r", encoding="utf-8")
+        with handle:
             for line_no, raw in enumerate(handle, start=1):
                 stripped = raw.strip()
                 if not stripped:
@@ -110,7 +115,8 @@ class ResolvedInput:
 
     def connect_sqlite(self) -> sqlite3.Connection:
         uri = f"{self.path.resolve().as_uri()}?mode=ro&immutable=1"
-        conn = sqlite3.connect(uri, uri=True)
+        with activity("sqlite.open", path=self.path):
+            conn = sqlite3.connect(uri, uri=True)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -367,7 +373,8 @@ def flip_current_symlink(instance_dir: Path, attempt_id: str) -> Path:
     tmp_link = instance_dir / f".current.{os.getpid()}.{uuid.uuid4().hex}"
     try:
         os.symlink(attempt_id, tmp_link)
-        os.replace(tmp_link, link_path)
+        with activity("file.publish_current", path=link_path):
+            os.replace(tmp_link, link_path)
         fsync_dir(instance_dir)
     finally:
         if tmp_link.is_symlink() or tmp_link.exists():

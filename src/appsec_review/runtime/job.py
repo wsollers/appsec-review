@@ -11,6 +11,7 @@ import threading
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
+from appsec_review.fault_context import activity
 from appsec_review.config import JobConfig, ToolCapabilityConfig
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
 from appsec_review.interchange import ProducerGap
@@ -177,16 +178,18 @@ class JobContext:
         instance: str = "default",
     ) -> Path:
         destination = self.output_file(artifact, filename, instance=instance)
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
+        with activity("file.open_temporary", path=destination):
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
         tmp_path = Path(tmp_name)
         try:
-            with os.fdopen(fd, "wb") as stream:
+            with activity("file.write_temporary", path=destination), os.fdopen(fd, "wb") as stream:
                 for record in records:
                     line = json.dumps(dict(record), sort_keys=True, separators=(",", ":")) + "\n"
                     stream.write(line.encode("utf-8"))
                 stream.flush()
                 timed_fsync(stream.fileno())
-            os.replace(tmp_path, destination)
+            with activity("file.publish_replace", path=destination):
+                os.replace(tmp_path, destination)
         finally:
             if tmp_path.exists():
                 tmp_path.unlink(missing_ok=True)

@@ -23,6 +23,42 @@ Where a job explicitly needs raw provider or tool output for diagnosis, it store
 run-owned task artifact with access inherited from the run; those bytes are never copied into this
 central event stream, and credentials remain prohibited.
 
+**Fault context.** Look up the `fault_context_id` from a failed task/job, inventory query,
+model completion, or gap receipt in `FAULT_CONTEXT.details.fault_context_id` in this same
+run's pipeline log. The `observed_at` and monotonic clock in the snapshot describe the
+first instrumented boundary that saw **this exception chain**; the event's timestamp and
+sequence describe its later publication. There is no process-global "last fault" and no
+implied total order across worker processes. `observing_operation_id` is the boundary that
+observed the exception, not a root-cause determination.
+
+Each row of `operations` identifies an active application scope, not an OS descriptor:
+`operation_id`, phase, native worker thread ID, start and elapsed monotonic nanoseconds,
+job/attempt when known, and (where applicable) inventory request or model invocation ID.
+Nested operations overlap; do not sum their durations. Locate a shard in the request's
+existing manifest by `object_sha256` and/or by SHA-256 of the filesystem-encoded canonical
+POSIX run-relative path (`run_relative_path_sha256`). The hash identifies the logical
+destination for a temporary write; no raw path, contents, command, prompt or reply is copied.
+Metadata validation can complete on a cache hit with **no** SQLite open or file-content read.
+A deadline observed between checks is a deadline on the enclosing shard, not a stalled read.
+`model.reserve` is application accounting/queue time; `model.dispatch` is a call into the
+infer adapter, not proof the provider received it. Replay is labeled separately. Completed
+calls have left this set; join existing start/end events or immutable receipts by invocation ID.
+
+Coverage is limited to this run in this Python process: inventory and selected validation
+hooks, instrumented storage/input/publication helpers, context-propagating publication
+workers and the common model wrappers. Direct or foreign I/O, other processes, native code,
+provider-side work and unbound threads are unknown. Up to 32 simultaneous scopes are
+retained plus the observing scope if needed; `active_omitted` counts the rest. No operation
+stream, filesystem scan or polling is added. An existing `RETRIEVAL_INVENTORY_SLOW` event
+includes `activity_sample` for that request at the sampling instant. A sample or unmatched
+start is historical, not a crash-time snapshot. SIGKILL, segfault, OOM, storage failure, a discarded
+exception or a missing instrumentation boundary can leave **no** fault context.
+
+In an exception handler, `appsec_review.fault_context.fault_context_fields(exc)` returns
+`{"fault_context_id": ...}` only for a frozen observation published to the run log, otherwise
+`{}`. Pass through that reference, never generate it at terminal reporting time. Diagnostics
+do not authorize recovery, mark work complete, or replace accepted outputs or inference receipts.
+
 Lifecycle families are:
 
 - `RUN_*`, `GRAPH_*`, `JOB_*`, `STEP_*`, and `TASK_*` start and terminal events, including duration,

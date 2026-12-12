@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Se
 from appsec_review.interchange import decode_handoff
 from appsec_review.identifiable_data import privacy_tag
 from appsec_review.observability import PipelineLog
+from appsec_review.fault_context import activity, fault_scope, inventory_sample
 from appsec_review.observability.inventory import inventory_call, phase, shard_done
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import dfd_controls
@@ -804,7 +805,8 @@ class RetrievalCore:
             path = self._verified_path(identity)
         name = identity["name"]
         uri = f"{path.as_uri()}?mode=ro&immutable=1"
-        database = connect_shard(uri, timeout=0.1)
+        with activity("sqlite.open", path=path):
+            database = connect_shard(uri, timeout=0.1)
         try:
             database.row_factory = sqlite3.Row
             database.execute("PRAGMA query_only=ON")
@@ -832,11 +834,11 @@ class RetrievalCore:
         key = _shard_key(shard)
         cache = self._shard_cache[key]
         with ExitStack() as stack:
-            with phase("shard_lock"):
+            with phase("shard_lock"), activity("inventory.shard_lock", path=shard["relative_path"]):
                 if not cache.lock.acquire(timeout=max(0, deadline - self.clock())):
                     raise sqlite3.OperationalError("interrupted")
             try:
-                self._check_deadline(deadline)
+                self._check_deadline(deadline, shard=shard)
                 database = None
                 snapshot = cache.snapshot
                 build_counts = counts and (snapshot is None or snapshot.kind_counts is None)
@@ -847,17 +849,17 @@ class RetrievalCore:
                     else:
                         work.snapshot_cache_hits += 1
                 needs_database = snapshot is None or build_counts or read_rows
-                with phase("file_checks"):
+                with phase("file_checks"), activity("file.metadata", path=shard["relative_path"], digest=shard["sha256"]):
                     path = safe_path(self.run_root, shard["relative_path"])
                     try:
                         before = _file_stamp(path)
                     except OSError as exc:
                         raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
-                # verified_digest can reuse a digest/admission in an ambient validation scope.
-                # Don't let that attest an in-place rewrite, even with size and mtime restored.
-                expected_stamp = snapshot.stamp if snapshot is not None else cache.verified_stamp
-                if expected_stamp is not None and before != expected_stamp:
-                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
+                    # verified_digest can reuse a digest/admission in an ambient validation scope.
+                    # Don't let that attest an in-place rewrite, even with size and mtime restored.
+                    expected_stamp = snapshot.stamp if snapshot is not None else cache.verified_stamp
+                    if expected_stamp is not None and before != expected_stamp:
+                        raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
                 captured = {}
                 if self.selection is not None:
                     if snapshot is None:
@@ -893,7 +895,7 @@ class RetrievalCore:
                                 raise RetrievalIntegrityError(f"index integrity mismatch: {name}") from exc
                 if snapshot is None:
                     assert database is not None
-                    with phase("sqlite"):
+                    with phase("sqlite"), activity("sqlite.read", path=path):
                         metadata = tuple((k, v) for k, v in database.execute("SELECT key, value FROM metadata"))
                         coverage = tuple((a, s, g) for a, s, g in database.execute(
                             "SELECT area, status, gap FROM coverage ORDER BY area, status, gap"))
@@ -901,24 +903,28 @@ class RetrievalCore:
                                               MappingProxyType(captured) if self.selection is not None else None)
                 if build_counts:
                     assert database is not None
-                    with phase("sqlite"):
+                    with phase("sqlite"), activity("sqlite.read", path=path):
                         kinds = tuple((k, n) for k, n in database.execute(
                             "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"))
                         snapshot = replace(snapshot, kind_counts=kinds, projection_counts=_projection_counts(database, shard))
-                self._check_deadline(deadline)
-                if before != _file_stamp(path):
-                    raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
+                self._check_deadline(deadline, shard=shard)
+                with activity("file.metadata", path=path):
+                    if before != _file_stamp(path):
+                        raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
                 cache.snapshot = snapshot
             finally:
                 cache.lock.release()
             yield snapshot, database
-            self._check_deadline(deadline)
-            if before != _file_stamp(path):
-                raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
+            self._check_deadline(deadline, shard=shard)
+            with activity("file.metadata", path=path):
+                if before != _file_stamp(path):
+                    raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
 
-    def _check_deadline(self, deadline: float) -> None:
+    def _check_deadline(self, deadline: float, *, shard: Mapping[str, Any] | None = None) -> None:
         if self.clock() > deadline:
-            raise sqlite3.OperationalError("interrupted")
+            with activity("retrieval.deadline", path=shard["relative_path"] if shard else None,
+                          digest=shard["sha256"] if shard else None):
+                raise sqlite3.OperationalError("interrupted")
 
     def _cursor(self, offset: int, request_hash: str, *, position: Any = None) -> str:
         value = {"offset": offset, "request": request_hash}
@@ -1393,10 +1399,16 @@ class RetrievalCore:
             job_id = _CALLER.get().get("job_id", "retrieval")
 
             def threshold(details: dict[str, Any]) -> None:
+                details["activity_sample"] = inventory_sample(self.run_root, self.run_id, details["inventory_request_id"])
                 self.log.write("RETRIEVAL_INVENTORY_SLOW", run_id=self.run_id, job_id=job_id,
                                orchestrator="retrieval", details=details)
 
-            with inventory_call(work.shards_candidate, threshold) as work.diagnostics:
+            with (
+                inventory_call(work.shards_candidate, threshold) as work.diagnostics,
+                fault_scope(self.run_root, self.run_id, job_id=_CALLER.get().get("job_id"),
+                            inventory_id=work.diagnostics["inventory_request_id"]),
+                activity("inventory.request"),
+            ):
                 inventory = self._dataset_inventory(names, work.started + self.limits.timeout_ms / 1000)
                 with phase("assembly"):
                     work.complete({
@@ -1428,7 +1440,10 @@ class RetrievalCore:
         try:
             with validation_scope(self.run_root):
                 for shard in read_order:
-                    with self._routed_read(shard, deadline, counts=True) as (facts, _):
+                    with (
+                        activity("inventory.shard", path=shard["relative_path"], digest=shard["sha256"]),
+                        self._routed_read(shard, deadline, counts=True) as (facts, _),
+                    ):
                         facts_by_key[_shard_key(shard)] = facts
                     shard_done()
                 with phase("assembly"):

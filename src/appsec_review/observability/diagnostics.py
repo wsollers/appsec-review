@@ -4,20 +4,23 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from appsec_review.fault_context import fault_context_fields
+
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 
 def inventory_error_fields(exc: BaseException) -> dict[str, str]:
-    """Keep only an opaque audit key when a job boundary wraps a retrieval error."""
+    """Keep only opaque diagnostic references across job and unit boundaries."""
+    fields = fault_context_fields(exc)
     for _ in range(8):
         request_id = vars(exc).get("inventory_request_id")
         if isinstance(request_id, str) and re.fullmatch(r"[a-f0-9]{32}", request_id):
-            return {"inventory_request_id": request_id}
+            return {**fields, "inventory_request_id": request_id}
         cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
         if cause is None:
             break
         exc = cause
-    return {}
+    return fields
 
 
 def execution_category(value: Mapping[str, Any]) -> str:

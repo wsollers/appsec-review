@@ -390,7 +390,76 @@ def test_accounting_refusal_never_reports_a_physical_model_call(tmp_path):
     with pytest.raises(ExecutionLimit):
         engine.call(lambda *a, **kw: pytest.fail("not admitted"), request(), timeout_seconds=20)
     assert not engine.receipts[0].dispatched and engine.calls == 0
-    assert PipelineLog(tmp_path).read() == ([], False)
+    [fault], incomplete = PipelineLog(tmp_path).read()
+    assert not incomplete and fault["event_type"] == "FAULT_CONTEXT"
+    [seen] = fault["details"]["operations"]
+    assert seen["phase"] == "model.reserve"
+    assert seen["model_invocation_id"] == engine.receipts[0].invocation_id
+
+
+def test_fault_freezes_concurrent_queue_and_dispatch_before_drain(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import threading
+    from appsec_review.fault_context import fault_context_fields, fault_scope
+    from appsec_review.storage import atomic_bytes
+    from appsec_review.storage import atomic
+    from appsec_review.storage.shared import PublicationThreadPoolExecutor
+
+    context = CallContext(tmp_path, "run", "job_fixture", "attempt_0001")
+    queue, dispatch, release = threading.Event(), threading.Event(), threading.Event()
+
+    class Accounting:
+        def reserve(self, req):
+            queue.set()
+            assert release.wait(3)
+            return "reservation"
+
+        def settle(self, *args, **kwargs):
+            pass
+
+    def blocked_infer(*args, **kwargs):
+        dispatch.set()
+        assert release.wait(3)
+        return answer()
+
+    queued = Execution(timeout_seconds=10, max_calls=1, context=context, accounting=Accounting())
+    active = Execution(timeout_seconds=10, max_calls=1, context=context)
+    destination = tmp_path / "do-not-log-this-filename"
+    replace_file = atomic.os.replace
+
+    def fail_publication(src, dst):
+        if dst == destination:
+            raise OSError("private fault text")
+        return replace_file(src, dst)
+
+    monkeypatch.setattr(atomic.os, "replace", fail_publication)
+    with fault_scope(tmp_path, "run", job_id=context.job_id, attempt_id=context.attempt_id):
+        with PublicationThreadPoolExecutor(2) as pool:
+            first = pool.submit(queued.call, lambda *a, **kw: answer(), request(), timeout_seconds=8)
+            second = pool.submit(active.call, blocked_infer, request(), timeout_seconds=8)
+            try:
+                assert queue.wait(3) and dispatch.wait(3)
+                with pytest.raises(OSError) as exc:
+                    atomic_bytes(destination, b"private bytes")
+            finally:
+                release.set()
+            first.result(timeout=3)
+            second.result(timeout=3)
+        ref = fault_context_fields(exc.value)
+        with pytest.raises(OSError) as later:
+            atomic_bytes(destination, b"private bytes")
+        assert fault_context_fields(later.value) != ref
+    frozen, drained = [r["details"] for r in PipelineLog(tmp_path).iterate() if r["event_type"] == "FAULT_CONTEXT"]
+    assert ref == {"fault_context_id": frozen["fault_context_id"]}
+    calls = {op["phase"]: op["model_invocation_id"] for op in frozen["operations"] if "model_invocation_id" in op}
+    assert calls == {"model.reserve": queued.receipts[0].invocation_id, "model.dispatch": active.receipts[0].invocation_id}
+    [seen] = [op for op in frozen["operations"] if op["operation_id"] == frozen["observing_operation_id"]]
+    assert seen["phase"] == "file.publish_replace" and seen["attempt_id"] == "attempt_0001"
+    assert seen["run_relative_path_sha256"] == sha256(destination.name.encode()).hexdigest()
+    assert len({op["worker_tid"] for op in frozen["operations"]}) == 3
+    assert [op["phase"] for op in drained["operations"]] == ["file.publish_replace"]
+    assert all(text not in json.dumps(frozen) for text in
+               (str(tmp_path), destination.name, "PRIVATE_SOURCE", "private bytes", "private fault text"))
 
 
 def test_cancellation_after_reserving_settles_without_new_spend():

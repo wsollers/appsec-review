@@ -8,6 +8,8 @@ import shutil
 import tempfile
 from typing import Any
 
+from appsec_review.fault_context import activity
+
 
 _CANONICAL_JSON_OPTIONS: dict[str, Any] = {
     "sort_keys": True, "separators": (",", ":"), "ensure_ascii": False,
@@ -47,16 +49,18 @@ def canonical_json_sha256(value: Any) -> str:
 
 def atomic_bytes(path: Path, payload: bytes) -> None:
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the temporary leaf short: run-owned directories and hash-addressed final names can
-    # already approach the legacy Windows path limit.
-    descriptor, temporary = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    with activity("file.open_temporary", path=path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the temporary leaf short: run-owned directories and hash-addressed final names can
+        # already approach the legacy Windows path limit.
+        descriptor, temporary = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "wb") as stream:
+        with activity("file.write_temporary", path=path), os.fdopen(descriptor, "wb") as stream:
             stream.write(payload)
             stream.flush()
             timed_fsync(stream.fileno())
-        os.replace(temporary, path)
+        with activity("file.publish_replace", path=path):
+            os.replace(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
@@ -79,7 +83,7 @@ def protected_json(path: Path, value: Any) -> None:
     """Create an immutable attempt-owned JSON artifact without a long temporary path."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("xb") as stream:
+    with activity("file.write_exclusive", path=path), path.open("xb") as stream:
         stream.write(canonical_json(value))
         stream.flush()
         timed_fsync(stream.fileno())
@@ -110,10 +114,13 @@ def file_sha256(path: Path) -> str:
     require_hashable_evidence(Path(path))
     digest = hashlib.sha256()
     size = 0
-    with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-            size += len(chunk)
+    with activity("file.open_read", path=path):
+        stream = Path(path).open("rb")
+    with stream:
+        with activity("file.read_digest", path=path):
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+                size += len(chunk)
     from appsec_review.observability.spans import count_work
     count_work("target_hash_bytes", size)
     count_work("target_hash_objects")
