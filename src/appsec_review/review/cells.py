@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
 from appsec_review.inference.errors import (
-    ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
 )
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
 from appsec_review.inference.usage import Usage
@@ -265,10 +265,22 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    max_requests_per_turn=max_requests_per_turn,
                                    max_window_lines=max_window_lines)
         except BaseException as exc:
+            routing = CopilotRoutingError.observed(exc)
             attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP,
                         "run_stopped" if failure_category(exc) is FailureCategory.CANCELLED
+                        else routing.code if routing is not None
                         else f"execution_contract_error:{type(exc).__name__}")
-            _write_receipt(cell_root, spec, cell_id, capability, attempt)
+            if routing is not None and routing is not exc:
+                attempt.gaps.append(_gap(cell_id, spec, number, "dispatch", GapClass.WORKER_GAP, routing.code))
+            try:
+                path = _write_receipt(cell_root, spec, cell_id, capability, attempt)
+                if routing is not None:
+                    _record_routing_gap(execution.context, cell_id, routing.code, path)
+            except Exception as publication_error:
+                if not isinstance(exc, safety.ReviewStopped):
+                    raise
+                exc.add_note(f"cell failure publication failed: {type(publication_error).__name__}")
+                raise exc from publication_error
             raise
         attempts.append(attempt)
         paths.append(_write_receipt(cell_root, spec, cell_id, capability, attempt))
@@ -572,6 +584,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                              client_cold_start_ms=receipt.client_cold_start_ms)
                 entry["execution"] = {"version": receipt.execution_version,
                                       "failure_category": receipt.category,
+                                      "invocation_id": receipt.invocation_id,
+                                      "requested_model": receipt.requested_model,
+                                      "served_model": receipt.served_model, "failure_code": receipt.failure_code,
                                       "retry_count": receipt.retry_count, "retry_reason": receipt.retry_reason}
         entry["response_sha256"] = sha256_hex(response.raw_response if response.raw_response is not None
                                               else _plain(response.proposal))
@@ -1249,6 +1264,16 @@ def _usage(attempt: _Attempt, entry: dict[str, Any], usage: Usage, *, dispatched
         entry[name] = value
         prior = getattr(attempt, name)
         setattr(attempt, name, prior + value if prior is not None and value is not None else None)
+
+
+def _record_routing_gap(call: CallContext | None, cell_id: str, reason: str, receipt: Path) -> None:
+    from appsec_review.interchange import GapCode, producer_gap
+    from appsec_review.storage.shared import current, reference
+    owner = current()
+    if owner is not None and owner.context is not None:
+        unit = f"{call.step_id}.{call.task_id}" if call and call.step_id != "-" else "job.execute"
+        owner.context.record_gap(producer_gap(GapCode.PRODUCER_FAILED, reason, unit_id=unit, scope_id=cell_id,
+                                              evidence_refs=[reference(owner.run_root, receipt)]))
 
 
 def _gap(cell_id: str, spec: CellSpec, attempt: int, position: str, gap_class: GapClass | None,

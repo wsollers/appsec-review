@@ -507,6 +507,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5273 | [Complete whole-job-safe operational tuning declarations](#t-5273-complete-whole-job-safe-operational-tuning-declarations) | pipeline | done (2026-11-25, all-job tuning implementation and canonical documentation) |
 | T-5274 | [Dispatch smoke benchmark finalization on the operator host](#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host) | pipeline | done (2026-12-04, `reporting/benchmark_job.py`) |
 | T-5275 | [Migrate pipeline to immutable directory artifacts and unbounded AAA scale](#t-5275-migrate-pipeline-to-immutable-directory-artifacts-and-unbounded-aaa-scale) | pipeline | done (2026-12-05, `runtime/artifacts.py`, `jobs/artifacts.py`, all 51 jobs) |
+| T-5276 | [Isolate a development routing rejection to one remediation cell](#t-5276-isolate-a-development-routing-rejection-to-one-remediation-cell) | pipeline | done (2026-12-12, remediation cell routing) |
 
 ## Active entries
 
@@ -6734,6 +6735,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Replace provenance theater with write-once immutable instance directories (`runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` sealed read-only on completion with `<16 KB` `status.json`, streaming `gaps.jsonl`, and atomic `current -> attempt_<NNNN>` symlinks); define first-class Python `Artifact` contracts (`Job.produces` / `Job.consumes`) deriving the Dagster/CLI DAG directly; support zero-copy `kind="dir"` directory clumps (`CODEQL_DATABASE`, `BUILD_WORKSPACES`); eliminate corpus-dropping cardinality caps in favor of chunked/streaming cursors and first-party vs third-party catalog partitioning; migrate all 51 jobs, topological `--restart-from-job`, observability, reporting, documentation, diagrams, and `<10s` unit tests while preserving container image signing and skill separation.
 - **Done when:** All 51 jobs publish and consume exclusively via Python `Artifact` descriptors and `jobs/<job_id>/<instance>/current/`, retired provenance modules and `job_*/datasets.py` files are removed, zero corpus-dropping caps truncate AAA-scale inputs, CodeQL runs SARIF and graph queries zero-copy against immutable database clumps, generated docs/diagrams match source declarations cleanly, and the full parallel `<10s` unit suite passes.
 - **Refs:** `src/appsec_review/runtime/artifacts.py`, `src/appsec_review/jobs/artifacts.py`, `docs/architecture/job-interchange.md`, `docs/architecture/runtime-interchange.md`, `docs/operations/recovery-repair.md`.
+
+### T-5276 — Isolate a development routing rejection to one remediation cell
+
+- **State:** done (2026-12-12, remediation cell routing)
+- **Area:** pipeline
+- **Why:** A confirmed model substitution is not an answer to a remediation request and does not invalidate independent assessments of other confirmed findings.
+- **Scope:** Name the failed writer or reviewer cell in the development remediation summary and link the rejected dispatch. Preserve strict admission, accepted upstream findings, and the original candidate denominator. No scheduler or autonomous review change.
+- **Done when:** A rejected writer produces no plan; a rejected reviewer provides no semantic assessment or build authorization. Independent remediation siblings can finish and the existing aggregate reports missing coverage.
+- **Refs:** `src/appsec_review/jobs/job_remediation_planning/model.py`, `src/appsec_review/jobs/job_remediation_validation/job.py`, `docs/operations/model-profiles.md`, `tests/test_copilot_inference.py`.
 
 ## Legacy backlog
 

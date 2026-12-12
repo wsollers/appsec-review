@@ -18,7 +18,7 @@ from appsec_review.runtime import execution_safety as safety
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
-from .errors import ExecutionLimit, ModelTimeout, ProviderError
+from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, ProviderError
 from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _reset_connection, _run, auth_home
 from .usage import Usage, reported_cache_write, token_count, total_reported
 
@@ -411,6 +411,8 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
         try:
             return await _send_once(client, catalog, request, call_timeout, observation)
         except ProviderError as exc:
+            if observation.policy_refusal is not None:
+                raise observation.policy_refusal from None
             attempt += 1
             remaining = timeout_seconds - (time.monotonic() - started)
             if (
@@ -560,13 +562,11 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     raise classify_error(last_session_error)
                 raise ModelOutputError("Copilot returned no final assistant message")
             data = response.data
-            if data.tool_requests:
-                raise ModelOutputError("Copilot requested tools in a tool-free inference session")
-            served = {item.model for item in usage}
-            if data.model:
-                served.add(data.model)
-            if served != {request.model}:
-                raise ModelOutputError("Copilot did not confirm the exact requested model")
+            reported = [getattr(item, "model", None) for item in usage]
+            final_model = getattr(data, "model", None)
+            if final_model is not None and final_model != "":
+                reported.append(final_model)
+
             def counts(item):
                 return {"input_tokens": getattr(item, "input_tokens", None),
                         "output_tokens": getattr(item, "output_tokens", None),
@@ -578,6 +578,21 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                       for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
             invalid_usage = any(value is not None and token_count(value) is None
                                 for row in reports for value in row.values())
+            if any(value is not None and not isinstance(value, str) for value in reported):
+                raise CopilotRoutingError("invalid_model_identity", usage=totals)
+            served = set(reported)
+            if served != {request.model}:
+                named = {value for value in served if isinstance(value, str) and value.strip()}
+                if len(named) == 1 and served == named:
+                    identity = named.pop()
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}", identity):
+                        raise CopilotRoutingError("invalid_model_identity", usage=totals)
+                    raise CopilotRoutingError("unexpected_tools_and_model_mismatch" if data.tool_requests
+                                              else "served_model_mismatch", served_model=identity, usage=totals)
+                raise CopilotRoutingError("conflicting_model_identity" if len(named) > 1
+                                          else "missing_model_identity", usage=totals)
+            if data.tool_requests:
+                raise ModelOutputError("Copilot requested tools in a tool-free inference session")
             raw = data.content
             try:
                 proposal = parse_model_payload(raw, request.schema)
@@ -607,8 +622,14 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         # ordinary turn outcomes, never cancellation, unconfirmed cleanup or programming errors.
         failure = error
         if (observation.policy_refusal is not None
-                and isinstance(error, (ProviderError, ModelTimeout, ModelOutputError, ExecutionLimit))):
+                and isinstance(error, (ProviderError, ModelTimeout, ModelOutputError, ExecutionLimit,
+                                       CopilotRoutingError))):
             failure = observation.policy_refusal
+        elif (isinstance(error, ProviderError) and error.code == "upstream_error"
+              and error.provider_detail and error.provider_detail.get("unrequested_budget_limit") is True):
+            failure = CopilotRoutingError(
+                "unrequested_prompt_budget", enforced_prompt_limit=error.provider_detail["enforced_prompt_limit"],
+                expected_prompt_limit=error.provider_detail["expected_prompt_limit"])
         failure.client_reused = observation.client_reused
         failure.client_cold_start_ms = observation.client_cold_start_ms
         if failure is not error:

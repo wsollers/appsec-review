@@ -155,13 +155,14 @@ def test_cost_provenance_unknowns_replays_duplicates_and_shared_allocations(tmp_
     log = PipelineLog(tmp_path)
     events = [
         model_event(log, "actual", provider_charge={"source": "provider_reported", "amount": "0.25", "currency": "USD"}),
-        model_event(log, "estimated"),
+        model_event(log, "estimated", served_provider="p", served_model="other"),
+        model_event(log, "no-identity"),
         model_event(log, "subscription", billing_mode="subscription"),
         model_event(log, "replay", execution_mode="replay"),
     ]
     events.append(events[0])
     prices = {"schema": "appsec-review/api-prices/1", "version": "fixture-v1", "rates": {
-        "p/m": {"input_per_million": "1", "output_per_million": "2", "cache_per_million": "0.5",
+        "p/other": {"input_per_million": "1", "output_per_million": "2", "cache_per_million": "0.5",
                 "currency": "USD", "cache_semantics": "included_in_input"}}}
     key = f"{tmp_path.name}/job/attempt-1/actual"
     report = account_calls(events, prices=prices, finding_links={key: ["f1", "f2", "f1"]})
@@ -170,7 +171,10 @@ def test_cost_provenance_unknowns_replays_duplicates_and_shared_allocations(tmp_
     assert report["duplicate_records"] == 1
     assert report["finding_allocations"][0]["share_denominator"] == 2
     assert report["finding_allocations"][0]["total_amount"] == "0.25"
-    assert report["run"]["usage"]["input_tokens"] == 300
+    assert report["run"]["usage"]["input_tokens"] == 400
+    by_id = {row["invocation_id"]: row for row in report["calls"]}
+    assert (by_id["estimated"]["model"], by_id["estimated"]["served_model"]) == ("m", "other")
+    assert by_id["no-identity"]["amount"] is None and by_id["no-identity"]["reason"] == "served_identity_unavailable"
     assert account_calls(events)["calls"][1]["provenance"] == "unknown"
 
 

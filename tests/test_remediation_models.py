@@ -32,6 +32,93 @@ def test_writer_failures_are_explicit_unavailable_outcomes(error):
     assert receipt["reason"].startswith("model_failure:")
 
 
+@pytest.mark.parametrize("selection,code,served,legacy", [
+    ("copilot-prod-opus-5.5", "served_model_mismatch", "other", "ModelOutputError"),
+    ("copilot-dev-opus-5.5", "served_model_mismatch", "other", "ModelOutputError"),
+    ("copilot-dev", "missing_model_identity", None, "ModelOutputError"),
+    ("copilot-dev", "conflicting_model_identity", None, "ModelOutputError"),
+    ("copilot-dev", "unexpected_tools_and_model_mismatch", "other", "ModelOutputError"),
+    ("copilot-dev", "unrequested_prompt_budget", None, "ProviderError"),
+])
+def test_remediation_strict_or_mixed_rejection_keeps_legacy_failure(tmp_path, monkeypatch, selection, code,
+                                                                  served, legacy):
+    from appsec_review.config import load_config
+    from appsec_review.inference.errors import CopilotRoutingError
+    from appsec_review.observability import EventLog
+    from appsec_review.runtime import JobContext, UnitContext
+    from appsec_review.runtime.runner import JobRunner
+
+    cfg = load_config(support.ROOT / "appsec-review.toml", profile=selection, overlay="")
+    JobRunner(cfg)._bind_configuration(tmp_path)
+    monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-dev")  # not the admission authority
+    job = JobContext(tmp_path.name, "attempt_0001", "test", support.ROOT, tmp_path, tmp_path, tmp_path, {},
+                     cfg.job(support.PLAN), EventLog(tmp_path / "events.jsonl"), resolved_config_sha256=cfg.resolved_sha256)
+    unit = UnitContext(job, "assess.propose", "assess", "propose", tmp_path, {})
+
+    def rejected(*args, **kwargs):
+        raise CopilotRoutingError(code, served_model=served)
+
+    answer, receipt = run_model(infer=rejected, profile=RemediationModel.from_mapping(job.config.settings["writer"]),
+                                role="remediation_writer", cell_id="remediation-writer:B", guidance_text="rules",
+                                guidance_sha256="b" * 64, task={}, validate=lambda _: pytest.fail("rejected reply"),
+                                unit=unit)
+    assert answer is None and receipt["status"] == "failed"
+    assert receipt["reason"] == "model_failure:" + legacy and "gap_id" not in receipt
+    turn, = receipt["turns"]
+    assert turn["failure_code"] == code and turn["served_model"] == served and turn["response_sha256"] is None
+
+
+def test_recorded_remediation_rejection_replays_without_a_substitution_observation(tmp_path, monkeypatch):
+    from appsec_review.inference import recording
+    from appsec_review.inference.errors import CopilotRoutingError
+
+    profile = replace(RemediationModel.from_mapping(support.MODEL), provider="copilot-sdk")
+
+    def rejected(*args, **kwargs):
+        raise CopilotRoutingError("served_model_mismatch", served_model="other")
+
+    for mode in ("record", "replay"):
+        monkeypatch.setenv(recording.MODE_ENVIRONMENT, mode)
+        monkeypatch.setenv(recording.REPLAY_ENVIRONMENT, str(tmp_path / recording.RECORDINGS))
+        with recording.unit_scope(run_root=tmp_path, job_id=support.PLAN, repository_root=None, target_root=None):
+            transport = rejected if mode == "record" else lambda *_a, **_kw: pytest.fail("live replay dispatch")
+            answer, receipt = model(recording.recorded(transport), profile=profile)
+        assert answer is None and receipt["reason"] == "model_failure:ModelOutputError" and "gap_id" not in receipt
+        assert receipt["turns"][0]["served_model"] == ("other" if mode == "record" else None)
+
+
+def test_routing_rejection_cannot_hide_a_receipt_publication_failure(tmp_path, monkeypatch):
+    from appsec_review.inference import recording
+    from appsec_review.inference.errors import CopilotRoutingError
+
+    def rejected(*args, **kwargs):
+        raise CopilotRoutingError("served_model_mismatch", served_model="other")
+
+    def fail_record(*args, **kwargs):
+        raise OSError("receipt not written")
+
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "record")
+    monkeypatch.setattr(recording, "_record", fail_record)
+    profile = replace(RemediationModel.from_mapping(support.MODEL), provider="copilot-sdk")
+    with recording.unit_scope(run_root=tmp_path, job_id=support.PLAN, repository_root=None, target_root=None):
+        with pytest.raises(CopilotRoutingError) as failed:
+            model(recording.recorded(rejected), profile=profile)
+    assert isinstance(failed.value.__cause__, OSError)
+
+
+def test_rejected_remediation_reply_retains_a_reported_budget_overrun():
+    from appsec_review.inference.errors import CopilotRoutingError
+
+    profile = replace(RemediationModel.from_mapping(support.MODEL), provider="copilot-sdk", max_output_tokens=3)
+
+    def rejected(*args, **kwargs):
+        raise CopilotRoutingError("served_model_mismatch", served_model="other", usage={"output_tokens": 4})
+
+    answer, receipt = model(rejected, profile=profile)
+    assert answer is None and receipt["reason"] == "output_budget_exceeded" and "gap_id" not in receipt
+    assert receipt["turns"][0]["output_tokens"] == 4
+
+
 def test_retrieval_query_budget_and_turn_caps_are_real():
     requests, retrieved = [], []
     def infer(request, **_kwargs):

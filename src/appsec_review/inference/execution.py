@@ -25,8 +25,8 @@ from appsec_review.storage.shared import current, immutable_bytes
 
 from .cyber_filter import ActiveDispatch, active_dispatch_scope
 from .errors import (
-    ExecutionContractError, ExecutionLimit, ModelTokenCapExceeded, FailureCategory, ModelOutputError, ProviderError,
-    failure_category,
+    CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
+    ModelTokenCapExceeded, ProviderError, failure_category,
 )
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest, prepared_prompt
 from .usage import Usage, token_count
@@ -301,6 +301,7 @@ class Execution:
         result: ModelResult | None = None
         response_hash: str | None = None
         error: BaseException | None = None
+        routing_error: CopilotRoutingError | None = None
         dispatched = False
         reservation: str | None = None
         queue_delay_ms: int | None = None
@@ -379,10 +380,15 @@ class Execution:
             return result
         except BaseException as exc:
             error = exc
-            if isinstance(exc, ModelOutputError) and result is None and exc.usage is not None:
+            # First-error admission may have latched a stop around the original dispatch error.
+            # Retain the observation, never replace that cancellation or an accounting failure.
+            routing_error = CopilotRoutingError.observed(exc)
+            observed = routing_error or exc
+            if (isinstance(observed, (ModelOutputError, CopilotRoutingError))
+                    and result is None and observed.usage is not None):
                 usage = Usage.from_result(ModelResult(
-                    {}, **{name: exc.usage.get(name) for name in ("input_tokens", "output_tokens", "cache_tokens",
-                                                                   "cache_write_tokens")},
+                    {}, **{name: observed.usage.get(name) for name in
+                           ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")},
                     usage_source=usage.source))
             safety.retain_failure("inference.execution", exc, request_sha256=request_hash,
                                   execution_id=self.execution_id)
@@ -401,6 +407,8 @@ class Execution:
                     else:
                         error = ExecutionContractError("model accounting settlement failed")
             category = failure_category(error) if error is not None else None
+            if routing_error is not None and error is routing_error:
+                category = routing_error.dispatch_category
             failure_code = (getattr(error, "code", None) if error is not None else None)
             failure_code = _identity(failure_code) if isinstance(failure_code, str) else None
             status = ("SUCCEEDED" if category is None else "TIMED_OUT" if category is FailureCategory.TIMEOUT
@@ -410,9 +418,14 @@ class Execution:
                 and isinstance(result.served_provider, str) else None
             served_model = _identity(result.served_model) if isinstance(result, ModelResult) \
                 and isinstance(result.served_model, str) else None
-            connection = (result if isinstance(result, ModelResult) else error) if usage.source == "provider" else None
+            if routing_error is not None and routing_error.served_model is not None:
+                served_provider = "copilot-sdk"
+                served_model = _identity(routing_error.served_model)
+            connection = (result or routing_error or error) if usage.source == "provider" else None
             reused = getattr(connection, "client_reused", None)
             provider_detail = _sanitize_provider_detail(error)
+            if routing_error is not None:
+                provider_detail = {"routing_reason": routing_error.code, **(routing_error.provider_detail or {})}
             receipt = CallReceipt(
                 RECEIPT_SCHEMA, EXECUTION_VERSION, self.execution_id, invocation, len(self.receipts) + 1,
                 dispatched, request_hash, guidance_hash, response_hash,
@@ -448,6 +461,18 @@ class Execution:
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)
+                if (self.context is not None and usage.source != "replay"
+                        and routing_error is not None and routing_error.notification):
+                    from appsec_review.observability.events import PipelineLog
+                    assert provider_detail is not None
+                    PipelineLog(self.context.run_root).write(
+                        routing_error.notification,
+                        level="WARNING", run_id=self.context.run_id, job_id=self.context.job_id,
+                        attempt_id=self.context.attempt_id, step_id=self.context.step_id, task_id=self.context.task_id,
+                        details={"model_invocation_id": invocation, "requested_model": receipt.requested_model,
+                                 "requested_provider": receipt.requested_provider, "served_model": served_model,
+                                 "served_provider": served_provider, "cell_id": fields.get("cell_id"),
+                                 "package_id": fields.get("package_id"), **provider_detail})
             if accounting_error is not None and category is not FailureCategory.CANCELLED:
                 assert error is not None
                 raise error from accounting_error

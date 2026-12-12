@@ -146,7 +146,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             row["gap_ids"] = [f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"]
             return row
         if item["plan"] is None:
-            row.update(reason=f"no_patch_proposal:{item['status']}",
+            cause = item["reason"] if item["reason"] == "served_model_mismatch" else item["status"]
+            row.update(reason=f"no_patch_proposal:{cause}",
                        gap_ids=[f"remediation_validation:{item['finding']['claim_id']}:proposal_unavailable"])
             return row
         plan = verify_plan(root, item["plan"], review_handoff=review["inputs"]["review_handoff"],
@@ -178,7 +179,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             result["cleanup"] = write_json(unit, f"{index}/cleanup.json", receipt, root=receipts_dir)
             if not receipt["removed"]:
                 raise IntegrityError(f"remediation scratch cleanup failed: {receipt['error']}")
-        if result["status"] != Status.BUILD_CHECKED.value:
+        if result["status"] != Status.BUILD_CHECKED.value and result["reason"] != "served_model_mismatch":
             result["gaps"].append(f"remediation_validation:{finding['claim_id']}:{result['status']}")
         SchemaSet(repo(unit) / SCHEMA_ROOT).validate("validation", result)
         reference = write_json(unit, f"{index}/validation.json", result, root=receipts_dir)
@@ -308,17 +309,24 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             cell_id=f"remediation-reviewer:{finding['claim_id']}", guidance_text=role_text,
             guidance_sha256=guidance_sha, task=task,
             retrieve=_retrieve_source if configured.reviewer.max_queries > 0 else None,
-            bounds=validation_bounds,
+            bounds=validation_bounds, unit=unit,
             validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
+        deadline_gap = deadline_gap_id("remediation_validation", finding["claim_id"], receipt)
         semantic_ref = write_json(unit, f"{index}/semantic-review.json",
-                                  {"receipt": receipt, "assessment": answer, "basis": "analyst_assessed"},
+                                  {"receipt": receipt, "assessment": answer,
+                                   "basis": None if "gap_id" in receipt or deadline_gap else "analyst_assessed"},
                                   root=receipts_dir)
         emit_model_event(unit.job.events, receipt)
         if answer is None:
-            checks["semantic_review"] = _check("analyst_unresolved", receipt["reason"], semantic_ref)
-            if (gap := deadline_gap_id("remediation_validation", finding["claim_id"], receipt)):
-                result["gaps"].append(gap)
-            result.update(status=Status.INCONCLUSIVE.value, reason="independent_semantic_review_unavailable")
+            if "gap_id" in receipt:
+                result["gaps"].append(receipt["gap_id"])
+                checks["semantic_review"] = _check("unavailable", receipt["reason"], semantic_ref)
+                result.update(status=Status.INCONCLUSIVE.value, reason=receipt["reason"])
+            else:
+                if deadline_gap:
+                    result["gaps"].append(deadline_gap)
+                checks["semantic_review"] = _check("analyst_unresolved", receipt["reason"], semantic_ref)
+                result.update(status=Status.INCONCLUSIVE.value, reason="independent_semantic_review_unavailable")
             return
         checks["semantic_review"] = _check(f"analyst_{answer['decision']}", answer["reason"], semantic_ref)
         if answer["decision"] != "supported":

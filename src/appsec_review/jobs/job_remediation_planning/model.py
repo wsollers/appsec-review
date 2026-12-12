@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -11,9 +12,14 @@ from typing import Any, Callable, Mapping
 from appsec_review.config.remediation import RemediationBounds, RemediationModel
 from appsec_review.fault_context import fault_context_fields
 from appsec_review.inference import Infer, ModelOutputError, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionLimit, ModelTokenCapExceeded, ProviderError
-from appsec_review.inference.execution import Execution
+from appsec_review.inference.errors import (
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
+)
+from appsec_review.inference.execution import CallContext, Execution
+from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime import UnitContext, execution_safety
+from appsec_review.runtime.configuration import context_configuration
 from appsec_review.storage import canonical_json
 
 TURN_SCHEMA = "appsec-review/worker-turn/1"
@@ -111,6 +117,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
               validate: Callable[[Any], Mapping[str, Any]],
               retrieve: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
               bounds: RemediationBounds | None = None,
+              unit: UnitContext | None = None,
               ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
     effective_bounds = bounds if bounds is not None else RemediationBounds()
     writer_patch_limits = (
@@ -132,8 +139,17 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                                "status": "failed", "reason": "turn_bound_reached"}
     queries = 0
     started = time.monotonic()
+    context = None
+    if unit is not None:
+        if (unit.job.config.job_id, unit.unit_id, role) not in {
+            ("job_remediation_planning", "assess.propose", "remediation_writer"),
+            ("job_remediation_validation", "assess.validate", "remediation_reviewer"),
+        }:
+            raise IntegrityError("unexpected remediation model unit")
+        context = CallContext(unit.job.run_root, unit.job.run_id, unit.job.config.job_id, unit.job.attempt_id,
+                              unit.step_id, unit.task_id)
     engine = Execution(timeout_seconds=max(1, profile.max_turns) * profile.timeout_seconds,
-                       max_calls=profile.max_turns)
+                       max_calls=profile.max_turns, context=context)
     for number in range(1, profile.max_turns + 1):
         remaining_queries = max(0, profile.max_queries - queries)
         request = ReviewModelRequest(
@@ -160,6 +176,29 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
         receipt_count = len(engine.receipts)
         try:
             result = engine.call(infer, request, timeout_seconds=profile.timeout_seconds)
+        except CopilotRoutingError as exc:
+            if execution_safety.active() or exc.__cause__ is not None or profile.provider != "copilot-sdk":
+                raise
+            # Before routing diagnostics, these were handled output/provider failures. Neither
+            # yields an answer. Only a pinned ordinary dev job gets the cell-specific disposition.
+            receipt["reason"] = ("model_failure:ProviderError" if exc.dispatch_category is FailureCategory.PROVIDER
+                                 else "model_failure:ModelOutputError")
+            call = engine.receipts[-1]
+            if call.usage.input_tokens is not None and call.usage.input_tokens > profile.max_input_tokens:
+                receipt["reason"] = "input_budget_exceeded"
+                break
+            if call.usage.output_tokens is not None and call.usage.output_tokens > profile.max_output_tokens:
+                receipt["reason"] = "output_budget_exceeded"
+                break
+            if (unit is not None and unit.job.resolved_config_sha256 and exc.code == "served_model_mismatch"
+                    and call.dispatched and call.served_model and call.served_model != call.requested_model
+                    and not os.environ.get(MODE_ENVIRONMENT)):
+                config = context_configuration(unit.job)
+                if (config["configuration_profile"]["name"] == "copilot-dev"
+                        and "defensive_evidence_arm" not in config):
+                    receipt["reason"] = exc.code
+                    receipt["gap_id"] = f"{cell_id}:{exc.code}:{call.invocation_id}"
+            break
         except ModelTokenCapExceeded as exc:
             receipt["reason"] = ("input_budget_exceeded" if exc.dimension == "input"
                                  else "output_budget_exceeded")
@@ -183,6 +222,9 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
             if call is not None and call.dispatched:
                 turns.append({"number": number, "response_sha256": call.response_sha256,
+                              "invocation_id": call.invocation_id, "requested_model": call.requested_model,
+                              "served_model": call.served_model, "failure_code": call.failure_code,
+                              "execution_receipt": engine.receipt_refs[-1] if engine.receipt_refs else None,
                               **call.usage.actual, "usage_source": call.usage.source,
                               "usage_unavailable_reason": call.usage.unavailable_reason,
                               "duration_ms": call.elapsed_ms})

@@ -97,8 +97,9 @@ def aggregate_model_calls(events: Sequence[Mapping[str, Any]], *, complete: bool
         usage = {name: number(details.get(name)) if not reused and not conflict else None
                  for name in USAGE_FIELDS}
         rows.append({
-            "provider": label(details.get("served_provider") or details.get("provider")),
-            "model": label(details.get("served_model") or details.get("model")),
+            "provider": label(details.get("provider")), "model": label(details.get("model")),
+            "served_provider": label(details.get("served_provider") if end and not conflict else None),
+            "served_model": label(details.get("served_model") if end and not conflict else None),
             "job": label(event["job_id"]), "role": label(details.get("role")),
             "status": "CONFLICT" if conflict else status, "reused": reused,
             "retry": number(details.get("retry_count")),
@@ -149,7 +150,7 @@ def aggregate_model_calls(events: Sequence[Mapping[str, Any]], *, complete: bool
         result.sort(key=lambda row: -(row["execution_elapsed"]["sum_ms"] or 0))
         return result[:max_rows], max(0, len(result) - max_rows)
 
-    by_model, omitted_models = grouped(("provider", "model"))
+    by_model, omitted_models = grouped(("provider", "model", "served_provider", "served_model"))
     by_job_role, omitted_roles = grouped(("job", "role"))
     hotspots = {}
     for metric, score in (

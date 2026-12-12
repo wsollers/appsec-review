@@ -1914,9 +1914,11 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
                 "step_id": record.get("step_id"), "task_id": record.get("task_id"),
                 "invocation_id": details.get("model_invocation_id") or details.get("invocation_id"),
                 "execution_category": execution_category(details),
+                "routing_reason": details["provider_detail"].get("routing_reason")
+                if isinstance(details.get("provider_detail"), Mapping) else None,
                 **{name: details.get(name) for name in (
                     "role", "persona", "cell_id", "batch_id", "package_id", "lane",
-                    "terminal_status", "error_class", "served_provider", "served_model", "execution_mode",
+                    "terminal_status", "error_class", "failure_code", "served_provider", "served_model", "execution_mode",
                     "prompt_bytes", "guidance_bytes", "tool_catalog_bytes", "task_input_bytes",
                     "capability_card_bytes", "transcript_bytes", "catalog_deduped", "client_reused",
                     "client_cold_start_ms", "cache_write_tokens")},

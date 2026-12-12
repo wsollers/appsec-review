@@ -228,6 +228,41 @@ records usage and verifies the returned model identity. A top-level `policy_bloc
 session error classified as `content_filter` rejects that turn without retry, even if the SDK
 later supplies a valid assistant reply or reports a transient transport failure.
 
+**Rejected Copilot routing.** A completed dispatch with one unambiguous, different model ID
+is rejected before the answer is parsed. `MODEL_SERVED_DOWNGRADED` correlates the requested and
+reported IDs with the failed execution receipt by invocation ID; the name does not establish
+relative model capability. Missing or conflicting identities are errors, not substitutions.
+If the upstream rejects the prompt before generation with a smaller-than-expected budget and
+the adapter returns that failure, `MODEL_PROMPT_BUDGET_REJECTED` records the enforced and
+expected limits instead. Existing adapter retry limits still apply; first-error mode does not retry. The
+served model stays unknown: a 128,000-token cap is not a model ID. Neither notification is an
+additional dispatch or charge.
+
+For a rejected review cell, the attempt's `gaps.jsonl` names the reason (for example,
+`served_model_mismatch` or `unrequested_prompt_budget`) and links the failed cell receipt.
+Its turn identifies the model-execution receipt by invocation ID. There is no accepted answer,
+repair turn, or finding from that reply. With first-error admission, the call stays `CANCELLED`
+and the cell records both `run_stopped` and the routing reason.
+
+**Remediation of confirmed findings.** In an ordinary run bound to the frozen `copilot-dev`
+profile, the remediation writer (`assess.propose`) and independent patch reviewer
+(`assess.validate`) end only the affected cell on a confirmed substitution. Look up
+`served_model_mismatch` in the candidate summary: the gap names the cell and invocation, and
+the writer or semantic-review receipt links the immutable dispatch receipt. A rejected writer
+has no plan for validation. A rejected reviewer leaves the assessment inconclusive and the
+build check unperformed. The next independent finding may proceed. The original candidate
+count is retained and the existing job publication reports `COMPLETED_WITH_GAPS`.
+
+The named disposition is not enabled by a provider or model name, a production profile
+(including `copilot-prod-opus-5.5`), a uniform-model comparison profile, or recording/replay.
+In ordinary remediation these modes retain their prior failed-answer handling; none accepts
+the wrong reply. Replaying a recorded rejection is not a new provider observation: use the
+original dispatch receipt for the reported identity or prompt limit. First-error admission
+still stops the run, even on `copilot-dev`.
+The autonomous review teams, hunts, chains and PoC jobs do not use the remediation
+continuation. A stopped producer has no new accepted handoff or final coverage ratio.
+Unexecuted work is not negative evidence.
+
 For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2`,
 `copilot-dev-gemini` or `copilot-dev-opus-5.5` (or explicitly
 `copilot-prod` / `copilot-carbon-prod` for production) for every lifecycle
