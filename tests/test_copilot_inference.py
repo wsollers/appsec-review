@@ -407,6 +407,8 @@ def test_rejected_dispatch_receipt_and_cell_gap(sdk, monkeypatch, tmp_path, reas
     receipt = json.loads(path.read_bytes())
     status = "CANCELLED" if first_error else "FAILED"
     assert receipt["status"] == status and receipt["response_sha256"] is None
+    assert receipt["category"] == ("cancelled" if first_error else "provider"
+                                   if reason == "unrequested_prompt_budget" else "schema")
     assert (receipt["requested_model"], receipt["served_model"]) == (req.model, served)
     assert receipt["provider_detail"]["routing_reason"] == reason
     assert receipt["failure_code"] == (None if first_error else reason)
@@ -441,6 +443,129 @@ def test_refusal_precedes_pre_generation_routing_retry(sdk):
     with pytest.raises(ProviderError) as rejected:
         copilot_sdk.send(request(), timeout_seconds=30)
     assert rejected.value.code == "content_filter" and not rejected.value.retryable and sdk.sends == 1
+
+
+@pytest.mark.parametrize("rejected_role", ["remediation_writer", "remediation_reviewer"])
+def test_remediation_substitution_is_one_unanswered_candidate(sdk, monkeypatch, tmp_path, rejected_role):
+    from appsec_review.inference import infer
+    from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
+    from appsec_review.jobs.job_remediation_planning import job as planning
+    from appsec_review.jobs.job_remediation_validation import inputs as validation_inputs, job as validation
+    from appsec_review.observability.events import EventLog, PipelineLog
+    from appsec_review.runtime import JobContext
+    from appsec_review.runtime.runner import JobRunner
+    from appsec_review.storage import atomic_json, file_sha256
+    from appsec_review.storage.shared import verify_reference
+    from tests import remediation_support as support
+
+    root = tmp_path / "run"
+    root.mkdir()
+    cfg = load_config(ROOT / "appsec-review.toml", profile="copilot-dev", overlay="")
+    JobRunner(cfg)._bind_configuration(root)
+    monkeypatch.delenv("APPSEC_REVIEW_MODEL_RECORDING", raising=False)
+
+    def store(name, document):
+        path = root / name
+        atomic_json(path, document)
+        return artifact_ref(root, path)
+
+    candidates = [{"claim_id": key, "finding_package_id": "finding-" + key, "sha256": "a" * 64,
+                   "state": "confirmed", "adjudication_id": "decision-" + key, "title": "Check the bound",
+                   "direct_evidence": ["relation-" + key]} for key in "ABC"]
+    relations = {key: [{"relation_id": "relation-" + key, "entity_id": "source"}] for key in "ABC"}
+    review = {"run_id": root.name, "packages": candidates, "bindings": [],
+              "partition": {"confirmed": [c["finding_package_id"] for c in candidates], "supported": []},
+              "inputs": {"review_handoff": store("review.json", candidates),
+                         "projection": store("projection.json", {"relations": relations})}}
+    for module in (planning, validation):
+        monkeypatch.setattr(module, "load_review", lambda *_: review)
+    name = "native/src/parse.c"
+    workspace = root / "data" / "workspace"
+    source = workspace / name
+    source.parent.mkdir(parents=True)
+    source.write_text("int limit(int n) { return n; }\n")
+    digest = file_sha256(source)
+    index = SimpleNamespace(find=lambda **_: {"results": [{"location": {"path": name, "file_sha256": digest}}]})
+    builds = lambda _: support.builds_for(root, workspace, {name: digest})
+    proposal = support.patch(name, digest, old="return n;", new="return n < 0 ? 0 : n;",
+                             start=source.read_bytes().index(b"return n;"))
+    calls = []
+
+    def dispatch(request, *, timeout_seconds):
+        key = request.cell_id.split(":")[-1]
+        calls.append((request.role, key))
+        sdk.models, sdk.reasoning = [request.model], [request.reasoning]
+        sdk.served = "different-model" if (request.role, key) == (rejected_role, "B") else request.model
+        result = (support.answer(["relation-" + key], proposal) if request.role == "remediation_writer"
+                  else {"decision": "supported", "reason": "The bound is enforced", "residual_concerns": [],
+                        "evidence_ids": ["relation-" + key]})
+        # A schema-valid reply must still be discarded when its identity is wrong.
+        sdk.response = json.dumps({"schema": request.schema, "action": "final", "result": result})
+        return infer(request, timeout_seconds=timeout_seconds)
+
+    def execute(job):
+        attempt = root / "jobs" / job.job_id / "default" / "attempt_0001"
+        context = JobContext(root.name, attempt.name, "test", ROOT, root, attempt, root / "metadata", {},
+                             cfg.job(job.job_id), EventLog(attempt / "events.jsonl"), produces=job.produces,
+                             consumes=job.consumes, resolved_config_sha256=cfg.resolved_sha256)
+        try:
+            result = job.execute(context)
+        finally:
+            context.close_gap_streams()
+        assert not result["failed_units"], result["units"]
+        published = result["outputs"]["acceptance.publish_handoff"]
+        assert published["item_count"] == 3
+        return result, read_bound_json(root, published["artifact"])
+
+    plan_result, plans = execute(planning.build_job(infer=dispatch, core_factory=lambda *_: index,
+                                                    builds_factory=builds, repository_root=ROOT))
+    handoff = {"job_id": support.PLAN, "outputs": plan_result["outputs"]}
+    handoff_ref = store("planning-handoff.json", handoff)
+    monkeypatch.setattr(validation_inputs, "accepted_handoff_binding",
+                        lambda *_args, **_kwargs: (SimpleNamespace(handoff=handoff), handoff_ref))
+    compiler = support.Executor()
+    val_result, validations = execute(validation.build_job(infer=dispatch, builds_factory=builds,
+                                      executor_factory=lambda *_: compiler, repository_root=ROOT))
+    writer_failed = rejected_role == "remediation_writer"
+    assert calls == ([("remediation_writer", k) for k in "ABC"] +
+                     [("remediation_reviewer", k) for k in ("AC" if writer_failed else "ABC")])
+    assert sdk.sends == len(calls)
+    assert len(compiler.calls) == 4  # only A and C, baseline and patched
+    assert [row["status"] for row in plans["items"]] == [
+        "proposal_generated", "insufficient_evidence" if writer_failed else "proposal_generated", "proposal_generated"]
+    assert [row["finding"]["claim_id"] for row in validations["items"]] == list("ABC")
+    assert [row["status"] for row in validations["items"]] == [
+        "build_checked", "manual_validation_required" if writer_failed else "inconclusive", "build_checked"]
+    row = (plans if writer_failed else validations)["items"][1]
+    assert row["reason"] == "served_model_mismatch"
+    assert (plan_result if writer_failed else val_result)["status"] == "COMPLETED_WITH_GAPS"
+    if writer_failed:
+        assert row["plan"] is None and validations["items"][1]["validation"] is None
+        assert validations["items"][1]["reason"] == "no_patch_proposal:served_model_mismatch"
+        path, = (root / "jobs" / support.PLAN).rglob("1/writer-receipt.json")
+        model_receipt = json.loads(path.read_bytes())
+    else:
+        record = read_bound_json(root, row["validation"])
+        check = record["checks"]["semantic_review"]
+        assert check["status"] == "unavailable" and record["checks"]["build"]["status"] == "not_performed"
+        semantic = read_bound_json(root, check["artifact"])
+        assert semantic["assessment"] is semantic["basis"] is None
+        model_receipt = semantic["receipt"]
+    turn, = model_receipt["turns"]
+    receipt = json.loads(verify_reference(root, turn["execution_receipt"]).read_bytes())
+    assert model_receipt["status"] == "failed" and "result_sha256" not in model_receipt
+    assert (receipt["status"], receipt["served_model"], receipt["response_sha256"]) == ("FAILED", "different-model", None)
+    events, _ = PipelineLog(root).read()
+    assert sum(e["event_type"] == "MODEL_CALL_COMPLETED" for e in events) == len(calls)
+    notices = [e for e in events if e["event_type"] == "MODEL_SERVED_DOWNGRADED"]
+    notice, = notices
+    assert notice["details"]["cell_id"] == model_receipt["cell_id"]
+    assert notice["details"]["requested_model"] == receipt["requested_model"]
+    assert notice["details"]["model_invocation_id"] == turn["invocation_id"] == receipt["invocation_id"]
+    assert row["gap_ids"] == [f"{model_receipt['cell_id']}:served_model_mismatch:{turn['invocation_id']}"]
+    gap_file = root / "jobs" / receipt["job_id"] / "default" / receipt["attempt_id"] / "gaps.jsonl"
+    gap, = [json.loads(line) for line in gap_file.read_text().splitlines()]
+    assert gap["reason"] == row["gap_ids"][0] and gap["retryable"] is False
 
 
 def test_invalid_output_retains_repair_evidence(sdk):

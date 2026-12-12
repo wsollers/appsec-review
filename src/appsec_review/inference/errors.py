@@ -128,6 +128,11 @@ class CopilotRoutingError(ExecutionContractError):
         return original if isinstance(original, cls) else None
 
     @property
+    def dispatch_category(self) -> FailureCategory:
+        """Report the original transport failure class without making it eligible for retry."""
+        return FailureCategory.PROVIDER if self.code == "unrequested_prompt_budget" else FailureCategory.SCHEMA
+
+    @property
     def notification(self) -> str | None:
         if self.served_model is not None:
             return "MODEL_SERVED_DOWNGRADED"

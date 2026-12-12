@@ -244,10 +244,24 @@ Its turn identifies the model-execution receipt by invocation ID. There is no ac
 repair turn, or finding from that reply. With first-error admission, the call stays `CANCELLED`
 and the cell records both `run_stopped` and the routing reason.
 
-Development, production (including `copilot-prod-opus-5.5`), and comparison profiles all
-retain the stop. `COMPLETED_WITH_GAPS` publishes `current` and permits dependent work; it is
-not a reporting-only outcome. A stopped producer has no new accepted handoff or final coverage
-ratio. Unexecuted work is not negative evidence. See [T-5276](../TODO.md#t-5276-report-stopped-development-reviews-without-publishing-an-attempt).
+**Remediation of confirmed findings.** In an ordinary run bound to the frozen `copilot-dev`
+profile, the remediation writer (`assess.propose`) and independent patch reviewer
+(`assess.validate`) end only the affected cell on a confirmed substitution. Look up
+`served_model_mismatch` in the candidate summary: the gap names the cell and invocation, and
+the writer or semantic-review receipt links the immutable dispatch receipt. A rejected writer
+has no plan for validation. A rejected reviewer leaves the assessment inconclusive and the
+build check unperformed. The next independent finding may proceed. The original candidate
+count is retained and the existing job publication reports `COMPLETED_WITH_GAPS`.
+
+The named disposition is not enabled by a provider or model name, a production profile
+(including `copilot-prod-opus-5.5`), a uniform-model comparison profile, or recording/replay.
+In ordinary remediation these modes retain their prior failed-answer handling; none accepts
+the wrong reply. Replaying a recorded rejection is not a new provider observation: use the
+original dispatch receipt for the reported identity or prompt limit. First-error admission
+still stops the run, even on `copilot-dev`.
+The autonomous review teams, hunts, chains and PoC jobs do not use the remediation
+continuation. A stopped producer has no new accepted handoff or final coverage ratio.
+Unexecuted work is not negative evidence.
 
 For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2`,
 `copilot-dev-gemini` or `copilot-dev-opus-5.5` (or explicitly

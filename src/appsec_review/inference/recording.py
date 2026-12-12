@@ -36,7 +36,7 @@ from typing import Any
 from uuid import uuid4
 
 from .errors import (
-    SCHEMA_FAILURE_CLASSES, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
+    SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
     ModelOutputError, ModelTimeout, ProviderError, failure_category,
 )
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
@@ -380,6 +380,12 @@ def _primary_error(error: Any) -> BaseException:
     _text(error["exception_type"], 128)
     if error["code"] != "application_contract_failure":
         raise ExecutionContractError("unsupported recorded contract error")
+    if error["exception_type"] == "CopilotRoutingError":
+        # The contract envelope stores only the rejection code, not a fresh provider observation.
+        try:
+            return CopilotRoutingError(message)
+        except ValueError as exc:
+            raise ExecutionContractError("invalid recorded Copilot routing failure") from exc
     return ExecutionContractError(f"recorded {error['exception_type']}: {message}")
 
 

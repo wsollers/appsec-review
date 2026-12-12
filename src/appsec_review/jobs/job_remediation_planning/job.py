@@ -131,6 +131,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
             started = time.monotonic()
             identity = binding(finding)
             gap_ids: list[str] = []
+            unavailable_gap = None
             row: dict[str, Any] = {"finding": identity, "status": "insufficient_evidence", "plan": None,
                                    "reason": "", "gap_ids": gap_ids}
             if index >= configured.bounds.max_candidates:
@@ -177,12 +178,13 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                         infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
                         cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
                         guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
-                        bounds=configured.bounds,
+                        bounds=configured.bounds, unit=unit,
                         validate=lambda value: _parse_writer_answer(value).document)
                     receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt, root=proposals_dir)
                     emit_model_event(unit.job.events, receipt)
                     if answer is None:
                         row["reason"] = receipt["reason"]
+                        unavailable_gap = receipt.get("gap_id")
                     else:
                         parsed = _parse_writer_answer(answer)
                         patch_ref = None
@@ -208,7 +210,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                                         finding=identity, schemas=SchemaSet(repo(unit) / SCHEMA_ROOT))
                             row.update(status=answer["status"], reason=answer["reason"], plan=reference)
             if row["status"] != "proposal_generated":
-                gap_ids.append(f"remediation_planning:{finding['claim_id']}:{row['status']}")
+                gap_ids.append(unavailable_gap or f"remediation_planning:{finding['claim_id']}:{row['status']}")
             rows.append(row)
             cand_dir = proposals_dir / str(index)
             unit.job.events.write("REMEDIATION_PLANNING_CANDIDATE_COMPLETED", claim_id=finding["claim_id"],

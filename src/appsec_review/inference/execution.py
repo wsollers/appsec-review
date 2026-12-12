@@ -402,6 +402,8 @@ class Execution:
                     else:
                         error = ExecutionContractError("model accounting settlement failed")
             category = failure_category(error) if error is not None else None
+            if routing_error is not None and error is routing_error:
+                category = routing_error.dispatch_category
             failure_code = (getattr(error, "code", None) if error is not None else None)
             failure_code = _identity(failure_code) if isinstance(failure_code, str) else None
             status = ("SUCCEEDED" if category is None else "TIMED_OUT" if category is FailureCategory.TIMEOUT
@@ -452,7 +454,8 @@ class Execution:
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)
-                if self.context is not None and routing_error is not None and routing_error.notification:
+                if (self.context is not None and usage.source != "replay"
+                        and routing_error is not None and routing_error.notification):
                     from appsec_review.observability.events import PipelineLog
                     assert provider_detail is not None
                     PipelineLog(self.context.run_root).write(
