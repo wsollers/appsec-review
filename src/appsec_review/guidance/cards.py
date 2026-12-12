@@ -13,6 +13,17 @@ from appsec_review.storage import canonical_json
 from .fragments import GuidanceError
 
 CARD_SCHEMA = "appsec-review/capability-artifact-card/1"
+REVIEWER_DIRECTORY = "appsec-review/reported-issue-evidence-directory/1"
+REPORTED_ISSUE_TASKS = frozenset({("blue_team_refuter", "blue_control"), ("independent_verifier", "blind_verifier")})
+# Application-enforced alternatives not expressed by ordinary required properties.
+REVIEW_SELECTORS = {
+    "expand": "exactly one of label, ref, files; offset pages files",
+    "query_codeql_neighborhood": "database plus exactly one of seed, symbol, observation",
+    "query_debug_symbols": "exact subject or artifact_identity; coverage and address require artifact_identity",
+    "query_cfg_function": "subject, function_name or locator",
+    "query_guard_dominators": "subject, locator or node_id; line identifies a site",
+    "query_cpg_slice": "criterion_node_id, locator, line or function_name",
+}
 MAX_CARD_BYTES = 32768
 MAX_ITEMS = 64
 _SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -124,9 +135,10 @@ def _bounded_card(card: dict[str, Any]) -> dict[str, Any]:
     return seal_card(card)
 
 
-def review_tool_catalog(tools: Sequence[str]) -> list[dict[str, Any]]:
+def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = None,
+                        capability: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     from appsec_review.mcp.schema import TOOLS
-    from appsec_review.review.capability import EXPAND_SCHEMA, EXPAND_TOOL, LOCATOR_TOOLS
+    from appsec_review.review.capability import EXPAND_SCHEMA, EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS
     by_name = {tool["name"]: tool for tool in TOOLS}
     locator = {"type": "object", "required": ["path", "line"],
                "properties": {"path": {"type": "string"}, "line": {"type": "integer", "minimum": 1}}}
@@ -147,6 +159,24 @@ def review_tool_catalog(tools: Sequence[str]) -> list[dict[str, Any]]:
             catalog.append({"name": name, "description": description, "parameters": schema})
         else:
             raise GuidanceError("card names an unlisted review operation")
+    if lookup_page_size is not None:
+        if (capability is None or type(lookup_page_size) is not int
+                or not 1 <= lookup_page_size <= capability["page_size"]):
+            raise GuidanceError("invalid reviewer lookup page bound")
+        for op in catalog:
+            schema = op["parameters"]
+            fields = {k: v for k, v in schema["properties"].items() if k not in FORBIDDEN_PARAMETERS}
+            if "indexes" in fields:
+                fields["indexes"] = {**fields["indexes"], "items": {**fields["indexes"]["items"],
+                                     "enum": list(capability["indexes"])}}
+            for key, maximum in (("limit", lookup_page_size), ("depth", capability["max_depth"])):
+                if key in fields:
+                    fields[key] = {**fields[key], "maximum": min(fields[key]["maximum"], maximum)}
+            if op["name"] == "query_debug_symbols" and "graph" not in capability["indexes"]:
+                fields["mode"] = {**fields["mode"], "enum": [m for m in fields["mode"]["enum"] if m != "graph_links"]}
+            op["parameters"] = {**schema, "properties": fields}
+            if selectors := REVIEW_SELECTORS.get(op["name"]):
+                op["selectors"] = selectors
     return catalog
 
 
@@ -239,14 +269,19 @@ def catalog_digest(catalog: Sequence[Mapping[str, Any]]) -> str:
     return _digest(catalog)
 
 
-def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guidance_admission") -> dict[str, dict[str, Any]]:
+def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guidance_admission",
+                      index_families: bool = False) -> dict[str, dict[str, Any]]:
     """Verified run-local backing populations. A missing measurement is not a zero count."""
     admitted = set(indexes)
     from appsec_review.retrieval.core import retrieval_caller
     with retrieval_caller(job_id=job_id, caller_kind="admission_population"):
         inventory = core.dataset_inventory(sorted(admitted)) if admitted and hasattr(core, "dataset_inventory") else {}
     populations = {}
-    for name, selectors in {**_DATASETS, "indexed_entities": tuple(_Source(i) for i in sorted(admitted))}.items():
+    selectors_by_family = {**_DATASETS, "indexed_entities": tuple(_Source(i) for i in sorted(admitted))}
+    if index_families:
+        # Also account for accepted kinds served by generic lookup alone (e.g. build/compile_unit).
+        selectors_by_family.update({f"index/{i}": (_Source(i),) for i in sorted(admitted)})
+    for name, selectors in selectors_by_family.items():
         sources = [s for s in selectors if s.index in admitted]
         matches = {(s.index, row["shard_id"]): (row, s.count(row)) for s in sources
                    for row in inventory.get(s.index, ()) if s.accepts(row)}
@@ -270,6 +305,14 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
             "accepted_sha256": bindings[0][2] if len(bindings) == 1 else None,
             "bindings_sha256": _digest(bindings) if bindings else None,
         }
+        if name.startswith("index/"):
+            from appsec_review.retrieval.model import EntityKind
+            counts = [row.get("kind_counts") for row, _ in matches.values()]
+            populations[name]["find_kinds"] = sorted({EntityKind(k).value for c in counts if c is not None
+                                                      for k, n in c.items() if n > 0})
+            populations[name]["kinds_measured"] = not unknown and all(c is not None for c in counts)
+            populations[name]["known_producers"] = sorted(p for p in producers if isinstance(p, str)
+                                                         and re.fullmatch(r"job_[a-z0-9_]+", p))
     return populations
 
 
@@ -292,11 +335,14 @@ def review_query_sources(tools: Sequence[str], population: Mapping[str, Any]) ->
                          and population[source]["known_row_count"] > 0}))
 
 
-def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admission") -> dict[str, Any]:
+def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admission",
+                     reviewer_directory: bool = False) -> dict[str, Any]:
     capability.verify()
     if core.manifest_sha256 != capability.manifest_sha256:
         raise GuidanceError("card manifest differs from the issued capability")
-    population = review_population(core, capability.indexes, job_id=job_id)
+    if reviewer_directory and (capability.scanner_blind or capability.role not in {r for r, _ in REPORTED_ISSUE_TASKS}):
+        raise GuidanceError("reported-issue directory is not available to this capability")
+    population = review_population(core, capability.indexes, job_id=job_id, index_families=reviewer_directory)
     # This is an attribution lookup, not the availability decision. A miss cannot certify
     # the absence of a dataset. Retain each checked response's own qualification in the hash.
     seeds = sorted(capability.entities)[:MAX_ITEMS]
@@ -322,16 +368,22 @@ def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admi
                              "content_sha256": _digest(found) if found else None,
                              "truncated": response["truncated"], "coverage_gap_count": len(response["coverage_gaps"]),
                              "coverage_gaps_sha256": _digest(response["coverage_gaps"])}
-    return {"datasets": list(population.values()), "manifest_sha256": capability.manifest_sha256,
+    directory = {}
+    if reviewer_directory:
+        limits = getattr(core, "limits", None)
+        directory = {"reviewer_directory": REVIEWER_DIRECTORY,
+                     "lookup_page_size": min(capability.page_size, getattr(limits, "max_results", capability.page_size))}
+    return {**directory, "datasets": list(population.values()), "manifest_sha256": capability.manifest_sha256,
             "package_sha256": capability.package_sha256, "seed_receipts": receipts,
             "seed_receipts_sha256": _digest(receipts),
             "producer_lookup_omitted": len(capability.entities) - len(receipts)}
 
 
-def _population_row(raw: Mapping[str, Any]) -> dict[str, Any]:
+def _population_row(raw: Mapping[str, Any], index_names: Sequence[str] = ()) -> dict[str, Any]:
     name = raw["name"]
     state = raw["availability"]
-    if name not in {*_DATASETS, "indexed_entities"} or state not in {"available", "unavailable", "not_admitted", "partial"}:
+    if (name not in {*_DATASETS, "indexed_entities", *(f"index/{i}" for i in index_names)}
+            or state not in {"available", "unavailable", "not_admitted", "partial"}):
         raise GuidanceError("invalid review dataset state")
     row = dataset(name, available=False, authority=raw["evidence_authority"], producer=raw.get("producer"),
                   accepted_sha256=raw.get("accepted_sha256"))
@@ -349,7 +401,42 @@ def _population_row(raw: Mapping[str, Any]) -> dict[str, Any]:
                            "no_accepted_shard", "no_backing_rows"}:
         raise GuidanceError("invalid review dataset gap")
     row["gap"] = raw["gap"]
+    if name.startswith("index/"):
+        from appsec_review.retrieval.model import EntityKind
+        row["find_kinds"] = sorted({EntityKind(k).value for k in raw["find_kinds"]})
+        if type(raw["kinds_measured"]) is not bool:
+            raise GuidanceError("invalid index kind measurement")
+        row["kinds_measured"] = raw["kinds_measured"]
+        producers = raw["known_producers"]
+        if not all(isinstance(p, str) and re.fullmatch(r"job_[a-z0-9_]+", p) for p in producers):
+            raise GuidanceError("invalid index producer")
+        row["known_producers"] = sorted(set(producers))
     return row
+
+
+def _reviewer_rows(raw_rows: Sequence[Mapping[str, Any]], tools: set[str], indexes: Sequence[str]
+                   ) -> list[dict[str, Any]]:
+    """Join backing populations and *issued* routes; generic lookups address indices, not specialized projections."""
+    from appsec_review.review.capability import INDEX_PARAMETER_TOOLS
+    expected = {*_DATASETS, "indexed_entities", *(f"index/{i}" for i in indexes)}
+    if len(raw_rows) != len(expected) or {r["name"] for r in raw_rows} != expected:
+        raise GuidanceError("incomplete reviewer evidence directory")
+    rows = []
+    for raw in raw_rows:
+        row = _population_row(raw, indexes)
+        name = row["name"]
+        if name.startswith("index/"):
+            row["operations"] = sorted(tools & INDEX_PARAMETER_TOOLS)
+        elif name == "indexed_entities":
+            row["operations"] = sorted(tools - _TOOL_DATASET.keys())
+        else:
+            scope = sorted({s.index for s in _DATASETS[name]} & set(indexes))
+            if not scope:
+                continue
+            row["indexes"] = scope
+            row["operations"] = sorted(t for t in tools if _TOOL_DATASET.get(t) == name)
+        rows.append(row)
+    return rows
 
 
 def _operation(name: str, properties: Mapping[str, Any], required: Sequence[str]) -> dict[str, Any]:
@@ -371,6 +458,7 @@ def request_card(request: Any) -> dict[str, Any]:
     omissions = 0
     gaps = 0
     catalog_sha = None
+    directory = None
 
     def scope_ids(key: str, values: Sequence[Any]) -> None:
         nonlocal omissions
@@ -398,7 +486,9 @@ def request_card(request: Any) -> dict[str, Any]:
         elif request.role in REVIEW_DISPATCHED and request.role not in {"lead_triager", "hunt_planner"}:
             from appsec_review.review.capability import IN_PROCESS_TOOLS
             granted = set(capability.get("tools", ()))
-            expected = {item["name"]: item for item in review_tool_catalog(sorted(granted))}
+            page = admission.get("lookup_page_size") if "reviewer_directory" in admission else None
+            expected = {item["name"]: item for item in review_tool_catalog(sorted(granted), lookup_page_size=page,
+                                                                          capability=capability)}
             catalog = protocol.get("tool_catalog", ())
             for operation in catalog:
                 if operation["name"] not in granted or operation["name"] not in IN_PROCESS_TOOLS:
@@ -408,7 +498,42 @@ def request_card(request: Any) -> dict[str, Any]:
             if sorted(row["name"] for row in catalog) != sorted(granted):
                 raise GuidanceError("review catalog must identify every granted operation exactly once")
             catalog_sha = catalog_digest(catalog)
-            rows = [_population_row(row) for row in admission.get("datasets", ())]
+            if "reviewer_directory" in admission:
+                if (admission["reviewer_directory"] != REVIEWER_DIRECTORY or
+                        (request.role, task.get("task")) not in REPORTED_ISSUE_TASKS):
+                    raise GuidanceError("invalid reported-issue directory selection")
+                if page is None:
+                    raise GuidanceError("missing reviewer lookup page bound")
+                rows = _reviewer_rows(admission["datasets"], granted, capability["indexes"])
+                directory = {
+                    "schema": REVIEWER_DIRECTORY, "max_lookup_limit": page,
+                    "scope": ("Accepted read view" if capability.get("read_view_sha256") else "Package entity scope"),
+                    "use": "The labelled package may be sufficient. Choose the question, lookup or final answer. "
+                           "Each index/ row covers one admitted index; named families are overlapping projections. "
+                           "Operations are granted routes, not guaranteed matches. Counts are for admitted shards "
+                           "before entity and query filters. A binding hash or producer is not proof of a fact.",
+                    "paging": f"For a paged lookup set limit explicitly to 1..{page} within the tool signature. "
+                              "Continue only with its returned next_cursor, same tool, filters and limit. "
+                              "If truncated without a cursor, narrow the request or record the gap.",
+                    "citation": "Cite the actual package or returned row's cell-local label in cites for the predicate. "
+                                "A complete empty lookup means no match for that filter and scope. Partial, unknown, "
+                                "withheld, truncated or unavailable evidence leaves a gap; independent families "
+                                "remain usable. A directory row is never a citation.",
+                }
+                if "find" in granted:
+                    directory["find"] = ("Use an exact identity, name, measured kind from index/<index>.find_kinds, "
+                                         "or locator {path,line} from the package. indexes, limit and cursor are "
+                                         "not filters. Use the resulting identity to address the row.")
+                if "read_excerpt" in granted:
+                    directory["body"] = ("For a relevant definition with a resolving source location, send "
+                                         "read_excerpt with its exact identity (not a label or path). Read the "
+                                         "returned excerpt and its line range; a declaration, name or clipped body "
+                                         "does not establish the missing behavior.")
+                if "expand" in granted:
+                    directory["expand"] = ("Use one displayed label or ref, or one file listed in package.files. "
+                                           "Page a listed file using its returned next_offset as offset.")
+            else:
+                rows = [_population_row(row) for row in admission.get("datasets", ())]
             for key in ("manifest_sha256", "package_sha256", "seed_receipts_sha256"):
                 if _SHA.fullmatch(str(admission.get(key, ""))):
                     scope[key] = admission[key]
@@ -612,6 +737,17 @@ def request_card(request: Any) -> dict[str, Any]:
     if catalog_sha is not None:
         card["catalog_sha256"] = catalog_sha
         card["operations"] = sorted(granted)
+        if directory is not None:
+            card["reviewer_directory"] = directory
+            if remaining.get("remaining_queries") == 0:
+                remaining["final_required"] = True
+            if {"remaining_queries", "final_required"} <= remaining.keys() and {
+                    "min_requests_per_turn", "max_requests_per_turn"} <= limits.keys():
+                maximum = 0 if remaining["final_required"] else min(remaining["remaining_queries"],
+                                                                   limits["max_requests_per_turn"])
+                remaining.setdefault("max_requests_this_turn", maximum)
+                remaining.setdefault("min_requests_this_turn", min(limits["min_requests_per_turn"], maximum))
+            return _bounded_card(card)
         populated = {row["name"] for row in rows if row["known_row_count"] > 0}
         alternatives = ("query_cpg_slice", "query_call_paths", "query_cfg_function",
                         "query_guard_dominators", "query_syntax", "read_excerpt", "find")

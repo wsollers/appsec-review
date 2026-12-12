@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict, replace
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 import json
 
@@ -12,13 +14,13 @@ from appsec_review.guidance.cards import (
     review_query_sources, review_tool_catalog, seal_card, verify_card,
 )
 from appsec_review.guidance.fragments import GuidanceError
-from appsec_review.inference import ModelRequest, ReviewModelRequest
-from appsec_review.inference.request import plan_prompt, review_prompt
-from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
+from appsec_review.inference.request import plan_prompt, review_prompt, review_user_text
+from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
 from appsec_review.review.capability import AuthorityDenied, CellCapability, IN_PROCESS_TOOLS
 from appsec_review.storage import canonical_json
 from tests.fixtures.inference_review.builder import build_accepted_index_set
-from tests.review.test_cells import capability, SPAN, OUTSIDE
+from tests.review.test_cells import capability, spec, SPAN, OUTSIDE
 
 
 def review_request(cap=None, *, admission=None, transcript=(), **extra):
@@ -272,3 +274,126 @@ def test_admission_uses_population_not_generic_index_or_another_graph_producer()
     assert review_query_sources(tools, facts) == ("alternate_cpg", "syntax")
     inventory["analysis"][1]["entity_count"] = 0
     assert "query_cpg_slice" not in projection()[1]
+
+
+@pytest.mark.parametrize("role,task", [("blue_team_refuter", "blue_control"), ("independent_verifier", "blind_verifier")])
+def test_reported_issue_worker_can_page_and_cite_a_body_using_its_wire(accepted, tmp_path, role, task):
+    from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+    from appsec_review.review.cells import run_cell
+    from appsec_review.review.compact import expand_blue, expand_verifier
+    from appsec_review.review.models import CellStatus, Lane, Role
+
+    fixture, _, _ = accepted
+    core = RetrievalCore(fixture.runs_dir, fixture.run_id, limits=RetrievalLimits(max_results=2))
+    cap = capability(role=role, indexes=("source", "graph"), entities=(), tools=("find", "read_excerpt"),
+                     run_id=fixture.run_id, manifest_sha256=core.manifest_sha256, read_view_sha256=core.read_view_sha256,
+                     page_size=4, max_queries=3, max_turns=4)
+    claim = "claim-" + "a" * 64
+    schemas = SchemaSet(Path(__file__).resolve().parents[1] / SCHEMA_DIRECTORY)
+    blue = role == "blue_team_refuter"
+    expand = partial(expand_blue, task=task) if blue else expand_verifier
+    cell = spec(role=Role(role), lane=Lane.LEAD, claim_id=claim, task=task, strategy=None,
+                manifest_sha256=core.manifest_sha256, task_input={"claim": {"claim_id": claim}}, evidence_set=(),
+                expand=partial(expand, claim_id=claim, schema_errors=schemas.errors),
+                output_schema=f"appsec-review/{'blue' if blue else 'verifier'}-compact/1")
+    pages = []
+    addresses = []
+
+    def respond(request, *, timeout_seconds):
+        wire = json.loads(review_user_text(request))
+        card = wire["capability_artifact_card"]
+        rows = {r["name"]: r for r in card["datasets"]}
+        assert rows["index/source"]["find_kinds"] == ["source_file"]
+        assert rows["index/source"]["known_producers"] == ["job_target_catalog"]
+        assert rows["codeql_databases"]["availability"] == "unavailable"
+        assert rows["source"]["operations"] == ["read_excerpt"]
+        assert not {"scanner_observations", "index/observations"} & rows.keys()
+        assert "artifact_admission" not in wire["task_input"]
+        protocol = wire["task_input"]["turn_protocol"]
+        catalog = {op["name"]: op for op in protocol["tool_catalog"]}
+        assert set(catalog) == set(card["operations"]) == set(cap.tools)
+        if not pages:
+            assert catalog_digest(protocol["tool_catalog"]) == card["catalog_sha256"]
+            fields = catalog["find"]["parameters"]["properties"]
+            assert fields["limit"]["maximum"] == 2 and "path" not in fields
+            assert fields["indexes"]["items"]["enum"] == list(cap.indexes)
+            lookup = protocol["request_example"]
+            pages.append(lookup)
+        else:
+            assert protocol["catalog_format"] == "typed_signatures"
+            assert catalog["find"]["fields"]["limit"] == "integer[1..2]"
+            response, = wire["transcript"][-1]["responses"]
+            row, = response["results"]
+            if len(pages) == 1:
+                assert response["next_cursor"]
+                lookup = {**pages[0], "parameters": {**pages[0]["parameters"], "cursor": response["next_cursor"]}}
+            elif len(pages) == 2:
+                addresses.append(row["identity"])
+                lookup = {"tool": "read_excerpt", "parameters": {"identity": row["identity"]}}
+            else:
+                assert response["tool"] == "read_excerpt" and row["excerpt"] and row["identity"] == addresses[0]
+                assert card["remaining"]["final_required"] and protocol["actions"] == ["final"]
+                position = {"stance": "qualifies", "cites": [row["label"]], "why": "Only this source span was read."}
+                answer = ({"predicate": "affected_construct", **position} if blue else
+                          {"disposition": "insufficient_evidence", "per_predicate": {"affected_construct": position}})
+                return ModelResult({"action": "final", "result": answer})
+            pages.append(lookup)
+        return ModelResult({"action": "retrieve", "requests": [lookup]})
+
+    outcome = run_cell(cell, infer=respond, core=core, capability=cap, receipts_root=tmp_path,
+                       validate_final=lambda doc: schemas.errors("blue-result" if blue else "verifier-result", doc))
+    assert outcome.record.status == CellStatus.SUCCEEDED and not outcome.security_events
+    assert outcome.result["citations"] == {"affected_construct": addresses}
+
+
+@pytest.mark.parametrize("lane,role,task,claim", [
+    ("lead", "blue_team_refuter", "blue_reachability", "claim"),
+    ("lead", "independent_verifier", "chain_weakest_link_verifier", "claim"),
+    ("hunt", "independent_verifier", "blind_verifier", "claim"),
+    ("lead", "blue_team_refuter", "blue_control", None),
+    ("lead", "red_team_analyst", "blue_control", "claim"),
+])
+def test_other_cell_wires_never_select_the_reported_issue_directory(tmp_path, lane, role, task, claim):
+    from appsec_review.review.models import Lane, Role
+    from tests.review.test_cells import ScriptedInfer, final, run
+
+    fake = ScriptedInfer(final())
+    cell = spec(lane=Lane(lane), role=Role(role), task=task, claim_id=claim,
+                task_input={"reviewer_directory": True})  # Target-owned input cannot select this projection.
+    run(tmp_path, fake, cap=capability(role=role), cell_spec=cell)
+    card = json.loads(review_user_text(fake.requests[0]))["capability_artifact_card"]
+    assert "reviewer_directory" not in card and not any(r["name"].startswith("index/") for r in card["datasets"])
+
+
+def test_directory_accounts_for_generic_only_and_unmeasured_families_on_both_wires():
+    from appsec_review.retrieval.index import INDEX_NAMES
+
+    # No measurement for analysis; build has real rows but incomplete producer coverage.
+    # Only the closed kind and job IDs, counts and bindings may leave the measured inventory.
+    secret = "private product or opposing argument"
+    inventory = {i: [] for i in INDEX_NAMES if i != "analysis"}
+    inventory["build"] = [{"producer": {"job": "job_language_build", "stdout": secret}, "shard_id": "build",
+                           "sha256": "a" * 64, "entity_count": 1, "kind_counts": {"compile_unit": 1},
+                           "coverage_gaps": [secret]}]
+    registry = json.loads((Path(__file__).resolve().parents[1] / "pipeline/guidance/registry.json").read_text())
+    tools = ["expand", *registry["roles"]["blue_team_refuter"]["tools"]]
+    cap = capability(role="blue_team_refuter", indexes=INDEX_NAMES, tools=tools, entities=())
+    core = SimpleNamespace(manifest_sha256=cap.manifest_sha256, dataset_inventory=lambda names: inventory)
+    admission = review_admission(core, cap, reviewer_directory=True)
+    grant = cap.public_view()
+    catalog = review_tool_catalog(cap.tools, capability=grant, lookup_page_size=admission["lookup_page_size"])
+    first = review_request(cap, admission=admission, task="blue_control", turn_protocol={"tool_catalog": catalog})
+    later = replace(first, transcript=({"from": "application", "remaining_queries": 1},),
+                    task_input={**first.task_input, "artifact_admission": {
+                        **admission, "previous_catalog_sha256": catalog_digest(catalog)}})
+    for request, bound in ((first, 48 * 1024), (later, 36 * 1024)):
+        wire = review_user_text(request)
+        assert secret not in wire and len(wire.encode()) < bound
+        card = json.loads(wire)["capability_artifact_card"]
+        rows = {r["name"]: r for r in card["datasets"]}
+        assert {k[6:] for k in rows if k.startswith("index/")} == set(INDEX_NAMES)
+        assert {t for r in rows.values() for t in r["operations"]} == set(cap.tools)
+        assert rows["index/build"]["find_kinds"] == ["compile_unit"] and rows["index/build"]["operations"] == ["find"]
+        assert rows["index/build"]["gap"] == "producer_coverage_gap" and rows["index/build"]["known_row_count"] == 1
+        assert rows["index/analysis"]["gap"] == "population_unknown" and rows["index/analysis"]["row_count"] is None
+        assert not rows["index/analysis"]["kinds_measured"] and rows["index/compiled"]["gap"] == "no_accepted_shard"
