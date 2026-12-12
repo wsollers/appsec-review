@@ -507,6 +507,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5273 | [Complete whole-job-safe operational tuning declarations](#t-5273-complete-whole-job-safe-operational-tuning-declarations) | pipeline | done (2026-11-25, all-job tuning implementation and canonical documentation) |
 | T-5274 | [Dispatch smoke benchmark finalization on the operator host](#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host) | pipeline | done (2026-12-04, `reporting/benchmark_job.py`) |
 | T-5275 | [Migrate pipeline to immutable directory artifacts and unbounded AAA scale](#t-5275-migrate-pipeline-to-immutable-directory-artifacts-and-unbounded-aaa-scale) | pipeline | done (2026-12-05, `runtime/artifacts.py`, `jobs/artifacts.py`, all 51 jobs) |
+| T-5276 | [Report stopped development reviews without publishing an attempt](#t-5276-report-stopped-development-reviews-without-publishing-an-attempt) | pipeline | open |
 
 ## Active entries
 
@@ -6734,6 +6735,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Replace provenance theater with write-once immutable instance directories (`runs/<run_id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` sealed read-only on completion with `<16 KB` `status.json`, streaming `gaps.jsonl`, and atomic `current -> attempt_<NNNN>` symlinks); define first-class Python `Artifact` contracts (`Job.produces` / `Job.consumes`) deriving the Dagster/CLI DAG directly; support zero-copy `kind="dir"` directory clumps (`CODEQL_DATABASE`, `BUILD_WORKSPACES`); eliminate corpus-dropping cardinality caps in favor of chunked/streaming cursors and first-party vs third-party catalog partitioning; migrate all 51 jobs, topological `--restart-from-job`, observability, reporting, documentation, diagrams, and `<10s` unit tests while preserving container image signing and skill separation.
 - **Done when:** All 51 jobs publish and consume exclusively via Python `Artifact` descriptors and `jobs/<job_id>/<instance>/current/`, retired provenance modules and `job_*/datasets.py` files are removed, zero corpus-dropping caps truncate AAA-scale inputs, CodeQL runs SARIF and graph queries zero-copy against immutable database clumps, generated docs/diagrams match source declarations cleanly, and the full parallel `<10s` unit suite passes.
 - **Refs:** `src/appsec_review/runtime/artifacts.py`, `src/appsec_review/jobs/artifacts.py`, `docs/architecture/job-interchange.md`, `docs/architecture/runtime-interchange.md`, `docs/operations/recovery-repair.md`.
+
+### T-5276 — Report stopped development reviews without publishing an attempt
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `COMPLETED_WITH_GAPS` is an accepted producer outcome, not a way to report a stopped development review without releasing downstream work.
+- **Scope:** Report a development routing stop from attempt receipts and the planned work list, independently of job success or graph admission. Keep first-error cancellation and producer failure authoritative.
+- **Done when:** A stopped development fixture reports rejected and unexecuted coverage against the original denominator, with unknowns explicit; the failed attempt never becomes `current` and its dependents do not run.
+- **Refs:** `src/appsec_review/runtime/runner.py`, `src/appsec_review/runtime/graph.py`, `src/appsec_review/orchestration/dagster/adapter.py`, `docs/operations/model-profiles.md`.
 
 ## Legacy backlog
 

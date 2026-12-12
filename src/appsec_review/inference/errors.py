@@ -103,6 +103,39 @@ class ExecutionContractError(RuntimeError):
     """Malformed application/recording contracts must propagate to the job owner."""
 
 
+class CopilotRoutingError(ExecutionContractError):
+    """A rejected dispatch, never a reply to parse, repair or retry."""
+
+    def __init__(self, code: str, *, served_model: str | None = None,
+                 usage: dict[str, int | None] | None = None,
+                 enforced_prompt_limit: int | None = None,
+                 expected_prompt_limit: int | None = None) -> None:
+        if code not in {"served_model_mismatch", "unexpected_tools_and_model_mismatch", "invalid_model_identity",
+                        "missing_model_identity", "conflicting_model_identity", "unrequested_prompt_budget"}:
+            raise ValueError("unknown Copilot routing failure")
+        super().__init__(code)
+        self.code = code
+        self.served_model = served_model
+        self.usage = usage
+        self.provider_detail = ({"enforced_prompt_limit": enforced_prompt_limit,
+                                 "expected_prompt_limit": expected_prompt_limit}
+                                if enforced_prompt_limit is not None else None)
+
+    @classmethod
+    def observed(cls, error: BaseException) -> CopilotRoutingError | None:
+        # A first-error stop retains the dispatch exception as its immediate context.
+        original = error.__context__ if isinstance(error, ReviewStopped) else error
+        return original if isinstance(original, cls) else None
+
+    @property
+    def notification(self) -> str | None:
+        if self.served_model is not None:
+            return "MODEL_SERVED_DOWNGRADED"
+        if self.code == "unrequested_prompt_budget":
+            return "MODEL_PROMPT_BUDGET_REJECTED"
+        return None
+
+
 def failure_category(error: BaseException) -> FailureCategory:
     if isinstance(error, (ReviewStopped, asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
         return FailureCategory.CANCELLED

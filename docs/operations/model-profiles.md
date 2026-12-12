@@ -228,6 +228,27 @@ records usage and verifies the returned model identity. A top-level `policy_bloc
 session error classified as `content_filter` rejects that turn without retry, even if the SDK
 later supplies a valid assistant reply or reports a transient transport failure.
 
+**Rejected Copilot routing.** A completed dispatch with one unambiguous, different model ID
+is rejected before the answer is parsed. `MODEL_SERVED_DOWNGRADED` correlates the requested and
+reported IDs with the failed execution receipt by invocation ID; the name does not establish
+relative model capability. Missing or conflicting identities are errors, not substitutions.
+If the upstream rejects the prompt before generation with a smaller-than-expected budget and
+the adapter returns that failure, `MODEL_PROMPT_BUDGET_REJECTED` records the enforced and
+expected limits instead. Existing adapter retry limits still apply; first-error mode does not retry. The
+served model stays unknown: a 128,000-token cap is not a model ID. Neither notification is an
+additional dispatch or charge.
+
+For a rejected review cell, the attempt's `gaps.jsonl` names the reason (for example,
+`served_model_mismatch` or `unrequested_prompt_budget`) and links the failed cell receipt.
+Its turn identifies the model-execution receipt by invocation ID. There is no accepted answer,
+repair turn, or finding from that reply. With first-error admission, the call stays `CANCELLED`
+and the cell records both `run_stopped` and the routing reason.
+
+Development, production (including `copilot-prod-opus-5.5`), and comparison profiles all
+retain the stop. `COMPLETED_WITH_GAPS` publishes `current` and permits dependent work; it is
+not a reporting-only outcome. A stopped producer has no new accepted handoff or final coverage
+ratio. Unexecuted work is not negative evidence. See [T-5276](../TODO.md#t-5276-report-stopped-development-reviews-without-publishing-an-attempt).
+
 For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2`,
 `copilot-dev-gemini` or `copilot-dev-opus-5.5` (or explicitly
 `copilot-prod` / `copilot-carbon-prod` for production) for every lifecycle

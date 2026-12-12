@@ -576,6 +576,27 @@ def test_a_team_failure_preserves_completed_red_records_and_names_the_gap(prepar
     assert any(gap.subject_id == result.package_id and gap.gap_class is GapClass.WORKER_GAP for gap in result.gaps)
 
 
+def test_rejected_identity_does_not_publish_a_lane_result(prepared):
+    from appsec_review.inference.errors import CopilotRoutingError
+    from appsec_review.review.models import IntegrityError
+
+    def rejected(request, *, timeout_seconds):
+        raise CopilotRoutingError("served_model_mismatch", served_model="another-model")
+
+    infer = Recording(rejected)
+    settings = prepared.settings
+    ctx = prepared.context(infer, teams=replace(settings.teams, red_per_team=1),
+                           rounds=replace(settings.rounds, max_rounds=2))
+    work = prepared.work("lead", "sast_high")
+    path = prepared.tmp / "lead.jsonl"
+
+    with pytest.raises(IntegrityError, match="CopilotRoutingError"):
+        run_lane(ctx, Lane.LEAD, [work], other_lane_count=0, ledger_path=path,
+                 stream="lead_review.teams", signal_dir=prepared.tmp / "lanes")
+    assert not path.exists()
+    assert len(infer.requests) == 1
+
+
 def test_an_entire_lane_failing_never_raises(prepared) -> None:
     def outage(request, *, timeout_seconds):
         raise ProviderError("provider down", retryable=True)

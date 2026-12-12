@@ -553,10 +553,9 @@ def _scan_pipeline_log_fallback(run_root: Path) -> dict[str, Any] | None:
                             "invocation_id": inv_id,
                             "job_id": str(rec.get("job_id") or start_meta.get("job_id") or ""),
                             "task_id": rec.get("task_id") or start_meta.get("task_id"),
-                            "provider": details.get("served_provider")
-                            or details.get("provider")
-                            or start_meta.get("provider"),
-                            "model": details.get("served_model") or details.get("model") or start_meta.get("model"),
+                            "provider": details.get("provider") or start_meta.get("provider"),
+                            "model": details.get("model") or start_meta.get("model"),
+                            "served_provider": details.get("served_provider"), "served_model": details.get("served_model"),
                             "role": details.get("role") or start_meta.get("role"),
                             "terminal_status": details.get("terminal_status") or details.get("status"),
                             "call_latency_ms": dur,
@@ -695,7 +694,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
             "output_tokens": 0,
         }
     )
-    model_buckets: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+    model_buckets: dict[tuple[str, str, str, str], dict[str, Any]] = defaultdict(
         lambda: {
             "total_calls": 0,
             "succeeded_calls": 0,
@@ -721,8 +720,8 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         status = _normalize_status(inv.get("terminal_status") or inv.get("status"))
         job_id = str(inv.get("job_id") or "unspecified")
         role_label = _normalize_role(inv.get("role"), inv.get("task_id"))
-        prov = str(inv.get("served_provider") or inv.get("provider") or cfg_meta["primary_provider"] or "unknown")
-        mod = str(inv.get("served_model") or inv.get("model") or cfg_meta["primary_model"] or "unknown")
+        requested = (str(inv.get("provider") or "unknown"), str(inv.get("model") or "unknown"))
+        served = (str(inv.get("served_provider") or "unknown"), str(inv.get("served_model") or "unknown"))
         lat = inv.get("call_latency_ms")
         if not isinstance(lat, int):
             lat = inv.get("duration_ms") if isinstance(inv.get("duration_ms"), int) else None
@@ -751,7 +750,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
                 if status == "SUCCEEDED":
                     inf_succeeded_latencies.append(lat)
 
-        for bucket in (role_buckets[(job_id, role_label)], model_buckets[(prov, mod)]):
+        for bucket in (role_buckets[(job_id, role_label)], model_buckets[(*requested, *served)]):
             bucket["total_calls"] += 1
             if retries > 0:
                 bucket["retry_calls"] += 1
@@ -773,11 +772,10 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
     primary_provider = cfg_meta["primary_provider"]
     primary_model = cfg_meta["primary_model"]
     if primary_model is None and model_buckets:
-        dominant_key = max(
-            sorted(model_buckets.keys()),
-            key=lambda k: model_buckets[k]["total_calls"],
-        )
-        primary_provider, primary_model = dominant_key
+        requested_counts: dict[tuple[str, str], int] = defaultdict(int)
+        for (provider, model, _, _), bucket in model_buckets.items():
+            requested_counts[(provider, model)] += bucket["total_calls"]
+        primary_provider, primary_model = max(sorted(requested_counts), key=requested_counts.__getitem__)
 
     order_index = {pair: idx for idx, pair in enumerate(DISPLAY_ROLE_ORDER)}
     by_role_rows: list[dict[str, Any]] = []
@@ -803,11 +801,13 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         )
 
     by_model_rows: list[dict[str, Any]] = []
-    for (prov, mod), bucket in sorted(model_buckets.items()):
+    for (prov, mod, served_provider, served_model), bucket in sorted(model_buckets.items()):
         by_model_rows.append(
             {
                 "provider": prov,
                 "model": mod,
+                "served_provider": served_provider,
+                "served_model": served_model,
                 "total_calls": bucket["total_calls"],
                 "succeeded_calls": bucket["succeeded_calls"],
                 "timed_out_calls": bucket["timed_out_calls"],

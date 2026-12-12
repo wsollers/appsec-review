@@ -44,8 +44,8 @@ def account_calls(events: Iterable[Mapping[str, Any]], *,
             continue
         row = {
             "call_id": key, "job_id": str(event.get("job_id") or "-"),
-            "invocation_id": invocation, "provider": details.get("served_provider") or details.get("provider"),
-            "model": details.get("served_model") or details.get("model"),
+            "invocation_id": invocation, "provider": details.get("provider"), "model": details.get("model"),
+            "served_provider": details.get("served_provider"), "served_model": details.get("served_model"),
             "terminal_status": details.get("terminal_status"),
             "request_sha256": details.get("request_sha256"),
             "execution_mode": details.get("execution_mode"),
@@ -74,7 +74,11 @@ def account_calls(events: Iterable[Mapping[str, Any]], *,
         elif details.get("billing_mode") == "subscription":
             row.update(provenance="subscription", reason="subscription_not_per_call_billing")
         elif prices is not None and invocation:
-            rate = prices["rates"].get(f"{row['provider']}/{row['model']}")
+            rate = None
+            if row["served_provider"] and row["served_model"]:
+                rate = prices["rates"].get(f"{row['served_provider']}/{row['served_model']}")
+            else:
+                row["reason"] = "served_identity_unavailable"
             if isinstance(rate, Mapping) and all(row[field] is not None for field in (
                 "input_tokens", "output_tokens", "cache_tokens"
             )) and rate.get("cache_semantics") == "included_in_input":
@@ -102,7 +106,7 @@ def account_calls(events: Iterable[Mapping[str, Any]], *,
                      "amount": None, "currency": None, "provenance": "unknown",
                      "reason": "missing_completion", "price_version": None}
     for key in conflicts:
-        seen[key].update(amount=None, currency=None, provenance="unknown",
+        seen[key].update(amount=None, currency=None, provenance="unknown", served_provider=None, served_model=None,
                          reason="conflicting_call_records", input_tokens=None,
                          output_tokens=None, cache_tokens=None)
     rows = [seen[key] for key in sorted(seen)]

@@ -14,7 +14,10 @@ from appsec_review.inference import PROVIDERS, MODEL_CHECKS, _copilot_worker, wo
 from appsec_review.inference import copilot_sdk
 from appsec_review.inference.claude_cli import ModelOutputError
 from appsec_review.inference.request import ModelRequest, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled, ModelTimeout, ProviderError, failure_category
+from appsec_review.inference.errors import (
+    CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
+    ModelTimeout, ProviderError, failure_category,
+)
 from appsec_review.jobs.job_review_intake.job import configured_models
 
 
@@ -330,8 +333,114 @@ def test_exact_model_and_reasoning_are_required(sdk):
     with pytest.raises(ValueError, match="reasoning"):
         copilot_sdk.send(replace(request(), reasoning="max"), timeout_seconds=5)
     sdk.served = "another-model"
-    with pytest.raises(ModelOutputError, match="exact requested model"):
+    with pytest.raises(CopilotRoutingError, match="served_model_mismatch"):
         copilot_sdk.send(request(), timeout_seconds=5)
+
+
+@pytest.mark.parametrize("reason,served,notification,first_error", [
+    ("served_model_mismatch", "another-model", "MODEL_SERVED_DOWNGRADED", False),
+    ("unrequested_prompt_budget", None, "MODEL_PROMPT_BUDGET_REJECTED", False),
+    ("missing_model_identity", None, None, False),
+    ("conflicting_model_identity", None, None, False),
+    ("served_model_mismatch", "another-model", "MODEL_SERVED_DOWNGRADED", True),
+])
+def test_rejected_dispatch_receipt_and_cell_gap(sdk, monkeypatch, tmp_path, reason, served, notification, first_error):
+    from contextlib import ExitStack
+    from uuid import uuid4
+    from copilot.session_events import AssistantUsageData, SessionErrorData
+    from appsec_review.config.loader import JobConfig
+    from appsec_review.inference import infer
+    from appsec_review.inference.execution import CallContext
+    from appsec_review.observability.events import EventLog, PipelineLog
+    from appsec_review.observability.model_metrics import aggregate_model_calls
+    from appsec_review.runtime import execution_safety as safety
+    from appsec_review.runtime.job import JobContext
+    from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
+    from tests.review.test_cells import run, spec
+
+    async def no_sleep(_seconds):
+        pass
+
+    monkeypatch.setattr(copilot_sdk.asyncio, "sleep", no_sleep)
+    sdk.response = "private-invalid-payload"
+    req = request()
+    sdk.served = None if reason == "missing_model_identity" else "another-model"
+    if reason == "conflicting_model_identity":
+        sdk.session_events = (AssistantUsageData(model=req.model, input_tokens=1, output_tokens=1),)
+    if reason == "unrequested_prompt_budget":
+        msg = "Execution failed: Request exceeds the model's prompt budget (208548 tokens; limit 128000)"
+        sdk.session_events = (SessionErrorData(message=msg),)
+        sdk.failure = RuntimeError(f"Session error: {msg}")
+        sdk.capabilities = SimpleNamespace(limits=SimpleNamespace(max_prompt_tokens=800_000))
+
+    context = CallContext(tmp_path, "run", "job_inference_security_review", "attempt_0001", "hunt_review",
+                          "teams", package_id="package-1")
+    attempt = tmp_path / "jobs" / context.job_id / "default" / context.attempt_id
+    job = JobContext(run_id=context.run_id, attempt_id=context.attempt_id, trigger="test",
+                     repository_root=ROOT, run_root=tmp_path, attempt_root=attempt, metadata_root=tmp_path,
+                     orchestration={}, config=JobConfig(context.job_id, "review", 1, None, {}, {}),
+                     events=EventLog(attempt / "events.jsonl"))
+    with ExitStack() as stack:
+        stack.enter_context(publication_scope_for_owner(SharedArtifacts.for_job(job)))
+        if first_error:
+            policy = safety.policy(str(uuid4()), {"source_commit": "a" * 40, "target_commit": "b" * 40,
+                                                  "configuration": {"profile": "copilot-dev"}})
+            guardian = stack.enter_context(safety.AdmissionGuardian(policy, tmp_path, resolved_config_sha256="c" * 64))
+            stack.enter_context(safety.safety_scope(policy))
+        stack.callback(job.close_gap_streams)
+        with pytest.raises(safety.ReviewStopped if first_error else CopilotRoutingError, match=reason):
+            run(tmp_path, infer, cell_spec=spec(provider=req.provider, model=req.model, reasoning=req.reasoning,
+                                                max_input_tokens=800_000),
+                max_attempts=3, retry_on_invalid_output=True, execution_context=context)
+        if first_error:
+            assert guardian.stopped.is_set()
+            with pytest.raises(safety.ReviewStopped):
+                safety.check_running()
+    gap, = [json.loads(line) for line in (attempt / "gaps.jsonl").read_text().splitlines()]
+    assert (gap["reason"], gap["unit_id"], gap["retryable"]) == (reason, "hunt_review.teams", False)
+    cell = json.loads((tmp_path / gap["evidence_refs"][0]["path"]).read_bytes())
+    assert cell["status"] == "failed" and cell["result"] is None and cell["counts"]["queries"] == 0
+    assert cell["cell_id"] == gap["scope_id"] and cell["attempt"] == 1
+    assert {g["reason"] for g in cell["gaps"]} == ({reason, "run_stopped"} if first_error else {reason})
+    assert sdk.sends == (6 if reason == "unrequested_prompt_budget" else 1)
+    path, = (tmp_path / "data/inference-executions").rglob("*.json")
+    receipt = json.loads(path.read_bytes())
+    status = "CANCELLED" if first_error else "FAILED"
+    assert receipt["status"] == status and receipt["response_sha256"] is None
+    assert (receipt["requested_model"], receipt["served_model"]) == (req.model, served)
+    assert receipt["provider_detail"]["routing_reason"] == reason
+    assert receipt["failure_code"] == (None if first_error else reason)
+    assert cell["turns"][0]["execution"]["invocation_id"] == receipt["invocation_id"]
+    events, _ = PipelineLog(tmp_path).read()
+    notices = [event for event in events if event["event_type"] in {
+        "MODEL_SERVED_DOWNGRADED", "MODEL_PROMPT_BUDGET_REJECTED"}]
+    assert [row["event_type"] for row in notices] == ([notification] if notification else [])
+    if notices:
+        details = notices[0]["details"]
+        assert details["model_invocation_id"] == receipt["invocation_id"]
+        assert details["requested_model"] == req.model and details["served_model"] == served
+        if reason == "unrequested_prompt_budget":
+            assert details["enforced_prompt_limit"] == 128_000 and details["expected_prompt_limit"] == 800_000
+    assert sdk.response not in json.dumps([events, receipt])
+    metrics = aggregate_model_calls(events, complete=True)
+    row, = metrics["by_model"]
+    assert (row["model"], row["served_model"]) == (req.model, served or "unknown")
+    assert row["fresh_calls"] == 1 and row["statuses"] == {status: 1}
+    assert sum(metrics["cost"]["calls_by_provenance"].values()) == 1
+    if served:
+        assert row["usage"]["input_tokens"]["known_sum"] == sdk.input_tokens
+
+
+def test_refusal_precedes_pre_generation_routing_retry(sdk):
+    from copilot.session_events import SessionWarningData, SessionErrorData
+
+    msg = "Request exceeds the model's prompt budget (700 tokens; limit 600)"
+    sdk.capabilities = SimpleNamespace(limits=SimpleNamespace(max_prompt_tokens=1000))
+    sdk.session_events = (SessionWarningData(warning_type="policy_blocked"), SessionErrorData(message=msg))
+    sdk.failure = RuntimeError(f"Session error: {msg}")
+    with pytest.raises(ProviderError) as rejected:
+        copilot_sdk.send(request(), timeout_seconds=30)
+    assert rejected.value.code == "content_filter" and not rejected.value.retryable and sdk.sends == 1
 
 
 def test_invalid_output_retains_repair_evidence(sdk):

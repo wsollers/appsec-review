@@ -665,11 +665,11 @@ def render_report(report: Mapping[str, Any]) -> str:
                  + " input/output/cache/reasoning tokens.")
     if not report["models"]["accounting_complete"]:
         lines.append("Model counts/timing are observed lower bounds; model accounting is incomplete.")
-    lines.append("Models: provider/model | fresh/reused/retry | statuses | in/out/cache/reasoning | "
+    lines.append("Models: requested -> served provider/model | fresh/reused/retry | statuses | in/out/cache/reasoning | "
                  "call p50/p95/max ms (n/missing), queue p95 ms (n/missing)")
     for row in report["models"]["by_model"]:
         latency, queue = row["call_latency"], row["queue_delay"]
-        lines.append(f"  {row['provider']}/{row['model']} | "
+        lines.append(f"  {row['provider']}/{row['model']} -> {row['served_provider']}/{row['served_model']} | "
                      f"{row['fresh_calls']}/{row['reused_calls']}/{row['retry_calls']} | "
                      f"{json.dumps(row['statuses'], sort_keys=True)} | "
                      + "/".join(usage(row["usage"][name]) for name in USAGE_FIELDS)

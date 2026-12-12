@@ -21,7 +21,7 @@ from . import anthropic_api, claude_cli, copilot_sdk, openai_api
 from ._copilot_worker import worker_scope
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import observe_inference_exception
-from .errors import ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
+from .errors import CopilotRoutingError, ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .usage import Usage
 
@@ -49,6 +49,9 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
         try:
             result = send(request, timeout_seconds=timeout_seconds)
             result = Usage.from_result(result).normalize(result)
+        except CopilotRoutingError as exc:
+            safety.retain_failure("inference", exc, provider=request.provider, model=request.model)
+            raise
         except (ModelOutputError, TimeoutError) as exc:
             if isinstance(exc, ModelOutputError):
                 observe_inference_exception(request, exc)
