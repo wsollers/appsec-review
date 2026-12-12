@@ -147,8 +147,14 @@ def accepted_feed_pins(run_root: Path) -> tuple[Mapping[str, Any] | None, str | 
     path = (run_root / reference["path"]).resolve()
     if run_root not in path.parents or not path.is_file():
         return None, f"{INDEXING_JOB} {INPUTS_UNIT} artifact identity mismatch"
-    if file_sha256(path) != reference.get("sha256"):
+    expected_ref_sha = reference.get("sha256")
+    if not isinstance(expected_ref_sha, str):
         raise RetrievalIntegrityError(f"{INDEXING_JOB} {INPUTS_UNIT} artifact hash does not match its handoff")
+    from appsec_review.storage.validation import verified_digest
+    try:
+        verified_digest(run_root, path, expected_ref_sha)
+    except ValueError as exc:
+        raise RetrievalIntegrityError(f"{INDEXING_JOB} {INPUTS_UNIT} artifact hash does not match its handoff") from exc
     document = json.loads(path.read_text(encoding="utf-8"))
     feeds = document.get("feeds")
     if not isinstance(feeds, Mapping):

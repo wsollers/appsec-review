@@ -109,26 +109,42 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
             raise ValueError("unsupported configuration snapshot")
     elif manifest.get("schema") != REVISION_SCHEMA:
         raise ValueError("unsupported configuration snapshot")
-    if (manifest.get("resolved_sha256") != expected
-            or file_sha256(_regular_file(resolved_path)) != expected
-            or file_sha256(_regular_file(source_path)) != manifest.get("source_sha256")):
+    from appsec_review.storage.validation import verified_digest
+
+    source_sha = manifest.get("source_sha256")
+    if manifest.get("resolved_sha256") != expected or not isinstance(source_sha, str):
         raise ValueError("configuration snapshot hash mismatch")
+    try:
+        verified_digest(run_root, _regular_file(resolved_path), expected)
+        verified_digest(run_root, _regular_file(source_path), source_sha)
+    except ValueError as exc:
+        raise ValueError("configuration snapshot hash mismatch") from exc
     document = _document(resolved_path)
     for layer in manifest.get("source_layers", ()):
         filename = layer.get("file")
         if filename not in ("profile.toml", "overlay.toml"):
             raise ValueError("unsupported immutable configuration source layer")
-        if file_sha256(_regular_file(safe_path(run_root, relative + "/" + filename))) != layer.get("sha256"):
+        layer_sha = layer.get("sha256")
+        if not isinstance(layer_sha, str):
             raise ValueError("configuration source-layer hash mismatch")
+        try:
+            verified_digest(run_root, _regular_file(safe_path(run_root, relative + "/" + filename)), layer_sha)
+        except ValueError as exc:
+            raise ValueError("configuration source-layer hash mismatch") from exc
         import tomllib
         key = "configuration_" + filename.removesuffix(".toml")
         source_document = tomllib.loads(safe_path(run_root, relative + "/" + filename).read_text(encoding="utf-8"))
         if source_document != document.get(key, {}).get("document"):
             raise ValueError("source layer differs from its recorded resolved provenance")
     host_pins = document.get("configuration_host_pins")
-    if host_pins is not None and file_sha256(
-            _regular_file(safe_path(run_root, relative + "/host-pins.toml"))) != host_pins["sha256"]:
-        raise ValueError("configuration host-pins hash mismatch")
+    if host_pins is not None:
+        pins_sha = host_pins.get("sha256")
+        if not isinstance(pins_sha, str):
+            raise ValueError("configuration host-pins hash mismatch")
+        try:
+            verified_digest(run_root, _regular_file(safe_path(run_root, relative + "/host-pins.toml")), pins_sha)
+        except ValueError as exc:
+            raise ValueError("configuration host-pins hash mismatch") from exc
     if "sources" not in manifest:
         from appsec_review.config.loader import HOST_PINS_LAYER, OVERLAY_LAYER, PROFILE_LAYER
 

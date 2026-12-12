@@ -28,12 +28,14 @@ QUERY_TOOL_SCHEMA = {
 
 
 def query_owasp_workbench(runs_dir: Path, run_id: str,
-                          arguments: Mapping[str, Any]) -> dict[str, Any]:
+                          arguments: Mapping[str, Any],
+                          *,
+                          snapshot: Any = None) -> dict[str, Any]:
     allowed = set(QUERY_TOOL_SCHEMA["inputSchema"]["properties"])
     if set(arguments) - allowed:
         raise ValueError("OWASP MCP query contains unsupported parameters")
     try:
-        return WorkbenchIndex(runs_dir, run_id).query(**dict(arguments))
+        return WorkbenchIndex(runs_dir, run_id, snapshot=snapshot).query(**dict(arguments))
     except FileNotFoundError:
         return {"schema": "appsec-review/owasp-query-response/1", "run_id": run_id,
                 "manifest_identity": None, "results": [],

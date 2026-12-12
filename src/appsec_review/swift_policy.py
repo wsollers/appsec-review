@@ -52,6 +52,18 @@ def swift_enabled_from_run(run_root: Path) -> bool:
     if not manifest_path.exists() and not resolved_path.exists():
         return False
     validation = current_validation(Path(run_root))
+    if validation is not None and validation.snapshot is not None:
+        snap = validation.snapshot
+        if (
+            "data/configuration/manifest.json" in snap.files
+            and "data/configuration/resolved.json" in snap.files
+        ):
+            try:
+                snap.verify_run_file("data/configuration/manifest.json")
+                snap.verify_run_file("data/configuration/resolved.json")
+                return snap.swift_enabled
+            except (FileNotFoundError, ValueError) as exc:
+                raise ValueError("run-owned Swift execution policy is unavailable") from exc
     cache_key: tuple[str, str, str] | None = None
     if validation is not None:
         try:

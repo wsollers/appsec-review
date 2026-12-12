@@ -80,10 +80,55 @@ def source_native(row: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _read_exact(root: Path, reference: Mapping[str, Any], limit: int) -> bytes:
+def _read_exact(root: Path, reference: Mapping[str, Any], limit: int, *,
+                run_root: Path | None = None) -> bytes:
+    from appsec_review.storage.validation import current_validation
+
     size = reference.get("size_bytes")
     if type(size) is not int or not 0 <= size <= limit:
         raise ValueError("source exceeds excerpt verification bound")
+    val = current_validation(Path(run_root if run_root is not None else root))
+    snap = val.snapshot if val is not None else None
+    rec = None
+    if snap is not None:
+        resolved_root = Path(root).resolve()
+        try:
+            if resolved_root == snap.run_root:
+                verified = snap.verify_run_file(
+                    str(reference["path"]),
+                    expected_sha256=str(reference["sha256"]),
+                    expected_size=size,
+                )
+                if verified is not None:
+                    path, rec = verified
+            elif snap.target_root is not None and resolved_root == snap.target_root:
+                verified = snap.verify_target_file(
+                    str(reference["path"]),
+                    expected_sha256=str(reference["sha256"]),
+                    expected_size=size,
+                )
+                if verified is not None:
+                    path, rec = verified
+        except FileNotFoundError as exc:
+            raise ValueError("source publication is missing or changed") from exc
+        except ValueError as exc:
+            if "size" in str(exc):
+                raise ValueError("source publication is missing or changed") from exc
+            raise ValueError("source publication digest changed") from exc
+
+    if rec is not None:
+        with path.open("rb") as stream:
+            before_st = os.fstat(stream.fileno())
+            data = stream.read(size + 1)
+            after_st = os.fstat(stream.fileno())
+        if len(data) != size:
+            raise ValueError("source publication is missing or changed")
+        if rec.matches_stat(before_st) and rec.matches_stat(after_st):
+            return data
+        if hashlib.sha256(data).hexdigest() != reference["sha256"]:
+            raise ValueError("source publication digest changed")
+        return data
+
     path = safe_path(root, reference["path"])
     if not path.is_file() or path.stat().st_size != size:
         raise ValueError("source publication is missing or changed")
@@ -204,7 +249,8 @@ def read_source_bytes(run_root: Path, target_root: Path, *, target_snapshot: str
             raise ValueError("indexed source is unavailable")
         try:
             return _read_exact(target_root, {"path": path, "sha256": sha256,
-                                             "size_bytes": candidate.stat().st_size}, limit)
+                                             "size_bytes": candidate.stat().st_size}, limit,
+                               run_root=run_root)
         except ValueError as exc:
             if "digest changed" in str(exc):
                 raise ValueError("target source changed after indexing") from exc
@@ -237,6 +283,140 @@ def read_source_bytes(run_root: Path, target_root: Path, *, target_snapshot: str
             or not isinstance(source.get("path"), str)):
         raise ValueError("generated source is not a canonical detached object")
     return _read_exact(run_root, source, min(limit, MAX_SOURCE_BYTES))
+
+
+def verify_source_custody_fast(
+    run_root: Path,
+    target_root: Path,
+    *,
+    target_snapshot: str,
+    path: str,
+    sha256: str,
+    native: Mapping[str, Any] | None = None,
+) -> None:
+    """Verify source/pseudo-C custody via the active ValidationSnapshot without reading full source blobs."""
+    from appsec_review.jobs.delivery_scope import source_in_scope
+    from appsec_review.retrieval.model import LogicalIdentity, normalize_relative_path
+    from appsec_review.storage.validation import current_validation
+
+    val = current_validation(run_root)
+    snap = val.snapshot if val is not None else None
+    if snap is None:
+        read_source_bytes(
+            run_root, target_root, target_snapshot=target_snapshot,
+            path=path, sha256=sha256, native=native,
+        )
+        return
+
+    native_map = dict(native or {})
+    domain = native_map.get("source_domain", "target")
+    if domain == "target" and "source_backing" not in native_map:
+        norm = normalize_relative_path(path)
+        try:
+            verified = snap.verify_target_file(norm, expected_sha256=sha256)
+        except FileNotFoundError as exc:
+            raise ValueError("indexed source is unavailable") from exc
+        except ValueError as exc:
+            raise ValueError("target source changed after indexing") from exc
+        if verified is not None and verified[1].size_bytes <= MAX_SOURCE_BYTES:
+            return
+        read_source_bytes(
+            run_root, target_root, target_snapshot=target_snapshot,
+            path=path, sha256=sha256, native=native,
+        )
+        return
+
+    if domain == "binary":
+        ref = backing_reference(native_map.get("source_backing"), BINARY_PREFIX)
+        document = json.loads(_read_exact(run_root, ref, MAX_MANIFEST_BYTES, run_root=run_root))
+        identity = parse_binary_source_path(path)
+        if (
+            not isinstance(document, Mapping)
+            or document.get("schema") != BINARY_SCHEMA
+            or identity is None
+            or document.get("run_binding") != run_binding(run_root)
+            or document.get("target_snapshot") != target_snapshot
+            or document.get("logical_path") != path
+            or (document.get("binary_sha256"), document.get("function_address")) != identity
+            or document.get("provenance") != "binary-derived"
+        ):
+            raise ValueError("binary pseudo-C backing has invalid run, target or binary binding")
+        source = document.get("source")
+        if (
+            not isinstance(source, Mapping)
+            or source.get("sha256") != sha256
+            or not isinstance(source.get("path"), str)
+            or type(source.get("size_bytes")) is not int
+            or not 0 <= source["size_bytes"] <= MAX_SOURCE_BYTES
+        ):
+            raise ValueError("binary pseudo-C is not a canonical detached object")
+        try:
+            verified = snap.verify_run_file(
+                source["path"], expected_sha256=sha256, expected_size=source["size_bytes"]
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError("source publication digest changed") from exc
+        if verified is not None:
+            return
+        _read_exact(run_root, source, MAX_SOURCE_BYTES, run_root=run_root)
+        return
+
+    if domain == "generated" and "source_backing" in native_map:
+        ref = backing_reference(native_map["source_backing"])
+        document = json.loads(_read_exact(run_root, ref, MAX_MANIFEST_BYTES, run_root=run_root))
+        if (
+            not isinstance(document, Mapping)
+            or document.get("schema") != SCHEMA
+            or document.get("run_binding") != run_binding(run_root)
+            or document.get("target_snapshot") != target_snapshot
+            or document.get("logical_path") != path
+            or document.get("artifact_origin") not in {"accepted-input", "build-output"}
+            or not source_in_scope(document)
+        ):
+            raise ValueError("generated source backing has invalid run, target or origin binding")
+        canonical = LogicalIdentity.parse(str(document.get("canonical_artifact_identity", "")))
+        if not isinstance(document.get("language_build_handoff_sha256"), str) or not _HASH.fullmatch(
+            document["language_build_handoff_sha256"]
+        ):
+            raise ValueError("generated source has no accepted producer binding")
+        if path != generated_path(canonical.value, str(document.get("workspace_path", ""))):
+            raise ValueError("generated logical path differs from its canonical producer")
+        expected = LogicalIdentity.derive(
+            canonical.kind,
+            target_snapshot,
+            {
+                "build_unit_id": document.get("build_unit_id"),
+                "workspace_path": document["workspace_path"],
+                "sha256": sha256,
+                "format": document.get("artifact_kind"),
+            },
+        )
+        if expected != canonical:
+            raise ValueError("generated source canonical artifact binding changed")
+        source = document.get("source")
+        if (
+            not isinstance(source, Mapping)
+            or source.get("sha256") != sha256
+            or not isinstance(source.get("path"), str)
+            or type(source.get("size_bytes")) is not int
+            or not 0 <= source["size_bytes"] <= MAX_SOURCE_BYTES
+        ):
+            raise ValueError("generated source is not a canonical detached object")
+        try:
+            verified = snap.verify_run_file(
+                source["path"], expected_sha256=sha256, expected_size=source["size_bytes"]
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError("source publication digest changed") from exc
+        if verified is not None:
+            return
+        _read_exact(run_root, source, MAX_SOURCE_BYTES, run_root=run_root)
+        return
+
+    read_source_bytes(
+        run_root, target_root, target_snapshot=target_snapshot,
+        path=path, sha256=sha256, native=native,
+    )
 
 
 def generated_path(canonical_identity: str, workspace_path: str) -> str:

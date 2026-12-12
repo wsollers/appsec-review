@@ -199,50 +199,85 @@ def _materialize_retrieval_manifest(
     source_fingerprint: str,
     target_root: Path | None,
     consumes: Sequence[Artifact],
+    *,
+    snapshot: Any = None,
 ) -> tuple[Path | None, str | None, str]:
     from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
     from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.storage.validation import observed_digest, validation_scope, verified_digest
 
     resolved_run_root = Path(run_root).resolve()
-    if any(
-        artifact.job == "job_document_issue_analysis" and artifact.name == "document_navigation"
-        for artifact in consumes
+    with validation_scope(
+        resolved_run_root,
+        snapshot=snapshot,
+        use_run_snapshot=snapshot is not None,
     ):
-        for _inst, cur_dir, _st in completed_instances(
-            resolved_run_root, "job_document_issue_analysis"
+        if any(
+            artifact.job == "job_document_issue_analysis" and artifact.name == "document_navigation"
+            for artifact in consumes
         ):
-            doc_nav_manifest = (
-                cur_dir / "out" / "document_navigation" / "retrieval-manifest.json"
-            ).resolve()
-            if not doc_nav_manifest.is_file() or resolved_run_root not in doc_nav_manifest.parents:
-                continue
-            try:
-                doc = json.loads(doc_nav_manifest.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
-                snap = (
-                    doc["target_snapshot"]
-                    if isinstance(doc.get("target_snapshot"), str)
-                    else source_fingerprint
-                )
-                return doc_nav_manifest, file_sha256(doc_nav_manifest), snap
-
-    for artifact in consumes:
-        if artifact.job == "job_review_data_indexing" and artifact.name == "index_manifest":
-            resolved = resolve_artifact_inputs(run_root, artifact)
-            if resolved:
-                manifest_path = resolved[0].path.resolve()
-                manifest_sha = file_sha256(manifest_path)
-                snap = source_fingerprint
+            for _inst, cur_dir, _st in completed_instances(
+                resolved_run_root, "job_document_issue_analysis"
+            ):
+                doc_nav_manifest = (
+                    cur_dir / "out" / "document_navigation" / "retrieval-manifest.json"
+                ).resolve()
+                if not doc_nav_manifest.is_file() or resolved_run_root not in doc_nav_manifest.parents:
+                    continue
                 try:
-                    doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-                    if isinstance(doc, Mapping) and isinstance(doc.get("target_snapshot"), str):
-                        snap = doc["target_snapshot"]
+                    doc = json.loads(doc_nav_manifest.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
-                    pass
-                return manifest_path, manifest_sha, snap
+                    continue
+                if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
+                    snap = (
+                        doc["target_snapshot"]
+                        if isinstance(doc.get("target_snapshot"), str)
+                        else source_fingerprint
+                    )
+                    return doc_nav_manifest, observed_digest(resolved_run_root, doc_nav_manifest), snap
 
+        for artifact in consumes:
+            if artifact.job == "job_review_data_indexing" and artifact.name == "index_manifest":
+                resolved = resolve_artifact_inputs(run_root, artifact)
+                if resolved:
+                    manifest_path = resolved[0].path.resolve()
+                    manifest_sha = observed_digest(resolved_run_root, manifest_path)
+                    snap = source_fingerprint
+                    try:
+                        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+                        if isinstance(doc, Mapping) and isinstance(doc.get("target_snapshot"), str):
+                            snap = doc["target_snapshot"]
+                    except (OSError, ValueError):
+                        pass
+                    return manifest_path, manifest_sha, snap
+
+        return _materialize_retrieval_manifest_slow(
+            resolved_run_root=resolved_run_root,
+            run_root=run_root,
+            attempt_root=attempt_root,
+            run_id=run_id,
+            source_fingerprint=source_fingerprint,
+            target_root=target_root,
+            consumes=consumes,
+            observed_digest=observed_digest,
+            verified_digest=verified_digest,
+        )
+
+
+def _materialize_retrieval_manifest_slow(
+    *,
+    resolved_run_root: Path,
+    run_root: Path,
+    attempt_root: Path,
+    run_id: str,
+    source_fingerprint: str,
+    target_root: Path | None,
+    consumes: Sequence[Artifact],
+    observed_digest: Callable[[Path, Path], str],
+    verified_digest: Callable[[Path, Path, str], str],
+) -> tuple[Path | None, str | None, str]:
+    from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
+    from appsec_review.runtime.artifacts import completed_instances
     from dataclasses import replace as dc_replace
 
     sqlite_artifacts = [
@@ -313,7 +348,7 @@ def _materialize_retrieval_manifest(
             return
         if record_direct_ref:
             mrel = resolved_mpath.relative_to(resolved_run_root).as_posix()
-            direct_manifest_refs.add((mrel, file_sha256(resolved_mpath)))
+            direct_manifest_refs.add((mrel, observed_digest(resolved_run_root, resolved_mpath)))
         if resolved_mpath in visited_manifest_paths:
             return
         visited_manifest_paths.add(resolved_mpath)
@@ -406,7 +441,7 @@ def _materialize_retrieval_manifest(
                     f"jobs/{artifact.job}/{item.instance}/current/out/"
                     f"{artifact.name}/{item.relative_path}"
                 )
-            sha = file_sha256(item.path)
+            sha = observed_digest(resolved_run_root, item.path)
             base_producer: dict[str, Any] = {"job": artifact.job, "instance": item.instance}
             rich_prod = rich_by_sha.get(sha) or rich_by_key.get((meta["name"], shard_id))
             if rich_prod:
@@ -446,11 +481,17 @@ def _materialize_retrieval_manifest(
             if uk in seen_keys:
                 continue
             sp = (resolved_run_root / str(uix.get("relative_path", ""))).resolve()
-            if (
-                resolved_run_root in sp.parents
-                and sp.is_file()
-                and file_sha256(sp) == uix.get("sha256")
-            ):
+            expected_uix_sha = str(uix.get("sha256") or "")
+            try:
+                uix_matches = (
+                    resolved_run_root in sp.parents
+                    and sp.is_file()
+                    and bool(expected_uix_sha)
+                    and verified_digest(resolved_run_root, sp, expected_uix_sha) == expected_uix_sha
+                )
+            except ValueError:
+                uix_matches = False
+            if uix_matches:
                 seen_keys.add(uk)
                 identities.append(
                     IndexIdentity(
@@ -655,6 +696,7 @@ class JobRunner:
             job_cfg = dc_replace(job_cfg, job_id=job.job_id, name=job.name)
         target = claim.get("target_root")
         manifest_rel = claim.get("input_manifest_path")
+        val_snap_rel = claim.get("validation_snapshot_path")
         return JobContext(
             run_id=str(claim["run_id"]),
             attempt_id=str(claim["attempt_id"]),
@@ -678,6 +720,14 @@ class JobRunner:
             input_manifest_sha256=(
                 str(claim["input_manifest_sha256"])
                 if claim.get("input_manifest_sha256")
+                else None
+            ),
+            validation_snapshot_path=(
+                (run_root / str(val_snap_rel)) if val_snap_rel else None
+            ),
+            validation_snapshot_sha256=(
+                str(claim["validation_snapshot_sha256"])
+                if claim.get("validation_snapshot_sha256")
                 else None
             ),
             review_policy=self.config.review_policy,
@@ -736,6 +786,21 @@ class JobRunner:
         input_identity = job.probe_input_identity(
             target_root, run_root, repository_root=self.config.runtime.repository_root
         )
+        from appsec_review.storage.validation_snapshot import (
+            POST_GATHER_JOBS,
+            _PRE_DOC_NAV_JOBS,
+            resolve_run_validation_snapshot_copy,
+        )
+
+        resolved_snap_info = (
+            resolve_run_validation_snapshot_copy(
+                run_root,
+                include_document_navigation=job.job_id not in _PRE_DOC_NAV_JOBS,
+            )
+            if job.job_id in POST_GATHER_JOBS
+            else None
+        )
+        snap_copy = resolved_snap_info[0] if resolved_snap_info is not None else None
         manifest_path, manifest_sha, manifest_snapshot = _materialize_retrieval_manifest(
             run_root=run_root,
             attempt_root=attempt_root,
@@ -743,6 +808,7 @@ class JobRunner:
             source_fingerprint=effective_snapshot,
             target_root=effective_target_root,
             consumes=job.consumes,
+            snapshot=snap_copy,
         )
         if effective_snapshot == "none" and manifest_snapshot != "none":
             effective_snapshot = manifest_snapshot
@@ -779,6 +845,11 @@ class JobRunner:
         if manifest_path is not None:
             claim["input_manifest_path"] = manifest_path.relative_to(run_root).as_posix()
             claim["input_manifest_sha256"] = manifest_sha
+        if resolved_snap_info is not None:
+            claim["validation_snapshot_path"] = (
+                resolved_snap_info[1].relative_to(run_root.resolve()).as_posix()
+            )
+            claim["validation_snapshot_sha256"] = resolved_snap_info[2]
 
         atomic_json(attempt_root / "claim.json", claim)
         context = self._context(job, claim)

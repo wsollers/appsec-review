@@ -20,6 +20,7 @@ from appsec_review.jobs.artifacts import (
     FTS_IMAGE_VALIDATION,
     PRECOMPUTED_PRODUCTS,
     REVIEW_INDEX_MANIFEST,
+    VALIDATION_SNAPSHOT,
 )
 from appsec_review.jobs.job_review_data_indexing import job as job_module
 from appsec_review.jobs.job_review_data_indexing.job import (
@@ -83,6 +84,7 @@ def test_datasets_and_contract_match_registry_and_central_configuration() -> Non
         COVERAGE_MATRICES,
         DATASET_INVENTORY,
         REVIEW_INDEX_MANIFEST,
+        VALIDATION_SNAPSHOT,
     )
     assert built.consumes == CONSUMES
     assert built.schedule_after == SCHEDULE_AFTER
@@ -106,6 +108,7 @@ def test_datasets_and_contract_match_registry_and_central_configuration() -> Non
         "coverage_matrices",
         "dataset_inventory",
         "index_manifest",
+        "validation_snapshot",
     }
     assert by_name["index_manifest"].optional is False
     assert by_name["dataset_inventory"].kind == "sqlite"

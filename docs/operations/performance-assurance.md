@@ -262,6 +262,17 @@ the same shard again at each depth. Queries inside an authenticated producer/con
 reuse that admission. A standalone query without such admission verifies the shards it opens;
 a previous query's digest cache does not authorize the next query or hide an intervening mutation.
 
+At the gather point (`job_review_data_indexing`, extended with `DOCUMENT_NAVIGATION` at
+`job_document_issue_analysis`), `VALIDATION_SNAPSHOT` (`appsec-review/validation-snapshot/1`,
+`src/appsec_review/storage/validation_snapshot.py`) seals a per-file validation map
+(`FileValidationRecord`: path, resolved path, SHA-256, size, `mtime_ns`, `ctime_ns`, `dev`, `ino`,
+`mode`) plus pre-verified shard, manifest, handoff and configuration records. Every post-gather
+Python job process (`JobContext.validation_snapshot_copy()`), worker thread
+(`PublicationThreadPoolExecutor` / `ValidationContext.copy()`), `RetrievalCore`, and MCP session
+(`OperatorMcpAdapter` / `RetrievalMcpAdapter`) receives an independent `dict` copy over frozen
+records, verifying provenance via O(1) stat-stamp checks without shared-lock contention or
+first-principles re-hashing while failing closed on tampering.
+
 Managed inventory accounts for accepted publications rather than walking arbitrary scratch.
 Its report says `audit_scope = "accepted_publications"` and `scratch_audited = false`; those are
 assurance limitations, not evidence that scratch is clean. Strict inventory retains customer-run

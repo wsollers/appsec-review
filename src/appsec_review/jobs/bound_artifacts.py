@@ -29,7 +29,22 @@ def _is_canonical_current_symlink(candidate: Path, parts: tuple[str, ...], index
 
 def artifact_ref(run_root: Path, path: Path) -> dict[str, str]:
     """``{path, sha256}`` of a run-owned file, preserving canonical ``current/`` relative paths when given."""
+    from appsec_review.storage.validation import current_validation
+
     root = Path(run_root).resolve()
+    val = current_validation(root)
+    if val is not None and val.snapshot is not None:
+        try:
+            rel_cand = Path(path).absolute().relative_to(Path(run_root).absolute()).as_posix()
+        except ValueError:
+            rel_cand = val.snapshot.run_relative(path) or ""
+        if rel_cand:
+            try:
+                verified = val.snapshot.verify_run_file(rel_cand)
+            except (FileNotFoundError, ValueError) as exc:
+                raise IntegrityError(f"run-owned artifact failed verification: {rel_cand}") from exc
+            if verified is not None:
+                return {"path": rel_cand, "sha256": verified[1].sha256}
     resolved = Path(path).resolve()
     if root not in resolved.parents:
         raise IntegrityError(f"artifact is outside the run: {path}")
@@ -48,6 +63,8 @@ def artifact_ref(run_root: Path, path: Path) -> dict[str, str]:
 
 def resolve_bound(run_root: Path, reference: Mapping[str, Any]) -> Path:
     """The file a reference names, after proving it is a regular run-owned file with that hash."""
+    from appsec_review.storage.validation import current_validation
+
     root = Path(run_root).resolve()
     name = reference.get("path")
     digest = reference.get("sha256")
@@ -56,6 +73,24 @@ def resolve_bound(run_root: Path, reference: Mapping[str, Any]) -> Path:
     pure = PurePosixPath(name)
     if pure.is_absolute() or not pure.parts or any(part in {"", ".", ".."} for part in pure.parts):
         raise IntegrityError(f"run-owned artifact is outside the run: {name}")
+    val = current_validation(root)
+    if val is not None and val.snapshot is not None and name in val.snapshot.files:
+        try:
+            verified = val.snapshot.verify_run_file(name, expected_sha256=digest)
+            if verified is not None:
+                return verified[0].resolve()
+        except FileNotFoundError as exc:
+            raise IntegrityError(f"run-owned artifact is missing or outside the run: {name}") from exc
+        except ValueError as exc:
+            if len(pure.parts) == 5 and pure.parts[0] == "jobs" and pure.parts[4] == "status.json":
+                from appsec_review.indexing.store import accepted_handoff
+
+                acc = accepted_handoff(root, pure.parts[1])
+                if acc is not None and acc.sha256 == digest:
+                    verified_status = val.snapshot.verify_run_file(name)
+                    if verified_status is not None and verified_status[0].resolve() == (root / acc.path).resolve():
+                        return verified_status[0].resolve()
+            raise IntegrityError(f"run-owned artifact changed after acceptance: {name}") from exc
     current = root
     for index, part in enumerate(pure.parts):
         current = current / part
@@ -149,7 +184,9 @@ def source_context_artifacts() -> tuple[Artifact, ...]:
         A.PRECOMPUTED_PRODUCTS,
         A.DATASET_INVENTORY,
         A.REVIEW_INDEX_MANIFEST,
+        A.VALIDATION_SNAPSHOT,
         A.DOCUMENT_NAVIGATION,
+        A.DOCUMENT_VALIDATION_SNAPSHOT,
         A.OWASP_WORKBENCH,
         A.PRIORITY_ITEMS,
         A.PRIORITIZATION_DOCUMENTS,
@@ -295,9 +332,14 @@ def source_context_core(run_root: Path, manifest: Mapping[str, Any] | Path | Non
         manifest_sha256 = str(manifest["sha256"]) if "sha256" in manifest else None
 
     effective_limits = limits if limits is not None else RetrievalLimits(timeout_ms=SOURCE_CONTEXT_TIMEOUT_MS)
-    with validation_scope(resolved_root):
+    from appsec_review.storage.validation import current_validation
+
+    outer = current_validation(resolved_root)
+    snap = outer.snapshot.copy() if (outer is not None and outer.snapshot is not None) else None
+    with validation_scope(resolved_root, snapshot=snap) as scoped:
         return RetrievalCore(resolved_root.parent, resolved_root.name,
                              manifest_path=manifest_path,
                              manifest_sha256=manifest_sha256,
                              shard_filter=selected,
-                             limits=effective_limits, log=log)
+                             limits=effective_limits, log=log,
+                             snapshot=scoped.snapshot)

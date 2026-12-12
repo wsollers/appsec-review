@@ -32,6 +32,7 @@ from appsec_review.jobs.artifacts import (
     DOCUMENT_DRIFT_ISSUES,
     DOCUMENT_ISSUE_LEDGER,
     DOCUMENT_NAVIGATION,
+    DOCUMENT_VALIDATION_SNAPSHOT,
 )
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import EntityKind, LogicalIdentity, RetrievalCore
@@ -44,7 +45,7 @@ from appsec_review.storage.shared import SharedArtifacts, immutable_bytes, refer
 
 
 JOB_ID = "job_document_issue_analysis"
-PRODUCES = (DOCUMENT_NAVIGATION, DOCUMENT_ISSUE_LEDGER, DOCUMENT_DRIFT_ISSUES)
+PRODUCES = (DOCUMENT_NAVIGATION, DOCUMENT_ISSUE_LEDGER, DOCUMENT_DRIFT_ISSUES, DOCUMENT_VALIDATION_SNAPSHOT)
 CONSUMES = dedup_artifacts(
     *SOURCE_CONTEXT_ARTIFACTS,
     ASSEMBLED_REVIEW_PACKAGES,
@@ -271,11 +272,17 @@ def _validate_config(context, _result) -> None:
 
 
 def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> None:
+    from appsec_review.storage.validation import verified_digest
+
     if result is None:
         raise ValueError("document issue ledger is unavailable")
     path = (unit.job.run_root / result["artifact"]["path"]).resolve()
-    if unit.job.run_root.resolve() not in path.parents or file_sha256(path) != result["artifact"]["sha256"]:
+    if unit.job.run_root.resolve() not in path.parents:
         raise ValueError("document issue ledger receipt failed verification")
+    try:
+        verified_digest(unit.job.run_root, path, str(result["artifact"]["sha256"]))
+    except ValueError as exc:
+        raise ValueError("document issue ledger receipt failed verification") from exc
     manifest_path, manifest_sha = resolve_context_manifest(unit.job)
     core = RetrievalCore(unit.job.run_root.parent, unit.job.run_id,
                          manifest_sha256=manifest_sha, manifest_path=manifest_path)
@@ -284,8 +291,12 @@ def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> Non
         raise ValueError("document issue ledger counts differ from receipt")
     if "drift_artifact" in result:
         drift_path = (unit.job.run_root / result["drift_artifact"]["path"]).resolve()
-        if unit.job.run_root.resolve() not in drift_path.parents or file_sha256(drift_path) != result["drift_artifact"]["sha256"]:
+        if unit.job.run_root.resolve() not in drift_path.parents:
             raise ValueError("document drift report receipt failed verification")
+        try:
+            verified_digest(unit.job.run_root, drift_path, str(result["drift_artifact"]["sha256"]))
+        except ValueError as exc:
+            raise ValueError("document drift report receipt failed verification") from exc
         verify_document_drift_issues(core, drift_path)
     if "index_manifest" in result:
         manifest = result["index_manifest"]
@@ -396,6 +407,27 @@ def build_job() -> Job:
             max_prose_bytes=typed.max_prose_bytes,
             max_issue_records=typed.max_issue_records,
         )
+        proj_manifest = projection["index_manifest"]
+        proj_manifest_path = run_root / proj_manifest["path"]
+        load_verified_manifest(run_root, proj_manifest_path, proj_manifest["sha256"])
+        from appsec_review.storage.validation_snapshot import extend_validation_snapshot
+
+        snapshot_dest = unit.job.output_file(DOCUMENT_VALIDATION_SNAPSHOT, "validation-snapshot.json")
+        _, _, snapshot_sha = extend_validation_snapshot(
+            run_root=run_root,
+            attempt_root=unit.job.attempt_root,
+            gather_job_id=JOB_ID,
+            manifest_path=proj_manifest_path,
+            manifest_sha256=str(proj_manifest["sha256"]),
+            newly_completed_jobs=("job_review_data_indexing", "job_review_package_assembly"),
+            destination=snapshot_dest,
+            resolved_config_sha256=str(getattr(unit.job, "resolved_config_sha256", None) or ""),
+        )
+        validation_snapshot_ref = {
+            "path": snapshot_dest.relative_to(run_root).as_posix(),
+            "sha256": snapshot_sha,
+            "size_bytes": snapshot_dest.stat().st_size,
+        }
 
         unit.job.events.write("DOCUMENT_ISSUES_PUBLISHED", **ledger["counts"])
         unit.job.events.write(
@@ -409,7 +441,14 @@ def build_job() -> Job:
             "drift_schema": DRIFT_SCHEMA,
             "artifact": artifact,
             "drift_artifact": drift_artifact,
-            "artifacts": [artifact, drift_artifact, projection["shard_artifact"], projection["checkpoint"]],
+            "validation_snapshot": validation_snapshot_ref,
+            "artifacts": [
+                artifact,
+                drift_artifact,
+                projection["shard_artifact"],
+                projection["checkpoint"],
+                validation_snapshot_ref,
+            ],
             "index_identity": projection["index_identity"],
             "index_manifest": projection["index_manifest"],
             "shared_receipt": receipt,

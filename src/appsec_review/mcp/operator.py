@@ -116,6 +116,7 @@ class OperatorMcpAdapter:
         self.run_root = safe_path(self.runs_dir, run_id)
         self.cursors = CursorCodec()
         self._workbench_identity = None
+        self._cached_core: tuple[str, str, RetrievalCore] | None = None
         self.dagster = None
         if dagster_endpoint is not None:
             from appsec_review.mcp.dagster import DagsterReader
@@ -123,14 +124,33 @@ class OperatorMcpAdapter:
         self._schemas = {tool["name"]: Draft202012Validator(tool["inputSchema"])
                          for tool in (*TOOLS, *OPERATOR_TOOLS)}
 
+    def _snapshot_copy(self):
+        from appsec_review.storage.validation_snapshot import resolve_run_validation_snapshot_copy
+
+        root = self._root()
+        if not root.is_dir():
+            return None
+        resolved = resolve_run_validation_snapshot_copy(root)
+        return resolved[0] if resolved is not None else None
+
     def _root(self) -> Path:
         root = safe_path(self.runs_dir, self.run_id)
         if root != self.run_root:
             raise ValueError("application run root changed")
         return root
 
-    def _read(self, relative: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        path = safe_path(self._root(), relative)
+    def _read(self, relative: str, *, snapshot: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        root = self._root()
+        snap = snapshot if snapshot is not None else self._snapshot_copy()
+        rec = None
+        if snap is not None and relative in snap.files:
+            verified = snap.verify_run_file(relative)
+            if verified is not None:
+                path, rec = verified
+            else:
+                path = safe_path(root, relative)
+        else:
+            path = safe_path(root, relative)
         with _open_regular(path) as stream:
             before = os.fstat(stream.fileno())
             if not stat.S_ISREG(before.st_mode):
@@ -138,12 +158,19 @@ class OperatorMcpAdapter:
             payload = stream.read(MAX_DOCUMENT_BYTES + 1)
             if len(payload) > MAX_DOCUMENT_BYTES:
                 raise ValueError("operator document exceeds byte bound")
-            if _identity(before) != _identity(os.fstat(stream.fileno())):
+            after = os.fstat(stream.fileno())
+            if _identity(before) != _identity(after):
                 raise ValueError("operator document changed during read")
         value = json.loads(payload)
         if not isinstance(value, dict):
             raise ValueError("operator document must be an object")
-        return value, {"path": relative, "sha256": hashlib.sha256(payload).hexdigest(),
+        if rec is not None and len(payload) == rec.size_bytes and rec.matches_stat(before) and rec.matches_stat(after):
+            sha = rec.sha256
+        else:
+            sha = hashlib.sha256(payload).hexdigest()
+            if rec is not None and sha != rec.sha256:
+                raise ValueError("operator document integrity mismatch")
+        return value, {"path": relative, "sha256": sha,
                        "size_bytes": len(payload), "acceptance": "not_asserted"}
 
     def _resolve_index_manifest(self) -> tuple[Path | None, str | None, str | None]:
@@ -199,7 +226,8 @@ class OperatorMcpAdapter:
             raise RetrievalIntegrityError("invalid accepted pointer digest")
         return manifest_path, digest, None
 
-    def _core(self) -> RetrievalCore:
+    def _core(self, *, snapshot: Any = None) -> RetrievalCore:
+        snap = snapshot.copy() if snapshot is not None else self._snapshot_copy()
         manifest_path, resolved_sha, gap = self._resolve_index_manifest()
         if gap == "accepted_index_pointer_schema_unsupported":
             raise RetrievalGap("accepted index pointer schema is unsupported")
@@ -208,14 +236,29 @@ class OperatorMcpAdapter:
         expected_sha = self.manifest_sha256 if self.manifest_sha256 is not None else resolved_sha
         if expected_sha != resolved_sha:
             raise RetrievalIntegrityError("accepted manifest integrity mismatch")
+        manifest_rel = manifest_path.resolve().relative_to(self._root().resolve()).as_posix()
+        if self._cached_core is not None and self._cached_core[:2] == (manifest_rel, expected_sha):
+            cached = self._cached_core[2]
+            try:
+                if snap is not None and manifest_rel in snap.files:
+                    snap.verify_run_file(manifest_rel, expected_sha256=expected_sha)
+                    cached._validation_snapshot = snap.copy()
+                    self.manifest_sha256 = cached.manifest_sha256
+                    return cached
+            except (FileNotFoundError, ValueError) as exc:
+                self._cached_core = None
+                raise RetrievalIntegrityError("accepted manifest integrity mismatch") from exc
         core = RetrievalCore(
             self.runs_dir,
             self.run_id,
             manifest_path=manifest_path,
             manifest_sha256=expected_sha,
             log=DiagnosticLog(self.run_root),
+            snapshot=snap,
         )
         self.manifest_sha256 = core.manifest_sha256
+        if snap is not None:
+            self._cached_core = (manifest_rel, expected_sha, core)
         return core
 
     def _response(self, tool: str, results: list[dict[str, Any]], *, gaps: tuple[str, ...] = (),
@@ -557,29 +600,33 @@ class OperatorMcpAdapter:
             return lookup_crosswalk(arguments["identifier"], direction=arguments["direction"],
                                     offset=int(arguments.get("offset", 0)), limit=int(arguments.get("limit", 10)))
         self._root()
-        accepted_operator = any(tool["name"] == name for tool in ACCEPTED_OPERATOR_TOOLS)
-        if not accepted_operator and name in {tool["name"] for tool in OPERATOR_TOOLS}:
-            return getattr(self, name)(**arguments)
-        core = self._core()
-        query = dict(arguments)
-        if accepted_operator and "limit" in query:
-            query["limit"] = int(query["limit"])  # JSON Schema admits integral JSON numbers.
-        scope = self._scope(name, query)
-        if "cursor" in query:
-            query["cursor"] = self.cursors.decode(query["cursor"], scope)
-        workbench_pin = self._workbench_pointer() if name == "query_owasp_workbench" else None
-        result = RetrievalMcpAdapter(core, operator=True).call(name, query)
-        if name == "query_owasp_workbench" and result.get("manifest_identity") is not None:
-            if workbench_pin is None or self._workbench_pointer() != workbench_pin:
-                raise RetrievalIntegrityError("accepted workbench pointer changed during read")
-            self._workbench_identity = workbench_pin
-            result["manifest_identity"]["sha256"] = workbench_pin
-        if not result.get("results") and not result.get("coverage_gaps"):
-            result["coverage_gaps"] = ["no_matching_accepted_records_not_proof_of_absence"]
-        cursor = result.get("pagination", {}).get("next_cursor")
-        if cursor is not None:
-            result["pagination"]["next_cursor"] = self.cursors.encode(scope, cursor)
-        return result
+        snap = self._snapshot_copy()
+        from appsec_review.storage.validation import validation_scope
+
+        with validation_scope(self.run_root, snapshot=snap):
+            accepted_operator = any(tool["name"] == name for tool in ACCEPTED_OPERATOR_TOOLS)
+            if not accepted_operator and name in {tool["name"] for tool in OPERATOR_TOOLS}:
+                return getattr(self, name)(**arguments)
+            core = self._core(snapshot=snap)
+            query = dict(arguments)
+            if accepted_operator and "limit" in query:
+                query["limit"] = int(query["limit"])  # JSON Schema admits integral JSON numbers.
+            scope = self._scope(name, query)
+            if "cursor" in query:
+                query["cursor"] = self.cursors.decode(query["cursor"], scope)
+            workbench_pin = self._workbench_pointer() if name == "query_owasp_workbench" else None
+            result = RetrievalMcpAdapter(core, operator=True).call(name, query)
+            if name == "query_owasp_workbench" and result.get("manifest_identity") is not None:
+                if workbench_pin is None or self._workbench_pointer() != workbench_pin:
+                    raise RetrievalIntegrityError("accepted workbench pointer changed during read")
+                self._workbench_identity = workbench_pin
+                result["manifest_identity"]["sha256"] = workbench_pin
+            if not result.get("results") and not result.get("coverage_gaps"):
+                result["coverage_gaps"] = ["no_matching_accepted_records_not_proof_of_absence"]
+            cursor = result.get("pagination", {}).get("next_cursor")
+            if cursor is not None:
+                result["pagination"]["next_cursor"] = self.cursors.encode(scope, cursor)
+            return result
 
     def mcp_result(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         result = self.call(name, arguments)

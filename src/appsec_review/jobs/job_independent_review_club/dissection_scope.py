@@ -454,7 +454,12 @@ def _resolve_source_dispositions(
                 if resolved_run_root not in resolved_cfg_path.parents or not resolved_cfg_path.is_file():
                     raise IntegrityError(f"resolved run configuration escapes run or is missing: {rel_path}")
                 if isinstance(expected_sha, str) and expected_sha.strip():
-                    if not hmac.compare_digest(file_sha256(resolved_cfg_path), expected_sha):
+                    from appsec_review.storage.validation import verified_digest
+                    try:
+                        actual_cfg_sha = verified_digest(resolved_run_root, resolved_cfg_path, expected_sha)
+                    except ValueError as exc:
+                        raise IntegrityError("resolved run configuration sha256 mismatch") from exc
+                    if not hmac.compare_digest(actual_cfg_sha, expected_sha):
                         raise IntegrityError("resolved run configuration sha256 mismatch")
                 try:
                     resolved_doc = json.loads(resolved_cfg_path.read_text(encoding="utf-8"))

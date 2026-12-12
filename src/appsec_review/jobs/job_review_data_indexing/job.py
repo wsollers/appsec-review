@@ -48,6 +48,7 @@ from appsec_review.jobs.artifacts import (
     FTS_IMAGE_VALIDATION,
     PRECOMPUTED_PRODUCTS,
     REVIEW_INDEX_MANIFEST,
+    VALIDATION_SNAPSHOT,
 )
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest, write_manifest
@@ -74,6 +75,7 @@ PRODUCES = (
     COVERAGE_MATRICES,
     DATASET_INVENTORY,
     INDEX_MANIFEST,
+    VALIDATION_SNAPSHOT,
 )
 
 _UPSTREAM_REVIEW_JOBS = (
@@ -1103,7 +1105,26 @@ def build_job(*, providers: Providers = registry_providers,
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=snapshot,
                        target_root=Path(upstream["target_root"]), indexes=indexes,
                        upstream_manifests=(manifest_reference,))
-        load_verified_manifest(run_root, manifest_path, file_sha256(manifest_path))
+        manifest_file_sha = file_sha256(manifest_path)
+        load_verified_manifest(run_root, manifest_path, manifest_file_sha)
+        from appsec_review.storage.validation_snapshot import build_validation_snapshot
+
+        snapshot_dest = unit.job.output_file(VALIDATION_SNAPSHOT, "validation-snapshot.json")
+        _, _, snapshot_sha = build_validation_snapshot(
+            run_root=run_root,
+            attempt_root=unit.job.attempt_root,
+            gather_job_id=JOB_ID,
+            manifest_path=manifest_path,
+            manifest_sha256=manifest_file_sha,
+            upstream_job_ids=document["registry_jobs"],
+            destination=snapshot_dest,
+            resolved_config_sha256=str(getattr(unit.job, "resolved_config_sha256", None) or ""),
+        )
+        validation_snapshot_ref = {
+            "path": snapshot_dest.relative_to(run_root).as_posix(),
+            "sha256": snapshot_sha,
+            "size_bytes": snapshot_dest.stat().st_size,
+        }
         summary = {"schema": SCHEMA, "audit_status": inventory["audit"]["status"],
                    "sanitizer_readiness": dict(readiness.counts),
                    "fts_image_validation": fts_summary, "rows": len(rows), "restored_shards": len(document["restored_shards"]),
@@ -1130,6 +1151,7 @@ def build_job(*, providers: Providers = registry_providers,
         gaps = [*readiness.gaps, *(f"{item['query_set']}: {item['status']}"
                                  for item in product_outputs if item["status"] != "complete")]
         return {"schema": SCHEMA, "index_manifest": _artifact(run_root, manifest_path),
+                "validation_snapshot": validation_snapshot_ref,
                 "index_identity": published["index_identity"], "item_count": len(rows), "summary": summary,
                 "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 

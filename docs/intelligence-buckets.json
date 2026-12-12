@@ -246,6 +246,7 @@
     "tree_sitter_node_shards": "syntax",
     "tree_sitter_scope_results": "syntax",
     "tree_sitter_tool_io": "syntax",
+    "validation_snapshot": "documents_and_retrieval",
     "verifier_handoffs": "review_products",
     "workspace_records": "build_and_deployment"
   },

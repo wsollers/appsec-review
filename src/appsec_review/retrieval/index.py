@@ -777,23 +777,36 @@ def load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | No
         raise ValueError("selected source views require an explicit manifest path and pin")
     from appsec_review.storage.validation import current_validation, isolated_validation_scope
     outer = current_validation(Path(run_root))
-    with isolated_validation_scope(Path(run_root), policy_identity="index-selection:" + selection.sha256) as isolated:
-        if outer is not None:
+    outer_snap = outer.snapshot.copy() if (outer is not None and outer.snapshot is not None) else None
+    with isolated_validation_scope(
+        Path(run_root),
+        policy_identity="index-selection:" + selection.sha256,
+        snapshot=outer_snap,
+    ) as isolated:
+        if outer is not None and outer_snap is None:
             with outer.lock:
                 isolated.aliases.update(outer.aliases)
                 for rkey, rval in outer.records.items():
                     if isinstance(rkey, tuple) and rkey and rkey[0] in {"selected-shard", "swift-enabled"}:
                         isolated.records[rkey] = rval
+        elif outer is not None:
+            for rkey, rval in list(outer.records.items()):
+                if isinstance(rkey, tuple) and rkey and rkey[0] in {"selected-shard", "swift-enabled"}:
+                    isolated.records[rkey] = rval
         result = _load_verified_manifest(
             run_root, path, expected_sha256, _seen, {},
             selection=selection, selected_capture=selected_capture,
         )
-        if outer is not None:
+        if outer is not None and outer_snap is None:
             with outer.lock:
                 outer.aliases.update(isolated.aliases)
                 for rkey, rval in isolated.records.items():
                     if isinstance(rkey, tuple) and rkey and rkey[0] in {"selected-shard", "swift-enabled"}:
                         outer.records[rkey] = rval
+        elif outer is not None:
+            for rkey, rval in isolated.records.items():
+                if isinstance(rkey, tuple) and rkey and rkey[0] in {"selected-shard", "swift-enabled"}:
+                    outer.records[rkey] = rval
         return result
 
 
@@ -847,6 +860,24 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
         raise ValueError("index manifest path escapes run")
     from appsec_review.storage.validation import verified_digest, current_validation
     validation = current_validation(run_root)
+    if selection is None and validation is not None and validation.snapshot is not None:
+        try:
+            rel_manifest = Path(path).absolute().relative_to(Path(run_root).absolute()).as_posix()
+        except ValueError:
+            rel_manifest = resolved.relative_to(run_root).as_posix()
+        try:
+            fast = validation.snapshot.verify_manifest(rel_manifest, expected_sha256)
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError("index manifest integrity mismatch") from exc
+        if fast is not None:
+            fast_doc, fast_sha = fast
+            if verified is None:
+                verified = {}
+            fast_cache_id = fast_sha if _payloads else fast_sha + ":envelope"
+            fast_key = ("manifest", str(resolved), fast_cache_id)
+            verified[(resolved, fast_cache_id)] = fast_doc
+            validation.records[fast_key] = fast_doc
+            return fast_doc, fast_sha
     actual = (verified_digest(run_root, resolved, expected_sha256)
               if expected_sha256 is not None else file_sha256(resolved))
     if expected_sha256 is not None and actual != expected_sha256:
@@ -1014,6 +1045,26 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
     cached_facts = validation.records.get(record_key) if validation is not None else None
     if not isinstance(cached_facts, SelectedShardFacts) or cached_facts.swift_enabled != swift_enabled:
         cached_facts = None
+    if cached_facts is None and validation is not None and validation.snapshot is not None:
+        pre_verified = validation.snapshot.verify_shard(identity.relative_path, identity.sha256)
+        if pre_verified is not None:
+            _, pre, _ = pre_verified
+            pre_meta = dict(pre.metadata)
+            if (
+                pre_meta.get("schema"),
+                pre_meta.get("name"),
+                pre_meta.get("fingerprint"),
+                pre_meta.get("shard_id", "default"),
+            ) != (identity.schema, identity.name, identity.fingerprint, identity.shard_id):
+                raise ValueError(f"index metadata mismatch: {identity.name}/{identity.shard_id}")
+            if pre.target_snapshot != manifest.get("target_snapshot"):
+                raise ValueError(f"index target snapshot mismatch: {identity.name}/{identity.shard_id}")
+            if not pre.counts_agree:
+                raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
+            if swift_enabled or pre.swift_clean or identity.producer.get("job") == "job_target_catalog":
+                _verify_selected_custody(run_root, manifest, pre.custody_rows, selection)
+                cached_facts = SelectedShardFacts(swift_enabled, pre.custody_rows)
+                validation.records[record_key] = cached_facts
     database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
     try:
         database.row_factory = sqlite3.Row
@@ -1175,7 +1226,7 @@ def _selected_custody_rows(database: sqlite3.Connection):
             yield path, sha256, canonical_json(native)
 def _verify_selected_custody(run_root: Path, manifest: Mapping[str, Any],
                              rows: Iterable[tuple[str, str, bytes]], selection: IndexSelection) -> None:
-    from appsec_review.retrieval.source_resolution import read_source_bytes
+    from appsec_review.retrieval.source_resolution import verify_source_custody_fast
     from appsec_review.storage.validation import current_validation
     validation = current_validation(run_root)
     for path, sha256, raw in rows:
@@ -1190,7 +1241,13 @@ def _verify_selected_custody(run_root: Path, manifest: Mapping[str, Any],
             "target_snapshot": manifest["target_snapshot"]})).hexdigest())
         if validation is not None and key in validation.records:
             continue
-        read_source_bytes(run_root, Path(manifest["target_root"]), target_snapshot=manifest["target_snapshot"],
-                          path=path, sha256=sha256, native=native)
+        verify_source_custody_fast(
+            run_root,
+            Path(manifest["target_root"]),
+            target_snapshot=manifest["target_snapshot"],
+            path=path,
+            sha256=sha256,
+            native=native,
+        )
         if validation is not None:
             validation.records[key] = True

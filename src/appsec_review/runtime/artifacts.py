@@ -317,16 +317,17 @@ def seal_tree(root: Path) -> int:
                 except OSError:
                     pass
                 readonly_mode = (stat.S_IMODE(st.st_mode) & ~0o222) | 0o444
-                try:
-                    os.chmod(fpath, readonly_mode)
-                except OSError:
-                    pass
+                if stat.S_IMODE(st.st_mode) != readonly_mode:
+                    try:
+                        os.chmod(fpath, readonly_mode)
+                    except OSError:
+                        pass
         dirs_bottom_up.append(dirpath)
     for dpath in dirs_bottom_up:
         fsync_dir(dpath)
         try:
             st = dpath.lstat()
-            if not stat.S_ISLNK(st.st_mode):
+            if not stat.S_ISLNK(st.st_mode) and stat.S_IMODE(st.st_mode) != 0o555:
                 os.chmod(dpath, 0o555)
         except OSError:
             pass

@@ -2730,6 +2730,22 @@ REVIEW_INDEX_MANIFEST = Artifact(
     query_route='query_dataset_inventory',
     description='Canonical merged retrieval index manifest for downstream review, MCP, and reporting.',
 )
+VALIDATION_SNAPSHOT = Artifact(
+    job='job_review_data_indexing',
+    name='validation_snapshot',
+    pattern='validation-snapshot.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/validation-snapshot/1',
+    step='publish',
+    family='inventory',
+    disposition='artifact_only',
+    authority='operational',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Immutable per-file provenance validation snapshot (paths, timestamps, sizes, SHA-256 digests, and verified shard metadata) sealed at the gather point.',
+)
 
 # ---------------------------------------------------------------------------
 # Wave E — Review Packages, Document Issues, Club, Inference, Remediation & Publication (12 jobs)
@@ -2798,6 +2814,22 @@ DOCUMENT_DRIFT_ISSUES = Artifact(
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Documentation-to-implementation security drift findings.',
+)
+DOCUMENT_VALIDATION_SNAPSHOT = Artifact(
+    job='job_document_issue_analysis',
+    name='validation_snapshot',
+    pattern='validation-snapshot.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/validation-snapshot/1',
+    step='analysis',
+    family='documents',
+    disposition='artifact_only',
+    authority='operational',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Post-gather immutable provenance validation snapshot extended with assembled review packages and document navigation outputs.',
 )
 
 # 42. job_independent_review_club
@@ -3713,12 +3745,14 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         COVERAGE_MATRICES,
         DATASET_INVENTORY,
         REVIEW_INDEX_MANIFEST,
+        VALIDATION_SNAPSHOT,
     ),
     "job_review_package_assembly": (ASSEMBLED_REVIEW_PACKAGES,),
     "job_document_issue_analysis": (
         DOCUMENT_NAVIGATION,
         DOCUMENT_ISSUE_LEDGER,
         DOCUMENT_DRIFT_ISSUES,
+        DOCUMENT_VALIDATION_SNAPSHOT,
     ),
     "job_independent_review_club": (
         CLUB_BOARD_AND_COVERAGE,

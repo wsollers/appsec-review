@@ -123,6 +123,7 @@ def _resolve_immutable_accepted_manifest(
 ) -> tuple[Path, str] | None:
     from appsec_review.jobs.artifacts import REVIEW_INDEX_MANIFEST
     from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
+    from appsec_review.storage.validation import observed_digest
 
     if include_document_navigation:
         for _inst, cur_dir, _st in completed_instances(run_root, "job_document_issue_analysis"):
@@ -138,7 +139,7 @@ def _resolve_immutable_accepted_manifest(
             except (OSError, ValueError):
                 continue
             if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
-                return doc_nav_manifest, file_sha256(doc_nav_manifest)
+                return doc_nav_manifest, observed_digest(run_root, doc_nav_manifest)
 
     resolved = (
         resolve_artifact_inputs(run_root, REVIEW_INDEX_MANIFEST)
@@ -150,11 +151,13 @@ def _resolve_immutable_accepted_manifest(
             manifest_path = item.path.resolve()
             if run_root not in manifest_path.parents:
                 raise RetrievalIntegrityError("accepted index manifest escapes run")
-            return manifest_path, file_sha256(manifest_path)
+            return manifest_path, observed_digest(run_root, manifest_path)
     return None
 
 
 def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
+    from appsec_review.storage.validation import verified_digest
+
     run_root = Path(run_root).resolve()
     immutable = _resolve_immutable_accepted_manifest(run_root, include_document_navigation=True)
     if immutable is not None:
@@ -172,8 +175,11 @@ def resolve_accepted_manifest(run_root: Path) -> tuple[Path, str]:
     if run_root not in manifest_path.parents or not manifest_path.is_file():
         raise RetrievalIntegrityError("accepted index pointer escapes run")
     manifest_sha = str(pointer.get("manifest_sha256", ""))
-    if file_sha256(manifest_path) != manifest_sha:
-        raise RetrievalIntegrityError("accepted manifest integrity mismatch")
+    try:
+        if verified_digest(run_root, manifest_path, manifest_sha) != manifest_sha:
+            raise RetrievalIntegrityError("accepted manifest integrity mismatch")
+    except ValueError as exc:
+        raise RetrievalIntegrityError("accepted manifest integrity mismatch") from exc
     return manifest_path, manifest_sha
 
 
@@ -228,6 +234,7 @@ def _instance_manifest_roots(
 
 def resolve_context_manifest(context: Any) -> tuple[Path, str]:
     """Resolve the immutable retrieval input manifest for ``context``."""
+    from appsec_review.storage.validation import verified_digest
 
     run_root = Path(context.run_root).resolve()
     path = getattr(context, "input_manifest_path", None)
@@ -236,8 +243,11 @@ def resolve_context_manifest(context: Any) -> tuple[Path, str]:
         resolved = Path(path).resolve()
         if run_root not in resolved.parents or not resolved.is_file():
             raise RetrievalIntegrityError("job input manifest escapes the application run or is unavailable")
-        if file_sha256(resolved) != sha256:
-            raise RetrievalIntegrityError("job input manifest changed after the attempt was claimed")
+        try:
+            if verified_digest(run_root, resolved, str(sha256)) != str(sha256):
+                raise RetrievalIntegrityError("job input manifest changed after the attempt was claimed")
+        except ValueError as exc:
+            raise RetrievalIntegrityError("job input manifest changed after the attempt was claimed") from exc
         return resolved, str(sha256)
 
     from appsec_review.jobs.artifacts import DOCUMENT_NAVIGATION, REVIEW_INDEX_MANIFEST
@@ -567,28 +577,39 @@ class RetrievalCore:
                  limits: RetrievalLimits | None = None, clock: Callable[[], float] = time.monotonic,
                  graph_settings: GraphSettings | None = None, log: PipelineLog | None = None,
                  shard_filter: Callable[[Mapping[str, Any]], bool] | None = None,
-                 selection: IndexSelection | None = None):
+                 selection: IndexSelection | None = None,
+                 snapshot: Any = None):
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("invalid run id")
         if selection is not None and (manifest_path is None or manifest_sha256 is None):
             raise RetrievalIntegrityError("selected source views require an explicit manifest path and pin")
         self.run_root = RunStore(Path(runs_dir)).resolve(run_id)
-        if graph_settings is None:
-            # The run-bound jobs.job_code_graph_index.settings.graph bounds, so review cells and MCP
-            # sessions use the caps the run was configured with; contract defaults when unconfigured.
-            # This verifies the run-bound configuration before manifest loading consults it (for
-            # the Swift policy), so a tampered configuration is a retrieval integrity failure.
-            from appsec_review.graph.settings import RunConfigurationError, run_graph_settings
-            try:
-                graph_settings = run_graph_settings(self.run_root)
-            except RunConfigurationError as exc:
-                raise RetrievalIntegrityError(str(exc)) from exc
-        self.graph_settings = graph_settings
         from appsec_review.storage.shared import safe_path
-        from appsec_review.storage.validation import current_validation, validation_scope
+        from appsec_review.storage.validation import current_validation, observed_digest, validation_scope
+        from appsec_review.storage.validation_snapshot import resolve_run_validation_snapshot_copy
+
         outer_validation = current_validation(self.run_root)
+        if snapshot is not None:
+            self._validation_snapshot = snapshot.copy()
+        elif outer_validation is not None and outer_validation.snapshot is not None:
+            self._validation_snapshot = outer_validation.snapshot.copy()
+        else:
+            resolved_snap = resolve_run_validation_snapshot_copy(self.run_root)
+            self._validation_snapshot = resolved_snap[0] if resolved_snap is not None else None
+
         selected_capture: dict[bytes, SelectedShardFacts] = {}
-        with validation_scope(self.run_root):
+        with validation_scope(self.run_root, snapshot=self._validation_snapshot):
+            if graph_settings is None:
+                # The run-bound jobs.job_code_graph_index.settings.graph bounds, so review cells and MCP
+                # sessions use the caps the run was configured with; contract defaults when unconfigured.
+                # This verifies the run-bound configuration before manifest loading consults it (for
+                # the Swift policy), so a tampered configuration is a retrieval integrity failure.
+                from appsec_review.graph.settings import RunConfigurationError, run_graph_settings
+                try:
+                    graph_settings = run_graph_settings(self.run_root)
+                except RunConfigurationError as exc:
+                    raise RetrievalIntegrityError(str(exc)) from exc
+            self.graph_settings = graph_settings
             if manifest_path is None:
                 manifest_path, accepted_sha = resolve_accepted_manifest(self.run_root)
             else:
@@ -596,7 +617,10 @@ class RetrievalCore:
                                  else Path(manifest_path).resolve())
                 if self.run_root not in manifest_path.parents or not manifest_path.is_file():
                     raise RetrievalIntegrityError("explicit retrieval manifest is unavailable or escapes the run")
-                accepted_sha = file_sha256(manifest_path)
+                try:
+                    accepted_sha = observed_digest(self.run_root, manifest_path)
+                except (FileNotFoundError, ValueError) as exc:
+                    raise RetrievalIntegrityError("explicit retrieval manifest failed verification") from exc
             if manifest_sha256 is not None and not hmac.compare_digest(accepted_sha, manifest_sha256):
                 raise RetrievalIntegrityError("MCP session manifest pin does not match accepted index set")
             try:
@@ -659,7 +683,30 @@ class RetrievalCore:
                     if isinstance(raw_producer, Mapping) and "common" not in raw_producer
                     else None
                 )
+                pre_snapshot: _ShardSnapshot | None = None
+                if self._validation_snapshot is not None:
+                    pre_shard = self._validation_snapshot.shards.get(
+                        (str(shard["relative_path"]), str(shard["sha256"]))
+                    )
+                    if pre_shard is None:
+                        resolved_rel = self._validation_snapshot.run_relative(shard_path)
+                        if resolved_rel is not None:
+                            pre_shard = self._validation_snapshot.shards.get(
+                                (resolved_rel, str(shard["sha256"]))
+                            )
+                    if pre_shard is not None and pre_shard.counts_agree and (
+                        selection is None or (fk is not None and sel_facts is not None)
+                    ):
+                        pre_snapshot = _ShardSnapshot(
+                            stamp=verified_stamp,
+                            metadata=pre_shard.metadata,
+                            coverage=pre_shard.coverage,
+                            selected=MappingProxyType({fk: sel_facts}) if (selection is not None and fk is not None and sel_facts is not None) else None,
+                            kind_counts=pre_shard.kind_counts,
+                            projection_counts=pre_shard.projection_counts,
+                        )
                 shard_cache[key] = _ShardCache(
+                    snapshot=pre_snapshot,
                     verified_stamp=verified_stamp,
                     selected_facts_key=fk,
                     selected_record_key=rec_key,
@@ -686,10 +733,23 @@ class RetrievalCore:
         from appsec_review.storage.shared import PublicationThreadPoolExecutor, safe_path
         from appsec_review.storage.validation import current_validation
 
-        if current_validation(self.run_root) is None:
+        if current_validation(self.run_root) is None and self._validation_snapshot is None:
             return
         shards = [shard for group in self.indexes.values() for shard in group]
         if not shards:
+            return
+        if all(
+            (c := self._shard_cache.get(_shard_key(shard))) is not None
+            and c.snapshot is not None
+            and c.snapshot.kind_counts is not None
+            for shard in shards
+        ):
+            for shard in shards:
+                cache = self._shard_cache[_shard_key(shard)]
+                path = safe_path(self.run_root, shard["relative_path"])
+                if path.is_file() and cache.snapshot is not None:
+                    if _file_stamp(path) != cache.snapshot.stamp:
+                        raise RetrievalIntegrityError(f"index integrity mismatch: {shard['name']}")
             return
 
         def _warm_one(shard: Mapping[str, Any]) -> None:
@@ -831,6 +891,63 @@ class RetrievalCore:
 
         key = _shard_key(shard)
         cache = self._shard_cache[key]
+        fast_snapshot = cache.snapshot
+        fast_build_counts = counts and (fast_snapshot is None or fast_snapshot.kind_counts is None)
+        if fast_snapshot is not None and not fast_build_counts:
+            # Lock-free warm read: _ShardSnapshot is immutable; read-only SQLite handles are per-caller.
+            self._check_deadline(deadline)
+            work = _QUERY.get()
+            if work is not None:
+                work.snapshot_cache_hits += 1
+            with ExitStack() as stack:
+                with phase("file_checks"):
+                    path = safe_path(self.run_root, shard["relative_path"])
+                    try:
+                        before = _file_stamp(path)
+                    except OSError as exc:
+                        raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
+                if before != fast_snapshot.stamp:
+                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
+                database = None
+                if self.selection is not None:
+                    if read_rows:
+                        database = stack.enter_context(closing(self._database(shard, deadline)))
+                    else:
+                        from .index import _preflight_selected_shard
+                        assert fast_snapshot.selected is not None
+                        try:
+                            with phase("selected_validation"):
+                                _preflight_selected_shard(
+                                    self.run_root, shard, selection=self.selection,
+                                    manifest=self.manifest, facts=fast_snapshot.selected,
+                                    precomputed_facts_key=cache.selected_facts_key,
+                                )
+                        except ValueError as exc:
+                            raise RetrievalIntegrityError(str(exc)) from exc
+                else:
+                    if read_rows:
+                        database = stack.enter_context(closing(self._database(shard, deadline)))
+                    else:
+                        from appsec_review.storage.validation import verified_digest
+                        name = str(shard["name"])
+                        if name not in INDEX_NAMES:
+                            raise ValueError("invalid index name")
+                        with phase("file_checks"):
+                            if not path.is_file():
+                                raise ValueError(f"index is unavailable: {name}")
+                            try:
+                                verified_digest(self.run_root, path, str(shard["sha256"]))
+                            except ValueError as exc:
+                                raise RetrievalIntegrityError(f"index integrity mismatch: {name}") from exc
+                self._check_deadline(deadline)
+                if before != _file_stamp(path):
+                    raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
+                yield fast_snapshot, database
+                self._check_deadline(deadline)
+                if before != _file_stamp(path):
+                    raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
+            return
+
         with ExitStack() as stack:
             with phase("shard_lock"):
                 if not cache.lock.acquire(timeout=max(0, deadline - self.clock())):
@@ -1205,7 +1322,7 @@ class RetrievalCore:
         from appsec_review.storage.validation import validation_scope
 
         try:
-            with validation_scope(self.run_root):
+            with validation_scope(self.run_root, snapshot=self._validation_snapshot):
                 outcome = operation(deadline)
             if len(outcome) == 6:
                 # Keyset pages supply a cursor at each result boundary, including the empty
@@ -1366,7 +1483,7 @@ class RetrievalCore:
         from appsec_review.storage.validation import validation_scope
 
         try:
-            with validation_scope(self.run_root):
+            with validation_scope(self.run_root, snapshot=self._validation_snapshot):
                 matches, gaps = self._exact_rows(frozenset(ids), names, batch.started + self.limits.timeout_ms / 1000)
             timed_out = False
         except sqlite3.OperationalError as exc:
@@ -1426,7 +1543,7 @@ class RetrievalCore:
         read_order = ordered_shards[offset:] + ordered_shards[:offset] if offset else ordered_shards
         facts_by_key: dict[tuple[str, str, str], _ShardSnapshot] = {}
         try:
-            with validation_scope(self.run_root):
+            with validation_scope(self.run_root, snapshot=self._validation_snapshot):
                 for shard in read_order:
                     with self._routed_read(shard, deadline, counts=True) as (facts, _):
                         facts_by_key[_shard_key(shard)] = facts

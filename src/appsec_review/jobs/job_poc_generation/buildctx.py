@@ -194,13 +194,18 @@ class AcceptedBuilds:
         return str(value) if value else None
 
     def _bound(self, reference: Any, what: str) -> Path:
+        from appsec_review.storage.validation import verified_digest
+
         if not isinstance(reference, Mapping):
             raise IntegrityError(f"accepted build lacks its {what}")
         path = _owned_path(self.run_root, str(reference.get("path", "")), f"accepted build {what}")
-        if not path.is_file():
+        expected_sha = reference.get("sha256")
+        if not path.is_file() or not isinstance(expected_sha, str):
             raise IntegrityError(f"accepted build {what} is unavailable")
-        if file_sha256(path) != reference.get("sha256"):
-            raise IntegrityError(f"accepted build {what} changed after acceptance")
+        try:
+            verified_digest(self.run_root, path, expected_sha)
+        except ValueError as exc:
+            raise IntegrityError(f"accepted build {what} changed after acceptance") from exc
         return path
 
     def _compile_rows(self, receipt: Mapping[str, Any]) -> list[Mapping[str, Any]]:

@@ -49,11 +49,17 @@ def run_configuration(run_root: Path, expected_sha256: str | None = None) -> Map
             raise RunConfigurationError("run-bound resolved configuration is unavailable")
         return None
     try:
+        from appsec_review.storage.validation import verified_digest
+
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         resolved = destination / "resolved.json"
         base_sha = manifest.get("resolved_sha256")
-        if file_sha256(resolved) != base_sha:
+        if not isinstance(base_sha, str) or not resolved.is_file():
             raise RunConfigurationError("run-bound resolved configuration hash mismatch")
+        try:
+            verified_digest(Path(run_root), resolved, base_sha)
+        except ValueError as exc:
+            raise RunConfigurationError("run-bound resolved configuration hash mismatch") from exc
         target_sha = _active_config_sha256(run_root, expected_sha256)
         if target_sha is not None and target_sha != base_sha:
             from appsec_review.runtime.configuration import configuration_snapshot
