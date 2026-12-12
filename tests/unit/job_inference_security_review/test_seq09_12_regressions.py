@@ -86,10 +86,12 @@ def test_seq09_review_grant_memoizes_population_and_isolates_caller_mutation(mon
 
     calls: list[tuple[str, ...]] = []
     lock = threading.Lock()
+    cold_fills = threading.Barrier(2)
     barrier = threading.Barrier(6)
 
     def fake_review_population(core, indexes, *, job_id, index_families):
         assert job_id == JOB_ID
+        cold_fills.wait(timeout=2)
         with lock:
             calls.append(tuple(indexes))
         return {
@@ -124,9 +126,12 @@ def test_seq09_review_grant_memoizes_population_and_isolates_caller_mutation(mon
         ("code_graph", "observations"),
     ]
     with ThreadPoolExecutor(max_workers=6) as pool:
+        # Distinct cold index sets can both reach inventory before either returns.
+        list(pool.map(lambda indexes: ctx.review_grant(Role.RED_TEAM_ANALYST, indexes),
+                      (orders[0], ("source",))))
         list(pool.map(worker, orders))
 
-    assert calls == [("code_graph", "observations")]
+    assert sorted(calls) == [("code_graph", "observations"), ("source",)]
     _c, _t, clean = ctx.review_grant(Role.RED_TEAM_ANALYST, ("observations", "code_graph"))
     assert clean["counts_by_kind"]["source_file"] == 4
 

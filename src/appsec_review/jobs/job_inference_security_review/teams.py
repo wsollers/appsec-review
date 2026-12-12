@@ -259,10 +259,11 @@ class ReviewContext:
         key = _PopulationKey.from_binding(core, indexes)
         with self._population_lock:
             cached = cache.get(key)
-            if cached is None:
-                cached = review_population(core, key.indexes, job_id="job_inference_security_review",
-                                           index_families=key.read_view_sha256 is not None)
-                cache[key] = cached
+        if cached is None:
+            measured = review_population(core, key.indexes, job_id="job_inference_security_review",
+                                         index_families=key.read_view_sha256 is not None)
+            with self._population_lock:
+                cached = cache.setdefault(key, measured)
         # Per-index directory rows do not change grant selection, bundle inputs or receipt totals.
         return copy.deepcopy({name: row for name, row in cached.items() if not name.startswith("index/")})
 
