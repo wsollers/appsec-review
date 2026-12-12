@@ -758,16 +758,42 @@ def _build_document_subject_resolver(
         lang = _ROUTE_EXT_LANG.get(Path(rel_path).suffix.lower())
         if lang is None:
             continue
-        file_path = (core.target_root / rel_path).resolve()
-        if file_path.is_symlink() or core.target_root not in file_path.parents:
-            raise ValueError("accepted source path is missing or escaped")
-        if not file_path.is_file():
-            continue
-        raw = file_path.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != loc["file_sha256"]:
-            raise ValueError("accepted source bytes changed after catalog publication")
-        if len(raw) > _MAX_ROUTE_SOURCE_BYTES:
-            continue
+        snap = getattr(core, "_validation_snapshot", None)
+        rec = None
+        if snap is not None and rel_path in snap.target_files:
+            try:
+                verified = snap.verify_target_file(rel_path, expected_sha256=str(loc["file_sha256"]))
+            except FileNotFoundError:
+                continue
+            except ValueError as exc:
+                raise ValueError("accepted source bytes changed after catalog publication") from exc
+            if verified is not None:
+                file_path, rec = verified
+                if rec.size_bytes > _MAX_ROUTE_SOURCE_BYTES:
+                    continue
+        if rec is None:
+            file_path = (core.target_root / rel_path).resolve()
+            if file_path.is_symlink() or core.target_root not in file_path.parents:
+                raise ValueError("accepted source path is missing or escaped")
+            if not file_path.is_file():
+                continue
+        with file_path.open("rb") as stream:
+            before_st = os.fstat(stream.fileno()) if rec is not None else None
+            raw = stream.read(_MAX_ROUTE_SOURCE_BYTES + 1)
+            after_st = os.fstat(stream.fileno()) if rec is not None else None
+        if rec is not None and before_st is not None and after_st is not None:
+            if len(raw) > _MAX_ROUTE_SOURCE_BYTES:
+                continue
+            if not (len(raw) == rec.size_bytes and rec.matches_stat(before_st) and rec.matches_stat(after_st)):
+                if hashlib.sha256(raw).hexdigest() != loc["file_sha256"]:
+                    raise ValueError("accepted source bytes changed after catalog publication")
+        else:
+            full_raw = raw if len(raw) <= _MAX_ROUTE_SOURCE_BYTES else file_path.read_bytes()
+            if hashlib.sha256(full_raw).hexdigest() != loc["file_sha256"]:
+                raise ValueError("accepted source bytes changed after catalog publication")
+            if len(full_raw) > _MAX_ROUTE_SOURCE_BYTES:
+                continue
+            raw = full_raw
         try:
             text = raw.decode("utf-8")
         except UnicodeError:

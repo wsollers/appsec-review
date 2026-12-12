@@ -64,6 +64,8 @@ class JobContext:
     evidence_target_snapshot: str | None = None
     input_manifest_path: Path | None = None
     input_manifest_sha256: str | None = None
+    validation_snapshot_path: Path | None = None
+    validation_snapshot_sha256: str | None = None
     review_policy: ReviewPolicy = ReviewPolicy()
     resolved_config_sha256: str | None = None
     produces: tuple[Artifact, ...] = ()
@@ -73,6 +75,31 @@ class JobContext:
     _gap_writers: dict[str, GapStreamWriter] = field(
         default_factory=dict, repr=False, compare=False
     )
+
+    def validation_snapshot_copy(self) -> Any:
+        """Return an independent per-process/per-caller copy of the gather-point ValidationSnapshot."""
+        from appsec_review.storage.validation_snapshot import (
+            POST_GATHER_JOBS,
+            _PRE_DOC_NAV_JOBS,
+            load_validation_snapshot_copy,
+            resolve_run_validation_snapshot_copy,
+        )
+
+        job_id = self.config.job_id
+        if job_id not in POST_GATHER_JOBS:
+            return None
+        if self.validation_snapshot_path is not None and self.validation_snapshot_sha256 is not None:
+            if self.validation_snapshot_path.is_file():
+                return load_validation_snapshot_copy(
+                    self.run_root,
+                    self.validation_snapshot_path,
+                    expected_sha256=self.validation_snapshot_sha256,
+                )
+        resolved = resolve_run_validation_snapshot_copy(
+            self.run_root,
+            include_document_navigation=job_id not in _PRE_DOC_NAV_JOBS,
+        )
+        return resolved[0] if resolved is not None else None
 
     def _require_produced(self, artifact: Artifact) -> None:
         if not isinstance(artifact, Artifact):

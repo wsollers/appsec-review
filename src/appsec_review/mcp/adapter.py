@@ -10,6 +10,7 @@ from appsec_review.mcp.schema import TOOLS
 from appsec_review.mcp.owasp import query_owasp_workbench
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.neighborhood import LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD
+from appsec_review.storage.validation import validation_scope
 
 SCOPED_GRAPH_TOOLS = frozenset({LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD})
 
@@ -37,13 +38,16 @@ class RetrievalMcpAdapter:
             raise ValueError(f"unknown tool arguments: {sorted(unknown)}")
         if graph_scopes is not None and name not in SCOPED_GRAPH_TOOLS:
             raise ValueError("graph_scopes applies only to the CodeQL neighborhood tools")
+        core_snap = getattr(self.core, "_validation_snapshot", None)
+        snap_copy = core_snap.copy() if core_snap is not None else None
         method = (lambda **values: query_owasp_workbench(
-            self.core.run_root.parent, self.core.run_id, values
+            self.core.run_root.parent, self.core.run_id, values, snapshot=snap_copy
         )) if name == "query_owasp_workbench" else getattr(self.core, name)
         started = time.monotonic()
         token, invocation = self.core.begin_mcp_invocation(name, arguments)
         try:
-            result = method(**dict(arguments), **({} if graph_scopes is None else {"graph_scopes": list(graph_scopes)}))
+            with validation_scope(self.core.run_root, snapshot=snap_copy):
+                result = method(**dict(arguments), **({} if graph_scopes is None else {"graph_scopes": list(graph_scopes)}))
         except BaseException as exc:
             self.core.complete_mcp_invocation(token, invocation, error=exc,
                                               duration_ms=max(0, int((time.monotonic() - started) * 1000)))

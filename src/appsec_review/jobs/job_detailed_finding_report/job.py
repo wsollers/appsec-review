@@ -253,14 +253,18 @@ def _bind_gate_dossiers(
 
 
 def _verify_handoff_artifacts(run_root: Path, handoff: Mapping[str, Any]) -> None:
+    from appsec_review.storage.validation import verified_digest
+
     for item in handoff.get("artifacts", ()):
         if not isinstance(item, Mapping) or not item.get("path") or not item.get("sha256"):
             continue
         artifact_path = safe_path(run_root, str(item["path"]))
-        if not artifact_path.is_file():
+        if artifact_path.is_symlink() or not artifact_path.is_file():
             raise IntegrityError(f"upstream handoff artifact missing: {item['path']}")
-        if platform_file_sha256(artifact_path) != str(item["sha256"]):
-            raise IntegrityError(f"upstream handoff artifact digest mismatch: {item['path']}")
+        try:
+            verified_digest(run_root, artifact_path, str(item["sha256"]))
+        except ValueError as exc:
+            raise IntegrityError(f"upstream handoff artifact digest mismatch: {item['path']}") from exc
 
 
 def _artifact_from_handoff(
@@ -270,6 +274,8 @@ def _artifact_from_handoff(
     *,
     label: str,
 ) -> dict[str, str] | None:
+    from appsec_review.storage.validation import verified_digest
+
     if isinstance(raw, Mapping) and "summary" in raw and not (raw.get("path") and raw.get("sha256")):
         raw = raw.get("summary")
     if isinstance(raw, Mapping) and raw.get("path") and raw.get("sha256"):
@@ -280,8 +286,12 @@ def _artifact_from_handoff(
         if handoff_artifacts and path not in handoff_artifacts:
             raise IntegrityError(f"code_graph_index {label} is not bound in handoff artifacts: {path}")
         candidate = safe_path(run_root, path)
-        if not candidate.is_file() or platform_file_sha256(candidate) != sha:
+        if candidate.is_symlink() or not candidate.is_file():
             raise IntegrityError(f"code_graph_index {label} missing or digest mismatch: {path}")
+        try:
+            verified_digest(run_root, candidate, sha)
+        except ValueError as exc:
+            raise IntegrityError(f"code_graph_index {label} missing or digest mismatch: {path}") from exc
         return {"path": path, "sha256": sha}
     if isinstance(raw, str) and raw:
         bound_ref = handoff_artifacts.get(raw)
@@ -401,10 +411,8 @@ def _resolve_optional_code_graph(
 
     nodes_path = resolve_bound(run_root, nodes_ref)
     edges_path = resolve_bound(run_root, edges_ref)
-    if platform_file_sha256(nodes_path) != nodes_ref["sha256"]:
-        raise IntegrityError(f"alternate_cpg nodes digest mismatch: {nodes_ref['path']}")
-    if platform_file_sha256(edges_path) != edges_ref["sha256"]:
-        raise IntegrityError(f"alternate_cpg edges digest mismatch: {edges_ref['path']}")
+    if nodes_path.is_symlink() or edges_path.is_symlink():
+        raise IntegrityError("alternate_cpg artifact is a symbolic link")
 
     summary_status = str(summary_doc.get("terminal_status") or summary_doc.get("status") or "COMPLETED")
     effective_status = (

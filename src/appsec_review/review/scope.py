@@ -299,17 +299,26 @@ class AcceptedScope:
                              if shard["name"] == "precomputed" and _query_set(shard)}))
 
     def verify(self) -> None:
-        """Re-hash every accepted shard; called again before packages are published."""
+        """Re-verify every accepted shard; uses the immutable snapshot copy when active."""
+        from appsec_review.storage.validation import validation_scope, verified_digest
+
         if self.selection is not None:
             load_verified_manifest(self.run_root, self.manifest_path, self.manifest_sha256,
                                    selection=self.selection)
             return
-        for shard in self.shards:
-            path = (self.run_root / str(shard["relative_path"])).resolve()
-            if self.run_root not in path.parents or not path.is_file() or file_sha256(path) != shard["sha256"]:
-                raise IntegrityError(f"accepted shard changed during assembly: {shard['name']}/{_sid(shard)}")
-        if file_sha256(self.manifest_path) != self.manifest_sha256:
-            raise IntegrityError("accepted manifest changed during assembly")
+        with validation_scope(self.run_root):
+            for shard in self.shards:
+                path = (self.run_root / str(shard["relative_path"])).resolve()
+                if self.run_root not in path.parents or not path.is_file():
+                    raise IntegrityError(f"accepted shard changed during assembly: {shard['name']}/{_sid(shard)}")
+                try:
+                    verified_digest(self.run_root, path, str(shard["sha256"]))
+                except ValueError as exc:
+                    raise IntegrityError(f"accepted shard changed during assembly: {shard['name']}/{_sid(shard)}") from exc
+            try:
+                verified_digest(self.run_root, self.manifest_path, self.manifest_sha256)
+            except ValueError as exc:
+                raise IntegrityError("accepted manifest changed during assembly") from exc
 
     def evidence_map(self) -> dict[str, Any]:
         """Deterministic map of available and missing coverage; never a clean verdict."""

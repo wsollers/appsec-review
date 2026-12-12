@@ -117,26 +117,43 @@ class WorkbenchIndex:
     _FILTERS = {"standard", "version", "profile", "control", "component", "project",
                 "evidence_mode", "validator", "batch", "disposition", "shard"}
 
-    def __init__(self, runs_dir: Path, run_id: str):
+    def __init__(self, runs_dir: Path, run_id: str, *, snapshot: Any = None):
         if not run_id or Path(run_id).name != run_id:
             raise ValueError("run id is invalid")
         self.runs_dir = Path(runs_dir).resolve()
         self.run_root = (self.runs_dir / run_id).resolve()
         if self.runs_dir not in self.run_root.parents or not self.run_root.is_dir():
             raise ValueError("run is unavailable")
-        pointer = json.loads((self.run_root / "data" / "indexes" / "owasp" / "accepted.json").read_text(
-            encoding="utf-8"))
-        if pointer.get("run_id") != run_id:
-            raise ValueError("accepted OWASP index belongs to another run")
-        from appsec_review.storage.shared import safe_path
-        manifest_path = safe_path(self.run_root, str(pointer.get("manifest_path", "")))
-        if self.run_root not in manifest_path.parents or file_sha256(manifest_path) != pointer.get("manifest_sha256"):
-            raise ValueError("accepted OWASP index manifest cannot be resolved")
-        self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if self.manifest.get("schema") != MANIFEST_SCHEMA or self.manifest.get("run_id") != run_id:
-            raise ValueError("accepted OWASP index manifest is invalid")
-        from appsec_review.storage.shared import consume_named
-        consume_named(self.run_root, manifest_path, namespace="owasp-shard")
+        from appsec_review.storage.shared import consume_named, safe_path
+        from appsec_review.storage.validation import current_validation, validation_scope, verified_digest
+
+        outer = current_validation(self.run_root)
+        self._snapshot = (
+            snapshot.copy()
+            if snapshot is not None
+            else (outer.snapshot.copy() if outer is not None and outer.snapshot is not None else None)
+        )
+        with validation_scope(self.run_root, snapshot=self._snapshot) as val:
+            if self._snapshot is None and val.snapshot is not None:
+                self._snapshot = val.snapshot.copy()
+            pointer = json.loads((self.run_root / "data" / "indexes" / "owasp" / "accepted.json").read_text(
+                encoding="utf-8"))
+            if pointer.get("run_id") != run_id:
+                raise ValueError("accepted OWASP index belongs to another run")
+            manifest_path = safe_path(self.run_root, str(pointer.get("manifest_path", "")))
+            expected_manifest_sha = str(pointer.get("manifest_sha256") or "")
+            try:
+                ok_sha = self.run_root in manifest_path.parents and bool(expected_manifest_sha) and (
+                    verified_digest(self.run_root, manifest_path, expected_manifest_sha) == expected_manifest_sha
+                )
+            except ValueError:
+                ok_sha = False
+            if not ok_sha:
+                raise ValueError("accepted OWASP index manifest cannot be resolved")
+            self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if self.manifest.get("schema") != MANIFEST_SCHEMA or self.manifest.get("run_id") != run_id:
+                raise ValueError("accepted OWASP index manifest is invalid")
+            consume_named(self.run_root, manifest_path, namespace="owasp-shard", expected_sha256=expected_manifest_sha)
         self.run_id = run_id
 
     @staticmethod
@@ -189,15 +206,24 @@ class WorkbenchIndex:
             offset = decoded["offset"]
         found = []
         gaps = []
-        for identity in self.manifest["shards"]:
-            if family is not None and identity["family"] != family:
-                continue
-            if "shard" in active and identity["shard_id"] != active["shard"]:
-                continue
-            from appsec_review.storage.shared import safe_path
-            path = safe_path(self.run_root, identity["path"])
-            if self.run_root not in path.parents or file_sha256(path) != identity["sha256"]:
-                gaps.append(f"{identity['family']}/{identity['shard_id']}: shard resolution failed")
+        from appsec_review.storage.shared import safe_path
+        from appsec_review.storage.validation import validation_scope, verified_digest
+
+        with validation_scope(self.run_root, snapshot=self._snapshot):
+            for identity in self.manifest["shards"]:
+                if family is not None and identity["family"] != family:
+                    continue
+                if "shard" in active and identity["shard_id"] != active["shard"]:
+                    continue
+                path = safe_path(self.run_root, identity["path"])
+                try:
+                    valid_shard = self.run_root in path.parents and (
+                        verified_digest(self.run_root, path, str(identity["sha256"])) == identity["sha256"]
+                    )
+                except ValueError:
+                    valid_shard = False
+                if not valid_shard:
+                    gaps.append(f"{identity['family']}/{identity['shard_id']}: shard resolution failed")
                 continue
             document = json.loads(path.read_text(encoding="utf-8"))
             from appsec_review.storage.shared import consume_named

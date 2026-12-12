@@ -110,7 +110,24 @@ def _relative_in_run(root: Path, path: Path) -> str:
 
 
 def reference(root: Path, path: Path, *, expected_sha256: str | None = None) -> dict[str, Any]:
+    from .validation import current_validation
+
     relative = _relative_in_run(root, path)
+    val = current_validation(Path(root))
+    if val is not None and val.snapshot is not None:
+        exp = _hash(expected_sha256) if expected_sha256 is not None else None
+        if relative.startswith(OBJECTS + "/"):
+            identity = _hash(PurePosixPath(relative).name)
+            if exp is not None and exp != identity:
+                raise ValueError("shared object path differs from expected identity")
+            exp = identity
+        try:
+            verified = val.snapshot.verify_run_file(relative, expected_sha256=exp)
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError(f"shared artifact integrity mismatch: {relative}") from exc
+        if verified is not None:
+            _, rec = verified
+            return {"path": relative, "sha256": rec.sha256, "size_bytes": rec.size_bytes}
     checked = safe_path(root, relative)
     if not checked.is_file():
         raise ValueError(f"shared artifact missing: {relative}")
@@ -128,14 +145,28 @@ def reference(root: Path, path: Path, *, expected_sha256: str | None = None) -> 
 
 
 def verify_reference(root: Path, ref: Mapping[str, Any]) -> Path:
+    from .validation import current_validation
+
     if not isinstance(ref, Mapping) or "path" not in ref or "sha256" not in ref:
         raise ValueError("shared artifact reference is malformed")
-    path = safe_path(root, str(ref["path"]))
+    rel_str = str(ref["path"])
     expected = _hash(str(ref["sha256"]))
+    declared_size = int(ref["size_bytes"]) if ("size_bytes" in ref and ref["size_bytes"] is not None) else None
+    val = current_validation(Path(root))
+    if val is not None and val.snapshot is not None:
+        try:
+            verified = val.snapshot.verify_run_file(
+                rel_str, expected_sha256=expected, expected_size=declared_size
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            raise ValueError(f"shared artifact integrity mismatch: {ref['path']}") from exc
+        if verified is not None:
+            return verified[0]
+    path = safe_path(root, rel_str)
     if (
         not path.is_file()
         or verified_digest(root, path, expected) != expected
-        or ("size_bytes" in ref and ref["size_bytes"] is not None and path.stat().st_size != int(ref["size_bytes"]))
+        or (declared_size is not None and path.stat().st_size != declared_size)
     ):
         raise ValueError(f"shared artifact integrity mismatch: {ref['path']}")
     return path
@@ -397,12 +428,16 @@ def current() -> SharedArtifacts | None:
 
 
 class PublicationThreadPoolExecutor(ThreadPoolExecutor):
-    """Preserve the invoking attempt context across parallel worker threads."""
+    """Preserve the invoking attempt context across parallel worker threads with isolated validation copies."""
 
     def submit(self, fn, /, *args, **kwargs):
         from appsec_review.runtime.execution_safety import operation
+        from .validation import _ACTIVE as _VAL_ACTIVE, bind_validation_copy, reset_validation
+
+        parent_validation = _VAL_ACTIVE.get()
 
         def guarded():
+            token = bind_validation_copy(parent_validation) if parent_validation is not None else None
             try:
                 with (operation(f"thread.{getattr(fn, '__name__', type(fn).__name__)}"),
                       activity("worker.task")):
@@ -410,6 +445,9 @@ class PublicationThreadPoolExecutor(ThreadPoolExecutor):
             except BaseException as exc:
                 fault_context_fields(exc)
                 raise
+            finally:
+                if token is not None:
+                    reset_validation(token)
 
         return super().submit(copy_context().run, guarded)
 
@@ -431,6 +469,16 @@ def publication_scope(context: "JobContext"):
     from appsec_review.runtime.resources import review_resource_scope
     from appsec_review.runtime.scope import review_scope
 
+    from .validation_snapshot import POST_GATHER_JOBS
+
+    job_id = getattr(getattr(context, "config", None), "job_id", "")
+    is_post_gather = job_id in POST_GATHER_JOBS
+    snap_copy = (
+        context.validation_snapshot_copy()
+        if is_post_gather and hasattr(context, "validation_snapshot_copy")
+        else None
+    )
+
     with (
         fault_scope(context.run_root, context.run_id, job_id=context.config.job_id, attempt_id=context.attempt_id),
         activity("job.publication_scope"),
@@ -451,6 +499,8 @@ def publication_scope(context: "JobContext"):
             context.run_root,
             target_snapshot=getattr(context, "evidence_target_snapshot", None) or context.source_fingerprint,
             policy_identity=hashlib.sha256(canonical_json(context.review_policy.view())).hexdigest(),
+            snapshot=snap_copy,
+            use_run_snapshot=is_post_gather,
         ),
         publication_scope_for_owner(SharedArtifacts.for_job(context)),
     ):

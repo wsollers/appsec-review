@@ -97,17 +97,32 @@ def _source_lines(core: RetrievalCore, max_files: int, max_file_bytes: int) -> t
     else:
         rows = sorted(all_rows, key=lambda row: row.identity)
     result = []
+    snap = getattr(core, "_validation_snapshot", None)
     for row in rows:
         location = row.location
         if (not location or row.payload.get("language") is None or
                 _NON_IMPLEMENTATION.search(location["path"])):
             continue
-        path = (core.target_root / location["path"]).resolve()
-        if core.target_root not in path.parents or path.is_symlink() or not path.is_file():
-            raise ValueError("accepted source path is missing or escaped")
-        if file_sha256(path) != location["file_sha256"]:
-            raise ValueError("accepted source bytes changed after catalog publication")
-        if path.stat().st_size > max_file_bytes:
+        rel_p = str(location["path"])
+        verified_target = None
+        if snap is not None and rel_p in snap.target_files:
+            try:
+                verified_target = snap.verify_target_file(rel_p, expected_sha256=str(location["file_sha256"]))
+            except FileNotFoundError as exc:
+                raise ValueError("accepted source path is missing or escaped") from exc
+            except ValueError as exc:
+                raise ValueError("accepted source bytes changed after catalog publication") from exc
+        if verified_target is not None:
+            path, rec = verified_target
+            file_size = rec.size_bytes
+        else:
+            path = (core.target_root / rel_p).resolve()
+            if core.target_root not in path.parents or path.is_symlink() or not path.is_file():
+                raise ValueError("accepted source path is missing or escaped")
+            if file_sha256(path) != location["file_sha256"]:
+                raise ValueError("accepted source bytes changed after catalog publication")
+            file_size = path.stat().st_size
+        if file_size > max_file_bytes:
             gaps.append(f"source mapping skipped oversized file: {location['path']}")
             continue
         try:
@@ -157,10 +172,22 @@ def adjudicate(candidate: Mapping[str, Any], *, core: RetrievalCore | None = Non
                 row.location["path"], row.location["file_sha256"]
             ) != (item["path"], item["file_sha256"]):
                 raise ValueError("candidate source evidence does not resolve to accepted source")
-            path = (core.target_root / item["path"]).resolve()
-            if (core.target_root not in path.parents or path.is_symlink() or
-                    file_sha256(path) != item["file_sha256"]):
-                raise ValueError("candidate source evidence bytes changed")
+            snap_adj = getattr(core, "_validation_snapshot", None)
+            verified_adj = None
+            if snap_adj is not None and str(item["path"]) in snap_adj.target_files:
+                try:
+                    verified_adj = snap_adj.verify_target_file(
+                        str(item["path"]), expected_sha256=str(item["file_sha256"])
+                    )
+                except (FileNotFoundError, ValueError) as exc:
+                    raise ValueError("candidate source evidence bytes changed") from exc
+            if verified_adj is not None:
+                path = verified_adj[0]
+            else:
+                path = (core.target_root / item["path"]).resolve()
+                if (core.target_root not in path.parents or path.is_symlink() or
+                        file_sha256(path) != item["file_sha256"]):
+                    raise ValueError("candidate source evidence bytes changed")
             lines = path.read_text(encoding="utf-8").splitlines()
             if not 1 <= item["line"] <= len(lines):
                 raise ValueError("candidate source line is outside accepted bytes")

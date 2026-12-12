@@ -14,6 +14,7 @@ from appsec_review.jobs.artifacts import (
     DOCUMENT_DRIFT_ISSUES,
     DOCUMENT_ISSUE_LEDGER,
     DOCUMENT_NAVIGATION,
+    DOCUMENT_VALIDATION_SNAPSHOT,
 )
 from appsec_review.jobs.job_document_issue_analysis import build_job as package_build_job
 from appsec_review.jobs.job_document_issue_analysis.job import (
@@ -47,11 +48,17 @@ def test_job_contract_datasets_and_registry_parity() -> None:
     assert _schema_path().is_file()
     assert "not adjudicated" in UNADJUDICATED_GAP
 
-    assert PRODUCES == (DOCUMENT_NAVIGATION, DOCUMENT_ISSUE_LEDGER, DOCUMENT_DRIFT_ISSUES)
+    assert PRODUCES == (
+        DOCUMENT_NAVIGATION,
+        DOCUMENT_ISSUE_LEDGER,
+        DOCUMENT_DRIFT_ISSUES,
+        DOCUMENT_VALIDATION_SNAPSHOT,
+    )
     assert {item.name for item in PRODUCES} == {
         "document_issue_ledger",
         "document_drift_issues",
         "document_navigation",
+        "validation_snapshot",
     }
     assert DOCUMENT_ISSUE_LEDGER.step == "analysis"
     assert DOCUMENT_ISSUE_LEDGER.family == "documents"

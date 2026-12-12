@@ -211,7 +211,80 @@ class BoundedInputReader:
     def _read(self, relative: str, digest: str | None, *,
               retain_bytes: bool = True, declared_size: int | None = None,
               max_bytes: int | None = None) -> tuple[bytes, SizedArtifactRef]:
+        from appsec_review.storage.validation import current_validation
+
         with _errors(self.phase, Reason.INPUT_TAMPERED):
+            val = current_validation(self.root)
+            snap = val.snapshot if val is not None else None
+            if snap is not None and relative in snap.files:
+                old = self._inventory.get(relative)
+                if old is not None and digest is not None:
+                    _require(old.sha256 == digest, "one input path has conflicting identities",
+                             Reason.IDENTITY_CONFLICT, phase=self.phase)
+                _require(old is not None or len(self._inventory) < self.settings.max_bindings,
+                         "unique input binding bound exceeded", Reason.BOUND_EXCEEDED, phase=self.phase)
+                rec = snap.files[relative]
+                _require(max_bytes is None or rec.size_bytes <= max_bytes,
+                         "JSON input exceeds its byte bound", Reason.BOUND_EXCEEDED, phase=self.phase)
+                effective_expected = digest
+                if digest is not None and rec.sha256 != digest:
+                    pure = PurePosixPath(relative)
+                    if len(pure.parts) == 5 and pure.parts[0] == "jobs" and pure.parts[4] == "status.json":
+                        acc = accepted_handoff(self.root, pure.parts[1])
+                        if (
+                            acc is not None
+                            and acc.sha256 == digest
+                            and (self.root / rec.resolved_rel_path).resolve() == (self.root / acc.path).resolve()
+                        ):
+                            effective_expected = rec.sha256
+                try:
+                    verified = snap.verify_run_file(
+                        relative, expected_sha256=effective_expected, expected_size=declared_size
+                    )
+                except (FileNotFoundError, ValueError) as exc:
+                    raise _InputError(self.phase, Reason.INPUT_TAMPERED, str(exc)) from exc
+                if verified is not None:
+                    vpath, vrec = verified
+                    effective_sha = digest if (digest is not None and effective_expected == vrec.sha256) else vrec.sha256
+                    if not retain_bytes:
+                        st_now = vpath.stat()
+                        measured = SizedArtifactRef(relative, effective_sha, vrec.size_bytes)
+                        _require(old is None or old == measured, "input changed during verification",
+                                 Reason.INPUT_TAMPERED, phase=self.phase)
+                        if old is None:
+                            self._inventory[relative] = measured
+                        self._verified_stamps[relative] = self._stamp(st_now)
+                        self.check_deadline()
+                        return b"", measured
+                    chunks_fast: list[bytes] = []
+                    read_total = 0
+                    with vpath.open("rb") as stream:
+                        opened_st = os.fstat(stream.fileno())
+                        _require(stat.S_ISREG(opened_st.st_mode), "input is not a regular file",
+                                 Reason.INPUT_TAMPERED, phase=self.phase)
+                        while True:
+                            self.check_deadline()
+                            chunk = stream.read(65536)
+                            if not chunk:
+                                break
+                            read_total += len(chunk)
+                            _require(max_bytes is None or read_total <= max_bytes,
+                                     "JSON input exceeds its byte bound", Reason.BOUND_EXCEEDED, phase=self.phase)
+                            chunks_fast.append(chunk)
+                        after_st = os.fstat(stream.fileno())
+                    if (
+                        read_total == vrec.size_bytes
+                        and vrec.matches_stat(opened_st)
+                        and vrec.matches_stat(after_st)
+                    ):
+                        measured = SizedArtifactRef(relative, effective_sha, vrec.size_bytes)
+                        _require(old is None or old == measured, "input changed during verification",
+                                 Reason.INPUT_TAMPERED, phase=self.phase)
+                        if old is None:
+                            self._inventory[relative] = measured
+                        self._verified_stamps[relative] = self._stamp(after_st)
+                        self.check_deadline()
+                        return b"".join(chunks_fast), measured
             path = self.path(relative)
             before = path.stat()
             _require(stat.S_ISREG(before.st_mode), "input is not a regular file",

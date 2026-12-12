@@ -13,6 +13,10 @@ from typing import Any, Callable, Iterator, ParamSpec, TypeVar
 from appsec_review.fault_context import activity
 
 from .atomic import file_sha256
+from .validation_snapshot import (
+    ValidationSnapshot,
+    resolve_run_validation_snapshot_copy,
+)
 
 AliasKey = tuple[int, int, int, int, int]
 
@@ -35,6 +39,7 @@ class ValidationContext:
     admitted: dict[tuple[str, str], int] = field(default_factory=dict)
     admitted_receipts: dict[str, Any] = field(default_factory=dict)
     admitted_manifests: dict[str, Any] = field(default_factory=dict)
+    snapshot: ValidationSnapshot | None = None
     lock: Any = field(default_factory=RLock)
     _run_root_real: str = field(init=False, repr=False, compare=False)
     _run_root_prefix: str = field(init=False, repr=False, compare=False)
@@ -42,6 +47,21 @@ class ValidationContext:
     def __post_init__(self) -> None:
         self._run_root_real = os.path.realpath(self.run_root)
         self._run_root_prefix = os.path.join(self._run_root_real, "")
+
+    def copy(self) -> "ValidationContext":
+        """Return a thread/process-private copy with its own ``dict`` views and unshared lock."""
+        return ValidationContext(
+            run_root=self.run_root,
+            target_snapshot=self.target_snapshot,
+            policy_identity=self.policy_identity,
+            hashes=dict(self.hashes),
+            aliases=dict(self.aliases),
+            records=dict(self.records),
+            admitted=dict(self.admitted),
+            admitted_receipts=dict(self.admitted_receipts),
+            admitted_manifests=dict(self.admitted_manifests),
+            snapshot=self.snapshot.copy() if self.snapshot is not None else None,
+        )
 
     def _resolved(self, path: Path) -> Path:
         real = os.path.realpath(path)
@@ -71,12 +91,24 @@ class ValidationContext:
             return actual
 
     def observe(self, path: Path) -> str:
-        """Return the digest of ``path``, hashing an inode at most once per context."""
+        """Return the digest of ``path``, using the immutable snapshot copy when available."""
+        if self.snapshot is not None:
+            verified = self.snapshot.verify_run_file(path)
+            if verified is not None:
+                return verified[1].sha256
         self._resolved(path)
         return self._observe_resolved(path)
 
     def digest(self, path: Path, expected: str) -> str:
         from appsec_review.observability.inventory import phase, validation_lock
+        if self.snapshot is not None:
+            with phase("file_checks"), activity("file.metadata", path=path):
+                try:
+                    verified = self.snapshot.verify_run_file(path, expected_sha256=expected)
+                except (FileNotFoundError, ValueError) as exc:
+                    raise ValueError("target evidence integrity mismatch") from exc
+                if verified is not None:
+                    return expected
         with phase("file_checks"), activity("file.metadata", path=path):
             resolved = self._resolved(path)
         key = (resolved, expected)
@@ -106,17 +138,41 @@ def current_validation(root: Path) -> ValidationContext | None:
     return current if current.run_root == root.resolve() else None
 
 
+def bind_validation_copy(context: ValidationContext):
+    """Install a thread-private copy of ``context`` in the current ``ContextVar`` scope."""
+    return _ACTIVE.set(context.copy())
+
+
+def reset_validation(token) -> None:
+    _ACTIVE.reset(token)
+
+
 @contextmanager
 def validation_scope(root: Path, *, target_snapshot: str | None = None,
-                     policy_identity: str | None = None) -> Iterator[ValidationContext]:
+                     policy_identity: str | None = None,
+                     snapshot: ValidationSnapshot | None = None,
+                     use_run_snapshot: bool = True) -> Iterator[ValidationContext]:
     existing = current_validation(root)
     if existing is not None:
         if ((target_snapshot is not None and target_snapshot != existing.target_snapshot)
                 or (policy_identity is not None and policy_identity != existing.policy_identity)):
             raise ValueError("nested validation target or policy identity changed")
+        if existing.snapshot is None and snapshot is not None:
+            existing.snapshot = snapshot.copy()
         yield existing
         return
-    context = ValidationContext(root.resolve(), target_snapshot or "unknown", policy_identity or "strict-legacy")
+    resolved_root = root.resolve()
+    snap_copy = snapshot.copy() if snapshot is not None else None
+    if snap_copy is None and use_run_snapshot:
+        resolved_snap = resolve_run_validation_snapshot_copy(resolved_root)
+        if resolved_snap is not None:
+            snap_copy = resolved_snap[0]
+    context = ValidationContext(
+        resolved_root,
+        target_snapshot or "unknown",
+        policy_identity or "strict-legacy",
+        snapshot=snap_copy,
+    )
     token = _ACTIVE.set(context)
     try:
         yield context
@@ -126,9 +182,17 @@ def validation_scope(root: Path, *, target_snapshot: str | None = None,
 
 @contextmanager
 def isolated_validation_scope(root: Path, *, target_snapshot: str | None = None,
-                              policy_identity: str | None = None) -> Iterator[ValidationContext]:
+                              policy_identity: str | None = None,
+                              snapshot: ValidationSnapshot | None = None) -> Iterator[ValidationContext]:
     """Verify an admitted optional-prior publication in its own snapshot scope without widening the caller."""
-    context = ValidationContext(root.resolve(), target_snapshot or "unknown", policy_identity or "strict-legacy")
+    resolved_root = root.resolve()
+    snap_copy = snapshot.copy() if snapshot is not None else None
+    context = ValidationContext(
+        resolved_root,
+        target_snapshot or "unknown",
+        policy_identity or "strict-legacy",
+        snapshot=snap_copy,
+    )
     token = _ACTIVE.set(context)
     try:
         yield context

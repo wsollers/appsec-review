@@ -459,7 +459,8 @@
           "fts_image_validation",
           "index_manifest",
           "precomputed_products",
-          "target_documents"
+          "target_documents",
+          "validation_snapshot"
         ]
       },
       "definition": "Target documents and shared retrieval inventories, links and derived products organize accepted evidence without changing its authority.",
@@ -5048,6 +5049,60 @@
     },
     {
       "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "documents_and_retrieval",
+      "dataset": "validation_snapshot",
+      "description": "Post-gather immutable provenance validation snapshot extended with assembled review packages and document navigation outputs.",
+      "family": "documents",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_document_issue_analysis",
+      "producer_languages": {
+        "basis": "job_document_issue_analysis: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/validation-snapshot/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_document_issue_analysis.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
       "authority": "producer_evidence",
       "bucket": "documents_and_retrieval",
       "dataset": "accepted_input_summary",
@@ -5541,6 +5596,60 @@
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_review_data_indexing.datasets",
       "stage": "indexed",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "documents_and_retrieval",
+      "dataset": "validation_snapshot",
+      "description": "Immutable per-file provenance validation snapshot (paths, timestamps, sizes, SHA-256 digests, and verified shard metadata) sealed at the gather point.",
+      "family": "inventory",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_review_data_indexing",
+      "producer_languages": {
+        "basis": "job_review_data_indexing: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/validation-snapshot/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_review_data_indexing.datasets",
+      "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
     },
@@ -19387,6 +19496,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19396,6 +19506,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19462,6 +19573,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19471,6 +19583,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19537,6 +19650,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19546,6 +19660,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19612,6 +19727,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19621,6 +19737,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19687,6 +19804,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19696,6 +19814,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19762,6 +19881,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19771,6 +19891,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19837,6 +19958,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19846,6 +19968,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19912,6 +20035,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19921,6 +20045,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -19987,6 +20112,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -19996,6 +20122,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20062,6 +20189,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20071,6 +20199,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20137,6 +20266,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20146,6 +20276,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20212,6 +20343,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20221,6 +20353,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20287,6 +20420,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20296,6 +20430,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20362,6 +20497,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20371,6 +20507,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20437,6 +20574,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20446,6 +20584,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20512,6 +20651,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20521,6 +20661,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [
@@ -20587,6 +20728,7 @@
       "unbound_datasets": [
         "job_document_issue_analysis/document_drift_issues",
         "job_document_issue_analysis/document_navigation",
+        "job_document_issue_analysis/validation_snapshot",
         "job_review_data_indexing/accepted_input_summary",
         "job_review_data_indexing/coverage_matrices",
         "job_review_data_indexing/cross_domain_links",
@@ -20596,6 +20738,7 @@
         "job_review_data_indexing/fts_image_validation",
         "job_review_data_indexing/index_manifest",
         "job_review_data_indexing/precomputed_products",
+        "job_review_data_indexing/validation_snapshot",
         "job_target_catalog/target_documents"
       ],
       "unbound_producers": [

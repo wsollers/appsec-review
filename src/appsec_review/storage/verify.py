@@ -30,8 +30,26 @@ def _is_canonical_current_symlink(candidate: Path, parts: tuple[str, ...], index
 
 def run_artifact(run_root: Path, path: Path) -> dict[str, Any]:
     """Return the ``path``/``sha256``/``size_bytes`` identity of a regular file inside ``run_root``."""
+    from .validation import current_validation
+
     root = Path(run_root).resolve()
     candidate = Path(path)
+    if candidate.is_symlink():
+        raise ArtifactIntegrityError(f"artifact is not a run-owned file: {path}")
+    val = current_validation(root)
+    if val is not None and val.snapshot is not None:
+        try:
+            rel_cand = candidate.absolute().relative_to(Path(run_root).absolute()).as_posix()
+        except ValueError:
+            rel_cand = val.snapshot.run_relative(candidate) or ""
+        if rel_cand:
+            try:
+                verified = val.snapshot.verify_run_file(rel_cand)
+            except (FileNotFoundError, ValueError) as exc:
+                raise ArtifactIntegrityError(f"artifact is not a run-owned file: {path}") from exc
+            if verified is not None:
+                _, rec = verified
+                return {"path": rel_cand, "sha256": rec.sha256, "size_bytes": rec.size_bytes}
     resolved = candidate.resolve(strict=True)
     if root not in resolved.parents or (candidate.is_symlink()):
         raise ArtifactIntegrityError(f"artifact is not a run-owned file: {path}")
@@ -56,6 +74,8 @@ def verify_run_artifact(run_root: Path, identity: Mapping[str, Any], *, path_key
     ``jobs/<job_id>/<instance>/current -> attempt_<NNNN>`` symlink may be traversed, the final
     component must be a regular file, and when the identity records ``size_bytes`` it must match.
     """
+    from .validation import current_validation
+
     relative = identity.get(path_key)
     expected = identity.get("sha256")
     if not isinstance(relative, str) or not isinstance(expected, str) or len(expected) != 64:
@@ -65,6 +85,21 @@ def verify_run_artifact(run_root: Path, identity: Mapping[str, Any], *, path_key
             or pure.as_posix() != relative:
         raise ArtifactIntegrityError(f"artifact path is not a normalized run path: {relative!r}")
     root = Path(run_root).resolve()
+    size = identity.get("size_bytes")
+    val = current_validation(root)
+    if val is not None and val.snapshot is not None:
+        try:
+            verified = val.snapshot.verify_run_file(
+                relative,
+                expected_sha256=expected,
+                expected_size=int(size) if size is not None else None,
+            )
+        except FileNotFoundError as exc:
+            raise ArtifactIntegrityError(f"accepted artifact is missing: {relative}") from exc
+        except ValueError as exc:
+            raise ArtifactIntegrityError(f"accepted artifact identity changed: {relative}") from exc
+        if verified is not None:
+            return verified[0].resolve(strict=False)
     current = root
     for index, part in enumerate(pure.parts):
         current = current / part

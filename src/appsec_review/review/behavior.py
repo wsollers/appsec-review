@@ -243,12 +243,14 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
 
     instances = completed_instances(scope.run_root, MODEL_JOB)
     if instances:
-        def _pick_first_json(art: Any) -> tuple[dict[str, str], Mapping[str, Any]] | None:
+        def _pick_first_json(art: Any) -> tuple[dict[str, str], Path] | None:
+            from appsec_review.storage.validation import observed_digest
+
             resolved = resolve_artifact_inputs(scope.run_root, art)
             for item in resolved:
                 if item.path.is_file() and item.path.suffix == ".json":
                     rel = item.path.relative_to(scope.run_root).as_posix()
-                    return {"path": rel, "sha256": file_sha256(item.path)}, item.path
+                    return {"path": rel, "sha256": observed_digest(scope.run_root, item.path)}, item.path
             return None
 
         picked_docs = _pick_first_json(THREAT_MODEL_DOCUMENTS)

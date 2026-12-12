@@ -225,7 +225,18 @@ def gap_reason_text(value: Any) -> str:
 
 def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     """Return the completed output summary of ``job_id``, or ``None`` when it has not run."""
+    from appsec_review.storage.validation import current_validation
+
     resolved_run_root = Path(run_root).resolve()
+    val = current_validation(resolved_run_root)
+    if val is not None and val.snapshot is not None:
+        try:
+            snap_handoff = val.snapshot.verify_handoff(job_id)
+        except (FileNotFoundError, ValueError):
+            snap_handoff = None
+        if snap_handoff is not None:
+            count_work("handoff_validations")
+            return snap_handoff
     modern = _synthetic_handoff_from_instances(resolved_run_root, job_id)
     if modern is not None:
         count_work("handoff_validations")
@@ -298,6 +309,24 @@ def shard_summary(run_root: Path, shard: Mapping[str, Any], *, selection: IndexS
     from appsec_review.storage.validation import current_validation
     validation = current_validation(run_root)
     if validation is not None and selection is None:
+        if validation.snapshot is not None:
+            verified = validation.snapshot.verify_shard(
+                str(shard["relative_path"]), str(shard["sha256"])
+            )
+            if verified is not None:
+                _, pre, _ = verified
+                meta_map = dict(pre.metadata)
+                return {
+                    "entity_count": pre.entity_count,
+                    "relation_count": pre.relation_count,
+                    "coverage": [
+                        {"area": a, "status": s, "gap": g} for a, s, g in pre.coverage
+                    ],
+                    "entity_kinds": json.loads(meta_map.get("entity_kind_counts", "{}")),
+                    "relation_kinds": json.loads(meta_map.get("relation_kind_counts", "{}")),
+                    "counts_agree": pre.counts_agree,
+                    "target_snapshot": pre.target_snapshot,
+                }
         summary = validation.records.get(("admitted-summary", shard["sha256"], validation.target_snapshot))
         if summary is not None:
             return deepcopy(summary)
