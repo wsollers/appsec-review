@@ -9,6 +9,7 @@ import time
 from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationBounds, RemediationModel
+from appsec_review.fault_context import fault_context_fields
 from appsec_review.inference import Infer, ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import ExecutionLimit, ModelTokenCapExceeded, ProviderError
 from appsec_review.inference.execution import Execution
@@ -21,6 +22,20 @@ ROLE_JOBS = {"remediation_writer": "job_remediation_planning",
 
 
 QUERYING_SKILL_ID = "evidence-and-graph-querying"
+DEADLINE_COVERAGE_REASON = "operational_deadline"
+
+
+def _deadline_coverage(receipt: dict[str, Any], exc: BaseException) -> None:
+    """Name the unit's missing coverage; the fault link is copied, never sampled, and may be absent."""
+    receipt["coverage"] = {"state": "incomplete", "reason": DEADLINE_COVERAGE_REASON, "evidence": "none",
+                           **fault_context_fields(exc)}
+
+
+def deadline_gap_id(prefix: str, claim_id: str, receipt: Mapping[str, Any]) -> str | None:
+    coverage = receipt.get("coverage")
+    if isinstance(coverage, Mapping) and coverage.get("reason") == DEADLINE_COVERAGE_REASON:
+        return f"{prefix}:{claim_id}:incomplete_coverage:{DEADLINE_COVERAGE_REASON}"
+    return None
 
 
 def load_remediation_querying_skill(repository_root: Path) -> str:
@@ -152,6 +167,8 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
         except ExecutionLimit as exc:
             receipt["reason"] = {"input_byte_bound": "input_budget_exceeded",
                                  "cumulative_output_byte_bound": "output_budget_exceeded"}.get(exc.code, exc.code)
+            if exc.code == "execution_deadline":
+                _deadline_coverage(receipt, exc)
             break
         except ModelOutputError as exc:
             receipt["reason"] = ("output_budget_exceeded" if "byte bound" in str(exc)
@@ -159,6 +176,8 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             break
         except (TimeoutError, subprocess.TimeoutExpired, ProviderError) as exc:
             receipt["reason"] = f"model_failure:{type(exc).__name__}"
+            if not isinstance(exc, ProviderError):
+                _deadline_coverage(receipt, exc)
             break
         finally:
             call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
@@ -225,6 +244,8 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             engine.deadline.remaining()
         except ExecutionLimit as exc:
             receipt["reason"] = exc.code
+            if exc.code == "execution_deadline":
+                _deadline_coverage(receipt, exc)
             break
         if failed_retrieve:
             break

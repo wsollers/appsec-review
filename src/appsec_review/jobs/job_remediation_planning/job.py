@@ -40,7 +40,7 @@ from .inputs import (
     CoreFactory, SourceReader, binding, confirmed_findings, evidence_relations, load_review,
     optional_builds, retrieval_core, writer_task,
 )
-from .model import emit_model_event, guidance, run_model
+from .model import deadline_gap_id, emit_model_event, guidance, run_model
 from .patches import PatchError
 from .prioritization import build_priority_ranking_record
 
@@ -183,6 +183,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                     emit_model_event(unit.job.events, receipt)
                     if answer is None:
                         row["reason"] = receipt["reason"]
+                        if (gap := deadline_gap_id("remediation_planning", finding["claim_id"], receipt)):
+                            gap_ids.append(gap)
                     else:
                         parsed = _parse_writer_answer(answer)
                         patch_ref = None

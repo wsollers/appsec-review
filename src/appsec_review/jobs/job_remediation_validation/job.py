@@ -38,7 +38,9 @@ from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
 from appsec_review.jobs.job_remediation_planning.contracts import texts, text, verify_patch_scope, verify_plan
 from appsec_review.jobs.job_remediation_planning.inputs import binding, confirmed_findings, evidence_relations, load_review
 from appsec_review.jobs.job_remediation_planning.job import SCHEMA_ROOT, write_json
-from appsec_review.jobs.job_remediation_planning.model import emit_model_event, guidance, run_model
+from appsec_review.jobs.job_remediation_planning.model import (
+    deadline_gap_id, emit_model_event, guidance, run_model,
+)
 from appsec_review.jobs.job_remediation_planning.patches import (
     PatchError, apply_exact, parse_patch, unsafe_build_changes,
 )
@@ -314,6 +316,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         emit_model_event(unit.job.events, receipt)
         if answer is None:
             checks["semantic_review"] = _check("analyst_unresolved", receipt["reason"], semantic_ref)
+            if (gap := deadline_gap_id("remediation_validation", finding["claim_id"], receipt)):
+                result["gaps"].append(gap)
             result.update(status=Status.INCONCLUSIVE.value, reason="independent_semantic_review_unavailable")
             return
         checks["semantic_review"] = _check(f"analyst_{answer['decision']}", answer["reason"], semantic_ref)

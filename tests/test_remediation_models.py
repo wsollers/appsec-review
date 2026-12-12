@@ -6,8 +6,10 @@ import pytest
 
 from appsec_review.config.remediation import RemediationModel
 from appsec_review.inference import ModelOutputError, ModelResult
-from appsec_review.inference.errors import ProviderError
-from appsec_review.jobs.job_remediation_planning.model import emit_model_event, guidance, run_model
+from appsec_review.inference.errors import ExecutionLimit, ModelCancelled, ProviderError
+from appsec_review.jobs.job_remediation_planning.model import (
+    deadline_gap_id, emit_model_event, guidance, run_model,
+)
 from appsec_review.review.models import IntegrityError
 from tests import remediation_support as support
 
@@ -187,3 +189,41 @@ def test_guidance_rejects_policy_conflicts_and_ungranted_tools(tmp_path, extra):
     role_path.write_text(role_path.read_text() + extra)
     with pytest.raises(GuidanceError):
         guidance(tmp_path, tmp_path / "run", "remediation_writer", job_id=support.PLAN)
+
+
+def _raising(error):
+    def infer(*_args, **_kwargs):
+        raise error
+    return infer
+
+
+def test_deadline_is_a_named_incomplete_coverage_receipt_without_a_sampled_fault_link():
+    answer, receipt = model(_raising(TimeoutError("late")))
+    assert answer is None
+    assert receipt["coverage"] == {"state": "incomplete", "reason": "operational_deadline", "evidence": "none"}
+    assert deadline_gap_id("remediation_planning", "claim-1", receipt) == (
+        "remediation_planning:claim-1:incomplete_coverage:operational_deadline")
+
+
+def test_deadline_copies_the_frozen_fault_context_id_unchanged(tmp_path):
+    from appsec_review import fault_context as recorder
+
+    def infer(*_args, **_kwargs):
+        with recorder.fault_scope(tmp_path, "run", inventory_id="b" * 32), recorder.activity("model.infer"):
+            raise TimeoutError("late")
+    _, receipt = model(infer)
+    fault_id = receipt["coverage"]["fault_context_id"]
+    assert len(fault_id) == 32 and "inventory_request_id" not in receipt["coverage"]
+
+
+@pytest.mark.parametrize("error", [ProviderError("down"), ModelOutputError("bad"), ExecutionLimit("model_token_cap")])
+def test_other_failures_are_not_converted_to_deadline_coverage(error):
+    answer, receipt = model(_raising(error))
+    assert answer is None and "coverage" not in receipt
+    assert deadline_gap_id("p", "c", receipt) is None
+
+
+def test_cancellation_and_unexpected_exceptions_propagate():
+    for error in (ModelCancelled("stop"), RuntimeError("bug")):
+        with pytest.raises(type(error)):
+            model(_raising(error))
