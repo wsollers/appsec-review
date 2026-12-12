@@ -76,7 +76,7 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
                             abort_error=None, exit_error=None, exit_delay=0, abort_delay=0,
                             exit_started=False, client_closed=False, raw_prompt=None,
                             starts=0, stops=0, listings=0, session_count=0, sends=0, loops=[],
-                            working_dirs=[], deleted=[], stop_error=None, delete_error=None, ping_error=None, billing=None)
+                            working_dirs=[], deleted=[], stop_error=None, delete_error=None, ping_error=None, billing=None, capabilities=None)
 
     def emit(events):
         for data in events:
@@ -157,7 +157,8 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
             state.listings += 1
             return [SimpleNamespace(id=name, policy=SimpleNamespace(state=state.policy),
                                     supported_reasoning_efforts=state.reasoning,
-                                    billing=state.billing) for name in state.models]
+                                    billing=state.billing,
+                                    capabilities=state.capabilities) for name in state.models]
 
         async def create_session(self, **options):
             state.options = options
@@ -1560,3 +1561,124 @@ def test_unrequested_deprecated_model_routing_is_retryable_and_retried_once(sdk,
     assert res.proposal == VALUE
     assert sdk.session_count == 2 and sdk.sends == 2
     assert sdk.deleted == ["test-session-1", "test-session-2"]
+
+
+def test_unrequested_prompt_budget_downgrade_rotates_client_and_recovers(sdk, monkeypatch):
+    import copilot
+    from copilot.session_events import SessionErrorData
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(copilot_sdk.asyncio, "sleep", no_sleep)
+    sdk.models = ["claude-opus-5.5"]
+    sdk.reasoning = ["high"]
+    sdk.served = "claude-opus-5.5"
+    sdk.capabilities = SimpleNamespace(
+        limits=SimpleNamespace(max_prompt_tokens=1_000_000, max_context_window_tokens=1_000_000)
+    )
+    sdk.billing = SimpleNamespace(
+        token_prices=SimpleNamespace(
+            max_prompt_tokens=200_000,
+            long_context=SimpleNamespace(max_prompt_tokens=1_000_000),
+        )
+    )
+    req = replace(request(), model="claude-opus-5.5", reasoning="high",
+                  max_input_tokens=800_000, max_output_tokens=256_000)
+
+    model_entry = SimpleNamespace(capabilities=sdk.capabilities, billing=sdk.billing)
+    assert copilot_sdk._expected_prompt_limit_floor(model_entry, req) == 744_000
+
+    downgrade_msg = (
+        "Execution failed: Request exceeds the model's prompt budget after reserving output "
+        "(208548 tokens; limit 128000). Reduce context or compact before continuing."
+    )
+    downgrade_err = SessionErrorData(status_code=None, message=downgrade_msg, error_type="execution")
+    deprecated_msg = 'Execution failed: 400 The requested model "claude-opus-4.8" has been deprecated and is no longer available.'
+    deprecated_err = SessionErrorData(status_code=400, message=deprecated_msg, error_code="invalid_request_error")
+
+    classified = copilot_sdk._classify_session_error(
+        downgrade_err,
+        f"Session error: {downgrade_msg}",
+        requested_model="claude-opus-5.5",
+        expected_prompt_limit=744_000,
+        max_input_tokens=800_000,
+    )
+    assert isinstance(classified, ProviderError)
+    assert classified.retryable is True and classified.code == "upstream_error"
+    assert classified.provider_detail["unrequested_budget_limit"] is True
+    assert classified.provider_detail["prompt_tokens"] == 208_548
+    assert classified.provider_detail["enforced_prompt_limit"] == 128_000
+    assert classified.provider_detail["expected_prompt_limit"] == 744_000
+
+    orig_cls = copilot.CopilotClient
+
+    class MisroutedTwiceClient(orig_cls):
+        async def create_session(self, **options):
+            sess = await super().create_session(**options)
+            if sdk.session_count == 1:
+                async def fail_budget(prompt, *, timeout):
+                    sdk.sends += 1
+                    options["on_event"](SimpleNamespace(agent_id=None, data=downgrade_err))
+                    raise RuntimeError(f"Session error: {downgrade_msg}")
+                sess.send_and_wait = fail_budget
+            elif sdk.session_count == 2:
+                async def fail_deprecated(prompt, *, timeout):
+                    sdk.sends += 1
+                    options["on_event"](SimpleNamespace(agent_id=None, data=deprecated_err))
+                    raise RuntimeError(f"Session error: {deprecated_msg}")
+                sess.send_and_wait = fail_deprecated
+            return sess
+
+    monkeypatch.setattr(copilot, "CopilotClient", MisroutedTwiceClient)
+    with worker_scope():
+        res = copilot_sdk.send(req, timeout_seconds=120)
+        assert res.proposal == VALUE
+        assert sdk.session_count == 3 and sdk.sends == 3
+        assert sdk.starts == 2 and sdk.stops == 1
+    assert sdk.stops == 2
+
+
+def test_genuine_prompt_budget_or_compaction_overflow_raises_model_token_cap(sdk):
+    from copilot.session_events import SessionErrorData
+
+    sdk.models = ["claude-opus-5.5"]
+    sdk.reasoning = ["high"]
+    sdk.served = "claude-opus-5.5"
+    sdk.capabilities = SimpleNamespace(
+        limits=SimpleNamespace(max_prompt_tokens=1_000_000, max_context_window_tokens=1_000_000)
+    )
+    sdk.billing = SimpleNamespace(
+        token_prices=SimpleNamespace(
+            max_prompt_tokens=200_000,
+            long_context=SimpleNamespace(max_prompt_tokens=1_000_000),
+        )
+    )
+    req = replace(request(), model="claude-opus-5.5", reasoning="high",
+                  max_input_tokens=800_000, max_output_tokens=256_000)
+
+    overflow_msg = (
+        "Execution failed: Request exceeds the model's prompt budget after reserving output "
+        "(780000 tokens; limit 744000). Reduce context or compact before continuing."
+    )
+    sdk.session_events = (SessionErrorData(status_code=None, message=overflow_msg, error_type="execution"),)
+    sdk.failure = RuntimeError(f"Session error: {overflow_msg}")
+
+    with pytest.raises(ExecutionLimit) as exc_info:
+        copilot_sdk.send(req, timeout_seconds=30)
+    assert exc_info.value.code == "model_token_cap"
+    assert failure_category(exc_info.value) is FailureCategory.BUDGET
+    assert sdk.sends == 1
+
+    compaction_msg = (
+        "Execution failed: Automatic compaction timed out and the request still exceeds the model's "
+        "context limit (950000 tokens; limit 936000). Reduce context before continuing."
+    )
+    sdk.sends = 0
+    sdk.session_events = (SessionErrorData(status_code=None, message=compaction_msg, error_type="execution"),)
+    sdk.failure = RuntimeError(f"Session error: {compaction_msg}")
+
+    with pytest.raises(ExecutionLimit) as exc_info2:
+        copilot_sdk.send(req, timeout_seconds=30)
+    assert exc_info2.value.code == "model_token_cap"
+    assert sdk.sends == 1

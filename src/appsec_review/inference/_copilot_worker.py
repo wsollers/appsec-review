@@ -202,6 +202,8 @@ _RPC_CONTEXT_LENGTH_MARKERS = (
     "too many tokens",
     "input tokens exceed",
     "exceeds the limit of",
+    "exceeds the model's prompt budget",
+    "exceeds the model's context limit",
 )
 
 
@@ -346,6 +348,32 @@ class _Worker:
                 if observation is not None:
                     observation.client_cold_start_ms = int((_startup_clock() - started) * 1000)
         return self.client, self.catalog
+
+    async def reset_connection(self, observation: ConnectionObservation | None):
+        prior_cold = (observation.client_cold_start_ms or 0) if observation is not None else 0
+        self.client, self.catalog = None, {}
+        self.transport_tasks.clear()
+        stack, self.stack = self.stack, AsyncExitStack()
+        close_task = asyncio.create_task(stack.aclose())
+        done, _ = await asyncio.wait({close_task}, timeout=_CLEANUP_SECONDS)
+        if not done:
+            close_task.cancel()
+            self.poisoned = True
+            raise _cleanup_failure("Copilot client teardown exceeded its cancellation bound")
+        try:
+            close_task.result()
+        except _UnconfirmedTeardown:
+            self.poisoned = True
+            raise
+        except BaseException as error:
+            self.poisoned = True
+            failure = _cleanup_failure("Copilot client teardown failed")
+            failure.__cause__ = error
+            raise failure
+        client, catalog = await self.connection(observation)
+        if observation is not None and observation.client_cold_start_ms is not None:
+            observation.client_cold_start_ms += prior_cold
+        return client, catalog
 
     def close(self, deadline):
         loop = self.loop
@@ -497,3 +525,7 @@ def _run(operation, timeout_seconds: int):
 
 async def _connection(observation: ConnectionObservation | None = None):
     return await _local.worker.connection(observation)
+
+
+async def _reset_connection(observation: ConnectionObservation | None = None):
+    return await _local.worker.reset_connection(observation)

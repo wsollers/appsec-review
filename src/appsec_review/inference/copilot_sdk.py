@@ -19,7 +19,7 @@ from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .errors import ExecutionLimit, ModelTimeout, ProviderError
-from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _run, auth_home
+from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _reset_connection, _run, auth_home
 from .usage import Usage, reported_cache_write, token_count, total_reported
 
 
@@ -186,9 +186,21 @@ _CONTEXT_LENGTH_MARKERS = (
     "too many tokens",
     "input tokens exceed",
     "exceeds the limit of",
+    "exceeds the model's prompt budget",
+    "exceeds the model's context limit",
 )
 _EXECUTION_STATUS_RE = re.compile(r"(?:^|\bExecution failed:\s*)([1-5]\d\d)\b")
 _REQUESTED_MODEL_ERROR_RE = re.compile(r'requested model ["\']([^"\']+)["\']', re.IGNORECASE)
+_PROMPT_BUDGET_LIMIT_RE = re.compile(
+    r"exceeds the model's (?:prompt budget(?: after reserving output)?|context limit)"
+    r"\s*\(\s*(\d+)\s+tokens;\s*limit\s+(\d+)\s*\)",
+    re.IGNORECASE,
+)
+_MAX_UNREQUESTED_MODEL_RETRIES = 5
+
+
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 def _context_tier_for_request(model: Any, max_input_tokens: int) -> str | None:
@@ -210,11 +222,45 @@ def _context_tier_for_request(model: Any, max_input_tokens: int) -> str | None:
     return None
 
 
+def _expected_prompt_limit_floor(
+    model: Any | None,
+    request: ModelRequest | ReviewModelRequest,
+) -> int | None:
+    if model is None:
+        return None
+    limits = getattr(getattr(model, "capabilities", None), "limits", None)
+    token_prices = getattr(getattr(model, "billing", None), "token_prices", None)
+    long_context = getattr(token_prices, "long_context", None) if token_prices is not None else None
+    if _context_tier_for_request(model, request.max_input_tokens) == "long_context":
+        tier_max = _positive_int(getattr(long_context, "max_prompt_tokens", None))
+    else:
+        tier_max = _positive_int(getattr(token_prices, "max_prompt_tokens", None))
+    cap_prompt_max = _positive_int(getattr(limits, "max_prompt_tokens", None))
+    cap_window = _positive_int(getattr(limits, "max_context_window_tokens", None))
+    req_in = _positive_int(request.max_input_tokens)
+    req_out = _positive_int(request.max_output_tokens) or 0
+    window_after_output = (
+        cap_window - req_out
+        if cap_window is not None and cap_window > req_out
+        else None
+    )
+    catalog_bounds = [
+        bound for bound in (tier_max, cap_prompt_max, window_after_output)
+        if bound is not None
+    ]
+    if not catalog_bounds:
+        return None
+    bounds = [*catalog_bounds, *([req_in] if req_in is not None else [])]
+    return min(bounds)
+
+
 def _classify_session_error(
     error_data: Any | None,
     raw_message: str | None = None,
     *,
     requested_model: str | None = None,
+    expected_prompt_limit: int | None = None,
+    max_input_tokens: int | None = None,
 ) -> ProviderError | ExecutionLimit:
     event_message = str(getattr(error_data, "message", None) or "")
     if raw_message is None:
@@ -259,6 +305,29 @@ def _classify_session_error(
             policy_detail=policy_detail,
             provider_detail=provider_detail,
         )
+    budget_match = _PROMPT_BUDGET_LIMIT_RE.search(raw_combined)
+    if budget_match is not None:
+        actual_tokens = int(budget_match.group(1))
+        enforced_limit = int(budget_match.group(2))
+        if (
+            expected_prompt_limit is not None
+            and enforced_limit < expected_prompt_limit
+            and (max_input_tokens is None or actual_tokens <= max_input_tokens)
+        ):
+            return ProviderError(
+                "Copilot upstream enforced an unrequested model prompt budget",
+                retryable=True,
+                code="upstream_error",
+                provider_detail={
+                    **provider_detail,
+                    "requested_model": requested_model,
+                    "prompt_tokens": actual_tokens,
+                    "enforced_prompt_limit": enforced_limit,
+                    "expected_prompt_limit": expected_prompt_limit,
+                    "unrequested_budget_limit": True,
+                },
+            )
+        return ExecutionLimit("model_token_cap")
     if (status_code == 413
             or error_code in _CONTEXT_LENGTH_CODES
             or provider_error_type in _CONTEXT_LENGTH_CODES
@@ -321,28 +390,44 @@ def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
     return review_user_text(request)
 
 
+def _is_unrequested_model_error(exc: ProviderError) -> bool:
+    return (
+        exc.code == "upstream_error"
+        and isinstance(exc.provider_detail, Mapping)
+        and bool(
+            exc.provider_detail.get("routed_model")
+            or exc.provider_detail.get("unrequested_budget_limit")
+        )
+    )
+
+
 async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int,
                 observation: ConnectionObservation) -> ModelResult:
     started = time.monotonic()
     client, catalog = await _connection(observation)
-    try:
-        return await _send_once(client, catalog, request, timeout_seconds, observation)
-    except ProviderError as exc:
-        remaining = timeout_seconds - (time.monotonic() - started)
-        if (
-            exc.code == "upstream_error"
-            and isinstance(exc.provider_detail, Mapping)
-            and exc.provider_detail.get("routed_model")
-            and remaining > 5.0
-            and not safety.active()
-        ):
-            safety.check_running()
-            await asyncio.sleep(min(1.0, remaining * 0.1))
-            safety.check_running()
+    attempt = 0
+    call_timeout: float = timeout_seconds
+    while True:
+        try:
+            return await _send_once(client, catalog, request, call_timeout, observation)
+        except ProviderError as exc:
+            attempt += 1
             remaining = timeout_seconds - (time.monotonic() - started)
-            if remaining > 1.0:
-                return await _send_once(client, catalog, request, remaining, observation)
-        raise
+            if (
+                attempt > _MAX_UNREQUESTED_MODEL_RETRIES
+                or not _is_unrequested_model_error(exc)
+                or remaining <= 5.0
+                or safety.active()
+            ):
+                raise
+            safety.check_running()
+            await asyncio.sleep(min(float(attempt), remaining * 0.05))
+            safety.check_running()
+            if attempt >= 2:
+                client, catalog = await _reset_connection(observation)
+            call_timeout = timeout_seconds - (time.monotonic() - started)
+            if call_timeout <= 1.0:
+                raise
 
 
 async def _send_once(client: Any, catalog: Mapping[str, Any],
@@ -365,8 +450,21 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             raise ValueError(f"Copilot model {request.model} does not support reasoning "
                              f"effort {request.reasoning}")
         prompt = _prompt_text(request)
+        expected_prompt_limit = _expected_prompt_limit_floor(model, request)
         usage: list[AssistantUsageData] = []
         last_session_error: Any | None = None
+
+        def classify_error(
+            err_data: Any | None,
+            raw_msg: str | None = None,
+        ) -> ProviderError | ExecutionLimit:
+            return _classify_session_error(
+                err_data,
+                raw_msg,
+                requested_model=request.model,
+                expected_prompt_limit=expected_prompt_limit,
+                max_input_tokens=request.max_input_tokens,
+            )
 
         def observe(event):
             nonlocal last_session_error
@@ -378,7 +476,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             elif session_error_cls is not None and isinstance(data, session_error_cls):
                 last_session_error = data
                 if observation.policy_refusal is None:
-                    error = _classify_session_error(data, requested_model=request.model)
+                    error = classify_error(data)
                     if error.code == "content_filter":
                         observation.policy_refusal = error
             elif (observation.policy_refusal is None and session_warning_cls is not None
@@ -438,28 +536,28 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     msg = str(exc)
                     if msg in _DISCONNECTED_SESSION_MESSAGES:
                         if last_session_error is not None:
-                            raise _classify_session_error(last_session_error, requested_model=request.model) from None
+                            raise classify_error(last_session_error) from None
                         raise ProviderError(
                             "Copilot session disconnected before response completed",
                             retryable=True,
                             code="network",
                         ) from None
                     if msg.startswith("Session error:"):
-                        raise _classify_session_error(last_session_error, msg, requested_model=request.model) from None
+                        raise classify_error(last_session_error, msg) from None
                     if msg == "Run completed without a structured assistant response":
                         if last_session_error is not None:
-                            raise _classify_session_error(last_session_error, requested_model=request.model) from None
+                            raise classify_error(last_session_error) from None
                         raise ModelOutputError("Copilot returned no final assistant message") from None
                 raise
             except Exception as exc:
                 if type(exc) is Exception and (last_session_error is not None or str(exc).startswith("Session error:")):
-                    raise _classify_session_error(last_session_error, str(exc), requested_model=request.model) from None
+                    raise classify_error(last_session_error, str(exc)) from None
                 raise
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal
             if response is None or not isinstance(response.data, AssistantMessageData):
                 if last_session_error is not None:
-                    raise _classify_session_error(last_session_error, requested_model=request.model)
+                    raise classify_error(last_session_error)
                 raise ModelOutputError("Copilot returned no final assistant message")
             data = response.data
             if data.tool_requests:
