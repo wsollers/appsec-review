@@ -1,4 +1,4 @@
-"""Offline counts of recorded review requests, never of delivery or inferred success."""
+"""Offline counts of recorded review requests and transport references, never inferred success."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -14,7 +14,8 @@ from appsec_review.reporting.smoke_score import (
     MAX_JSON_BYTES, MAX_LEDGER_BYTES, REVIEW_JOB, RunData, SmokeScoreError,
 )
 from appsec_review.review.evidence_obligations import (
-    LANE_OBLIGATIONS_SCHEMA, OBLIGATION_POLICY_VERSION, ObligationReasonCode, obligation_from_json,
+    LANE_OBLIGATIONS_SCHEMA, OBLIGATION_POLICY_VERSION, CoverageReceiptRef, ObligationReasonCode,
+    obligation_from_json,
 )
 from appsec_review.review.ledger import (
     EvidenceRequestOutcome, EvidenceRequestView, Projection, project, verify_events,
@@ -31,6 +32,7 @@ _LANE_SCHEMA = "appsec-review/inference-review-lane/1"
 _WARRANTS_SCHEMA = "appsec-review/lane-predicate-warrants/1"
 _STREAMS = {f"{lane.value}_review.teams": lane.value for lane in Lane}
 _DEFAULT = f"jobs/{REVIEW_JOB}/default"
+_ReceiptIndex = dict[tuple[str, str], tuple[str, str, CoverageReceiptRef]]
 
 
 def _require(condition: bool) -> None:
@@ -195,11 +197,14 @@ def _items(run: RunData, prefix: str, lane: str, ref: Any, schema: str) -> list[
     return items
 
 
-def _document_counts(items: list[Any], projection: Projection | None) -> dict[str, Any]:
+def _document_counts(items: list[Any], projection: Projection | None, lane: str,
+                     receipts: _ReceiptIndex) -> tuple[dict[str, Any], dict[str, Any]]:
     obligations = set()
     requests: set[str] = set()
     states: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
+    delivery: Counter[str] = Counter()
+    with_refs = 0
     for raw in items:
         record = obligation_from_json(raw)
         _require(record.obligation_id not in obligations and requests.isdisjoint(record.origin_request_ids))
@@ -211,7 +216,25 @@ def _document_counts(items: list[Any], projection: Projection | None) -> dict[st
         requests.update(record.origin_request_ids)
         states[record.state.value] += 1
         reasons[record.resolution.reason_code.value] += 1
-    return _counts(len(requests), states, reasons)
+        if record.coverage_receipt_refs:
+            with_refs += 1
+        for ref in record.coverage_receipt_refs:
+            # Match the producer's receipt identity, including for legacy refs without a request ID.
+            identity = (ref.receipt_id, ref.artifact_sha256)
+            binding = (lane, record.obligation_id, ref)
+            if identity in receipts:
+                _require(receipts[identity] == binding)
+                continue
+            _require(ref.semantic_resolution in {
+                "pending_tri_c_reconciliation", "legacy_resolution_unknown", record.state.value,
+            })
+            receipts[identity] = binding
+            delivery[ref.delivery_state] += 1
+    return _counts(len(requests), states, reasons), {
+        "states": dict(sorted(delivery.items())),
+        "obligations_with_refs": with_refs,
+        "obligations_without_refs": len(obligations) - with_refs,
+    }
 
 
 def _warrants(items: list[Any], projection: Projection | None) -> dict[str, int]:
@@ -231,6 +254,7 @@ def _warrants(items: list[Any], projection: Projection | None) -> dict[str, int]
 
 def _summary(run: RunData) -> dict[str, Any]:
     lanes = {}
+    receipts: _ReceiptIndex = {}
     gaps: list[str] = []
     prefix = _current(run)
     streams = _streams(run, prefix) if prefix is not None else None
@@ -243,16 +267,20 @@ def _summary(run: RunData) -> dict[str, Any]:
         _require(isinstance(document, dict) and document["schema"] == _LANE_SCHEMA and document["lane"] == lane)
         projection = _lane_projection(document, prefix, stream, streams[stream]) if streams is not None else None
         items = _items(run, prefix, lane, document.get("evidence_obligations"), LANE_OBLIGATIONS_SCHEMA)
-        if projection is not None:
+        if items is not None:
+            counts, transport = _document_counts(items, projection, lane, receipts)
+            if projection is not None:
+                _require(counts == _ledger_counts(projection, lane, gaps))
+            else:
+                gaps.append(f"{lane}: merged ledger unavailable; sealed obligation records only")
+        elif projection is not None:
             counts = _ledger_counts(projection, lane, gaps)
-            if items is not None:
-                _require(counts == _document_counts(items, projection))
-        elif items is not None:
-            counts = _document_counts(items, None)
-            gaps.append(f"{lane}: merged ledger unavailable; sealed obligation records only")
+            transport = None
+            gaps.append(f"{lane}: transport references unavailable without a sealed obligation document")
         else:
             gaps.append(f"{lane}: no sealed request ledger or obligations")
             continue
+        counts["transport"] = transport
         if document.get("counts", {}).get("gaps") or document.get("counts", {}).get("cells_not_launched"):
             gaps.append(f"{lane}: review coverage incomplete")
         warrants = _items(run, prefix, lane, document.get("warrants"), _WARRANTS_SCHEMA)
