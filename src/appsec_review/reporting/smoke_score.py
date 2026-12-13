@@ -32,6 +32,8 @@ Two parts:
 
 Everything here is a measurement of the run's published records. It is not evidence about the target: a
 planted item the run missed is a miss of the run, and a check the run could not support is a gap.
+The separate ``--decision-quality`` action writes only an external audit of sealed results; it
+compares the mechanical joins with optional independent judgments, never modifying the run.
 """
 from __future__ import annotations
 
@@ -1239,14 +1241,19 @@ def check_scorecard(run: RunData) -> dict[str, Any]:
                   counts=counts, offenders=offenders, evidence=[run.rel(path)])
 
 
-def _duration_seconds(record: Mapping[str, Any]) -> float | None:
+def _elapsed_seconds(record: Mapping[str, Any]) -> float | None:
     started, completed = record.get("started_at"), record.get("completed_at")
     try:
         if isinstance(started, str) and isinstance(completed, str):
-            return max(0.0, round((datetime.fromisoformat(completed) - datetime.fromisoformat(started)).total_seconds(), 3))
-    except ValueError:
+            return (datetime.fromisoformat(completed) - datetime.fromisoformat(started)).total_seconds()
+    except (TypeError, ValueError):
         return None
     return None
+
+
+def _duration_seconds(record: Mapping[str, Any]) -> float | None:
+    elapsed = _elapsed_seconds(record)
+    return max(0.0, round(elapsed, 3)) if elapsed is not None else None
 
 
 def job_table(run: RunData) -> list[dict[str, Any]]:
@@ -1610,20 +1617,22 @@ def _claim_entities(claim: Mapping[str, Any], relations: Mapping[str, Any]) -> l
     return sorted(set(entities))
 
 
-def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
+def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = False) -> dict[str, Any]:
+    """Return the legacy score, or only the mechanical item joins without lane diagnostics."""
     items = _planted_items(key, run)
-    sources = run.source_files()
-    facets = run.facets()
-    observations = run.observations()
-    assembly = run.assembly()
+    need_leads = not matches_only or any(item.klass in DEPENDENCY_CLASSES for item in items)
+    sources = {} if matches_only else run.source_files()
+    facets = None if matches_only else run.facets()
+    observations = run.observations() if need_leads else []
+    assembly = run.assembly() if need_leads else None
     projection = run.projection()
-    merge = run.merge_document()
+    merge = run.merge_document() if need_leads else None
     claims = [claim for claim in (projection or {}).get("claims", ()) if isinstance(claim, Mapping)]
     relations = (projection or {}).get("relations") if isinstance((projection or {}).get("relations"), Mapping) else {}
     judge_verdicts = (projection or {}).get("judge_verdicts") if isinstance((projection or {}).get("judge_verdicts"), Mapping) else {}
     proposal_packages = (merge or {}).get("proposal_packages") if isinstance((merge or {}).get("proposal_packages"), Mapping) else {}
     findings = run.finding_packages()
-    gate = run.gate_document()
+    gate = None if matches_only else run.gate_document()
     report = run.final_report()
     buckets: dict[str, str] = {}
     if gate is not None:
@@ -1666,12 +1675,14 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
     findings_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for finding in findings:
         findings_by_claim[str(finding["claim_id"])].append(finding)
-    red_cells = run.red_cells() if assembly else {}
+    red_cells = run.red_cells() if assembly and not matches_only else {}
     matched_claims_by_item: dict[str, set[str]] = {}
     rows = []
     for item in items:
         source = sources.get(item.path) if item.path else None
-        hits = [obs for obs in observations if _observation_matches(item, obs)]
+        hits = [] if matches_only and item.klass not in DEPENDENCY_CLASSES else [
+            obs for obs in observations if _observation_matches(item, obs)
+        ]
         hit_ids = {obs.identity for obs in hits}
         components = _dependency_components(run, item) if item.klass in DEPENDENCY_CLASSES else []
         dependency_rows = _dependency_rows(components, item) if item.klass in DEPENDENCY_CLASSES else []
@@ -1729,6 +1740,10 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
                     "proposal_packages": list(claim_proposal_packages_by_id.get(claim_id, ())),
                     "site_source": site_source,
                 })
+        if matches_only:
+            rows.append({"id": item.item_id, "class": item.klass,
+                         "claims": sorted(matched_claims, key=lambda row: row["claim_id"])})
+            continue
         matched_claim_ids = {claim["claim_id"] for claim in matched_claims}
         matched_claims_by_item[item.item_id] = matched_claim_ids
         verdicts = [{"claim_id": claim_id, "verdict": _string(verdict.get("verdict")), "cell_id": _string(verdict.get("cell_id"))}
@@ -1766,6 +1781,8 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any]) -> dict[str, Any]:
         }
         row["stage"], row["stage_evidence"] = stage_of(row)
         rows.append(row)
+    if matches_only:
+        return {"items": rows}
     team_grades = _team_grades(
         run=run,
         rows=rows,
@@ -3419,6 +3436,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--run", required=True, help="run directory, e.g. runs/2026-11-14-0005")
     parser.add_argument("--answer-key", default=None, help="the smoke answer key (appsec-review/smoke-answer-key/1); "
                                                            "without it only the structural checks run")
+    parser.add_argument("--decision-quality", type=Path, metavar="DIR",
+                        help="instead export operator-only decision accounting to a new directory outside the run")
+    parser.add_argument("--decision-labels", type=Path, metavar="JSON",
+                        help="independent post-run judgments bound to this --decision-quality measurement")
+    parser.add_argument("--decision-baseline", type=Path, metavar="RUN",
+                        help="completed baseline run for a paired decision-quality comparison against --run")
+    parser.add_argument("--baseline-labels", type=Path, metavar="JSON",
+                        help="independent decision-labels/2 bound to --decision-baseline")
     parser.add_argument("--pdf", dest="pdf", action=argparse.BooleanOptionalAction, default=None,
                         help="also write data/verification/smoke-scorecard.tex and .pdf (through the pinned LaTeX image) "
                              "with a receipt; on by default when the answer key is given, never fails the scoring")
@@ -3428,8 +3453,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true", help="do not print the summary")
     arguments = parser.parse_args(argv)
     import sys
-    from . import smoke_scorecard
     run_dir = Path(arguments.run)
+    if arguments.decision_labels is not None and arguments.decision_quality is None:
+        parser.error("--decision-labels requires --decision-quality")
+    if arguments.decision_baseline is not None or arguments.baseline_labels is not None:
+        if None in (arguments.decision_baseline, arguments.baseline_labels, arguments.decision_labels,
+                    arguments.decision_quality):
+            parser.error("pairing requires --decision-quality, --decision-labels, --decision-baseline and --baseline-labels")
+    if arguments.decision_quality is not None:
+        if not arguments.answer_key or arguments.pdf or arguments.compare is not None:
+            parser.error("--decision-quality requires --answer-key and cannot be combined with --pdf or --compare")
+        from .decision_quality import export_quality
+        try:
+            export_quality(run_dir, Path(arguments.answer_key), arguments.decision_quality, arguments.decision_labels,
+                           baseline=arguments.decision_baseline, baseline_labels=arguments.baseline_labels)
+        except (OSError, ValueError) as exc:
+            print(f"smoke-score: {exc}", file=sys.stderr)
+            return 2
+        if not arguments.quiet:
+            print(f"Decision quality written to {arguments.decision_quality}")
+        return 0
+    from . import smoke_scorecard
     try:
         key = load_answer_key(Path(arguments.answer_key)) if arguments.answer_key else None
         document = score_run(run_dir, key, key_path=Path(arguments.answer_key) if arguments.answer_key else None)

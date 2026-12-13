@@ -25,9 +25,10 @@ metrics, the radar chart and PDF, and the run-to-run trend. The code is
 .venv/bin/python -m appsec_review.reporting efficacy --run <run-id> --config appsec-review.toml
 ```
 
-With the key, the scorecard renders by default (`--pdf`); `--no-pdf` keeps the score only. `--compare`
+In normal mode with the key, the scorecard renders by default (`--pdf`); `--no-pdf` keeps the score only. `--compare`
 names another scored run (a run id beside this run, or a run directory) and prints the per-axis recall and
 precision deltas from that run to this one, read from both `smoke-score.json` files; nothing else.
+For an external, read-only audit instead, see [Decision quality](#decision-quality).
 
 ## What it reads and what it writes
 
@@ -72,6 +73,143 @@ receives it. The standalone host scorer and isolated post-run scorer read the co
 the other way round. The key stays in the operator guide (never under `targets/` or in the repository).
 The unit tests (`tests/unit/reporting/test_smoke_scorecard.py`,
 `tests/unit/reporting/test_smoke_score.py`) use synthetic keys and synthetic score rows only.
+
+## Decision quality
+
+`--decision-quality DIR` selects a separate offline export. Use it **after** final publication,
+on the operator host. It needs a versioned key, an exact single-repository history binding and
+snapshot, the project-build dispatch, accepted review scope, ledger head receipt, claim projection
+and final report `/4`. These must be sealed publications of completed default instances. A missing
+or mismatched required publication stops the export. An unfinished run is not a cohort of model
+misses. The legacy scoring command remains available for older layouts.
+
+```bash
+.venv/bin/python scripts/smoke-score.py --run runs/<run-id> --answer-key /private/answer-key.json \
+  --decision-quality /private/measurements/unlabelled
+.venv/bin/python scripts/smoke-score.py --run runs/<run-id> --answer-key /private/answer-key.json \
+  --decision-quality /private/measurements/audited --decision-labels /private/labels.json
+```
+
+Choose a **new directory outside the run** for each invocation. The only outputs are
+`decision-quality.json` (`appsec-review/decision-quality/1`) and its Markdown summary.
+No normal smoke score, PDF, historical report, job artifact or prompt changes. `--compare`
+and `--pdf` are incompatible with this mode. Keep the key, labels and exports in operator-only
+storage, never in review inputs. No model, second review or job is launched.
+
+1. Export without labels. Mechanical counts use the existing primary-site and dependency joins,
+   skipping the legacy lane diagnostics and working ledger shards.
+   Each item goes to the first applicable column: published match, verification backlog only,
+   another claim, no match. They are **not** a count of grounded decisions. Unlabelled items
+   get no positive, negative or abstention credit.
+2. Have the independent scorer inspect frozen records. Copy the exact `binding` object from the
+   JSON into an object with exactly three fields: `schema` = `appsec-review/decision-labels/1`,
+   `binding` and `labels` = an array of [independent grade rows](decision-grades.md). Do not
+   use the mechanical column as the answer. `reference` identifies an external audit record;
+   the exporter does not fetch or verify that record. A retrospective audit is not a blind trial.
+3. Export with the labels to another new directory. The binding includes the run, review attempt,
+   repository, revision, target snapshot, accepted manifest and scope, build dispatch, ledger head,
+   claim projection, review configuration, final report, key version and digest, scorer schema and
+   grading policy. Dispatch, scope and report use canonical JSON (including LF); the projection
+   uses the exact bytes pinned by the ledger receipt. The key uses compact JSON without LF.
+   `labels_sha256` covers the supplied file bytes. A binding mismatch rejects the whole label set.
+   A dispatch fingerprint identifies the recorded build selection, not proof that a build succeeded
+   or that a reviewer received its results. The review configuration hash is not the full run hash.
+
+`decisions.items` keeps the mechanical bucket alongside the independent grade. It links the
+selected claim's terminal state and original proposal lane to its package, adjudication,
+verification, missing predicates and withholding reasons, if recorded. The lead, hunt and
+shared columns refer only to explicit submissions for the operator-linked claim.
+`unknown` means origin records are insufficient; `no_link`
+means no claim was linked. Neither file association nor the claim's final package proves an
+assignment. `hunt_scope` reports recorded unit coverage and scanner blinding independently
+of these item counts. Each unit counts once even when it has multiple gap reasons. Without
+the sealed accounting publication, `artifact_present` is false and counts are unknown; no
+assignment is inferred from package metadata. Scope is not a second set of planted positives.
+The separate independent review club is not merged into hunt credit.
+
+`publication_coverage` counts unique published claims linked by the auditor and lists the
+unlinked IDs. Several questions can refer to the same claim. Unlinked findings are ungraded:
+zero unsupported positives on keyed items does **not** establish zero false positives overall.
+
+`requests` reports [team obligations](job_inference_security_review.md#reading-request-outcomes) separately from
+item counts. Inspect `reader_gaps` before interpreting a missing match. `review_resources`
+counts observed dispatches for the accepted inference attempt, including failures. Undispatched
+calls and replays are counted separately and cost no reported tokens. Wall seconds come from
+the attempt status, not a sum of overlapping calls. Known provider input and output tokens are
+a lower bound when usage is partial. No known count means `null`. Tokens per correct disposition
+divide the measured attempt total by grounded positive, grounded negative and justified abstention
+labels together, **not** a per-claim cost. The ratio is unknown for partial labels, missing usage,
+receipt sequence gaps, no measured calls or a zero denominator. Even continuous sequences cannot
+rule out a completely absent execution or a missing tail. These are not prices.
+
+### Paired decision comparison
+
+Use **two completed runs** and two [version 2 label files](decision-grades.md). First export
+each unlabelled arm separately and copy its own binding. To record decision boundaries without
+a comparison, use `pairing: null`. `traces` in the result reconciles every keyed item once per
+class. An unknown step before a documented negative leaves the initial loss unlocated. A
+documented negative is not necessarily an error. Read the opportunity and publication judgments
+alongside the outcome. The older mechanical loss funnel below is a different measure.
+
+For a paired study, use the following `pairing` shape in each label file. Replace every
+placeholder with the lowercase SHA-256 of the corresponding **frozen operator record bytes**.
+Use `candidate` instead of `baseline` in the second file. Cluster keys are the complete set of
+item IDs, including ungraded items. Assign the same cluster to every item sharing an opening
+and answer or a linked claim in either arm. Use a stable ID for singleton responses too.
+Cluster IDs start with an ASCII letter or digit and continue with ASCII letters, digits,
+`_`, `.` or `-`. They are compared in full within the 64 MiB per-label-file read bound.
+
+```json
+{
+  "arm": "baseline",
+  "protocol_sha256": "<predeclared comparison and change under study>",
+  "questions_sha256": "<ordered question set>",
+  "model_sha256": "<model and reasoning settings per role>",
+  "permitted_evidence_sha256": "<evidence inventory and grants>",
+  "read_budget_sha256": "<read, turn and time limits>",
+  "held_out": true,
+  "independent": true,
+  "clusters": {"A": "response-1", "B": "response-1", "C": "response-2"}
+}
+```
+
+`independent` attests to independent assessment, review and grading; `held_out` means the
+questions were reserved before tuning. Use this mode only when those statements are true.
+Do not reconstruct a held-out study from a retrospective audit. If study records or grouping
+are unknown, use separate single-run exports. Neither mode executes an experiment.
+
+```sh
+.venv/bin/python scripts/smoke-score.py \
+  --run runs/<candidate> --answer-key /private/answer-key.json \
+  --decision-labels /private/candidate.json \
+  --decision-baseline runs/<baseline> --baseline-labels /private/baseline.json \
+  --decision-quality /private/measurements/paired
+```
+
+The reader rebuilds both summaries from accepted publications. It rejects the same run twice,
+different repository, revision, target snapshot, **entire canonical build dispatch**, key,
+policy, scorer, population, controls or cluster assignment. Even a run-specific difference
+in dispatch metadata prevents pairing; use separate exports rather than editing a binding.
+If all observed provider dispatches have served identities and no sequence gap, the reader
+also compares the distinct provider/model sets, not their names in a prompt. A disagreement
+rejects the pair. Missing identity coverage is **unknown**. A matching set does not establish
+identical routing by role, and matching control hashes do not validate the attestations.
+Check the frozen review configuration hashes and stage receipts before interpreting changes.
+
+The top level describes the candidate. `comparison` contains both outcomes and audit links
+per item, the baseline's binding and label hash, and counts by class and cluster. A **gain**
+enters the correct-disposition set and a **loss** leaves it. A grounded positive turning into
+a justified abstention is `changed_correct`, **not** a detection gain. `changed_other` keeps
+changes among the remaining graded outcomes visible. An omitted grade in either arm is
+`unpaired`; `missing_final` is an explicit grade and stays in the paired denominator. Read
+the counts for unsupported findings, unsupported clearances and missing finals separately.
+`entered` and `left` count paired items moving into and out of each outcome, even when the
+two totals are identical. Entering an unsupported outcome is adverse, not a gain.
+The comparison is descriptive: no significance test, equal-cost assumption or automatic winner.
+Inspect each arm's unlinked publications, reader gaps, requests and scope. Resource changes
+are candidate minus baseline over **whole accepted attempts**, not just the paired questions.
+Unavailable totals and missing or reversed wall-time intervals stay unknown rather than
+looking like savings.
 
 ## The loss funnel
 

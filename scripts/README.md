@@ -92,6 +92,15 @@ prints the per-axis trend from another scored run. It changes nothing else
 ([test targets](../docs/operations/test-targets.md#scoring-a-smoke-run-t-5019),
 [smoke scorecard](../docs/operations/smoke-scorecard.md)).
 
+For [decision quality](../docs/operations/smoke-scorecard.md#decision-quality), add
+`--decision-quality <new-directory>` to a keyed invocation, optionally with
+`--decision-labels <operator-json>`. This **replaces** the normal write/render action:
+only the external directory receives `decision-quality.json` and `decision-quality.md`.
+For a [matched comparison](../docs/operations/smoke-scorecard.md#paired-decision-comparison)
+add `--decision-baseline <completed-run> --baseline-labels <baseline-json>` and use `/2`
+labels for both runs. This is not the legacy `--compare` trend. No PDF, historical score
+rewrite, inference call or target access is involved.
+
 `scripts/cell-outcomes.py --run runs/<run-id> [--attempt attempt_0001] [--write]` reports where an inference
 review run spent its cells: per role, attempt outcomes and the reasons attempts ended, retrieval tool errors,
 token and turn counts; per package, attempts and successes; and model-call wall time by outcome and failure

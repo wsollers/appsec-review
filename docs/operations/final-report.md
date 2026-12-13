@@ -414,8 +414,10 @@ inputs). The container rendering, receipt and dossier binding live in
 
 It contains, in plain language:
 
-- a compact scope/summary with confirmed, backlog and withheld counts and finding IDs pointing to
-  details. Ordinary headings replace the cover, slogans, readiness banner and remediation roadmap.
+- a compact summary of finding packages (confirmed and publishable, backlog, withheld) with IDs
+  pointing to finding details. Separate claim counts show insufficient evidence and explicit
+  negative decisions in the reviewed scope. These are selected outcomes, not package totals.
+  Ordinary headings replace the cover, slogans, readiness banner and remediation roadmap.
   No owners, deadlines or release recommendations are invented;
 - review coverage by security dimension: pageable tables of the report-owned domain measurements
   and metric reasons used by JSON/Markdown, described in
@@ -446,7 +448,8 @@ It contains, in plain language:
   reconstructed from aggregate counts.
   A `none_available` section states its reason and that this is a
   limit of the review, never evidence that the target is clean;
-- the verification backlog and withheld packages, listed as unconfirmed or withheld, never as findings;
+- the verification backlog and withheld packages, never promoted to findings. The backlog puts
+  missing evidence and verification records side by side; withholding has its own reason column;
 - limitations grouped as gaps, stages not run and notices, the coverage summary, and which dossiers
   were available; and references with the provenance hashes (gate handoff, gate document, review
   handoff, configuration, ledger head, policy) and the dossier and renderer references.
@@ -479,6 +482,18 @@ is described as confirmed **but not independently verified**, not silently recla
 An absent flag is unknown. Normal R5 adjudication still requires independence for confirmation;
 the conditional renderer fixture is not proof of a normally accepted contradictory ledger.
 See [the report's qualification boundary](job_final_report_publication.md#report).
+
+**Reading the decision limits.** The executive document shows what the accepted records say,
+not a new explanation of why the review reached a state:
+
+| Record | How to read it |
+| --- | --- |
+| Confirmed finding | The detailed decision basis comes from the bound dossier. An unavailable basis is labelled, not reconstructed. A judge's opinion is advisory. |
+| Supported claim | `missing_predicates` names requirements not established by the evidence. “None listed” means an empty list, not proof of completeness. An absent list is unknown. |
+| Verification | A null `verification_review_id` with `independence.independent = false` means no independent decision is recorded. A linked review can be nonindependent; even a linked independent review does not by itself confirm a claim. Missing fields remain unknown. |
+| Withheld package | Only `withheld_reasons` explains withholding. A confirmed package can be withheld without being refuted. |
+| Claim counts | Only the recorded `claims_by_state` counts for `contradicted`, `not_reachable` and `not_exploitable_in_observed_configuration` describe explicit negatives. Zero stays zero; a missing count is N/A. These totals do not clear a site, another configuration or the whole application. |
+| Coverage | A `not_run` limitation means that stage was not assessed. Neither a gap nor insufficient evidence is a negative decision. |
 
 Failure behaviour: `render_pdf = false` writes the LaTeX and a `not_rendered` receipt with the gap
 `final_report_pdf_disabled_by_policy`. A renderer failure (non-zero exit, timeout, OOM, oversized or
@@ -516,7 +531,8 @@ max_pdf_bytes = 16777216    # bound for the LaTeX, the PDF and each retained ren
 ```
 
 The two Markdown bounds change `final-report.md` only; `final-report.json` always carries every
-identifier. The `render_pdf`, `image_*` and byte/timeout settings govern only the executive PDF and are
+identifier. The executive decision labels use the accepted records directly and have no tuning
+switch. The `render_pdf`, `image_*` and byte/timeout settings govern only the executive PDF and are
 hashed into its receipt (`settings_sha256`). Neither job has a Dagster pool of its own: both use the
 default `application` pool.
 
@@ -531,8 +547,9 @@ claimed by a dataset declaration. `tests/unit/job_final_report_publication/test_
 `report.render_pdf` with a container double (rendered, render failure, disabled by policy, a tampered
 or unbound dossier) and the publish re-proof of the LaTeX, receipt and PDF bytes;
 `tests/unit/reporting/test_executive_report.py` checks the executive document's plain-language content,
-its `none_available` framing, that no excerpt reaches it and that it is deterministic. The real
-`tool-report-latex` rendering of `final-report.pdf` is checked only in a review run, not by unit tests.
+backlog qualifications, scoped negatives and unknown counts, `none_available` framing, protection
+of excerpts and determinism. The real `tool-report-latex` rendering of `final-report.pdf` is checked
+only in a review run, not by unit tests.
 `tests/test_completion_publication.py` covers optional capability
 combinations, disabled/manual admission, exact candidate/finding/plan/dossier/chain bindings,
 snapshot-only reporting, tamper rejection and public/protected separation.
