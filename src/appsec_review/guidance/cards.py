@@ -66,6 +66,8 @@ CITATIONS = {
                     "claim IDs, arbitrary hashes or the planner's argument.",
     "owasp_typed_reference": "Copy a complete accepted typed reference, including source_identity and "
                              "locator, from evidence or expansion. A source identity alone is not a citation.",
+    "owasp_work_product": "Report only the current stage's public work product. Intermediate evidence IDs "
+                          "refer to supplied records, not final decision citations.",
     "lead_fact": "Name a supplied lead_id exactly once; tool_fact is null or that lead's supplied "
                  "tool_fact id. Triage is prioritization, not a verified finding.",
     "cited_line": "Each claim cites a supplied excerpt as exactly {path, line} or a supplied deterministic "
@@ -607,6 +609,11 @@ def request_card(request: Any) -> dict[str, Any]:
                 "source_identity_must_be_admitted": True,
                 "locator_must_match_accepted_identity_and_custody": True,
                 "source_lines_must_be_ordered_within_subject_and_configured_cap": True}
+            if stage := task.get("review_stage"):
+                if stage != "elaborate":
+                    operations = []
+                if stage != "conclude":
+                    citation = "owasp_work_product"
         elif request.role == "poc_writer":
             from appsec_review.jobs.job_poc_generation.writer import tool_catalog
             citation = "poc_source_location"

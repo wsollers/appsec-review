@@ -9,7 +9,7 @@ import subprocess
 import time
 from typing import Any, Mapping, Sequence
 
-from appsec_review.config.owasp import OwaspSettings
+from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
 from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ProviderError, failure_category
 from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
@@ -23,6 +23,7 @@ from .batching import REQUEST_RULE, Part, estimate_tokens, plan_parts
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
+from .stages import STAGE_SCHEMA, Stage, StagedReview, obligation_scope, question_view, stage_contract
 from .standards import digest
 
 
@@ -271,8 +272,9 @@ def _strip_unsupported_obligations(
     return {**proposal, "results": normalized_rows}
 
 
-def _guidance(root: Path, run_root: Path, batch: Mapping[str, Any], role: str) -> tuple[dict[str, str], str]:
-    bundle = compose(root, role=role, persona=batch["assignment"]["persona"], task={
+def _guidance(root: Path, run_root: Path, batch: Mapping[str, Any], role: str,
+              flow: ReviewFlow) -> tuple[dict[str, str], str]:
+    bundle = compose(root, role=role, persona=batch["assignment"]["persona"], review_flow=flow, task={
         "task_id": batch["batch_id"], "question": (
             "Independently assess the underlying named obligations and accepted evidence. "
             "No previous worker conclusion is supplied. Return the task's structured turn contract."
@@ -288,16 +290,18 @@ def _guidance(root: Path, run_root: Path, batch: Mapping[str, Any], role: str) -
     return pinned, render_prompt(bundle)
 
 
-def prepare_guidance(root: Path, run_root: Path, batch: Mapping[str, Any]) -> dict[str, dict[str, str]]:
-    return {role: _guidance(root, run_root, batch, role)[0]
+def prepare_guidance(root: Path, run_root: Path, batch: Mapping[str, Any],
+                     flow: ReviewFlow = ReviewFlow.STAGED) -> dict[str, dict[str, str]]:
+    return {role: _guidance(root, run_root, batch, role, flow)[0]
             for role in ("control_assessor", "independent_reviewer")}
 
 
 def _package_guidance(root: Path, run_root: Path, batch: Mapping[str, Any], role: str,
-                      packages: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], str]:
+                      packages: Sequence[Mapping[str, Any]], flow: ReviewFlow = ReviewFlow.STAGED
+                      ) -> tuple[dict[str, str], str]:
     pins = [package.get("guidance_by_role") for package in packages]
     if not any(pin is not None for pin in pins):
-        return _guidance(root, run_root, batch, role)
+        return _guidance(root, run_root, batch, role, flow)
     if any(not isinstance(pin, Mapping) or role not in pin for pin in pins):
         raise ValueError("OWASP packages have incomplete per-role guidance")
     guidance = dict(pins[0][role])
@@ -312,6 +316,8 @@ def _package_guidance(root: Path, run_root: Path, batch: Mapping[str, Any], role
     tasks = [section for section in bundle["sections"] if section["name"] == "task"]
     if bundle["role_id"] != role or len(tasks) != 1 or tasks[0]["id"] != batch["batch_id"]:
         raise ValueError("OWASP pinned guidance belongs to another role or batch")
+    if bundle["identity"].get("review_flow", ReviewFlow.DIRECT.value) != flow:
+        raise ValueError("OWASP pinned guidance belongs to another review flow")
     return guidance, text
 
 
@@ -369,23 +375,17 @@ _CONTRACT = {
 def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, guidance: Mapping[str, str],
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
-             part: int | None, repair_errors: Sequence[str] = ()) -> ReviewModelRequest:
+             part: int | None, repair_errors: Sequence[str] = (), stage: Stage | None = None) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     remaining_queries = max(0, settings.max_queries - queries)
     min_this_turn = min(min_requests, remaining_queries) if remaining_queries > 0 else 0
     max_this_turn = min(max_requests, remaining_queries)
-    expected_supported = {
-        str(pkg["row_id"]): [
-            str(item["obligation_id"])
-            for item in pkg.get("proof_obligations", ())
-            if item.get("supported")
-        ]
-        for pkg in view.get("packages", ())
-        if isinstance(pkg, Mapping) and "row_id" in pkg
-    }
-    task = {"mode": "assessment", **_clean(view),
+    expected_supported = obligation_scope(view)
+    if settings.review_flow is ReviewFlow.STAGED:
+        stage = stage or Stage.CONSIDER
+    task = {"mode": "assessment", **_clean(question_view(view) if stage is Stage.CONSIDER else view),
             "contract": {**_CONTRACT,
                          "expected_supported_obligations": expected_supported,
                          "min_requests_per_turn": min_requests,
@@ -409,8 +409,26 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
                                  "remaining_turns": settings.max_turns - turn,
                                  "final_required": turn + 1 == settings.max_turns
                                  or queries >= settings.max_queries}}
+    schema = TURN_SCHEMA
+    if stage is not None:
+        task["review_stage"] = stage.value
+        if "reading_rule" in task:
+            task["reading_rule"] = ("Use shared evidence, components and row procedures by their supplied IDs. "
+                                    "Only the elaborate stage may plan additional reads.")
+        task["remaining_budget"].update(final_required=stage is Stage.CONCLUDE,
+                                       min_requests_this_turn=min_this_turn if stage is Stage.ELABORATE else 0,
+                                       max_requests_this_turn=max_this_turn if stage is Stage.ELABORATE else 0)
+        if stage is Stage.CONCLUDE:
+            contract = task["contract"]
+            del contract["retrieve"]
+            contract.update(actions=["final"], top_level_rule=(
+                "Return the final shape only. Use complete references from each obligation's assessed evidence. "
+                "Retain its assessed outcome or narrow to cannot_verify."))
+        else:
+            schema = STAGE_SCHEMA
+            task["contract"] = stage_contract(stage, expected_supported, settings)
     return ReviewModelRequest(
-        TURN_SCHEMA, role, str(batch["assignment"]["persona"] or "general"), "owasp",
+        schema, role, str(batch["assignment"]["persona"] or "general"), "owasp",
         guidance["bundle_sha256"], text, task, tuple(transcript),
         str(profile["provider"]), str(profile["model"]), str(profile["reasoning"]),
         int(profile["max_input_tokens"]), int(profile["max_output_tokens"]),
@@ -448,13 +466,15 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     log = PipelineLog(run_root)
     correlation = {"run_id": resolver.scope.run_id, "job_id": "job_owasp_control_assessment",
                    "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id}
-    guidance, text = _package_guidance(repository_root, run_root, batch, role, packages)
+    guidance, text = _package_guidance(repository_root, run_root, batch, role, packages, settings.review_flow)
     budget = int(profile["max_input_tokens"])
 
     def estimate(view: Mapping[str, Any]) -> int:
-        return estimate_tokens(_request(view, batch=batch, role=role, guidance=guidance, text=text,
-                                        profile=profile, settings=settings, transcript=(), queries=0,
-                                        turn=0, retry=0, part=None))
+        # Size staged parts against the evidence-bearing turns, not the much smaller framing question.
+        stages = (Stage.ELABORATE, Stage.CONCLUDE) if settings.review_flow is ReviewFlow.STAGED else (None,)
+        return max(estimate_tokens(_request(view, batch=batch, role=role, guidance=guidance, text=text,
+                                            profile=profile, settings=settings, transcript=(), queries=0,
+                                            turn=0, retry=0, part=None, stage=stage)) for stage in stages)
 
     parts = plan_parts(packages, estimate=estimate, budget=budget, max_supported_obligations=settings.max_obligations_per_part)
     outcomes: list[dict[str, Any]] = []
@@ -504,10 +524,14 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     receipts = [outcome["receipt"] for outcome in outcomes if outcome.get("receipt")]
     value: dict[str, Any] = {
         "status": _merge_status(outcomes) if outcomes else "succeeded", "proposal": proposal,
+        "review_flow": settings.review_flow.value,
         "attempts": [item for outcome in outcomes for item in outcome["attempts"]],
         "guidance": guidance, "retrieval_requests": sum(outcome["retrieval_requests"] for outcome in outcomes),
         "receipt": receipts[0] if len(receipts) == 1 else None, "receipts": receipts,
         "parts": [{"row_ids": list(part.row_ids), "input_tokens_estimated": part.estimate,
+                   **({"stage_products": outcome["stage_products"]} if "stage_products" in outcome else {}),
+                   **({"stage_receipt": outcome["receipt"]} if
+                      settings.review_flow is ReviewFlow.STAGED and outcome.get("receipt") else {}),
                    **_calibration(outcome["attempts"]),
                    "dispatch": part.dispatch, "trimmed": part.view.get("trimmed"), "status": outcome["status"]}
                   for part, outcome in zip(parts, outcomes, strict=True)],
@@ -558,7 +582,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             continue
         consume_named(run_root, _candidate, namespace="owasp-shard")
         cached = json.loads(_candidate.read_text(encoding="utf-8"))
-        if cached.get("key") != key or cached.get("mode") != "assessment":
+        if (cached.get("key") != key or cached.get("mode") != "assessment"
+                or cached.get("review_flow", ReviewFlow.DIRECT.value) != settings.review_flow):
             raise ValueError("OWASP reuse receipt has incompatible mode or identity")
         try:
             validate_final(cached["proposal"], packages, settings)
@@ -578,6 +603,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             return {"status": "reused", "proposal": proposal, "attempts": [],
                     "receipt": _candidate.relative_to(run_root).as_posix(),
                     "retrieval_requests": 0, "reuse_basis": cached["attempts"]}
+    staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
     attempts: list[dict[str, Any]] = []
     # Expansion stays bound to the part's own accepted evidence, including material trimmed from the request.
@@ -603,29 +629,28 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
         for retry in range(policy.attempts):
-            request = _request(current_view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
-                               settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
-                               part=part_tag, repair_errors=repair_errors)
+            def build_request(view: Mapping[str, Any]) -> ReviewModelRequest:
+                return _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
+                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
+                                part=part_tag, repair_errors=repair_errors, stage=staged.stage if staged else None)
+
+            request = build_request(current_view)
             estimate = estimate_tokens(request)
             if estimate > max_tokens and (transcript or repair_errors):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
-                    estimate=lambda candidate: estimate_tokens(_request(
-                        candidate, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
-                        settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
-                        part=part_tag, repair_errors=repair_errors)),
+                    estimate=lambda candidate: estimate_tokens(build_request(candidate)),
                     budget=max_tokens, before=estimate)
                 if trimmed_after <= max_tokens:
                     current_view = trimmed_view
-                    request = _request(current_view, batch=batch, role=role, guidance=guidance, text=text,
-                                       profile=profile, settings=settings, transcript=transcript, queries=queries,
-                                       turn=turn, retry=retry, part=part_tag, repair_errors=repair_errors)
+                    request = build_request(current_view)
                     estimate = trimmed_after
             if estimate > max_tokens:
                 terminal = "input_budget"
                 attempt = {
                     "role": role, "guidance": guidance["bundle_sha256"],
+                    **({"stage": staged.stage.value} if staged else {}),
                     "row_ids": list(part.row_ids), "part": number, "dispatched": False,
                     "requested_provider": profile["provider"], "requested_model": profile["model"],
                     "served_provider": None, "served_model": None,
@@ -646,6 +671,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     "batch_id": batch["batch_id"], "cell_id": request.cell_id})
                 break
             attempt = {"role": role, "guidance": guidance["bundle_sha256"],
+                       **({"stage": staged.stage.value} if staged else {}),
                        "row_ids": list(part.row_ids), "part": number, "dispatched": False,
                        "requested_provider": profile["provider"], "requested_model": profile["model"],
                        "served_provider": None, "served_model": None,
@@ -668,17 +694,29 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 })
                 proposal = result.proposal
                 try:
-                    if not isinstance(proposal, Mapping) or proposal.get("schema") != TURN_SCHEMA:
+                    if not isinstance(proposal, Mapping) or proposal.get("schema") != request.schema:
                         raise ValueError("OWASP model returned a malformed turn")
-                    if proposal.get("action") == "final":
+                    if staged and staged.stage is not Stage.CONCLUDE:
+                        staged.validate(proposal, settings)
+                        if staged.stage is Stage.ELABORATE and proposal["requests"] != []:
+                            remaining = min(max_requests, settings.max_queries - queries)
+                            _validate_retrieval({"schema": TURN_SCHEMA, "action": "retrieve",
+                                                 "requests": proposal["requests"]},
+                                                min_requests=min(min_requests, remaining), max_requests=remaining,
+                                                max_text_chars=settings.max_text_chars)
+                    elif proposal.get("action") == "final":
                         proposal = _strip_unsupported_obligations(proposal, packages)
                         validate_final(proposal, packages, settings)
-                    elif proposal.get("action") == "retrieve":
+                        if staged:
+                            staged.check_conclusion(proposal)
+                    elif not staged and proposal.get("action") == "retrieve":
                         remaining_for_turn = max(0, settings.max_queries - queries)
                         effective_min = min(min_requests, max(1, remaining_for_turn))
                         _validate_retrieval(proposal, min_requests=effective_min, max_requests=max_requests,
                                             max_text_chars=settings.max_text_chars)
                     else:
+                        if staged:
+                            raise ValueError("OWASP conclude requires the final decision contract")
                         raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
                 except ValueError as exc:
                     raise ModelOutputError(str(exc)) from exc
@@ -725,13 +763,25 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             break
         if proposal["action"] == "final":
             safe = _clean(proposal)
+            trace = {}
+            if staged:
+                staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
+                                        "proposal_sha256": digest(safe)})
+                trace = {"stage_products": staged.products}
             publish_named(run_root, receipt, canonical_json({
                 "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
+                "review_flow": settings.review_flow.value, **trace,
                 "proposal": safe, "attempts": attempts,
                 "retrieval_requests": queries,
             }), namespace="owasp-shard", computation={"key": key})
             return {"status": "succeeded", "proposal": safe, "attempts": attempts,
                     "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries}
+        if staged:
+            staged.advance(_clean(proposal))
+            transcript.append(staged.products[-1])
+            if staged.stage is not Stage.GATHER:
+                terminal = "turn_limit"
+                continue
         requests = proposal["requests"]
         responses = []
         for query in requests:
@@ -769,11 +819,17 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details={
                 **retrieval, "duration_ms": max(0, int((time.monotonic() - query_started) * 1000)),
                 "truncated": bool(responses[-1].get("truncated"))})
-        transcript.extend(({"request": _clean(proposal)}, {"evidence": _clean(responses)}))
+        if not staged:
+            transcript.extend(({"request": _clean(proposal)}, {"evidence": _clean(responses)}))
         if terminal in {"retrieval_budget", "execution_deadline"}:
             break
+        if staged:
+            safe_responses = _clean(responses)
+            staged.gather(request.task_input, _clean(requests), safe_responses)
+            transcript.extend((staged.products[-1], {"evidence": safe_responses}))
         terminal = "turn_limit"
-    return {"status": terminal, "proposal": None, "attempts": attempts, "retrieval_requests": queries}
+    return {"status": terminal, "proposal": None, "attempts": attempts, "retrieval_requests": queries,
+            **({"stage_products": staged.products} if staged else {})}
 
 
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
@@ -919,6 +975,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     retrieval_before = dict(retrieval_metrics)
     ready_ids = {package["row_id"] for package in ready}
     empty = {"status": "not_dispatched", "proposal": None, "attempts": []}
+    if (worker_result is not None and worker_result.get("proposal") is not None
+            and worker_result.get("review_flow", ReviewFlow.DIRECT.value) != settings.review_flow):
+        raise ValueError("OWASP verification cannot mix assessor and reviewer flows")
     worker = dict(worker_result) if worker_result is not None else investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
         role="control_assessor", profile=worker_profile, settings=settings, resolver=resolver, infer=infer,
         attempt_id=attempt_id, unit_id=unit_id) if ready else empty

@@ -57,6 +57,7 @@ def context_for(fixture, *, attempt: int = 1, manifest_path=None, retries=0, **o
     settings = deepcopy(dict(config.settings))
     overrides.setdefault("asvs_level", 1)
     overrides.setdefault("max_batch_size", 32)
+    overrides.setdefault("review_flow", "direct")  # ScriptedAssessment speaks the retrieve/final protocol.
     settings.update({"enabled": True, **overrides})
     settings["model"]["retries"] = retries
     settings["models"][settings["reviewer_profile"]]["retries"] = retries

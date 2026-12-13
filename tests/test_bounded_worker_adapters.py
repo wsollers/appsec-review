@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.config.owasp import AssessmentMode, OwaspSettings
+from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ExecutionContractError, ModelCancelled, ModelOutputError, ProviderError
 from appsec_review.inference.execution import CallContext, Execution
@@ -56,7 +56,8 @@ def _owasp(root, *, role="control_assessor", profile=None):
         "repository_root": ROOT, "run_root": root,
         "batch": {"batch_id": "batch", "assignment": {"persona": "authorization_access_control"}},
         "packages": [], "role": role, "profile": profile or {**MODEL, "retries": 1},
-        "settings": OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 3, 2),
+        "settings": OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 3, 2,
+                                  review_flow=ReviewFlow.DIRECT),
         "resolver": SimpleNamespace(scope=SimpleNamespace(run_id="run"),
                                     metrics={"attempts": 0, "denials": 0, "truncations": 0, "missing": 0}),
         "attempt_id": "attempt", "unit_id": "validation.assessment",

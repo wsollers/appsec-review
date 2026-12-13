@@ -100,6 +100,34 @@ Qualification requires explicit `mode = "qualification"`, both selected model pr
 and `runs/<run-id>/data/inputs/owasp-workbench.json`. File presence never changes modes. It is a
 synthetic integration exercise, visibly qualification-only, with no production-eligible leads.
 
+### Assessment flow
+
+The default `review_flow = "staged"` gives **each role its own** four model turns per
+dispatched part. The assessor's work products, reads and conclusion never seed the
+independent reviewer's context.
+
+| Stage | Public work product |
+|---|---|
+| Consider | One question per row, bound to its supported obligation IDs. |
+| Elaborate | One observable evidence criterion per row and an optional batch of reads. |
+| Gather evidence | The application brings forward supplied evidence and executes only the planned, admitted reads through `EvidenceResolver`. The record lists available evidence IDs by row and read results or gaps. No model call. |
+| Assess | A proposed outcome and short evidence basis or named gap for every supported obligation. A decisive outcome requires evidence IDs gathered for that row. |
+| Conclude | The existing `owasp-assessment-turn/1` final proposal, citing complete references from that obligation's assessment. It may narrow to `cannot_verify`, not promote an unsupported decision. |
+
+Intermediate statements are at most 512 characters (less if `max_text_chars` is lower).
+Only elaboration can request expansion; `[]` uses supplied evidence alone. A nonempty
+batch obeys the configured request, remaining-query and source bounds. Invalid work
+products retry the same stage within the configured retry policy; exhaustion leaves a
+gap, not a conclusion. Inspect `parts[].stage_receipt` on a completed or reused role
+part for the ordered `stage_products` and final proposal; a failed staged dispatch
+retains its completed products on the part. Neither a plan nor an intermediate outcome
+is a verified control result.
+
+For comparison, set `review_flow = "direct"` in the OWASP settings of the base config or
+a selected model profile. This uses the prior retrieve/final loop for **both** roles.
+The resolved run configuration, role guidance and model receipt identity distinguish
+the flows. Both use the same final citation, corroboration and publication checks.
+
 ## Settings
 
 All keys live under `[jobs.job_owasp_control_assessment.settings]` in `appsec-review.toml`.
@@ -115,6 +143,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 |---|---|---|---|
 | `enabled` | true | boolean | Generic job dispatch gate; false explicitly opts out |
 | `mode` | `assessment` | `assessment`, `qualification` | Accepted target assessment or explicit synthetic exercise |
+| `review_flow` | `staged` | `staged`, `direct` | Protocol for both assessment roles; no effect on qualification dispatch |
 | `reviewer_profile` | `reviewer` | configured `models` key | Fresh blinded reviewer model profile |
 | `asvs_level` | 2 | 1, 2, 3 | Upstream ASVS level selection |
 | `masvs_profile` | `L2` | `L1`, `L2` | Local aliases, both selecting all 24 MASVS 2 controls; not upstream levels |
@@ -129,7 +158,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_subjects_per_control` | 8 | 1–32 | Named proof subjects per control |
 | (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Evidence excerpts carried per package; obligations' own records first, the rest through expansion |
 | `max_batches` | 200 | 1–10000 | Admitted validation batches; excluded work remains gaps |
-| `max_turns` | 4 | 1–16 | Turns per bounded investigation |
+| `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
 | `max_queries` | 12 | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |

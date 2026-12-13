@@ -946,7 +946,12 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         job = table(jobs[job_id], field, {"settings"})
         if job_id in PROFILE_MODEL_JOBS:
             settings = table(job["settings"], f"{field}.settings",
-                             {"model", "models", "max_turns"} if job_id == "job_owasp_control_assessment" else {"model"})
+                             {"model", "models", "max_turns", "review_flow"}
+                             if job_id == "job_owasp_control_assessment" else {"model"})
+            if "review_flow" in settings:
+                from .owasp import ReviewFlow
+                ReviewFlow(settings["review_flow"])
+                keys.append(f"{field}.settings.review_flow")
             if "max_turns" in settings:
                 keys += typed({"max_turns": settings["max_turns"]}, f"{field}.settings", {"max_turns": int})
             if "model" in settings:
@@ -1081,8 +1086,9 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
     for job_id, job in profile["jobs"].items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:
-            if "max_turns" in settings:
-                base_table(("jobs", job_id, "settings"))["max_turns"] = settings["max_turns"]
+            for key in ("max_turns", "review_flow"):
+                if key in settings:
+                    base_table(("jobs", job_id, "settings"))[key] = settings[key]
             if "model" in settings:
                 target = base_table(("jobs", job_id, "settings", "model"))
                 if "enabled" in settings["model"] and "enabled" not in target:
@@ -1853,8 +1859,13 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             from .remediation import RemediationValidationSettings
             typed_settings = RemediationValidationSettings.from_mapping(settings)
         elif job_id == "job_owasp_control_assessment":
-            from .owasp import parse_settings as parse_owasp_settings
-            typed_settings = parse_owasp_settings(settings, turn_limits=turn_limits)
+            from .owasp import parse_resolved_settings, parse_settings as parse_owasp_settings
+            if _snapshot is not None and "review_flow" not in _snapshot.document["jobs"][job_id]["settings"]:
+                # Preserve both the run and job configuration hashes of pre-staged runs.
+                typed_settings = parse_resolved_settings(settings, turn_limits=turn_limits)
+            else:
+                typed_settings = parse_owasp_settings(settings, turn_limits=turn_limits)
+                settings["review_flow"] = typed_settings.review_flow.value
         elif job_id == "job_post_build_security_assessment":
             from appsec_review.jobs.job_post_build_security_assessment.assessment import parse_post_build_bounds
             parse_post_build_bounds(settings.get("bounds"))

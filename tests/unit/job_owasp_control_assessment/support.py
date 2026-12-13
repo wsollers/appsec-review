@@ -166,6 +166,7 @@ def context_for(
     base_job_cfg = app_cfg.job("job_owasp_control_assessment")
     settings = deepcopy(dict(base_job_cfg.settings))
     settings["mode"] = mode
+    settings["review_flow"] = "direct"
     if asvs_level is not None:
         settings["asvs_level"] = asvs_level
     if max_batch_size is not None:

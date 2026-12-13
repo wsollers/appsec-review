@@ -2899,6 +2899,7 @@ workers = 8
 [jobs.job_owasp_control_assessment.settings]
 enabled = true
 mode = "assessment"
+review_flow = "staged"
 reviewer_profile = "reviewer"
 max_evidence_per_component = 60
 max_source_lines = 120

@@ -14,6 +14,11 @@ class AssessmentMode(StrEnum):
     ASSESSMENT = "assessment"
 
 
+class ReviewFlow(StrEnum):
+    STAGED = "staged"
+    DIRECT = "direct"
+
+
 @dataclass(frozen=True, slots=True)
 class OwaspSettings:
     enabled: bool
@@ -42,6 +47,7 @@ class OwaspSettings:
     # T-165 source dispositions the loader copies from the inference review (config/first_party.py); the
     # workbench selects subjects only from first_party sources. Empty (the default) keeps every file first-party.
     source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
+    review_flow: ReviewFlow = ReviewFlow.STAGED
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -53,6 +59,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "dynamic_authorized", "model", "models", "standards", "parser_versions",
     }
     optional = {
+        "review_flow": ReviewFlow.STAGED.value,
         "min_requests_per_turn": defaults.min_requests_per_turn,
         "max_requests_per_turn": defaults.max_requests_per_turn,
         "max_text_chars": 8000,
@@ -78,6 +85,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         if type(value[key]) is not bool:
             raise ValueError(f"OWASP {key} must be Boolean")
     mode = AssessmentMode(value["mode"])
+    flow = ReviewFlow(value["review_flow"])
     models = value["models"]
     profile = value["reviewer_profile"]
     if not isinstance(models, Mapping) or not isinstance(profile, str) or profile not in models:
@@ -115,6 +123,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
             raise ValueError(f"OWASP {key} must be between 1 and {maximum}")
     if value["min_requests_per_turn"] > value["max_requests_per_turn"]:
         raise ValueError("OWASP min_requests_per_turn cannot exceed max_requests_per_turn")
+    if value["enabled"] and mode is AssessmentMode.ASSESSMENT and flow is ReviewFlow.STAGED and value["max_turns"] < 4:
+        raise ValueError("staged OWASP assessment requires max_turns >= 4")
     if type(value["asvs_level"]) is not int or value["asvs_level"] not in {1, 2, 3}:
         raise ValueError("OWASP asvs_level must be 1, 2 or 3")
     if value["masvs_profile"] not in {"L1", "L2"}:
@@ -124,4 +134,10 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_batches", "max_turns", "max_queries", "min_requests_per_turn", "max_requests_per_turn",
         "max_text_chars", "max_list_items", "max_citations", "max_hypotheses",
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
-        "max_discovery_files", "max_discovery_bytes", "max_tag_records")}, source_dispositions=dispositions)
+        "max_discovery_files", "max_discovery_bytes", "max_tag_records")}, source_dispositions=dispositions,
+        review_flow=flow)
+
+
+def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
+    """New runs pin the flow during loading. Only an older resolved job lacks it."""
+    return parse_settings({"review_flow": ReviewFlow.DIRECT.value, **value}, turn_limits=turn_limits)

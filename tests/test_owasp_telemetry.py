@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.config.owasp import AssessmentMode, OwaspSettings
+from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.observability import PipelineLog, aggregate_run_metrics
 from appsec_review.observability.model_calls import call_model
@@ -108,7 +108,8 @@ def investigate_fixture(tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     monkeypatch.setattr(assessment, "publish_named", publish)
-    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1)
+    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1,
+                             review_flow=ReviewFlow.DIRECT)
     profile = {"provider": "provider", "model": "model", "reasoning": "high", "retries": 1,
                "timeout_seconds": 10, "max_input_tokens": 10000, "max_output_tokens": 1000}
     resolver = SimpleNamespace(scope=SimpleNamespace(run_id="run"), metrics={

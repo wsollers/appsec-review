@@ -603,6 +603,7 @@
         "tests/unit/job_owasp_control_assessment/test_tag_discovery.py",
         "tests/unit/job_owasp_control_assessment/test_parser_versions.py",
         "tests/unit/job_owasp_control_assessment/test_request_batching.py",
+        "tests/unit/job_owasp_control_assessment/test_staged_review.py",
         "tests/unit/job_owasp_control_assessment/test_contract.py",
         "tests/unit/job_owasp_control_assessment/test_discovery_boundaries.py",
         "tests/unit/job_owasp_control_assessment/test_package_projection.py",

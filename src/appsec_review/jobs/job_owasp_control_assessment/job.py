@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from appsec_review.config.owasp import AssessmentMode, parse_settings
+from appsec_review.config.owasp import AssessmentMode, parse_resolved_settings as parse_settings
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.inference import Infer
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
@@ -550,6 +550,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
         rows = unit.output("applicability.build_matrix")["rows"]
         output = {}
         nondispatch = []
+        settings = parse_settings(unit.job.config.settings)
         # T-5013: half the worker's input budget (4 bytes per token) is shared by the batch's packages' evidence;
         # the obligations' own records come first and the rest stays reachable through expansion.
         input_bytes = int(unit.job.config.settings["model"]["max_input_tokens"]) * 4
@@ -557,10 +558,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
             values = list(build_finding_packages(batch, rows, controls, classifications,
                 loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
                 assessment_mode=loaded["assessment_mode"],
-                max_subjects=parse_settings(unit.job.config.settings).max_subjects_per_control,
-                max_evidence=parse_settings(unit.job.config.settings).max_evidence_per_component,
+                max_subjects=settings.max_subjects_per_control,
+                max_evidence=settings.max_evidence_per_component,
                 max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"])))))
-            guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch)
+            guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
             for value in values:
                 value["guidance"] = guidance["control_assessor"]
                 value["guidance_by_role"] = guidance

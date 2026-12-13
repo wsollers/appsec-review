@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.config.owasp import AssessmentMode, OwaspSettings
+from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow
 from appsec_review.owasp_workbench import evidence
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.scope import Component, SourceFile
@@ -15,7 +15,8 @@ from appsec_review.review.scope import Component, SourceFile
 
 @pytest.fixture
 def settings():
-    return OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 60, 120, 8, 10, 4, 8)
+    return OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 60, 120, 8, 10, 4, 8,
+                         review_flow=ReviewFlow.DIRECT)
 
 
 @pytest.fixture

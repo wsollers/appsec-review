@@ -153,6 +153,7 @@ def test_real_cell_keeps_completed_batches_after_later_malformed_output(accepted
     boundary = accepted({"app.py": SQL})
     evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
     configured = deepcopy(dict(_base_app_config().job("job_owasp_control_assessment").settings))
+    configured["review_flow"] = "direct"
     configured["model"] = {**configured["model"], **PROFILE}
     batches = [{**BATCH, "batch_id": f"batch-{index}"} for index in range(5)]
     packages = {batch["batch_id"]: [assessment_package(evidence, row_id=f"row-{index}")]

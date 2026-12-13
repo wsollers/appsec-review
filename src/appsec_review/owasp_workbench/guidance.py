@@ -4,9 +4,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from appsec_review.config.owasp import ReviewFlow
 from appsec_review.guidance import compose as shared
 from appsec_review.guidance.fragments import load_tool_names, validate_procedure_text
 from appsec_review.guidance.skills import load_runtime_skill
+from .stages import STAGE_SCHEMA
 
 
 ROLES = {
@@ -59,7 +61,7 @@ def assign(registry: Mapping[str, Any], *, role: str, domain: str | None) -> dic
 
 
 def compose(repository_root: Path, *, role: str, persona: str | None,
-            task: Mapping[str, Any]) -> dict[str, Any]:
+            task: Mapping[str, Any], review_flow: ReviewFlow = ReviewFlow.DIRECT) -> dict[str, Any]:
     registry = load_registry(repository_root)
     if role not in ROLES or (persona is not None and persona not in PERSONAS):
         raise ValueError("guidance composition uses an unknown role or persona")
@@ -88,14 +90,21 @@ def compose(repository_root: Path, *, role: str, persona: str | None,
         sections.append({"name": "persona", **specialist,
                          "source_sha256": shared.text_sha256(specialist["text"]),
                          "fragment_sha256": specialist["source_sha256"]})
+    final_schema = "appsec-review/owasp-assessment-turn/1"
+    staged = review_flow is ReviewFlow.STAGED
     sections.extend([
-        {"name": "task", "id": task["task_id"], "text": task["question"], "input": dict(task),
-         "response_schema": "appsec-review/owasp-assessment-turn/1",
+        {"name": "task", "id": task["task_id"], "text": task["question"] + (
+            " Follow the application's current stage: consider, elaborate, gather evidence, assess, conclude. "
+            "Supply only the requested public work product. The application gathers the planned evidence. "
+            "Intermediate observations are not findings; only the conclusion uses the final turn contract."
+            if staged else ""), "input": dict(task),
+         "response_schema": {"intermediate": STAGE_SCHEMA, "conclude": final_schema} if staged else final_schema,
          "citation_contract": "owasp_typed_reference"},
         {"name": "procedures", "items": procedures},
     ])
     return shared.compose_selected_bundle(repository_root, job="job_owasp_control_assessment",
-                                          role=role, sections=sections)
+                                          role=role, sections=sections, identity={"review_flow": review_flow.value}
+                                          if staged else None)
 
 
 def pin_bundle(run_root: Path, bundle: Mapping[str, Any]) -> dict[str, str]:

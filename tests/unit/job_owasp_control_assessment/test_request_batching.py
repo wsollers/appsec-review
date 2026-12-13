@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.config.owasp import AssessmentMode, OwaspSettings, parse_settings
+from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow, parse_settings
 from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.batching import REQUEST_RULE, assemble, estimate_tokens, plan_parts
@@ -77,7 +77,8 @@ def test_host_budgets_plan_the_same_rendered_twelve_rows_over_sixty_subjects():
             request = assessment._request(
                 view, batch={"batch_id": "batch", "assignment": {"persona": "general"}},
                 role="control_assessor", guidance={"bundle_sha256": "a" * 64}, text="guidance",
-                profile=profile, settings=settings, transcript=(), queries=0, turn=0, retry=0, part=None)
+                profile=profile, settings=settings, transcript=(), queries=0, turn=0, retry=0, part=None,
+                stage=assessment.Stage.ELABORATE)
             return estimate_tokens(request)
 
         parts = plan_parts(packages, estimate=estimate, budget=profile["max_input_tokens"])
@@ -163,7 +164,8 @@ def test_investigate_dispatches_each_part_and_reports_rows(tmp_path, monkeypatch
         path.write_bytes(content)
     monkeypatch.setattr(assessment, "publish_named", publish)
     packages = [package(number, context_records=4) for number in range(4)]
-    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1)
+    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1,
+                             review_flow=ReviewFlow.DIRECT)
     resolver = SimpleNamespace(scope=SimpleNamespace(run_id="run"),
                                metrics={"attempts": 0, "denials": 0, "truncations": 0, "missing": 0})
     args = dict(repository_root=tmp_path, run_root=tmp_path, batch={"batch_id": "batch", "assignment": {
@@ -205,7 +207,8 @@ def test_investigate_dispatches_each_part_and_reports_rows(tmp_path, monkeypatch
 
 def test_investigate_names_estimate_and_limit_when_a_row_cannot_fit(tmp_path, monkeypatch):
     monkeypatch.setattr(assessment, "_guidance", lambda *args: ({"bundle_sha256": "a" * 64}, "guidance"))
-    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1)
+    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1,
+                             review_flow=ReviewFlow.DIRECT)
     resolver = SimpleNamespace(scope=SimpleNamespace(run_id="run"),
                                metrics={"attempts": 0, "denials": 0, "truncations": 0, "missing": 0})
     calls = []
@@ -281,7 +284,8 @@ def test_single_package_splits_across_obligations_preserving_excerpts_and_merges
     row["proof_obligations"] = obligations
     row["expansion_identities"] = [rec["reference"]["source_identity"] for rec in evidence_records]
 
-    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 60, 120, 8, 10, 4, 8)
+    settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 60, 120, 8, 10, 4, 8,
+                             review_flow=ReviewFlow.DIRECT)
     base_profile = {"provider": "p", "model": "m", "reasoning": "high", "retries": 0, "timeout_seconds": 10,
                     "max_input_tokens": 100000, "max_output_tokens": 2000}
 
