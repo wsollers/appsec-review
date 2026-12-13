@@ -20,6 +20,22 @@ _OUTCOMES = (
     "not_assessed",
     "missing_final",
 )
+_TRACE_FIELDS = frozenset(
+    {"id", "fact_reference", "reviewer_opportunity", "publication_justified", "boundaries"}
+)
+_BOUNDARIES = (
+    "eligible",
+    "assigned",
+    "evidence_existed",
+    "permitted",
+    "offered_or_requested",
+    "delivered",
+    "interpreted",
+    "cited",
+    "independently_reviewed",
+    "final_recorded",
+    "semantic_match",
+)
 
 
 def _identifier(value: object, name: str) -> str:
@@ -132,3 +148,76 @@ def grade_decisions(
             }
         )
     return {"items": graded, "counts": counts, "by_class": by_class}
+
+
+def _judgment(source: Mapping[str, Any], name: str, item_id: str) -> dict[str, str | None]:
+    if name not in source:
+        return {"status": "UNKNOWN", "reference": None}
+    value = source[name]
+    if not isinstance(value, Mapping) or value.keys() != {"status", "reference"}:
+        raise ValueError(f"{item_id}: {name} requires exactly status and reference")
+    if value["status"] not in ("YES", "NO", "UNKNOWN", "NOT_APPLICABLE"):
+        raise ValueError(f"{item_id}: invalid {name} status")
+    if not isinstance(value["reference"], str) or not _REFERENCE.fullmatch(value["reference"]):
+        raise ValueError(f"{item_id}: invalid {name} audit reference")
+    return {"status": value["status"], "reference": value["reference"]}
+
+
+def _first_break(boundaries: Mapping[str, Mapping[str, str | None]]) -> str:
+    result = "not_applicable"
+    for name in _BOUNDARIES:
+        status = boundaries[name]["status"]
+        if status == "UNKNOWN":
+            return "unknown"
+        if status == "NO":
+            return name
+        if status == "YES":
+            result = "none"
+    return result
+
+
+def trace_summary(
+    graded_items: Sequence[Mapping[str, Any]], traces: Sequence[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """Count the first attributable break separately from all documented NOs and item grades."""
+    keyed = _index(graded_items, "graded item")
+    indexed = _index(traces, "trace")
+    if not indexed.keys() <= keyed.keys():
+        raise ValueError("trace id is absent from the graded items")
+
+    buckets = (*_BOUNDARIES, "unknown", "none", "not_applicable")
+    counts = {klass: dict.fromkeys(buckets, 0) for klass in smoke_score.PLANTED_CLASSES}
+    items = []
+    for item_id, item in sorted(keyed.items()):
+        klass = item.get("class")
+        if klass not in smoke_score.PLANTED_CLASSES:
+            raise ValueError(f"{item_id}: unknown item class")
+        trace = indexed.get(item_id, {})
+        if item_id in indexed:
+            if trace.keys() != _TRACE_FIELDS:
+                raise ValueError(f"{item_id}: invalid trace fields")
+            fact = trace["fact_reference"]
+            if not isinstance(fact, str) or not _REFERENCE.fullmatch(fact):
+                raise ValueError(f"{item_id}: invalid fact_reference")
+
+        supplied = trace.get("boundaries", {})
+        if not isinstance(supplied, Mapping) or any(name not in _BOUNDARIES for name in supplied):
+            raise ValueError(f"{item_id}: invalid trace boundaries")
+        boundaries = {name: _judgment(supplied, name, item_id) for name in _BOUNDARIES}
+        first_break = _first_break(boundaries)
+        negatives = [name for name, row in boundaries.items() if row["status"] == "NO"]
+        counts[klass][first_break] += 1
+        items.append(
+            {
+                "id": item_id,
+                "class": klass,
+                "fact_reference": trace.get("fact_reference"),
+                "reviewer_opportunity": _judgment(trace, "reviewer_opportunity", item_id),
+                "publication_justified": _judgment(trace, "publication_justified", item_id),
+                "boundaries": boundaries,
+                "first_break": first_break,
+                "first_evidenced_no": negatives[0] if negatives else None,
+                "later_no": negatives[1:],
+            }
+        )
+    return {"items": items, "counts": counts}

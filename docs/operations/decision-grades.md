@@ -84,3 +84,60 @@ unlinked. A mechanical hit without a label still counts as `unlabelled`.
 `counts` maps each outcome to an item count, including zeroes. `by_class` gives the same counts
 separately for each of the five key classes. Two keyed questions sharing one answer count as two
 items, not two independent findings. Do not treat a change in grading as a change in review quality.
+
+## Decision traces
+
+The `appsec-review/decision-labels/1` envelope still takes exactly `schema`, `binding` and
+`labels`. Use `appsec-review/decision-labels/2` to include independent observations about
+where a decision stopped. It requires two more fields: `traces` (an array, possibly empty)
+and `pairing` (a comparison declaration, or `null` for a single export). Neither changes a grade.
+
+In this example, replace the abbreviated `{}` binding with the **entire** `binding` object from
+the [unlabelled export](smoke-scorecard.md#decision-quality). The auditor recorded a trace for
+item A but did not supply a decision label.
+
+```json
+{
+  "schema": "appsec-review/decision-labels/2",
+  "binding": {},
+  "labels": [],
+  "traces": [{
+    "id": "A",
+    "fact_reference": "audit:7#fact-A",
+    "reviewer_opportunity": {"status": "UNKNOWN", "reference": "audit:7#opportunity-A"},
+    "publication_justified": {"status": "NOT_APPLICABLE", "reference": "audit:7#publication-A"},
+    "boundaries": {
+      "eligible": {"status": "YES", "reference": "audit:7#eligibility-A"},
+      "delivered": {"status": "NO", "reference": "audit:7#delivery-A"},
+      "cited": {"status": "NO", "reference": "audit:7#citation-A"}
+    }
+  }],
+  "pairing": null
+}
+```
+
+Each supplied trace must have exactly the five fields shown and a unique keyed ID.
+`fact_reference` points to the external record of the benchmark fact. `reviewer_opportunity`
+and `publication_justified` record separate judgments, not steps in the sequence. These and
+each supplied boundary require exactly `status` (`YES`, `NO`, `UNKNOWN` or `NOT_APPLICABLE`)
+and `reference`. All supplied references, including the fact reference, use the
+[audit token syntax](#label-rows). The summary checks syntax only; it does not verify the
+underlying records or infer fault.
+
+`trace_summary(graded_items, traces)` returns `items` sorted by ID and `counts` by item class
+and `first_break`. Each item counts once. A missing trace or omitted boundary gives `UNKNOWN`
+with a `null` reference in the output; a missing trace also has a `null` fact reference.
+The boundary order, independent of JSON field order, is:
+
+1. `eligible`, `assigned`, `evidence_existed`, `permitted`
+2. `offered_or_requested`, `delivered`, `interpreted`, `cited`
+3. `independently_reviewed`, `final_recorded`, `semantic_match`
+
+`first_break` names the first `NO` only if every earlier step is `YES` or `NOT_APPLICABLE`.
+An earlier `UNKNOWN`, or any `UNKNOWN` with no `NO`, gives `unknown`. Later missing steps
+do not erase an established break. If all applicable steps are `YES`, the bucket is `none`;
+if all eleven are explicitly `NOT_APPLICABLE`, it is `not_applicable`.
+
+For A, the omitted `assigned` step prevents attribution: `first_break` is `unknown`,
+`first_evidenced_no` is `delivered` and `later_no` is `["cited"]`. Without any `NO` the last
+two fields are `null` and `[]`. A remains `unlabelled` regardless of those observations.
