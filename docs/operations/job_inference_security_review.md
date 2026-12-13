@@ -1569,3 +1569,25 @@ omissions on returned syntax rows. Durations and cache warmth do not identify ev
 Verifier attempts distinguish resolved evidence citations from gap citations (`X*`) and
 record whether a declared conclusion was downgraded to `insufficient_evidence`. Gap citations
 describe missing support, never positive evidence. The verifier result schema is unchanged.
+
+### Reading request outcomes
+
+The offline [decision quality summary](smoke-scorecard.md#decision-quality) counts recorded
+requests separately for `lead` and `hunt`. `original_requests` counts distinct submissions;
+`obligations` counts their canonical questions. `coalesced_repeats` is the difference. The
+`outcomes` and `reasons` histograms count each obligation once, not once per cell or round.
+A separately superseded obligation still counts. Delivery does not establish satisfaction;
+an answered question can support **or contradict** a claim.
+
+The reader uses the accepted `default/current` publication. It reconstructs the two streams
+from the sealed merged claim ledger, checking its receipt, each lane's digest and the event
+chains. It never opens working ledger shards. Only sealed, hash-pinned lane documents can
+supply additional obligation or warrant records. `warrant_outcomes` counts recorded warrant
+results per relation, not questions or findings; `null` means unavailable, not zero. No warrant
+is evaluated here and the reader adds no job setting.
+
+Check `available`, `partial` and `gaps` before comparing lanes. A verified empty stream has
+zero recorded requests. An absent lane is omitted with a gap; requests lacking canonical
+bindings retain their submission count but have unknown (`null`) obligation metrics.
+Sealed obligation records alone give partial coverage when the merged ledger is unavailable.
+Inconsistent bindings stop the summary. These counts say nothing about unrecorded work.
