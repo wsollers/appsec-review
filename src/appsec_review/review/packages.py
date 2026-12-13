@@ -545,16 +545,271 @@ def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> lis
     return urgent + exploratory[:settings.exploration_reserve]
 
 
+MAX_CONTROL_ASSESSMENT_TIER = 4
+_OBLIGATION_SPEC_KEYS = (
+    "obligation_id", "rule_version", "control_identity", "component_id", "subject_id", "subject_scope",
+    "scope", "invariant", "supported", "material", "evidence_mode", "required_categories",
+    "required_outcome", "omitted_subject_count",
+)
+
+
+def _clip_control_text(value: Any, limit: int) -> str:
+    text = str(value)
+    return text if len(text) <= limit else text[:max(0, limit - 3)] + "..."
+
+
+def _dedupe_control_strings(items: Iterable[Any], *, max_items: int, max_chars: int) -> tuple[list[str], int]:
+    seen: set[str] = set()
+    kept: list[str] = []
+    omitted = 0
+    for raw in items:
+        clipped = _clip_control_text(raw, max_chars)
+        if clipped in seen:
+            continue
+        seen.add(clipped)
+        if len(kept) < max_items:
+            kept.append(clipped)
+        else:
+            omitted += 1
+    return kept, omitted
+
+
+def _compact_obligation_spec(spec: Any, *, max_chars: int = 320) -> dict[str, Any]:
+    if not isinstance(spec, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for key in _OBLIGATION_SPEC_KEYS:
+        if key not in spec:
+            continue
+        val = spec[key]
+        out[key] = _clip_control_text(val, max_chars) if key in {"scope", "invariant"} and isinstance(val, str) else val
+    return out
+
+
+def _compact_citation_item(item: Any, *, drop_excerpt: bool) -> Any:
+    if not isinstance(item, Mapping):
+        return item
+    copied = dict(item)
+    if drop_excerpt and isinstance(copied.get("locator"), Mapping) and "excerpt" in copied["locator"]:
+        copied["locator"] = {k: v for k, v in copied["locator"].items() if k != "excerpt"}
+    return copied
+
+
+def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict[str, Any]:
+    """Deterministically compact an oversized OWASP ``control_assessment`` to fit byte budgets.
+
+    ``tier <= 0`` returns a shallow copy untouched so within-budget packages and views stay lossless.
+    Higher tiers shed static obligation template bloat and redundant validator receipts first (tier 1),
+    non-adverse uncited sibling obligations second (tier 2), excess inline citation excerpts third
+    (tier 3), and fall back to a minimal schema-valid authority-pinned envelope last (tier 4).
+    """
+    if tier <= 0:
+        return dict(assessment)
+
+    if tier >= MAX_CONTROL_ASSESSMENT_TIER:
+        up = assessment.get("accepted_upstream_manifest") or {}
+        wb = assessment.get("workbench_reference") or {}
+        resolved_ev = [
+            _compact_citation_item(ev, drop_excerpt=True)
+            for ev in (assessment.get("evidence") or ())
+            if isinstance(ev, Mapping) and ev.get("resolved")
+        ][:2]
+        obs_min: list[dict[str, Any]] = []
+        for obs in (assessment.get("observations") or ())[:1]:
+            if isinstance(obs, Mapping):
+                entry: dict[str, Any] = {}
+                for k in ("observation_id", "obligation_id", "kind", "severity"):
+                    if k in obs:
+                        entry[k] = obs[k]
+                if "mechanism" in obs and obs["mechanism"] is not None:
+                    entry["mechanism"] = _clip_control_text(obs["mechanism"], 200)
+                obs_min.append(entry)
+        gaps_min, _ = _dedupe_control_strings(assessment.get("gaps") or (), max_items=1, max_chars=200)
+        minimal: dict[str, Any] = {
+            "assessment_mode": assessment["assessment_mode"],
+            "control_status": assessment["control_status"],
+            "verification_status": assessment["verification_status"],
+            "lead_eligible": bool(assessment["lead_eligible"]),
+            "provisional": True,
+            "evidence": resolved_ev,
+            "obligations": [],
+            "observations": obs_min,
+            "disagreements": [],
+            "limitations": [
+                f"control_assessment compacted at tier={tier} for byte budget; full row pinned by workbench_reference"
+            ],
+            "gaps": gaps_min,
+            "accepted_upstream_manifest": {"path": up["path"], "sha256": up["sha256"]},
+            "workbench_reference": dict(wb),
+        }
+        for key in (
+            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap",
+            "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
+            "rule_cwe", "interpretation",
+        ):
+            if key in assessment:
+                minimal[key] = assessment[key]
+        if "message" in assessment and assessment["message"] is not None:
+            minimal["message"] = _clip_control_text(assessment["message"], 240)
+        return minimal
+
+    rationale_cap = 600 if tier == 1 else (480 if tier == 2 else 280)
+    list_items_cap = 4 if tier <= 2 else 2
+    list_chars_cap = 240 if tier == 1 else (200 if tier == 2 else 180)
+    cite_cap = None if tier < 3 else 2
+    drop_excerpt = tier >= 3
+
+    cited_ob_ids = {
+        str(item.get("obligation_id"))
+        for group in (assessment.get("observations") or (), assessment.get("disagreements") or ())
+        for item in group
+        if isinstance(item, Mapping) and item.get("obligation_id")
+    }
+
+    compacted_obs_list: list[dict[str, Any]] = []
+    raw_obligations = list(assessment.get("obligations") or ())
+    for ob in raw_obligations:
+        if not isinstance(ob, Mapping):
+            continue
+        spec = _compact_obligation_spec(ob.get("obligation"), max_chars=list_chars_cap)
+        ob_id = str(spec.get("obligation_id") or "")
+        adverse = (
+            ob.get("final_outcome") == "not_satisfied"
+            or ob.get("outcome") == "not_satisfied"
+            or ob.get("disposition") == "dissent"
+            or ob.get("verification_status") == "dissent"
+            or (ob_id and ob_id in cited_ob_ids)
+        )
+        if tier >= 2 and not adverse:
+            continue
+        ob_rat_cap = rationale_cap if adverse else min(rationale_cap, 240)
+        ob_items_cap = list_items_cap if adverse else 1
+        ob_chars_cap = list_chars_cap if adverse else 160
+        ob_copy = dict(ob)
+        ob_copy["obligation"] = spec
+        if "citation_checks" in ob_copy:
+            ob_copy["citation_checks"] = []
+        if isinstance(ob_copy.get("rationale"), str):
+            ob_copy["rationale"] = _clip_control_text(ob_copy["rationale"], ob_rat_cap)
+        for lkey in ("limitations", "gaps", "assumptions", "evidence_requests", "hypotheses"):
+            if isinstance(ob_copy.get(lkey), list):
+                ob_copy[lkey], _ = _dedupe_control_strings(
+                    ob_copy[lkey], max_items=ob_items_cap, max_chars=ob_chars_cap
+                )
+        for ckey in ("supporting", "contradictory"):
+            if isinstance(ob_copy.get(ckey), list):
+                citems = ob_copy[ckey][:cite_cap] if cite_cap is not None else ob_copy[ckey]
+                ob_copy[ckey] = [_compact_citation_item(c, drop_excerpt=drop_excerpt or not adverse) for c in citems]
+        ind = ob_copy.get("independent_assessment")
+        if isinstance(ind, Mapping):
+            if adverse:
+                ind_copy = dict(ind)
+                ind_copy["obligation"] = {"obligation_id": ob_id} if ob_id else {}
+                if "citation_checks" in ind_copy:
+                    ind_copy["citation_checks"] = []
+                if isinstance(ind_copy.get("rationale"), str):
+                    ind_copy["rationale"] = _clip_control_text(ind_copy["rationale"], rationale_cap)
+                for lkey in ("limitations", "gaps", "assumptions", "evidence_requests", "hypotheses"):
+                    if isinstance(ind_copy.get(lkey), list):
+                        ind_copy[lkey], _ = _dedupe_control_strings(
+                            ind_copy[lkey], max_items=list_items_cap, max_chars=list_chars_cap
+                        )
+                for ckey in ("supporting", "contradictory"):
+                    if isinstance(ind_copy.get(ckey), list):
+                        citems = ind_copy[ckey][:cite_cap] if cite_cap is not None else ind_copy[ckey]
+                        ind_copy[ckey] = [_compact_citation_item(c, drop_excerpt=drop_excerpt) for c in citems]
+            else:
+                ind_copy = {"obligation": {"obligation_id": ob_id} if ob_id else {}}
+                for ikey in ("outcome", "final_outcome", "disposition", "role"):
+                    if ikey in ind:
+                        ind_copy[ikey] = ind[ikey]
+                if isinstance(ind.get("rationale"), str):
+                    ind_copy["rationale"] = _clip_control_text(ind["rationale"], 200)
+            ob_copy["independent_assessment"] = ind_copy
+        compacted_obs_list.append(ob_copy)
+
+    if tier >= 2 and not compacted_obs_list and raw_obligations:
+        first_ob = raw_obligations[0]
+        if isinstance(first_ob, Mapping):
+            fallback = dict(first_ob)
+            fallback["obligation"] = _compact_obligation_spec(first_ob.get("obligation"), max_chars=list_chars_cap)
+            fallback["citation_checks"] = []
+            if isinstance(fallback.get("independent_assessment"), Mapping):
+                fallback["independent_assessment"] = {
+                    k: v for k, v in fallback["independent_assessment"].items() if k not in {"obligation", "citation_checks"}
+                }
+            compacted_obs_list.append(fallback)
+
+    if tier >= 3:
+        compacted_obs_list = compacted_obs_list[:3]
+
+    out = dict(assessment)
+    out["obligations"] = compacted_obs_list
+
+    lim_cap = 12 if tier == 1 else (6 if tier == 2 else 3)
+    lims, omitted_lims = _dedupe_control_strings(
+        assessment.get("limitations") or (), max_items=lim_cap, max_chars=list_chars_cap
+    )
+    omitted_obs_count = max(0, len(raw_obligations) - len(compacted_obs_list))
+    if omitted_lims or omitted_obs_count:
+        lims.append(
+            f"compacted at tier={tier} ({omitted_obs_count} non-adverse obligations and "
+            f"{omitted_lims} duplicate/excess limitations omitted; see workbench_reference)"
+        )
+    out["limitations"] = lims
+
+    gap_cap = 8 if tier == 1 else (6 if tier == 2 else 3)
+    gaps, omitted_gaps = _dedupe_control_strings(
+        assessment.get("gaps") or (), max_items=gap_cap, max_chars=list_chars_cap
+    )
+    if omitted_gaps:
+        gaps.append(f"... ({omitted_gaps} additional gap entries omitted for byte budget)")
+    out["gaps"] = gaps
+
+    if tier >= 3:
+        obs_out: list[dict[str, Any]] = []
+        for item in (assessment.get("observations") or ())[:3]:
+            if not isinstance(item, Mapping):
+                continue
+            item_copy = dict(item)
+            if isinstance(item_copy.get("mechanism"), str):
+                item_copy["mechanism"] = _clip_control_text(item_copy["mechanism"], 320)
+            if isinstance(item_copy.get("evidence"), list):
+                item_copy["evidence"] = [
+                    _compact_citation_item(ev, drop_excerpt=True) for ev in item_copy["evidence"][:2]
+                ]
+            obs_out.append(item_copy)
+        out["observations"] = obs_out
+
+        dis_out: list[dict[str, Any]] = []
+        for item in (assessment.get("disagreements") or ())[:3]:
+            if not isinstance(item, Mapping):
+                continue
+            item_copy = dict(item)
+            for tkey in ("worker_rationale", "reviewer_rationale", "rationale", "reason"):
+                if isinstance(item_copy.get(tkey), str):
+                    item_copy[tkey] = _clip_control_text(item_copy[tkey], 320)
+            dis_out.append(item_copy)
+        out["disagreements"] = dis_out
+
+        raw_ev = [ev for ev in (assessment.get("evidence") or ()) if isinstance(ev, Mapping)]
+        resolved_first = sorted(raw_ev, key=lambda ev: (0 if ev.get("resolved") else 1))
+        out["evidence"] = [_compact_citation_item(ev, drop_excerpt=True) for ev in resolved_first[:6]]
+
+    return out
+
+
 def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
                 weaknesses: list[dict[str, Any]] | None = None,
-                admission: list[str] | None = None) -> dict[str, Any]:
+                admission: list[str] | None = None,
+                control_tier: int = 0) -> dict[str, Any]:
     """One lead-menu entry; ``admission`` is given only for lane A, which also gets the full context."""
     duplicate = lead.duplicate_of
     if duplicate is not None:
         LogicalIdentity.parse(duplicate)
     lane_a: dict[str, Any] = {} if admission is None else {"admission_reasons": list(admission),
                                                             "advisory_context": lead.advisory}
-    return {**lane_a, **({"control_assessment": dict(lead.control_assessment)}
+    return {**lane_a, **({"control_assessment": compact_control_assessment(lead.control_assessment, control_tier)}
                         if lead.control_assessment is not None else {}),
         "weaknesses": list(weaknesses or ()),
             "advisory_summary": advisory_reference.summary_of(lead.advisory),
@@ -1861,11 +2116,17 @@ class _Assembler:
         return frozenset(protected)
 
     @staticmethod
-    def trim_gaps(family: str, subject: str, context: Counter, rows: Counter, breached: Counter) -> list[ScopeGap]:
+    def trim_gaps(family: str, subject: str, context: Counter, rows: Counter, breached: Counter, *,
+                  control_tier: int = 0) -> list[ScopeGap]:
         """The package's record of what the byte trim removed and why, one ``truncated`` gap per kind."""
         def breakdown(counter: Counter) -> str:
             return ", ".join(f"{key}={counter[key]}" for key in sorted(counter))
         gaps: list[ScopeGap] = []
+        if control_tier > 0:
+            gaps.append(ScopeGap(
+                "owasp_control", subject, "truncated",
+                f"OWASP control_assessment compacted at tier={control_tier} to respect max_package_bytes; "
+                "full authority row remains pinned via workbench_reference"))
         if context:
             total = sum(context.values())
             gaps.append(ScopeGap(family, subject, "truncated",
@@ -1964,7 +2225,8 @@ class _Assembler:
                neighborhood: Mapping[str, Any] | None = None,
                unit_context: UnitContext | None = None,
                campaign: Mapping[str, Any] | None = None,
-               scanner_blind: bool = False) -> tuple[str, bytes]:
+               scanner_blind: bool = False,
+               control_tier: int = 0) -> tuple[str, bytes]:
         """Render one package body. With ``unit_context`` (hunt lane) the unit-wide material is referenced,
         not embedded: the body's ``context`` is empty, its ``scope`` omits ``source_ids`` and its
         ``retrieval.entity_ids`` exclude the identities the unit context document lists. The fingerprint
@@ -2029,7 +2291,8 @@ class _Assembler:
             "persona": None, "stack_profile": None,
             "lead_menu": [{**lead_record(*item, weaknesses=self.weaknesses(item[0]),
                                       admission=admission_reasons(item[0], self.settings)
-                                      if kind == "finding_lead" else None),
+                                      if kind == "finding_lead" else None,
+                                      control_tier=control_tier),
                            **({"artifacts": artifact_records[item[0].observation_id]}
                               if artifact_records[item[0].observation_id] else {})}
                           for item in leads],
@@ -2163,9 +2426,13 @@ class _Assembler:
         trimmed_context: Counter[str] = Counter()
         trimmed_rows: Counter[str] = Counter()
         breached: Counter[str] = Counter()
+        control_tier = 0
+        has_control = any(member.control_assessment is not None for member in leads)
         while True:
             merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
-            visible = [*gaps, *self.trim_gaps(lead.family, partition_key, trimmed_context, trimmed_rows, breached)]
+            visible = [*gaps, *self.trim_gaps(
+                lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier
+            )]
             package_id, body = self._build(
                 kind="finding_lead", lead_family=lead.family, scope_record=scope_record, partition=(0, 1), rank=None,
                 menu=[(member, component_id, unit_id) for member in leads],
@@ -2174,10 +2441,22 @@ class _Assembler:
                                           "next_partition": None},
                 graph_families=families, graph_shards=graph_shards,
                 graph_scopes=self.graph.scopes(unit_id, paths) if not binary_only else (),
-                neighborhood=neighborhood)
+                neighborhood=neighborhood, control_tier=control_tier)
             if len(body) <= self.settings.max_package_bytes:
                 gaps = visible
                 break
+            if (
+                has_control
+                and control_tier < MAX_CONTROL_ASSESSMENT_TIER
+                and any(
+                    member.control_assessment is not None
+                    and len(canonical_json(compact_control_assessment(member.control_assessment, control_tier)))
+                    > self.settings.max_package_bytes // 2
+                    for member in leads
+                )
+            ):
+                control_tier += 1
+                continue
             role = self.trim_context(capped)
             if role is not None:
                 trimmed_context[role] += 1
@@ -2186,6 +2465,9 @@ class _Assembler:
             if section is None:
                 section = self.trim_neighborhood(neighborhood, nb_entries)
                 if section is None:
+                    if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
+                        control_tier += 1
+                        continue
                     raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes and "
                                          "cannot be partitioned; the membership gate is blocked")
                 breached[section] += 1
@@ -2329,8 +2611,21 @@ class _Assembler:
             part_campaign = copy.deepcopy(dict(campaign)) if campaign is not None else None
             trimmed_rows: Counter[str] = Counter()
             trimmed_campaign = 0
+            part_control_tier = 0
+            has_chunk_control = any(item[0].control_assessment is not None for item in chunk)
             while len(body) > self.settings.max_package_bytes:
-                if part_nb is not None and (section := self.trim_neighborhood(part_nb, [])) is not None:
+                if (
+                    has_chunk_control
+                    and part_control_tier < MAX_CONTROL_ASSESSMENT_TIER
+                    and any(
+                        item[0].control_assessment is not None
+                        and len(canonical_json(compact_control_assessment(item[0].control_assessment, part_control_tier)))
+                        > self.settings.max_package_bytes // 2
+                        for item in chunk
+                    )
+                ):
+                    part_control_tier += 1
+                elif part_nb is not None and (section := self.trim_neighborhood(part_nb, [])) is not None:
                     trimmed_rows[section] += 1
                 elif part_campaign is not None and (part_campaign["entry_points"] or part_campaign["functions"]):
                     if part_campaign["entry_points"]:
@@ -2338,9 +2633,13 @@ class _Assembler:
                     else:
                         part_campaign["functions"].pop()
                     trimmed_campaign += 1
+                elif has_chunk_control and part_control_tier < MAX_CONTROL_ASSESSMENT_TIER:
+                    part_control_tier += 1
                 else:
                     break
-                trim_extra = self.trim_gaps("lane_b_hunt", key, Counter(), trimmed_rows, Counter())
+                trim_extra = self.trim_gaps(
+                    "lane_b_hunt", key, Counter(), trimmed_rows, Counter(), control_tier=part_control_tier
+                )
                 if trimmed_campaign:
                     trim_extra.append(ScopeGap(
                         "hunting_campaign", key, "truncated",
@@ -2352,7 +2651,7 @@ class _Assembler:
                     gaps=[*base_gaps, *trim_extra], truncation=part_truncation,
                     graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
                     neighborhood=part_nb, unit_context=unit_context, campaign=part_campaign,
-                    scanner_blind=scanner_blind)
+                    scanner_blind=scanner_blind, control_tier=part_control_tier)
             else:
                 return package_id, body, trim_extra
             return package_id, body, []

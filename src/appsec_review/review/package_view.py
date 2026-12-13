@@ -40,6 +40,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.neighborhood import function_extent, type_names
+from appsec_review.review.packages import MAX_CONTROL_ASSESSMENT_TIER, compact_control_assessment
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
 from appsec_review.review.secret_redaction import redact_source_line
 
@@ -762,7 +763,18 @@ def build_view(
                 out.append({"label": label(letter, item["ref"]), **item})
             return out
 
-        view_leads = [{"label": label("L", lead["ref"]), **lead} for lead in leads]
+        view_leads = [
+            {
+                "label": label("L", lead["ref"]),
+                **lead,
+                **(
+                    {"control_assessment": compact_control_assessment(lead["control_assessment"], control_tier)}
+                    if control_tier > 0 and isinstance(lead.get("control_assessment"), Mapping)
+                    else {}
+                ),
+            }
+            for lead in leads
+        ]
         view_source = [{"label": label("S", item["ref"]), **item} for item in source]
         chain = nb.get("chain") or {}
         chain_view = {"reached": bool(chain.get("reached")), "depth_limit": chain.get("depth_limit"),
@@ -852,16 +864,41 @@ def build_view(
             }
         return document, labels, files
 
+    control_tier = 0
+    has_lead_control = any(isinstance(lead.get("control_assessment"), Mapping) for lead in leads)
     while True:
         document, labels, files = render()
         if len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= limits.max_bytes:
             break
+        if (
+            has_lead_control
+            and control_tier < MAX_CONTROL_ASSESSMENT_TIER
+            and any(
+                isinstance(lead.get("control_assessment"), Mapping)
+                and len(
+                    json.dumps(
+                        compact_control_assessment(lead["control_assessment"], control_tier),
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                )
+                > limits.max_bytes // 2
+                for lead in leads
+            )
+        ):
+            control_tier += 1
+            omitted["control_assessment"] = control_tier
+            continue
         for section in TRIM_ORDER:
             if rows[section]:
                 rows[section].pop()
                 omitted[section] = omitted.get(section, 0) + 1
                 break
         else:
+            if has_lead_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
+                control_tier += 1
+                omitted["control_assessment"] = control_tier
+                continue
             document["omitted"] = {**document["omitted"], "view_over_budget": True}
             break
     validate_schema(VIEW_SCHEMA_FILE, document, "package view")

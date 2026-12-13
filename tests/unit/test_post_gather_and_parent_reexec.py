@@ -336,3 +336,290 @@ def test_scoped_source_repair_with_real_app_config(tmp_path: Path, monkeypatch: 
     assert repair is not None
     assert len(repair["decisions"]) == 12
     assert repair["decisions"][0] == {"job_id": "job_review_package_assembly", "decision": "REEXECUTE"}
+
+
+def _make_220kb_control_assessment(*, source_id: str, path: str, file_sha: str, pub_sha: str) -> dict:
+    resolved_ref = {
+        "source_identity": source_id,
+        "entity_kind": "source_file",
+        "resolved": True,
+        "publication": {"path": "jobs/job_source_ingest/default/attempt_0001/out/source.sqlite", "sha256": pub_sha},
+        "locator": {
+            "kind": "source",
+            "path": path,
+            "lines": [1, 4],
+            "file_sha256": file_sha,
+            "excerpt": "int sample_entry(int x) {\n    return x + 1;\n}\n" * 6,
+        },
+    }
+    obligations = []
+    for idx in range(9):
+        ob_id = f"ASVS:5.0.0:V16.2.1:{'coverage' if idx == 8 else f'ob{idx}'}"
+        spec = {
+            "obligation_id": ob_id,
+            "rule_version": "1",
+            "control_identity": "ASVS:5.0.0:V16.2.1",
+            "component_id": "component:0001",
+            "subject_id": f"subject:{idx:04d}",
+            "subject_scope": "component",
+            "scope": "Verify structured security logging obligations across authentication boundaries.",
+            "invariant": "Authentication and authorization failures emit tamper-evident structured records.",
+            "supported": idx < 8,
+            "material": True,
+            "evidence_mode": "source",
+            "required_categories": ["logging"],
+            "required_outcome": "satisfied",
+            "omitted_subject_count": 42 if idx == 8 else 0,
+            "procedure": "STEP-BY-STEP STATIC PROCEDURE TEMPLATE " * 70,
+            "subject": {"declarations": ["decl_" + str(j) for j in range(60)], "notes": "S" * 900},
+            "static_limits": "STATIC LIMITATION BOILERPLATE " * 30,
+            "criteria": "ACCEPTANCE CRITERIA TEMPLATE " * 25,
+            "prerequisites": "PREREQUISITE CHECKS " * 15,
+            "reason": ("COVERAGE SUBJECT ROLLUP " * 200) if idx == 8 else " bounded check ",
+        }
+        is_adverse = idx == 0
+        outcome = "not_satisfied" if is_adverse else "cannot_verify"
+        cites = [resolved_ref] if is_adverse else []
+        checks = [{"index": 0, "status": "verified", "detail": "C" * 2000}, {"index": 1, "status": "verified", "detail": "D" * 2000}]
+        obligations.append(
+            {
+                "obligation": spec,
+                "outcome": outcome,
+                "final_outcome": outcome,
+                "disposition": "independently_assessed" if is_adverse else ("pending" if idx == 8 else "unresolved"),
+                "rationale": ("Adverse control finding rationale: " + ("R" * 600)) if is_adverse else ("Cannot verify: " + ("U" * 450)),
+                "supporting": [],
+                "contradictory": cites,
+                "citation_checks": checks,
+                "limitations": [f"ob-{idx}-lim-{j}: " + ("L" * 180) for j in range(4)],
+                "gaps": [("COVERAGE GAP ROLLUP " * 240)] if idx == 8 else [],
+                "assumptions": [f"assumption-{idx}: " + ("A" * 120)],
+                "evidence_requests": [("REQUESTED SUBJECTS " * 240)] if idx == 8 else [],
+                "independent_assessment": {
+                    "obligation": dict(spec),
+                    "outcome": outcome,
+                    "rationale": "Independent reviewer concurs: " + ("I" * 550),
+                    "supporting": [],
+                    "contradictory": cites,
+                    "citation_checks": list(checks),
+                    "limitations": [f"ind-{idx}-lim-{j}: " + ("M" * 160) for j in range(3)],
+                    "gaps": [],
+                },
+            }
+        )
+
+    return {
+        "assessment_mode": "assessment",
+        "control_identity": "ASVS:5.0.0:V16.2.1",
+        "component_id": "component:0001",
+        "applicability": "applicable",
+        "control_status": "not_satisfied",
+        "verification_status": "independently_assessed",
+        "lead_eligible": True,
+        "production_eligible": True,
+        "provisional": True,
+        "verified_gap": True,
+        "unresolved_evidence": 0,
+        "evidence_truncated": False,
+        "rule_cwe": ["CWE-778"],
+        "message": "Security logging control ASVS:5.0.0:V16.2.1 is not satisfied on component:0001.",
+        "evidence": [resolved_ref],
+        "obligations": obligations,
+        "observations": [
+            {
+                "observation_id": "obs:v16.2.1:0",
+                "obligation_id": "ASVS:5.0.0:V16.2.1:ob0",
+                "kind": "missing_control",
+                "severity": "low",
+                "mechanism": "Authentication failure handler returns without emitting structured audit record. " + ("X" * 240),
+                "evidence": [resolved_ref],
+            }
+        ],
+        "disagreements": [
+            {
+                "obligation_id": "ASVS:5.0.0:V16.2.1:ob0",
+                "worker_outcome": "not_satisfied",
+                "reviewer_outcome": "not_satisfied",
+                "reviewer_rationale": "Severity/scope nuance noted while confirming control gap. " + ("Y" * 300),
+            }
+        ],
+        "limitations": [f"limitation-{i:03d}: " + ("Z" * 130) for i in range(210)],
+        "gaps": ["G1: " + ("Q" * 4800), "G2: secondary static coverage note", "G3: runtime sink config external"],
+        "accepted_upstream_manifest": {"path": "data/indices/index-manifest.json", "sha256": "1" * 64},
+        "workbench_reference": {
+            "manifest_path": "jobs/job_owasp_control_assessment/default/attempt_0001/out/manifest.json",
+            "manifest_sha256": "2" * 64,
+            "shard_id": "shard-0000",
+            "path": "jobs/job_owasp_control_assessment/default/attempt_0001/out/shard-0000.json",
+            "sha256": "3" * 64,
+            "row_id": "a" * 64,
+        },
+    }
+
+
+def test_compact_control_assessment_tiers_preserve_schema_and_shrink_220kb_row() -> None:
+    import jsonschema
+    from appsec_review.review.packages import MAX_CONTROL_ASSESSMENT_TIER, compact_control_assessment
+
+    repo_root = Path(__file__).resolve().parents[2]
+    pkg_schema = json.loads((repo_root / "docs" / "schemas" / "review-packages.schema.json").read_text(encoding="utf-8"))
+    ca_subschema = {
+        "$schema": pkg_schema["$schema"],
+        "$defs": pkg_schema["$defs"],
+        "$ref": "#/$defs/inference_control_assessment",
+    }
+    validator = jsonschema.Draft202012Validator(ca_subschema)
+
+    raw = _make_220kb_control_assessment(
+        source_id="asr:source_file:" + ("b" * 64),
+        path="src/app.py",
+        file_sha="c" * 64,
+        pub_sha="d" * 64,
+    )
+    sizes = []
+    for tier in range(0, MAX_CONTROL_ASSESSMENT_TIER + 1):
+        compacted = compact_control_assessment(raw, tier)
+        validator.validate(compacted)
+        encoded = canonical_json(compacted)
+        sizes.append(len(encoded))
+        assert compacted["workbench_reference"] == raw["workbench_reference"]
+        assert compacted["accepted_upstream_manifest"] == raw["accepted_upstream_manifest"]
+        assert "<truncated>" not in encoded.decode("utf-8")
+
+    assert sizes[0] > 215_000
+    assert compact_control_assessment(raw, 0) == raw
+    assert sizes[1] < 32_768
+    assert len(compact_control_assessment(raw, 1)["obligations"]) == 9
+    assert sizes[2] < 12_000
+    assert len(compact_control_assessment(raw, 2)["obligations"]) == 1
+    assert sizes[3] < 8_192
+    assert sizes[4] < 2_500
+    assert sizes[0] > sizes[1] > sizes[2] > sizes[3] > sizes[4]
+
+
+def test_oversized_owasp_control_lead_assembles_and_views_within_byte_caps(tmp_path: Path) -> None:
+    from dataclasses import replace
+    import jsonschema
+    from appsec_review.retrieval.core import RetrievalCore
+    from appsec_review.review.lead_families import Lead, LeadCollection, collect_leads
+    from appsec_review.review.package_view import ViewLimits, build_view
+    from appsec_review.review.packages import (
+        PackageSettings,
+        assemble_packages,
+    )
+    from appsec_review.review.scope import accept_manifest
+    from tests.fixtures.inference_review.builder import FEEDS, build_accepted_index_set
+
+    repo_root = Path(__file__).resolve().parents[2]
+    pkg_raw_schema = json.loads((repo_root / "docs" / "schemas" / "review-packages.schema.json").read_text(encoding="utf-8"))
+    pkg_validators = {
+        "finding_lead": jsonschema.Draft202012Validator(
+            {"$schema": pkg_raw_schema["$schema"], "$defs": pkg_raw_schema["$defs"], "$ref": "#/$defs/inference_finding_lead"}
+        ),
+        "hunt": jsonschema.Draft202012Validator(
+            {"$schema": pkg_raw_schema["$schema"], "$defs": pkg_raw_schema["$defs"], "$ref": "#/$defs/inference_hunt"}
+        ),
+    }
+
+    fixture = build_accepted_index_set(
+        tmp_path,
+        omit_feeds=FEEDS,
+        stale_feeds=(),
+        publish_v1_packages=False,
+        omit=("codeql", "osv", "ci", "priority", "history", "dependency_advisories", "reference_intelligence"),
+    )
+    scope = accept_manifest(fixture.run_root)
+    core = RetrievalCore(fixture.runs_dir, fixture.run_id)
+    base_collection = collect_leads(scope)
+
+    from appsec_review.owasp_workbench.evidence import EvidenceResolver
+
+    src_id = fixture.ids["svc/api/handler.py"]
+    comp_id = scope.components[0].component_id
+    bu_id = scope.build_units[0].build_unit_id if scope.build_units else None
+    ref = EvidenceResolver(core, scope).materialize(src_id, component_id=comp_id)["reference"]
+    src_path = ref["locator"]["path"]
+    src_file_sha = ref["content_sha256"]
+    src_shard_sha = ref["publication"]["sha256"]
+
+    big_ca = _make_220kb_control_assessment(
+        source_id=src_id,
+        path=src_path,
+        file_sha=src_file_sha,
+        pub_sha=src_shard_sha,
+    )
+    big_ca["evidence"] = [{**ref, "resolved": True}]
+    assert len(canonical_json(big_ca)) > 215_000
+
+    owasp_obs_id = "asr:precomputed_fact:" + ("0" * 63) + "1"
+    owasp_lead = Lead(
+        observation_id=owasp_obs_id,
+        family="owasp_control",
+        scanner="owasp_workbench",
+        rule_id="ASVS:5.0.0:V16.2.1",
+        native_severity=None,
+        reported_severity="low",
+        severity_basis="model_triage",
+        message=big_ca["message"],
+        rule_cwe=("CWE-778",),
+        path=src_path,
+        start_line=1,
+        location_exact=True,
+        shard_name=ref["publication"]["index"],
+        shard_id=ref["publication"]["shard_id"],
+        shard_sha256=src_shard_sha,
+        suppression_status="active",
+        duplicate_of=None,
+        related=((src_id, "source"),),
+        component_hint=comp_id,
+        control_assessment=big_ca,
+        build_unit_hint=bu_id,
+    )
+    augmented = replace(
+        base_collection,
+        leads=(*base_collection.leads, owasp_lead),
+        available={**base_collection.available, "owasp_control": True},
+    )
+
+    settings = replace(
+        PackageSettings(),
+        exploration_enabled=True,
+        exploration_reserve=20,
+        hunt_max_units=20,
+        hunt_menu_partition_size=1,
+    )
+    assembly = assemble_packages(scope, settings=settings, collection=augmented)
+
+    lead_pkgs = [p for p in assembly.packages if p.kind == "finding_lead" and owasp_obs_id in p.lead_ids]
+    hunt_pkgs = [p for p in assembly.packages if p.kind == "hunt" and owasp_obs_id in p.lead_ids]
+    assert len(lead_pkgs) == 1
+    assert len(hunt_pkgs) == 1
+
+    for pkg in (*lead_pkgs, *hunt_pkgs):
+        assert len(pkg.body) <= settings.max_package_bytes
+        doc = pkg.document()
+        errs = [f"{list(e.absolute_path)}: {e.message[:160]}" for e in pkg_validators[pkg.kind].iter_errors(doc)]
+        assert not errs, errs
+        assert any(
+            g["producer"] == "owasp_control" and g["state"] == "truncated" and "max_package_bytes" in g["reason"]
+            for g in doc["coverage_gaps"]
+        )
+        view = build_view(pkg.resolved(), core, ViewLimits())
+        raw_view = json.dumps(view.document, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        assert len(raw_view) <= ViewLimits().max_bytes
+        assert "view_over_budget" not in view.document["omitted"]
+
+    lead_doc = lead_pkgs[0].document()
+    assert src_id in lead_doc["retrieval"]["entity_ids"]
+    lead_view = build_view(lead_doc, core, ViewLimits())
+    assert any(row["role"] == "cited_source" and row["path"] == src_path for row in lead_view.document["source"])
+
+    # Tight byte-cap cascade (escalates to tier >= 2 on package and view without crashing or overflowing)
+    tight_settings = replace(settings, max_package_bytes=14_000)
+    tight_assembly = assemble_packages(scope, settings=tight_settings, collection=augmented)
+    tight_lead_pkg = next(p for p in tight_assembly.packages if p.kind == "finding_lead" and owasp_obs_id in p.lead_ids)
+    assert len(tight_lead_pkg.body) <= 14_000
+    tight_view = build_view(tight_lead_pkg.document(), core, ViewLimits(max_bytes=9_000))
+    assert len(json.dumps(tight_view.document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= 9_000
+    assert "view_over_budget" not in tight_view.document["omitted"]
+    assert tight_view.document["omitted"].get("control_assessment", 0) >= 1
