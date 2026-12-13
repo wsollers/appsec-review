@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
+import json
 from pathlib import Path
 from typing import Any
 
@@ -176,3 +177,50 @@ def worker_scope(
 ):
     del config, run_root, preparing_job, orchestration
     yield
+
+
+CODE_SERVER_INFO_TAG = ".dagster/grpc_info"
+
+
+def code_server_worker_status(run: Any, *, client_factory: Any = None) -> str:
+    """Return the worker status of a terminal run launched by ``DefaultRunLauncher``."""
+    info = run.tags.get(CODE_SERVER_INFO_TAG)
+    if not isinstance(info, str) or not info:
+        raise ValueError("Dagster dispatch carries no code-server address; worker stop cannot be verified")
+    try:
+        address = json.loads(info)
+    except ValueError as exc:
+        raise ValueError("Dagster dispatch code-server address is unreadable") from exc
+    if client_factory is None:
+        from dagster._grpc.client import DagsterGrpcClient
+
+        client_factory = lambda: DagsterGrpcClient(  # noqa: E731
+            port=address.get("port"),
+            socket=address.get("socket"),
+            host=address.get("host"),
+            use_ssl=bool(address.get("use_ssl", False)),
+        )
+    from dagster._grpc.types import CanCancelExecutionRequest, CanCancelExecutionResult, GetCurrentRunsResult
+    from dagster._serdes import deserialize_value
+
+    client = client_factory()
+    try:
+        result = deserialize_value(client.get_current_runs(), GetCurrentRunsResult)
+    except Exception as exc:
+        if "UNIMPLEMENTED" not in str(exc):
+            raise ValueError(
+                f"Dagster code server did not answer; worker stop cannot be verified ({type(exc).__name__})"
+            ) from exc
+        try:
+            answer = deserialize_value(
+                client.can_cancel_execution(CanCancelExecutionRequest(run_id=run.run_id)),
+                CanCancelExecutionResult,
+            )
+        except Exception as inner:
+            raise ValueError(
+                f"Dagster code server did not answer; worker stop cannot be verified ({type(inner).__name__})"
+            ) from inner
+        return "RUNNING" if answer.can_cancel else "NOT_FOUND"
+    if result.serializable_error_info is not None:
+        raise ValueError("Dagster code server reported an error listing its runs; worker stop cannot be verified")
+    return "RUNNING" if run.run_id in set(result.current_runs) else "NOT_FOUND"

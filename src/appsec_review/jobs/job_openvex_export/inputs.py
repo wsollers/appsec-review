@@ -241,8 +241,18 @@ class BoundedInputReader:
                     verified = snap.verify_run_file(
                         relative, expected_sha256=effective_expected, expected_size=declared_size
                     )
-                except (FileNotFoundError, ValueError) as exc:
-                    raise _InputError(self.phase, Reason.INPUT_TAMPERED, str(exc)) from exc
+                except FileNotFoundError as exc:
+                    raise ExportError(
+                        "required run-owned input is missing",
+                        reason=Reason.INPUT_MISSING,
+                        phase=self.phase,
+                    ) from exc
+                except ValueError as exc:
+                    raise ExportError(
+                        str(exc),
+                        reason=Reason.INPUT_TAMPERED,
+                        phase=self.phase,
+                    ) from exc
                 if verified is not None:
                     vpath, vrec = verified
                     effective_sha = digest if (digest is not None and effective_expected == vrec.sha256) else vrec.sha256

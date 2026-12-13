@@ -10,7 +10,10 @@ import re
 import sys
 
 
-from appsec_review.runtime.inputs import PARENT_REEXECUTION_SCHEMA as SCHEMA
+SCHEMA = "appsec-review/parent-reexecution-plan/1"
+BINDING_SCHEMA = "appsec-review/immutable-run-binding/1"
+_JOB_RE = re.compile(r"job_[a-z0-9_]+")
+_PIN_RE = re.compile(r"(?:attempt_[0-9]{4,}|[0-9a-f]{64})")
 
 
 def selected_steps(dependencies: dict[str, set[str]], job_id: str, *,
@@ -92,10 +95,9 @@ class ParentContextReader(pickle.Unpickler):
 
 
 def retained_handoff_pins(instance, outputs: list[dict], run_root: Path) -> dict[str, str]:
-    from appsec_review.retrieval.core import _accepted_handoff
-    from appsec_review.runtime.repair import verify_publication
+    from appsec_review.runtime.artifacts import completed_instances, read_instance_status
 
-    pins = {}
+    pins: dict[str, str] = {}
     for output in outputs:
         path = Path(instance.storage_directory()) / output["run_id"] / output["step_key"] / output["output_name"]
         with path.open("rb") as stream:
@@ -105,53 +107,135 @@ def retained_handoff_pins(instance, outputs: list[dict], run_root: Path) -> dict
         value = ParentContextReader(io.BytesIO(payload)).load()
         if not isinstance(value, dict) or value.get("run_id") != run_root.name:
             raise ValueError("retained parent context belongs to another application run")
-        supplied = value.get("completed_handoffs", value.get("handoffs", {}))
+        supplied = (
+            value["completed_attempts"]
+            if "completed_attempts" in value
+            else value.get("completed_handoffs", value.get("handoffs", {}))
+        )
         if not isinstance(supplied, dict):
             raise ValueError("retained parent handoffs are not a mapping")
-        for producer, digest in supplied.items():
-            if (not isinstance(producer, str) or not re.fullmatch(r"job_[a-z0-9_]+", producer)
-                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        for producer, pin in supplied.items():
+            if (not isinstance(producer, str) or not _JOB_RE.fullmatch(producer)
+                    or not isinstance(pin, str) or not _PIN_RE.fullmatch(pin)):
                 raise ValueError("retained parent handoff identity is invalid")
-            if producer in pins and pins[producer] != digest:
+            if producer in pins and pins[producer] != pin:
                 raise ValueError(f"retained parent contexts disagree about {producer}")
-            pins[producer] = digest
-    for producer, digest in sorted(pins.items()):
-        handoff, _ = _accepted_handoff(run_root, producer, digest)
-        verify_publication(run_root, handoff, digest)
+            pins[producer] = pin
+    for producer, pin in sorted(pins.items()):
+        instances = completed_instances(run_root, producer)
+        if not instances:
+            raise ValueError(f"retained upstream job has no sealed current publication: {producer}")
+        default_status = read_instance_status(run_root, producer, "default")
+        if default_status is None:
+            raise ValueError(f"retained upstream job lacks default current status: {producer}")
+        if pin.startswith("attempt_") and default_status.get("attempt_id") != pin:
+            raise ValueError(
+                f"retained upstream attempt mismatch for {producer}: "
+                f"{default_status.get('attempt_id')} != {pin}"
+            )
     return dict(sorted(pins.items()))
 
 
-def scoped_source_repair(config, root, selected, release, binding, retained_handoffs=None):
+def current_run_binding(run_root: Path, retained_handoffs: dict[str, str]) -> dict:
+    from appsec_review.runtime.artifacts import read_instance_status
+    from appsec_review.runtime.configuration import configuration_snapshot
+    from appsec_review.runtime.release import read_document
+
+    snapshot = configuration_snapshot(run_root)
+    release_shas: set[str] = set()
+    config_shas: set[str] = set()
+    target_fps: set[str] = set()
+    for producer in sorted(retained_handoffs):
+        status = read_instance_status(run_root, producer, "default")
+        if status is None:
+            raise ValueError(f"retained upstream job lacks default current status: {producer}")
+        cfg_sha = status.get("resolved_config_sha256")
+        if isinstance(cfg_sha, str) and cfg_sha:
+            config_shas.add(cfg_sha)
+        fp_val = status.get("source_fingerprint")
+        if isinstance(fp_val, str) and fp_val and fp_val != "none":
+            target_fps.add(fp_val)
+        claim_path = run_root / "jobs" / producer / "default" / "current" / "claim.json"
+        if claim_path.is_file():
+            claim = read_document(claim_path, limit=1024 * 1024)
+            rel_sha = claim.get("implementation", {}).get("release", {}).get("sha256")
+            if isinstance(rel_sha, str) and rel_sha:
+                release_shas.add(rel_sha)
+    if len(target_fps) > 1:
+        raise ValueError("retained upstream producers disagree on target snapshot")
+    return {
+        "schema": BINDING_SCHEMA,
+        "run_id": run_root.name,
+        "base_resolved_config_sha256": snapshot.sha256,
+        "retained_config_sha256s": sorted(config_shas),
+        "retained_release_sha256s": sorted(release_shas),
+        "target_fingerprint": next(iter(target_fps), "none"),
+    }
+
+
+def scoped_source_repair(config, root, roots: list[str], selected: list[str], all_steps: set[str],
+                         release: dict, binding: dict, retained_handoffs: dict[str, str]):
     from appsec_review.jobs.cataloging import source_fingerprint
-    from appsec_review.orchestration.topology import wave1_dependencies
-    from appsec_review.runtime.dependencies import graph_dependencies
+    from appsec_review.orchestration.topology import enabled_wave1_dependencies
+    from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.runtime.configuration import configuration_matches
     from appsec_review.runtime.launch import configured_target
     from appsec_review.runtime.registry import builtin_registry
-    from appsec_review.runtime.repair import deployment_identity, plan_repair
-    from appsec_review.runtime.configuration import admitted_configuration_sha256
+    from appsec_review.runtime.repair import PLAN_SCHEMA, transitive_descendants
 
-    if (binding["release_sha256"] == release["sha256"]
-            and binding["deployment"] == deployment_identity(config.runtime.repository_root)
-            and admitted_configuration_sha256(root, binding) == config.resolved_sha256):
-        return None, (), None, None
+    for cfg_sha in binding["retained_config_sha256s"]:
+        if not configuration_matches(config, root, cfg_sha):
+            raise ValueError("candidate configuration is incompatible with retained upstream outputs")
     registry = builtin_registry()
-    order = wave1_dependencies(set(registry.job_ids()))
-    if order is None:
+    full_deps = enabled_wave1_dependencies(config.enabled_job_ids(), set(registry.job_ids()))
+    if full_deps is None:
         raise ValueError("registered wave1 topology is unavailable")
-    jobs = tuple(registry.build(job_id) for job_id in order
-                 if job_id.removeprefix("job_") + "__begin" in selected)
-    if not jobs:
+    active_jobs = [job_id for job_id in full_deps if job_id.removeprefix("job_") + "__begin" in all_steps]
+    active_set = set(active_jobs)
+    active_deps = {
+        job_id: tuple(parent for parent in full_deps[job_id] if parent in active_set)
+        for job_id in active_jobs
+    }
+    selected_set = set(selected)
+    selected_jobs = [job_id for job_id in active_jobs if job_id.removeprefix("job_") + "__begin" in selected_set]
+    if not selected_jobs:
         raise ValueError("parent re-execution selects no registered application jobs")
-    dependencies = graph_dependencies(jobs)
+    selected_job_set = set(selected_jobs)
+    for root_job in roots:
+        if root_job not in active_deps:
+            raise ValueError(f"restart boundary is absent from enabled topology: {root_job}")
+        desc = set(transitive_descendants(root_job, active_deps))
+        if not desc <= selected_job_set:
+            raise ValueError("parent step selection omits topological descendants of restart boundary")
+    for job_id in active_jobs:
+        if job_id in selected_job_set:
+            continue
+        if job_id not in retained_handoffs or not completed_instances(root, job_id):
+            raise ValueError(f"upstream job outside restart selection is incomplete: {job_id}")
     target = configured_target(config.runtime.repository_root, config.target_acquisition.targets_dir)
     if target is None:
         raise ValueError("parent re-execution requires the original target")
-    plan = plan_repair(config, root, jobs, source_fingerprint(target),
-                       target_root=target, dependencies=dependencies,
-                       initial_upstream=retained_handoffs)
-    if not plan["admissible"] or plan["refusals"]:
-        raise ValueError("selected-job source repair refused: " + "; ".join(plan["refusals"]))
-    return plan, jobs, dependencies, target
+    fp = source_fingerprint(target)
+    if binding["target_fingerprint"] not in {"none", fp}:
+        raise ValueError("target source tree changed since retained upstream jobs executed")
+    same_release = binding["retained_release_sha256s"] == [release["sha256"]]
+    same_config = config.resolved_sha256 == binding["base_resolved_config_sha256"]
+    if same_release and same_config:
+        return None, active_deps, target
+    decisions = [{"job_id": job_id, "decision": "REEXECUTE"} for job_id in selected_jobs]
+    repair_body = {
+        "schema": PLAN_SCHEMA,
+        "run_id": root.name,
+        "from_job": roots[0],
+        "additional_jobs": list(roots[1:]),
+        "decisions": decisions,
+        "release_sha256": release["sha256"],
+        "prior_release_sha256s": binding["retained_release_sha256s"],
+        "resolved_config_sha256": config.resolved_sha256,
+        "source_fingerprint": fp,
+    }
+    source_repair = {**repair_body, "plan_sha256": hashlib.sha256(canonical(repair_body)).hexdigest()}
+    return source_repair, active_deps, target
 
 
 def container_command(container_id: str, request: dict) -> list[str]:
@@ -165,10 +249,20 @@ def execute_request(request: dict) -> dict:
     from dagster._core.storage.tags import PARENT_RUN_ID_TAG, ROOT_RUN_ID_TAG
     from dagster._core.workspace.context import WorkspaceProcessContext
     from dagster._core.workspace.load_target import WorkspaceFileTarget
+    from filelock import FileLock
     from appsec_review.config import load_config
     from appsec_review.config.run_selection import RunConfigurations
-    from appsec_review.runtime.release import load_release, read_document
-    from appsec_review.runtime.repair import code_server_worker_status, current_binding, stopped_reasons
+    from appsec_review.runtime.configuration import (
+        candidate_configuration_changes,
+        persist_configuration_revision,
+    )
+    from appsec_review.runtime.launch import check_collection_binding
+    from appsec_review.runtime.release import load_release
+    from appsec_review.runtime.repair import (
+        code_server_worker_status,
+        prepare_topological_restart,
+        stopped_reasons,
+    )
     from appsec_review.storage import RunStore
     import os
 
@@ -176,19 +270,20 @@ def execute_request(request: dict) -> dict:
         raise ValueError("unsupported re-execution action")
     config = load_config(os.environ.get("APPSEC_REVIEW_CONFIG", "appsec-review.toml"))
     config = RunConfigurations(config).for_tags(request["tags"])
+    if config.collection_only:
+        raise ValueError("collection requires a fresh run; re-execution is refused")
     root = RunStore(config.runtime.runs_dir).resolve(request["application_run_id"])
     if (root / "data/configuration/execution-safety.json").exists():
         raise ValueError("first-error recovery requires the existing successor-run procedure")
-    from appsec_review.runtime.configuration import candidate_configuration_changes
     candidate_configuration_changes(config, root)
     release = load_release(config.runtime.repository_root)
-    binding = current_binding(root)
-    if release is None or binding is None:
-        raise ValueError("parent re-execution requires measured current and original source bindings")
+    if release is None:
+        raise ValueError("parent re-execution requires a measured implementation release")
     reasons = stopped_reasons(config, root)
     if reasons:
         raise ValueError("re-execution requires verified stopped workers: " + "; ".join(reasons))
 
+    roots = [request["from_job"], *request.get("additional_jobs", ())]
     from appsec_review.storage.validation import validation_scope
     with validation_scope(root), DagsterInstance.get() as instance, WorkspaceProcessContext(
             instance, WorkspaceFileTarget(paths=["/opt/dagster/home/workspace.yaml"])) as workspace:
@@ -244,8 +339,9 @@ def execute_request(request: dict) -> dict:
         subset = location.get_execution_plan(
             remote_job, parent.run_config, step_keys_to_execute=selected, known_state=known, instance=instance)
         pins = retained_handoff_pins(instance, outputs, root)
-        source_repair, jobs, source_dependencies, target = scoped_source_repair(
-            config, root, selected, release, binding, retained_handoffs=pins)
+        binding = current_run_binding(root, pins)
+        source_repair, active_deps, _target = scoped_source_repair(
+            config, root, roots, selected, set(dependencies), release, binding, pins)
         plan = {
             "schema": SCHEMA, "application_run_id": root.name, "parent_run_id": parent.run_id,
             "root_run_id": parent.root_run_id or parent.run_id, "from_job": request["from_job"],
@@ -264,11 +360,19 @@ def execute_request(request: dict) -> dict:
             return plan
         if request["plan"] != plan:
             raise ValueError("parent re-execution plan changed; inspect it again before submission")
-        if source_repair is not None:
-            from appsec_review.runtime.repair import admit_repair
-            admit_repair(config, root, jobs, source_repair, target_root=target, dependencies=source_dependencies)
-        tags = {**remote_job.tags, **request["tags"],
-                PARENT_RUN_ID_TAG: plan["parent_run_id"], ROOT_RUN_ID_TAG: plan["root_run_id"]}
+        with FileLock(root / "data" / "resume.lock"):
+            check_collection_binding(root, config.collection_only, config.resolved_sha256)
+            if config.resolved_sha256 != binding["base_resolved_config_sha256"]:
+                persist_configuration_revision(config, root)
+            for root_job in roots:
+                prepare_topological_restart(root, root_job, active_deps)
+        tags = {
+            **remote_job.tags,
+            **request["tags"],
+            "appsec/restart_from_job": request["from_job"],
+            PARENT_RUN_ID_TAG: plan["parent_run_id"],
+            ROOT_RUN_ID_TAG: plan["root_run_id"],
+        }
         run = instance.create_run(
             job_name=parent.job_name, run_id=request["dagster_run_id"], run_config=parent.run_config,
             resolved_op_selection=parent.resolved_op_selection, step_keys_to_execute=selected,

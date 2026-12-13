@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, fields
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sysconfig

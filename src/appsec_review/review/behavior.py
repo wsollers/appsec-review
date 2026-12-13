@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import json
+from pathlib import Path
 from typing import Any
 
 from appsec_review.graph.contract import GRAPH_FACT_SCHEMA, SinkClass, SourceClass, ineligibility_reasons
@@ -226,7 +227,6 @@ def load_model(scope: AcceptedScope, operations: Sequence[Operation], *, core: A
         THREAT_MODEL_DOCUMENTS,
     )
     from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
-    from appsec_review.storage import file_sha256
     from appsec_review.storage.shared import safe_path, verify_reference
 
     shards = {(row["name"], row.get("shard_id", "default"), row["sha256"]) for row in scope.shards}
