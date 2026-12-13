@@ -2954,7 +2954,7 @@ applicability_rules = "4"
 batching_rules = "2"
 evidence_binding = "5"
 subject_selection = "2"
-result_validator = "4"
+result_validator = "5"
 
 [jobs.job_owasp_control_assessment.settings.standards.ASVS]
 catalog_path = "data/reference/owasp/catalogs/asvs-5.0.0.json"

@@ -114,7 +114,21 @@ independent reviewer's context.
 | Assess | A proposed outcome and short evidence basis or named gap for every supported obligation. A decisive outcome requires evidence IDs gathered for that row. |
 | Conclude | The existing `owasp-assessment-turn/1` final proposal, citing complete references from that obligation's assessment. It may narrow to `cannot_verify`, not promote an unsupported decision. |
 
-Intermediate statements are at most 512 characters (less if `max_text_chars` is lower).
+Each question, criterion and assessment basis must be nonempty and fit `max_text_chars`.
+The contract advertises that same limit as `max_field_chars`. A length error reports
+the actual length and configured limit; a blank or non-string statement is a separate error.
+Return the exact keys shown in `response`, not a `response` wrapper. Include `requests`
+even when it is empty.
+
+At conclusion, `satisfied` requires a nonempty `supporting` array and `not_satisfied`
+requires a nonempty `contradictory` array. Both arrays must be present; both may be
+empty for `cannot_verify`. The application never swaps them. Retry feedback names
+the missing relation and affected obligation. Only references assessed for that
+row and obligation can be used. The application restores publication metadata from
+the delivered record before recording the final proposal, without another read.
+The run, snapshot, component, build, source, locator (including custody) and content
+must still match. The resolver and subject checks still apply before acceptance.
+
 Only elaboration can request expansion; `[]` uses supplied evidence alone. A nonempty
 batch obeys the configured request, remaining-query and source bounds. Invalid work
 products retry the same stage within the configured retry policy; exhaustion leaves a
@@ -162,7 +176,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_queries` | 12 | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
-| `max_text_chars` | 8000 | 128–65536 | Maximum UTF-8 characters per final-turn rationale/summary string; disclosed in `capability_limits` |
+| `max_text_chars` | 8000 | 1–65536 | Character limit per staged statement and validated final or retrieval text field, including identifiers; choose a value that fits the required IDs. Disclosed in `capability_limits` |
 | `max_list_items` | 40 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`, `blocking_conditions`); disclosed in `capability_limits` |
 | `max_citations` | 24 | 1–100 | Maximum citations per subject assessment or hypothesis; disclosed in `capability_limits` |
 | `max_hypotheses` | 8 | 1–32 | Maximum adverse finding hypotheses per control-component row; disclosed in `capability_limits` |
@@ -323,7 +337,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_source_lines` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_subjects_per_control` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_tag_records` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_text_chars` | `8000` | coverage | 128..65536; exact parser/cross-field bounds† |
+| `settings.max_text_chars` | `8000` | coverage | 1..65536; exact parser/cross-field bounds† |
 | `settings.max_turns` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.model.max_input_tokens` | `24000` | coverage | positive integer; exact parser/cross-field bounds† |

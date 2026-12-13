@@ -209,8 +209,13 @@ Complete short HTTP modules retain their policy context; a route function extrac
 oversized module cannot establish external middleware/authorization prerequisites. Evidence
 projection and obligation construction use the same configured evidence set, including settings
 above the former hard-coded 100-reference cut. The binding and acceptance identities are
-`owasp-evidence-binding/5` and `owasp-assessment-acceptance/4` (subject selection
+`owasp-evidence-binding/5` and `owasp-assessment-acceptance/5` (subject selection
 `owasp-complete-source-subjects/2` carries the subject `language`); no runtime adapter is implied. See the [design and unit record](../tasks/2026-11-13-behavior-oriented-review.md).
+
+The staged validator binds both citation arrays to the role's assessed records for the
+specific obligation before persisting a conclusion. It replaces only transport metadata,
+not content, source scope or locator custody. The result rule is part of the reuse key:
+receipts from the previous validator do not satisfy the new contract.
 
 The `MASVS-NETWORK-1` obligation records what runtime evidence would require, but **has no accepted
 runtime adapter**. It remains unsupported even with `dynamic_authorized = true`. Static TLS/HTTPS

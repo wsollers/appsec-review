@@ -23,13 +23,16 @@ from .batching import REQUEST_RULE, Part, estimate_tokens, plan_parts
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
-from .stages import STAGE_SCHEMA, Stage, StagedReview, obligation_scope, question_view, stage_contract
+from .stages import (
+    CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
+    question_view, reference_identity, stage_contract,
+)
 from .standards import digest
 
 
 TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 OUTCOMES = {"satisfied", "not_satisfied", "cannot_verify"}
-RESULT_RULE = "owasp-assessment-acceptance/4"
+RESULT_RULE = "owasp-assessment-acceptance/5"
 DEFAULT_MIN_REQUESTS_PER_TURN = 1
 DEFAULT_MAX_REQUESTS_PER_TURN = 24
 DEFAULT_MAX_TEXT_CHARS = 8000
@@ -62,9 +65,7 @@ def _clean(value: Any) -> Any:
 
 def _semantic(value: Any) -> Any:
     if isinstance(value, Mapping):
-        return {key: _semantic(child) for key, child in value.items()
-                if key not in {"publication", "retrieval_manifest", "package_id", "evidence_id", "evidence_ids",
-                               "guidance", "guidance_by_role"}}
+        return {key: _semantic(child) for key, child in value.items() if key not in REBINDABLE_FIELDS}
     if isinstance(value, (tuple, list)):
         return [_semantic(child) for child in value]
     return value
@@ -187,6 +188,9 @@ def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
             fields = {"obligation_id", "subject_id", "outcome", "rationale", "supporting", "contradictory",
                       "assumptions", "evidence_requests", "hypotheses", "limitations"}
             if not isinstance(item, Mapping) or set(item) != fields:
+                if isinstance(item, Mapping) and (missing := {"supporting", "contradictory"} - item.keys()):
+                    raise ValueError(f"OWASP obligation missing citation arrays: {', '.join(sorted(missing))} "
+                                     f"(row {row_id})")
                 raise ValueError(f"OWASP obligation response has an invalid shape (row {row_id})")
             identity = _text(item["obligation_id"], "obligation_id", max_chars=max_text_chars)
             outcome = _text(item["outcome"], "outcome", max_chars=max_text_chars)
@@ -333,7 +337,7 @@ def _rebind(proposal: Mapping[str, Any], resolver: EvidenceResolver,
                 for ref in item[key]:
                     fresh = resolver.materialize(ref["source_identity"], component_id=components[row["row_id"]],
                                                  locator=ref["locator"])["reference"]
-                    if _semantic(fresh) != _semantic(ref):
+                    if reference_identity(fresh) != reference_identity(ref):
                         raise ValueError("cached OWASP evidence content/scope changed")
                     rebound.append(fresh)
                 item[key] = rebound
@@ -421,8 +425,8 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         if stage is Stage.CONCLUDE:
             contract = task["contract"]
             del contract["retrieve"]
-            contract.update(actions=["final"], top_level_rule=(
-                "Return the final shape only. Use complete references from each obligation's assessed evidence. "
+            contract.update(actions=["final"], citation=CONCLUSION_CITATION_RULE, top_level_rule=(
+                "Return only the final object's schema, action and results keys, without a wrapper. "
                 "Retain its assessed outcome or narrow to cannot_verify."))
         else:
             schema = STAGE_SCHEMA
@@ -708,7 +712,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         proposal = _strip_unsupported_obligations(proposal, packages)
                         validate_final(proposal, packages, settings)
                         if staged:
-                            staged.check_conclusion(proposal)
+                            proposal = staged.check_conclusion(proposal)
                     elif not staged and proposal.get("action") == "retrieve":
                         remaining_for_turn = max(0, settings.max_queries - queries)
                         effective_min = min(min_requests, max(1, remaining_for_turn))

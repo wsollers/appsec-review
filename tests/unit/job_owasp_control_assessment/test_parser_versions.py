@@ -24,12 +24,12 @@ def test_central_toml_declares_exactly_the_implemented_parser_versions() -> None
     assert declared_versions() == implemented
     # T-5002: budget the rendered envelope and bind assessment inputs to their obligations.
     assert implemented == {"component_rules": "2", "applicability_rules": "4", "batching_rules": "2",
-                           "evidence_binding": "5", "subject_selection": "2", "result_validator": "4"}
+                           "evidence_binding": "5", "subject_selection": "2", "result_validator": "5"}
 
 
 @pytest.mark.parametrize("change", [
     {"applicability_rules": "3"}, {"evidence_binding": "3"}, {"component_rules": "1"},
-    {"extra_rule": "1"}, "drop",
+    {"result_validator": "4"}, {"extra_rule": "1"}, "drop",
 ])
 def test_input_validation_refuses_a_stale_or_foreign_declared_version(change) -> None:
     from tests.unit.job_owasp_control_assessment.support import _base_app_config

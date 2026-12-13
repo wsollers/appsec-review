@@ -491,6 +491,11 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
 The [assessment flow](owasp-control-assessment.md#assessment-flow) is `staged` by default:
 consider, elaborate, gather evidence, assess, conclude. Set `review_flow = "direct"` for
 the previous retrieve/final protocol. The verifier uses the same configured flow from scratch.
+Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
+Conclusions must cite assessed references in `supporting` for `satisfied` and
+`contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
+retries the same stage; the published workbench's `telemetry[].attempts` counts individual
+attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 ### `verification`
 
