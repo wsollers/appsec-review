@@ -9,7 +9,7 @@ from typing import Any
 from . import smoke_score
 
 _LABEL_FIELDS = frozenset({"id", "outcome", "claim_id", "reference"})
-_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@#+=-]{0,255}")
+_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@#+=-]*")
 CORRECT_OUTCOMES = ("grounded_positive", "grounded_negative", "justified_abstention")
 _OUTCOMES = (
     *CORRECT_OUTCOMES,

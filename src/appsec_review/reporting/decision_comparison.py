@@ -33,8 +33,8 @@ def validate_pairing(value: object, items: Sequence[Mapping[str, Any]]) -> None:
     grouped: dict[str, str] = {}
     for row in items:
         cluster = clusters[row["id"]]
-        require(isinstance(cluster, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", cluster) is not None,
-                "invalid shared-answer cluster ID")
+        require(isinstance(cluster, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", cluster) is not None,
+                f"{row['id']}: expected a shared-answer cluster ID matching [A-Za-z0-9][A-Za-z0-9_.-]*")
         claim = row["claim_id"]
         if claim is not None:
             require(grouped.setdefault(claim, cluster) == cluster, "one linked claim split across answer clusters")

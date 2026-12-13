@@ -147,7 +147,7 @@ def _labels(path: Path | None, binding: Mapping[str, Any]) -> tuple[dict[str, An
         return {"labels": []}, None
     with path.open("rb") as stream:
         data = stream.read(smoke.MAX_JSON_BYTES + 1)
-    require(len(data) <= smoke.MAX_JSON_BYTES, "decision labels exceed read bound")
+    require(len(data) <= smoke.MAX_JSON_BYTES, f"decision labels exceed the {smoke.MAX_JSON_BYTES} byte read bound")
     labels = json.loads(data, object_pairs_hook=_unique_object)
     if not isinstance(labels, dict) or labels.get("schema") not in (LABEL_SCHEMA, TRACE_LABEL_SCHEMA):
         raise smoke.SmokeScoreError("expected decision-labels/1 or decision-labels/2")
@@ -155,8 +155,13 @@ def _labels(path: Path | None, binding: Mapping[str, Any]) -> tuple[dict[str, An
     if labels["schema"] == TRACE_LABEL_SCHEMA:
         fields.update(("traces", "pairing"))
         require(isinstance(labels.get("traces"), list), "decision-labels/2 requires a traces array")
-    require(labels.keys() == fields and isinstance(labels["labels"], list) and labels["binding"] == binding,
-            "expected decision labels for this exact run, key, build and publications")
+    require(labels.keys() == fields, f"{labels['schema']} requires exactly {', '.join(sorted(fields))}")
+    require(isinstance(labels["labels"], list), "decision labels must be an array")
+    supplied = labels["binding"]
+    require(isinstance(supplied, dict) and supplied.keys() == binding.keys(),
+            "copy the full binding object from the unlabelled export for this exact run")
+    for name, expected in binding.items():
+        require(supplied[name] == expected, f"decision labels for this exact run must match binding.{name}")
     return labels, sha256(data)
 
 

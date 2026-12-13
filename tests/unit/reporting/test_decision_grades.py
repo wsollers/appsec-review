@@ -92,9 +92,9 @@ def test_only_publication_of_the_exact_link_permits_a_positive(outcome, publishe
     [
         {"id": "foreign"}, {"outcome": "unlabelled"}, {"outcome": "grounded_positive", "claim_id": "p"},
         {"claim_id": "absent"}, {"claim_id": "p"}, {"claim_id": []}, {"extra": True},
-        {"reference": ""}, {"reference": "not\na-reference"}, {"reference": "x" * 257},
+        {"reference": ""}, {"reference": "not\na-reference"}, {"reference": "x" * 257 + " "},
     ],
-    ids=["foreign", "reserved", "class", "unknown", "published", "type", "extra", "blank", "lines", "long"],
+    ids=["foreign", "reserved", "class", "unknown", "published", "type", "extra", "blank", "lines", "suffix"],
 )
 def test_rejects_foreign_contradictory_or_malformed_labels(patch) -> None:
     with pytest.raises(ValueError):

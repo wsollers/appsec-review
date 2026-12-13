@@ -156,6 +156,8 @@ placeholder with the lowercase SHA-256 of the corresponding **frozen operator re
 Use `candidate` instead of `baseline` in the second file. Cluster keys are the complete set of
 item IDs, including ungraded items. Assign the same cluster to every item sharing an opening
 and answer or a linked claim in either arm. Use a stable ID for singleton responses too.
+Cluster IDs start with an ASCII letter or digit and continue with ASCII letters, digits,
+`_`, `.` or `-`. They are compared in full within the 64 MiB per-label-file read bound.
 
 ```json
 {

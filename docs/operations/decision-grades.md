@@ -26,8 +26,9 @@ Supply at most one row per keyed item. For example, these are two rows, not a fi
 
 All four fields are required; no others are accepted. `id` is the exact keyed item ID, not a
 claim or worker ID. `reference` identifies the independent audit record; do not paste rationale
-or worker text. Use 1–256 ASCII characters, starting with a letter or digit, followed by letters,
-digits or `._:/@#+=-`. The grader neither opens nor verifies that record.
+or worker text. Start with an ASCII letter or digit, followed by ASCII letters, digits or
+`._:/@#+=-`. The grader neither opens nor verifies that record. The CLI bounds the whole
+label file at 64 MiB, without separately clipping or limiting reference lengths.
 
 | `outcome` | Human judgment |
 | --- | --- |

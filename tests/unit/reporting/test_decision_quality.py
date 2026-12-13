@@ -157,7 +157,7 @@ def test_partial_usage_and_stale_labels_never_produce_a_complete_score(tmp_path,
     atomic_json(labels, {"schema": LABEL_SCHEMA, "binding": {**doc["binding"], "build_sha256": "0" * 64},
                          "labels": []})
     assert main([*args, str(second), "--decision-labels", str(labels)]) == 2
-    assert "exact run" in capsys.readouterr().err
+    assert "binding.build_sha256" in capsys.readouterr().err
     assert not second.exists()
 
 
@@ -312,6 +312,23 @@ def test_pair_preserves_losses_shared_answers_missing_grades_and_partial_cost(tm
     assert pair["observed_model_sets_match"] is None
     assert doc["traces"]["counts"]["fixed_code"]["unknown"] == 2
     assert "3 of 4" in (out / "decision-quality.md").read_text(encoding="utf-8")
+
+
+def test_long_operator_references_and_distinct_cluster_suffixes_round_trip(tmp_path):
+    root, key, path = _arm(tmp_path, "candidate")
+    labels = json.loads(path.read_bytes())
+    reference = "audit:" + "a" * 256 + "#record"
+    labels["labels"][0]["reference"] = reference
+    prefix = "response-" + "b" * 128
+    labels["pairing"]["clusters"].update(A=prefix + "-1", B=prefix + "-2")
+    atomic_json(path, labels)
+    out = tmp_path / "audited"
+    assert main(["--run", str(root), "--answer-key", str(key), "--decision-labels", str(path),
+                 "--decision-quality", str(out)]) == 0
+    doc = json.loads((out / "decision-quality.json").read_bytes())
+    assert doc["pairing"]["clusters"] == labels["pairing"]["clusters"]
+    by_id = {row["id"]: row["reference"] for row in doc["decisions"]["items"]}
+    assert by_id[labels["labels"][0]["id"]] == reference
 
 
 def test_trace_without_pairing_preserves_grade_and_unknown_earlier_boundaries(tmp_path):
