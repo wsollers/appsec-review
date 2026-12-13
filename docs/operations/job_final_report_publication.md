@@ -185,6 +185,14 @@ ordinary R5 adjudication requires independence to confirm and otherwise retains 
 in the backlog. This renderer qualification does not establish a reachable contradictory accepted
 ledger, change that policy or introduce another verifier (FR-U01 / T-5238).
 
+The [shared executive document](../../src/appsec_review/reporting/executive_report.py) separates
+claim outcomes from publication counts. In the backlog, compare `missing_predicates` with the
+review link and independence flag. Only a null link and explicit false flag together say no
+independent decision was recorded. The renderer never guesses why a review is missing or uses
+unresolved predicates as reasons for withholding. Stages not run are marked **not assessed**,
+separate from explicit negative claim decisions. See [how to read these limits](final-report.md#the-executive-pdf).
+These labels add no inputs or tunables; Markdown display limits and PDF byte limits are unchanged.
+
 Private rendering receipt `/2` adds exact Markdown/HTML references without expanding the public
 four-key dossier map. Both the receipt and every additional reference must belong to the
 accepted gate binding set. Legacy `/1` is read without certifying absent formats or guessing
@@ -218,10 +226,13 @@ flowchart LR
   load --> formats["Certified private receipt + format refs"]
   dossier --> render
   formats --> render
+  presentation["Executive document: claim scope, decision basis,<br/>verification limits and coverage"]
+  presentation -. "HTML projection" .-> render
   render --> html["final-report.html"]
   dossier --> pdf["report.render_pdf"]
   formats --> pdf
   json --> pdf
+  presentation -. "LaTeX projection" .-> pdf
   pdf --> tex["final-report.tex / PDF outcome receipt"]
   json --> accept["acceptance.publish_handoff -> out/final_report_publications/"]
   md --> accept

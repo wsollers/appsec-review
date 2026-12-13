@@ -78,7 +78,7 @@ def _verification(item: Mapping[str, Any]) -> str:
         text = f"No: this finding is {words(item.get('label'))} and stays in the verification backlog."
     verdict = item.get("judge_verdict")
     if verdict:
-        text += f" Judge verdict: {words(verdict.get('verdict'))}"
+        text += f" Advisory judge verdict: {words(verdict.get('verdict'))}"
         text += " (the judge disagrees with the finding's state)." if verdict.get("disagrees_with_state") else "."
     return text
 
@@ -167,6 +167,9 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
                               f"{words(relation.get('kind'))}; {words(relation.get('predicate'))}; "
                               f"counted by existing policy: {_yes(relation.get('counted_by_existing_policy'))}; "
                               f"{clean(relation.get('noncounted_reason'))}.", muted=True))
+    else:
+        items.append(Para("Decision basis: detailed record unavailable in this report. "
+                          "The accepted finding state is unchanged.", muted=True))
     items += [Para("CVE, CWE and scores", muted=True), _fields(standards(dossier))]
     items += [Para(score) for score in provider_scores(dossier)]
     items += [Para("Technical remediation and verification", muted=True)]
@@ -198,6 +201,8 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
 
 def _summary_blocks(report: Mapping[str, Any]) -> list[Any]:
     counts, status = report["summary"]["package_counts"], report["status"]
+    accounting = report["summary"].get("accounting") or {}
+    states = accounting.get("claims_by_state") or {}
     complete = ("It may be presented as complete." if status["review_complete"] else
                 "It may not be presented as complete. See Coverage and limitations for the recorded gaps.")
     return [
@@ -208,9 +213,15 @@ def _summary_blocks(report: Mapping[str, Any]) -> list[Any]:
             Para("This report uses the accepted final gate and its hash-bound dossier summaries. "
                  "The retained bindings identify the reviewed scope; no additional target or deployment "
                  "inspection was performed by this renderer."),
-            Para(f"{counts['publishable']} publishable confirmed findings; "
+            Para(f"{counts['total']} finding packages: {counts['publishable']} publishable confirmed findings; "
                  f"{counts['verification_backlog']} verification backlog; {counts['withheld']} withheld. "
-                 "Finding state and verifier independence are distinct."),
+                 "Support alone does not establish a finding. Withholding is not a refutation."),
+            Para(f"Selected outcomes across {accounting.get('claims_total', 'N/A')} recorded claims. "
+                 f"Insufficient evidence: {states.get('insufficient_evidence', 'N/A')}. "
+                 f"Explicit negatives (reviewed scope only) — contradicted: {states.get('contradicted', 'N/A')}; "
+                 f"not reachable: {states.get('not_reachable', 'N/A')}; not exploitable in the observed "
+                 f"configuration: {states.get('not_exploitable_in_observed_configuration', 'N/A')}. "
+                 "N/A means no count recorded. Unassessed work is not a negative decision."),
             _table(("ID", "Technical issue", "Severity"),
                    ((f"F{index:02}", row.get("title") or row["finding_package_id"],
                      (row.get("ship_block") or {}).get("technical_severity") or "N/A")
@@ -268,31 +279,53 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
     return blocks
 
 
+def _backlog_verification(row: Mapping[str, Any]) -> str:
+    independent = (row.get("independence") or {}).get("independent")
+    if "verification_review_id" not in row:
+        link = "Review link unknown"
+    elif row["verification_review_id"] is None:
+        if independent is False:
+            return "No independent decision recorded; no verification review linked."
+        link = "No verification review linked"
+    else:
+        link = "Verification review linked"
+    return f"{link}. Verifier independence: {_yes(independent)}."
+
+
 def _backlog_blocks(report: Mapping[str, Any]) -> list[Any]:
-    blocks: list[Any] = [Heading(1, "Verification backlog and withheld packages", "backlog")]
-    for key, title in (("verification_backlog", "Supported but not independently confirmed"),
-                       ("withheld", "Withheld from publication")):
-        rows = report[key]
-        blocks.append(Box(BoxKind.COUNTER, title, items=(
-            _table(("Title / package", "Accepted state", "Missing verification / withholding reason"),
+    backlog, withheld = report["verification_backlog"], report["withheld"]
+    return [
+        Heading(1, "Verification backlog and withheld packages", "backlog"),
+        Box(BoxKind.COUNTER, "Supported but not independently confirmed", items=(
+            Para("Missing predicates are requirements not established by the accepted evidence. "
+                 "An empty list or a linked review does not establish confirmation."),
+            _table(("Title / package", "Accepted state", "Missing predicates", "Verification record"),
                    ((row.get("title") or row["finding_package_id"], words(row.get("state")),
-                     "; ".join(clean(value) for value in (
-                         row.get("withheld_reasons") or row.get("missing_predicates") or ()))
-                     or "See accepted package; not independently confirmed for publication")
-                    for row in rows), (.45, .15, .40))
-            if rows else Para("None recorded."),)))
-    return blocks
+                     "Unknown" if row.get("missing_predicates") is None else
+                     ", ".join(words(value) for value in row["missing_predicates"]) or "None listed",
+                     _backlog_verification(row)) for row in backlog), (.30, .15, .25, .30)),
+        ) if backlog else (Para("None recorded."),)),
+        Box(BoxKind.COUNTER, "Withheld from publication", items=(
+            _table(("Title / package", "Accepted state", "Withholding reason"),
+                   ((row.get("title") or row["finding_package_id"], words(row.get("state")),
+                     "; ".join(words(value) for value in row.get("withheld_reasons") or ()) or "Not recorded")
+                    for row in withheld), (.45, .15, .40))
+            if withheld else Para("None recorded."),)),
+    ]
 
 
 def _coverage_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]) -> list[Any]:
     radar = report.get("radar_tracker") or build_radar_tracker(report)
     gaps = build_named_coverage_gaps(report, radar)
     other_gaps = [row for row in gaps if not row["gap_id"].startswith("radar_domain:")]
+    not_run = {row["limitation_id"] for row in report["limitations"] if row["kind"] == "not_run"}
     # The named-gap projection includes the gate's gap/not-run rows. Print each there, not twice.
     items: list[Any] = [
         Para("Missing, skipped and partial coverage is not a clean verdict. " + NOT_CLEAN),
         _table(("Gap / scope", "Kind / disposition", "Limitation"),
-               ((f"{row['gap_id']} / {row['affected_scope']}", f"{row['category']} / {row['disposition']}",
+               ((f"{row['gap_id']} / {row['affected_scope']}",
+                 "Not assessed (stage not run)" if row["gap_id"] in not_run else
+                 f"{row['category']} / {row['disposition']}",
                  row["statement"]) for row in other_gaps), (.32, .20, .48))
         if other_gaps else Para("No additional gate/producer gaps recorded; domain coverage is below."),
     ]
@@ -386,7 +419,7 @@ def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossie
     for index, item in enumerate(report["findings"], 1):
         blocks += _finding_blocks(index, item, by_claim.get(item["claim_id"]))
     if not report["findings"]:
-        blocks.append(Box(BoxKind.GAP, "No confirmed findings", items=(
+        blocks.append(Box(BoxKind.GAP, "No publishable confirmed findings", items=(
             Para("No finding package is publishable as confirmed. " + NOT_CLEAN),)))
     blocks += _backlog_blocks(report)
     blocks += _attachment_blocks(report)

@@ -12,7 +12,7 @@ from appsec_review.jobs.engineering_contracts import FINAL_PUBLICATION_GATE_SCHE
 from appsec_review.jobs.job_final_publication_gate import classify as gate_classify
 from appsec_review.jobs.job_final_report_publication.report import build_report
 from appsec_review.reporting.executive_report import (
-    NOT_CLEAN, POLICY_STATEMENT, RENDERER, BoundDossier, executive_document, words,
+    NOT_CLEAN, POLICY_STATEMENT, RENDERER, BoundDossier, executive_document, render_executive_html, words,
 )
 from appsec_review.reporting.dimensions import DIMENSIONS, dimension_counts
 from appsec_review.reporting.executive_latex import _chunks, render_latex, template_identity
@@ -98,13 +98,74 @@ def test_confirmed_finding_is_explained_in_plain_language_from_its_dossier() -> 
 def test_excerpts_prompts_and_payloads_never_reach_the_document() -> None:
     report = report_document()
     dossier = dossier_for(report["findings"][0])
+    dossier["decision_basis"] = {"available": False, "reason": "PRIVATEAUDITTEXT"}
     dossier["poc"] = {"status": "compile_verified", "reason": "compiled", "description": "PAYLOAD_TEXT",
                       "source": "int main(){ EXPLOIT_CODE }"}
     dossier["evidence"] = [{"relation_id": "r", "locator": "PROMPT_TEXT retrieve the sink"}]
     tex = tex_of(report, (bound(dossier),))
-    for forbidden in (EXCERPT, "SECRET_EXCERPT", "EXPLOIT_CODE", "PAYLOAD_TEXT", "PROMPT_TEXT", "codebox"):
+    for forbidden in (EXCERPT, "SECRET_EXCERPT", "EXPLOIT_CODE", "PAYLOAD_TEXT", "PROMPT_TEXT",
+                      "PRIVATEAUDITTEXT", "codebox"):
         assert forbidden not in tex
+    assert "Decision basis: detailed record unavailable in this report" in tex
     assert "lines 40{-}52" in tex
+
+
+def test_claim_outcomes_distinguish_scoped_negatives_from_missing_counts_and_skipped_work() -> None:
+    verified = verified_document()
+    verified["accounting"]["claims_total"] = 5
+    verified["accounting"]["claims_by_state"].update(
+        insufficient_evidence=2, contradicted=0, not_exploitable_in_observed_configuration=1)
+    report = report_document(verified)
+    html = render_executive_html(report)
+    assert "5 recorded claims" in html and "2 finding packages" in html
+    assert "Insufficient evidence: 2" in html
+    assert "contradicted: 0" in html and "not reachable: N/A" in html
+    assert "not exploitable in the observed configuration: 1" in html
+    assert "Not assessed (stage not run)" in html
+    assert "Unassessed work is not a negative decision" in html
+
+
+@pytest.mark.parametrize("predicates,linked,independent,expected_missing,expected_review", [
+    (["security_impact"], True, True, "security impact", "Verification review linked. Verifier independence: yes."),
+    (["affected_construct"], False, False, "affected construct", "No independent decision recorded"),
+    ([], False, False, "None listed", "No independent decision recorded"),
+    ([], True, False, "None listed", "Verification review linked. Verifier independence: no."),
+    ([], True, True, "None listed", "Verification review linked. Verifier independence: yes."),
+    ([], False, True, "None listed", "No verification review linked. Verifier independence: yes."),
+], ids=["predicate", "both", "no-review", "nonindependent", "no-reason", "conflicting-fields"])
+def test_backlog_separates_predicates_from_independent_decisions(
+    predicates: list[str], linked: bool, independent: bool, expected_missing: str, expected_review: str,
+) -> None:
+    verified = verified_document()
+    package = verified["packages"][1]
+    package["missing_predicates"] = predicates
+    package["independence"]["independent"] = independent
+    if not linked:
+        package["verification_review_id"] = None
+    report = report_document(verified)
+    document = executive_document(report)
+    table = next(item for block in document.blocks if isinstance(block, Box) for item in block.items
+                 if isinstance(item, Table) and "Missing predicates" in item.headers)
+    row, = table.rows
+    assert [cell.text for cell in row[:3]] == [package["title"], "supported", expected_missing]
+    assert expected_review in row[3].text
+    assert ("No independent decision recorded" in row[3].text) is (not linked and not independent)
+
+
+def test_backlog_unknowns_and_withholding_never_substitute_an_unrecorded_reason() -> None:
+    verified = verified_document()
+    verified["packages"][0]["attack_chains"] = ["chain-" + sha256_hex("unavailable")]
+    report = report_document(verified)
+    assert "attack chain unavailable" in tex_of(report)
+    backlog, = report["verification_backlog"]
+    for key in ("missing_predicates", "verification_review_id", "independence"):
+        del backlog[key]
+    withheld, = report["withheld"]
+    withheld.update(withheld_reasons=[], missing_predicates=["security_impact"])
+    tex = tex_of(report)
+    assert "supported & Unknown & Review link unknown. Verifier independence: unknown." in tex
+    assert "confirmed & Not recorded" in tex
+    assert "No independent decision recorded" not in tex and "security impact" not in tex
 
 
 def test_none_available_sections_name_their_reason_and_never_read_as_clean() -> None:
