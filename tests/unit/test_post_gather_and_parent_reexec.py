@@ -279,3 +279,60 @@ def test_reexecute_run_all_appsec_review_imports_resolve() -> None:
             mod = __import__(node.module, fromlist=[alias.name for alias in node.names])
             for alias in node.names:
                 assert hasattr(mod, alias.name), f"missing {node.module}.{alias.name} at line {node.lineno}"
+
+
+
+def test_scoped_source_repair_with_real_app_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from appsec_review.config import load_config
+    from appsec_review.orchestration.topology import enabled_wave1_dependencies
+    from appsec_review.runtime import job_is_enabled
+    from appsec_review.runtime.registry import builtin_registry
+    from appsec_review.runtime.repair import transitive_descendants
+
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg = load_config(repo_root / "appsec-review.toml")
+    reg = builtin_registry()
+    all_ids = set(reg.job_ids())
+    deps = enabled_wave1_dependencies({j for j in all_ids if job_is_enabled(cfg, j)}, all_ids)
+    assert deps is not None
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    (target_dir / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    monkeypatch.setattr("appsec_review.runtime.launch.configured_target", lambda *_a, **_k: target_dir)
+
+    run_root = tmp_path / "2026-12-13-0002"
+    desc = set(transitive_descendants("job_review_package_assembly", deps))
+    retained_handoffs: dict[str, str] = {}
+    for job_id in deps:
+        if job_id in desc:
+            continue
+        attempt = run_root / "jobs" / job_id / "default" / "attempt_0001"
+        attempt.mkdir(parents=True)
+        (attempt / "status.json").write_text(json.dumps({"schema": "appsec-review/instance-status/1", "terminal_status": "SUCCEEDED"}), encoding="utf-8")
+        (run_root / "jobs" / job_id / "default" / "current").symlink_to("attempt_0001")
+        retained_handoffs[job_id] = "attempt_0001"
+
+    all_steps = {f"{j.removeprefix('job_')}__begin" for j in deps}
+    selected = sorted(f"{j.removeprefix('job_')}__begin" for j in desc)
+    binding = {
+        "base_resolved_config_sha256": cfg.resolved_sha256,
+        "retained_config_sha256s": [cfg.resolved_sha256],
+        "retained_release_sha256s": ["1" * 64],
+        "target_fingerprint": "none",
+    }
+    repair, active_deps, resolved_target = _load_reexecute_module().scoped_source_repair(
+        cfg,
+        run_root,
+        ["job_review_package_assembly"],
+        selected,
+        all_steps,
+        {"sha256": "2" * 64},
+        binding,
+        retained_handoffs,
+    )
+    assert resolved_target == target_dir
+    assert len(active_deps) == 47
+    assert repair is not None
+    assert len(repair["decisions"]) == 12
+    assert repair["decisions"][0] == {"job_id": "job_review_package_assembly", "decision": "REEXECUTE"}

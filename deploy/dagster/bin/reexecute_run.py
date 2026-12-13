@@ -180,6 +180,7 @@ def scoped_source_repair(config, root, roots: list[str], selected: list[str], al
     from appsec_review.runtime.artifacts import completed_instances
     from appsec_review.runtime.configuration import configuration_matches
     from appsec_review.runtime.launch import configured_target
+    from appsec_review.runtime import job_is_enabled
     from appsec_review.runtime.registry import builtin_registry
     from appsec_review.runtime.repair import PLAN_SCHEMA, transitive_descendants
 
@@ -187,7 +188,9 @@ def scoped_source_repair(config, root, roots: list[str], selected: list[str], al
         if not configuration_matches(config, root, cfg_sha):
             raise ValueError("candidate configuration is incompatible with retained upstream outputs")
     registry = builtin_registry()
-    full_deps = enabled_wave1_dependencies(config.enabled_job_ids(), set(registry.job_ids()))
+    all_ids = set(registry.job_ids())
+    enabled_ids = {job_id for job_id in all_ids if job_is_enabled(config, job_id)}
+    full_deps = enabled_wave1_dependencies(enabled_ids, all_ids)
     if full_deps is None:
         raise ValueError("registered wave1 topology is unavailable")
     active_jobs = [job_id for job_id in full_deps if job_id.removeprefix("job_") + "__begin" in all_steps]
