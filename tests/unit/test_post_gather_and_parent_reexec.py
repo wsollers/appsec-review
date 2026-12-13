@@ -623,3 +623,155 @@ def test_oversized_owasp_control_lead_assembles_and_views_within_byte_caps(tmp_p
     assert len(json.dumps(tight_view.document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= 9_000
     assert "view_over_budget" not in tight_view.document["omitted"]
     assert tight_view.document["omitted"].get("control_assessment", 0) >= 1
+
+
+def test_owasp_lead_scope_gaps_and_package_gap_compaction_stay_within_budget(tmp_path: Path) -> None:
+    from dataclasses import replace
+    import jsonschema
+    from appsec_review.owasp_workbench.evidence import EvidenceResolver
+    from appsec_review.retrieval.core import RetrievalCore
+    from appsec_review.review.lead_families import (
+        Lead,
+        _bounded_owasp_lead_gaps,
+        _format_owasp_collection_gap,
+        collect_leads,
+    )
+    from appsec_review.review.package_view import ViewLimits, build_view
+    from appsec_review.review.packages import (
+        PackageSettings,
+        assemble_packages,
+        compact_coverage_gaps,
+    )
+    from appsec_review.review.scope import ScopeGap, accept_manifest
+    from tests.fixtures.inference_review.builder import FEEDS, build_accepted_index_set
+
+    small_gaps = ["missing runtime auth trace", "header config only static"]
+    assert [g.reason for g in _bounded_owasp_lead_gaps("lead/x", small_gaps)] == small_gaps
+    assert _format_owasp_collection_gap(small_gaps) == "; ".join(small_gaps)
+
+    giant_subject_gap = "; ".join(
+        f"complete source subject lines {i * 20 + 1}-{i * 20 + 20}; 620 file lines outside subject remain unassessed"
+        for i in range(56)
+    )
+    assert len(giant_subject_gap) > 4_500
+    many_limitations = [
+        f"obligation {idx % 9 + 1} stage note {idx}: static slice cannot observe runtime log sink wiring ({'z' * 95})"
+        for idx in range(209)
+    ]
+    raw_assessment_gaps = [giant_subject_gap, "partial build coverage on target", *many_limitations]
+    bounded = _bounded_owasp_lead_gaps("lead/asr:precomputed_fact:demo", raw_assessment_gaps)
+    assert len(bounded) == 13
+    assert all(len(g.reason) <= 480 for g in bounded)
+    assert all("<truncated>" not in g.reason for g in bounded)
+    assert "workbench_reference" in bounded[-1].reason
+    col_summary = _format_owasp_collection_gap(raw_assessment_gaps)
+    assert len(col_summary) <= 960
+    assert "workbench_reference" in col_summary
+
+    repo_root = Path(__file__).resolve().parents[2]
+    pkg_raw_schema = json.loads((repo_root / "docs" / "schemas" / "review-packages.schema.json").read_text(encoding="utf-8"))
+    pkg_validators = {
+        "finding_lead": jsonschema.Draft202012Validator(
+            {"$schema": pkg_raw_schema["$schema"], "$defs": pkg_raw_schema["$defs"], "$ref": "#/$defs/inference_finding_lead"}
+        ),
+        "hunt": jsonschema.Draft202012Validator(
+            {"$schema": pkg_raw_schema["$schema"], "$defs": pkg_raw_schema["$defs"], "$ref": "#/$defs/inference_hunt"}
+        ),
+    }
+
+    fixture = build_accepted_index_set(
+        tmp_path,
+        omit_feeds=FEEDS,
+        stale_feeds=(),
+        publish_v1_packages=False,
+        omit=("codeql", "osv", "ci", "priority", "history", "dependency_advisories", "reference_intelligence"),
+    )
+    scope = accept_manifest(fixture.run_root)
+    core = RetrievalCore(fixture.runs_dir, fixture.run_id)
+    base_collection = collect_leads(scope)
+
+    src_id = fixture.ids["svc/api/handler.py"]
+    comp_id = scope.components[0].component_id
+    bu_id = scope.build_units[0].build_unit_id if scope.build_units else None
+    ref = EvidenceResolver(core, scope).materialize(src_id, component_id=comp_id)["reference"]
+    src_path = ref["locator"]["path"]
+    src_file_sha = ref["content_sha256"]
+    src_shard_sha = ref["publication"]["sha256"]
+
+    big_ca = _make_220kb_control_assessment(
+        source_id=src_id,
+        path=src_path,
+        file_sha=src_file_sha,
+        pub_sha=src_shard_sha,
+    )
+    big_ca["evidence"] = [{**ref, "resolved": True}]
+
+    owasp_obs_id = "asr:precomputed_fact:" + ("0" * 63) + "9"
+    uncompacted_83kb_gaps = tuple(
+        ScopeGap("owasp_control", f"lead/{owasp_obs_id}", "partial", f"item-{idx:03d}: " + ("q" * 340))
+        for idx in range(215)
+    )
+    assert sum(len(g.reason) + 120 for g in uncompacted_83kb_gaps) > 85_000
+    unit_83kb_gaps = tuple(
+        ScopeGap("owasp_control", comp_id, "partial", f"unit-gap-{idx:03d}: " + ("w" * 340))
+        for idx in range(215)
+    )
+
+    owasp_lead = Lead(
+        observation_id=owasp_obs_id,
+        family="owasp_control",
+        scanner="owasp-workbench",
+        rule_id="ASVS:5.0.0:V16.2.1",
+        native_severity=None,
+        reported_severity="low",
+        severity_basis="model_triage",
+        message=big_ca["message"],
+        rule_cwe=("CWE-778",),
+        path=src_path,
+        start_line=1,
+        location_exact=True,
+        shard_name=ref["publication"]["index"],
+        shard_id=ref["publication"]["shard_id"],
+        shard_sha256=src_shard_sha,
+        suppression_status="active",
+        duplicate_of=None,
+        related=((src_id, "source"),),
+        component_hint=comp_id,
+        control_assessment=big_ca,
+        build_unit_hint=bu_id,
+        coverage_gaps=uncompacted_83kb_gaps,
+    )
+    augmented = replace(
+        base_collection,
+        leads=(*base_collection.leads, owasp_lead),
+        gaps=(*base_collection.gaps, *unit_83kb_gaps),
+        available={**base_collection.available, "owasp_control": True},
+    )
+    settings = replace(
+        PackageSettings(),
+        exploration_enabled=True,
+        exploration_reserve=20,
+        hunt_max_units=20,
+        hunt_menu_partition_size=1,
+    )
+    assembly = assemble_packages(scope, settings=settings, collection=augmented)
+    lead_pkgs = [p for p in assembly.packages if p.kind == "finding_lead" and owasp_obs_id in p.lead_ids]
+    hunt_pkgs = [p for p in assembly.packages if p.kind == "hunt" and owasp_obs_id in p.lead_ids]
+    assert len(lead_pkgs) == 1
+    assert len(hunt_pkgs) == 1
+
+    for pkg in (*lead_pkgs, *hunt_pkgs):
+        assert len(pkg.body) <= settings.max_package_bytes
+        doc = pkg.document()
+        errs = [f"{list(e.absolute_path)}: {e.message[:160]}" for e in pkg_validators[pkg.kind].iter_errors(doc)]
+        assert not errs, errs
+        view = build_view(pkg.resolved(), core, ViewLimits())
+        assert len(json.dumps(view.document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= ViewLimits().max_bytes
+        assert "view_over_budget" not in view.document["omitted"]
+
+    lead_doc = lead_pkgs[0].document()
+    assert any(g["producer"] == "package_assembly" and g["state"] == "truncated" for g in lead_doc["coverage_gaps"])
+
+    assert compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 0) == list(uncompacted_83kb_gaps)
+    assert len(compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 1)) == 33
+    assert len(compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 2)) == 11

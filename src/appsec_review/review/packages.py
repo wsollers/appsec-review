@@ -545,6 +545,53 @@ def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> lis
     return urgent + exploratory[:settings.exploration_reserve]
 
 
+MAX_COVERAGE_GAPS_TIER = 2
+
+
+def compact_coverage_gaps(gaps: Sequence[ScopeGap], subject: str, tier: int = 0) -> list[ScopeGap]:
+    """Deterministically bound package coverage_gaps when gap entries alone threaten max_package_bytes."""
+    items = list(gaps)
+    if tier <= 0 or not items:
+        return items
+    max_items, max_chars = (32, 360) if tier == 1 else (10, 180)
+    clip_suffix = " ... [compacted]"
+
+    def _clip_reason(reason: str) -> str:
+        if len(reason) <= max_chars:
+            return reason
+        return reason[: max(32, max_chars - len(clip_suffix))].rstrip() + clip_suffix
+
+    indexed = sorted(
+        enumerate(items),
+        key=lambda pair: (1 if pair[1].state == "partial" else 0, pair[0]),
+    )
+    chosen_indices = {idx for idx, _ in indexed[:max_items]}
+    compacted: list[ScopeGap] = []
+    clipped_any = False
+    for idx, gap in enumerate(items):
+        if idx not in chosen_indices:
+            continue
+        new_reason = _clip_reason(gap.reason)
+        if new_reason != gap.reason:
+            clipped_any = True
+            compacted.append(ScopeGap(gap.producer, gap.scope, gap.state, new_reason))
+        else:
+            compacted.append(gap)
+    omitted = len(items) - len(compacted)
+    if omitted > 0 or clipped_any:
+        detail = (
+            f"{omitted} coverage_gaps entries omitted and long gap reasons clipped to respect max_package_bytes"
+            if omitted > 0 and clipped_any
+            else (
+                f"{omitted} coverage_gaps entries omitted to respect max_package_bytes"
+                if omitted > 0
+                else "long coverage_gaps reasons clipped to respect max_package_bytes"
+            )
+        )
+        compacted.append(ScopeGap("package_assembly", subject, "truncated", detail))
+    return compacted
+
+
 MAX_CONTROL_ASSESSMENT_TIER = 4
 _OBLIGATION_SPEC_KEYS = (
     "obligation_id", "rule_version", "control_identity", "component_id", "subject_id", "subject_scope",
@@ -2427,12 +2474,20 @@ class _Assembler:
         trimmed_rows: Counter[str] = Counter()
         breached: Counter[str] = Counter()
         control_tier = 0
+        gap_tier = 0
         has_control = any(member.control_assessment is not None for member in leads)
         while True:
             merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
-            visible = [*gaps, *self.trim_gaps(
-                lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier
-            )]
+            visible = compact_coverage_gaps(
+                [
+                    *gaps,
+                    *self.trim_gaps(
+                        lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier
+                    ),
+                ],
+                partition_key,
+                gap_tier,
+            )
             package_id, body = self._build(
                 kind="finding_lead", lead_family=lead.family, scope_record=scope_record, partition=(0, 1), rank=None,
                 menu=[(member, component_id, unit_id) for member in leads],
@@ -2467,6 +2522,9 @@ class _Assembler:
                 if section is None:
                     if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
                         control_tier += 1
+                        continue
+                    if gap_tier < MAX_COVERAGE_GAPS_TIER:
+                        gap_tier += 1
                         continue
                     raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes and "
                                          "cannot be partitioned; the membership gate is blocked")
@@ -2612,6 +2670,7 @@ class _Assembler:
             trimmed_rows: Counter[str] = Counter()
             trimmed_campaign = 0
             part_control_tier = 0
+            part_gap_tier = 0
             has_chunk_control = any(item[0].control_assessment is not None for item in chunk)
             while len(body) > self.settings.max_package_bytes:
                 if (
@@ -2635,6 +2694,8 @@ class _Assembler:
                     trimmed_campaign += 1
                 elif has_chunk_control and part_control_tier < MAX_CONTROL_ASSESSMENT_TIER:
                     part_control_tier += 1
+                elif part_gap_tier < MAX_COVERAGE_GAPS_TIER:
+                    part_gap_tier += 1
                 else:
                     break
                 trim_extra = self.trim_gaps(
@@ -2645,10 +2706,13 @@ class _Assembler:
                         "hunting_campaign", key, "truncated",
                         f"{trimmed_campaign} campaign_area routing entr{'y' if trimmed_campaign == 1 else 'ies'} "
                         "omitted to respect max_package_bytes"))
+                part_gaps = compact_coverage_gaps([*base_gaps, *trim_extra], key, part_gap_tier)
+                if part_gap_tier > 0:
+                    trim_extra = [gap for gap in part_gaps if gap.state == "truncated"]
                 package_id, body = self._build(
                     kind="hunt", lead_family=None, scope_record=part_scope,
                     partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
-                    gaps=[*base_gaps, *trim_extra], truncation=part_truncation,
+                    gaps=part_gaps, truncation=part_truncation,
                     graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
                     neighborhood=part_nb, unit_context=unit_context, campaign=part_campaign,
                     scanner_blind=scanner_blind, control_tier=part_control_tier)

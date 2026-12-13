@@ -24,7 +24,7 @@ observation stays in the index and in scanner coverage.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import math
 import re
@@ -579,6 +579,79 @@ def _compare_correlation_audit(audit: Mapping[str, Any], sast: Mapping[str, str]
                                  f"accepted observations ({value})")
 
 
+_MAX_OWASP_LEAD_GAPS = 12
+_MAX_OWASP_GAP_CHARS = 480
+_MAX_OWASP_COLLECTION_GAP_CHARS = 960
+_OWASP_GAP_CLIP_SUFFIX = " ... [see workbench_reference]"
+
+
+def _clip_owasp_gap_text(value: Any, max_chars: int = _MAX_OWASP_GAP_CHARS) -> str:
+    text = str(value)
+    if len(text) <= max_chars:
+        return text
+    keep = max(32, max_chars - len(_OWASP_GAP_CLIP_SUFFIX))
+    return text[:keep].rstrip() + _OWASP_GAP_CLIP_SUFFIX
+
+
+def _dedupe_owasp_gaps(items: Sequence[Any]) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in items:
+        text = str(raw)
+        if text not in seen:
+            seen.add(text)
+            ordered.append(text)
+    return ordered
+
+
+def _format_owasp_collection_gap(assessment_gaps: Sequence[Any]) -> str:
+    if not assessment_gaps:
+        return "OWASP control could not be verified"
+    raw_texts = [str(item) for item in assessment_gaps]
+    if all(len(item) <= _MAX_OWASP_GAP_CHARS for item in raw_texts):
+        joined = "; ".join(raw_texts)
+        if len(joined) <= _MAX_OWASP_COLLECTION_GAP_CHARS:
+            return joined
+    deduped = _dedupe_owasp_gaps(raw_texts)
+    parts: list[str] = []
+    used = 0
+    budget = _MAX_OWASP_COLLECTION_GAP_CHARS - 48
+    for item in deduped:
+        clipped = _clip_owasp_gap_text(item, min(_MAX_OWASP_GAP_CHARS, budget))
+        added = len(clipped) + (2 if parts else 0)
+        if parts and used + added > budget:
+            break
+        parts.append(clipped)
+        used += added
+    omitted = len(deduped) - len(parts)
+    summary = "; ".join(parts)
+    if omitted > 0:
+        return f"{summary} (+{omitted} more in workbench_reference)"
+    return summary
+
+
+def _bounded_owasp_lead_gaps(scope_key: str, assessment_gaps: Sequence[Any]) -> tuple[ScopeGap, ...]:
+    raw_texts = [str(item) for item in assessment_gaps]
+    if len(raw_texts) <= _MAX_OWASP_LEAD_GAPS and all(len(item) <= _MAX_OWASP_GAP_CHARS for item in raw_texts):
+        return tuple(ScopeGap("owasp_control", scope_key, "partial", item) for item in raw_texts)
+    deduped = _dedupe_owasp_gaps(raw_texts)
+    kept = [
+        ScopeGap("owasp_control", scope_key, "partial", _clip_owasp_gap_text(item, _MAX_OWASP_GAP_CHARS))
+        for item in deduped[:_MAX_OWASP_LEAD_GAPS]
+    ]
+    omitted = len(deduped) - len(kept)
+    if omitted > 0:
+        kept.append(
+            ScopeGap(
+                "owasp_control",
+                scope_key,
+                "partial",
+                f"{omitted} additional OWASP control gap/limitation note(s) recorded in workbench_reference",
+            )
+        )
+    return tuple(kept)
+
+
 def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None = None, *,
                   filters: LeadFilters | None = None) -> LeadCollection:
     """Normalize every accepted lead of every family; absent families are gaps, not empty.
@@ -732,8 +805,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             assessment_gaps = [*result.get("gaps", ()), *result.get("limitations", ())]
             if status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps:
                 gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
-                                     "partial", "; ".join(assessment_gaps or
-                                                          ["OWASP control could not be verified"])))
+                                     "partial", _format_owasp_collection_gap(assessment_gaps)))
             if (status != "not_satisfied" or result.get("assessment_mode") != "assessment"
                     or result.get("production_eligible") is not True):
                 continue
@@ -760,8 +832,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                      component_hint=str(result["component_id"]) if result.get("component_id") else None,
                      control_assessment=dict(result),
                      build_unit_hint=next(iter(build_units)) if len(build_units) == 1 else None,
-                     coverage_gaps=tuple(ScopeGap("owasp_control", f"lead/{row['identity']}", "partial", str(gap))
-                                         for gap in assessment_gaps)))
+                     coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
 
     for (shard_label, scanner), count in sorted(unmapped.items()):
         gaps.append(ScopeGap("unmapped_observations", f"{shard_label}:{scanner}", "partial",
