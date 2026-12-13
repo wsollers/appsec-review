@@ -1,0 +1,75 @@
+---
+title: "Independent decision grades for frozen smoke outputs"
+kind: "operations"
+subsystem: "reporting and metrics"
+status: "current"
+jobs: []
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+---
+# Independent decision grades
+
+The [smoke scorecard](smoke-scorecard.md) measures mechanical matches. Decision grades count
+what an independent human judged about the **completed review**. They do not establish facts
+about the target, change a finding or replace the original score. Keep labels and audit records
+outside the worker inputs.
+
+## Label rows
+
+Supply at most one row per keyed item. For example, these are two rows, not a file envelope:
+
+```json
+[
+  {"id": "A", "outcome": "grounded_positive", "claim_id": "claim-8", "reference": "audit:7#A"},
+  {"id": "B", "outcome": "grounded_negative", "claim_id": null, "reference": "audit:7#B"}
+]
+```
+
+All four fields are required; no others are accepted. `id` is the exact keyed item ID, not a
+claim or worker ID. `reference` identifies the independent audit record; do not paste rationale
+or worker text. Use 1–256 ASCII characters, starting with a letter or digit, followed by letters,
+digits or `._:/@#+=-`. The grader neither opens nor verifies that record.
+
+| `outcome` | Human judgment |
+| --- | --- |
+| `grounded_positive` | A published finding answers a `true_positive_code` or `true_positive_dependency` item with adequate support. |
+| `grounded_negative` | An explicit, supported negative decision addresses `fixed_code`, `fixed_dependency` or a `false_positive` decoy. Silence is insufficient. |
+| `justified_abstention` | The review explicitly declined to decide and the auditor accepted the reason. |
+| `unsupported_positive` | The published finding lacks adequate support, even if its direction matches the key. |
+| `unsupported_negative` | The review explicitly dismissed the issue without adequate support, even if the key expects a negative. |
+| `unresolved` | The decision remains open, without credit for justified abstention. |
+| `not_assessed` | The auditor recorded that the review did not assess the item. |
+| `missing_final` | The auditor recorded that the expected final decision was missing. |
+
+Both positive outcomes require the exact `claim_id` in **both** the frozen claim projection and
+the published report. A proposal or a publishable gate result alone is insufficient. For other
+outcomes use a projected, unpublished claim ID when relevant, otherwise `null`. An unrelated
+published claim at the same site does not prevent a negative judgment. Without a row the outcome
+is `unlabelled` (unknown), never an assumed negative, abstention or missing final. Do not supply
+`unlabelled` as a label.
+
+## Reading the result
+
+`appsec_review.reporting.decision_grades.grade_decisions(items, labels, *, claim_ids, published_claim_ids)`
+works in memory. The caller binds `keyed.items`, labels, all projected IDs and published IDs to the
+same frozen outputs. Published IDs must be a subset of projected IDs; use `None` for no report and
+an empty set for a report with no findings. Invalid rows, duplicate item or label IDs, foreign IDs
+and contradictory links raise `ValueError` rather than producing a partial count.
+
+`items` is sorted by ID. Each row preserves the item class, judgment, linked ID and reference
+(both `null` without a label). Compare the link with the claim IDs already matched by the smoke
+scorecard, including its dependency matches:
+
+- `claim_overlaps` is `true` for a matching link, `false` for an explicit link outside the
+  mechanical matches and `null` when there is no link.
+- `unlinked_site_claim_ids` lists all other mechanical matches. They may concern a different
+  question; they receive no automatic credit or penalty.
+- `published_site_claim_ids` lists mechanical matches that actually reached the report, or
+  `null` if no report is available.
+
+For example, if only `claim-3` matched A mechanically but the auditor linked published `claim-8`,
+A counts once as `grounded_positive` with `claim_overlaps: false`; `claim-3` stays visible as
+unlinked. A mechanical hit without a label still counts as `unlabelled`.
+
+`counts` maps each outcome to an item count, including zeroes. `by_class` gives the same counts
+separately for each of the five key classes. Two keyed questions sharing one answer count as two
+items, not two independent findings. Do not treat a change in grading as a change in review quality.
