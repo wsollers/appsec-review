@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 LOG_DIR_ENV = "APPSEC_REVIEW_CYBER_FILTER_LOG_DIR"
 RECORD_SCHEMA = "appsec-review/cyber-filter-rejection/1"
 INDEX_SCHEMA = "appsec-review/cyber-filter-rejection-index/1"
+ROUTING_LOG_DIR_ENV = "APPSEC_REVIEW_COPILOT_ROUTING_LOG_DIR"
+ROUTING_RECORD_SCHEMA = "appsec-review/copilot-routing-rejection/1"
+ROUTING_INDEX_SCHEMA = "appsec-review/copilot-routing-rejection-index/1"
 EVENT_TYPE = "MODEL_CYBER_FILTER_REJECTED"
 
 CYBER_FILTER_CODES = frozenset({
@@ -475,13 +478,169 @@ def record_cyber_filter_rejection(
     return record_path
 
 
+def _resolve_routing_destination(dispatch: ActiveDispatch | None) -> tuple[Path | None, CallContext | None]:
+    from .execution import CallContext
+
+    context = dispatch.context if dispatch is not None and dispatch.context is not None else CallContext.current()
+    env_override = os.environ.get(ROUTING_LOG_DIR_ENV, "").strip()
+    if env_override:
+        return Path(env_override), context
+    if context is not None:
+        return Path(context.run_root) / "data" / "logs" / "copilot-routing-rejections", context
+    return None, None
+
+
+def record_copilot_routing_rejection(
+    request: ModelRequest | ReviewModelRequest,
+    error: BaseException,
+) -> Path | None:
+    """Persist exact wire prompts and metadata (0700/0600) when Copilot rejects routing or prompt budget."""
+    from .errors import CopilotRoutingError
+
+    if not isinstance(error, CopilotRoutingError):
+        return None
+    dispatch = _ACTIVE_DISPATCH.get()
+    log_dir, context = _resolve_routing_destination(dispatch)
+    if log_dir is None:
+        return None
+
+    now = datetime.now(timezone.utc)
+    timestamp = now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    compact_ts = now.strftime("%Y%m%dT%H%M%SZ")
+    wire_format, system_prompt, user_prompt = render_wire_prompts(request)
+    user_bytes = user_prompt.encode("utf-8")
+    system_bytes = system_prompt.encode("utf-8") if system_prompt is not None else None
+    prompt_sha256 = hashlib.sha256(
+        canonical_json({"system_prompt": system_prompt, "user_prompt": user_prompt, "wire_format": wire_format})
+    ).hexdigest()
+    request_sha256 = (
+        dispatch.request_sha256
+        if dispatch is not None
+        else hashlib.sha256(canonical_json(asdict(request))).hexdigest()
+    )
+    guidance_sha256 = (
+        dispatch.guidance_sha256
+        if dispatch is not None
+        else (
+            request.guidance_bundle_sha256
+            if isinstance(request, ReviewModelRequest)
+            else str(request.summary.get("guidance_bundle_sha256") or "")
+        )
+    )
+    invocation_id = dispatch.invocation_id if dispatch is not None else uuid4().hex
+    job_id = context.job_id if context is not None else "standalone"
+    rejection_id = f"{compact_ts}-{_slug(job_id)}-{invocation_id[:12]}"
+
+    record_rel = f"events/{rejection_id}.json"
+    prompt_rel = f"events/{rejection_id}.prompt.txt"
+    system_rel = f"events/{rejection_id}.system.txt" if system_bytes is not None else None
+    _write_private_bytes(log_dir / prompt_rel, user_bytes)
+    if system_bytes is not None and system_rel is not None:
+        _write_private_bytes(log_dir / system_rel, system_bytes)
+
+    cell_id = request.cell_id if isinstance(request, ReviewModelRequest) and request.cell_id else None
+    stack_profile = request.stack_profile if isinstance(request, ReviewModelRequest) else None
+    detail = dict(error.provider_detail) if isinstance(error.provider_detail, Mapping) else {}
+    record: dict[str, Any] = {
+        "schema": ROUTING_RECORD_SCHEMA,
+        "rejection_id": rejection_id,
+        "timestamp": timestamp,
+        "routing_reason": error.code,
+        "error_class": type(error).__name__,
+        "error_message": scrub_provider_text(str(error)) or str(error)[:2048],
+        "requested_model": request.model,
+        "served_model": error.served_model,
+        "provider": request.provider,
+        "reasoning": request.reasoning,
+        "response_schema": request.schema,
+        "role": request.role,
+        "persona": request.persona,
+        "stack_profile": stack_profile,
+        "turn_index": getattr(request, "turn_index", None),
+        "max_input_tokens": getattr(request, "max_input_tokens", None),
+        "max_output_tokens": getattr(request, "max_output_tokens", None),
+        "run_id": context.run_id if context is not None else None,
+        "job_id": context.job_id if context is not None else None,
+        "attempt_id": context.attempt_id if context is not None else None,
+        "step_id": context.step_id if context is not None else None,
+        "task_id": context.task_id if context is not None else None,
+        "package_id": context.package_id if context is not None else None,
+        "lane": context.lane if context is not None else None,
+        "batch_id": context.batch_id if context is not None else None,
+        "build_unit_id": context.build_unit_id if context is not None else None,
+        "case_id": context.case_id if context is not None else None,
+        "cell_id": cell_id,
+        "execution_id": dispatch.execution_id if dispatch is not None else None,
+        "invocation_id": invocation_id,
+        "sequence": dispatch.sequence if dispatch is not None else None,
+        "retry_count": dispatch.retry_count if dispatch is not None else 0,
+        "retry_reason": dispatch.retry_reason if dispatch is not None else None,
+        "request_sha256": request_sha256,
+        "guidance_bundle_sha256": guidance_sha256 or None,
+        "prompt_sha256": prompt_sha256,
+        "wire_format": wire_format,
+        "user_prompt_bytes": len(user_bytes),
+        "system_prompt_bytes": len(system_bytes) if system_bytes is not None else 0,
+        "provider_detail": detail,
+        "usage": dict(error.usage) if isinstance(error.usage, dict) else None,
+        "files": {
+            "prompt_path": prompt_rel,
+            "system_prompt_path": system_rel,
+        },
+        "exact_prompt": {
+            "system_prompt": system_prompt,
+            "user_prompt": user_prompt,
+        },
+    }
+    record_path = log_dir / record_rel
+    _write_private_bytes(record_path, json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8") + b"\n")
+
+    index_entry: dict[str, Any] = {
+        "schema": ROUTING_INDEX_SCHEMA,
+        "rejection_id": rejection_id,
+        "timestamp": timestamp,
+        "routing_reason": error.code,
+        "provider": request.provider,
+        "model": request.model,
+        "served_model": error.served_model,
+        "reasoning": request.reasoning,
+        "role": request.role,
+        "persona": request.persona,
+        "response_schema": request.schema,
+        "enforced_prompt_limit": detail.get("enforced_prompt_limit"),
+        "expected_prompt_limit": detail.get("expected_prompt_limit"),
+        "run_id": record["run_id"],
+        "job_id": record["job_id"],
+        "attempt_id": record["attempt_id"],
+        "step_id": record["step_id"],
+        "task_id": record["task_id"],
+        "cell_id": cell_id,
+        "package_id": record["package_id"],
+        "lane": record["lane"],
+        "invocation_id": invocation_id,
+        "request_sha256": request_sha256,
+        "guidance_bundle_sha256": record["guidance_bundle_sha256"],
+        "prompt_sha256": prompt_sha256,
+        "user_prompt_bytes": record["user_prompt_bytes"],
+        "system_prompt_bytes": record["system_prompt_bytes"],
+        "record_path": record_rel,
+        "prompt_path": prompt_rel,
+        "system_prompt_path": system_rel,
+    }
+    _append_jsonl_locked(log_dir / "index.jsonl", index_entry)
+    return record_path
+
+
 def observe_inference_exception(
     request: ModelRequest | ReviewModelRequest,
     error: BaseException,
 ) -> Path | None:
     """Fail-safe central hook invoked by ``appsec_review.inference.infer`` on failed calls."""
     try:
-        return record_cyber_filter_rejection(request, error)
+        recorded = record_cyber_filter_rejection(request, error)
+        if recorded is not None:
+            return recorded
+        return record_copilot_routing_rejection(request, error)
     except Exception as log_error:
         safety.retain_failure(
             "inference.cyber_filter",

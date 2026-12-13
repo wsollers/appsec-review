@@ -15,7 +15,8 @@ from typing import Any, Literal
 from appsec_review.guidance.fragments import GuidanceError
 from appsec_review.inference import Infer, ModelRequest, ModelResult
 from appsec_review.inference.errors import (
-    ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError, failure_category,
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+    failure_category,
 )
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.inference.usage import Usage, total_reported
@@ -320,7 +321,9 @@ class NativeProposer:
                 # 2026-11-17-0003 lost every curation decision here). It is bounded and persisted like
                 # any reply below and handed to the stage under a named budget gap if it validates.
                 over_cap, result = exc, exc.result
-            except (ModelOutputError, TimeoutError, subprocess.TimeoutExpired, ProviderError, ExecutionLimit) as exc:
+            except (ModelOutputError, TimeoutError, subprocess.TimeoutExpired, CopilotRoutingError, ProviderError, ExecutionLimit) as exc:
+                if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
+                    raise
                 kind = ("bounds" if isinstance(exc, ExecutionLimit) or
                         isinstance(exc, ModelOutputError) and "byte bound" in str(exc) else
                         "invalid_output" if isinstance(exc, ModelOutputError) else "model_failure")

@@ -39,8 +39,9 @@ import subprocess
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from appsec_review.inference.errors import (
-    ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
 )
+from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.review import advisories as advisory_reference
@@ -721,6 +722,11 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
         except ExecutionLimit as exc:
             attempt["error"] = exc.code
             return None, attempts, "triage_failed:budget", turn
+        except CopilotRoutingError as exc:
+            if safety.active() or exc.__cause__ is not None:
+                raise
+            attempt["error"] = exc.code
+            return None, attempts, f"triage_failed:{exc.code}", turn
         except ProviderError as exc:
             attempt["error"] = type(exc).__name__
             return None, attempts, "triage_failed:provider_error", turn

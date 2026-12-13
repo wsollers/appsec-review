@@ -508,6 +508,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5274 | [Dispatch smoke benchmark finalization on the operator host](#t-5274-dispatch-smoke-benchmark-finalization-on-the-operator-host) | pipeline | done (2026-12-04, `reporting/benchmark_job.py`) |
 | T-5275 | [Migrate pipeline to immutable directory artifacts and unbounded AAA scale](#t-5275-migrate-pipeline-to-immutable-directory-artifacts-and-unbounded-aaa-scale) | pipeline | done (2026-12-05, `runtime/artifacts.py`, `jobs/artifacts.py`, all 51 jobs) |
 | T-5276 | [Isolate a development routing rejection to one remediation cell](#t-5276-isolate-a-development-routing-rejection-to-one-remediation-cell) | pipeline | done (2026-12-12, remediation cell routing) |
+| T-5277 | [Isolate Copilot routing and prompt-budget rejections as non-faulting review gaps](#t-5277-isolate-copilot-routing-and-prompt-budget-rejections-as-non-faulting-review-gaps) | review | done (2026-12-13, fix/copilot-routing-gaps) |
+| T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 
 ## Active entries
 
@@ -6744,6 +6746,24 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Name the failed writer or reviewer cell in the development remediation summary and link the rejected dispatch. Preserve strict admission, accepted upstream findings, and the original candidate denominator. No scheduler or autonomous review change.
 - **Done when:** A rejected writer produces no plan; a rejected reviewer provides no semantic assessment or build authorization. Independent remediation siblings can finish and the existing aggregate reports missing coverage.
 - **Refs:** `src/appsec_review/jobs/job_remediation_planning/model.py`, `src/appsec_review/jobs/job_remediation_validation/job.py`, `docs/operations/model-profiles.md`, `tests/test_copilot_inference.py`.
+
+### T-5277 — Isolate Copilot routing and prompt-budget rejections as non-faulting review gaps
+
+- **State:** done (2026-12-13, fix/copilot-routing-gaps)
+- **Area:** review
+- **Why:** During `2026-12-13-0002` Epoch 3 (`d8ce6bc9-caba-4a24-b8fc-e3fe55c67626`) on `copilot-prod-opus-5.5`, 4 multi-turn cells in `job_inference_security_review` (`1` in `lead_review.teams`, `3` in `hunt_review.teams`) grew past `128,000` input tokens (`132,331`?`147,564` tokens) and hit upstream `CopilotRoutingError: unrequested_prompt_budget` (`enforced_prompt_limit=128000` vs `expected_prompt_limit=744000`) after all 6 SDK client-rotation attempts. Because `run_cell` re-raised `CopilotRoutingError` outside `first_error` mode, `teams.py` aborted both lanes with `IntegrityError` and faulted the run instead of recording the affected cells as `COMPLETED_WITH_GAPS` coverage gaps and logging the exact rejected prompts centrally.
+- **Scope:** Teach `RetryPolicy.allows` not to re-dispatch `CopilotRoutingError` above the SDK's internal retry loop; add central `0700`/`0600` prompt and provider-detail capture under `runs/<run-id>/data/logs/copilot-routing-rejections/` via `observe_inference_exception`; convert `CopilotRoutingError` (when `not execution_safety.active()` and `exc.__cause__ is None`) in `run_cell` and remaining model-assisted jobs into non-retryable `COMPLETED_WITH_GAPS` cell/unit gaps while preserving `first_error=True` (`ReviewStopped`) fail-stop semantics.
+- **Done when:** `CopilotRoutingError` writes private diagnostic prompt/metadata records under `data/logs/copilot-routing-rejections/`, records a failed cell receipt and non-retryable `producer_reported_gap` without publishing unverified claims or replay entries, never triggers outer retry amplification, and lets `job_inference_security_review` and downstream model jobs finish `COMPLETED_WITH_GAPS` instead of faulting the run.
+- **Refs:** `src/appsec_review/inference/execution.py`, `src/appsec_review/inference/cyber_filter.py`, `src/appsec_review/inference/__init__.py`, `src/appsec_review/review/cells.py`, `docs/operations/model-profiles.md`, `tests/test_copilot_inference.py`, `tests/review/test_team_handler.py`.
+
+### T-5278 — Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** In `2026-12-13-0002` Epoch 3 (`d8ce6bc9-caba-4a24-b8fc-e3fe55c67626`), GitHub Copilot `list_models()` advertised `max_context_window_tokens = 1,000,000` (`max_prompt_tokens = None`, computed `expected_prompt_limit = 744,000`) for `claude-opus-5.5`, and `copilot_sdk.py` passed `context_tier = "long_context"` / `max_prompt_tokens`, yet upstream CAPI consistently rejected multi-turn prompts of `132,331`?`147,564` tokens across all 6 fresh client rotations with `CAPIError: 400 prompt token count of N exceeds the limit of 128000` (`MODEL_PROMPT_BUDGET_REJECTED`).
+- **Scope:** Determine using captured `data/logs/copilot-routing-rejections/` diagnostics and Copilot SDK / CAPI headers or session parameters why `claude-opus-5.5` sessions enforce a `128,000` prompt-token ceiling despite advertising a `1,000,000` context window, and either enable the true long-context entitlement on the SDK wire request or align `copilot-prod-opus-5.5` / `copilot-dev-opus-5.5` `max_input_tokens` and review cell context compaction to the actually served CAPI prompt ceiling.
+- **Done when:** Either `claude-opus-5.5` Copilot SDK requests reliably serve prompts above `128,000` tokens up to the advertised long-context budget without `400 exceeds the limit of 128000`, or the Opus 5.5 profile token caps and multi-turn transcript compaction bounds keep review cells within `128,000` tokens so `unrequested_prompt_budget` gaps drop to zero.
+- **Refs:** `T-5277`, `src/appsec_review/inference/copilot_sdk.py`, `config/profiles/copilot-prod-opus-5.5.toml`, `/home/wsollers/appsec-review-audits/2026-12-13-0002/copilot-prompt-budget-issue.md`.
 
 ## Legacy backlog
 

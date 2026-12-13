@@ -7,7 +7,7 @@ from typing import Any, Mapping
 
 from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionLimit
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.review.bounded_club import ClubQuestion
@@ -152,6 +152,18 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
         if not accounting.denial_reason:
             raise
         outcome["reason"] = accounting.denial_reason
+    except CopilotRoutingError as exc:
+        if safety.active() or exc.__cause__ is not None:
+            raise
+        outcome["reason"] = exc.code
+        if execution.receipts and execution.receipts[-1].dispatched:
+            outcome["execution"] = "exhausted"
+    except ProviderError as exc:
+        if safety.active():
+            raise
+        outcome["reason"] = f"provider_error:{type(exc).__name__}"
+        if execution.receipts and execution.receipts[-1].dispatched:
+            outcome["execution"] = "exhausted"
     except ExecutionLimit as exc:
         if exc.code not in {"execution_deadline", "input_byte_bound", "model_token_cap"}:
             raise

@@ -767,7 +767,8 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     import time
     import subprocess
     from appsec_review.inference import ModelOutputError
-    from appsec_review.inference.errors import ExecutionLimit, FailureCategory, ProviderError, failure_category
+    from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError, failure_category
+    from appsec_review.runtime import execution_safety as safety
     from appsec_review.inference.execution import Execution, RetryPolicy
     from appsec_review.storage import atomic_bytes
     from appsec_review.storage.shared import safe_path
@@ -853,9 +854,12 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
         try:
             result = engine.call(infer, current, timeout_seconds=call_timeout_seconds,
                                  retry_count=retry_count, retry_reason=retry_reason)
-        except (ModelOutputError, TimeoutError, subprocess.TimeoutExpired, ProviderError, ExecutionLimit) as exc:
+        except (ModelOutputError, TimeoutError, subprocess.TimeoutExpired, CopilotRoutingError, ProviderError, ExecutionLimit) as exc:
+            if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
+                raise
             errors = [("feedback_response_byte_bound" if "byte bound" in str(exc) else "model_output_invalid")
                       if isinstance(exc, ModelOutputError) else
+                      exc.code if isinstance(exc, CopilotRoutingError) else
                       "model_provider_failure" if isinstance(exc, ProviderError) else
                       "internal_feedback_deadline" if isinstance(exc, ExecutionLimit) and
                       exc.code == "execution_deadline" else

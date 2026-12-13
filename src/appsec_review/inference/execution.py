@@ -142,7 +142,7 @@ class RetryPolicy:
             raise ValueError("retry attempt must be a positive integer")
         if attempt >= self.attempts:
             return False
-        if isinstance(error, ProviderError) and not error.retryable:
+        if isinstance(error, CopilotRoutingError) or (isinstance(error, ProviderError) and not error.retryable):
             return False
         category = error if isinstance(error, FailureCategory) else failure_category(error)
         return {FailureCategory.TIMEOUT: self.on_timeout,

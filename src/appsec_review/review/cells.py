@@ -289,7 +289,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             try:
                 path = _write_receipt(cell_root, spec, cell_id, capability, attempt)
                 if routing is not None:
-                    _record_routing_gap(execution.context, cell_id, routing.code, path)
+                    _record_routing_gap(execution.context, cell_id, routing.code, path, failed=True)
             except Exception as publication_error:
                 if not isinstance(exc, safety.ReviewStopped):
                     raise
@@ -298,6 +298,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             raise
         attempts.append(attempt)
         paths.append(_write_receipt(cell_root, spec, cell_id, capability, attempt))
+        if isinstance(attempt.retry_error, CopilotRoutingError):
+            _record_routing_gap(execution.context, cell_id, attempt.retry_error.code, paths[-1], failed=False)
         if attempt.status is not CellStatus.SUCCEEDED and attempt.gap_class not in {
                 GapClass.AUTHORITY_ERROR, GapClass.BUDGET_GAP}:
             safety.fail(attempt.reason, action="review.cell")
@@ -581,6 +583,13 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             return attempt
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
             attempt.end(CellStatus.TIMED_OUT, GapClass.WORKER_GAP, "provider_timeout")
+            attempt.retry_error = exc
+            return attempt
+        except CopilotRoutingError as exc:
+            from appsec_review.runtime import execution_safety as safety
+            if safety.active() or exc.__cause__ is not None:
+                raise
+            attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP, exc.code)
             attempt.retry_error = exc
             return attempt
         except ProviderError as exc:
@@ -1285,13 +1294,16 @@ def _usage(attempt: _Attempt, entry: dict[str, Any], usage: Usage, *, dispatched
         setattr(attempt, name, prior + value if prior is not None and value is not None else None)
 
 
-def _record_routing_gap(call: CallContext | None, cell_id: str, reason: str, receipt: Path) -> None:
+def _record_routing_gap(
+    call: CallContext | None, cell_id: str, reason: str, receipt: Path, *, failed: bool = False,
+) -> None:
     from appsec_review.interchange import GapCode, producer_gap
     from appsec_review.storage.shared import current, reference
     owner = current()
     if owner is not None and owner.context is not None:
         unit = f"{call.step_id}.{call.task_id}" if call and call.step_id != "-" else "job.execute"
-        owner.context.record_gap(producer_gap(GapCode.PRODUCER_FAILED, reason, unit_id=unit, scope_id=cell_id,
+        code = GapCode.PRODUCER_FAILED if failed else GapCode.PRODUCER_REPORTED_GAP
+        owner.context.record_gap(producer_gap(code, reason, unit_id=unit, scope_id=cell_id, retryable=False,
                                               evidence_refs=[reference(owner.run_root, receipt)]))
 
 

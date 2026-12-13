@@ -24,8 +24,9 @@ from typing import Any, Protocol
 
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import (
-    ExecutionContractError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
+    CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
 )
+from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.inference.usage import total_reported
 from appsec_review.storage import atomic_bytes, canonical_json
@@ -338,6 +339,12 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             return attempt
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
             attempt.status, attempt.reason = "timed_out", "provider_timeout"
+            attempt.failure = exc
+            return attempt
+        except CopilotRoutingError as exc:
+            if safety.active() or exc.__cause__ is not None:
+                raise
+            attempt.status, attempt.reason = "failed", exc.code
             attempt.failure = exc
             return attempt
         except ProviderError as exc:

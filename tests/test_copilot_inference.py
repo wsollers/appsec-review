@@ -388,16 +388,27 @@ def test_rejected_dispatch_receipt_and_cell_gap(sdk, monkeypatch, tmp_path, reas
             guardian = stack.enter_context(safety.AdmissionGuardian(policy, tmp_path, resolved_config_sha256="c" * 64))
             stack.enter_context(safety.safety_scope(policy))
         stack.callback(job.close_gap_streams)
-        with pytest.raises(safety.ReviewStopped if first_error else CopilotRoutingError, match=reason):
-            run(tmp_path, infer, cell_spec=spec(provider=req.provider, model=req.model, reasoning=req.reasoning,
-                                                max_input_tokens=800_000),
-                max_attempts=3, retry_on_invalid_output=True, execution_context=context)
         if first_error:
+            with pytest.raises(safety.ReviewStopped, match=reason):
+                run(tmp_path, infer, cell_spec=spec(provider=req.provider, model=req.model, reasoning=req.reasoning,
+                                                    max_input_tokens=800_000),
+                    max_attempts=3, retry_on_invalid_output=True, execution_context=context)
             assert guardian.stopped.is_set()
             with pytest.raises(safety.ReviewStopped):
                 safety.check_running()
+        else:
+            outcome = run(tmp_path, infer, cell_spec=spec(provider=req.provider, model=req.model,
+                                                          reasoning=req.reasoning, max_input_tokens=800_000),
+                          max_attempts=3, retry_on_invalid_output=True, execution_context=context)
+            assert outcome.record.status.value == "failed" and outcome.result is None
+            assert [g.reason for g in outcome.gaps] == [reason]
     gap, = [json.loads(line) for line in (attempt / "gaps.jsonl").read_text().splitlines()]
     assert (gap["reason"], gap["unit_id"], gap["retryable"]) == (reason, "hunt_review.teams", False)
+    assert gap["code"] == ("producer_failed" if first_error else "producer_reported_gap")
+    routing_index = tmp_path / "data" / "logs" / "copilot-routing-rejections" / "index.jsonl"
+    assert routing_index.exists()
+    routing_row, = [json.loads(line) for line in routing_index.read_text().splitlines()]
+    assert (routing_row["routing_reason"], routing_row["model"]) == (reason, req.model)
     cell = json.loads((tmp_path / gap["evidence_refs"][0]["path"]).read_bytes())
     assert cell["status"] == "failed" and cell["result"] is None and cell["counts"]["queries"] == 0
     assert cell["cell_id"] == gap["scope_id"] and cell["attempt"] == 1

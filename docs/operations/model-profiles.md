@@ -238,11 +238,16 @@ expected limits instead. Existing adapter retry limits still apply; first-error 
 served model stays unknown: a 128,000-token cap is not a model ID. Neither notification is an
 additional dispatch or charge.
 
-For a rejected review cell, the attempt's `gaps.jsonl` names the reason (for example,
-`served_model_mismatch` or `unrequested_prompt_budget`) and links the failed cell receipt.
-Its turn identifies the model-execution receipt by invocation ID. There is no accepted answer,
-repair turn, or finding from that reply. With first-error admission, the call stays `CANCELLED`
-and the cell records both `run_stopped` and the routing reason.
+For a rejected review cell or model-assisted unit, `observe_inference_exception` writes the exact
+private (`0600`) wire prompt and routing/prompt-budget metadata under
+`runs/<run-id>/data/logs/copilot-routing-rejections/`. Outside `first_error` fail-stop admission,
+the attempt's `gaps.jsonl` records a non-retryable `producer_reported_gap` naming the reason (for
+example, `served_model_mismatch` or `unrequested_prompt_budget`) and linking the failed cell
+receipt, and the owning lane or job finishes `COMPLETED_WITH_GAPS` without aborting unaffected
+cells. Its turn identifies the model-execution receipt by invocation ID, and there is no accepted
+answer, outer retry turn, or finding from that reply. With first-error admission, the call stays
+`CANCELLED`, the gap code is `producer_failed`, and the cell records both `run_stopped` and the
+routing reason.
 
 **Remediation of confirmed findings.** In an ordinary run bound to the frozen `copilot-dev`
 profile, the remediation writer (`assess.propose`) and independent patch reviewer
@@ -259,9 +264,10 @@ In ordinary remediation these modes retain their prior failed-answer handling; n
 the wrong reply. Replaying a recorded rejection is not a new provider observation: use the
 original dispatch receipt for the reported identity or prompt limit. First-error admission
 still stops the run, even on `copilot-dev`.
-The autonomous review teams, hunts, chains and PoC jobs do not use the remediation
-continuation. A stopped producer has no new accepted handoff or final coverage ratio.
-Unexecuted work is not negative evidence.
+Autonomous review teams, hunts, chains, PoC writers and model-assisted jobs isolate a
+non-fail-stop `CopilotRoutingError` to the affected cell or unit as a non-retryable gap
+(`COMPLETED_WITH_GAPS`) without reusing the remediation candidate-summary schema. Unexecuted or
+routing-rejected work is a named coverage gap, never negative evidence.
 
 For Dagster, run bootstrap after the separate login, then select `copilot-dev-astra-6.2`,
 `copilot-dev-gemini` or `copilot-dev-opus-5.5` (or explicitly

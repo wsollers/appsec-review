@@ -48,9 +48,11 @@ _UNKNOWN = frozenset({"role", "asset", "purpose"})
 def _failures() -> tuple[type[BaseException], ...]:
     # Imported lazily: guidance.compose imports this job's crosswalk, so a module-level import would cycle.
     from appsec_review.guidance.fragments import GuidanceError
-    from appsec_review.inference.errors import ExecutionContractError, ModelOutputError, ModelTimeout, ProviderError
-    return (ModelOutputError, ProviderError, ModelTimeout, ExecutionContractError, TimeoutError, ValueError,
-            GuidanceError, OSError)
+    from appsec_review.inference.errors import (
+        CopilotRoutingError, ExecutionContractError, ModelOutputError, ModelTimeout, ProviderError,
+    )
+    return (ModelOutputError, CopilotRoutingError, ProviderError, ModelTimeout, ExecutionContractError, TimeoutError,
+            ValueError, GuidanceError, OSError)
 
 
 class ProposalRejected(ValueError):

@@ -50,6 +50,7 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
             result = send(request, timeout_seconds=timeout_seconds)
             result = Usage.from_result(result).normalize(result)
         except CopilotRoutingError as exc:
+            observe_inference_exception(request, exc)
             safety.retain_failure("inference", exc, provider=request.provider, model=request.model)
             raise
         except (ModelOutputError, TimeoutError) as exc:

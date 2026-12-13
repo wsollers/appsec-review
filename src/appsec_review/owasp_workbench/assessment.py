@@ -11,7 +11,8 @@ from typing import Any, Mapping, Sequence
 
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ProviderError, failure_category
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
+from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
 from appsec_review.inference.recording import recorded
 from appsec_review.inference.usage import total_reported
@@ -726,7 +727,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     raise ModelOutputError(str(exc)) from exc
                 terminal = "succeeded"
                 attempt["outcome"] = terminal
-            except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+            except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+                if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
+                    raise
                 terminal = ("timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else
                             exc.code if isinstance(exc, ExecutionLimit) else "invalid_or_provider_error")
                 attempt.update({"outcome": terminal, "error_class": type(exc).__name__,

@@ -10,7 +10,7 @@ import subprocess
 from typing import Any
 
 from appsec_review.inference import Infer, ModelRequest
-from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ProviderError, failure_category
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.storage import canonical_json
 
@@ -139,7 +139,9 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
             if budget is not None:
                 budget.outcomes[key] = ("proposal", dict(proposal))
             return resolved, None
-        except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+        except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+            if isinstance(exc, CopilotRoutingError) and exc.__cause__ is not None:
+                raise
             failure_class = getattr(exc, "failure_class", None) or failure_category(exc).value
             errors = [f"{failure_class}: {type(exc).__name__}: {exc}"[:2048]]
             safety.retain_failure("dependency.inference", exc, dependency_id=dependency_id,

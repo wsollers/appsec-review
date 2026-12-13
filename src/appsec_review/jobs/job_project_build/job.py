@@ -833,8 +833,9 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
     )
     from dataclasses import replace
     from appsec_review.inference.errors import (
-        ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+        CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
     )
+    from appsec_review.runtime import execution_safety as safety
     from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
     persona, role, guidance, guidance_sha = _repair_guidance(unit, str(action["family"]), model)
     summary = {
@@ -893,7 +894,9 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                 validation_errors = tuple(errors[:8])
                 raise ModelOutputError("; ".join(errors))
             return result.proposal
-        except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+        except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+            if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
+                raise
             last_error = exc
             if not engine.retry(attempt, exc, policy):
                 raise
@@ -1020,9 +1023,9 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
                         "repair_attempt_count": repair_number}
             diagnostics = _probe_diagnostics(unit, last_probe)
         except Exception as exc:
-            from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ProviderError
+            from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError
             if inference_pending and not isinstance(
-                    exc, (ExecutionLimit, ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired)):
+                    exc, (ExecutionLimit, ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired)):
                 raise
             stdout = exc.stdout if isinstance(exc, ProjectImageBuildError) else b""
             stderr = exc.stderr if isinstance(exc, ProjectImageBuildError) else str(exc).encode("utf-8")
@@ -1350,9 +1353,9 @@ def _execute_native_probe_with_repairs(
                 }, candidate_entry)
             diagnostics = _probe_diagnostics(unit, last_receipt)
         except Exception as exc:
-            from appsec_review.inference.errors import ExecutionLimit, ModelOutputError, ProviderError
+            from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError
             if inference_pending and not isinstance(
-                    exc, (ExecutionLimit, ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired)):
+                    exc, (ExecutionLimit, ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired)):
                 raise
             if probe_executing and isinstance(exc, (OSError, ValueError, RuntimeError)):
                 atomic_json(unit.unit_root / build_unit_id / "failure.json", {

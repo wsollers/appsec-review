@@ -26,7 +26,7 @@ from uuid import uuid4
 from appsec_review.config.independent_club import IndependentClubModelSettings, IndependentClubSettings
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
-from appsec_review.inference.errors import ExecutionLimit, ProviderError
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.usage import Usage
 from appsec_review.interchange import GapCode, producer_gap
@@ -548,6 +548,8 @@ def _classify_failure(
     if exc is not None:
         if isinstance(exc, (subprocess.SubprocessError, FileNotFoundError)):
             return AssignmentLifecycle.CLI_FAILED, FailureLayer.CLI, f"{type(exc).__name__}: {str(exc)[:200]}"
+        if isinstance(exc, CopilotRoutingError):
+            return AssignmentLifecycle.MODEL_FAILED, FailureLayer.MODEL, exc.code
         if isinstance(exc, ProviderError):
             code = str(getattr(exc, "code", "") or "").lower()
             detail = getattr(exc, "provider_detail", None)
@@ -604,7 +606,7 @@ def _make_selection_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, A
 
 
 def _is_retryable_assignment_failure(exc: BaseException | None, fail_layer: FailureLayer) -> bool:
-    if isinstance(exc, ProviderError) and not exc.retryable:
+    if isinstance(exc, CopilotRoutingError) or (isinstance(exc, ProviderError) and not exc.retryable):
         return False
     return fail_layer in {FailureLayer.CLI, FailureLayer.MODEL, FailureLayer.WRAPPER}
 

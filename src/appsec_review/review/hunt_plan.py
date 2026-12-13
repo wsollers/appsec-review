@@ -37,8 +37,9 @@ import subprocess
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.inference.errors import (
-    ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
 )
+from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.identity import sha256_hex
@@ -739,6 +740,12 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
         except ExecutionLimit as exc:
             attempt["error"] = exc.code
             gap = f"{FALLBACK_GAP}:budget"
+            break
+        except CopilotRoutingError as exc:
+            if safety.active() or exc.__cause__ is not None:
+                raise
+            attempt["error"] = exc.code
+            gap = f"{FALLBACK_GAP}:{exc.code}"
             break
         except ProviderError as exc:
             attempt["error"] = type(exc).__name__

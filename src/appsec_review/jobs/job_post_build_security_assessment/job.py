@@ -1568,8 +1568,9 @@ def build_job(*, infer: Infer | None = None) -> Job:
                     calls = 0
                 else:
                     from appsec_review.inference.errors import (
-                        ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+                        CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
                     )
+                    from appsec_review.runtime import execution_safety as safety
                     from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
                     import subprocess
                     base_model_request = ModelRequest(
@@ -1610,7 +1611,9 @@ def build_job(*, infer: Infer | None = None) -> Job:
                                 raise ModelOutputError(str(exc)) from exc
                             accepted = True
                             break
-                        except (ModelOutputError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+                        except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
+                            if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
+                                raise
                             last_error = exc
                             try:
                                 retry = engine.retry(attempt, exc, policy)
