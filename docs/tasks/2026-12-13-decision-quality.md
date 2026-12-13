@@ -73,3 +73,31 @@ wall time and reported tokens; unknown usage is not zero. Report fixed and trap 
 Reject apparent gains obtained by losing correct decisions, increasing unsupported outcomes
 or treating missing coverage as a pass. A change in the scorer does not establish a change
 in model performance. Keep warrant activation subject to its existing paired evaluation.
+
+## Completing the offline comparison
+
+Continue from the integrated `849042acf669a3892d63a255bde2b2b8dd577633` on the same
+three worktrees. The original label envelope stays valid. `appsec-review/decision-labels/2`
+has exactly `schema`, `binding`, `labels`, `traces` and `pairing`. The last two fields are a
+list (possibly empty) and a comparison declaration or `null`. Neither can change a grade.
+
+6. **Scoring owner:** `decision_grades.trace_summary(graded_items, traces)` returns `items`
+   and `counts`, with each keyed ID in exactly one first-break bucket per population. Trace
+   rows have `id`, `fact_reference`, `reviewer_opportunity`, `publication_justified` and
+   `boundaries`. Each judgment is a `status` and `reference` pair. The ordered boundaries
+   are `eligible`, `assigned`, `evidence_existed`, `permitted`, `offered_or_requested`,
+   `delivered`, `interpreted`, `cited`, `independently_reviewed`, `final_recorded`,
+   `semantic_match`. Use `YES`, `NO`, `UNKNOWN` or `NOT_APPLICABLE`. Missing boundaries
+   are unknown. Preserve the first documented no and later obstacles, but do not attribute
+   the first loss to a specific stage across an earlier unknown. These are independent
+   auditor attestations, not machine-verified receipt contents.
+7. **Receipt owner:** add `transport` to each request lane. Use only the sealed obligation
+   record's coverage receipt references. Report `states` by distinct receipt identity,
+   `obligations_with_refs` and `obligations_without_refs`; `null` when unavailable. Never
+   substitute a transport state for a semantic answer or disclose question text.
+8. **Integration owner:** join two independently bound, completed runs by identical key,
+   target, build dispatch, policy and item classes. Require opposite named arms under the
+   same operator-attested held-out protocol, model, evidence, questions, budget, independence
+   and shared-answer grouping. Keep charges and unknowns visible. Show paired gains and
+   losses as well as changes among correct dispositions. Report descriptive counts only;
+   do not certify experimental controls, declare a winner or dispatch any work.
