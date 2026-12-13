@@ -267,3 +267,15 @@ def test_code_server_worker_status_uses_proxy_can_cancel_fallback() -> None:
     )
     assert code_server_worker_status(run, client_factory=lambda: ProxyClient(False)) == "NOT_FOUND"
     assert code_server_worker_status(run, client_factory=lambda: ProxyClient(True)) == "RUNNING"
+
+
+
+def test_reexecute_run_all_appsec_review_imports_resolve() -> None:
+    import ast
+    src = (Path(__file__).resolve().parents[2] / "deploy" / "dagster" / "bin" / "reexecute_run.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("appsec_review"):
+            mod = __import__(node.module, fromlist=[alias.name for alias in node.names])
+            for alias in node.names:
+                assert hasattr(mod, alias.name), f"missing {node.module}.{alias.name} at line {node.lineno}"

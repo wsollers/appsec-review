@@ -256,7 +256,7 @@ def execute_request(request: dict) -> dict:
         candidate_configuration_changes,
         persist_configuration_revision,
     )
-    from appsec_review.runtime.launch import check_collection_binding
+    from appsec_review.config.collection import check_collection_binding
     from appsec_review.runtime.release import load_release
     from appsec_review.runtime.repair import (
         code_server_worker_status,
