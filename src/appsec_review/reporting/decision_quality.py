@@ -14,6 +14,7 @@ from appsec_review.jobs.artifacts import (
     CLAIM_LEDGER, FINAL_REPORT_PUBLICATIONS, HISTORY_DOCUMENTS, PROJECT_BUILD_DISPATCH, REVIEW_ACCEPTED_SCOPE,
 )
 from appsec_review.review.models import ClaimState
+from appsec_review.review.team_contracts import HUNT_SCOPE_ACCOUNTING_SCHEMA, HuntScopeAccounting
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs, resolve_current_attempt
 from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -21,11 +22,13 @@ from appsec_review.storage.shared import safe_path
 
 from . import smoke_score as smoke
 from .benchmark_evidence import is_digest, repository, require, sha256
-from .decision_grades import grade_decisions
+from .decision_comparison import compare_decisions, comparison_markdown, validate_pairing
+from .decision_grades import CORRECT_OUTCOMES, grade_decisions, trace_summary
 from .decision_receipts import receipt_summary
 
 SCHEMA = "appsec-review/decision-quality/1"
 LABEL_SCHEMA = "appsec-review/decision-labels/1"
+TRACE_LABEL_SCHEMA = "appsec-review/decision-labels/2"
 POLICY = "independent-disposition/1"
 
 
@@ -139,17 +142,22 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
-def _labels(path: Path | None, binding: Mapping[str, Any]) -> tuple[list[Any], str | None]:
+def _labels(path: Path | None, binding: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
     if path is None:
-        return [], None
+        return {"labels": []}, None
     with path.open("rb") as stream:
         data = stream.read(smoke.MAX_JSON_BYTES + 1)
     require(len(data) <= smoke.MAX_JSON_BYTES, "decision labels exceed read bound")
     labels = json.loads(data, object_pairs_hook=_unique_object)
-    if (not isinstance(labels, dict) or labels.keys() != {"schema", "binding", "labels"}
-            or labels["schema"] != LABEL_SCHEMA or labels["binding"] != binding or not isinstance(labels["labels"], list)):
-        raise smoke.SmokeScoreError("expected decision-labels/1 for this exact run, key, build and publications")
-    return labels["labels"], sha256(data)
+    if not isinstance(labels, dict) or labels.get("schema") not in (LABEL_SCHEMA, TRACE_LABEL_SCHEMA):
+        raise smoke.SmokeScoreError("expected decision-labels/1 or decision-labels/2")
+    fields = {"schema", "binding", "labels"}
+    if labels["schema"] == TRACE_LABEL_SCHEMA:
+        fields.update(("traces", "pairing"))
+        require(isinstance(labels.get("traces"), list), "decision-labels/2 requires a traces array")
+    require(labels.keys() == fields and isinstance(labels["labels"], list) and labels["binding"] == binding,
+            "expected decision labels for this exact run, key, build and publications")
+    return labels, sha256(data)
 
 
 def _resources(run: smoke.RunData, correct: int, complete: bool) -> dict[str, Any]:
@@ -163,6 +171,8 @@ def _resources(run: smoke.RunData, correct: int, complete: bool) -> dict[str, An
             and all(status.get(k) == v for k, v in identity.items()), "foreign inference status")
     scope = run.data / "inference-executions" / canonical_json_sha256(identity)
     calls = missing = failures = replays = undispatched = sequence_gaps = 0
+    missing_model = 0
+    models: set[tuple[str, str]] = set()
     tokens: int | None = None
     last_sequence: dict[str, int] = {}
     for path in sorted(scope.glob("*/*.json")):
@@ -188,6 +198,11 @@ def _resources(run: smoke.RunData, correct: int, complete: bool) -> dict[str, An
             continue
         calls += 1
         failures += int(receipt.get("status") != "SUCCEEDED")
+        provider, model = receipt.get("served_provider"), receipt.get("served_model")
+        if isinstance(provider, str) and provider.strip() and isinstance(model, str) and model.strip():
+            models.add((provider, model))
+        else:
+            missing_model += 1
         if usage.get("source") != "provider":
             missing += 1
             continue
@@ -200,12 +215,19 @@ def _resources(run: smoke.RunData, correct: int, complete: bool) -> dict[str, An
         run.gap("review resources: no execution receipts for the accepted attempt")
     if sequence_gaps:
         run.gap("review resources: incomplete execution receipt sequences")
+    elapsed = smoke._elapsed_seconds(status)
+    if elapsed is None or elapsed < 0:
+        run.gap("review resources: missing or inconsistent attempt timestamps")
+        elapsed = None
     measured = tokens if calls and not missing and not sequence_gaps else None
     return {
-        "attempt_id": attempt.name, "wall_seconds": smoke._duration_seconds(status),
+        "attempt_id": attempt.name, "wall_seconds": round(elapsed, 3) if elapsed is not None else None,
         "observed_receipts": calls + undispatched + replays, "sequence_gaps": sequence_gaps,
         "undispatched": undispatched, "replays": replays,
         "observed_dispatches": calls, "failed_dispatches": failures, "incomplete_usage": missing,
+        "missing_served_identity": missing_model,
+        "served_models_sha256": canonical_json_sha256(sorted(models))
+        if calls and not missing_model and not sequence_gaps else None,
         "observed_token_lower_bound": tokens, "reported_tokens": measured,
         "tokens_per_correct_disposition": round(measured / correct, 2)
         if measured is not None and correct and complete else None,
@@ -229,6 +251,35 @@ def _origin(claim: Mapping[str, Any] | None) -> str:
     return "unknown"
 
 
+def _hunt_scope(run: smoke.RunData) -> dict[str, Any]:
+    doc = run.hunt_scope_accounting()
+    if doc is None:
+        return {
+            "artifact_present": False, "reason": "hunt_scope_accounting_not_published", "cohort": "unknown",
+            "scanner_blind": None, "configured_units_count": None, "assigned_units_count": None,
+            "completed_units_count": None, "incomplete_units_count": None, "scope_complete": None,
+        }
+    sealed = _publication(run, CLAIM_LEDGER, "hunt-scope-accounting.json", HUNT_SCOPE_ACCOUNTING_SCHEMA)
+    require(doc == sealed and type(doc.get("scanner_blind")) is bool and type(doc.get("scope_complete")) is bool
+            and all(isinstance(doc.get(k), list) for k in ("configured_unit_keys", "assigned_unit_keys",
+                                                           "completed_unit_keys", "incomplete_units")),
+            "incomplete or inconsistent hunt scope publication")
+    try:
+        scope = HuntScopeAccounting.from_json(doc)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise smoke.SmokeScoreError("invalid hunt scope accounting") from exc
+    require(all(doc.get(name) == value for name, value in scope.to_json().items()),
+            "inconsistent hunt scope accounting")
+    return {
+        "artifact_present": True, "reason": None, "cohort": scope.cohort.value, "scanner_blind": scope.scanner_blind,
+        "configured_units_count": len(set(scope.configured_unit_keys)),
+        "assigned_units_count": len(set(scope.assigned_unit_keys)),
+        "completed_units_count": len(set(scope.completed_unit_keys)),
+        "incomplete_units_count": len({unit for unit, _ in scope.incomplete_units}),
+        "scope_complete": scope.scope_complete,
+    }
+
+
 def _summarize(run: smoke.RunData, key: Mapping[str, Any], label_path: Path | None) -> dict[str, Any]:
     binding, claims, report = _inputs(run, key)
     require(isinstance(key.get("version"), str) and bool(key["version"].strip()), "missing answer-key version")
@@ -237,9 +288,13 @@ def _summarize(run: smoke.RunData, key: Mapping[str, Any], label_path: Path | No
             "expected a nonempty key with identified items from supported benchmark classes")
     packages = _packages(report, claims)
     published = {cid for cid, package in packages.items() if package["bucket"] == "publishable"}
-    labels, label_hash = _labels(label_path, binding)
-    keyed = smoke.keyed_scoring(run, key)
-    grades = grade_decisions(keyed["items"], labels, claim_ids=set(claims), published_claim_ids=published)
+    envelope, label_hash = _labels(label_path, binding)
+    keyed = smoke.keyed_scoring(run, key, matches_only=True)
+    grades = grade_decisions(keyed["items"], envelope["labels"], claim_ids=set(claims), published_claim_ids=published)
+    traces = trace_summary(grades["items"], envelope["traces"]) if "traces" in envelope else None
+    pairing = envelope.get("pairing")
+    if pairing is not None:
+        validate_pairing(pairing, grades["items"])
     matches = {row["id"]: row["claims"] for row in keyed["items"]}
     mechanical: dict[str, Counter[str]] = defaultdict(Counter)
     origins: dict[str, Counter[str]] = defaultdict(Counter)
@@ -269,19 +324,18 @@ def _summarize(run: smoke.RunData, key: Mapping[str, Any], label_path: Path | No
         origins[item["origin"]][item["outcome"]] += 1
     counts = grades["counts"]
     linked = {row["claim_id"] for row in grades["items"] if row["claim_id"] in published}
-    correct = sum(counts.get(name, 0) for name in ("grounded_positive", "grounded_negative", "justified_abstention"))
+    correct = sum(counts[name] for name in CORRECT_OUTCOMES)
     resources = _resources(run, correct, not counts.get("unlabelled"))
     requests = receipt_summary(run)
-    independent = keyed["team_grades"]["independent_review"]
+    scope = _hunt_scope(run)
     return {
         "schema": SCHEMA, "binding": binding, "labels_sha256": label_hash,
+        "traces": traces, "pairing": pairing,
         "mechanical": dict(mechanical), "decisions": grades, "correct_dispositions": correct,
         "publication_coverage": {"published_claims": len(published), "linked_claims": len(linked),
                                  "unlinked_claim_ids": sorted(published - linked)},
         "origins": dict(origins), "requests": requests, "review_resources": resources,
-        "hunt_scope": {k: independent[k] for k in ("artifact_present", "reason", "cohort", "scanner_blind",
-                                                  "configured_units_count", "assigned_units_count",
-                                                  "completed_units_count", "incomplete_units_count", "scope_complete")},
+        "hunt_scope": scope,
         "reader_gaps": sorted(run.gaps),
     }
 
@@ -317,6 +371,15 @@ def _markdown(doc: Mapping[str, Any]) -> str:
             lines.append(f"| {group} | " + " | ".join(str(values[name]) for name in (
                 "grounded_positive", "grounded_negative", "justified_abstention", "unsupported_positive",
                 "unsupported_negative", "unresolved", "not_assessed", "missing_final", "unlabelled")) + " |")
+    if doc["traces"] is not None:
+        lines.extend(["", "## First documented break", "",
+                      "One row per nonempty bucket. An earlier unknown prevents attribution. "
+                      "A break is not necessarily an error; see the separate opportunity and publication judgments.",
+                      "", "| Population | First break | Items |", "|---|---|---:|"])
+        for group, buckets in sorted(doc["traces"]["counts"].items()):
+            for name, total in buckets.items():
+                if total:
+                    lines.append(f"| {group} | {name} | {total} |")
     lines.extend(["", "## Linked claim origins", "", "| Outcome | Total | Hunt | Lead | Both | Unknown | No link |",
                   "|---|---:|---:|---:|---:|---:|---:|"])
     for name, total in sorted(counts.items()):
@@ -343,6 +406,16 @@ def _markdown(doc: Mapping[str, Any]) -> str:
             fields.append("unknown" if outcomes is None else
                           ", ".join(f"{k}: {v}" for k, v in outcomes.items()) or "none")
             lines.append(f"| {lane} | " + " | ".join(fields) + " |")
+        lines.extend(["", "Transport states count distinct references, not verified contents.", "",
+                      "| Lane | Obligations with refs | Without refs | Transport states |", "|---|---:|---:|---|"])
+        for lane, row in sorted(requests["lanes"].items()):
+            transport = row["transport"]
+            if transport is None:
+                lines.append(f"| {lane} | unknown | unknown | unknown |")
+            else:
+                states = ", ".join(f"{k}: {v}" for k, v in transport["states"].items()) or "none"
+                lines.append(f"| {lane} | {transport['obligations_with_refs']} | "
+                             f"{transport['obligations_without_refs']} | {states} |")
     else:
         lines.append("Request accounting unavailable. This is not a count of zero requests.")
     if requests["gaps"]:
@@ -352,17 +425,29 @@ def _markdown(doc: Mapping[str, Any]) -> str:
                   "Costs cover observed receipts only. Missing executions cannot be ruled out.", ""])
     for name, value in resources.items():
         lines.append(f"- {name.replace('_', ' ')}: {value if value is not None else 'unknown'}")
+    if "comparison" in doc:
+        lines.extend(comparison_markdown(doc["comparison"]))
     lines.extend(["", f"Reader gaps: {len(doc['reader_gaps'])}. See `decision-quality.json` for item links, "
                   "request accounting, coverage and immutable input identities.", ""])
     return "\n".join(lines)
 
 
-def export_quality(run_dir: Path, key_path: Path, output: Path, labels: Path | None = None) -> None:
+def export_quality(run_dir: Path, key_path: Path, output: Path, labels: Path | None = None, *,
+                   baseline: Path | None = None, baseline_labels: Path | None = None) -> None:
+    require((baseline is None) == (baseline_labels is None) and (baseline is None or labels is not None),
+            "a comparison requires a baseline directory and both label files")
     root = run_dir.resolve(strict=True)
     require(not output.is_symlink() and not output.exists(), "decision-quality output directory already exists")
     output = output.resolve()
     require(not output.is_relative_to(root), "decision-quality output must be outside the run")
-    doc = _summarize(smoke.RunData(root), smoke.load_answer_key(key_path), labels)
+    if baseline is not None:
+        baseline = baseline.resolve(strict=True)
+        require(not output.is_relative_to(baseline), "decision-quality output must be outside the baseline")
+    key = smoke.load_answer_key(key_path)
+    doc = _summarize(smoke.RunData(root), key, labels)
+    if baseline is not None:
+        before = _summarize(smoke.RunData(baseline), key, baseline_labels)
+        doc["comparison"] = compare_decisions(before, doc)
     summary = _markdown(doc)
     output.mkdir(mode=0o700, parents=True)
     atomic_json(output / "decision-quality.json", doc)

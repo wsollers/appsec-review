@@ -24,6 +24,9 @@ values can differ from the base defaults; immutable revisions retain their exact
 selects an output directory and optional independent labels at the operator CLI. It measures the
 accepted attempt without changing model pools, round limits, evidence grants, warrant enforcement
 or recovery compatibility. Compare the frozen settings of the measured runs, not today's defaults.
+The [paired mode](smoke-scorecard.md#paired-decision-comparison) takes two completed runs
+and two separately bound label files. Its control digests identify operator records; they do
+not override the settings or prove that worker grants, models and budgets were the same.
 
 | Configured job | Declared local/inherited fields | Canonical tuning/recovery documentation |
 | --- | ---: | --- |

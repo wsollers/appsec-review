@@ -96,7 +96,10 @@ For [decision quality](../docs/operations/smoke-scorecard.md#decision-quality), 
 `--decision-quality <new-directory>` to a keyed invocation, optionally with
 `--decision-labels <operator-json>`. This **replaces** the normal write/render action:
 only the external directory receives `decision-quality.json` and `decision-quality.md`.
-No PDF, historical score rewrite, inference call or target access is involved.
+For a [matched comparison](../docs/operations/smoke-scorecard.md#paired-decision-comparison)
+add `--decision-baseline <completed-run> --baseline-labels <baseline-json>` and use `/2`
+labels for both runs. This is not the legacy `--compare` trend. No PDF, historical score
+rewrite, inference call or target access is involved.
 
 `scripts/cell-outcomes.py --run runs/<run-id> [--attempt attempt_0001] [--write]` reports where an inference
 review run spent its cells: per role, attempt outcomes and the reasons attempts ended, retrieval tool errors,

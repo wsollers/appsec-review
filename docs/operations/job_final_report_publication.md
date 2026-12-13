@@ -192,6 +192,9 @@ independent decision was recorded. The renderer never guesses why a review is mi
 unresolved predicates as reasons for withholding. Stages not run are marked **not assessed**,
 separate from explicit negative claim decisions. See [how to read these limits](final-report.md#the-executive-pdf).
 These labels add no inputs or tunables; Markdown display limits and PDF byte limits are unchanged.
+The operator's [paired decision comparison](smoke-scorecard.md#paired-decision-comparison)
+runs **after** publication. Neither independent labels nor first-break judgments are accepted
+gate inputs. They never alter a package bucket or appear in the customer report.
 
 Private rendering receipt `/2` adds exact Markdown/HTML references without expanding the public
 four-key dossier map. Both the receipt and every additional reference must belong to the

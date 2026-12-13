@@ -90,7 +90,8 @@ items, not two independent findings. Do not treat a change in grading as a chang
 The `appsec-review/decision-labels/1` envelope still takes exactly `schema`, `binding` and
 `labels`. Use `appsec-review/decision-labels/2` to include independent observations about
 where a decision stopped. It requires two more fields: `traces` (an array, possibly empty)
-and `pairing` (a comparison declaration, or `null` for a single export). Neither changes a grade.
+and `pairing` (a [comparison declaration](smoke-scorecard.md#paired-decision-comparison), or
+`null` for a single export). Neither changes a grade.
 
 In this example, replace the abbreviated `{}` binding with the **entire** `binding` object from
 the [unlabelled export](smoke-scorecard.md#decision-quality). The auditor recorded a trace for

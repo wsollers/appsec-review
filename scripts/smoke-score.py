@@ -3,6 +3,7 @@
 
 Normal mode writes the smoke score under data/verification/ and optionally renders the scorecard.
 --decision-quality writes only external, operator-side JSON and Markdown.
+--decision-baseline with both arms' label files adds a paired comparison to that export.
 """
 
 from pathlib import Path

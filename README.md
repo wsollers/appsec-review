@@ -33,7 +33,9 @@ evidence and exact-edit patch references without inventing paths, guard conclusi
 For a completed smoke benchmark, use the offline [decision-quality report](docs/operations/smoke-scorecard.md#decision-quality)
 to compare location matches with independent judgments. It keeps unsupported conclusions,
 justified abstentions and unassessed cases separate, with team attribution, request outcomes
-and reported usage. The operator supplies the key after publication; no review job sees it.
+and reported usage. [Paired comparisons](docs/operations/smoke-scorecard.md#paired-decision-comparison)
+show gains and losses together, preserve shared answers and distinguish unavailable evidence
+from an adverse decision. The operator supplies the key after publication; no review job sees it.
 
 The [CBMC bounded-analysis job](docs/architecture/cbmc-bounded-analysis.md) uses the reusable,
 host-pinned tooling image to explore accepted C/C++ scanner seeds before review indexing.
