@@ -32,6 +32,8 @@ Two parts:
 
 Everything here is a measurement of the run's published records. It is not evidence about the target: a
 planted item the run missed is a miss of the run, and a check the run could not support is a gap.
+The separate ``--decision-quality`` action writes only an external audit of sealed results; it
+compares the mechanical joins with optional independent judgments, never modifying the run.
 """
 from __future__ import annotations
 
@@ -3419,6 +3421,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--run", required=True, help="run directory, e.g. runs/2026-11-14-0005")
     parser.add_argument("--answer-key", default=None, help="the smoke answer key (appsec-review/smoke-answer-key/1); "
                                                            "without it only the structural checks run")
+    parser.add_argument("--decision-quality", type=Path, metavar="DIR",
+                        help="instead export operator-only decision accounting to a new directory outside the run")
+    parser.add_argument("--decision-labels", type=Path, metavar="JSON",
+                        help="independent post-run judgments bound to this --decision-quality measurement")
     parser.add_argument("--pdf", dest="pdf", action=argparse.BooleanOptionalAction, default=None,
                         help="also write data/verification/smoke-scorecard.tex and .pdf (through the pinned LaTeX image) "
                              "with a receipt; on by default when the answer key is given, never fails the scoring")
@@ -3428,8 +3434,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--quiet", action="store_true", help="do not print the summary")
     arguments = parser.parse_args(argv)
     import sys
-    from . import smoke_scorecard
     run_dir = Path(arguments.run)
+    if arguments.decision_labels is not None and arguments.decision_quality is None:
+        parser.error("--decision-labels requires --decision-quality")
+    if arguments.decision_quality is not None:
+        if not arguments.answer_key or arguments.pdf or arguments.compare is not None:
+            parser.error("--decision-quality requires --answer-key and cannot be combined with --pdf or --compare")
+        from .decision_quality import export_quality
+        try:
+            export_quality(run_dir, Path(arguments.answer_key), arguments.decision_quality, arguments.decision_labels)
+        except (OSError, ValueError) as exc:
+            print(f"smoke-score: {exc}", file=sys.stderr)
+            return 2
+        if not arguments.quiet:
+            print(f"Decision quality written to {arguments.decision_quality}")
+        return 0
+    from . import smoke_scorecard
     try:
         key = load_answer_key(Path(arguments.answer_key)) if arguments.answer_key else None
         document = score_run(run_dir, key, key_path=Path(arguments.answer_key) if arguments.answer_key else None)

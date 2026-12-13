@@ -1380,6 +1380,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/decision-grades.md",
+      "reason": "Define the independent operator label contract and its difference from site matching.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/dependency-intelligence.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "scanners and evidence collection"
@@ -4087,6 +4095,14 @@
       "path": "docs/tasks/2026-12-04-python-performance-repairs.md",
       "reason": "Python task performance repair sequence, unit regression criteria and Freeciv validation boundaries.",
       "subsystem": "testing and operations"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "task",
+      "path": "docs/tasks/2026-12-13-decision-quality.md",
+      "reason": "Record the scope, ownership and evaluation plan for post-run decision quality.",
+      "subsystem": "reporting and metrics"
     },
     {
       "decision_record": false,

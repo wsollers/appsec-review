@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Score a completed smoke run: structural checks, and keyed scoring when the user supplies the answer key.
 
-Writes runs/<run-id>/data/verification/smoke-score.json and smoke-score.txt; changes nothing else in the run.
+Normal mode writes the smoke score under data/verification/ and optionally renders the scorecard.
+--decision-quality writes only external, operator-side JSON and Markdown.
 """
 
 from pathlib import Path

@@ -25,9 +25,10 @@ metrics, the radar chart and PDF, and the run-to-run trend. The code is
 .venv/bin/python -m appsec_review.reporting efficacy --run <run-id> --config appsec-review.toml
 ```
 
-With the key, the scorecard renders by default (`--pdf`); `--no-pdf` keeps the score only. `--compare`
+In normal mode with the key, the scorecard renders by default (`--pdf`); `--no-pdf` keeps the score only. `--compare`
 names another scored run (a run id beside this run, or a run directory) and prints the per-axis recall and
 precision deltas from that run to this one, read from both `smoke-score.json` files; nothing else.
+For an external, read-only audit instead, see [Decision quality](#decision-quality).
 
 ## What it reads and what it writes
 
@@ -72,6 +73,72 @@ receives it. The standalone host scorer and isolated post-run scorer read the co
 the other way round. The key stays in the operator guide (never under `targets/` or in the repository).
 The unit tests (`tests/unit/reporting/test_smoke_scorecard.py`,
 `tests/unit/reporting/test_smoke_score.py`) use synthetic keys and synthetic score rows only.
+
+## Decision quality
+
+`--decision-quality DIR` selects a separate offline export. Use it **after** final publication,
+on the operator host. It needs a versioned key, an exact single-repository history binding and
+snapshot, the project-build dispatch, accepted review scope, ledger head receipt, claim projection
+and final report `/4`. These must be sealed publications of completed default instances. A missing
+or mismatched required publication stops the export. An unfinished run is not a cohort of model
+misses. The legacy scoring command remains available for older layouts.
+
+```bash
+.venv/bin/python scripts/smoke-score.py --run runs/<run-id> --answer-key /private/answer-key.json \
+  --decision-quality /private/measurements/unlabelled
+.venv/bin/python scripts/smoke-score.py --run runs/<run-id> --answer-key /private/answer-key.json \
+  --decision-quality /private/measurements/audited --decision-labels /private/labels.json
+```
+
+Choose a **new directory outside the run** for each invocation. The only outputs are
+`decision-quality.json` (`appsec-review/decision-quality/1`) and its Markdown summary.
+No normal smoke score, PDF, historical report, job artifact or prompt changes. `--compare`
+and `--pdf` are incompatible with this mode. Keep the key, labels and exports in operator-only
+storage, never in review inputs. No model, second review or job is launched.
+
+1. Export without labels. Mechanical counts use the existing primary-site and dependency joins.
+   Each item goes to the first applicable column: published match, verification backlog only,
+   another claim, no match. They are **not** a count of grounded decisions. Unlabelled items
+   get no positive, negative or abstention credit.
+2. Have the independent scorer inspect frozen records. Copy the exact `binding` object from the
+   JSON into an object with exactly three fields: `schema` = `appsec-review/decision-labels/1`,
+   `binding` and `labels` = an array of [independent grade rows](decision-grades.md). Do not
+   use the mechanical column as the answer. `reference` identifies an external audit record;
+   the exporter does not fetch or verify that record. A retrospective audit is not a blind trial.
+3. Export with the labels to another new directory. The binding includes the run, review attempt,
+   repository, revision, target snapshot, accepted manifest and scope, build dispatch, ledger head,
+   claim projection, review configuration, final report, key version and digest, scorer schema and
+   grading policy. Dispatch, scope and report use canonical JSON (including LF); the projection
+   uses the exact bytes pinned by the ledger receipt. The key uses compact JSON without LF.
+   `labels_sha256` covers the supplied file bytes. A binding mismatch rejects the whole label set.
+   A dispatch fingerprint identifies the recorded build selection, not proof that a build succeeded
+   or that a reviewer received its results. The review configuration hash is not the full run hash.
+
+`decisions.items` keeps the mechanical bucket alongside the independent grade. It links the
+selected claim's terminal state and original proposal lane to its package, adjudication,
+verification, missing predicates and withholding reasons, if recorded. The lead, hunt and
+shared columns refer only to explicit submissions for the operator-linked claim.
+`unknown` means origin records are insufficient; `no_link`
+means no claim was linked. Neither file association nor the claim's final package proves an
+assignment. `hunt_scope` reports recorded unit coverage and scanner blinding independently
+of these item counts. Check `artifact_present`: a legacy assignment inferred from package
+metadata does not demonstrate completion. Scope is not a second set of planted positives.
+The separate independent review club is not merged into hunt credit.
+
+`publication_coverage` counts unique published claims linked by the auditor and lists the
+unlinked IDs. Several questions can refer to the same claim. Unlinked findings are ungraded:
+zero unsupported positives on keyed items does **not** establish zero false positives overall.
+
+`requests` reports [team obligations](job_inference_security_review.md#reading-request-outcomes) separately from
+item counts. Inspect `reader_gaps` before interpreting a missing match. `review_resources`
+counts observed dispatches for the accepted inference attempt, including failures. Undispatched
+calls and replays are counted separately and cost no reported tokens. Wall seconds come from
+the attempt status, not a sum of overlapping calls. Known provider input and output tokens are
+a lower bound when usage is partial. No known count means `null`. Tokens per correct disposition
+divide the measured attempt total by grounded positive, grounded negative and justified abstention
+labels together, **not** a per-claim cost. The ratio is unknown for partial labels, missing usage,
+receipt sequence gaps, no measured calls or a zero denominator. Even continuous sequences cannot
+rule out a completely absent execution or a missing tail. These are not prices.
 
 ## The loss funnel
 

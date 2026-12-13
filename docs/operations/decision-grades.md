@@ -8,7 +8,7 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 # Independent decision grades
 
-The [smoke scorecard](smoke-scorecard.md) measures mechanical matches. Decision grades count
+The [smoke scorecard](smoke-scorecard.md#decision-quality) measures mechanical matches. Decision grades count
 what an independent human judged about the **completed review**. They do not establish facts
 about the target, change a finding or replace the original score. Keep labels and audit records
 outside the worker inputs.
@@ -46,6 +46,17 @@ outcomes use a projected, unpublished claim ID when relevant, otherwise `null`. 
 published claim at the same site does not prevent a negative judgment. Without a row the outcome
 is `unlabelled` (unknown), never an assumed negative, abstention or missing final. Do not supply
 `unlabelled` as a label.
+
+The operator exporter also checks the linked claim's final state. A negative label with a claim
+ID requires `contradicted`, `not_reachable` or `not_exploitable_in_observed_configuration`.
+Withholding and an empty backlog do not count. For an explicit negative recorded outside the
+claim ledger, use `null` and identify that decision in the independent audit record.
+
+The auditor must distinguish the answer-key fact, the information actually available to the
+reviewer and the justification for the published disposition. Record the exact subject and
+build, decisive evidence or gap, review and publication references in the external audit. A
+matching location or an accessible but undelivered record cannot substitute for that evidence.
+An auditor can accept a justified abstention on a planted positive without crediting a finding.
 
 ## Reading the result
 

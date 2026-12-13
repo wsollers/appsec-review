@@ -78,6 +78,7 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 | [C/C++ compiled-analysis operations](cpp-compiled-analysis.md) | code intelligence | current |
 | [C/C++ index jobs: clangd symbol index and Joern CPG](cpp-index-jobs.md) | code intelligence | current |
 | [Debug-symbol indexing](debug-symbol-indexing.md) | code intelligence | current |
+| [Independent decision grades for frozen smoke outputs](decision-grades.md) | reporting and metrics | current |
 | [Operating dependency intelligence](dependency-intelligence.md) | scanners and evidence collection | current |
 | [Document issue analysis](document-issue-analysis.md) | scanners and evidence collection | current |
 | [Dossier publication operations](dossier-publication.md) | reporting and metrics | current |

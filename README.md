@@ -30,6 +30,11 @@ Unknown exposure, inspection and corroboration remain `null` with reasons (**N/A
 not measured zero. Protected [dossiers](docs/operations/dossier-publication.md) preserve accepted
 evidence and exact-edit patch references without inventing paths, guard conclusions or fix verification.
 
+For a completed smoke benchmark, use the offline [decision-quality report](docs/operations/smoke-scorecard.md#decision-quality)
+to compare location matches with independent judgments. It keeps unsupported conclusions,
+justified abstentions and unassessed cases separate, with team attribution, request outcomes
+and reported usage. The operator supplies the key after publication; no review job sees it.
+
 The [CBMC bounded-analysis job](docs/architecture/cbmc-bounded-analysis.md) uses the reusable,
 host-pinned tooling image to explore accepted C/C++ scanner seeds before review indexing.
 Its counterexample candidates and bounded passes are conditional review context, never automatic

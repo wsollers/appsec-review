@@ -225,6 +225,13 @@ Neither is a producer of review evidence or proof that a run was blind. Keyed fu
 measurements are separate from the executive report's twelve-domain radar and never feed
 labels back to review workers.
 
+The [decision-quality export](../operations/smoke-scorecard.md#decision-quality) is a separate
+operator action after final publication. It checks history, build, review and report identity
+before applying independent item labels. It reads original proposal submissions rather than
+assigning credit to the final owner of a rehomed claim. A resolved reference, a matching location
+and an independent judgment are distinct; the export never changes a decision. The label reference
+is an operator attestation, not a new source of accepted review evidence.
+
 The gate opts into full audit/source verification but exports only sanitized availability,
 partial-population limitations and certified bindings. Disabled and legacy-unrecorded audits
 remain explicit. Available payloads are fully verified before projection; bounded presentation
@@ -374,6 +381,11 @@ flowchart TD
   gate --> vex["job_openvex_export: affected findings; optional dependency companion"]
   dependencies["Admitted job_dependency_intelligence: static SCA symbol-use evidence"] --> vex
   report --> snapshot["finding-snapshot/1"]
+  report --> quality["Operator decision quality: labelled outcomes vs mechanical matches"]
+  review --> quality
+  sealed["Accepted history and build identities"] --> quality
+  operator["External key and optional bound labels"] --> quality
+  quality --> external["Private JSON + Markdown outside the run"]
   snapshot --> scorecard["finding-metrics/1"]
   independent["Independent labels / prior snapshots / corpus results"] --> scorecard
   scorecard --> trends["Quality and stability comparisons"]

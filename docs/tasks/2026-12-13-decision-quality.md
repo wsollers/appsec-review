@@ -1,10 +1,10 @@
 ---
 title: "Decision quality implementation plan"
-kind: "process"
+kind: "task"
 subsystem: "reporting and metrics"
 status: "current"
-jobs: ["job_inference_security_review", "job_final_report_publication"]
-last reconciled: "de9eb4c98ac56fd1ffda578c9cde22ba55c0bdc3"
+jobs: ["job_final_report_publication", "job_inference_security_review"]
+last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 ---
 
 # Decision quality implementation plan
@@ -38,6 +38,29 @@ operator label or post-run report enter a worker request.
    documentation. Inspect the exact diff and ancestry before merging each accepted commit
    into the integration worktree. Preserve generated job contracts and immutable artifacts.
    No changes to local `main`, remote publication, model runs or automatic regression suites.
+
+## Reading the integrated changes
+
+Use the [operator export](../operations/smoke-scorecard.md#decision-quality) in this order:
+
+1. **Establish the denominator.** Export every keyed item without labels. Apply the
+   [independent judgments](../operations/decision-grades.md) only to the same frozen cohort.
+   Review disagreement between the linked decision and the mechanical match before comparing
+   counts. A corrected scoring error is not a corrected review.
+2. **Attribute work, not guesses.** Compare the linked claim's original submissions to the
+   recorded hunt cohort, assignment and completion counts. Keep shared origins separate,
+   including after reassignment. Missing scope, an absent link or an incomplete unit does not
+   identify which reviewer failed. Distinct keyed items, assigned units, calls and
+   [request obligations](../operations/job_inference_security_review.md#reading-request-outcomes)
+   are different populations.
+3. **Check the publication boundary.** Compare the claim state, missing evidence, verification
+   record and withholding reasons. The [executive document](../operations/final-report.md#the-executive-pdf)
+   shows those limits without disclosing the key or auditor labels. No model or retrieval
+   policy, package assignment, budget, evidence grant or publication threshold changes.
+4. **Compare efficiency only with coverage.** Use accepted-attempt wall time, measured provider
+   usage and the recorded repeat counts. A repeated request is not necessarily a wasted call.
+   A lower token total caused by missing records, fewer completed units or absent decisions
+   is not a saving.
 
 ## Evaluation plan
 
