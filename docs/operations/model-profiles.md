@@ -9,14 +9,15 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 # Runtime model profiles
 
 **Selection:** set `APPSEC_REVIEW_PROFILE=prod`, or use `--profile prod` on the stack and review
-scripts (`-Profile prod` in PowerShell). The default is `dev`; all six `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`,
-`copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-prod` and `copilot-carbon-prod`) run with
-prod-level per-call token limits (`800,000` input / `64,000` output), timeouts (`600-2,400s`),
+scripts (`-Profile prod` in PowerShell). The default is `dev`; all nine `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`,
+`copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`,
+`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5` and `copilot-prod-hybrid`) run with
+prod-level per-call token limits (`800,000` input / `256,000` output on the single-family and `copilot-prod`/`copilot-dev` profiles; standard-tier `<=200,000` on `gemini-4-carbon` and `<=256,000` on `gpt-6.3-astra` in `copilot-prod-hybrid`), timeouts (`600-2,400s`),
 multi-turn bounds, exploration lane, `7` review teams (`4` Independent Review Club teams vs `2` in `dev`, `prod`, and `wsollers1-dev`), `1,000` active claims, `"all"` team packages,
 and high aggregate AI budgets (`10,000,000,000` input / `1,000,000,000` output tokens, `86,400s` run timeout);
 `wsollers1-dev` inherits the base configuration and sets WSOLLERS1's OWASP control-assessment turn
 and token budgets while keeping `-dev` operational override eligibility.
-These nine names are the accepted profiles. Nothing selects a production profile implicitly.
+These twelve names are the accepted profiles. Nothing selects a production profile implicitly.
 The stack's profile is the container default, set when its containers are created. `review-start
 --profile` selects another profile of the same provider family for one run without a restart (see
 [per-run profile and overlay](operator-scripts.md#per-run-profile-and-overlay)); switching between the
@@ -54,14 +55,14 @@ prod stack to dev the same way.
 | --- | --- | --- | --- |
 | `dev` (default) | `appsec-review.toml` exactly as checked in | Haiku 5.5 for primary workers; Sonnet 5.5 for the inference verifier and hunt planner, all through Claude CLI | development limits in the base file |
 | `prod` | `profiles/prod.toml` merged over `appsec-review.toml` | `claude-fable-5-2` through Claude CLI for every configured model profile, including verification | large token limits and budgets; same-model verification remains qualified |
-| `copilot-dev` | `profiles/copilot-dev.toml` merged over `appsec-review.toml` | Haiku 5.5 through Copilot for overridden profiles; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets; not an entirely Copilot-resolved configuration |
-| `copilot-dev-astra-6.2` | [`profiles/copilot-dev-astra-6.2.toml`](../../profiles/copilot-dev-astra-6.2.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gpt-6.2-astra` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-dev-gemini` | [`profiles/copilot-dev-gemini.toml`](../../profiles/copilot-dev-gemini.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gemini-4-carbon` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-dev-opus-5.5` | [`profiles/copilot-dev-opus-5.5.toml`](../../profiles/copilot-dev-opus-5.5.toml) merged over `appsec-review.toml` | `copilot-sdk` / `claude-opus-5.5` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-prod` | `profiles/copilot-prod.toml` merged over `appsec-review.toml` | Copilot Sonnet 5.5 primary workers and Opus 5.5 `strong` verifier/judge; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-carbon-prod` | `profiles/copilot-carbon-prod.toml` merged over `appsec-review.toml` | Gemini 4 Carbon through Copilot (`gemini-4-carbon`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-prod-astra-6.2` | `profiles/copilot-prod-astra-6.2.toml` merged over `appsec-review.toml` | GPT 6.2 Astra through Copilot (`gpt-6.2-astra`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-prod-opus-5.5` | `profiles/copilot-prod-opus-5.5.toml` merged over `appsec-review.toml` | Claude Opus 5.5 through Copilot (`claude-opus-5.5`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`64k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-dev` | `profiles/copilot-dev.toml` merged over `appsec-review.toml` | Haiku 5.5 through Copilot for overridden profiles; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-1800s`; `200k`/`64k` club), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets; not an entirely Copilot-resolved configuration |
+| `copilot-dev-astra-6.2` | [`profiles/copilot-dev-astra-6.2.toml`](../../profiles/copilot-dev-astra-6.2.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gpt-6.2-astra` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-1800s`; `400k`/`128k` club), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-dev-gemini` | [`profiles/copilot-dev-gemini.toml`](../../profiles/copilot-dev-gemini.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gemini-4-carbon` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-1800s`; `400k`/`128k` club), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-dev-opus-5.5` | [`profiles/copilot-dev-opus-5.5.toml`](../../profiles/copilot-dev-opus-5.5.toml) merged over `appsec-review.toml` | `copilot-sdk` / `claude-opus-5.5` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-1800s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-prod` | `profiles/copilot-prod.toml` merged over `appsec-review.toml` | Copilot Sonnet 5.5 primary workers and Opus 5.5 `strong` verifier/judge; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-carbon-prod` | `profiles/copilot-carbon-prod.toml` merged over `appsec-review.toml` | Gemini 4 Carbon through Copilot (`gemini-4-carbon`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-prod-astra-6.2` | `profiles/copilot-prod-astra-6.2.toml` merged over `appsec-review.toml` | GPT 6.2 Astra through Copilot (`gpt-6.2-astra`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
+| `copilot-prod-opus-5.5` | `profiles/copilot-prod-opus-5.5.toml` merged over `appsec-review.toml` | Claude Opus 5.5 through Copilot (`claude-opus-5.5`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-prod-hybrid` | [`profiles/copilot-prod-hybrid.toml`](../../profiles/copilot-prod-hybrid.toml) merged over `appsec-review.toml` | Role-specialized Copilot hybrid: `gemini-4-carbon` (`high`, standard `<=200k` tier) on discovery, `inside_out`, reconciliation, verification, OWASP assessment, PoC and remediation writing; `gpt-6.3-astra` (`high`, standard `<=256k` tier) on planning, build, post-build, SCA, triage, `outside_in`, Blue falsification and remediation/OWASP review | prod-level timeouts (`600-2400s`, `1800s` club workers), exploration, `7` review teams (`4` club teams), `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `wsollers1-dev` | [`profiles/wsollers1-dev.toml`](../../profiles/wsollers1-dev.toml) merged over `appsec-review.toml` | inherits base `appsec-review.toml` providers, models and reasoning | WSOLLERS1 OWASP assessment overrides (`max_turns = 8`, `64000` input / `8000` output tokens on `model` and `models.reviewer`); `-dev` development-override eligible |
 
@@ -87,7 +88,7 @@ remediation `reviewer.max_turns = 2`), exploration (`exploration_enabled = true`
 `exploration_reserve = 20`), `review_teams = 7`, `max_active_claims = 1000`, and identical
 aggregate inference-review ceilings:
 
-| Budget | Unchanged `dev` | All six `copilot-*` profiles |
+| Budget | Unchanged `dev` | All nine `copilot-*` profiles |
 | --- | --- | --- |
 | `max_input_tokens` | 480,000,000 | 10,000,000,000 |
 | `max_output_tokens` | 48,000,000 | 1,000,000,000 |
@@ -101,7 +102,7 @@ These are ceilings, not targets. Host resource pools, role assignments (except `
 `dev` and `prod` are unchanged. Old `copilot-dev` and `copilot-prod` keep their inherited Claude
 `planner`/`verifier` slots as the known [T-5270](../TODO.md) limitation.
 
-**Independent Review Club team counts and benchmark parity:** all six `copilot-*` profiles set
+**Independent Review Club team counts and benchmark parity:** all nine `copilot-*` profiles set
 `[jobs.job_independent_review_club.settings] teams = 4` (`17` logical participants), whereas
 `appsec-review.toml` (`dev`), `profiles/prod.toml`, and `profiles/wsollers1-dev.toml` set
 `teams = 2` (`9` logical participants). The three uniform Copilot comparison profiles share
@@ -154,7 +155,7 @@ use `claude-sonnet-5.5`, preserving distinct-model verification. Inference-revie
 all `copilot-*` profiles are 100,000 model turns, 10,000,000,000 input tokens, 1,000,000,000 output
 tokens, 400,000 retrieval queries and 86,400 seconds. These are limits, not consumption targets.
 
-`prod` and all six `copilot-*` profiles set `budgets.budget_team_packages = "all"` and
+`prod` and all nine `copilot-*` profiles set `budgets.budget_team_packages = "all"` and
 `rounds.max_active_claims = 1000`. There is no separate package-count budget, but package launches
 are bounded by claim capacity: every launched package receives at least one claim slot.
 When packages exceed 1,000, fair-share allocation across both lanes selects launches and records
@@ -320,7 +321,7 @@ rejected with a message that names the key.
 | `jobs.job_inference_security_review.settings.rounds` | `max_active_claims` (integer 1-100,000) |
 | `jobs.job_independent_review_club.settings` | `teams` (integer 1-16; `4` on `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`), `deadlines`, `concurrency`, `coordination`, `models.<profile>`, `roles.<role>`, `budgets` |
 
-Medium/low exploration is **on in `prod` and all six `copilot-*` profiles**, and remains **off in
+Medium/low exploration is **on in `prod` and all nine `copilot-*` profiles**, and remains **off in
 `dev` and `wsollers1-dev`**. `prod` and all `copilot-*` files explicitly set `exploration_enabled = true` and
 `exploration_reserve = 20`: bounded otherwise-unadmitted medium/low packages alternate between
 severities, in identity order within each severity, with unused slots going to the other population.
@@ -378,8 +379,7 @@ become `budget_team_packages = "all"`, `max_model_turns = 60000`, `max_input_tok
 
 The distinct-model requirement remains enabled. `dev` binds the independent verifier to Sonnet
 while primary workers use Haiku. `copilot-prod` binds the verifier/judge to Opus `strong`, distinct
-from its Sonnet primary workers. In contrast, `prod` and `copilot-carbon-prod` bind `strong` but
-select the same model as their primary workers. All three uniform Copilot comparison profiles (`copilot-dev-astra-6.2`, `copilot-dev-gemini` and
+from its Sonnet primary workers. In contrast, `prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, and `copilot-prod-opus-5.5` bind `strong` to the same model as their primary workers, while `copilot-prod-hybrid` pairs cross-family `gpt-6.3-astra` Blue refuters and blinded OWASP/remediation reviewers against `gemini-4-carbon` discovery and `strong` verification. All three uniform Copilot comparison profiles (`copilot-dev-astra-6.2`, `copilot-dev-gemini` and
 `copilot-dev-opus-5.5`) keep the base `verifier` assignment and select one uniform model across all slots. A different profile name or blinded request does
 not supply model distinctness: otherwise ship-blocking candidates remain
 `ship_blocking_pending_distinct_verification`, and a weakest-link chain verification requiring
