@@ -6,7 +6,7 @@ requests_tools: ["coverage", "find", "list_codeql_databases", "query_artifacts",
 max_tokens: 580
 ---
 ## Question
-Read `module_source_excerpts` directly for `inside_out_question` and write a brief, direct
+Read `module_source_excerpts`, `module_dfd_threat_boundaries`, and `asvs_mitre_crosswalk` directly for `inside_out_question` and write a brief, direct
 function-by-function note (1-2 sentences per security-relevant function; skip trivial helpers and do
 not exhaustively cross-match every `area_entities` row; call `query_code_graph`,
 `query_guard_dominators`, `query_cfg_function`, `query_cpg_slice`, `query_call_paths`,

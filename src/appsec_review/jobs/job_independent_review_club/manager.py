@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import contextlib
+import functools
 from dataclasses import dataclass, field
 import json
 import math
@@ -379,6 +380,182 @@ def build_inline_module_excerpts(
 
 
 
+
+
+
+def select_club_specialist_persona(area: ComponentBoardItem, team_index: int = 0) -> str:
+    """Deterministically select the SAST-blind specialist persona best matched to the module slice."""
+    path_text = " ".join((area.name.lower(), *(p.lower() for p in area.source_paths)))
+    tag_text = " ".join(t.lower() for t in area.behavior_tags)
+    path_rules: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("k8s/", "kubernetes", "terraform/", "ingress", "deploy/", "nginx"), "cloud_container_deployment"),
+        ((".github/", ".gitlab", "jenkins", "ci/"), "ci_cd_pipeline"),
+        (("archive", "tar", "zip", "bundle", "save_crash", "filesystem"), "filesystem_resources"),
+        (("auth", "login", "token", "jwt", "oidc", "oauth", "ticket", "session", "identity"), "authentication_session"),
+        (("crypto", "cipher", "tls", "ssl", "hmac", "digest"), "cryptography_data_protection"),
+        (("economy", "acl", "permission", "tenant", "collection"), "authorization_access_control"),
+        (("catalog.py", "sql", "shell", "run.sh", "worker", "exec"), "injection_interpreters"),
+        (("codec", "protocol", "xml", "json", "media", "parse", "serialize"), "parsing_deserialization"),
+        (("api.", "http", "udp", "request", "service.py", "matchmaking", "game_services", "camera.js"), "network_api_surface"),
+        (("dockerfile", "compose.yaml"), "cloud_container_deployment"),
+        (("cmakelists", "cargo.toml", "package.json", "pyproject.toml"), "build_supply_chain"),
+    )
+    matched = [persona for kws, persona in path_rules if any(kw in path_text for kw in kws)]
+    if not matched and tag_text:
+        tag_rules: tuple[tuple[tuple[str, ...], str], ...] = (
+            (("auth", "session", "credential"), "authentication_session"),
+            (("crypto", "tls", "secret", "hash"), "cryptography_data_protection"),
+            (("authz", "access", "privilege"), "authorization_access_control"),
+            (("sql", "cmd", "shell", "inject"), "injection_interpreters"),
+            (("file", "path", "archive"), "filesystem_resources"),
+            (("net", "http", "rpc", "socket"), "network_api_surface"),
+        )
+        matched = [persona for kws, persona in tag_rules if any(kw in tag_text for kw in kws)]
+    if matched:
+        return matched[team_index % len(matched)]
+    if any(p.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs")) for p in area.source_paths):
+        return "memory_safety_native"
+    return "generalist"
+
+
+def build_inline_dfd_threat_context(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    shared_boundaries: Sequence[str] = (),
+    *,
+    max_items: int = 8,
+) -> list[dict[str, Any]]:
+    """Fetch SAST-blind DFD trust boundaries, flows, and STRIDE threat context for the module slice."""
+    if raw_core is None:
+        return []
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    items: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    boundary_tokens = {b.split(":", 1)[-1] for b in shared_boundaries if b.startswith("tb:")}
+
+    def _collect(rows: Sequence[Any]) -> None:
+        for row in rows:
+            if len(items) >= max_items or not isinstance(row, Mapping):
+                break
+            name = str(row.get("name") or "").strip()
+            if not name or name in seen_names:
+                continue
+            payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+            res = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+            seen_names.add(name)
+            entry: dict[str, Any] = {"name": name[:240]}
+            for k in ("boundary_id", "trust_zone", "source", "destination", "protocol", "stride", "summary", "description"):
+                val = res.get(k)
+                if isinstance(val, str) and val.strip():
+                    entry[k] = val.strip()[:240]
+                elif isinstance(val, list) and val:
+                    entry[k] = [str(x)[:80] for x in val[:6]]
+            items.append(entry)
+
+    for sp in source_paths[:6]:
+        if len(items) >= max_items:
+            break
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
+                resp = blind.query_threat_boundaries(path=sp, limit=6)
+            _collect(resp.get("results", ()) if isinstance(resp, Mapping) else ())
+
+    if len(items) < max_items and boundary_tokens:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
+                resp = blind.query_threat_boundaries(limit=32)
+            filtered = [
+                r for r in (resp.get("results", ()) if isinstance(resp, Mapping) else ())
+                if isinstance(r, Mapping) and any(bt in str(r.get("name") or "") for bt in boundary_tokens)
+            ]
+            _collect(filtered)
+    return items
+
+
+@functools.lru_cache(maxsize=4)
+def _cached_owasp_mitre_rows(repo_root_str: str) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """Build CWE-keyed and ASVS-chapter-keyed ASVS 5.0 -> FM-* -> CWE -> CAPEC -> ATT&CK lookups."""
+    from collections import defaultdict
+    by_cwe: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_chapter: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    with contextlib.suppress(Exception):
+        from appsec_review.owasp_workbench.crosswalk import load_crosswalk as load_owasp_cw
+        ocw = load_owasp_cw(Path(repo_root_str))
+        capec_by_mode: dict[str, set[str]] = defaultdict(set)
+        attack_by_mode: dict[str, set[str]] = defaultdict(set)
+        for ptuple in {pt for plist in ocw.paths.values() for pt in plist}:
+            if len(ptuple) >= 3 and ptuple[1] in ocw.modes:
+                mid = ptuple[1]
+                for node in ptuple[3:]:
+                    if node.startswith("CAPEC-"):
+                        capec_by_mode[mid].add(node)
+                    elif node.startswith("T"):
+                        attack_by_mode[mid].add(node)
+        for mid, mode in sorted(ocw.modes.items()):
+            rec = {
+                "cwe": mode.cwe,
+                "failure_mode": mid,
+                "label": mode.label,
+                "asvs_controls": list(mode.controls[:4]),
+                "capec": sorted(capec_by_mode.get(mid, ()))[:4],
+                "attack": sorted(attack_by_mode.get(mid, ()))[:3],
+            }
+            by_cwe[mode.cwe].append(rec)
+            chapters = {ctrl.split(".", 1)[0].lower() for ctrl in mode.controls if "." in ctrl}
+            for ch in chapters:
+                by_chapter[ch].append(rec)
+    return dict(by_cwe), dict(by_chapter)
+
+
+_PERSONA_ASVS_CHAPTERS_AND_CWES: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "authentication_session": (("v6", "v7"), ("CWE-287", "CWE-384", "CWE-338", "CWE-798", "CWE-521", "CWE-613")),
+    "cryptography_data_protection": (("v11", "v12"), ("CWE-327", "CWE-326", "CWE-330", "CWE-338", "CWE-295", "CWE-319")),
+    "authorization_access_control": (("v8",), ("CWE-862", "CWE-863", "CWE-639", "CWE-269", "CWE-285")),
+    "injection_interpreters": (("v1", "v2"), ("CWE-78", "CWE-89", "CWE-94", "CWE-79", "CWE-134", "CWE-77")),
+    "filesystem_resources": (("v5",), ("CWE-22", "CWE-59", "CWE-73", "CWE-434", "CWE-377", "CWE-400")),
+    "parsing_deserialization": (("v1", "v2", "v13"), ("CWE-502", "CWE-611", "CWE-20", "CWE-120", "CWE-787", "CWE-190")),
+    "network_api_surface": (("v4", "v12", "v13"), ("CWE-918", "CWE-295", "CWE-327", "CWE-400", "CWE-113", "CWE-601")),
+    "memory_safety_native": ((), ("CWE-120", "CWE-125", "CWE-787", "CWE-416", "CWE-415", "CWE-190", "CWE-134", "CWE-362")),
+    "cloud_container_deployment": (("v14", "v12"), ("CWE-250", "CWE-269", "CWE-732", "CWE-16", "CWE-284")),
+    "build_supply_chain": (("v15",), ("CWE-829", "CWE-494", "CWE-1104", "CWE-78")),
+    "ci_cd_pipeline": (("v15",), ("CWE-78", "CWE-829", "CWE-250", "CWE-798")),
+}
+
+
+def build_inline_asvs_mitre_crosswalk(
+    repository_root: Path,
+    persona: str,
+    *,
+    max_rows: int = 10,
+) -> list[dict[str, Any]]:
+    """Return compact ASVS 5.0 -> Failure Mode -> CWE -> CAPEC -> ATT&CK rows for the specialist persona."""
+    rows: list[dict[str, Any]] = []
+    seen_modes: set[str] = set()
+    with contextlib.suppress(Exception):
+        by_cwe, by_chapter = _cached_owasp_mitre_rows(str(Path(repository_root).resolve()))
+        chapters, prio_cwes = _PERSONA_ASVS_CHAPTERS_AND_CWES.get(persona, ((), ()))
+        from appsec_review.guidance import load_persona_covers
+        covers_map = load_persona_covers(Path(repository_root))
+        extra_cwes = sorted({
+            f"CWE-{tag.split(':', 1)[1]}"
+            for tag in covers_map.get(persona, ())
+            if isinstance(tag, str) and tag.startswith("cwe:") and tag.split(":", 1)[1].isdigit()
+        })
+        for cwe in (*prio_cwes, *extra_cwes):
+            for item in by_cwe.get(cwe, ()):
+                if item["failure_mode"] not in seen_modes:
+                    seen_modes.add(item["failure_mode"])
+                    rows.append(item)
+                    if len(rows) >= max_rows:
+                        return rows
+        for ch in chapters:
+            for item in by_chapter.get(ch, ()):
+                if item["failure_mode"] not in seen_modes:
+                    seen_modes.add(item["failure_mode"])
+                    rows.append(item)
+                    if len(rows) >= max_rows:
+                        return rows
+    return rows
 
 def relabel_for_model(value: Any, label_by_entity: Mapping[str, str]) -> Any:
     """Recursively replace raw asr:... logical identities in model-facing task_input with cell labels A1..An."""
@@ -1352,8 +1529,10 @@ class ClubManager:
             return None
         return None
 
-    def _reviewer_personas(self, _team_index: int) -> tuple[str, str]:
-        return "generalist", "generalist"
+    def _reviewer_personas(self, team_index: int, area: ComponentBoardItem | None = None) -> tuple[str, str]:
+        if area is None:
+            return "generalist", "generalist"
+        return "generalist", select_club_specialist_persona(area, team_index)
 
     def _blue_persona(self, team_index: int) -> str:
         return _BLUE_PERSONAS[team_index % len(_BLUE_PERSONAS)]
@@ -1622,6 +1801,19 @@ class ClubManager:
                 if phase_name != "select_and_frame_area"
                 else []
             )
+            dfd_context = (
+                build_inline_dfd_threat_context(self._core, all_paths, area.shared_boundaries)
+                if phase_name != "select_and_frame_area"
+                else []
+            )
+            asvs_crosswalk = (
+                build_inline_asvs_mitre_crosswalk(
+                    self._repository_root,
+                    select_club_specialist_persona(area, 0) if persona == "generalist" else persona,
+                )
+                if phase_name in {"inside_out_reading", "reconcile_readings", "reconcile_post_blue"}
+                else []
+            )
             label_by_eid = {str(ent["entity_id"]): str(ent["label"]) for ent in labelled_entities if "entity_id" in ent}
             relabeled_task_input = (
                 relabel_for_model(dict(task_input), label_by_eid)
@@ -1633,6 +1825,8 @@ class ClubManager:
                 "assignment_id": lease.assignment_id,
                 "area_entities": model_facing_area_entities(labelled_entities),
                 "locator_paths": list(all_paths[:64]),
+                **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
+                **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
                 **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
             }
             spec = CellSpec(
@@ -2523,7 +2717,7 @@ class ClubManager:
         selection_outcome: _AssignmentOutcome | None,
     ) -> None:
         area_started_ns = self._clock_ns()
-        outside_persona, inside_persona = self._reviewer_personas(team.team_index)
+        outside_persona, inside_persona = self._reviewer_personas(team.team_index, area)
         blue_persona = self._blue_persona(team.team_index)
 
         # 1. Parallel isolated outside_in and inside_out initial readings (neither sees the other).

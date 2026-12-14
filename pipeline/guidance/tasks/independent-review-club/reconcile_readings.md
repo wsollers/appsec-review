@@ -6,8 +6,7 @@ requests_tools: ["find", "query_artifacts", "query_build_security", "query_call_
 max_tokens: 680
 ---
 ## Question
-Compare `outside_in_observation` and `inside_out_observation` directly against
-`module_source_excerpts` (do not exhaustively cross-audit unused `area_entities` rows; call
+Compare `outside_in_observation` and `inside_out_observation` directly against `module_source_excerpts`, `module_dfd_threat_boundaries`, and `asvs_mitre_crosswalk` (do not exhaustively cross-audit unused `area_entities` rows; call
 `query_code_graph`, `query_guard_dominators`, `query_cfg_function`, `query_cpg_slice`,
 `query_call_paths`, `query_syntax`, `query_codeql_neighborhood`, `query_threat_boundaries`,
 `query_build_security`, `query_artifacts`, `find`, `read_excerpt`, `trace`, or `resolve_evidence`

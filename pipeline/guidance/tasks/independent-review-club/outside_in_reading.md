@@ -7,7 +7,7 @@ max_tokens: 600
 ---
 ## Question
 Summarize the expected behavioral specification for every file, public function, route, and manifest
-in `module_source_excerpts` for the assigned area and `outside_in_question` (using
+in `module_source_excerpts` and `module_dfd_threat_boundaries` for the assigned area and `outside_in_question` (using
 `query_threat_boundaries`, `query_precomputed`, `query_code_graph`, `query_syntax`,
 `query_ci_configuration`, `query_build_security`, `query_artifacts`, `query_dataset_inventory`,
 `coverage`, `find`, `search`, `read_excerpt`, `trace`, or `resolve_evidence` only when additional
