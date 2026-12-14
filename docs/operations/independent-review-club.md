@@ -22,7 +22,7 @@ complete telemetry and metrics catalog.
 setting with closed table schemas and explicit integer/enum bounds. Team counts and budgets are
 explicit configuration fields, never inferred from model names.
 
-| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All eight `copilot-*` profiles | Notes |
+| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All nine `copilot-*` profiles | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | `true` / `false` | `true` | `true` | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
@@ -32,14 +32,14 @@ explicit configuration fields, never inferred from model names.
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
 | `team_composition.managers_per_club` | `int` | `1..1` | `1` | `1` | Deterministic Python `ClubManager` (zero LLM calls) |
 | `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `28800` | Monotonic whole-attempt club wall-clock ceiling (`30m` base, `8h` Copilot) |
-| `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..900` (`<= club_deadline_seconds`) | `900` | `900` | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
+| `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..3600` (`<= club_deadline_seconds`) | `900` | `900` (`1800` in `copilot-prod-hybrid`) | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
 | `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | configured capacity bound | configured capacity bound | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
 | `coordination.max_areas_per_run` | `int` (areas) | `1..1024` | explicit area cap | explicit area cap | Maximum `ComponentBoardItem` areas claimable across the club |
 | `coordination.max_peer_exchanges_per_area` | `int` (rounds) | `0..4` | post-seal peer cap | post-seal peer cap | Bounded `team_inbox` exchanges per area after both readings seal |
 | `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded `cross_team_inbox` boundary questions per team |
 | `coordination.max_autonomous_followups_per_team` | `int` (follow-ups) | `0..4` | depth-1 quota | depth-1 quota | Maximum autonomous cross-scope follow-up reads per team |
 | `coordination.max_followup_depth` | `int` (hops) | `0..1` | `1` | `1` | Hard depth-1 ceiling; parser rejects values `> 1` |
-| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..900`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output where overridden) | Named profiles inherit omitted fields from `models.default` |
+| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..3600`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output on single-family prod; `160000`/`128000` `gemini-4-carbon` `default` + `256000`/`128000` `gpt-6.3-astra` `astra` in `copilot-prod-hybrid`) | Named profiles inherit omitted fields from `models.default` |
 | `roles.<role>.model_profile` | `str` | `<role>` in `club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger` | `"default"` | `"default"` (or named profile) | Must reference a defined entry in `models` |
 | `budgets.max_model_turns` | `int` (turns) | `1..1000000` | job turn ceiling | Copilot high ceiling | Whole-job model turn cap across all teams |
 | `budgets.max_input_tokens` | `int` (tokens) | `1024..1000000000000` | job input ceiling | Copilot high ceiling | Whole-job input token ceiling |
@@ -63,8 +63,9 @@ in-flight execution concurrency without changing the semantic contract.
 
 ## Profile overrides and benchmark parity guidance
 
-All eight Copilot profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
-`copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, and `copilot-prod-opus-5.5`) set `teams = 4` (`17` logical
+All nine Copilot profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
+`copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
+`copilot-prod-opus-5.5`, and `copilot-prod-hybrid`) set `teams = 4` (`17` logical
 participants), whereas `dev` (`appsec-review.toml`), `prod` (`profiles/prod.toml`), and
 `wsollers1-dev` (`profiles/wsollers1-dev.toml`) set `teams = 2` (`9` logical participants).
 
@@ -91,8 +92,11 @@ delivered evidence to a worker. Always verify
 
 In both Dagster's `wave1_review` job (`scripts/review-start.sh --profile <profile> --target <name>`)
 and direct `appsec-review start --target <path>`, `job_independent_review_club` runs after
-`job_review_data_indexing` and non-SAST producers and before `job_inference_security_review` (see
-[`wave1-review.md`](wave1-review.md)).
+`job_review_data_indexing`, `job_document_issue_analysis`, and non-SAST producers and before
+`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Turn-1 area packages
+inject SAST-blind `module_dfd_threat_boundaries` and the pinned `asvs-5.0.0-r2` ASVS -> `FM-*` ->
+MITRE CWE/CAPEC/ATT&CK `asvs_mitre_crosswalk`, and deterministically route `club_inside_out_reviewer`
+to the module's specialist security persona from source paths and non-SAST behavior tags.
 
 ### 2. Direct single-job dispatch against completed upstream `current` outputs
 

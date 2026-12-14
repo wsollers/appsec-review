@@ -4140,6 +4140,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/user-guide.md",
+      "reason": "Comprehensive operator and engineering user guide covering architecture, pipeline stages, tooling, model profiles, operations, and deliverables.",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "scripts/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "testing and operations"
