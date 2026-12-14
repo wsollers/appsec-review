@@ -18,6 +18,7 @@ from typing import Any, Literal, Mapping, Sequence
 
 from appsec_review.jobs.engineering_contracts import DETAILED_FINDING_REPORT_SCHEMA
 from appsec_review.reporting.code_flow import (
+    _SourceIndex,
     build_dossier_flow_diagram,
     role_title,
     to_dot,
@@ -54,6 +55,7 @@ from appsec_review.review.secret_redaction import redact_code_secrets, redact_pr
 from appsec_review.storage import atomic_bytes
 
 RENDERER_ID = "appsec-review-detailed-finding-report/1"
+PEELF_GRAPH_BATCH_SCHEMA = "peelf_graph_batch/1"
 SOURCE_DATE_EPOCH = 0
 
 render_svg_flow_diagram = to_standalone_svg
@@ -243,21 +245,223 @@ def diagram_from_bundle(bundle: Mapping[str, Any]) -> FlowDiagram:
     )
 
 
-def _exe_node_role(raw_node: Mapping[str, Any], *, index: int, kind: str) -> FlowNodeRole:
-    raw_role = str(raw_node.get("role") or raw_node.get("kind") or raw_node.get("type") or "").strip().lower()
-    if raw_role in FLOW_NODE_ROLES:
-        return raw_role  # type: ignore[return-value]
-    if raw_role in {"caller", "incoming", "input"}:
+_EXE_PROLOGUE_MNEMONICS = frozenset({"endbr64", "endbr32", "push", "pop", "nop", "leave"})
+_EXE_CALL_MNEMONICS = frozenset({"call", "callq", "bl", "blr", "jal", "jalr"})
+_EXE_CMP_MNEMONICS = frozenset({"cmp", "test", "subs", "cmn", "tst", "ucmp", "fcmp", "icmp"})
+
+
+def _pos_int(raw: Any) -> int:
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw if raw > 0 else 0
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return 0
+
+
+def _clean_exe_source_path(raw: Any) -> str:
+    text = str(raw or "").strip().replace("\\", "/")
+    if text.startswith("/workspace/"):
+        text = text[len("/workspace/"):]
+    while text.startswith("./"):
+        text = text[2:]
+    return text.strip()
+
+
+def _exe_node_location(raw_node: Mapping[str, Any]) -> str:
+    explicit = str(raw_node.get("location") or "").strip()
+    if explicit:
+        return explicit
+
+    src_file = _clean_exe_source_path(raw_node.get("source_file"))
+    src_line = _pos_int(raw_node.get("source_line"))
+    raw_insns = raw_node.get("instructions")
+    if not src_file and isinstance(raw_insns, Sequence) and not isinstance(raw_insns, (str, bytes)):
+        for insn in raw_insns:
+            if isinstance(insn, Mapping) and insn.get("source_file"):
+                src_file = _clean_exe_source_path(insn.get("source_file"))
+                src_line = _pos_int(insn.get("source_line"))
+                if src_file:
+                    break
+
+    va = str(raw_node.get("virtual_address") or raw_node.get("address") or raw_node.get("addr") or "").strip()
+    foff = str(raw_node.get("file_offset") or raw_node.get("offset") or "").strip()
+
+    if src_file:
+        src_disp = f"{src_file}:{src_line}" if src_line > 0 else src_file
+        if va and foff and foff != va:
+            return f"{src_disp} @ {va} (offset {foff})"
+        if va:
+            return f"{src_disp} @ {va}"
+        if foff:
+            return f"{src_disp} @ offset {foff}"
+        return src_disp
+
+    if va and foff and foff != va:
+        return f"{va} (offset {foff})"
+    return va or foff
+
+
+def _is_salient_exe_mnemonic(mnem: str) -> bool:
+    low = mnem.lower()
+    if low in _EXE_CALL_MNEMONICS or low in _EXE_CMP_MNEMONICS or low in {"ret", "retn"}:
+        return True
+    if low.startswith("j") and low not in {"jmp", "jmpq"}:
+        return True
+    if low.startswith(("b.", "cbz", "cbnz", "tbz", "tbnz", "beq", "bne", "blt", "bge", "bgt", "ble")):
+        return True
+    return False
+
+
+def _format_exe_insn(insn: Mapping[str, Any]) -> str:
+    mnem = str(insn.get("mnemonic") or "").strip()
+    ops = str(insn.get("operands") or "").strip()
+    if ";" in ops:
+        addr_part, comment_part = ops.split(";", 1)
+        comment_clean = comment_part.strip()
+        if comment_clean and mnem.lower() in _EXE_CALL_MNEMONICS:
+            ops = comment_clean
+        else:
+            ops = addr_part.strip()
+    text = f"{mnem} {ops}".strip() if ops else mnem
+    return sanitize_report_text(text, code=True, max_len=56)
+
+
+def _exe_node_detail(raw_node: Mapping[str, Any]) -> str:
+    explicit = str(
+        raw_node.get("detail")
+        or raw_node.get("guard")
+        or raw_node.get("summary")
+        or raw_node.get("instruction")
+        or ""
+    ).strip()
+    if explicit:
+        return explicit
+
+    raw_insns = raw_node.get("instructions")
+    insns = (
+        [item for item in raw_insns if isinstance(item, Mapping) and item.get("mnemonic")]
+        if isinstance(raw_insns, Sequence) and not isinstance(raw_insns, (str, bytes))
+        else []
+    )
+    insn_count = _pos_int(raw_node.get("instruction_count")) or len(insns)
+    byte_size = _pos_int(raw_node.get("size"))
+
+    meta_parts: list[str] = []
+    if insn_count > 0:
+        meta_parts.append(f"{insn_count} insns")
+    if byte_size > 0:
+        meta_parts.append(f"{byte_size}B")
+    meta = f"({', '.join(meta_parts)})" if len(meta_parts) > 1 else (meta_parts[0] if meta_parts else "")
+
+    if not insns:
+        return meta
+
+    salient = [_format_exe_insn(i) for i in insns if _is_salient_exe_mnemonic(str(i.get("mnemonic") or ""))]
+    picked = [s for s in salient if s][:3]
+    if not picked:
+        non_prologue = [
+            _format_exe_insn(i)
+            for i in insns
+            if str(i.get("mnemonic") or "").strip().lower() not in _EXE_PROLOGUE_MNEMONICS
+        ]
+        picked = [s for s in non_prologue if s][:2] or [_format_exe_insn(insns[0])]
+
+    joined = "; ".join(picked)
+    return f"{meta}: {joined}" if meta else joined
+
+
+def parse_exe_viewer_graph_batch(
+    payload: Mapping[str, Any],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Unwrap a ``peelf_graph_batch/1`` (or single-graph) JSON payload into ``{symbol: {kind: graph}}``."""
+    if not isinstance(payload, Mapping):
+        raise ValueError("exe_viewer graph batch payload must be a mapping")
+
+    if payload.get("schema") == PEELF_GRAPH_BATCH_SCHEMA or "graphs" in payload:
+        raw_graphs = payload.get("graphs")
+        if not isinstance(raw_graphs, Sequence) or isinstance(raw_graphs, (str, bytes)):
+            raise ValueError("peelf_graph_batch/1 payload requires a 'graphs' sequence")
+        by_symbol: dict[str, dict[str, dict[str, Any]]] = {}
+        for item in raw_graphs:
+            if not isinstance(item, Mapping):
+                continue
+            gkind = str(item.get("kind") or "").strip().lower()
+            if gkind not in {"fanout", "cfg", "entry"}:
+                continue
+            root = str(item.get("root") or item.get("symbol") or ("entry" if gkind == "entry" else "")).strip()
+            if not root:
+                continue
+            graph_copy = dict(item)
+            by_symbol.setdefault(root, {})[gkind] = graph_copy
+            nodes = item.get("nodes")
+            if isinstance(nodes, Sequence) and not isinstance(nodes, (str, bytes)):
+                for node in nodes:
+                    if isinstance(node, Mapping) and str(node.get("id") or "") == "root":
+                        for alias_key in ("symbol", "label"):
+                            alias = str(node.get(alias_key) or "").strip()
+                            if alias and alias != root:
+                                by_symbol.setdefault(alias, {}).setdefault(gkind, graph_copy)
+                        break
+        return by_symbol
+
+    single_kind = str(payload.get("kind") or "").strip().lower()
+    if single_kind in {"fanout", "cfg", "entry"} and isinstance(payload.get("nodes"), Sequence):
+        root = str(payload.get("root") or payload.get("symbol") or single_kind).strip()
+        return {root: {single_kind: dict(payload)}}
+
+    raise ValueError("unrecognized exe_viewer graph payload; expected peelf_graph_batch/1 or single graph")
+
+
+def _exe_node_role(
+    raw_node: Mapping[str, Any],
+    *,
+    raw_id: str,
+    index: int,
+    kind: str,
+    graph_root: str = "",
+    has_conditional_branch: bool = False,
+) -> FlowNodeRole:
+    explicit_role = str(raw_node.get("role") or "").strip().lower()
+    if explicit_role in FLOW_NODE_ROLES:
+        return explicit_role  # type: ignore[return-value]
+    if explicit_role in {"caller", "incoming", "input"}:
         return "source"
-    if raw_role in {"start", "entrypoint", "entry_block", "root"}:
+    if explicit_role in {"start", "entrypoint", "entry_block"}:
         return "entry"
-    if raw_role in {"branch", "cond", "condition", "loop", "loop_header", "check"}:
+    if explicit_role in {"branch", "cond", "condition", "loop", "loop_header", "check"}:
         return "guard"
-    if raw_role in {"focal", "target", "vulnerable", "vuln", "defect", "crash"}:
+    if explicit_role in {"focal", "target", "vulnerable", "vuln", "defect", "crash"}:
         return "sink"
-    if raw_role in {"outgoing", "call", "import", "plt"}:
+    if explicit_role in {"outgoing", "call", "import", "plt"}:
         return "callee"
+
     if raw_node.get("is_focal") or raw_node.get("focal") or raw_node.get("is_sink"):
+        return "sink"
+
+    node_kind = str(raw_node.get("kind") or raw_node.get("type") or "").strip().lower()
+    if kind == "fanout":
+        node_sym = str(raw_node.get("symbol") or raw_node.get("label") or "").strip()
+        if (
+            raw_id == "root"
+            or node_kind == "root"
+            or (graph_root and (raw_id == graph_root or (index == 0 and node_sym == graph_root)))
+        ):
+            return "sink"
+    if node_kind in {"outgoing", "call", "import", "plt"}:
+        return "callee"
+    if kind == "cfg" and has_conditional_branch and node_kind not in {"entry", "start", "entrypoint", "entry_block"}:
+        return "guard"
+    if node_kind in FLOW_NODE_ROLES:
+        return node_kind  # type: ignore[return-value]
+    if node_kind in {"caller", "incoming", "input"}:
+        return "source"
+    if node_kind in {"start", "entrypoint", "entry_block", "root"}:
+        return "entry"
+    if node_kind in {"branch", "cond", "condition", "loop", "loop_header", "check"}:
+        return "guard"
+    if node_kind in {"focal", "target", "vulnerable", "vuln", "defect", "crash"}:
         return "sink"
     if index == 0 and kind == "cfg":
         return "entry"
@@ -275,6 +479,19 @@ def flow_diagram_from_exe_viewer_json(
         raise ValueError(f"exe_viewer graph kind must be 'fanout' or 'cfg', got {kind!r}")
     if not isinstance(payload, Mapping):
         raise ValueError("exe_viewer graph payload must be a mapping")
+    if payload.get("schema") == PEELF_GRAPH_BATCH_SCHEMA or (
+        "graphs" in payload and "nodes" not in payload
+    ):
+        batch = parse_exe_viewer_graph_batch(payload)
+        unwrapped: Mapping[str, Any] | None = None
+        for sym_graphs in batch.values():
+            if kind in sym_graphs:
+                unwrapped = sym_graphs[kind]
+                break
+        if unwrapped is None:
+            raise ValueError(f"peelf_graph_batch/1 payload contains no {kind!r} graph")
+        payload = unwrapped
+
     raw_nodes = payload.get("nodes")
     raw_edges = payload.get("edges", ())
     if not isinstance(raw_nodes, Sequence) or isinstance(raw_nodes, (str, bytes)) or not raw_nodes:
@@ -282,18 +499,36 @@ def flow_diagram_from_exe_viewer_json(
     if not isinstance(raw_edges, Sequence) or isinstance(raw_edges, (str, bytes)):
         raise ValueError("exe_viewer graph 'edges' must be a sequence")
 
+    cond_branch_sources: set[str] = set()
+    for edge_item in raw_edges:
+        if not isinstance(edge_item, Mapping):
+            continue
+        ekind = str(edge_item.get("kind") or edge_item.get("branch") or "").strip().lower()
+        if ekind == "conditional_branch":
+            src_raw = str(edge_item.get("source") or edge_item.get("src") or edge_item.get("from") or "").strip()
+            if src_raw:
+                cond_branch_sources.add(src_raw)
+
+    graph_root = str(payload.get("root") or payload.get("symbol") or "").strip()
     limit = max(1, int(max_nodes))
     parsed_nodes: list[tuple[int, int, FlowNode]] = []
     seen_ids: set[str] = set()
     for idx, item in enumerate(raw_nodes):
         if not isinstance(item, Mapping):
             continue
-        raw_id = str(item.get("node_id") or item.get("id") or item.get("address") or item.get("addr") or f"n{idx}").strip()
+        raw_id = str(item.get("node_id") or item.get("id") or item.get("virtual_address") or item.get("address") or item.get("addr") or f"n{idx}").strip()
         node_id = re.sub(r"[^A-Za-z0-9_.:-]+", "_", raw_id) or f"n{idx}"
         if node_id in seen_ids:
             node_id = f"{node_id}_{idx}"
         seen_ids.add(node_id)
-        role = _exe_node_role(item, index=idx, kind=kind)
+        role = _exe_node_role(
+            item,
+            raw_id=raw_id,
+            index=idx,
+            kind=kind,
+            graph_root=graph_root,
+            has_conditional_branch=(raw_id in cond_branch_sources),
+        )
         label = str(
             item.get("label")
             or item.get("symbol")
@@ -301,8 +536,8 @@ def flow_diagram_from_exe_viewer_json(
             or item.get("disasm")
             or raw_id
         )
-        location = str(item.get("location") or item.get("address") or item.get("addr") or item.get("offset") or "")
-        detail = str(item.get("detail") or item.get("guard") or item.get("summary") or item.get("instruction") or "")
+        location = _exe_node_location(item)
+        detail = _exe_node_detail(item)
         priority = 0 if role == "sink" else (1 if role in {"entry", "guard"} else 2)
         parsed_nodes.append((priority, idx, FlowNode(node_id=node_id, label=label, role=role, location=location, detail=detail)))
 
@@ -681,6 +916,28 @@ def _extract_domain(package: Mapping[str, Any], dossier: Mapping[str, Any]) -> s
     return "application_security"
 
 
+def _infer_enclosing_symbol(dossier: Mapping[str, Any], path: str, start_line: int) -> str:
+    if path and path != "unspecified" and start_line > 0:
+        raw_sources = dossier.get("sources")
+        if isinstance(raw_sources, Sequence) and not isinstance(raw_sources, (str, bytes)):
+            fn_name = _SourceIndex([s for s in raw_sources if isinstance(s, Mapping)]).function_at(path, start_line)
+            if fn_name:
+                return fn_name
+    rows = dossier.get("finding_path_rows")
+    if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
+        for row in reversed(list(rows)):
+            if not isinstance(row, Mapping):
+                continue
+            assessment = str(row.get("assessment") or "").strip()
+            m_in = re.search(r"\bin\s+([A-Za-z_~][A-Za-z0-9_:]*)\s*:", assessment)
+            if m_in:
+                return m_in.group(1)
+            m_at = re.match(r"^([A-Za-z_~][A-Za-z0-9_:]*)\s+at\s+\S+:\d+", assessment)
+            if m_at:
+                return m_at.group(1)
+    return ""
+
+
 def _extract_primary_location(dossier: Mapping[str, Any]) -> tuple[str, int, int, str]:
     primary = dossier.get("primary_location")
     if isinstance(primary, Mapping) and primary.get("path"):
@@ -688,6 +945,8 @@ def _extract_primary_location(dossier: Mapping[str, Any]) -> tuple[str, int, int
         sline = max(0, int(primary.get("start_line") or primary.get("line") or 0))
         eline = max(sline, int(primary.get("end_line") or sline))
         sym = str(primary.get("symbol") or primary.get("function") or "")
+        if not sym:
+            sym = _infer_enclosing_symbol(dossier, path, sline)
         return path or "unspecified", sline, eline, sym
 
     for list_key in ("finding_path_rows", "taint_path_timeline", "sources", "locations"):
@@ -710,6 +969,8 @@ def _extract_primary_location(dossier: Mapping[str, Any]) -> tuple[str, int, int
             eline = max(sline, int(selected_row.get("end_line") or sline))
             sym = str(selected_row.get("symbol") or selected_row.get("function") or selected_row.get("operation") or "")
             if path:
+                if not sym:
+                    sym = _infer_enclosing_symbol(dossier, path, sline)
                 return path, sline, eline, sym
 
     evidence = dossier.get("evidence")
@@ -724,6 +985,8 @@ def _extract_primary_location(dossier: Mapping[str, Any]) -> tuple[str, int, int
                 eline = max(sline, int(loc.get("end_line") or sline))
                 sym = str(loc.get("symbol") or "")
                 if path:
+                    if not sym:
+                        sym = _infer_enclosing_symbol(dossier, path, sline)
                     return path, sline, eline, sym
 
     return "unspecified", 0, 0, ""
@@ -1413,10 +1676,18 @@ def build_detailed_finding_report(
             slug = _make_defect_slug(finding_id, title, used_slugs)
             exe_entry: Mapping[str, Any] = {}
             if exe_viewer_graphs:
+                resolved_exe_map: Mapping[str, Any] = (
+                    parse_exe_viewer_graph_batch(exe_viewer_graphs)
+                    if exe_viewer_graphs.get("schema") == PEELF_GRAPH_BATCH_SCHEMA
+                    else exe_viewer_graphs
+                )
+                sym_unqual = enclosing_sym.split("(")[0].split("::")[-1].strip() if enclosing_sym != "<file-scope>" else ""
                 exe_entry = (
-                    exe_viewer_graphs.get(pkg_id)
-                    or exe_viewer_graphs.get(finding_id)
-                    or exe_viewer_graphs.get(slug)
+                    resolved_exe_map.get(pkg_id)
+                    or resolved_exe_map.get(finding_id)
+                    or resolved_exe_map.get(slug)
+                    or (resolved_exe_map.get(enclosing_sym) if enclosing_sym != "<file-scope>" else None)
+                    or (resolved_exe_map.get(sym_unqual) if sym_unqual else None)
                     or {}
                 )
             exe_fanout = exe_entry.get("fanout") if isinstance(exe_entry, Mapping) else None

@@ -25,6 +25,7 @@ from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG,
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
+    LANGUAGE_BUILD_RECEIPTS,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
@@ -34,6 +35,7 @@ from appsec_review.reporting.detailed_finding_report import (
     assert_no_redaction_markers,
     build_detailed_finding_report,
     flow_diagram_from_exe_viewer_json,
+    parse_exe_viewer_graph_batch,
 )
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossiers import build_dossier
@@ -48,6 +50,7 @@ from tests.unit.review_decision_audit_wiring.helpers import package, put, verifi
 ROOT = Path(__file__).resolve().parents[3]
 GATE_JOB = "job_final_publication_gate"
 CODE_GRAPH_JOB = "job_code_graph_index"
+LANGUAGE_BUILD_JOB = "job_language_build"
 SNAPSHOT = "a" * 64
 IMAGE_TAG = "appsec-review/tool-report-latex:1.0.0"
 PDF_BYTES = b"%PDF-1.5\n" + b"detailed finding report vector tikz pdf " * 3 + b"\n%%EOF\n"
@@ -180,14 +183,22 @@ def _runner_environment(
     max_fanout_nodes: int = 12,
     max_cfg_nodes: int = 14,
 ) -> tuple[Any, JobRunner]:
-    job_ids = (GATE_JOB, CODE_GRAPH_JOB, JOB_ID)
+    job_ids = (GATE_JOB, CODE_GRAPH_JOB, LANGUAGE_BUILD_JOB, JOB_ID)
     write_release(tmp_path, ("job_fixture", *job_ids))
     cfg_path = write_config(tmp_path)
+    central_toml = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
+    lb_settings = central_toml.split("[jobs.job_language_build.settings]", 1)[1].split(
+        "[jobs.job_language_build.steps.", 1
+    )[0]
     with cfg_path.open("a", encoding="utf-8") as stream:
         stream.write('\n[review_policy.releases]\nplatform = "fixture/1"\nvalidation = "fixture/1"\n')
-        for jid in (GATE_JOB, CODE_GRAPH_JOB):
+        for jid in (GATE_JOB, CODE_GRAPH_JOB, LANGUAGE_BUILD_JOB):
             stream.write(
                 f'\n[jobs.{jid}]\nname = "{jid.removeprefix("job_")}"\nworkers = 1\n'
+            )
+            if jid == LANGUAGE_BUILD_JOB:
+                stream.write(f"\n[jobs.{LANGUAGE_BUILD_JOB}.settings]{lb_settings}\n")
+            stream.write(
                 f'\n[jobs.{jid}.steps.acceptance]\nworkers = 1\n'
                 f'\n[jobs.{jid}.steps.acceptance.tasks.publish_handoff]\n'
             )
@@ -575,7 +586,13 @@ def test_end_to_end_detailed_finding_report_publishes_3a_3b_3c_svg_md_html_tex_p
     from appsec_review.runtime.resume import ResumePlanner
     before_reuse_cmds = len(seen_cmds)
     assert sum(1 for c in seen_cmds if "run" in c) == 1
-    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], job), "none")
+    lang_stub = Job(
+        LANGUAGE_BUILD_JOB,
+        "language_build",
+        lambda _ctx: {},
+        produces=(LANGUAGE_BUILD_RECEIPTS,),
+    )
+    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], lang_stub, job), "none")
     reasons, reused_attempt = planner.accepted(job)
     assert reasons == ()
     assert reused_attempt == "attempt_0001"
@@ -787,3 +804,300 @@ def test_build_detailed_finding_report_preserves_gate_v2_limitation_id_and_state
             "reason": "Uniform single-model profile withheld ship-blocking confirmation.",
         },
     ]
+
+
+def test_peelf_graph_batch_roles_locations_details_and_job_batched_exe_viewer_execution(
+    tmp_path: Path,
+) -> None:
+    batch_payload = {
+        "schema": "peelf_graph_batch/1",
+        "binary": "/target/smoke_server",
+        "architecture": "x86-64",
+        "graphs": [
+            {
+                "kind": "fanout",
+                "root": "parse_frame",
+                "nodes": [
+                    {
+                        "id": "root",
+                        "label": "parse_frame",
+                        "kind": "function",
+                        "symbol": "parse_frame",
+                        "virtual_address": "0x1180",
+                        "file_offset": "0x180",
+                        "size": 96,
+                        "source_file": "/workspace/src/request.cpp",
+                        "source_line": 149,
+                        "instruction_count": 0,
+                        "instructions": [],
+                    },
+                    {
+                        "id": "imp_0",
+                        "label": "memcpy",
+                        "kind": "import",
+                        "symbol": "memcpy",
+                        "virtual_address": "0x1040",
+                        "file_offset": "0x40",
+                        "size": 16,
+                        "instruction_count": 0,
+                        "instructions": [],
+                    },
+                ],
+                "edges": [
+                    {"from": "root", "to": "imp_0", "kind": "call", "label": "call"},
+                ],
+            },
+            {
+                "kind": "cfg",
+                "root": "parse_frame",
+                "nodes": [
+                    {
+                        "id": "bb_0",
+                        "label": "loc_0x1180",
+                        "kind": "basic_block",
+                        "virtual_address": "0x1180",
+                        "file_offset": "0x180",
+                        "size": 32,
+                        "source_file": "/workspace/src/request.cpp",
+                        "source_line": 149,
+                        "instruction_count": 4,
+                        "instructions": [
+                            {"address": "0x1180", "mnemonic": "endbr64", "operands": ""},
+                            {"address": "0x1184", "mnemonic": "cmp", "operands": "edi, 0x40"},
+                            {"address": "0x1187", "mnemonic": "jbe", "operands": "0x11a0"},
+                        ],
+                    },
+                    {
+                        "id": "bb_1",
+                        "label": "loc_0x1190",
+                        "kind": "basic_block",
+                        "virtual_address": "0x1190",
+                        "file_offset": "0x190",
+                        "size": 24,
+                        "source_file": "/workspace/src/request.cpp",
+                        "source_line": 152,
+                        "instruction_count": 2,
+                        "instructions": [
+                            {"address": "0x1190", "mnemonic": "call", "operands": "0x1040 ; memcpy"},
+                            {"address": "0x1195", "mnemonic": "ret", "operands": ""},
+                        ],
+                    },
+                ],
+                "edges": [
+                    {"from": "bb_0", "to": "bb_1", "kind": "conditional_branch", "label": "false"},
+                ],
+            },
+        ],
+        "errors": [],
+    }
+
+    parsed = parse_exe_viewer_graph_batch(batch_payload)
+    assert set(parsed) == {"parse_frame"}
+    assert set(parsed["parse_frame"]) == {"fanout", "cfg"}
+
+    fanout_diag = flow_diagram_from_exe_viewer_json(batch_payload, kind="fanout")
+    fanout_by_id = {n.node_id: n for n in fanout_diag.nodes}
+    assert fanout_by_id["root"].role == "sink"
+    assert "src/request.cpp:149 @ 0x1180" in fanout_by_id["root"].location
+    assert "96B" in fanout_by_id["root"].detail
+    assert fanout_by_id["imp_0"].role == "callee"
+
+    cfg_diag = flow_diagram_from_exe_viewer_json(batch_payload, kind="cfg")
+    cfg_by_id = {n.node_id: n for n in cfg_diag.nodes}
+    assert cfg_by_id["bb_0"].role == "guard"
+    assert "cmp edi, 0x40" in cfg_by_id["bb_0"].detail
+    assert "call memcpy" in cfg_by_id["bb_1"].detail
+    assert cfg_diag.edges[0].style == "dashed"
+
+    # End-to-end job test: accepted language_build ELF + debug symbols + CPG absent triggers ONE batched tool-exe-viewer run.
+    config, runner = _runner_environment(tmp_path / "batched_job", include_backlog=False, render_pdf=False)
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 14, tzinfo=UTC))
+
+    def lang_build_unit(unit):
+        root = unit.job.run_root
+        bin_dir = root / "data" / "build" / "native" / "u0"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        elf_file = bin_dir / "smoke_server"
+        dbg_file = bin_dir / "smoke_server.debug"
+        atomic_bytes(elf_file, b"\x7fELF" + b"\x02\x01\x01\x00" + bytes(56))
+        atomic_bytes(dbg_file, b"\x7fELF" + b"\x02\x01\x01\x00" + b"dwarf" + bytes(51))
+        elf_ref = artifact_ref(root, elf_file)
+        dbg_ref = artifact_ref(root, dbg_file)
+        receipts_doc = {
+            "schema": "appsec-review/language-build-handoff/2",
+            "source_fingerprint": SNAPSHOT,
+            "receipts": [
+                {
+                    "build_unit_id": "native-0",
+                    "family": "native",
+                    "terminal_status": "SUCCEEDED",
+                    "artifacts": [
+                        {**elf_ref, "size_bytes": elf_file.stat().st_size, "kind": "executable"},
+                        {**dbg_ref, "size_bytes": dbg_file.stat().st_size, "kind": "debug"},
+                    ],
+                    "gaps": [],
+                }
+            ],
+            "gaps": [],
+        }
+        out_path = unit.job.output_file(LANGUAGE_BUILD_RECEIPTS, "accepted-language-builds.json")
+        atomic_json(out_path, receipts_doc)
+        return {
+            "artifact": artifact_ref(root, out_path),
+            "elf": elf_ref,
+            "dbg": dbg_ref,
+            "gaps": [],
+            "terminal_status": ProducerStatus.SUCCEEDED.value,
+        }
+
+    lb_job = Job(
+        LANGUAGE_BUILD_JOB,
+        "language_build",
+        lambda _ctx: {},
+        units=(Unit("acceptance.publish_handoff", lang_build_unit),),
+        produces=(LANGUAGE_BUILD_RECEIPTS,),
+        strict_gaps=False,
+    )
+    lb_outcome = runner.run(lb_job, run_id=run_id, source_fingerprint=SNAPSHOT)
+
+    def gate_unit(unit):
+        root = unit.job.run_root
+        verified = verified_document()
+        verified["run_id"] = root.name
+        for name in verified["inputs"]:
+            verified["inputs"][name] = put(root, f"data/{name}.json", {"input": name})
+        verified["bindings"] = list(verified["inputs"].values())
+
+        d0 = _make_dossier(
+            verified["packages"][0],
+            root.name,
+            path="src/request.cpp",
+            start_line=149,
+            end_line=153,
+            cwe="CWE-120",
+            multi_hop=False,
+        )
+        d0["sources"][0]["start_line"] = 145
+        d0["sources"][0]["end_line"] = 155
+        d0["sources"][0]["excerpt"] = (
+            "int parse_frame(const uint8_t *buf, size_t n) {\n"
+            "  if (n > 64) {\n"
+            "    return -1;\n"
+            "  }\n"
+            "  memcpy(dst, buf, n);\n"
+            "  return 0;\n"
+            "}\n"
+        )
+        base0 = "data/jobs/job_dossier_publication/attempts/attempt_0001/steps/dossiers/tasks/create/d0"
+        item0 = render_dossier(
+            root,
+            root / base0,
+            d0,
+            settings=dossier_settings(render_pdf=False),
+            repository_root=ROOT,
+            executor_factory=lambda *_: pytest.fail("dossier PDF disabled"),
+        )
+        pub_doc = {
+            "schema": DOSSIER_PUBLICATION_SCHEMA,
+            "run_id": root.name,
+            "items": [item0],
+            "omitted": [],
+            "counts": {
+                "admitted": 1,
+                "items": 1,
+                "omitted": 0,
+                "by_kind": {"confirmed_finding": 1, "poc": 0},
+                "by_status": {"rendered": 0, "render_failed": 0, "latex_only": 1},
+            },
+            "caps": {"max_dossiers": 1},
+        }
+        verified["attachments"]["dossiers"] = _dossiers(
+            root,
+            pub_doc,
+            {row["finding_package_id"]: row for row in verified["packages"]},
+            [],
+            verified["bindings"],
+        )
+        handoff_ref = put(root, "data/jobs/job_dossier_publication/attempts/attempt_0001/handoff.json", {"job": "dossiers"})
+        summary_ref = put(root, "data/jobs/job_dossier_publication/attempts/attempt_0001/summary.json", pub_doc)
+        verified["capabilities"]["dossiers"] = capability(True, handoff=handoff_ref, summary=summary_ref, count=1)
+        cfg_ref = artifact_ref(root, root / "data/configuration/resolved.json")
+        verified["bindings"] += [handoff_ref, summary_ref, cfg_ref]
+        verified["bindings"] = [
+            {"path": path, "sha256": digest}
+            for path, digest in sorted({(row["path"], row["sha256"]) for row in verified["bindings"]})
+        ]
+        classification = gate_classify.classify(verified)
+        gate = gate_classify.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, verified, classification)
+        gate_path = unit.job.output_file(PUBLICATION_GATE_DECISIONS, "final-publication-gate.json")
+        atomic_json(gate_path, gate)
+        return {
+            "schema": FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA,
+            "artifact": artifact_ref(root, gate_path),
+            "item_count": gate["package_counts"]["total"],
+            "gaps": [],
+            "terminal_status": ProducerStatus.SUCCEEDED.value,
+        }
+
+    gate_job = Job(
+        GATE_JOB,
+        "final_publication_gate",
+        lambda _ctx: {},
+        units=(Unit("acceptance.publish_handoff", gate_unit),),
+        produces=(PUBLICATION_GATE_DECISIONS,),
+        strict_gaps=True,
+    )
+    gate_outcome = runner.run(gate_job, run_id=run_id, source_fingerprint=SNAPSHOT)
+
+    resolved_cfg = json.loads((run_root / "data/configuration/resolved.json").read_text(encoding="utf-8"))
+    exe_viewer_img_id = resolved_cfg["configuration_host_pins"]["document"]["images"][
+        "appsec-review/tool-exe-viewer:1.1.0"
+    ]
+    seen_exe_runs: list[tuple[str, ...]] = []
+    seen_symbols_txt: list[str] = []
+
+    class FakeExeViewerExecutor(ContainerExecutor):
+        def _docker_bind_source(self, path: Path) -> Path:
+            return path
+
+    def exe_viewer_factory(catalog, root):
+        def runner_fn(argv, timeout):
+            if argv[1:3] == ("image", "inspect"):
+                return CommandOutcome(0, exe_viewer_img_id.encode("utf-8"), b"")
+            if "run" in argv:
+                seen_exe_runs.append(tuple(argv))
+                mounts = [argv[i + 1] for i, v in enumerate(argv) if v == "--mount"]
+                spec = next(m for m in mounts if "dst=/scratch" in m)
+                scratch = Path(spec.split("src=", 1)[1].split(",dst=")[0])
+                seen_symbols_txt.append((scratch / "symbols.txt").read_text(encoding="utf-8"))
+                (scratch / "graphs.json").write_text(json.dumps(batch_payload), encoding="utf-8")
+                return CommandOutcome(0, b"", b"")
+            return CommandOutcome(0, b"", b"")
+
+        return FakeExeViewerExecutor(catalog, root, runner=runner_fn)
+
+    report_job = build_job(executor_factory=exe_viewer_factory, repository_root=ROOT)
+    outcome = runner.run(
+        report_job,
+        run_id=run_id,
+        upstream_handoffs={
+            GATE_JOB: gate_outcome["handoff_sha256"],
+            LANGUAGE_BUILD_JOB: lb_outcome["handoff_sha256"],
+        },
+    )
+    assert outcome["status"]["status"] == "COMPLETED_WITH_GAPS"
+    assert len(seen_exe_runs) == 1
+    run_cmd = seen_exe_runs[0]
+    assert "--graph" in run_cmd and run_cmd[run_cmd.index("--graph") + 1] == "fanout,cfg"
+    assert "--symbols-file" in run_cmd and run_cmd[run_cmd.index("--symbols-file") + 1] == "/scratch/symbols.txt"
+    assert "--debug-file" in run_cmd
+    assert "parse_frame" in seen_symbols_txt[0].splitlines()
+
+    accepted = accepted_handoff(run_root, JOB_ID)
+    assert accepted is not None
+    payload = _publish_result(run_root, accepted.handoff)
+    report_doc = read_bound_json(run_root, payload["artifact"])
+    defect0 = report_doc["defects"][0]
+    assert defect0["enclosing_symbol"] == "parse_frame"
+    assert defect0["diagram_provenance"]["3b"] == "exe_viewer_fanout"
+    assert defect0["diagram_provenance"]["3c"] == "exe_viewer_cfg"

@@ -9,8 +9,7 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
 # Documentation
 
-- [How an appsec-review run works](overview.md) — one-page executive overview of the six pipeline stages and trust boundaries.
-- [**User guide**](user-guide.md) — complete operator and engineering guide covering architecture, all 51 semantic jobs, analyzer and language matrices, the 12 model profiles, Day-1 setup, Day-2 operations and recovery, and deliverable triage.
+[How an appsec-review run works](overview.md)
 
 ## Indexes
 

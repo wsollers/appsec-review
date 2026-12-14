@@ -471,6 +471,21 @@ build_args = { TOOL_VERSION = "1.7.12" }
 purpose = "Offline static syntax and semantic checks for bounded GitHub Actions files."
 
 [[images]]
+id = "tool-exe-viewer"
+state = "enabled"
+kind = "tool"
+version = "1.1.0"
+tag = "appsec-review/tool-exe-viewer:1.1.0"
+context = "containers/tools/exe-viewer"
+dockerfile = "Dockerfile"
+dependencies = ["base-ubuntu"]
+architectures = ["linux/amd64"]
+tool_manifest = "containers/tools/exe-viewer/tool.toml"
+assets_lock = "containers/tools/exe-viewer/assets.lock.json"
+build_args = { TOOL_VERSION = "1.1.0" }
+purpose = "Offline headless PE/ELF/Mach-O/.NET call-fanout, CFG, CLR/RTTI, call-chain trace, and function dissection without target execution."
+
+[[images]]
 id = "tool-checkov"
 state = "enabled"
 kind = "tool"

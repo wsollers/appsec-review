@@ -29,14 +29,20 @@ from typing import Any, Callable, Mapping
 from jsonschema import Draft202012Validator
 
 from appsec_review.applicability import resolved_configuration_identity
-from appsec_review.container_runtime.catalog import load_catalog
-from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
+from appsec_review.container_runtime.catalog import ContainerCatalog, load_catalog
+from appsec_review.container_runtime.executor import (
+    ContainerExecutor,
+    ExecutionRequest,
+    ImageUnavailableError,
+    Mount,
+)
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.accepted_review import accepted_handoff_binding, dedup_artifacts
 from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG,
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
+    LANGUAGE_BUILD_RECEIPTS,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json, resolve_bound
@@ -60,11 +66,15 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reporting.detailed_finding_report import (
+    CpgSliceIndex,
+    _extract_primary_location,
     assert_no_redaction_markers,
     build_detailed_finding_report,
+    parse_exe_viewer_graph_batch,
     render_detailed_html,
     render_detailed_latex,
     render_detailed_markdown,
+    stream_cpg_slice_index,
     write_defect_diagram_files,
 )
 from appsec_review.reporting.dossier_render import TOOL_ID
@@ -86,13 +96,32 @@ from .settings import DetailedFindingReportSettings
 JOB_ID = "job_detailed_finding_report"
 GATE_JOB = "job_final_publication_gate"
 CODE_GRAPH_JOB = "job_code_graph_index"
+LANGUAGE_BUILD_JOB = "job_language_build"
+EXE_VIEWER_TOOL_ID = "tool-exe-viewer"
 PRODUCES = (DETAILED_FINDING_REPORTS,)
 CONSUMES = dedup_artifacts(
     PUBLICATION_GATE_DECISIONS,
     CODE_GRAPH_SUMMARY,
     ALTERNATE_CPG,
+    LANGUAGE_BUILD_RECEIPTS,
 )
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
+_NATIVE_BIN_MAGICS = (
+    b"\x7fELF",
+    b"MZ",
+    b"\xfe\xed\xfa\xce",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+)
+_DEBUG_SUFFIXES = (".debug", ".pdb", ".dwp")
+_NON_LINKED_SUFFIXES = (
+    ".o", ".obj", ".a", ".lib", ".rlib", ".bc",
+    ".jar", ".war", ".ear", ".whl", ".zip", ".tar", ".gz",
+)
+_MAX_EXE_VIEWER_BINARIES = 8
+_MAX_EXE_VIEWER_GRAPH_BYTES = 16 * 1024 * 1024
 SCHEMA_ROOT = Path("docs") / "schemas" / "detailed-finding-report" / "v1"
 GATE_SCHEMA_ROOT = Path("docs") / "schemas" / "final-report"
 TOPOLOGY = {
@@ -438,6 +467,331 @@ def _resolve_optional_code_graph(
     }
 
 
+def _is_linked_native_binary(path: Path) -> bool:
+    name_low = path.name.lower()
+    if name_low.endswith(_DEBUG_SUFFIXES) or name_low.endswith(_NON_LINKED_SUFFIXES):
+        return False
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4)
+    except OSError:
+        return False
+    return any(head.startswith(magic) for magic in _NATIVE_BIN_MAGICS)
+
+
+def _resolve_optional_build_binaries(
+    run_root: Path,
+    *,
+    gate_target_snapshot: str,
+) -> list[dict[str, Any]]:
+    from appsec_review.storage.validation import verified_digest
+
+    lb_bound = accepted_handoff_binding(run_root, LANGUAGE_BUILD_JOB)
+    receipt_doc: Mapping[str, Any] | None = None
+    handoff_artifacts: dict[str, dict[str, str]] = {}
+
+    if lb_bound is not None:
+        lb_up, _lb_ref = lb_bound
+        lb_handoff = lb_up.handoff
+        if lb_handoff.get("run_id") != run_root.name or lb_handoff.get("job_id") != LANGUAGE_BUILD_JOB:
+            raise IntegrityError("language_build handoff identity does not match this run")
+        lb_snap = str(lb_handoff.get("target_snapshot") or lb_handoff.get("source_fingerprint") or "none")
+        if gate_target_snapshot not in ("none", "") and lb_snap not in ("none", "") and lb_snap != gate_target_snapshot:
+            raise IntegrityError(
+                f"conflicting target snapshots between {GATE_JOB} ({gate_target_snapshot}) "
+                f"and {LANGUAGE_BUILD_JOB} ({lb_snap})"
+            )
+        _verify_handoff_artifacts(run_root, lb_handoff)
+        handoff_artifacts = {
+            str(item["path"]): {"path": str(item["path"]), "sha256": str(item["sha256"])}
+            for item in lb_handoff.get("artifacts", ())
+            if isinstance(item, Mapping) and item.get("path") and item.get("sha256")
+        }
+        pub_out = (lb_handoff.get("outputs") or {}).get("acceptance.publish_handoff")
+        if isinstance(pub_out, Mapping) and "artifact" in pub_out:
+            doc_ref = _artifact_from_handoff(
+                run_root, handoff_artifacts, pub_out.get("artifact"), label="language_build_receipts"
+            )
+            if doc_ref is not None:
+                loaded = read_bound_json(run_root, doc_ref)
+                if isinstance(loaded, Mapping):
+                    receipt_doc = loaded
+
+    if receipt_doc is None:
+        for entry in resolve_artifact_inputs(run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True)):
+            candidate = entry.path if hasattr(entry, "path") else entry
+            if candidate.is_file() and not candidate.is_symlink():
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(loaded, Mapping) and isinstance(loaded.get("receipts"), list):
+                    receipt_doc = loaded
+                    break
+
+    if not isinstance(receipt_doc, Mapping) or not isinstance(receipt_doc.get("receipts"), list):
+        return []
+
+    discovered: list[dict[str, Any]] = []
+    seen_bin_paths: set[str] = set()
+    for receipt in receipt_doc.get("receipts", ()):
+        if not isinstance(receipt, Mapping):
+            continue
+        if receipt.get("terminal_status") not in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
+            continue
+        receipt_bins: list[dict[str, str]] = []
+        receipt_dbgs: list[dict[str, str]] = []
+        for item in receipt.get("artifacts", ()):
+            if not isinstance(item, Mapping) or not item.get("path") or not item.get("sha256"):
+                continue
+            rel_path = str(item["path"])
+            sha = str(item["sha256"])
+            if handoff_artifacts and rel_path in handoff_artifacts and handoff_artifacts[rel_path]["sha256"] != sha:
+                raise IntegrityError(f"language_build artifact digest mismatch: {rel_path}")
+            candidate = safe_path(run_root, rel_path)
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            try:
+                verified_digest(run_root, candidate, sha)
+            except ValueError as exc:
+                raise IntegrityError(f"language_build artifact digest mismatch: {rel_path}") from exc
+            ref = {"path": rel_path, "sha256": sha}
+            if candidate.name.lower().endswith(_DEBUG_SUFFIXES):
+                receipt_dbgs.append(ref)
+            elif _is_linked_native_binary(candidate):
+                receipt_bins.append(ref)
+
+        receipt_dbgs.sort(key=lambda r: r["path"])
+        for bin_ref in sorted(receipt_bins, key=lambda r: r["path"]):
+            if bin_ref["path"] in seen_bin_paths:
+                continue
+            seen_bin_paths.add(bin_ref["path"])
+            discovered.append({
+                "binary": bin_ref,
+                "debug_files": list(receipt_dbgs[:4]),
+            })
+            if len(discovered) >= _MAX_EXE_VIEWER_BINARIES:
+                break
+        if len(discovered) >= _MAX_EXE_VIEWER_BINARIES:
+            break
+    return discovered
+
+
+def _load_exe_viewer_catalog(
+    repository_root: Path,
+    run_root: Path,
+    resolved_config_sha256: str | None = None,
+) -> ContainerCatalog:
+    catalog = load_catalog(repository_root)
+    if EXE_VIEWER_TOOL_ID not in catalog.tools:
+        return catalog
+    tool = catalog.tool(EXE_VIEWER_TOOL_ID)
+    resolved_file = run_root / "data" / "configuration" / "resolved.json"
+    if resolved_file.is_file():
+        try:
+            base_sha = resolved_configuration_identity(run_root)
+            if resolved_config_sha256 is not None and resolved_config_sha256 != base_sha:
+                record = configuration_snapshot(run_root, resolved_config_sha256).document
+            else:
+                record = json.loads(resolved_file.read_text(encoding="utf-8"))
+            images = ((record.get("configuration_host_pins") or {}).get("document") or {}).get("images")
+            if isinstance(images, Mapping) and isinstance(images.get(tool.tag), str):
+                tool = replace(tool, expected_image_id=images[tool.tag])
+                catalog = replace(catalog, tools=MappingProxyType({**catalog.tools, EXE_VIEWER_TOOL_ID: tool}))
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            pass
+    return catalog
+
+
+def _harvest_exe_viewer_graphs(
+    run_root: Path,
+    repo_root: Path,
+    unit_root: Path,
+    *,
+    gate: Mapping[str, Any],
+    bound_dossiers: Mapping[str, tuple[Mapping[str, Any], Mapping[str, str]]],
+    build_binaries: list[Mapping[str, Any]],
+    cpg_nodes_path: Path | None,
+    cpg_edges_path: Path | None,
+    settings: DetailedFindingReportSettings,
+    resolved_config_sha256: str | None,
+    executor_factory: ExecutorFactory,
+) -> dict[str, dict[str, Any]]:
+    if not build_binaries:
+        return {}
+
+    packages_by_id = {
+        str(pkg["finding_package_id"]): pkg
+        for pkg in gate.get("packages", ())
+        if isinstance(pkg, Mapping) and pkg.get("finding_package_id")
+    }
+    buckets = gate.get("buckets") or {}
+    publishable_ids = [
+        str(pid) for pid in (buckets.get("publishable") or [
+            p["finding_package_id"] for p in gate.get("packages", ())
+            if isinstance(p, Mapping) and p.get("bucket") == "publishable"
+        ])
+        if str(pid) in packages_by_id
+    ]
+    backlog_ids = [
+        str(pid) for pid in (buckets.get("verification_backlog") or [
+            p["finding_package_id"] for p in gate.get("packages", ())
+            if isinstance(p, Mapping) and p.get("bucket") == "verification_backlog"
+        ])
+        if settings.include_backlog and str(pid) in packages_by_id and str(pid) in bound_dossiers
+    ]
+
+    cpg_queries: list[dict[str, Any]] = []
+    prelim_syms: dict[str, str] = {}
+    for pkg_id in (*publishable_ids, *backlog_ids):
+        if pkg_id not in bound_dossiers:
+            continue
+        dossier_doc, _ref = bound_dossiers[pkg_id]
+        loc_tuple = _extract_primary_location(dossier_doc)
+        prelim_syms[pkg_id] = loc_tuple[3]
+        cpg_queries.append({
+            "key": pkg_id,
+            "path": loc_tuple[0],
+            "start_line": loc_tuple[1],
+            "end_line": loc_tuple[2],
+            "symbol_hint": loc_tuple[3],
+        })
+
+    if not cpg_queries:
+        return {}
+
+    if cpg_nodes_path is not None and cpg_edges_path is not None:
+        cpg_index = stream_cpg_slice_index(cpg_nodes_path, cpg_edges_path, cpg_queries)
+    else:
+        cpg_index = CpgSliceIndex()
+
+    defect_targets: list[tuple[str, list[str], bool, bool]] = []
+    symbol_set: set[str] = set()
+    for pkg_id, raw_sym in prelim_syms.items():
+        fn_id = cpg_index.defect_to_fn.get(pkg_id)
+        has_cpg_fn = fn_id is not None and fn_id in cpg_index.functions
+        has_cpg_cfg = bool(fn_id is not None and cpg_index.blocks_by_fn.get(fn_id))
+        if has_cpg_fn and has_cpg_cfg:
+            continue
+        cpg_sym = (
+            (cpg_index.functions[fn_id].qualified_name or cpg_index.functions[fn_id].name)
+            if has_cpg_fn and fn_id is not None
+            else ""
+        )
+        candidate_sym = (cpg_sym or raw_sym or "").strip()
+        if not candidate_sym or candidate_sym == "<file-scope>":
+            continue
+        aliases: list[str] = [candidate_sym]
+        no_sig = candidate_sym.split("(", 1)[0].strip()
+        if no_sig and no_sig not in aliases:
+            aliases.append(no_sig)
+        short_sym = no_sig.split("::")[-1].strip()
+        if short_sym and short_sym not in aliases:
+            aliases.append(short_sym)
+        symbol_set.update(aliases)
+        defect_targets.append((pkg_id, aliases, not has_cpg_fn, not has_cpg_cfg))
+
+    if not defect_targets or not symbol_set:
+        return {}
+
+    try:
+        catalog = _load_exe_viewer_catalog(repo_root, run_root, resolved_config_sha256)
+        tool = catalog.tool(EXE_VIEWER_TOOL_ID)
+        executor = executor_factory(catalog, run_root)
+        executor.resolve_image(tool)
+    except (ImageUnavailableError, KeyError, OSError, RuntimeError, ValueError):
+        return {}
+
+    ordered_symbols = sorted(symbol_set)
+    harvested: dict[str, dict[str, Any]] = {}
+    max_nodes = max(int(settings.max_fanout_nodes), int(settings.max_cfg_nodes))
+
+    for idx, entry in enumerate(build_binaries[:_MAX_EXE_VIEWER_BINARIES]):
+        bin_ref = entry.get("binary")
+        if not isinstance(bin_ref, Mapping):
+            continue
+        bin_src = resolve_bound(run_root, {"path": str(bin_ref["path"]), "sha256": str(bin_ref["sha256"])})
+        work_root = unit_root / "exe-viewer" / f"bin-{idx:04d}"
+        stage_in = work_root / "input"
+        scratch = work_root / "scratch"
+        shutil.rmtree(work_root, ignore_errors=True)
+        stage_in.mkdir(parents=True, exist_ok=True)
+        scratch.mkdir(parents=True, exist_ok=True)
+        try:
+            bin_name = f"target_{idx:04d}_{bin_src.name}"
+            shutil.copyfile(bin_src, stage_in / bin_name)
+            debug_argv: list[str] = []
+            for dbg_idx, dbg_ref in enumerate(entry.get("debug_files") or ()):
+                if not isinstance(dbg_ref, Mapping):
+                    continue
+                dbg_src = resolve_bound(run_root, {"path": str(dbg_ref["path"]), "sha256": str(dbg_ref["sha256"])})
+                dbg_name = f"debug_{dbg_idx:02d}_{dbg_src.name}"
+                shutil.copyfile(dbg_src, stage_in / dbg_name)
+                debug_argv.extend(["--debug-file", f"/target/{dbg_name}"])
+
+            symbols_txt = "\n".join(ordered_symbols) + "\n"
+            atomic_bytes(scratch / "symbols.txt", symbols_txt.encode("utf-8"))
+            argv = (
+                tool.executable,
+                "--headless",
+                f"/target/{bin_name}",
+                *debug_argv,
+                "--graph",
+                "fanout,cfg",
+                "--symbols-file",
+                "/scratch/symbols.txt",
+                "--graph-max-nodes",
+                str(max_nodes),
+                "--graph-format",
+                "json",
+                "--output",
+                "/scratch/graphs.json",
+            )
+            result = executor.execute(
+                ExecutionRequest(
+                    tool_id=EXE_VIEWER_TOOL_ID,
+                    argv=argv,
+                    target_root=stage_in,
+                    scratch_root=scratch,
+                    working_directory="/scratch",
+                    file_size_limit_bytes=_MAX_EXE_VIEWER_GRAPH_BYTES,
+                    accepted_exit_codes=frozenset({0, 1}),
+                )
+            )
+            out_json = scratch / "graphs.json"
+            if (
+                result.exit_code == 0
+                and not result.timed_out
+                and not result.oom_killed
+                and not result.file_size_limit_reached
+                and out_json.is_file()
+                and not out_json.is_symlink()
+                and out_json.stat().st_size <= _MAX_EXE_VIEWER_GRAPH_BYTES
+            ):
+                batch_doc = json.loads(out_json.read_text(encoding="utf-8"))
+                parsed_batch = parse_exe_viewer_graph_batch(batch_doc)
+                for pkg_id, aliases, want_fanout, want_cfg in defect_targets:
+                    pkg_graphs = harvested.setdefault(pkg_id, {})
+                    for alias in aliases:
+                        sym_entry = parsed_batch.get(alias)
+                        if not sym_entry:
+                            continue
+                        if want_fanout and "fanout" not in pkg_graphs and "fanout" in sym_entry:
+                            pkg_graphs["fanout"] = sym_entry["fanout"]
+                        if want_cfg and "cfg" not in pkg_graphs and "cfg" in sym_entry:
+                            pkg_graphs["cfg"] = sym_entry["cfg"]
+        except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
+            continue
+        finally:
+            shutil.rmtree(work_root, ignore_errors=True)
+
+        if all(
+            (not wf or "fanout" in harvested.get(pid, {}))
+            and (not wc or "cfg" in harvested.get(pid, {}))
+            for pid, _aliases, wf, wc in defect_targets
+        ):
+            break
+
+    return {pid: graphs for pid, graphs in harvested.items() if graphs}
+
+
 def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str, Any]:
     with validation_scope(run_root):
         gate_bound = accepted_handoff_binding(run_root, GATE_JOB)
@@ -471,9 +825,14 @@ def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str
         _verify_bindings(run_root, gate)
         bound_dossiers = _bind_gate_dossiers(run_root, gate)
 
+        gate_snap = str(gate_up.handoff.get("target_snapshot") or "none")
         cg_info = _resolve_optional_code_graph(
             run_root,
-            gate_target_snapshot=str(gate_up.handoff.get("target_snapshot") or "none"),
+            gate_target_snapshot=gate_snap,
+        )
+        build_binaries = _resolve_optional_build_binaries(
+            run_root,
+            gate_target_snapshot=gate_snap,
         )
 
     return {
@@ -481,6 +840,7 @@ def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str
         "gate_document": gate_doc_ref,
         "gate": gate,
         "bound_dossiers": bound_dossiers,
+        "build_binaries": build_binaries,
         **cg_info,
     }
 
@@ -736,6 +1096,7 @@ def build_job(
             "cpg_nodes_ref": verified["cpg_nodes_ref"],
             "cpg_edges_ref": verified["cpg_edges_ref"],
             "code_graph_gap_reason": cg_reason,
+            "build_binaries": verified["build_binaries"],
         }
         manifest_path = unit.unit_root / VERIFIED_INPUTS_JSON
         atomic_json(manifest_path, manifest)
@@ -763,6 +1124,19 @@ def build_job(
 
         nodes_path = resolve_bound(run_root, loaded["cpg_nodes_ref"]) if loaded["cpg_nodes_ref"] else None
         edges_path = resolve_bound(run_root, loaded["cpg_edges_ref"]) if loaded["cpg_edges_ref"] else None
+        exe_viewer_graphs = _harvest_exe_viewer_graphs(
+            run_root,
+            repo_root,
+            unit.unit_root,
+            gate=gate,
+            bound_dossiers=bound_dossiers,
+            build_binaries=list(loaded.get("build_binaries") or ()),
+            cpg_nodes_path=nodes_path,
+            cpg_edges_path=edges_path,
+            settings=settings,
+            resolved_config_sha256=unit.job.resolved_config_sha256,
+            executor_factory=executor_factory,
+        )
 
         extra_limitations: list[dict[str, str]] = []
         if loaded.get("code_graph_gap_reason"):
@@ -785,6 +1159,7 @@ def build_job(
             include_backlog=settings.include_backlog,
             max_fanout_nodes=settings.max_fanout_nodes,
             max_cfg_nodes=settings.max_cfg_nodes,
+            exe_viewer_graphs=exe_viewer_graphs or None,
             extra_limitations=extra_limitations,
         )
         _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)
@@ -964,6 +1339,8 @@ def build_job(
             raise IntegrityError("accepted gate handoff changed during detailed finding report execution")
         if reverified["code_graph_handoff"] != loaded["code_graph_handoff"]:
             raise IntegrityError("accepted code_graph_index handoff changed during detailed finding report execution")
+        if reverified["build_binaries"] != list(loaded.get("build_binaries") or ()):
+            raise IntegrityError("accepted language_build binaries changed during detailed finding report execution")
 
         report = read_bound_json(run_root, assembled["artifact"])
         _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)

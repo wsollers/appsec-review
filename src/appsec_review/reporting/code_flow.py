@@ -1135,19 +1135,39 @@ def export_exe_viewer_flow(
     exe_viewer_bin: Path,
     binary_path: Path,
     *,
-    kind: Literal["entry", "fanout", "cfg"] = "cfg",
+    kind: str = "cfg",
     symbol: str | None = None,
+    symbols: Sequence[str] = (),
+    debug_files: Sequence[Path] = (),
+    graph_depth: int | None = None,
+    graph_max_nodes: int | None = None,
     output_path: Path,
     fmt: Literal["dot", "svg", "json"] = "svg",
     timeout_seconds: int = 30,
 ) -> Path:
-    """Export a binary call/CFG flow graph using `exe_viewer --headless --graph`."""
-    if kind not in {"entry", "fanout", "cfg"}:
+    """Export single or batched binary call/CFG flow graphs using ``peelf_viewer --headless --graph``."""
+    kind_parts = [part.strip().lower() for part in str(kind).split(",") if part.strip()]
+    if not kind_parts or any(part not in {"entry", "fanout", "cfg"} for part in kind_parts):
         raise ValueError(f"unsupported exe_viewer graph kind: {kind!r}")
     if fmt not in {"dot", "svg", "json"}:
         raise ValueError(f"unsupported exe_viewer graph format: {fmt!r}")
-    if kind in {"fanout", "cfg"} and (symbol is None or not symbol.strip()):
+
+    resolved_symbols: list[str] = []
+    seen_symbols: set[str] = set()
+    for candidate in ((symbol,) if symbol is not None else ()) + tuple(symbols):
+        cleaned = str(candidate or "").strip()
+        if cleaned and cleaned not in seen_symbols:
+            seen_symbols.add(cleaned)
+            resolved_symbols.append(cleaned)
+
+    if any(part in {"fanout", "cfg"} for part in kind_parts) and not resolved_symbols:
         raise ValueError(f"symbol is required when kind={kind!r}")
+    if (len(kind_parts) > 1 or len(resolved_symbols) > 1) and fmt != "json":
+        raise ValueError("batch exe_viewer graph export requires fmt='json'")
+    if graph_depth is not None and (isinstance(graph_depth, bool) or int(graph_depth) <= 0):
+        raise ValueError("graph_depth must be a positive integer")
+    if graph_max_nodes is not None and (isinstance(graph_max_nodes, bool) or int(graph_max_nodes) <= 0):
+        raise ValueError("graph_max_nodes must be a positive integer")
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
 
@@ -1160,11 +1180,16 @@ def export_exe_viewer_flow(
         str(exe_path),
         "--headless",
         str(bin_path),
-        "--graph",
-        kind,
     ]
-    if symbol is not None and symbol.strip():
-        cmd.extend(["--symbol", symbol.strip()])
+    for dbg_file in debug_files:
+        cmd.extend(["--debug-file", str(Path(dbg_file))])
+    cmd.extend(["--graph", ",".join(kind_parts)])
+    for sym in resolved_symbols:
+        cmd.extend(["--symbol", sym])
+    if graph_depth is not None:
+        cmd.extend(["--graph-depth", str(int(graph_depth))])
+    if graph_max_nodes is not None:
+        cmd.extend(["--graph-max-nodes", str(int(graph_max_nodes))])
     cmd.extend(["--graph-format", fmt, "--output", str(out_path)])
 
     completed = subprocess.run(

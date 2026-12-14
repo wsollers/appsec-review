@@ -71,6 +71,11 @@ from .assessment import (
     has_unexpanded_response_file, inspect_binary, normalize_action, parse_post_build_bounds,
     shard_fingerprint, validate_inference,
 )
+from .peelf_dissection import (
+    ExecutorFactory as DissectionExecutorFactory,
+    harvest_peelf_binary_dissection,
+    summarize_case_peelf_dissection,
+)
 
 JOB_ID = "job_post_build_security_assessment"
 
@@ -749,7 +754,7 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
         entry = {key: item.get(key) for key in (
             "artifact_id", "sha256", "format", "kind", "architecture", "bits",
             "interpreter", "rpath", "runpath", "dependencies", "build_id",
-            "debug", "hardening", "gaps",
+            "debug", "hardening", "peelf_binary_dissection", "gaps",
         ) if item.get(key) is not None}
         if item.get("kind") != "object":
             for extra in ("imports", "exports"):
@@ -916,9 +921,9 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
         pair[0],
     ))
     slim_records: list[dict[str, Any]] = []
-    slim_dropped_any = False
+    slim_dropped_any = bool(base.pop("peelf_binary_dissection", None))
     for _, item in indexed_raw:
-        if any(item.get(k) for k in ("rpath", "runpath", "dependencies", "imports", "exports", "gaps")):
+        if any(item.get(k) for k in ("rpath", "runpath", "dependencies", "imports", "exports", "peelf_binary_dissection", "gaps")):
             slim_dropped_any = True
         slim_records.append({key: item.get(key) for key in (
             "artifact_id", "sha256", "format", "kind", "architecture", "bits",
@@ -989,7 +994,11 @@ def _compaction_gap_details(
     }
 
 
-def build_job(*, infer: Infer | None = None) -> Job:
+def build_job(
+    *,
+    infer: Infer | None = None,
+    executor_factory: DissectionExecutorFactory | None = None,
+) -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
         accepted = load_accepted_cpp(unit.job.run_root)
         if accepted["handoff"].get("source_fingerprint") != unit.job.source_fingerprint:
@@ -1419,6 +1428,7 @@ def build_job(*, infer: Infer | None = None) -> Job:
                                           if isinstance(item, Mapping) and item.get("sha256")}
             except (OSError, ValueError, json.JSONDecodeError):
                 gaps.append("pinned native binary-tool output was invalid")
+            dissected_count = 0
             for artifact in provenance_value.get("artifacts", ()):
                 path = (unit.job.run_root / artifact["run_path"]).resolve()
                 record = {**inspect_binary(path), "artifact_id": artifact["artifact_id"],
@@ -1440,6 +1450,19 @@ def build_job(*, infer: Infer | None = None) -> Job:
                                                            for line in pinned_symbols[:250_000]]}
                 elif record.get("format") == "ELF":
                     record.setdefault("gaps", []).append("pinned nm/readelf observation was unavailable for this ELF artifact")
+                if dissected_count < 8:
+                    dissection = harvest_peelf_binary_dissection(
+                        path,
+                        record=record,
+                        run_root=unit.job.run_root,
+                        repository_root=unit.job.repository_root,
+                        scratch_parent=unit.unit_root / "peelf-work",
+                        resolved_config_sha256=unit.job.resolved_config_sha256,
+                        executor_factory=executor_factory,
+                    )
+                    if dissection is not None:
+                        record["peelf_binary_dissection"] = dissection
+                        dissected_count += 1
                 records.append(record)
                 gaps.extend(f"{PurePosixPath(artifact['run_path']).name}: {gap}" for gap in record.get("gaps", ()))
             document = {"schema": "appsec-review/binary-inspection-set/1", "case_id": _display(case_id),
@@ -1514,13 +1537,17 @@ def build_job(*, infer: Infer | None = None) -> Job:
                         "outputs", "output_hashes", "producer")} for value in provenance_value.get("actions", ())]
             records = [{key: value.get(key) for key in ("artifact_id", "sha256", "format", "kind", "architecture", "bits",
                         "headers", "sections", "imports", "exports", "relocations", "interpreter", "rpath", "runpath",
-                        "dependencies", "archive_members", "build_id", "debug", "symbols", "hardening", "gaps")}
+                        "dependencies", "archive_members", "build_id", "debug", "symbols", "hardening",
+                        "peelf_binary_dissection", "gaps")
+                        if key != "peelf_binary_dissection" or value.get(key) is not None}
                        for value in inspection_value.get("records", ())]
+            case_dissection = summarize_case_peelf_dissection(inspection_value.get("records", ()))
             bounds: PostBuildBounds = parse_post_build_bounds(unit.job.config.settings.get("bounds"))
             raw_request = {"schema": "appsec-review/build-security-inference-request/1", "guidance": GUIDANCE_IDENTITY,
                            "response_schema": INFERENCE_RESPONSE_SCHEMA,
                            "case_id": _display(case_id), "topology": {"actions": len(actions), "artifacts": len(records)},
                            "actions": actions, "artifacts": records, "deterministic_results": deterministic_value["checks"],
+                           **({"peelf_binary_dissection": case_dissection} if case_dissection is not None else {}),
                            "guidance_bundle_sha256": guidance_sha,
                            "artifact_admission": {"datasets": [
                                {"name": name, "producer": "job_post_build_security_assessment",
