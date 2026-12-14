@@ -181,18 +181,25 @@ def _roadmap(report: Mapping[str, Any]) -> list[str]:
     roadmap = report.get("remediation_roadmap")
     if roadmap is None:
         roadmap = build_remediation_roadmap(report)
+    title_by_pkg = {
+        str(f.get("finding_package_id")): str(f.get("title") or f.get("finding_package_id"))
+        for f in (report.get("findings") or ())
+        if isinstance(f, Mapping) and f.get("finding_package_id")
+    }
     lines = ["## Prioritized remediation roadmap", ""]
     if not roadmap:
         return lines + ["No confirmed finding packages require remediation scheduling.", ""]
     lines += [
-        "| Rank | Tier | Severity | Domain | Package | Validation status | PoC posture |",
-        "|---:|---|---|---|---|---|---|",
+        "| Rank | Tier | Severity | Domain | Issue | Package | Validation status | PoC posture |",
+        "|---:|---|---|---|---|---|---|---|",
     ]
     for row in roadmap:
         poc = row["poc_posture"]
+        pkg_id = str(row["finding_package_id"])
+        issue_lbl = plain(title_by_pkg.get(pkg_id) or pkg_id)
         lines.append(
             f"| {row['rank']} | {code(row['priority_tier'])} | {code(row['technical_severity'])} | "
-            f"{code(row['domain_id'])} | {code(row['finding_package_id'])} | "
+            f"{code(row['domain_id'])} | {issue_lbl} | {code(pkg_id)} | "
             f"{code(row['validation_status'])} | "
             f"{code(poc['status'])} ({code(poc['generated_code_execution'])}) |"
         )

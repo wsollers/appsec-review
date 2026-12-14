@@ -23,12 +23,12 @@ from .tokens import (
     VERDICT_COLOR, VERDICTS, badge_text,
 )
 
-LONG_CODE_LINES = 14
-LONG_TABLE_ROWS = 7
-SVG_RADAR_SIZE = 440
-SVG_RADAR_CENTER = 220.0
-SVG_RADAR_RADIUS = 148.0
-SVG_RADAR_LABEL_RADIUS = 178.0
+LONG_CODE_LINES = 40
+LONG_TABLE_ROWS = 50
+SVG_RADAR_SIZE = 420
+SVG_RADAR_CENTER = 210.0
+SVG_RADAR_RADIUS = 140.0
+SVG_RADAR_LABEL_RADIUS = 170.0
 SVG_RADAR_RINGS = (0.25, 0.5, 0.75, 1.0)
 SVG_SERIES_DASH = ("", "6,3", "2,3", "8,3,2,3")
 
@@ -42,107 +42,115 @@ def css() -> str:
     for style in BOX_STYLES:
         dashed = ";--border-style:dashed" if style.dashed else ""
         rules.append(f".box[data-kind={style.kind.value}]{{--accent:#{style.accent};--fill:#{style.fill}{dashed}}}")
-        rules.append(f".chip[data-kind={style.kind.value}]{{background:#{style.accent}}}")
+        rules.append(f".chip[data-kind={style.kind.value}]{{color:#{style.accent};border-color:#{style.accent}}}")
     for state, color in sorted(VERDICT_COLOR.items()):
-        rules.append(f".badge[data-state={state}]{{background:#{color}}}")
-    rules.append(f".badge{{background:#{UNKNOWN_VERDICT_COLOR}}}")
+        rules.append(f".badge[data-state={state}]{{color:#{color};border-color:#{color}}}")
+    rules.append(f".badge{{color:#{UNKNOWN_VERDICT_COLOR};border-color:#{UNKNOWN_VERDICT_COLOR}}}")
     return "\n".join(rules) + "\n" + _STATIC_CSS
 
 
 _STATIC_CSS = """
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:#fff;color:var(--ink);font:15px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
-.page{max-width:60rem;margin:0 auto;padding:2.2rem 1rem 4rem}
+body{margin:0;background:#fff;color:var(--ink);font:13.5px/1.48 var(--sans);-webkit-font-smoothing:antialiased}
+.page{max-width:68rem;margin:0 auto;padding:1.25rem 1.25rem 2.75rem}
 a{color:inherit}
-code,.mono{font-family:var(--mono);font-size:.82em;overflow-wrap:anywhere;word-break:break-word}
+code,.mono{font-family:var(--mono);font-size:.84em;overflow-wrap:anywhere;word-break:break-word}
 .muted{color:var(--muted)}
 h1,h2,h3,h4{color:var(--brand);line-height:1.25;margin:0}
-.cover{padding:2.5rem 0 1.5rem;border-bottom:1px solid var(--rule)}
-.eyebrow{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;font-weight:600;color:var(--muted)}
-.cover h1{font-size:2.3rem;font-weight:700;margin:.5rem 0 .3rem;letter-spacing:-.02em}
-.cover .sub{font-size:1.1rem;color:var(--muted)}
-.meta-grid{display:grid;grid-template-columns:7rem 1fr;gap:.35rem .8rem;margin-top:1.1rem;font-size:.86rem}
-.meta-grid dt{font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding-top:.15rem}
+.cover{padding:.6rem 0 .85rem;border-bottom:1.5px solid var(--brand)}
+.eyebrow{font:600 .68rem/1.2 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.cover h1{font-size:1.45rem;font-weight:700;margin:.2rem 0 .15rem;letter-spacing:-.01em}
+.cover .sub{font-size:.9rem;color:var(--muted);font-family:var(--mono)}
+.meta-grid{display:grid;grid-template-columns:7rem 1fr;gap:.18rem .8rem;margin-top:.65rem;padding:.45rem .6rem;
+  background:var(--panel);border:1px solid var(--rule);font-size:.82rem}
+.meta-grid dt{font:600 .68rem/1.35 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted);padding-top:.05rem}
 .meta-grid dd{margin:0;overflow-wrap:anywhere}
-.toc{margin:1.6rem 0 0;font-size:.9rem}
-.toc ol{list-style:none;margin:.4rem 0 0;padding:0}
-.toc li{margin:.18rem 0}
-.toc li.l2{padding-left:1.1rem}
-.toc a{text-decoration:none;color:var(--muted)}
+.toc{margin:.8rem 0 0;padding-top:.55rem;border-top:1px solid var(--rule);font-size:.82rem}
+.toc ol{list-style:none;margin:.3rem 0 0;padding:0;columns:2;column-gap:1.5rem}
+.toc li{margin:.12rem 0;break-inside:avoid}
+.toc li.l2{padding-left:.9rem;font-family:var(--mono);font-size:.78rem}
+.toc a{text-decoration:none;color:var(--ink)}
 .toc a:hover{color:var(--brand);text-decoration:underline}
-h2.l1{font-size:1.5rem;margin:3rem 0 1rem;padding-bottom:.4rem;border-bottom:1px solid var(--rule)}
-h3.l2{font-size:1.15rem;margin:2.2rem 0 .3rem}
-h4.l3{font-size:1rem;margin:1.6rem 0 .2rem}
-h5.l4{font-size:.95rem;margin:1.4rem 0 .15rem;color:var(--brand)}
-.hsub{color:var(--muted);font-size:.85rem;margin:0 0 .6rem}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.7rem;margin:1rem 0}
-.stat{min-width:0;background:var(--panel);border:1px solid var(--rule);border-left:3px solid var(--brand);border-radius:6px;padding:.55rem .75rem}
-.stat .k{font-size:.66rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
-.stat .v{font-size:1.15rem;font-weight:700;overflow-wrap:anywhere}
-.note{color:var(--muted);font-size:.88rem;margin:.6rem 0}
-.box{background:var(--fill);border-left:4px solid var(--accent);border-radius:6px;padding:.7rem .95rem .75rem;margin:.8rem 0;
-  border-top:0 var(--border-style,solid) var(--accent)}
-.box[data-kind=gap]{border:1.5px dashed var(--accent);border-left:1.5px dashed var(--accent)}
+h2.l1{font-size:1.15rem;font-weight:700;margin:1.65rem 0 .55rem;padding-bottom:.22rem;border-bottom:1px solid var(--brand);letter-spacing:-.01em}
+h3.l2{font-size:1rem;font-weight:600;margin:1.15rem 0 .25rem}
+h4.l3{font-size:.9rem;font-weight:600;margin:.85rem 0 .18rem}
+h5.l4{font-size:.86rem;font-weight:600;margin:.75rem 0 .12rem;color:var(--brand)}
+.hsub{color:var(--muted);font-size:.8rem;margin:0 0 .45rem}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));gap:0;margin:.6rem 0;
+  border-top:1px solid var(--rule);border-left:1px solid var(--rule);background:#fff}
+.stat{min-width:0;background:#fff;border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);
+  border-left:2px solid var(--brand);border-radius:0;padding:.35rem .55rem}
+.stat .k{font:600 .64rem/1.2 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.stat .v{font:700 .95rem/1.3 var(--mono);color:var(--ink);overflow-wrap:anywhere;margin-top:.1rem}
+.note{color:var(--muted);font-size:.82rem;margin:.4rem 0}
+.box{background:#fff;border:1px solid var(--rule);border-left:2.5px solid var(--accent);border-radius:0;
+  padding:.48rem .68rem .52rem;margin:.5rem 0}
+.box[data-kind=gap]{border:1px dashed var(--accent);border-left:2.5px solid var(--accent)}
 .box>summary{cursor:pointer;list-style:none}
 .box>summary::-webkit-details-marker{display:none}
-.box>summary::after{content:"show";float:right;font-size:.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
-.box[open]>summary::after{content:"hide"}
-.bh{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .6rem}
-.bh h4{font-size:.95rem;margin:0;color:var(--ink)}
-.bm{width:100%;font-size:.76rem;color:var(--muted)}
-.chip{display:inline-block;color:#fff;font-size:.62rem;font-weight:700;letter-spacing:.1em;padding:.14rem .45rem;border-radius:3px;line-height:1.3}
-.badge{display:inline-block;color:#fff;font-size:.64rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:.14rem .5rem;border-radius:3px;line-height:1.3}
-.bb{margin-top:.5rem}
+.box>summary::after{content:"[expand]";float:right;font:500 .68rem/1.3 var(--mono);color:var(--muted)}
+.box[open]>summary::after{content:"[collapse]"}
+.bh{display:flex;flex-wrap:wrap;align-items:baseline;gap:.3rem .5rem;padding-bottom:.25rem;border-bottom:1px solid var(--rule)}
+.bh h4{font-size:.88rem;font-weight:600;margin:0;color:var(--ink)}
+.bm{width:100%;font:.74rem/1.3 var(--mono);color:var(--muted)}
+.chip{display:inline-block;background:#fff;border:1px solid var(--muted);font:600 .62rem/1.2 var(--mono);
+  letter-spacing:.04em;text-transform:uppercase;padding:.06rem .32rem;border-radius:1px}
+.badge{display:inline-block;background:#fff;border:1px solid var(--muted);font:600 .64rem/1.2 var(--mono);
+  letter-spacing:.04em;text-transform:uppercase;padding:.06rem .36rem;border-radius:1px}
+.bb{margin-top:.4rem}
 .bb>*:first-child{margin-top:0}
-.kv{display:grid;grid-template-columns:9rem 1fr;gap:.12rem .8rem;font-size:.88rem;margin:.2rem 0}
-.kv dt{color:var(--muted);font-size:.78rem;padding-top:.08rem}
+.kv{display:grid;grid-template-columns:10.5rem 1fr;gap:.1rem .75rem;font-size:.84rem;margin:.18rem 0}
+.kv dt{color:var(--muted);font:500 .76rem/1.4 var(--mono)}
 .kv dd{margin:0;overflow-wrap:anywhere}
-.cut{color:var(--muted);font-size:.74rem;font-style:italic}
-.cut code{font-style:normal;font-size:.7rem}
-.sub-label{font-size:.72rem;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin:.7rem 0 .2rem}
-p.para{margin:.35rem 0;font-size:.9rem;overflow-wrap:anywhere}
-ul.bl{margin:.2rem 0;padding-left:1.1rem;font-size:.88rem}
-ul.bl li{margin:.12rem 0;overflow-wrap:anywhere}
-ul.ids{list-style:none;margin:.1rem 0;padding:0;font-size:.82rem}
-ul.ids li{margin:.08rem 0}
-.tw{overflow-x:auto;margin:.35rem 0}
-table{border-collapse:collapse;width:100%;font-size:.82rem}
-th{font-size:.68rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);text-align:left;padding:.25rem .5rem .25rem 0;border-bottom:1px solid var(--rule)}
-td{padding:.28rem .5rem .28rem 0;vertical-align:top;border-bottom:1px solid rgba(0,0,0,.05);overflow-wrap:anywhere}
-pre.code{background:#fff;border:1px solid var(--rule);border-radius:4px;margin:.4rem 0;padding:.55rem .7rem;overflow-x:auto;
-  font:.76rem/1.5 var(--mono);white-space:pre;max-width:100%}
-.code-cap{font-size:.72rem;color:var(--muted);margin-top:.4rem}
-details.inner{margin:.4rem 0}
-details.inner>summary{cursor:pointer;font-size:.78rem;color:var(--muted)}
-.legend-row{display:grid;grid-template-columns:7.5rem 1fr;gap:.2rem .9rem;align-items:start;margin:.45rem 0;font-size:.88rem}
-.legend-row .hexv{font:.72rem var(--mono);color:var(--muted);display:block;margin-top:.2rem}
-.chart-card{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:.9rem 1rem;margin:1rem 0}
-.chart-head{display:flex;justify-content:space-between;align-items:baseline;gap:.6rem;margin-bottom:.6rem}
-.chart-head h4{font-size:.96rem;margin:0;color:var(--brand)}
-.chart-unit{font-size:.75rem;color:var(--muted)}
-.radar-wrap{display:flex;flex-wrap:wrap;gap:1rem;align-items:flex-start}
+.cut{color:var(--muted);font:.72rem/1.35 var(--mono)}
+.cut code{font-style:normal;font-size:.72rem}
+.sub-label{font:600 .68rem/1.3 var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:.5rem 0 .15rem}
+p.para{margin:.28rem 0;font-size:.86rem;overflow-wrap:anywhere}
+ul.bl{margin:.2rem 0;padding-left:1.05rem;font-size:.84rem}
+ul.bl li{margin:.1rem 0;overflow-wrap:anywhere}
+ul.ids{list-style:none;margin:.1rem 0;padding:0;font-size:.78rem;font-family:var(--mono)}
+ul.ids li{margin:.06rem 0}
+.tw{overflow-x:auto;margin:.3rem 0}
+table{border-collapse:collapse;width:100%;font-size:.8rem;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+th{font:600 .66rem/1.3 var(--mono);letter-spacing:.04em;text-transform:uppercase;color:var(--muted);background:var(--panel);
+  text-align:left;padding:.24rem .45rem;border-bottom:1px solid var(--rule)}
+td{padding:.22rem .45rem;vertical-align:top;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+pre.code{background:var(--panel);border:1px solid var(--rule);border-radius:0;margin:.3rem 0;padding:.45rem .6rem;overflow-x:auto;
+  font:.75rem/1.42 var(--mono);white-space:pre;max-width:100%}
+.code-cap{font:.7rem/1.3 var(--mono);color:var(--muted);margin-top:.3rem}
+details.inner{margin:.3rem 0}
+details.inner>summary{cursor:pointer;font:.75rem/1.3 var(--mono);color:var(--muted)}
+.legend-row{display:grid;grid-template-columns:8rem 1fr;gap:.15rem .8rem;align-items:start;margin:.32rem 0;font-size:.84rem}
+.legend-row .hexv{font:.7rem var(--mono);color:var(--muted);display:block;margin-top:.12rem}
+.chart-card{background:#fff;border:1px solid var(--rule);border-radius:0;padding:.55rem .7rem;margin:.6rem 0}
+.chart-head{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem;margin-bottom:.45rem;
+  padding-bottom:.2rem;border-bottom:1px solid var(--rule)}
+.chart-head h4{font-size:.88rem;font-weight:600;margin:0;color:var(--brand)}
+.chart-unit{font:.72rem var(--mono);color:var(--muted)}
+.radar-wrap{display:flex;flex-wrap:wrap;gap:.8rem;align-items:flex-start}
 .radar-svg-box{flex:0 0 auto;max-width:100%;margin:0 auto}
 .radar-svg{display:block;max-width:100%;height:auto}
-.radar-series-key{display:flex;flex-wrap:wrap;gap:.45rem .9rem;margin:.5rem 0;font-size:.8rem}
-.radar-series-item{display:inline-flex;align-items:center;gap:.35rem}
-.radar-swatch{display:inline-block;width:1.1rem;height:.22rem;border-radius:1px}
-.radar-empty{padding:.8rem;border:1px dashed var(--rule);border-radius:4px;color:var(--muted);font-size:.86rem;text-align:center}
-.bar-row{display:grid;grid-template-columns:10rem 1fr 6rem;gap:.5rem;align-items:center;margin:.28rem 0;font-size:.82rem}
-.bar-track{background:#fff;border:1px solid var(--rule);border-radius:3px;height:.7rem;overflow:hidden}
-.bar-fill{height:100%;border-radius:2px}
-.flow-card{margin:1rem 0}
+.radar-series-key{display:flex;flex-wrap:wrap;gap:.35rem .8rem;margin:.4rem 0;font-size:.78rem}
+.radar-series-item{display:inline-flex;align-items:center;gap:.3rem}
+.radar-swatch{display:inline-block;width:1rem;height:.18rem}
+.radar-empty{padding:.55rem;border:1px dashed var(--rule);color:var(--muted);font:.8rem var(--mono);text-align:center}
+.bar-row{display:grid;grid-template-columns:11rem 1fr 7rem;gap:.45rem;align-items:center;margin:.2rem 0;font-size:.78rem}
+.bar-track{background:var(--panel);border:1px solid var(--rule);height:.55rem;overflow:hidden}
+.bar-fill{height:100%}
+.flow-card{margin:.6rem 0}
 .flow-svg{display:block;width:100%;height:auto;overflow:visible}
-.dfd-card{margin:1rem 0}
-.dfd-svg{display:block;max-width:100%;height:auto;margin:0 auto;border-radius:4px}
-.flow-cap{margin:.5rem 0 0;font-size:.82rem;color:var(--muted)}
+.dfd-card{margin:.6rem 0}
+.dfd-svg{display:block;max-width:100%;height:auto;margin:0 auto}
+.flow-cap{margin:.35rem 0 0;font:.76rem var(--mono);color:var(--muted)}
 @media (max-width:34rem){
-  body{font-size:14px}.page{padding:1rem .75rem 3rem}.cover h1{font-size:1.7rem}
-  .kv{grid-template-columns:1fr;gap:0}.kv dt{padding-top:.3rem}
+  body{font-size:13px}.page{padding:.85rem .65rem 2rem}.cover h1{font-size:1.25rem}
+  .toc ol{columns:1}
+  .kv{grid-template-columns:1fr;gap:0}.kv dt{padding-top:.25rem}
   .meta-grid{grid-template-columns:1fr}.legend-row{grid-template-columns:1fr}.bar-row{grid-template-columns:1fr}
 }
 @media print{
-  body{font-size:10.5pt}.page{max-width:none;padding:0}
+  body{font-size:9.5pt}.page{max-width:none;padding:0}
   .toc a{color:inherit}
   .box,.stat,.chart-card{break-inside:avoid}
   h2.l1,h3.l2,h4.l3,h5.l4{break-after:avoid}
@@ -421,12 +429,12 @@ def render_flow_svg(block: FlowDiagram, *, standalone: bool = False) -> str:
     cols = min(4, count) if is_lr else 1
     rows = math.ceil(count / cols)
 
-    card_w = 228 if is_lr else 468
-    card_h = 92 if is_lr else 82
-    gap_x = 48 if is_lr else 0
-    gap_y = 48 if is_lr else 36
-    pad_x = 14
-    pad_y = 14
+    card_w = 224 if is_lr else 464
+    card_h = 76 if is_lr else 70
+    gap_x = 40 if is_lr else 0
+    gap_y = 38 if is_lr else 28
+    pad_x = 10
+    pad_y = 10
 
     svg_w = pad_x * 2 + cols * card_w + max(0, cols - 1) * gap_x
     svg_h = pad_y * 2 + rows * card_h + max(0, rows - 1) * gap_y
@@ -473,7 +481,7 @@ def render_flow_svg(block: FlowDiagram, *, standalone: bool = False) -> str:
         "</defs>"
     )
     if standalone:
-        parts.append(f'<rect x="0" y="0" width="{svg_w}" height="{svg_h}" rx="8" fill="{panel}"/>')
+        parts.append(f'<rect x="0.5" y="0.5" width="{svg_w - 1}" height="{svg_h - 1}" fill="#FFFFFF" stroke="{rule}" stroke-width="1"/>')
 
     parts.append('<g class="flow-edges">')
     for edge in block.edges:
@@ -537,49 +545,49 @@ def render_flow_svg(block: FlowDiagram, *, standalone: bool = False) -> str:
         _, _, x, y = coords[node.node_id]
         style = STYLE_BY_KIND[role_box_kind(node.role)]
         accent = f"#{style.accent}"
-        fill = f"#{style.fill}"
-        border_dash = ' stroke-dasharray="5,3"' if node.role == "guard" else ""
+        border_dash = ' stroke-dasharray="4,2"' if node.role == "guard" else ""
         chip_txt = role_title(node.role)
-        chip_w = max(40, len(chip_txt) * 6 + 12)
+        chip_w = max(38, len(chip_txt) * 5.8 + 10)
 
         parts.append(f'<g class="flow-node" data-role="{esc_line(node.role)}">')
         parts.append(
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="{card_w}" height="{card_h}" rx="6" '
-            f'fill="{fill}" stroke="{accent}" stroke-width="1.6"{border_dash}/>'
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{card_w}" height="{card_h}" rx="1.5" '
+            f'fill="#FFFFFF" stroke="{rule}" stroke-width="1"{border_dash}/>'
         )
         parts.append(
-            f'<rect x="{x:.1f}" y="{y:.1f}" width="4" height="{card_h}" rx="2" fill="{accent}"/>'
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="3" height="{card_h}" fill="{accent}"/>'
         )
         parts.append(
-            f'<rect x="{x + 10:.1f}" y="{y + 8:.1f}" width="{chip_w}" height="15" rx="3" fill="{accent}"/>'
+            f'<rect x="{x + 8:.1f}" y="{y + 6:.1f}" width="{chip_w:.1f}" height="14" rx="1" '
+            f'fill="#FFFFFF" stroke="{accent}" stroke-width="1"/>'
         )
         parts.append(
-            f'<text x="{x + 10 + chip_w / 2:.1f}" y="{y + 18.8:.1f}" text-anchor="middle" '
-            f'font-family="{font_sans}" font-size="8.5" font-weight="700" letter-spacing="0.6" fill="white">'
+            f'<text x="{x + 8 + chip_w / 2:.1f}" y="{y + 15.8:.1f}" text-anchor="middle" '
+            f'font-family="{font_mono}" font-size="8" font-weight="700" letter-spacing="0.4" fill="{accent}">'
             f"{esc_line(chip_txt)}</text>"
         )
         title_txt = _clip_svg_text(node.label, label_limit)
         parts.append(
-            f'<text x="{x + 16 + chip_w:.1f}" y="{y + 19.2:.1f}" '
-            f'font-family="{font_sans}" font-size="11" font-weight="700" fill="{ink}">'
+            f'<text x="{x + 13 + chip_w:.1f}" y="{y + 16.2:.1f}" '
+            f'font-family="{font_sans}" font-size="10.2" font-weight="600" fill="{ink}">'
             f"{esc_line(title_txt)}</text>"
         )
         if node.location:
             loc_txt = _clip_svg_text(node.location, loc_limit)
             parts.append(
-                f'<rect x="{x + 10:.1f}" y="{y + 29:.1f}" width="{card_w - 20}" height="18" rx="3" '
-                f'fill="white" stroke="{rule}" stroke-width="1"/>'
+                f'<line x1="{x + 8:.1f}" y1="{y + 24.5:.1f}" x2="{x + card_w - 8:.1f}" y2="{y + 24.5:.1f}" '
+                f'stroke="{rule}" stroke-width="0.8"/>'
             )
             parts.append(
-                f'<text x="{x + 15:.1f}" y="{y + 41.5:.1f}" '
-                f'font-family="{font_mono}" font-size="9.5" fill="{muted}">{esc_line(loc_txt)}</text>'
+                f'<text x="{x + 8:.1f}" y="{y + 36.5:.1f}" '
+                f'font-family="{font_mono}" font-size="9" fill="{muted}">{esc_line(loc_txt)}</text>'
             )
         if node.detail:
             det_txt = _clip_svg_text(node.detail, detail_limit)
-            det_y = y + (66.0 if node.location else 48.0)
+            det_y = y + (56.0 if node.location else 42.0)
             parts.append(
-                f'<text x="{x + 11:.1f}" y="{det_y:.1f}" '
-                f'font-family="{font_mono}" font-size="9.5" fill="{ink}">{esc_line(det_txt)}</text>'
+                f'<text x="{x + 8:.1f}" y="{det_y:.1f}" '
+                f'font-family="{font_mono}" font-size="9" fill="{ink}">{esc_line(det_txt)}</text>'
             )
         parts.append("</g>")
     parts.append("</g>")

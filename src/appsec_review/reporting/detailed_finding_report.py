@@ -1646,19 +1646,21 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
     lines: list[str] = [
         f"# Detailed Finding Report — `{report['run_id']}`",
         "",
-        f"- **Schema**: `{report['schema']}`",
-        f"- **Gate Status**: `{status['gate_status']}` (review: `{status['review_status']}`, code graph: `{status['code_graph_status']}`)",
-        f"- **Gate Handoff**: `{prov['gate_handoff']['sha256']}`",
-        f"- **Publishable Confirmed Defects**: `{summary['publishable_defect_count']}`",
-        f"- **Backlog Supported Defects Included**: `{summary['backlog_defect_count']}` (`include_backlog={str(status['include_backlog']).lower()}`)",
-        f"- **Total Diagrams Rendered (`3a` + `3b` + `3c`)**: `{summary['diagram_count']}`",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| **Schema** | `{report['schema']}` |",
+        f"| **Gate Status** | `{status['gate_status']}` (review: `{status['review_status']}`, code graph: `{status['code_graph_status']}`) |",
+        f"| **Gate Handoff** | `{prov['gate_handoff']['sha256']}` |",
+        f"| **Publishable Confirmed Defects** | `{summary['publishable_defect_count']}` |",
+        f"| **Backlog Supported Defects** | `{summary['backlog_defect_count']}` (`include_backlog={str(status['include_backlog']).lower()}`) |",
+        f"| **Diagrams Rendered (`3a` + `3b` + `3c`)** | `{summary['diagram_count']}` |",
         "",
     ]
 
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
     if all_defects:
         lines.extend([
-            "## Certified Defect Index",
+            "## 1. Certified Defect Index",
             "",
             "| # | Section | Severity | Disposition | CWE | Title | Primary Location | Enclosing Symbol |",
             "| --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -1672,23 +1674,27 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
         lines.append("")
     else:
         lines.extend([
-            "## Certified Defect Index",
+            "## 1. Certified Defect Index",
             "",
             "_No gate-certified defects matched the configured publication scope._",
             "",
         ])
 
     limitations = report.get("limitations") or ()
+    sec_num = 2
     if limitations:
-        lines.extend(["## Coverage Gaps & Limitations", ""])
+        lines.extend([f"## {sec_num}. Coverage Gaps and Limitations", ""])
         for lim in limitations:
             lines.append(f"- **`{_md_escape(lim['code'])}`**: {_md_escape(lim['reason'])}")
         lines.append("")
+        sec_num += 1
 
     def _emit_section(heading: str, items: Sequence[Mapping[str, Any]]) -> None:
+        nonlocal sec_num
         if not items:
             return
-        lines.extend([f"## {heading}", ""])
+        lines.extend([f"## {sec_num}. {heading}", ""])
+        sec_num += 1
         for idx, defect in enumerate(items, start=1):
             dprov = defect["diagram_provenance"]
             lines.extend([
@@ -1765,9 +1771,9 @@ def build_report_document(
     blocks: list[Block] = [
         Heading(
             level=1,
-            text="Executive Defect & Diagram Summary",
+            text="1. Defect Index and Graph Coverage",
             anchor="summary",
-            subtitle="Every gate-certified defect paired with 3a taint/invariant, 3b call-fanout, and 3c CFG diagrams.",
+            subtitle="Gate-certified findings paired with static taint/invariant (3a), call-fanout (3b), and CFG (3c) slices.",
         ),
         Stats(
             items=(
@@ -1826,10 +1832,14 @@ def build_report_document(
             )
         )
 
+    doc_sec = 2
+
     def _append_defect_blocks(section_title: str, anchor_prefix: str, items: Sequence[Mapping[str, Any]]) -> None:
+        nonlocal doc_sec
         if not items:
             return
-        blocks.append(Heading(level=1, text=section_title, anchor=anchor_prefix, new_page=True))
+        blocks.append(Heading(level=1, text=f"{doc_sec}. {section_title}", anchor=anchor_prefix, new_page=True))
+        doc_sec += 1
         for idx, defect in enumerate(items, start=1):
             slug = str(defect["defect_slug"])
             dprov = defect["diagram_provenance"]

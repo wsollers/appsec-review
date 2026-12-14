@@ -7,6 +7,7 @@ accepted upstream artifacts retain their original bytes for authorized investiga
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import difflib
 import hashlib
 from typing import Any, Mapping, Sequence, cast
 
@@ -240,10 +241,127 @@ def _build_poc_harness_summary(poc_view: Mapping[str, Any] | None, *, secret_con
     }
 
 
+def _format_unified_patch_diff(
+    patch: Mapping[str, Any] | None,
+    sources: Sequence[Mapping[str, Any]] = (),
+) -> str | None:
+    """Derive a clean unified diff preview from an exact-edit patch and optional resolving excerpts."""
+    if not isinstance(patch, Mapping):
+        return None
+    files = patch.get("files")
+    if not isinstance(files, Sequence) or isinstance(files, (str, bytes)) or not files:
+        return None
+
+    line_maps: dict[str, dict[int, str]] = {}
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        src_path = str(src.get("path") or "").strip().lstrip("/")
+        start_line = src.get("start_line")
+        excerpt = str(src.get("excerpt") or "")
+        if not src_path or type(start_line) is not int or start_line < 1 or not excerpt:
+            continue
+        bucket = line_maps.setdefault(src_path, {})
+        for offset, line_text in enumerate(excerpt.splitlines()):
+            bucket.setdefault(start_line + offset, line_text)
+
+    diff_lines: list[str] = []
+    for file_entry in files:
+        if not isinstance(file_entry, Mapping):
+            continue
+        rel_path = str(file_entry.get("path") or "unspecified").strip().lstrip("/") or "unspecified"
+        edits = file_entry.get("edits")
+        if not isinstance(edits, Sequence) or isinstance(edits, (str, bytes)) or not edits:
+            continue
+        is_new_file = bool(file_entry.get("absence_proof")) and not file_entry.get("before_sha256")
+        from_hdr = "/dev/null" if is_new_file else f"a/{rel_path}"
+        to_hdr = f"b/{rel_path}"
+        file_hunks: list[str] = []
+        known_lines = line_maps.get(rel_path, {})
+        sorted_line_nos = sorted(known_lines)
+
+        for edit in edits:
+            if not isinstance(edit, Mapping):
+                continue
+            old_raw = str(edit.get("old") or "")
+            new_raw = str(edit.get("new") or "")
+            if not old_raw and not new_raw:
+                continue
+            old_seq = old_raw.splitlines()
+            new_seq = new_raw.splitlines()
+            start_byte = edit.get("start")
+            end_byte = edit.get("end")
+            byte_tag = (
+                f"bytes [{start_byte}, {end_byte})"
+                if isinstance(start_byte, int) and isinstance(end_byte, int)
+                else ""
+            )
+
+            matched_start: int | None = None
+            if old_seq and sorted_line_nos:
+                n_old = len(old_seq)
+                for candidate_ln in sorted_line_nos:
+                    if all((candidate_ln + k) in known_lines for k in range(n_old)):
+                        if [known_lines[candidate_ln + k] for k in range(n_old)] == old_seq:
+                            matched_start = candidate_ln
+                            break
+
+            if matched_start is not None:
+                ctx_before: list[str] = []
+                ln = matched_start - 1
+                while len(ctx_before) < 3 and ln in known_lines:
+                    ctx_before.insert(0, known_lines[ln])
+                    ln -= 1
+                ctx_after: list[str] = []
+                ln = matched_start + len(old_seq)
+                while len(ctx_after) < 3 and ln in known_lines:
+                    ctx_after.append(known_lines[ln])
+                    ln += 1
+                win_start = matched_start - len(ctx_before)
+                before_win = [*ctx_before, *old_seq, *ctx_after]
+                after_win = [*ctx_before, *new_seq, *ctx_after]
+                raw_hunk = list(difflib.unified_diff(before_win, after_win, n=3, lineterm=""))
+                for hline in raw_hunk[2:]:
+                    if hline.startswith("@@ ") and win_start > 1:
+                        # Shift 1-based window indices to actual file line numbers.
+                        parts = hline.split(" ")
+                        if len(parts) >= 4 and parts[1].startswith("-") and parts[2].startswith("+"):
+                            def _shift_spec(spec: str, prefix: str) -> str:
+                                body = spec[1:]
+                                if "," in body:
+                                    s_ln, s_cnt = body.split(",", 1)
+                                    shifted = int(s_ln) + win_start - 1 if int(s_ln) > 0 else 0
+                                    return f"{prefix}{shifted},{s_cnt}"
+                                shifted = int(body) + win_start - 1 if int(body) > 0 else 0
+                                return f"{prefix}{shifted}"
+                            shifted_hdr = f"@@ {_shift_spec(parts[1], '-')} {_shift_spec(parts[2], '+')} @@"
+                            if byte_tag:
+                                shifted_hdr = f"{shifted_hdr} {byte_tag}"
+                            file_hunks.append(shifted_hdr)
+                            continue
+                    file_hunks.append(hline)
+            else:
+                raw_hunk = list(difflib.unified_diff(old_seq, new_seq, n=3, lineterm=""))
+                for hline in raw_hunk[2:]:
+                    if hline.startswith("@@ ") and byte_tag:
+                        file_hunks.append(f"{hline} {byte_tag}")
+                    else:
+                        file_hunks.append(hline)
+
+        if file_hunks:
+            diff_lines.append(f"--- {from_hdr}")
+            diff_lines.append(f"+++ {to_hdr}")
+            diff_lines.extend(file_hunks)
+
+    return "\n".join(diff_lines) if diff_lines else None
+
+
 def _build_remediation_guide(
     *,
     remedies: Sequence[Mapping[str, Any]],
     outcomes: Mapping[str, str],
+    sources: Sequence[Mapping[str, Any]] = (),
+    project: _Projection | None = None,
 ) -> dict[str, Any]:
     tier = outcomes.get("Validation") or outcomes.get("Planning") or "not_available"
     if "Validation" not in outcomes and tier == "proposal_generated":
@@ -252,11 +370,14 @@ def _build_remediation_guide(
     corrected = ""
     steps: list[str] = []
     checklist: list[str] = []
+    canonical_patch: Mapping[str, Any] | None = None
     for row in remedies:
         if not violated and row.get("violated_invariant"):
             violated = row["violated_invariant"]
         if not corrected and row.get("corrected_invariant"):
             corrected = row["corrected_invariant"]
+        if row.get("patch") is not None and (canonical_patch is None or row.get("stage") == "Validation"):
+            canonical_patch = row["patch"]
         if row.get("corrected_invariant"):
             steps.append(f"Enforce invariant: {row['corrected_invariant']}")
         for iface in row.get("affected_interfaces") or ():
@@ -267,17 +388,28 @@ def _build_remediation_guide(
             checklist.append(vc)
         if row.get("regression_safety"):
             checklist.append(f"Regression safety assertion: {row['regression_safety']}")
-    checklist.append(
-        "Verify fix compiles cleanly and passes existing unit/integration suites in CI "
-        "(runtime regression is not_performed_by_policy during review)."
-    )
+    if remedies:
+        checklist.append(
+            "Verify fix compiles cleanly and passes existing unit/integration suites in CI "
+            "(runtime regression is not_performed_by_policy during review)."
+        )
+    else:
+        checklist.append(
+            "Verify fix compiles cleanly and passes existing unit/integration suites in CI "
+            "(runtime regression is not_performed_by_policy during review)."
+        )
+    proposed_diff = _format_unified_patch_diff(canonical_patch, sources)
+    if proposed_diff is not None and project is not None:
+        proposed_diff, cut = bound_lines(proposed_diff, project.limits.code_lines, project.limits.code_chars)
+        if cut:
+            project.cuts.append({"field": "remediation_guide.proposed_diff", **asdict(cut)})
     dedup_steps = list(dict.fromkeys(steps))[:12]
     dedup_checks = list(dict.fromkeys(checklist))[:12]
     return {
         "validation_tier": tier,
         "violated_invariant": violated or "Not recorded in upstream remediation plan.",
         "corrected_invariant": corrected or "Not recorded in upstream remediation plan.",
-        "proposed_diff": None,
+        "proposed_diff": proposed_diff,
         "concrete_fix_steps": dedup_steps,
         "verification_checklist": dedup_checks,
     }
@@ -533,6 +665,52 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
                 "validation_checks", "scope_limitations")}
         specification = row.get("regression_spec") or {}
         safety = project.text(specification.get("safety_assertion"), "remediation.regression_safety")
+        reg_spec_view: dict[str, Any] | None = None
+        if isinstance(specification, Mapping):
+            spec_before = project.text(specification.get("before"), "remediation.regression_spec.before")
+            spec_after = project.text(specification.get("after"), "remediation.regression_spec.after")
+            spec_pos = [
+                project.text(item, "remediation.regression_spec.positive_cases")
+                for item in project.rows(
+                    specification.get("positive_cases") or (),
+                    "remediation.regression_spec.positive_cases",
+                    preserve_order=True,
+                )
+            ]
+            spec_neg = [
+                project.text(item, "remediation.regression_spec.negative_cases")
+                for item in project.rows(
+                    specification.get("negative_cases") or (),
+                    "remediation.regression_spec.negative_cases",
+                    preserve_order=True,
+                )
+            ]
+            spec_fix = [
+                project.text(item, "remediation.regression_spec.fixtures")
+                for item in project.rows(
+                    specification.get("fixtures") or (),
+                    "remediation.regression_spec.fixtures",
+                    preserve_order=True,
+                )
+            ]
+            spec_assert = [
+                project.text(item, "remediation.regression_spec.assertions")
+                for item in project.rows(
+                    specification.get("assertions") or (),
+                    "remediation.regression_spec.assertions",
+                    preserve_order=True,
+                )
+            ]
+            if any((spec_before, spec_after, safety, spec_pos, spec_neg, spec_fix, spec_assert)):
+                reg_spec_view = {
+                    "before": spec_before,
+                    "after": spec_after,
+                    "safety_assertion": safety,
+                    "positive_cases": spec_pos,
+                    "negative_cases": spec_neg,
+                    "fixtures": spec_fix,
+                    "assertions": spec_assert,
+                }
         checks = row.get("checks") or {}
         check_views = [{"dimension": name, "status": project.text(checks[name].get("status"), "validation.status"),
                         "reason": project.text(checks[name].get("reason"), "validation.reason"),
@@ -553,13 +731,16 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
                 files.append({"path": file["path"], "before_sha256": file["before_sha256"],
                               "absence_proof": file["absence_proof"], "edits": edits})
             patch_view = {"artifact": dict(patch["artifact"]), "schema": patch["schema"], "files": files}
-        remedies.append({key: project.text(row.get(key), "remediation." + key)
+        remedy_record = {key: project.text(row.get(key), "remediation." + key)
                          for key in ("stage", "status", "reason", "violated_invariant", "corrected_invariant",
                                      )} | details | {
             "artifact": row.get("artifact"), "patch": patch_view,
             "regression_safety": safety, "checks": check_views,
             "runtime_regression": "not_performed_by_policy",
-            "notice": "Proposal/checks only. Not fixed, resolved, or regression verified."})
+            "notice": "Proposal/checks only. Not fixed, resolved, or regression verified."}
+        if reg_spec_view is not None:
+            remedy_record["regression_spec"] = reg_spec_view
+        remedies.append(remedy_record)
     chain_views = []
     for row in project.rows(chains, "chains"):
         chain_views.append({key: project.text(row.get(key), "chain." + key, identity=key == "chain_id")
@@ -626,8 +807,11 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
     )
     poc_harness_summary = _build_poc_harness_summary(poc_view, secret_context=project.secret_context)
     remediation_guide = _build_remediation_guide(
-        remedies=remedies, outcomes={row["stage"]: project.text(row.get("status"), "remediation.status")
-                                     for row in remediation})
+        remedies=remedies,
+        outcomes={row["stage"]: project.text(row.get("status"), "remediation.status") for row in remediation},
+        sources=sources,
+        project=project,
+    )
 
     audit_view = None if decision_audit is None else _decision_basis(
         decision_audit, finding, by_id, provenance, project,
@@ -664,10 +848,10 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
 
 
 def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) -> Document:
-    """Human-oriented sections over the existing palette, type and inert code renderer."""
+    """Authoritative, high-density technical dossier document over verified accepted records."""
     if dossier.get("schema") != DOSSIER_SCHEMA:
         raise IntegrityError("unsupported dossier model")
-    limits = Limits(text_chars=16000, value_chars=240, code_lines=200, code_chars=32000, rows=256, ids=32)
+    limits = Limits(text_chars=16000, value_chars=1200, code_lines=200, code_chars=32000, rows=256, ids=32)
     badge = dossier.get("classification_badge") or {}
     adj = dossier.get("adjudication_summary") or {}
     poc_sum = dossier.get("poc_harness_summary") or {}
@@ -680,38 +864,64 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
     res_tier = badge.get("resolution_tier") or "not_recorded"
     scanners = ", ".join(badge.get("corroborating_scanners") or ()) or "not recorded"
 
+    sec = 0
+
+    def _next_sec(title: str, anchor: str) -> Heading:
+        nonlocal sec
+        sec += 1
+        return Heading(1, f"{sec}. {title}", anchor)
+
     blocks: list[Any] = [
         Stats((Stat("Finding", dossier["state"].upper(), dossier["state"]),
                Stat("Technical severity", dossier["ship_block"]["technical_severity"] or "UNASSESSED"),
                Stat("Evidence citations", str(len(dossier["evidence"]))),
                Stat("Runtime proof", "NOT RUN", "insufficient_evidence"))),
-        Box(BoxKind.GAP, "Assurance and handling", chip="NOTICE",
-            items=(bullets(dossier["notices"], limits),)),
-        Heading(1, "Severity, CWE/OWASP Mapping & Reachability Badge", "classification"),
-        Box(BoxKind.CLAIM, dossier["title"], badges=(dossier["state"], reachability),
-            items=(Para(dossier["statement"]), Fields((
-                field("Claim", dossier["finding"]["claim_id"], limits, mono=True),
-                field("Finding package", dossier["finding"]["finding_package_id"], limits, mono=True),
-                field("Weakness / consequence", dossier["weakness_cwe"] + " / " + dossier["security_predicate"], limits),
-                field("OWASP Top 10 (2025)", owasp, limits, mono=True),
-                field("Security radar domain", f"{radar_label} ({radar_id})", limits),
-                field("Reachability badge", reachability, limits, mono=True),
-                field("Resolution tier", res_tier, limits, mono=True),
-                field("Corroborating scanners", scanners, limits, mono=True),
-                field("Shipment policy", dossier["ship_block"]["policy"], limits),
-                field("Shipment decision", dossier["ship_block"]["status"], limits))),
-                Para("Preconditions"), bullets(dossier["preconditions"] or ["None recorded."], limits))),
-        Heading(1, "Source-to-Sink Call & Taint Path Timeline", "taint-timeline"),
     ]
+    if dossier.get("notices"):
+        blocks.append(Box(BoxKind.PROVENANCE, "Assurance and handling", chip="SCOPE",
+                          items=(bullets(dossier["notices"], limits, chars=limits.text_chars),)))
+
+    blocks.extend([
+        _next_sec("Classification and Scope", "classification"),
+        Box(BoxKind.CLAIM, dossier["title"], badges=(dossier["state"], reachability),
+            items=(
+                Para(dossier["statement"]),
+                Fields((
+                    field("Claim", dossier["finding"]["claim_id"], limits, mono=True),
+                    field("Finding package", dossier["finding"]["finding_package_id"], limits, mono=True),
+                    field("Weakness / consequence", dossier["weakness_cwe"] + " / " + dossier["security_predicate"], limits),
+                    field("OWASP Top 10 (2025)", owasp, limits, mono=True),
+                    field("Security domain", f"{radar_label} ({radar_id})", limits),
+                    field("Reachability", reachability, limits, mono=True),
+                    field("Resolution tier", res_tier, limits, mono=True),
+                    field("Corroborating scanners", scanners, limits, mono=True),
+                    field("Shipment policy", dossier["ship_block"]["policy"], limits),
+                    field("Shipment decision", dossier["ship_block"]["status"], limits),
+                )),
+                Para("Preconditions", muted=True),
+                bullets(dossier["preconditions"] or ["None recorded."], limits, chars=limits.text_chars),
+            )),
+        _next_sec("Source-to-Sink Flow and Reachability", "taint-timeline"),
+    ])
     if (flow_diagram := build_dossier_flow_diagram(dossier)) is not None:
         blocks.append(flow_diagram)
-    rows = attack_path(dossier, citations(dossier))
-    blocks.append(Box(BoxKind.EVIDENCE if dossier.get("finding_path_rows") else BoxKind.GAP,
-                      "Cited static path" if dossier.get("finding_path_rows") else "No source-to-sink path recorded",
-                      items=(Para("Static evidence only; source excerpts and unordered citations are not a path."),
-                             *(Para(f"{row.stage}: {row.assessment} [{row.references}]") for row in rows))))
+    path_rows = attack_path(dossier, citations(dossier))
+    blocks.append(Box(
+        BoxKind.EVIDENCE if dossier.get("finding_path_rows") else BoxKind.GAP,
+        "Cited static path" if dossier.get("finding_path_rows") else "Static path status (unverified link)",
+        items=(
+            Para("Static evidence only; source excerpts and unordered citations do not establish a runtime path.", muted=True),
+            table(
+                ("Stage", "Accepted Path Evidence / Limits", "Citations"),
+                [(row.stage, row.assessment, row.references) for row in path_rows],
+                limits,
+                widths=(0.22, 0.62, 0.16),
+                mono=(False, False, True),
+            ),
+        ),
+    ))
 
-    blocks.append(Heading(1, "Accepted adjudication and evidence summary", "adjudication"))
+    blocks.append(_next_sec("Adjudication and Risk Assessment", "adjudication"))
     if adj:
         adj_items: list[Any] = [
             Fields((
@@ -720,194 +930,391 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                 field("Analyst-assessed citations", str(len(adj.get("analyst_assessed_citations") or ())), limits, mono=True),
             )),
             Para("Accepted claim basis: " + (adj.get("exploitability_basis") or "Not recorded.")),
-            Para("Guard evaluation: " + (adj.get("guard_bypass_summary") or "Not recorded.")),
+            Para("Guard evaluation: " + (adj.get("guard_bypass_summary") or "Not recorded."), muted=True),
         ]
-        if adj.get("resolving_citations"):
+        if adj.get("resolving_citations") and not dossier.get("evidence"):
             adj_items.append(table(
                 ("Relation", "Locator", "Line Span", "Content SHA-256"),
                 [(c["relation_id"], c["locator"], c["line_span"], c["content_sha256"][:16])
                  for c in adj["resolving_citations"]],
                 limits,
-                widths=(0.22, 0.38, 0.16, 0.24),
+                widths=(0.24, 0.42, 0.14, 0.20),
                 mono=(True, True, True, True),
             ))
         blocks.append(Box(BoxKind.VERIFICATION, "Adjudication rationale and guard analysis", items=tuple(adj_items)))
 
-    blocks.extend([
-        Heading(1, "Risk dimensions", "risk"),
-        Box(BoxKind.EVIDENCE, "Separate assessments, never a combined score",
-            items=(Para("Technical severity, exploitability confidence, environmental/business impact and "
-                        "remediation priority are independent. Unassessed dimensions remain unassessed."),)),
-    ])
-    for score in dossier["scores"]:
-        rows = [(name.replace("_", " "), "Unassessed" if score[name] is None else score[name]["rating"],
-                 "" if score[name] is None else score[name]["scale"]) for name in RISK_DIMENSIONS]
-        blocks.append(Box(BoxKind.EVIDENCE, score["provider"], items=(
-            table(("Dimension", "Rating", "Scale"), rows, limits, widths=(.44, .24, .28)),
-            Fields((field("Score identity", score["score_id"], limits, mono=True),)),
-            bullets(["Missing factor: " + item for item in score["missing_factors"]], limits))))
-    if not dossier["scores"]:
-        blocks.append(Box(BoxKind.GAP, "Risk scores unavailable", items=(Para("No accepted score package."),)))
-    blocks.append(Heading(1, "Evidence and resolving source", "evidence"))
-    for row in dossier["evidence"]:
-        blocks.append(Box(BoxKind.EVIDENCE, row["predicate"].replace("_", " "),
-                          meta=row["strength"].replace("_", " "), items=(Fields(tuple(
-            field(label, row[key], limits, mono=key in {"relation_id", "entity_id", "content_sha256"})
-            for label, key in (("Citation", "relation_id"), ("Entity", "entity_id"), ("Relation", "kind"),
-                               ("Admissibility", "admissibility"), ("Location", "locator"),
-                               ("Content hash", "content_sha256")))),)))
+    if dossier["scores"]:
+        for score in dossier["scores"]:
+            score_rows = [
+                (
+                    name.replace("_", " "),
+                    "Unassessed" if score[name] is None else (score[name]["rating"] or "Unassessed"),
+                    "-" if score[name] is None or not score[name]["scale"] else score[name]["scale"],
+                )
+                for name in RISK_DIMENSIONS
+            ]
+            score_items: list[Any] = [
+                Para("Risk dimensions are assessed independently and never combined into a single score.", muted=True),
+                table(("Dimension", "Rating", "Scale"), score_rows, limits, widths=(0.44, 0.24, 0.28)),
+                Fields((field("Score identity", score["score_id"], limits, mono=True),)),
+            ]
+            if score.get("missing_factors"):
+                score_items.append(bullets(["Missing factor: " + item for item in score["missing_factors"]], limits))
+            blocks.append(Box(BoxKind.EVIDENCE, f"Risk assessment ({score['provider']})", items=tuple(score_items)))
+    else:
+        blocks.append(Box(BoxKind.GAP, "Risk scores unavailable", items=(
+            Para("No accepted score package. Technical severity, exploitability confidence, environmental impact, and remediation priority remain unassessed."),
+        )))
+
+    blocks.append(_next_sec("Evidence Register and Resolving Source", "evidence"))
+    ev_items: list[Any] = []
+    if dossier["evidence"]:
+        ev_rows = [
+            (
+                f"E{idx}",
+                row["predicate"].replace("_", " "),
+                "direct" if row["strength"] == "counted_direct" else "analyst (uncounted)",
+                row["admissibility"],
+                row["relation_id"],
+                row["locator"] or row["entity_id"],
+                (row["content_sha256"] or "")[:16],
+            )
+            for idx, row in enumerate(dossier["evidence"], start=1)
+        ]
+        ev_items.append(table(
+            ("Ref", "Predicate", "Weight", "Admissibility", "Relation ID", "Locator / Entity", "SHA-256"),
+            ev_rows,
+            limits,
+            widths=(0.06, 0.17, 0.12, 0.14, 0.18, 0.21, 0.12),
+            mono=(True, False, False, True, True, True, True),
+        ))
+    if dossier["missing_predicates"]:
+        ev_items.extend([
+            Para("Missing proof predicates", muted=True),
+            bullets(dossier["missing_predicates"], limits, chars=limits.text_chars),
+        ])
+    else:
+        ev_items.append(Para("Missing proof predicates: none recorded in the accepted finding.", muted=True))
+    blocks.append(Box(
+        BoxKind.GAP if dossier["missing_predicates"] else BoxKind.EVIDENCE,
+        f"Evidence register ({len(dossier['evidence'])} citation(s))",
+        items=tuple(ev_items),
+    ))
+
+    # Deduplicate identical (path, start_line, end_line, excerpt) blocks while retaining every resolving entity.
+    grouped_sources: list[dict[str, Any]] = []
+    seen_excerpts: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in dossier["sources"]:
-        blocks.append(Box(BoxKind.EVIDENCE, row["path"] or "Source mapping", items=(
-            Fields((field("Resolving entity", row["entity_id"], limits, mono=True),
-                    field("File SHA-256", row["file_sha256"], limits, mono=True),
-                    field("Mapping method", row["mapping_method"], limits),
-                    field("Mapping confidence", row["mapping_confidence"], limits),
-                    field("Mapping ambiguous", row["mapping_ambiguous"], limits))),
-            code(row["excerpt"], limits, caption=f"Lines {row['start_line']}-{row['end_line']} | redacted, inert excerpt"))))
-    blocks.append(Box(BoxKind.GAP if dossier["missing_predicates"] else BoxKind.VERIFICATION,
-                      "Missing proof predicates", items=(
-        bullets(dossier["missing_predicates"] or ["None recorded in the accepted finding."], limits),)))
+        dedup_key = (row.get("path"), row.get("start_line"), row.get("end_line"), row.get("file_sha256"), row.get("excerpt"))
+        if dedup_key in seen_excerpts:
+            entry = seen_excerpts[dedup_key]
+            if row.get("entity_id") and row["entity_id"] not in entry["entities"]:
+                entry["entities"].append(row["entity_id"])
+            if row.get("mapping_method") and row["mapping_method"] not in entry["methods"]:
+                entry["methods"].append(row["mapping_method"])
+        else:
+            entry = {
+                "row": row,
+                "entities": [row["entity_id"]] if row.get("entity_id") else [],
+                "methods": [row["mapping_method"]] if row.get("mapping_method") else [],
+            }
+            seen_excerpts[dedup_key] = entry
+            grouped_sources.append(entry)
+
+    for entry in grouped_sources:
+        row = entry["row"]
+        line_label = (
+            f"{row['start_line']}-{row['end_line']}"
+            if row.get("start_line") is not None and row.get("end_line") is not None
+            else "unmapped"
+        )
+        title_loc = f"{row['path']}:{line_label}" if row.get("path") else "Source mapping"
+        blocks.append(Box(BoxKind.EVIDENCE, title_loc, items=(
+            Fields((
+                field("Resolving entities", ", ".join(entry["entities"]) or "not recorded", limits, mono=True),
+                field("File SHA-256", row["file_sha256"], limits, mono=True),
+                field("Mapping", f"{', '.join(entry['methods'])} (confidence={row['mapping_confidence']}, ambiguous={row['mapping_ambiguous']})", limits),
+            )),
+            code(row["excerpt"], limits, caption=f"Lines {line_label} | inert, secret-redacted source excerpt"),
+        )))
+
     basis = dossier.get("decision_basis")
     if basis is not None:
-        blocks.append(Heading(1, "Protected decision basis", "decision-basis"))
+        blocks.append(_next_sec("Protected decision basis", "decision-basis"))
         if not basis["available"]:
-            blocks.append(Box(BoxKind.GAP, "Decision basis unavailable", items=(Para(basis["reason"]),)))
+            unavail_items: list[Any] = [Para(f"Reason: {basis['reason']}")]
+            if basis.get("coverage"):
+                unavail_items.append(bullets(
+                    [f"{row['population']}: emitted {row['emitted']}, omitted {row['omitted']}, "
+                     f"unavailable {row['unavailable']}; reason {row['reason']}" for row in basis["coverage"]],
+                    limits,
+                    chars=limits.text_chars,
+                ))
+            blocks.append(Box(BoxKind.GAP, "Decision basis unavailable", items=tuple(unavail_items)))
         else:
             blocks.append(Box(BoxKind.PROVENANCE, "Accepted decision projection", items=(
-                Para(basis["notice"]), Fields((field("Record", basis["record_id"], limits, mono=True),)))))
+                Para(basis["notice"], muted=True),
+                Fields((field("Record", basis["record_id"], limits, mono=True),)),
+            )))
             for row in basis["decisions"]:
                 blocks.append(Box(BoxKind.PROVENANCE, row["stage"].replace("_", " "), items=(
                     Fields((field("Outcome", row["outcome"], limits),
                             field("Reason", row["reason_code"], limits))),
-                    Para(row["explanation"] or str(row["explanation_absence_reason"])))))
-            for row in basis["relations"]:
-                blocks.append(Box(BoxKind.EVIDENCE, row["kind"].replace("_", " "), items=(
-                    Fields(tuple(field(label, row[key], limits) for label, key in (
-                        ("Citation", "relation_id"), ("Actor", "actor_role"), ("Predicate", "predicate"),
-                        ("Admissibility", "admissibility"), ("Noncounted reason", "noncounted_reason"),
-                        ("Counted by original policy", "counted_by_existing_policy"), ("Location", "locator")))),
-                    Para(row["notice"]))))
+                    Para(row["explanation"] or str(row["explanation_absence_reason"])),
+                )))
+            if basis["relations"]:
+                rel_rows = [
+                    (
+                        row["relation_id"],
+                        row["actor_role"],
+                        row["predicate"],
+                        row["kind"],
+                        row["admissibility"],
+                        "yes" if row["counted_by_existing_policy"] else f"no ({row['noncounted_reason']})",
+                        row["locator"],
+                    )
+                    for row in basis["relations"]
+                ]
+                blocks.append(Box(BoxKind.EVIDENCE, "Audited decision relations", items=(
+                    table(
+                        ("Citation", "Actor", "Predicate", "Kind", "Admissibility", "Counted", "Location"),
+                        rel_rows,
+                        limits,
+                        widths=(0.18, 0.13, 0.16, 0.11, 0.13, 0.13, 0.16),
+                        mono=(True, True, False, False, True, False, True),
+                    ),
+                    Para(basis["relations"][0]["notice"], muted=True),
+                )))
             verifier = basis["verification"]
             blocks.append(Box(BoxKind.VERIFICATION if verifier else BoxKind.GAP, "Independent verification", items=(
                 Para("Unavailable: " + str(basis["verification_absence_reason"])) if verifier is None else
                 Fields((field("Status", verifier["status"], limits),
                         field("Structural blindness", verifier["blindness"], limits),
                         field("Model diversity", verifier["diversity"], limits),
-                        field("Existing R6", verifier["existing_r6_passed"], limits))),)))
-        blocks.append(Box(BoxKind.GAP, "Audit coverage (not a clean-target assertion)", items=(
-            bullets([f"{row['population']}: emitted {row['emitted']}, omitted {row['omitted']}, "
-                     f"unavailable {row['unavailable']}; reason {row['reason']}" for row in basis["coverage"]], limits),)))
-    blocks.append(Heading(1, "Compile-Verified Proof-of-Concept Harness Summary", "poc"))
-    if poc_sum:
-        blocks.append(Box(
-            BoxKind.VERIFICATION if poc_sum.get("compile_only_verified") else BoxKind.GAP,
-            "PoC compile-check and non-execution assurance",
-            chip="NOT PERFORMED BY POLICY",
-            items=(
-                Fields((
-                    field("Compile status", poc_sum.get("compile_status") or "not_available", limits, mono=True),
-                    field("Compile-only verified", "yes" if poc_sum.get("compile_only_verified") else "no", limits, mono=True),
-                    field("Safety badge", poc_sum.get("safety_badge") or "not_performed_by_policy", limits, mono=True),
-                    field("Generated code execution", poc_sum.get("generated_code_execution") or "not_performed_by_policy", limits, mono=True),
-                )),
-                Para(poc_sum.get("summary") or ""),
-            ),
-        ))
+                        field("Existing R6", verifier["existing_r6_passed"], limits))),
+            )))
+            if basis.get("coverage"):
+                blocks.append(Box(BoxKind.GAP, "Audit coverage (not a clean-target assertion)", items=(
+                    bullets([f"{row['population']}: emitted {row['emitted']}, omitted {row['omitted']}, "
+                             f"unavailable {row['unavailable']}; reason {row['reason']}" for row in basis["coverage"]],
+                            limits, chars=limits.text_chars),
+                )))
+
+    blocks.append(_next_sec("Proof-of-Concept Compile Check", "poc"))
     poc = dossier["poc"]
     if poc is None:
-        blocks.append(Box(BoxKind.GAP, "No accepted PoC outcome", items=(
-            Para("No PoC outcome was available for this finding. The finding is not a runtime reproduction."),)))
+        compile_status = poc_sum.get("compile_status") or "not_available"
+        exec_policy = poc_sum.get("generated_code_execution") or "not_performed_by_policy"
+        blocks.append(Box(BoxKind.GAP, "No accepted PoC harness attached", items=(
+            Fields((
+                field("Compile status", compile_status, limits, mono=True),
+                field("Generated code execution", exec_policy, limits, mono=True),
+            )),
+            Para(poc_sum.get("summary") or "No PoC outcome was available for this finding. The finding is not a runtime reproduction."),
+        )))
     else:
-        blocks.append(Box(BoxKind.VERIFICATION if poc["status"] == "compile_verified" else BoxKind.GAP,
-                          poc["notice"], chip="COMPILE ONLY", items=(
-            Fields((field("Producer status", poc["status"], limits),
-                    field("Execution", poc["execution"], limits))),
-            Para(poc["reason"]), Para(poc["description"]), Para(poc["negative_control"]))))
+        exec_policy = (poc_sum.get("generated_code_execution") if poc_sum else None) or poc.get("execution") or "not_performed_by_policy"
+        poc_items: list[Any] = [
+            Fields((
+                field("Producer status", poc["status"], limits, mono=True),
+                field("Compile-only verified", "yes" if poc["status"] == "compile_verified" else "no", limits, mono=True),
+                field("Generated code execution", exec_policy, limits, mono=True),
+            )),
+        ]
+        if poc.get("reason"):
+            poc_items.append(Para(poc["reason"]))
+        if poc.get("description") and poc["description"] != poc.get("reason"):
+            poc_items.append(Para(poc["description"]))
+        if poc.get("negative_control"):
+            poc_items.append(Para(poc["negative_control"], muted=True))
+        blocks.append(Box(
+            BoxKind.VERIFICATION if poc["status"] == "compile_verified" else BoxKind.GAP,
+            poc["notice"],
+            chip="COMPILE ONLY",
+            items=tuple(poc_items),
+        ))
         if poc["source"] is not None:
-            blocks.append(Box(BoxKind.EVIDENCE, "Generated functions (inert text)", items=(
-                code(poc["source"], limits, caption="Untrusted generated source. Never executed by this pipeline."),)))
-    blocks.append(Heading(1, "Remediation proposal, validation outcome and checklist", "remediation"))
-    if rem_guide:
+            blocks.append(Box(BoxKind.EVIDENCE, "Generated harness source (inert text)", items=(
+                code(poc["source"], limits, caption="Untrusted generated source; compiled only, never linked or executed."),
+            )))
+
+    blocks.append(_next_sec("Remediation Proposal, Diff, and Validation", "remediation"))
+    if rem_guide and dossier["remediation"]:
+        violated_txt = rem_guide.get("violated_invariant") or "Not recorded."
+        corrected_txt = rem_guide.get("corrected_invariant") or "Not recorded."
         rem_items: list[Any] = [
             Fields((
                 field("Validation outcome", rem_guide.get("validation_tier") or "not_available", limits, mono=True),
-                field("Violated invariant", rem_guide.get("violated_invariant") or "Not recorded.", limits),
-                field("Corrected invariant", rem_guide.get("corrected_invariant") or "Not recorded.", limits),
             )),
+            Para("Violated invariant", muted=True),
+            Para(violated_txt),
+            Para("Corrected invariant", muted=True),
+            Para(corrected_txt),
         ]
-        if rem_guide.get("concrete_fix_steps"):
-            rem_items.extend([Para("Concrete fix guidance"), bullets(rem_guide["concrete_fix_steps"], limits)])
+        filtered_steps = [
+            step for step in (rem_guide.get("concrete_fix_steps") or ())
+            if step != f"Enforce invariant: {corrected_txt}"
+        ]
+        if filtered_steps:
+            rem_items.extend([Para("Implementation guidance", muted=True),
+                              bullets(filtered_steps, limits, chars=limits.text_chars)])
         if rem_guide.get("verification_checklist"):
-            rem_items.extend([Para("Regression and verification checklist"), bullets(rem_guide["verification_checklist"], limits)])
-        blocks.append(Box(BoxKind.VERIFICATION, "Developer remediation roadmap and checklist", items=tuple(rem_items)))
-    for row in dossier["remediation"]:
-        details = [label + ": " + text for label, key in (
-            ("Compatibility", "compatibility_effects"), ("Affected interface", "affected_interfaces"),
-            ("Residual risk", "residual_risks"), ("Deployment prerequisite", "deployment_prerequisites"),
-            ("Required validation", "validation_checks"), ("Scope limitation", "scope_limitations"))
-                   for text in row[key]]
-        blocks.append(Box(BoxKind.VERIFICATION, row["stage"], chip="PROPOSAL / CHECK",
-                          items=(Fields((field("Status", row["status"], limits, mono=True),)),
-                                 Para(row["reason"]), Para(row["violated_invariant"]),
-                                 Para(row["corrected_invariant"]), bullets(details, limits),
-                                 Para("Safe regression assertion: " + (row["regression_safety"] or "Not supplied.")),
-                                 Para(row["notice"]))))
+            rem_items.extend([Para("Verification checklist", muted=True),
+                              bullets(rem_guide["verification_checklist"], limits, chars=limits.text_chars)])
+        blocks.append(Box(BoxKind.VERIFICATION, "Remediation summary and invariant specification", items=tuple(rem_items)))
+
+        # Render the unified diff ONCE (deduplicating identical patch artifacts across Planning and Validation).
+        canonical_patch_obj: Mapping[str, Any] | None = None
+        for row in dossier["remediation"]:
+            if row.get("patch") is not None:
+                canonical_patch_obj = row["patch"]
+                if row.get("stage") == "Validation":
+                    break
+        diff_text = rem_guide.get("proposed_diff") or _format_unified_patch_diff(canonical_patch_obj, dossier.get("sources") or ())
+        if canonical_patch_obj is not None:
+            patch_meta_rows: list[Any] = [
+                field("Patch artifact", canonical_patch_obj["artifact"]["path"], limits, mono=True),
+                field("Patch SHA-256", canonical_patch_obj["artifact"]["sha256"], limits, mono=True),
+            ]
+            for pfile in canonical_patch_obj.get("files") or ():
+                spans = ", ".join(f"[{e['start']}, {e['end']})" for e in (pfile.get("edits") or ()))
+                base_sha = (pfile.get("before_sha256") or "new file (absence_proof)")[:16]
+                patch_meta_rows.append(
+                    field(f"Target ({pfile['path']})", f"baseline={base_sha} | byte_spans={spans or 'n/a'}", limits, mono=True)
+                )
+            patch_items: list[Any] = [Fields(tuple(patch_meta_rows))]
+            if diff_text:
+                patch_items.append(code(
+                    diff_text,
+                    limits,
+                    caption="Bounded unified diff preview (inert, secret-redacted; exact bytes pinned by Patch SHA-256)",
+                ))
+            blocks.append(Box(BoxKind.EVIDENCE, "Proposed patch diff", items=tuple(patch_items)))
+
+        # Render full regression_spec (before, after, positive_cases, negative_cases, fixtures, assertions, safety_assertion) once.
+        reg_spec: Mapping[str, Any] | None = next(
+            (row["regression_spec"] for row in dossier["remediation"] if isinstance(row.get("regression_spec"), Mapping)),
+            None,
+        )
+        fallback_safety = next((row["regression_safety"] for row in dossier["remediation"] if row.get("regression_safety")), "")
+        if reg_spec is not None or fallback_safety:
+            spec_items: list[Any] = []
+            if reg_spec is not None:
+                if reg_spec.get("before"):
+                    spec_items.extend([Para("Baseline behavior (before patch)", muted=True), Para(reg_spec["before"])])
+                if reg_spec.get("after"):
+                    spec_items.extend([Para("Patched behavior (after patch)", muted=True), Para(reg_spec["after"])])
+                safety_txt = reg_spec.get("safety_assertion") or fallback_safety
+                if safety_txt:
+                    spec_items.extend([Para("Safety assertion", muted=True), Para(safety_txt)])
+                for label, key in (
+                    ("Positive cases", "positive_cases"),
+                    ("Negative cases", "negative_cases"),
+                    ("Test fixtures and isolation", "fixtures"),
+                    ("Required assertions", "assertions"),
+                ):
+                    if reg_spec.get(key):
+                        spec_items.extend([Para(label, muted=True), bullets(reg_spec[key], limits, chars=limits.text_chars)])
+            else:
+                spec_items.extend([Para("Safety assertion", muted=True), Para(fallback_safety)])
+            blocks.append(Box(BoxKind.VERIFICATION, "Regression test specification", items=tuple(spec_items)))
+
+    for r_idx, row in enumerate(dossier["remediation"]):
+        stage_fields: list[Any] = [field("Status", row["status"], limits, mono=True)]
         if row.get("artifact"):
-            blocks.append(Box(BoxKind.PROVENANCE, "Accepted remediation artifact", items=(
-                Fields((field("Path", row["artifact"]["path"], limits, mono=True),
-                        field("SHA-256", row["artifact"]["sha256"], limits, mono=True))),)))
-        patch = row.get("patch")
-        if patch is not None:
-            blocks.append(Box(BoxKind.PROVENANCE, "Accepted exact-edit patch", items=(
-                Para("Bounded, redacted display only; not an applicable unified diff. Byte offsets refer to the "
-                     "original baseline. Use the hash-bound patch artifact for exact bytes."),
-                Fields((field("Path", patch["artifact"]["path"], limits, mono=True),
-                        field("SHA-256", patch["artifact"]["sha256"], limits, mono=True))),)))
-            for file in patch["files"]:
-                blocks.append(Box(BoxKind.EVIDENCE, file["path"], items=(
-                    Fields((field("Baseline SHA-256", file["before_sha256"] or "new file", limits, mono=True),
-                            field("Absence proof", file["absence_proof"], limits))),)))
-                for edit in file["edits"]:
-                    blocks.append(Box(BoxKind.EVIDENCE, f"Original byte range [{edit['start']}, {edit['end']})",
-                                      items=(code(edit["old"], limits, caption="Old text (redacted)"),
-                                             code(edit["new"], limits, caption="New text (redacted)"))))
-        for check in row["checks"]:
-            blocks.append(Box(BoxKind.PROVENANCE, check["dimension"].replace("_", " "),
-                              items=(Fields((field("Check disposition", check["status"], limits, mono=True),)),
-                                     Para(check["reason"]))))
-            if check.get("artifact"):
-                blocks.append(Box(BoxKind.PROVENANCE, "Accepted check artifact", items=(
-                    Fields((field("Path", check["artifact"]["path"], limits, mono=True),
-                            field("SHA-256", check["artifact"]["sha256"], limits, mono=True))),)))
+            stage_fields.append(field("Artifact", f"{row['artifact']['path']} ({row['artifact']['sha256'][:16]})", limits, mono=True))
+        if row.get("patch") and row["patch"].get("artifact"):
+            stage_fields.append(field("Bound patch SHA-256", row["patch"]["artifact"]["sha256"], limits, mono=True))
+        stage_items: list[Any] = [Fields(tuple(stage_fields))]
+        if row.get("reason"):
+            stage_items.append(Para(row["reason"]))
+        details = [
+            f"{label}: {text}"
+            for label, key in (
+                ("Compatibility", "compatibility_effects"),
+                ("Residual risk", "residual_risks"),
+                ("Scope limitation", "scope_limitations"),
+            )
+            for text in (row.get(key) or ())
+            if text
+        ]
+        if details:
+            stage_items.append(bullets(details, limits, chars=limits.text_chars))
+        if row.get("checks"):
+            check_rows = [
+                (
+                    chk["dimension"].replace("_", " "),
+                    chk["status"],
+                    chk["reason"],
+                    (chk["artifact"]["sha256"][:16] if isinstance(chk.get("artifact"), Mapping) and chk["artifact"].get("sha256") else "-"),
+                )
+                for chk in row["checks"]
+            ]
+            stage_items.append(table(
+                ("Check Dimension", "Disposition", "Assessment", "Receipt SHA-256"),
+                check_rows,
+                limits,
+                widths=(0.20, 0.16, 0.48, 0.16),
+                mono=(True, True, False, True),
+            ))
+        if row.get("notice") and r_idx == len(dossier["remediation"]) - 1:
+            stage_items.append(Para(row["notice"], muted=True))
+        blocks.append(Box(BoxKind.PROVENANCE, f"Remediation stage: {row['stage']}", items=tuple(stage_items)))
+
     if not dossier["remediation"]:
         blocks.append(Box(BoxKind.GAP, "No accepted remediation attachment", items=(
-            Para("No plan or validation was available. No remediation is claimed."),)))
-    blocks.append(Heading(1, "Chain context and limitations", "chains"))
+            Para("No plan or validation was available. No remediation is claimed."),
+        )))
+
+    blocks.append(_next_sec("Attack Chains, Limitations, and Provenance", "provenance"))
     for row in dossier["chains"]:
-        blocks.append(Box(BoxKind.EVIDENCE, row["objective"], items=(
+        blocks.append(Box(BoxKind.EVIDENCE, f"Attack chain: {row['objective']}", items=(
             Fields((field("Chain", row["chain_id"], limits, mono=True), field("Status", row["status"], limits))),
-            bullets(row["qualifications"], limits))))
+            bullets(row["qualifications"], limits, chars=limits.text_chars),
+        )))
+    gap_items: list[Any] = []
     if not dossier["chains"]:
-        blocks.append(Box(BoxKind.GAP, "No accepted chain context", items=(
-            Para("Component findings alone do not prove a connected attack chain."),)))
-    blocks.append(Box(BoxKind.GAP, "Coverage and omissions", items=(
-        bullets(dossier["gaps"] or ["No additional dossier gaps recorded; this is not a clean-target assertion."], limits),
-        bullets([f"{cut['field']}: {cut['omitted']} more {cut['unit']}, sha256 {cut['sha256']}"
-                 for cut in dossier["truncations"]], limits))))
-    blocks.append(Heading(1, "Resolving provenance", "provenance"))
-    rows = []
+        gap_items.append(Para("Attack chains: none recorded; component findings alone do not establish a connected chain.", muted=True))
+    gap_items.append(bullets(
+        dossier["gaps"] or ["No additional dossier gaps recorded; this is not a clean-target assertion."],
+        limits,
+        chars=limits.text_chars,
+    ))
+    if dossier["truncations"]:
+        gap_items.append(bullets(
+            [f"Bounded truncation ({cut['field']}): {cut['omitted']} more {cut['unit']}, sha256 {cut['sha256']}"
+             for cut in dossier["truncations"]],
+            limits,
+            chars=limits.text_chars,
+        ))
+    blocks.append(Box(BoxKind.GAP, "Coverage and omissions", items=tuple(gap_items)))
+
+    prov_rows = []
     for key, value in dossier["provenance"].items():
         if isinstance(value, Mapping):
-            rows.append((key.replace("_", " "), value.get("path", ""), value.get("sha256", "")))
+            prov_rows.append((key.replace("_", " "), value.get("path", ""), value.get("sha256", "")))
         elif value is not None:
-            rows.append((key.replace("_", " "), "", value))
-    for offset in range(0, len(rows), 4):
+            prov_rows.append((key.replace("_", " "), "-", value))
+    if prov_rows:
         blocks.append(Box(BoxKind.PROVENANCE, "Accepted artifact bindings", items=(
-            table(("Artifact", "Run-relative path", "SHA-256"), rows[offset:offset + 4], limits,
-                  widths=(.22, .40, .34), mono=(False, True, True)),)))
-    return Document(title="Finding dossier" if dossier["kind"] == "confirmed_finding" else "Proof-of-concept dossier",
-                    run_id=dossier["run_id"], subtitle=dossier["title"],
-                    status_badge=dossier["state"].upper(), status_tone=dossier["state"],
-                    source_date_epoch=source_date_epoch,
-                    ledger_head=dossier["provenance"].get("ledger_head_sha256", ""),
-                    blocks=tuple(blocks), named_gaps=tuple(dossier["gaps"]), renderer=RENDERER)
+            table(
+                ("Artifact", "Run-Relative Path", "SHA-256"),
+                prov_rows,
+                limits,
+                widths=(0.22, 0.42, 0.32),
+                mono=(False, True, True),
+            ),
+        )))
+
+    return Document(
+        title="Finding dossier" if dossier["kind"] == "confirmed_finding" else "Proof-of-concept dossier",
+        run_id=dossier["run_id"],
+        subtitle=dossier["title"],
+        status_badge=dossier["state"].upper(),
+        status_tone=dossier["state"],
+        source_date_epoch=source_date_epoch,
+        ledger_head=dossier["provenance"].get("ledger_head_sha256", ""),
+        blocks=tuple(blocks),
+        named_gaps=tuple(dossier["gaps"]),
+        renderer=RENDERER,
+    )

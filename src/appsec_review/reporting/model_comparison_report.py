@@ -1878,7 +1878,7 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
     lines = [
         f"# Model-vs-Model Comparison Report — `{tid}`",
         "",
-        "## 1. Executive Telemetry & Speed Takeaways",
+        "## 1. Telemetry and Latency Summary",
         "",
         f"- **Target ID:** `{tid}` (`{ident.get('repository') or 'n/a'}`)",
         f"- **Latest Run ID:** `{curr_run}`",
