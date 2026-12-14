@@ -76,7 +76,7 @@ LATEST_MD_NAME = "latest-run-over-run.md"
 
 _ACCEPTED_TERMINAL_STATUSES = frozenset({"succeeded", "completed_with_gaps", "skipped_not_applicable"})
 _VALID_SEVERITIES = frozenset({"low", "medium", "high", "critical"})
-_MAX_JSON_BYTES = 16_777_216
+_MAX_JSON_BYTES = 134_217_728
 
 
 def _read_bounded_json(path: Path) -> Any | None:

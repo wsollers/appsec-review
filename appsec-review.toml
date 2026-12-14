@@ -4074,7 +4074,7 @@ enabled = true
 render_pdf = true
 max_packages = 100000
 max_dossiers = 200000
-max_artifact_bytes = 16777216
+max_artifact_bytes = 134217728
 max_source_excerpts = 4
 max_evidence_rows = 24
 max_text_chars = 1800
@@ -4115,7 +4115,7 @@ markdown_gap_ids = 16
 render_pdf = true
 image_tag = "appsec-review/tool-report-latex:1.0.0"
 render_timeout_seconds = 600
-max_pdf_bytes = 16777216
+max_pdf_bytes = 67108864
 
 [jobs.job_final_report_publication.steps.load]
 workers = 1
@@ -4147,7 +4147,7 @@ max_cfg_nodes = 14
 render_pdf = true
 image_tag = "appsec-review/tool-report-latex:1.0.0"
 render_timeout_seconds = 600
-max_pdf_bytes = 33554432
+max_pdf_bytes = 67108864
 
 [jobs.job_detailed_finding_report.steps.load]
 workers = 1

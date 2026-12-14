@@ -596,3 +596,21 @@ def test_job_create_publish_and_verify_publication_edges(tmp_path: Path, monkeyp
     bad_model["items"][0]["dossier_id"] = "dossier-" + "0" * 64
     with pytest.raises(IntegrityError, match="receipt/model disagrees"):
         dossier_job.verify_publication(env.root, bad_model)
+
+
+def test_dossier_settings_supports_large_projection_artifacts() -> None:
+    from appsec_review.config import load_config
+
+    cfg = load_config(ROOT / "appsec-review.toml")
+    parsed = DossierPublicationSettings.from_mapping(cfg.job(JOB_ID).settings)
+    assert parsed.max_artifact_bytes == 134_217_728
+    upper = DossierPublicationSettings.from_mapping({
+        **cfg.job(JOB_ID).settings,
+        "max_artifact_bytes": 268_435_456,
+    })
+    assert upper.max_artifact_bytes == 268_435_456
+    with pytest.raises(ValueError, match="max_artifact_bytes"):
+        DossierPublicationSettings.from_mapping({
+            **cfg.job(JOB_ID).settings,
+            "max_artifact_bytes": 268_435_457,
+        })
