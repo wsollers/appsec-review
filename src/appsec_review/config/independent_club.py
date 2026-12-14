@@ -196,7 +196,7 @@ def _parse_model(name: str, raw: Mapping[str, Any], default: IndependentClubMode
         max_turns=_int(table.get("max_turns", default.max_turns if default else None),
                        f"{field}.max_turns", 1, 64),
         timeout_seconds=_int(table.get("timeout_seconds", default.timeout_seconds if default else None),
-                             f"{field}.timeout_seconds", 1, 900),
+                             f"{field}.timeout_seconds", 1, 3600),
         thinking_min_output_tokens=_int(
             table.get("thinking_min_output_tokens", default.thinking_min_output_tokens if default else 4096),
             f"{field}.thinking_min_output_tokens", 0, 262_144),
@@ -236,7 +236,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         deadlines["worker_assignment_timeout_seconds"],
         f"{_PREFIX}.deadlines.worker_assignment_timeout_seconds",
         10,
-        900,
+        3600,
     )
     if worker_timeout > club_deadline:
         raise ValueError("worker_assignment_timeout_seconds cannot exceed club_deadline_seconds")

@@ -33,6 +33,11 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     ClubSchemaSet,
     _build_area_view,
     _infer_stack_profile,
+    build_inline_module_excerpts,
+    lookup_sast_blind_caller_entities,
+    lookup_sast_blind_entity_meta,
+    model_facing_area_entities,
+    relabel_for_model,
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
@@ -99,6 +104,72 @@ from appsec_review.storage.shared import current as current_shared_owner, publis
 from .schemas import SchemaSet
 
 INDEPENDENT_CLUB_VERIFICATION_SCHEMA = "appsec-review/independent-club-verification/1"
+
+_VERIFIER_CONSTRUCT_KINDS: frozenset[str] = frozenset({
+    "symbol",
+    "source_span",
+    "ast_node",
+    "ir_entity",
+    "sink_site",
+    "call_site",
+    "entry_point",
+    "dataflow_path",
+    "guard_fact",
+    "range_fact",
+    "build_action",
+    "compile_unit",
+    "executable",
+    "library",
+    "object_file",
+    "build_artifact",
+    "binary_function",
+    "binary_call_site",
+})
+
+_NUMERIC_GUARD_PREDICATES: frozenset[SecurityPredicate] = frozenset({
+    SecurityPredicate.MEMORY_CORRUPTION,
+    SecurityPredicate.OUT_OF_BOUNDS_READ,
+    SecurityPredicate.INTEGER_ERROR,
+})
+
+
+def _qualify_sast_blind_verifier_relation(
+    rel: EvidenceRelation,
+    claim: Claim,
+    requested_kind: RelationKind,
+) -> EvidenceRelation:
+    """Apply SAST-blind independent_verifier construct admissibility while preserving numeric-reasoning-guardrail/1."""
+    from dataclasses import replace as _dc_replace
+    from appsec_review.review.models import Admissibility
+    from appsec_review.review.numeric_reasoning import is_numeric_weakness
+
+    if not rel.complete or rel.entity_kind not in _VERIFIER_CONSTRUCT_KINDS:
+        return rel
+    if rel.admissibility in {Admissibility.DIRECT, Admissibility.DIRECT_FOR_MAPPED_PREDICATE}:
+        if requested_kind is RelationKind.CONTRADICTS and rel.kind is RelationKind.QUALIFIES and rel.entity_kind not in {"guard_fact", "range_fact"}:
+            return _dc_replace(rel, kind=RelationKind.CONTRADICTS, reason=None)
+        return rel
+
+    # Symmetric falsification: blind verifier citing a concrete construct that contradicts the claim
+    if requested_kind is RelationKind.CONTRADICTS:
+        if rel.entity_kind in {"guard_fact", "range_fact"} and rel.kind is RelationKind.QUALIFIES:
+            return rel
+        return _dc_replace(
+            rel,
+            kind=RelationKind.CONTRADICTS,
+            admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE,
+            reason=None,
+        )
+
+    # Affirmative construct verification: strictly preserve numeric-reasoning-guardrail/1 on numeric guards!
+    if requested_kind is RelationKind.SUPPORTS and rel.kind is RelationKind.SUPPORTS:
+        is_num = is_numeric_weakness(claim.weakness_cwe) or claim.security_predicate in _NUMERIC_GUARD_PREDICATES
+        if rel.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and is_num:
+            return rel
+        return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
+
+    return rel
+
 VERIFIER_TASK = "blind_verifier"
 VERIFIER_OUTPUT_SCHEMA = "appsec-review/verifier-compact/1"
 BRIDGE_VALIDATOR_VERSION = "independent-club-verifier-bridge/1"
@@ -380,12 +451,15 @@ def verify_independent_club_propositions(
             for e in area_entry.get("entity_ids", ())
             if LOGICAL_ID_RE.fullmatch(str(e)) and not str(e).startswith(TOOL_OBSERVATION_PREFIX)
         )
+        caller_ids, caller_edges = lookup_sast_blind_caller_entities(blind_raw_core, prop.affected_entities)
         granted_entities = tuple(sorted({
             *prop.affected_entities,
             *prop.admitted_evidence_ids,
             *area_entities,
+            *caller_ids,
         }))
-        slice_view, labelled_entities = _build_area_view(granted_entities, area_paths)
+        v_meta = lookup_sast_blind_entity_meta(blind_raw_core, granted_entities)
+        slice_view, labelled_entities = _build_area_view(granted_entities, area_paths, entity_meta=v_meta)
         label_by_entity = {entry["entity_id"]: entry["label"] for entry in labelled_entities}
 
         # Build the model-facing verifier input strictly from clean_view (verifier_view()) + cell labels!
@@ -408,17 +482,20 @@ def verify_independent_club_propositions(
                 "preconditions": [],
             },
             "affected": [
-                {"label": label_by_entity.get(eid, eid), "entity_id": eid}
+                {"label": label_by_entity.get(eid, eid)}
                 for eid in clean_view["affected_entities"]
             ],
         }
+        ver_excerpts = build_inline_module_excerpts(blind_raw_core, labelled_entities)
         task_input = {
-            "claim": blinded_claim_input,
-            "area_entities": labelled_entities,
+            "claim": relabel_for_model(blinded_claim_input, label_by_entity),
+            "area_entities": model_facing_area_entities(labelled_entities),
             "locator_paths": list(area_paths[:64]),
+            **({"caller_call_paths": relabel_for_model(caller_edges, label_by_entity)} if caller_edges else {}),
+            **({"module_source_excerpts": ver_excerpts} if ver_excerpts else {}),
         }
 
-        pkg_id = f"irc-verify:{prop.proposition_id}"
+        pkg_id = f"independent_club:{prop.proposition_id}"
         pkg_sha = sha256_hex(clean_view)
         admitted_indexes = tuple(
             idx for idx in DISSECTION_INDEXES
@@ -628,7 +705,7 @@ def verify_independent_club_propositions(
                     if isinstance(resolved, Gap):
                         rel_gaps.append(resolved)
                     else:
-                        relations.append(resolved)
+                        relations.append(_qualify_sast_blind_verifier_relation(resolved, claim, r_kind))
 
             all_markers = sorted({*prop.forbidden_markers, *(act.actor_id for act in origin_actors)})
             markers_sha = sha256_hex(all_markers)
@@ -725,6 +802,20 @@ def verify_independent_club_propositions(
             "deciding_row": adj.deciding_row.value,
             "policy_sha256": adj.policy_sha256,
             "counted_relation_ids": list(adj.counted_relation_ids),
+            "resolved_relations": [
+                {
+                    "relation_id": r.relation_id,
+                    "claim_id": r.claim_id,
+                    "predicate": r.predicate.value,
+                    "kind": r.kind.value,
+                    "entity_id": r.entity_id,
+                    "entity_kind": r.entity_kind,
+                    "admissibility": r.admissibility.value,
+                    "complete": r.complete,
+                    "locator": r.locator,
+                }
+                for r in relations
+            ],
             "predicates": [
                 {
                     "predicate": ps.predicate.value,

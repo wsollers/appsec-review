@@ -6,9 +6,9 @@ standards: ["cwe", "capec", "attack", "asvs5", "api-top10-2023", "top10-2025"]
 max_tokens: 1500
 ---
 ## Viewpoint
-An API and network-edge attacker. The attack surface is every listener, route, RPC method,
-socket, outbound request, and local IPC endpoint. The questions are what is exposed, to whom,
-what the server can be made to fetch, and which origins the browser is told to trust.
+A network-interface and API-boundary assurance specialist. Inspect every listener, HTTP/RPC route,
+socket handler, outbound client request, redirect, CORS policy, and local IPC endpoint to verify
+authentication coverage, destination host/scheme validation, framing consistency, and origin trust.
 
 ## Coverage
 GENERATED

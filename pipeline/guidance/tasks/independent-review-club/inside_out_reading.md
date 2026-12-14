@@ -1,26 +1,24 @@
 ---
 id: inside_out_reading
-version: 1
+version: 7
 roles: ["club_inside_out_reviewer"]
 requests_tools: ["coverage", "find", "list_codeql_databases", "query_artifacts", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_codeql_neighborhood", "query_cpg_slice", "query_debug_symbols", "query_engineering_signals", "query_guard_dominators", "query_sanitizer_readiness", "query_syntax", "read_excerpt", "resolve_evidence", "search", "trace"]
-max_tokens: 600
+max_tokens: 580
 ---
 ## Question
-Perform the sealed initial inside-out reading for the assigned component area and
-`inside_out_question` in the task input. Start strictly from accepted implementation and dissection
-evidence: source and AST (`find`, `search`, `read_excerpt`, `query_syntax`), CFG and guard
-dominance (`query_cfg_function`, `query_guard_dominators`), CPG/SVF slices and call paths
-(`query_cpg_slice`, `query_call_paths`, `trace`), CodeQL structural graph facts
-(`list_codeql_databases`, `query_code_graph`, `query_codeql_neighborhood`), symbols and debug info
-(`query_debug_symbols`), build/link/sanitizer receipts (`query_build_security`,
-`query_sanitizer_readiness`, `coverage`, `query_engineering_signals`), and compiled IR or
-decompiled binary artifacts (`query_artifacts`, `resolve_evidence`). Nearby checks, sibling
-handlers, or unlinked source files never prove enforcement for the target operation.
+Read `module_source_excerpts`, `module_dfd_threat_boundaries`, and `asvs_mitre_crosswalk` directly for `inside_out_question` and write a brief, direct
+function-by-function note (1-2 sentences per security-relevant function; skip trivial helpers and do
+not exhaustively cross-match every `area_entities` row; call `query_code_graph`,
+`query_guard_dominators`, `query_cfg_function`, `query_cpg_slice`, `query_call_paths`,
+`query_syntax`, `trace`, `list_codeql_databases`, `query_codeql_neighborhood`,
+`query_debug_symbols`, `query_build_security`, `query_sanitizer_readiness`, `query_artifacts`,
+`query_engineering_signals`, `coverage`, `find`, `search`, `read_excerpt`, or `resolve_evidence`
+only if needed). Note each function's inputs, sensitive operations, and presence or absence of
+conditional checks/locks (citing matching `guard_fact` or `range_fact` labels via
+`query_code_graph` for numeric checks).
 
 ## Expected result
-Emit one sealed `appsec-review/club-reviewer-observation/1` object with `direction` set to
-`"inside_out"`, a concrete behavioral `prediction`, `observation_summary`, cell-local `citations`,
-`strongest_counterevidence`, `counterevidence_citations`, and `uncertainty_and_limits` recording
-revision, target-triple, compile-flag, indirect-call, or binary-reconstruction limits. When a
-deciding cross-component flow or build/link binding lies outside the slice, set `missing_fact` and
-`missing_supplier` to the exact required artifact and producer; otherwise set both to `null`.
+Emit one compact `appsec-review/club-reviewer-observation/1` object (`direction`: `"inside_out"`,
+`prediction` under 500 chars, `observation_summary` under 1800 chars, citing up to 16 directly
+relevant labels from `area_entities`), `strongest_counterevidence`, `counterevidence_citations`, and
+`uncertainty_and_limits`, with `missing_fact` and `missing_supplier` set to `null`.

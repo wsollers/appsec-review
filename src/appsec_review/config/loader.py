@@ -822,7 +822,7 @@ PROFILE_ENVIRONMENT = "APPSEC_REVIEW_PROFILE"
 PROFILE_LAYER = "runtime_profile"
 DEFAULT_PROFILE = "dev"
 PROFILES: tuple[str, ...] = ("dev", "prod", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
-                            "copilot-prod-astra-6.2", "copilot-prod-opus-5.5",
+                            "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid",
                             "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 PROFILE_DIRECTORY = "profiles"
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -1137,8 +1137,14 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
         for name, values in settings.get("models", {}).items():
             models = base_table((*review, "models"))
             models.setdefault(name, {}).update(values)
+        from appsec_review.review.models import Role as _ReviewRole
+        _valid_review_roles = {r.value for r in _ReviewRole}
         for name, values in settings.get("roles", {}).items():
-            base_table((*review, "roles", name)).update(values)
+            roles_root = base_table((*review, "roles"))
+            if name not in roles_root and name in _valid_review_roles:
+                roles_root[name] = {"workers": 4, **values}
+            else:
+                base_table((*review, "roles", name)).update(values)
         if "budgets" in settings:
             base_table((*review, "budgets")).update(settings["budgets"])
 

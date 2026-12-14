@@ -1,20 +1,31 @@
 ---
 id: blind_verifier
-version: 2
+version: 4
 roles: ["independent_verifier"]
-requests_tools: ["find", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "read_excerpt", "resolve_evidence", "trace"]
-max_tokens: 450
+requests_tools: ["find", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "resolve_evidence", "trace"]
+max_tokens: 650
 ---
 ## Question
-For the neutral structured hypothesis and affected constructs in the task input, reconstruct the
-bounded condition from its security predicate and preconditions, then independently test both:
-(1) concrete `source -> transform -> sink` reachability and attacker control across CPG/CFG and
-source lines (verifying both caller and callee lines on `syntactic_fallback` edges rather than
-rejecting an indirect hop by default), and (2) whether any cited guard dominates every incoming
-CFG path on the tainted value itself. Start from the affected constructs, never from prior claims.
+For the neutral hypothesis and `affected` constructs in the task input, independently verify every
+required predicate against `module_source_excerpts` (when supplied) and `area_entities` (using
+`find`, `query_call_paths`, `query_cfg_function`, `query_code_graph`, `query_cpg_slice`,
+`query_guard_dominators`, `query_syntax`, `read_excerpt`, `resolve_evidence`, or `trace` if not
+already inline):
+1. Cite specific construct and graph-fact labels from `area_entities` (never bare `source_file`
+   labels alone): `sink_site` or `symbol` for `affected_construct`; `entry_point`, `dataflow_path`,
+   or entry `symbol` for `attacker_input_control`; `dataflow_path` or call-chain `symbol` for
+   `source_to_sink_reachability`; `guard_fact` or `range_fact` (`query_code_graph`) for numeric
+   `missing_or_ineffective_guard` (or the unguarded handler `symbol` for non-numeric authn, authz,
+   crypto, path, command, or race predicates); `build_action` or manifest construct for
+   `configuration_enables`.
+2. Check carefully for mitigations and fixed-code patterns: dominating check backed by a
+   `guard_fact` or `range_fact` (`query_code_graph`), safe bounded formatting (`snprintf`),
+   constant format/command strings, parameterized queries, `realpath` + canonical prefix checks,
+   constant-time MAC comparison, caller-ownership enforcement, or dominating mutex locks. If an
+   effective control holds on the path, answer `contradicts` citing that construct—never affirm
+   `supports` on a mitigated function.
 
 ## Expected result
-One stance per predicate in the role's compact result schema, citing cell-local labels (preferring
-`codeql_semantic` and `hybrid_fused` graph facts plus verified source lines). Answer `contradicts`
-only with direct disproving evidence such as a dominating guard or broken path; where an indirect
-hop remains unproven rather than disproven, leave it `unresolved` and emit a focused evidence request.
+One concise stance per required predicate in `appsec-review/verifier-compact/1` citing construct and
+graph-fact cell labels (`supports` when verified unmitigated and reachable, `contradicts` when a
+dominating check, safe API, or broken path disproves the claim, or `unresolved` when unprovable).

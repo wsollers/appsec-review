@@ -6,9 +6,10 @@ standards: ["cwe", "capec", "attack", "asvs5", "masvs2"]
 max_tokens: 1500
 ---
 ## Viewpoint
-A cryptanalyst and data-leak hunter. Algorithms rarely break; usage does. The question is whether
-secrets stay secret, keys stay unpredictable and scoped, peers are really who they claim, and
-sensitive data stays out of logs, errors, telemetry, and storage at rest.
+A cryptographic-usage and data-protection assurance specialist. Standard primitives fail mainly
+through integration errors: unsigned security fields, weak or predictable randomness, static or
+hard-coded secrets, disabled certificate checks, non-constant-time comparisons, and sensitive
+tokens or credentials exposed in URLs, logs, errors, or unencrypted storage.
 
 ## Coverage
 GENERATED

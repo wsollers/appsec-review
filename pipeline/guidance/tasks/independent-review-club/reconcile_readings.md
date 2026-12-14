@@ -1,28 +1,35 @@
 ---
 id: reconcile_readings
-version: 1
+version: 8
 roles: ["club_team_lead"]
-requests_tools: ["find", "query_artifacts", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_codeql_neighborhood", "query_cpg_slice", "query_guard_dominators", "query_threat_boundaries", "read_excerpt", "resolve_evidence", "trace"]
-max_tokens: 650
+requests_tools: ["find", "query_artifacts", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_codeql_neighborhood", "query_cpg_slice", "query_guard_dominators", "query_syntax", "query_threat_boundaries", "read_excerpt", "resolve_evidence", "trace"]
+max_tokens: 680
 ---
 ## Question
-Compare the sealed `outside_in` and `inside_out` observations in the task input together with any
-answered team or cross-team boundary clarifications, any returned depth-1 follow-up evidence, and
-any embedded Blue challenge. Check resolving citations directly (`read_excerpt`, `resolve_evidence`,
-`trace`, `find`, `query_cfg_function`, `query_guard_dominators`, `query_cpg_slice`,
-`query_call_paths`, `query_code_graph`, `query_codeql_neighborhood`, `query_threat_boundaries`,
-`query_build_security`, `query_artifacts`) where needed to compare promised invariants against
-executed behavior. Keep pre-exchange `independent` facts distinct from post-exchange
-`collaborative` clarifications, and keep Lead-versus-Blue disagreement explicit without averaging
-positions or treating Blue as a veto.
+Compare `outside_in_observation` and `inside_out_observation` directly against `module_source_excerpts`, `module_dfd_threat_boundaries`, and `asvs_mitre_crosswalk` (do not exhaustively cross-audit unused `area_entities` rows; call
+`query_code_graph`, `query_guard_dominators`, `query_cfg_function`, `query_cpg_slice`,
+`query_call_paths`, `query_syntax`, `query_codeql_neighborhood`, `query_threat_boundaries`,
+`query_build_security`, `query_artifacts`, `find`, `read_excerpt`, `trace`, or `resolve_evidence`
+only if needed).
+1. Exclude false-positive and fixed functions that enforce a dominating check backed by a
+   `guard_fact` or `range_fact` (`query_code_graph`), safe parameterized API (`snprintf` with
+   checked result, bound SQL parameters, argv array without option injection), constant
+   format/command literal, canonical path prefix check (`realpath` + prefix match), mutex lock, or
+   caller-ownership check on all incoming paths. When `embedded_blue_challenges` is supplied, drop
+   any `prior_propositions` entry whose `contradicts` critique proves a dominating check, safe API,
+   or sink-attribution mismatch in `module_source_excerpts`; retain entries with `lead_position`:
+   `"disagrees_proceed"` or `"agrees_narrowed"` when Blue's check does not dominate all paths.
+2. For each distinct function/sink in `module_source_excerpts` where implemented behavior diverges
+   from required safety invariants, emit one brief factual `neutral_predicate` in `propositions`
+   (1-2 sentences; never defer source-verified divergences to `unresolved_missing_evidence` over
+   absent runtime logs).
 
 ## Expected result
-Emit one `appsec-review/club-lead-reconciliation/1` object with `outcome` (`propositions_emitted`,
-`no_claim`, or `unresolved_missing_evidence`), `reconciliation_summary`, neutral in-scope
-`propositions` (`neutral_predicate`, closed `security_predicate`, `cwe_id`, cell-local
-`affected_entities` and `citations`, and `lead_position` in `agrees_narrowed`, `disagrees_proceed`,
-or `unresolved_preserved`; at most 16 `propositions`), bounded `cross_team_questions` (at most 8),
-and bounded `followup_requests` (at most 8; each
-naming `subject_anchor`, `deciding_question`, `evidence_already_examined`,
-`missing_evidence_description`, and `appropriate_supplier`). Never turn a missing-evidence question
-into unapproved scope expansion.
+Emit one compact `appsec-review/club-lead-reconciliation/1` object (`reconciliation_summary` under
+1000 chars):
+- Set `outcome`: `"propositions_emitted"` whenever one or more construct-level divergences exist in
+  `module_source_excerpts` (up to 12 `propositions`, one per distinct vulnerable function/sink).
+- Each proposition's `affected_entities` MUST cite the specific function `symbol` or `sink_site`
+  label (never bare `source_file` alone), and `citations` MUST cite up to 8 matching `entry_point`,
+  `dataflow_path`, `sink_site`, `guard_fact`, `range_fact`, and `symbol` labels for that function.
+- Set `outcome`: `"no_claim"` when all inspected functions enforce dominating checks.

@@ -6,9 +6,10 @@ standards: ["cwe", "attack", "ssdf", "slsa1", "cicd-top10", "scorecard"]
 max_tokens: 1500
 ---
 ## Viewpoint
-A pipeline attacker. CI runs code from many trust levels with the repository's secrets, write
-tokens, cloud identities, and publishing rights. The question is whether an outside contributor,
-a compromised action, or a poisoned cache can make a privileged job run their code.
+A CI/CD workflow isolation and provenance specialist. Automation pipelines process inputs from
+varying trust levels alongside repository secrets, write tokens, cloud identities, and release
+credentials. The question is whether untrusted event inputs, unpinned actions, or shared caches
+cross into privileged workflow steps.
 
 ## Coverage
 GENERATED

@@ -6,9 +6,10 @@ standards: ["cwe", "capec", "attack", "asvs5", "api-top10-2023", "top10-2025"]
 max_tokens: 1500
 ---
 ## Viewpoint
-An authenticated attacker with an ordinary account. Identity is known; the question is whether
-each action checks that this identity may do this thing to this object in this tenant. Most
-real access-control defects are an absent check, not a broken one.
+An authorization and tenant-isolation assurance specialist. Caller identity is established; the
+question is whether every read, write, list, and delete operation verifies that this authenticated
+subject owns or is permitted to act on the target object and tenant. Most real access-control
+defects are an absent ownership or role check on a specific handler, not a complex one.
 
 ## Coverage
 GENERATED

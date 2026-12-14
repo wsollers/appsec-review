@@ -1,0 +1,234 @@
+# Production hybrid model profile through the GitHub Copilot SDK transport.
+# Select with --profile copilot-prod-hybrid or APPSEC_REVIEW_PROFILE=copilot-prod-hybrid.
+#
+# Role specialization based on empirical model capability & safety-guardrail evaluation:
+# - gemini-4-carbon (high, standard <=200K context tier): affirmative vulnerability/control-gap discovery,
+#   inside-out code dissection, lead reconciliation, independent verification, PoC generation, and remediation writing.
+# - gpt-6.3-astra (high, standard <=256K context tier): fast non-discovery planning, build repair, post-build
+#   hardening checks, dependency curation, lead triage, outside-in specification reading, adversarial Blue
+#   falsification (cross-family OpenAI vs Google challenge), and remediation review.
+
+[jobs.job_target_analysis_plan.settings.model]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 900
+retries = 3
+
+[jobs.job_post_build_security_assessment.settings.model]
+enabled = true
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 900
+retries = 2
+
+[jobs.job_dependency_intelligence.settings.model]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 900
+retries = 2
+
+[jobs.job_owasp_control_assessment.settings]
+max_turns = 8
+
+[jobs.job_owasp_control_assessment.settings.model]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 128000
+timeout_seconds = 1200
+retries = 2
+
+[jobs.job_owasp_control_assessment.settings.models.reviewer]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 900
+retries = 2
+
+[jobs.job_project_build.settings.model]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 900
+retries = 2
+
+[jobs.job_inference_security_review.settings.lanes]
+exploration_enabled = true
+exploration_reserve = 20
+
+[jobs.job_inference_security_review.settings.teams]
+review_teams = 7
+
+[jobs.job_inference_security_review.settings.rounds]
+max_active_claims = 1000
+
+[jobs.job_inference_security_review.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 256000
+max_queries = 60
+max_turns = 16
+timeout_seconds = 1800
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.triage]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 0
+max_turns = 1
+timeout_seconds = 600
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.planner]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 256000
+max_queries = 0
+max_turns = 2
+timeout_seconds = 1200
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.blue]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 40
+max_turns = 8
+timeout_seconds = 900
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.verifier]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 256000
+max_queries = 40
+max_turns = 6
+timeout_seconds = 1800
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.strong]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 256000
+max_queries = 60
+max_turns = 16
+timeout_seconds = 2400
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.roles.blue_team_refuter]
+model_profile = "blue"
+
+[jobs.job_inference_security_review.settings.roles.independent_verifier]
+model_profile = "strong"
+
+[jobs.job_inference_security_review.settings.roles.adjudication_judge]
+model_profile = "strong"
+
+[jobs.job_inference_security_review.settings.budgets]
+budget_team_packages = "all"
+max_model_turns = 100000
+max_input_tokens = 10000000000
+max_output_tokens = 1000000000
+max_retrieval_queries = 400000
+timeout_seconds = 86400
+
+[jobs.job_poc_generation.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 256000
+max_queries = 8
+max_turns = 6
+timeout_seconds = 1200
+
+[jobs.job_remediation_planning.settings.writer]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 256000
+max_queries = 4
+max_turns = 6
+timeout_seconds = 1200
+
+[jobs.job_remediation_validation.settings.reviewer]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 0
+max_turns = 2
+timeout_seconds = 900
+
+[jobs.job_independent_review_club.settings]
+teams = 4
+
+[jobs.job_independent_review_club.settings.deadlines]
+club_deadline_seconds = 28800
+worker_assignment_timeout_seconds = 1800
+
+[jobs.job_independent_review_club.settings.budgets]
+page_size = 100
+
+[jobs.job_independent_review_club.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-carbon"
+reasoning = "high"
+max_input_tokens = 160000
+max_output_tokens = 128000
+max_queries = 40
+max_turns = 8
+timeout_seconds = 1800
+thinking_min_output_tokens = 4096
+
+[jobs.job_independent_review_club.settings.models.astra]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 40
+max_turns = 8
+timeout_seconds = 900
+thinking_min_output_tokens = 4096
+
+[jobs.job_independent_review_club.settings.roles.club_team_lead]
+model_profile = "default"
+
+[jobs.job_independent_review_club.settings.roles.club_inside_out_reviewer]
+model_profile = "default"
+
+[jobs.job_independent_review_club.settings.roles.club_outside_in_reviewer]
+model_profile = "astra"
+
+[jobs.job_independent_review_club.settings.roles.club_blue_challenger]
+model_profile = "astra"

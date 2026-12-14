@@ -1,23 +1,22 @@
 ---
 id: select_and_frame_area
-version: 1
+version: 5
 roles: ["club_team_lead"]
-requests_tools: ["coverage", "find", "query_code_graph", "query_dataset_inventory", "query_engineering_signals", "query_precomputed", "query_threat_boundaries", "read_excerpt", "search"]
-max_tokens: 550
+requests_tools: []
+max_tokens: 500
 ---
 ## Question
-From the neutral component board in the task input, select one available component area?including
-untagged first-party areas, which remain first-class review targets rather than safe exclusions?and
-frame discrete outside-in and inside-out investigation questions without preselecting a weakness.
-Inspect dataset availability (`query_dataset_inventory`, `coverage`), DFD boundary crossings
-(`query_threat_boundaries`), structural context (`query_code_graph`, `query_engineering_signals`,
-`query_precomputed`), and bounded source context (`find`, `search`, `read_excerpt`) only as needed
-to ground the framing.
+From `available_areas` in the task input, select one component area (treating untagged first-party
+areas as priority review subjects) and frame paired **specification-versus-implementation
+characterization questions** covering the files in `source_paths`:
+- `outside_in_question`: Ask what interface contracts, caller identity and ownership rules, signed
+  or protected fields, input/size/path formatting expectations, and configuration scope apply to the
+  files in `source_paths`.
+- `inside_out_question`: Ask how each function and script in `source_paths` processes parameters,
+  conditional checks, buffer/size arithmetic, external library/command/query/path calls, signed
+  fields, ownership predicates, and synchronization in the implementation.
 
 ## Expected result
-Emit one `appsec-review/club-lead-selection/1` object with `area_id`, an explicit
-`selection_reason` grounded in component ownership, boundary exposure, or untagged coverage need,
-`shared_boundaries_noted` naming adjacent areas or DFD boundaries that touch the component, a
-concrete `outside_in_question` testing promises/contracts/DFD expectations/test assertions, and a
-concrete `inside_out_question` testing actual implementation, control/dataflow structure, build
-bindings, and compiled or binary behavior.
+Emit one `appsec-review/club-lead-selection/1` object with `area_id`, concise `selection_reason`,
+`shared_boundaries_noted` (at most 8 items), `outside_in_question` (under 800 chars), and
+`inside_out_question` (under 800 chars).

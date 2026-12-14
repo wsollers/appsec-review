@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import contextlib
+import functools
 from dataclasses import dataclass, field
 import json
 import math
@@ -224,21 +225,450 @@ class _ClubAreaView:
         return None
 
 
+_FILE_OR_INDIRECT_CONSTRUCT_KINDS: frozenset[str] = frozenset({
+    "source_file",
+    "component",
+    "project",
+    "document_record",
+    "precomputed_fact",
+    "tag_assignment",
+    "history_signal",
+    "change_context_signal",
+    "hotspot",
+    "change",
+    "flow_summary",
+})
+
+_CONSTRUCT_ANCHOR_KINDS: frozenset[str] = frozenset({
+    "symbol",
+    "source_span",
+    "ast_node",
+    "sink_site",
+    "call_site",
+    "ir_entity",
+    "build_action",
+    "compile_unit",
+    "executable",
+    "library",
+    "object_file",
+    "build_artifact",
+    "package",
+    "archive_member",
+    "evidence_artifact",
+    "binary_function",
+    "binary_call_site",
+})
+
+
+def _extract_meta_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+    if isinstance(loc.get("path"), str) and loc["path"]:
+        meta["path"] = str(loc["path"])
+    if isinstance(loc.get("start_line"), int):
+        s_ln = int(loc["start_line"])
+        e_ln = int(loc.get("end_line") or s_ln)
+        meta["lines"] = f"{s_ln}-{e_ln}"
+    nm = row.get("name")
+    if isinstance(nm, str) and nm.strip() and not nm.startswith(TOOL_OBSERVATION_PREFIX):
+        meta["name"] = nm.strip()[:96]
+    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+    adm = payload.get("admissibility") if isinstance(payload.get("admissibility"), Mapping) else {}
+    if "direct_eligible" in adm:
+        meta["direct_eligible"] = bool(adm.get("direct_eligible"))
+    res = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
+    for gkey in ("sink_class", "source_class", "guard_state"):
+        if isinstance(res.get(gkey), str) and res[gkey]:
+            meta[gkey] = str(res[gkey])[:48]
+    return meta
+
+
+def lookup_sast_blind_entity_meta(
+    raw_core: Any,
+    entity_ids: Iterable[str],
+    cache: dict[str, dict[str, Any]] | None = None,
+    lock: threading.RLock | threading.Lock | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Resolve concise SAST-blind path/line/symbol/graph metadata via ONE batched SQLite lookup."""
+    if raw_core is None:
+        return {}
+    valid_ids = tuple(dict.fromkeys(
+        eid for eid in entity_ids
+        if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+    ))
+    if not valid_ids:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    uncached: list[str] = []
+    if cache is not None:
+        if lock is not None:
+            with lock:
+                for eid in valid_ids:
+                    if eid in cache:
+                        out[eid] = cache[eid]
+                    else:
+                        uncached.append(eid)
+        else:
+            for eid in valid_ids:
+                if eid in cache:
+                    out[eid] = cache[eid]
+                else:
+                    uncached.append(eid)
+    else:
+        uncached = list(valid_ids)
+
+    if uncached:
+        blind = bind_cell_core(raw_core, scanner_blind=True)
+        fetched: dict[str, dict[str, Any]] = {}
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_label_meta_batch", if_unset=True):
+                batch_resp = blind.resolve_identities(uncached)
+            for eid in uncached:
+                env = batch_resp.get(eid) if isinstance(batch_resp, Mapping) else None
+                rows = env.get("results", ()) if isinstance(env, Mapping) else ()
+                fetched[eid] = _extract_meta_from_row(rows[0]) if rows and isinstance(rows[0], Mapping) else {}
+        for eid in uncached:
+            m = fetched.get(eid, {})
+            out[eid] = m
+        if cache is not None:
+            if lock is not None:
+                with lock:
+                    cache.update({eid: out[eid] for eid in uncached})
+            else:
+                cache.update({eid: out[eid] for eid in uncached})
+    return out
+
+
+def build_inline_module_excerpts(
+    raw_core: Any,
+    labelled_entities: Sequence[Mapping[str, Any]],
+    *,
+    max_file_chars: int = 12_000,
+    max_total_chars: int = 42_000,
+) -> list[dict[str, Any]]:
+    """Read bounded SAST-blind inline source excerpts for source_file labels in the module slice."""
+    if raw_core is None:
+        return []
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    excerpts: list[dict[str, Any]] = []
+    total_chars = 0
+    for ent in labelled_entities:
+        if ent.get("kind") != "source_file":
+            continue
+        eid = str(ent.get("entity_id") or "")
+        if not eid or eid.startswith(TOOL_OBSERVATION_PREFIX):
+            continue
+        if total_chars >= max_total_chars:
+            break
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_excerpt", if_unset=True):
+                resp = blind.read_excerpt(identity=eid, context_lines=0)
+            rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
+            if rows and isinstance(rows[0], Mapping):
+                raw_ex = str(rows[0].get("excerpt") or "")
+                if raw_ex:
+                    budget = min(max_file_chars, max_total_chars - total_chars)
+                    clipped = raw_ex[:budget]
+                    total_chars += len(clipped)
+                    excerpts.append({
+                        "label": str(ent["label"]),
+                        "path": ent.get("path"),
+                        "truncated": len(raw_ex) > len(clipped) or bool(rows[0].get("excerpt_truncated")),
+                        "excerpt": clipped,
+                    })
+    return excerpts
+
+
+
+
+
+
+def select_club_specialist_persona(area: ComponentBoardItem, team_index: int = 0) -> str:
+    """Deterministically select the SAST-blind specialist persona best matched to the module slice."""
+    path_text = " ".join((area.name.lower(), *(p.lower() for p in area.source_paths)))
+    tag_text = " ".join(t.lower() for t in area.behavior_tags)
+    path_rules: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("k8s/", "kubernetes", "terraform/", "ingress", "deploy/", "nginx"), "cloud_container_deployment"),
+        ((".github/", ".gitlab", "jenkins", "ci/"), "ci_cd_pipeline"),
+        (("archive", "tar", "zip", "bundle", "save_crash", "filesystem"), "filesystem_resources"),
+        (("auth", "login", "token", "jwt", "oidc", "oauth", "ticket", "session", "identity"), "authentication_session"),
+        (("crypto", "cipher", "tls", "ssl", "hmac", "digest"), "cryptography_data_protection"),
+        (("economy", "acl", "permission", "tenant", "collection"), "authorization_access_control"),
+        (("catalog.py", "sql", "shell", "run.sh", "worker", "exec"), "injection_interpreters"),
+        (("codec", "protocol", "xml", "json", "media", "parse", "serialize"), "parsing_deserialization"),
+        (("api.", "http", "udp", "request", "service.py", "matchmaking", "game_services", "camera.js"), "network_api_surface"),
+        (("dockerfile", "compose.yaml"), "cloud_container_deployment"),
+        (("cmakelists", "cargo.toml", "package.json", "pyproject.toml"), "build_supply_chain"),
+    )
+    matched = [persona for kws, persona in path_rules if any(kw in path_text for kw in kws)]
+    if not matched and tag_text:
+        tag_rules: tuple[tuple[tuple[str, ...], str], ...] = (
+            (("auth", "session", "credential"), "authentication_session"),
+            (("crypto", "tls", "secret", "hash"), "cryptography_data_protection"),
+            (("authz", "access", "privilege"), "authorization_access_control"),
+            (("sql", "cmd", "shell", "inject"), "injection_interpreters"),
+            (("file", "path", "archive"), "filesystem_resources"),
+            (("net", "http", "rpc", "socket"), "network_api_surface"),
+        )
+        matched = [persona for kws, persona in tag_rules if any(kw in tag_text for kw in kws)]
+    if matched:
+        return matched[team_index % len(matched)]
+    if any(p.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs")) for p in area.source_paths):
+        return "memory_safety_native"
+    return "generalist"
+
+
+def build_inline_dfd_threat_context(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    shared_boundaries: Sequence[str] = (),
+    *,
+    max_items: int = 8,
+) -> list[dict[str, Any]]:
+    """Fetch SAST-blind DFD trust boundaries, flows, and STRIDE threat context for the module slice."""
+    if raw_core is None:
+        return []
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    items: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    boundary_tokens = {b.split(":", 1)[-1] for b in shared_boundaries if b.startswith("tb:")}
+
+    def _collect(rows: Sequence[Any]) -> None:
+        for row in rows:
+            if len(items) >= max_items or not isinstance(row, Mapping):
+                break
+            name = str(row.get("name") or "").strip()
+            if not name or name in seen_names:
+                continue
+            payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+            res = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+            seen_names.add(name)
+            entry: dict[str, Any] = {"name": name[:240]}
+            for k in ("boundary_id", "trust_zone", "source", "destination", "protocol", "stride", "summary", "description"):
+                val = res.get(k)
+                if isinstance(val, str) and val.strip():
+                    entry[k] = val.strip()[:240]
+                elif isinstance(val, list) and val:
+                    entry[k] = [str(x)[:80] for x in val[:6]]
+            items.append(entry)
+
+    for sp in source_paths[:6]:
+        if len(items) >= max_items:
+            break
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
+                resp = blind.query_threat_boundaries(path=sp, limit=6)
+            _collect(resp.get("results", ()) if isinstance(resp, Mapping) else ())
+
+    if len(items) < max_items and boundary_tokens:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
+                resp = blind.query_threat_boundaries(limit=32)
+            filtered = [
+                r for r in (resp.get("results", ()) if isinstance(resp, Mapping) else ())
+                if isinstance(r, Mapping) and any(bt in str(r.get("name") or "") for bt in boundary_tokens)
+            ]
+            _collect(filtered)
+    return items
+
+
+@functools.lru_cache(maxsize=4)
+def _cached_owasp_mitre_rows(repo_root_str: str) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """Build CWE-keyed and ASVS-chapter-keyed ASVS 5.0 -> FM-* -> CWE -> CAPEC -> ATT&CK lookups."""
+    from collections import defaultdict
+    by_cwe: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_chapter: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    with contextlib.suppress(Exception):
+        from appsec_review.owasp_workbench.crosswalk import load_crosswalk as load_owasp_cw
+        ocw = load_owasp_cw(Path(repo_root_str))
+        capec_by_mode: dict[str, set[str]] = defaultdict(set)
+        attack_by_mode: dict[str, set[str]] = defaultdict(set)
+        for ptuple in {pt for plist in ocw.paths.values() for pt in plist}:
+            if len(ptuple) >= 3 and ptuple[1] in ocw.modes:
+                mid = ptuple[1]
+                for node in ptuple[3:]:
+                    if node.startswith("CAPEC-"):
+                        capec_by_mode[mid].add(node)
+                    elif node.startswith("T"):
+                        attack_by_mode[mid].add(node)
+        for mid, mode in sorted(ocw.modes.items()):
+            rec = {
+                "cwe": mode.cwe,
+                "failure_mode": mid,
+                "label": mode.label,
+                "asvs_controls": list(mode.controls[:4]),
+                "capec": sorted(capec_by_mode.get(mid, ()))[:4],
+                "attack": sorted(attack_by_mode.get(mid, ()))[:3],
+            }
+            by_cwe[mode.cwe].append(rec)
+            chapters = {ctrl.split(".", 1)[0].lower() for ctrl in mode.controls if "." in ctrl}
+            for ch in chapters:
+                by_chapter[ch].append(rec)
+    return dict(by_cwe), dict(by_chapter)
+
+
+_PERSONA_ASVS_CHAPTERS_AND_CWES: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "authentication_session": (("v6", "v7"), ("CWE-287", "CWE-384", "CWE-338", "CWE-798", "CWE-521", "CWE-613")),
+    "cryptography_data_protection": (("v11", "v12"), ("CWE-327", "CWE-326", "CWE-330", "CWE-338", "CWE-295", "CWE-319")),
+    "authorization_access_control": (("v8",), ("CWE-862", "CWE-863", "CWE-639", "CWE-269", "CWE-285")),
+    "injection_interpreters": (("v1", "v2"), ("CWE-78", "CWE-89", "CWE-94", "CWE-79", "CWE-134", "CWE-77")),
+    "filesystem_resources": (("v5",), ("CWE-22", "CWE-59", "CWE-73", "CWE-434", "CWE-377", "CWE-400")),
+    "parsing_deserialization": (("v1", "v2", "v13"), ("CWE-502", "CWE-611", "CWE-20", "CWE-120", "CWE-787", "CWE-190")),
+    "network_api_surface": (("v4", "v12", "v13"), ("CWE-918", "CWE-295", "CWE-327", "CWE-400", "CWE-113", "CWE-601")),
+    "memory_safety_native": ((), ("CWE-120", "CWE-125", "CWE-787", "CWE-416", "CWE-415", "CWE-190", "CWE-134", "CWE-362")),
+    "cloud_container_deployment": (("v14", "v12"), ("CWE-250", "CWE-269", "CWE-732", "CWE-16", "CWE-284")),
+    "build_supply_chain": (("v15",), ("CWE-829", "CWE-494", "CWE-1104", "CWE-78")),
+    "ci_cd_pipeline": (("v15",), ("CWE-78", "CWE-829", "CWE-250", "CWE-798")),
+}
+
+
+def build_inline_asvs_mitre_crosswalk(
+    repository_root: Path,
+    persona: str,
+    *,
+    max_rows: int = 10,
+) -> list[dict[str, Any]]:
+    """Return compact ASVS 5.0 -> Failure Mode -> CWE -> CAPEC -> ATT&CK rows for the specialist persona."""
+    rows: list[dict[str, Any]] = []
+    seen_modes: set[str] = set()
+    with contextlib.suppress(Exception):
+        by_cwe, by_chapter = _cached_owasp_mitre_rows(str(Path(repository_root).resolve()))
+        chapters, prio_cwes = _PERSONA_ASVS_CHAPTERS_AND_CWES.get(persona, ((), ()))
+        from appsec_review.guidance import load_persona_covers
+        covers_map = load_persona_covers(Path(repository_root))
+        extra_cwes = sorted({
+            f"CWE-{tag.split(':', 1)[1]}"
+            for tag in covers_map.get(persona, ())
+            if isinstance(tag, str) and tag.startswith("cwe:") and tag.split(":", 1)[1].isdigit()
+        })
+        for cwe in (*prio_cwes, *extra_cwes):
+            for item in by_cwe.get(cwe, ()):
+                if item["failure_mode"] not in seen_modes:
+                    seen_modes.add(item["failure_mode"])
+                    rows.append(item)
+                    if len(rows) >= max_rows:
+                        return rows
+        for ch in chapters:
+            for item in by_chapter.get(ch, ()):
+                if item["failure_mode"] not in seen_modes:
+                    seen_modes.add(item["failure_mode"])
+                    rows.append(item)
+                    if len(rows) >= max_rows:
+                        return rows
+    return rows
+
+def relabel_for_model(value: Any, label_by_entity: Mapping[str, str]) -> Any:
+    """Recursively replace raw asr:... logical identities in model-facing task_input with cell labels A1..An."""
+    if isinstance(value, str):
+        return label_by_entity.get(value, value)
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if k in {"observation_id", "participant_id", "assignment_id", "attempt_id"}:
+                continue
+            out[str(k)] = relabel_for_model(v, label_by_entity)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [relabel_for_model(item, label_by_entity) for item in value]
+    return value
+
+
+def model_facing_area_entities(labelled_entities: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return compact area_entities rows with raw 64-hex entity_id omitted so CoT operates purely on A1..An."""
+    return [
+        {str(k): v for k, v in ent.items() if k != "entity_id"}
+        for ent in labelled_entities
+    ]
+
+
+def lookup_sast_blind_caller_entities(
+    raw_core: Any,
+    affected_entities: Sequence[str],
+    *,
+    max_callers: int = 8,
+) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
+    """Deterministically look up SAST-blind incoming call-path entities for cross-module reachability."""
+    if raw_core is None:
+        return (), []
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    caller_ids: list[str] = []
+    caller_edges: list[dict[str, Any]] = []
+    for eid in affected_entities[:4]:
+        if not isinstance(eid, str) or eid.startswith(TOOL_OBSERVATION_PREFIX):
+            continue
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                resp = blind.query_call_paths(target=eid, max_hops=2, limit=6)
+            for row in (resp.get("results") or resp.get("paths") or ()) if isinstance(resp, Mapping) else ():
+                if not isinstance(row, Mapping):
+                    continue
+                for k in ("source_id", "caller_id", "entry_id", "identity"):
+                    cid = row.get(k)
+                    if isinstance(cid, str) and LOGICAL_ID_RE.fullmatch(cid) and not cid.startswith(TOOL_OBSERVATION_PREFIX):
+                        if cid not in caller_ids and len(caller_ids) < max_callers:
+                            caller_ids.append(cid)
+                nodes = row.get("nodes") or row.get("steps")
+                if isinstance(nodes, (list, tuple)):
+                    for n in nodes:
+                        nid = n.get("identity") if isinstance(n, Mapping) else n
+                        if isinstance(nid, str) and LOGICAL_ID_RE.fullmatch(nid) and not nid.startswith(TOOL_OBSERVATION_PREFIX):
+                            if nid not in caller_ids and len(caller_ids) < max_callers:
+                                caller_ids.append(nid)
+                if len(caller_edges) < max_callers:
+                    caller_edges.append({
+                        k: v for k, v in row.items()
+                        if k in {"source_id", "target_id", "caller", "callee", "hops", "entry_id", "nodes"}
+                    })
+    return tuple(caller_ids), caller_edges
+
+
+def _clamp_str(val: Any, max_len: int, default: str = "unspecified") -> str:
+    if not isinstance(val, str):
+        return default[:max_len]
+    s = val.strip()
+    if not s:
+        return default[:max_len]
+    return s[:max_len]
+
+
+def _dedup_cap_tokens(val: Any, max_items: int) -> list[Any]:
+    if not isinstance(val, list):
+        return []
+    out: list[Any] = []
+    seen: set[str] = set()
+    for item in val:
+        key = str(item).strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(key[:128])
+        if len(out) >= max_items:
+            break
+    return out
+
+
 def _build_area_view(
     entity_ids: Iterable[str],
     source_paths: Iterable[str],
-) -> tuple[_ClubAreaView, list[dict[str, str]]]:
+    *,
+    entity_meta: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[_ClubAreaView, list[dict[str, Any]]]:
     clean_ids = sorted({
         eid for eid in entity_ids
         if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
     })
     labels: dict[str, str] = {}
-    entries: list[dict[str, str]] = []
+    entries: list[dict[str, Any]] = []
     for idx, eid in enumerate(clean_ids, start=1):
         label = f"A{idx}"
         labels[label] = eid
         kind = eid.split(":", 2)[1]
-        entries.append({"label": label, "entity_id": eid, "kind": kind})
+        entry: dict[str, Any] = {"label": label, "entity_id": eid, "kind": kind}
+        if entity_meta is not None and eid in entity_meta:
+            for mk, mv in entity_meta[eid].items():
+                if mv is not None:
+                    entry[mk] = mv
+        entries.append(entry)
     paths = frozenset(str(p) for p in source_paths if isinstance(p, str) and p)
     return _ClubAreaView(
         labels=labels,
@@ -588,7 +1018,13 @@ def _make_selection_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, A
         if not isinstance(raw, Mapping):
             exp.errors.append("selection output must be a JSON object")
             return exp
-        errs = schemas.errors("lead-selection", dict(raw))
+        candidate = dict(raw)
+        raw_bounds = candidate.get("shared_boundaries_noted")
+        if isinstance(raw_bounds, list) and len(raw_bounds) > 16:
+            candidate["shared_boundaries_noted"] = [str(x).strip()[:256] for x in raw_bounds[:16] if str(x).strip()]
+            exp.note(f"shared_boundaries_noted truncated from {len(raw_bounds)} to schema cap 16")
+        errs = schemas.errors("lead-selection", candidate)
+        raw = candidate
         if errs:
             exp.errors.extend(errs)
             return exp
@@ -655,6 +1091,23 @@ def _make_observation_expander(
         ):
             candidate["uncertainty_and_limits"] = "; ".join(item.strip() for item in raw_limits)[:2000]
             exp.note("uncertainty_and_limits normalized from string list")
+        for s_field, s_cap in (
+            ("prediction", 2000),
+            ("observation_summary", 4000),
+            ("strongest_counterevidence", 2000),
+            ("uncertainty_and_limits", 2000),
+        ):
+            if isinstance(candidate.get(s_field), str) and len(candidate[s_field]) > s_cap:
+                candidate[s_field] = candidate[s_field][:s_cap].rstrip()
+                exp.note(f"{s_field} clamped to {s_cap} chars")
+        for opt_field, opt_cap in (("missing_fact", 1000), ("missing_supplier", 256)):
+            if isinstance(candidate.get(opt_field), str):
+                stripped_opt = candidate[opt_field].strip()
+                candidate[opt_field] = stripped_opt[:opt_cap] if stripped_opt else None
+        if isinstance(candidate.get("citations"), list):
+            candidate["citations"] = _dedup_cap_tokens(candidate["citations"], 64)
+        if isinstance(candidate.get("counterevidence_citations"), list):
+            candidate["counterevidence_citations"] = _dedup_cap_tokens(candidate["counterevidence_citations"], 32)
         errs = schemas.errors("reviewer-observation", candidate)
         if errs:
             exp.errors.extend(errs)
@@ -698,14 +1151,63 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
             exp.errors.append("lead reconciliation must be a JSON object")
             return exp
         candidate = dict(raw)
+        if isinstance(candidate.get("reconciliation_summary"), str) and len(candidate["reconciliation_summary"]) > 4000:
+            candidate["reconciliation_summary"] = candidate["reconciliation_summary"][:4000].rstrip()
+            exp.note("reconciliation_summary clamped to 4000 chars")
+        if isinstance(candidate.get("propositions"), list):
+            norm_p_list: list[Any] = []
+            for p_item in candidate["propositions"][:16]:
+                if isinstance(p_item, Mapping):
+                    p_copy = dict(p_item)
+                    if isinstance(p_copy.get("neutral_predicate"), str) and len(p_copy["neutral_predicate"]) > 2000:
+                        p_copy["neutral_predicate"] = p_copy["neutral_predicate"][:2000].rstrip()
+                    if isinstance(p_copy.get("affected_entities"), list):
+                        p_copy["affected_entities"] = _dedup_cap_tokens(p_copy["affected_entities"], 32)
+                    if isinstance(p_copy.get("citations"), list):
+                        p_copy["citations"] = _dedup_cap_tokens(p_copy["citations"], 64)
+                    norm_p_list.append(p_copy)
+                else:
+                    norm_p_list.append(p_item)
+            candidate["propositions"] = norm_p_list
+            if norm_p_list and candidate.get("outcome") != "propositions_emitted":
+                candidate["outcome"] = "propositions_emitted"
+                exp.note("outcome normalized to propositions_emitted because propositions is non-empty")
         raw_fups = candidate.get("followup_requests")
-        if isinstance(raw_fups, list) and len(raw_fups) > 8:
-            candidate["followup_requests"] = list(raw_fups[:8])
-            exp.note(f"followup_requests truncated from {len(raw_fups)} to schema cap 8")
+        if isinstance(raw_fups, list):
+            norm_fups: list[Any] = []
+            for f_item in raw_fups[:8]:
+                if isinstance(f_item, Mapping):
+                    fc = dict(f_item)
+                    for fk, fcap in (
+                        ("subject_anchor", 256),
+                        ("deciding_question", 1000),
+                        ("missing_evidence_description", 1000),
+                        ("appropriate_supplier", 256),
+                    ):
+                        if isinstance(fc.get(fk), str) and len(fc[fk]) > fcap:
+                            fc[fk] = fc[fk][:fcap].rstrip()
+                    if isinstance(fc.get("evidence_already_examined"), list):
+                        fc["evidence_already_examined"] = _dedup_cap_tokens(fc["evidence_already_examined"], 32)
+                    norm_fups.append(fc)
+                else:
+                    norm_fups.append(f_item)
+            candidate["followup_requests"] = norm_fups
         raw_qs = candidate.get("cross_team_questions")
-        if isinstance(raw_qs, list) and len(raw_qs) > 8:
-            candidate["cross_team_questions"] = list(raw_qs[:8])
-            exp.note(f"cross_team_questions truncated from {len(raw_qs)} to schema cap 8")
+        if isinstance(raw_qs, list):
+            norm_qs: list[Any] = []
+            for q_item in raw_qs[:8]:
+                if isinstance(q_item, Mapping):
+                    qc = dict(q_item)
+                    if isinstance(qc.get("target_area_id"), str):
+                        qc["target_area_id"] = qc["target_area_id"][:256]
+                    if isinstance(qc.get("boundary_question"), str):
+                        qc["boundary_question"] = qc["boundary_question"][:1000]
+                    if isinstance(qc.get("citations"), list):
+                        qc["citations"] = _dedup_cap_tokens(qc["citations"], 16)
+                    norm_qs.append(qc)
+                else:
+                    norm_qs.append(q_item)
+            candidate["cross_team_questions"] = norm_qs
         errs = schemas.errors("lead-reconciliation", candidate)
         if errs:
             exp.errors.extend(errs)
@@ -738,6 +1240,21 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
             cites = _resolve_club_citations(
                 prop["citations"], labels, exp, f"propositions[{idx}].citations", require_non_empty=True
             )
+            if aff and all(eid.split(":", 2)[1] in _FILE_OR_INDIRECT_CONSTRUCT_KINDS for eid in aff if ":" in eid):
+                promoted = [
+                    eid for eid in cites
+                    if ":" in eid and eid.split(":", 2)[1] in _CONSTRUCT_ANCHOR_KINDS
+                ]
+                if promoted:
+                    aff = list(dict.fromkeys([*promoted[:4], *aff]))
+                    exp.note(f"propositions[{idx}].affected_entities enriched with construct citations")
+                else:
+                    exp.errors.append(
+                        f"propositions[{idx}].affected_entities cites only file-level/indirect labels; "
+                        "retrieve and cite at least one construct-level label (symbol, sink_site, ast_node, "
+                        "source_span, call_site, build_action, or compile_unit)"
+                    )
+                    continue
             clean_props.append({
                 "neutral_predicate": str(prop["neutral_predicate"]).strip(),
                 "security_predicate": sec_pred,
@@ -801,7 +1318,23 @@ def _make_blue_expander(
         if not isinstance(raw, Mapping):
             exp.errors.append("blue challenge must be a JSON object")
             return exp
-        errs = schemas.errors("blue-challenge", dict(raw))
+        candidate = dict(raw)
+        if isinstance(candidate.get("challenges"), list):
+            norm_ch: list[Any] = []
+            for ch_item in candidate["challenges"][:16]:
+                if isinstance(ch_item, Mapping):
+                    cc = dict(ch_item)
+                    for ck in ("scope_critique", "alternative_explanation"):
+                        if isinstance(cc.get(ck), str) and len(cc[ck]) > 2000:
+                            cc[ck] = cc[ck][:2000].rstrip()
+                    if isinstance(cc.get("citations"), list):
+                        cc["citations"] = _dedup_cap_tokens(cc["citations"], 32)
+                    norm_ch.append(cc)
+                else:
+                    norm_ch.append(ch_item)
+            candidate["challenges"] = norm_ch
+        errs = schemas.errors("blue-challenge", candidate)
+        raw = candidate
         if errs:
             exp.errors.extend(errs)
             return exp
@@ -955,6 +1488,8 @@ class ClubManager:
         self._bundles: dict[str, tuple[str, str]] = {}
         self._pinned_bundles: set[str] = set()
         self._symbol_cache: dict[str, str | None] = {}
+        self._entity_meta_cache: dict[str, dict[str, Any]] = {}
+        self._selecting_areas: set[str] = set()
 
         self._reconciliations: list[dict[str, Any]] = []
         self._blue_challenges: list[BlueChallengeRecord] = []
@@ -996,11 +1531,10 @@ class ClubManager:
             return None
         return None
 
-    def _reviewer_personas(self, team_index: int) -> tuple[str, str]:
-        out_p, in_p = _REVIEWER_PERSONA_PAIRS[team_index % len(_REVIEWER_PERSONA_PAIRS)]
-        if out_p == in_p:
-            raise IntegrityError("outside_in and inside_out reviewer personas must be distinct")
-        return out_p, in_p
+    def _reviewer_personas(self, team_index: int, area: ComponentBoardItem | None = None) -> tuple[str, str]:
+        if area is None:
+            return "generalist", "generalist"
+        return "generalist", select_club_specialist_persona(area, team_index)
 
     def _blue_persona(self, team_index: int) -> str:
         return _BLUE_PERSONAS[team_index % len(_BLUE_PERSONAS)]
@@ -1113,16 +1647,20 @@ class ClubManager:
         extra_graph_scopes: Sequence[str] = (),
         package_id: str | None = None,
         package_sha256: str | None = None,
+        max_turns_override: int | None = None,
+        max_queries_override: int | None = None,
     ) -> CellCapability:
         rem_queries = self._budget.remaining_query_budget()
-        eff_queries = min(model_cfg.max_queries, rem_queries)
+        q_cap = model_cfg.max_queries if max_queries_override is None else min(model_cfg.max_queries, max_queries_override)
+        t_cap = model_cfg.max_turns if max_turns_override is None else min(model_cfg.max_turns, max_turns_override)
+        eff_queries = min(q_cap, rem_queries)
         return issue_area_capability(
             self._scope,
             area,
             role=role,
             round_num=round_num,
             max_queries=eff_queries,
-            max_turns=model_cfg.max_turns,
+            max_turns=max(1, t_cap),
             page_size=self._settings.budgets.page_size,
             max_depth=self._settings.budgets.max_depth,
             max_result_bytes=self._settings.budgets.max_result_bytes,
@@ -1153,6 +1691,9 @@ class ClubManager:
         package_id: str | None = None,
         package_sha256: str | None = None,
         auto_finalize_lifecycle: AssignmentLifecycle | None = None,
+        max_turns_override: int | None = None,
+        max_queries_override: int | None = None,
+        model_role_override: Role | None = None,
     ) -> _AssignmentOutcome:
         with self._inflight_semaphore:
             lease = self._store.begin_assignment(
@@ -1201,7 +1742,7 @@ class ClubManager:
                 )
 
             assert lease.attempt_id is not None
-            model_cfg = self._settings.model_for_role(role)
+            model_cfg = self._settings.model_for_role(model_role_override or role)
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             capability = self._issue_capability(
                 area,
@@ -1211,6 +1752,8 @@ class ClubManager:
                 extra_entities=extra_entities,
                 package_id=package_id,
                 package_sha256=package_sha256,
+                max_turns_override=max_turns_override,
+                max_queries_override=max_queries_override,
             )
             limits_view = {
                 "timeout_seconds": eff_timeout,
@@ -1239,7 +1782,13 @@ class ClubManager:
                 if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
             }))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
-            area_view, labelled_entities = _build_area_view(all_entities, all_paths)
+            meta_map = lookup_sast_blind_entity_meta(
+                self._core,
+                all_entities,
+                cache=self._entity_meta_cache,
+                lock=self._lock,
+            )
+            area_view, labelled_entities = _build_area_view(all_entities, all_paths, entity_meta=meta_map)
             stack = _infer_stack_profile(all_paths)
             bundle_sha, prompt_text = self._compose_and_pin_bundle(
                 role=role,
@@ -1249,11 +1798,38 @@ class ClubManager:
                 capability=capability,
             )
 
+            inline_excerpts = (
+                build_inline_module_excerpts(self._core, labelled_entities)
+                if phase_name != "select_and_frame_area"
+                else []
+            )
+            dfd_context = (
+                build_inline_dfd_threat_context(self._core, all_paths, area.shared_boundaries)
+                if phase_name != "select_and_frame_area"
+                else []
+            )
+            asvs_crosswalk = (
+                build_inline_asvs_mitre_crosswalk(
+                    self._repository_root,
+                    select_club_specialist_persona(area, 0) if persona == "generalist" else persona,
+                )
+                if phase_name in {"inside_out_reading", "reconcile_readings", "reconcile_post_blue"}
+                else []
+            )
+            label_by_eid = {str(ent["entity_id"]): str(ent["label"]) for ent in labelled_entities if "entity_id" in ent}
+            relabeled_task_input = (
+                relabel_for_model(dict(task_input), label_by_eid)
+                if phase_name != "select_and_frame_area"
+                else dict(task_input)
+            )
             enriched_input = {
-                **dict(task_input),
+                **relabeled_task_input,
                 "assignment_id": lease.assignment_id,
-                "area_entities": labelled_entities,
+                "area_entities": model_facing_area_entities(labelled_entities),
                 "locator_paths": list(all_paths[:64]),
+                **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
+                **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
+                **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
             }
             spec = CellSpec(
                 manifest_sha256=self._scope.manifest_sha256,
@@ -1621,49 +2197,79 @@ class ClubManager:
             with self._lock:
                 if self._claimed_areas_count >= self._settings.max_areas_per_run:
                     return None, None, None
-            board_snapshot = self._store.list_board()
-            available = [entry for entry in board_snapshot if entry.get("state") == AreaState.AVAILABLE.value]
-            if not available:
-                return None, None, None
+            with self._lock:
+                board_snapshot = self._store.list_board()
+                available = [entry for entry in board_snapshot if entry.get("state") == AreaState.AVAILABLE.value]
+                if not available:
+                    return None, None, None
+                unreserved = [entry for entry in available if str(entry["area_id"]) not in self._selecting_areas]
+                if not unreserved:
+                    unreserved = available
+                slice_len = max(1, len(unreserved) // max(1, self._settings.teams))
+                candidate_entries = list(unreserved[:slice_len])
+                reserved_ids = {str(entry["area_id"]) for entry in candidate_entries}
+                self._selecting_areas.update(reserved_ids)
 
-            first_area = self._store.get_board_item(str(available[0]["area_id"]))
-            if first_area is None:
-                return None, None, None
-            union_entities: list[str] = []
-            union_paths: list[str] = []
-            for entry in available[:16]:
-                for eid in entry.get("entity_ids", ()):
-                    if len(union_entities) < 256:
-                        union_entities.append(str(eid))
-                for sp in entry.get("source_paths", ()):
-                    if len(union_paths) < 128:
-                        union_paths.append(str(sp))
+            try:
+                first_area = self._store.get_board_item(str(candidate_entries[0]["area_id"]))
+                if first_area is None:
+                    return None, None, None
+                union_entities: list[str] = []
+                union_paths: list[str] = []
+                compact_candidates: list[dict[str, Any]] = []
+                for entry in candidate_entries[:8]:
+                    for eid in entry.get("entity_ids", ())[:48]:
+                        if len(union_entities) < 128:
+                            union_entities.append(str(eid))
+                    for sp in entry.get("source_paths", ()):
+                        if len(union_paths) < 128:
+                            union_paths.append(str(sp))
+                    compact_candidates.append({
+                        "area_id": entry["area_id"],
+                        "component_id": entry["component_id"],
+                        "name": entry["name"],
+                        "ownership": entry["ownership"],
+                        "untagged_first_party": entry["untagged_first_party"],
+                        "selection_provenance": entry["selection_provenance"],
+                        "source_paths": entry.get("source_paths", ()),
+                        "behavior_tags": entry.get("behavior_tags", ())[:32],
+                        "available_sources": entry.get("available_sources", ()),
+                        "missing_sources": entry.get("missing_sources", ()),
+                        "shared_boundaries": entry.get("shared_boundaries", ()),
+                        "entity_count": len(entry.get("entity_ids", ())),
+                    })
 
-            sel_pkg_id = f"board:{team.team_id}:{iteration}:{attempt_idx}"
-            sel_pkg_sha = canonical_digest({"board": available, "team_id": team.team_id, "attempt": attempt_idx})
-            sel_outcome = self._execute_assignment(
-                token=team.lead,
-                team_id=team.team_id,
-                role=Role.CLUB_TEAM_LEAD,
-                persona="generalist",
-                area=first_area,
-                logical_key=f"select|{team.team_id}|{iteration}|{attempt_idx}",
-                phase_name="select_and_frame_area",
-                task=TASK_SELECT_AREA,
-                round_num=0,
-                task_input={
-                    "available_areas": available,
-                    "behavior_tag_cloud": dict(self._scope.behavior_tag_cloud),
-                    "available_dissection_sources": list(self._scope.available_sources),
-                },
-                output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
-                expander=_make_selection_expander(self._schemas),
-                extra_entities=union_entities,
-                extra_source_paths=union_paths,
-                package_id=sel_pkg_id,
-                package_sha256=sel_pkg_sha,
-                auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
-            )
+                sel_pkg_id = f"board:{team.team_id}:{iteration}:{attempt_idx}"
+                sel_pkg_sha = canonical_digest({"board": compact_candidates, "team_id": team.team_id, "attempt": attempt_idx})
+                sel_outcome = self._execute_assignment(
+                    token=team.lead,
+                    team_id=team.team_id,
+                    role=Role.CLUB_TEAM_LEAD,
+                    persona="generalist",
+                    area=first_area,
+                    logical_key=f"select|{team.team_id}|{iteration}|{attempt_idx}",
+                    phase_name="select_and_frame_area",
+                    task=TASK_SELECT_AREA,
+                    round_num=0,
+                    task_input={
+                        "available_areas": compact_candidates,
+                        "behavior_tag_cloud": dict(self._scope.behavior_tag_cloud),
+                        "available_dissection_sources": list(self._scope.available_sources),
+                    },
+                    output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
+                    expander=_make_selection_expander(self._schemas),
+                    extra_entities=union_entities,
+                    extra_source_paths=union_paths,
+                    package_id=sel_pkg_id,
+                    package_sha256=sel_pkg_sha,
+                    auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                    max_turns_override=1,
+                    max_queries_override=0,
+                    )
+            finally:
+                with self._lock:
+                    self._selecting_areas.difference_update(reserved_ids)
+
             if not sel_outcome.succeeded or sel_outcome.payload is None or sel_outcome.returned_before_cutoff:
                 return None, None, sel_outcome
 
@@ -2113,7 +2719,7 @@ class ClubManager:
         selection_outcome: _AssignmentOutcome | None,
     ) -> None:
         area_started_ns = self._clock_ns()
-        outside_persona, inside_persona = self._reviewer_personas(team.team_index)
+        outside_persona, inside_persona = self._reviewer_personas(team.team_index, area)
         blue_persona = self._blue_persona(team.team_index)
 
         # 1. Parallel isolated outside_in and inside_out initial readings (neither sees the other).
@@ -2135,6 +2741,8 @@ class ClubManager:
                 },
                 output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
                 expander=_make_observation_expander(self._schemas, ReadingDirection.OUTSIDE_IN),
+                max_turns_override=1,
+                max_queries_override=0,
             )
 
         def _run_inside() -> _AssignmentOutcome:
@@ -2155,6 +2763,8 @@ class ClubManager:
                 },
                 output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
                 expander=_make_observation_expander(self._schemas, ReadingDirection.INSIDE_OUT),
+                max_turns_override=1,
+                max_queries_override=0,
             )
 
         with PublicationThreadPoolExecutor(max_workers=2, thread_name_prefix=f"club-{team.team_index}") as pool:
@@ -2317,6 +2927,8 @@ class ClubManager:
             output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
             expander=_make_reconciliation_expander(self._schemas),
             extra_entities=rec_extra_entities,
+            max_turns_override=1,
+            max_queries_override=0,
         )
         if not rec_outcome.succeeded or rec_outcome.payload is None or rec_outcome.returned_before_cutoff:
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
@@ -2419,6 +3031,8 @@ class ClubManager:
                 output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
                 expander=_make_reconciliation_expander(self._schemas),
                 extra_entities=d1_entities,
+                max_turns_override=1,
+                max_queries_override=0,
             )
             if d1_outcome.succeeded and d1_outcome.payload is not None and not d1_outcome.returned_before_cutoff:
                 current_rec = dict(d1_outcome.payload)
@@ -2552,6 +3166,8 @@ class ClubManager:
                 expander=_make_blue_expander(self._schemas, len(props_list)),
                 extra_entities=prop_cites,
                 auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                max_turns_override=1,
+                max_queries_override=0,
             )
             if (
                 blue_outcome.succeeded
@@ -2609,6 +3225,83 @@ class ClubManager:
                         self._blue_dispositions[disp.value] += 1
                         if disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}:
                             self._propositions_disputed_by_blue += 1
+
+        # 4b. Post-Blue Lead Reconsideration (H5): when Embedded Blue returns 'contradicts',
+        # let Lead inspect Blue's counterevidence in 1 bounded turn: drop genuinely falsified FPs/fixes
+        # while preserving non-veto 'disagrees_proceed' when Blue's critique does not dominate all paths.
+        post_blue_outcome: _AssignmentOutcome | None = None
+        has_blue_contradiction = any(
+            ch.disposition is BlueChallengeDisposition.CONTRADICTS for ch in blue_by_idx.values()
+        )
+        if (
+            rec_outcome_kind == "propositions_emitted"
+            and props_list
+            and has_blue_contradiction
+            and not self._store.is_expired()
+        ):
+            blue_cites_all = tuple(sorted({
+                str(c)
+                for ch in blue_by_idx.values()
+                for c in ch.citations
+                if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
+            }))
+            pb_entities = tuple(sorted({*rec_extra_entities, *prop_cites, *blue_cites_all}))
+            post_blue_outcome = self._execute_assignment(
+                token=team.lead,
+                team_id=team.team_id,
+                role=Role.CLUB_TEAM_LEAD,
+                persona="generalist",
+                area=area,
+                logical_key=f"reconcile_post_blue|{team.team_id}|{area.area_id}",
+                phase_name="reconcile_post_blue",
+                task=TASK_RECONCILE,
+                round_num=2,
+                task_input={
+                    "area": area.to_dict(),
+                    "outside_in_observation": sealed_pair[0].to_dict(),
+                    "inside_out_observation": sealed_pair[1].to_dict(),
+                    "prior_propositions": props_list,
+                    "embedded_blue_challenges": [
+                        {
+                            "proposition_index": pidx,
+                            "disposition": ch.disposition.value,
+                            "scope_critique": ch.scope_critique,
+                            "alternative_explanation": ch.alternative_explanation,
+                            "citations": list(ch.citations),
+                        }
+                        for pidx, ch in sorted(blue_by_idx.items())
+                    ],
+                },
+                output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+                expander=_make_reconciliation_expander(self._schemas),
+                extra_entities=pb_entities,
+                auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                max_turns_override=1,
+                max_queries_override=0,
+            )
+            if (
+                post_blue_outcome.succeeded
+                and post_blue_outcome.payload is not None
+                and not post_blue_outcome.returned_before_cutoff
+            ):
+                current_rec = dict(post_blue_outcome.payload)
+                rec_outcome_kind = str(current_rec["outcome"])
+                props_list = list(current_rec.get("propositions", ()))
+                final_rec_outcome = post_blue_outcome
+                with self._lock:
+                    if self._reconciliations and self._reconciliations[-1]["area_id"] == area.area_id:
+                        self._reconciliations[-1] = {
+                            **self._reconciliations[-1],
+                            "outcome": rec_outcome_kind,
+                            "reconciliation_summary": current_rec["reconciliation_summary"],
+                            "propositions": props_list,
+                        }
+                # Remap blue_by_idx by matching (security_predicate, cwe_id) or clearing stale index if count changed
+                blue_by_idx = {
+                    idx: blue_by_idx[idx]
+                    for idx in range(len(props_list))
+                    if idx in blue_by_idx
+                }
 
         # 5. Normalize and record NeutralVerifierProposition records (Blue never vetoes!).
         if rec_outcome_kind == "propositions_emitted" and props_list:

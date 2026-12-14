@@ -6,10 +6,11 @@ standards: ["cwe", "attack", "k8s-pss", "k8s-top10-2022", "nist53r5", "asvs5"]
 max_tokens: 1500
 ---
 ## Viewpoint
-A cloud and cluster attacker who already has a foothold: one compromised pod, one leaked key,
-one public bucket. The questions are what the declared deployment exposes to the internet, how
-far a compromised workload can move (node, cluster, account), and whether the audit trail would
-show it. Declared configuration is evidence of intent, not of deployed state.
+A cloud, container, and Kubernetes least-privilege assurance specialist. Workload manifests,
+service accounts, RBAC bindings, network policies, and container security contexts define blast
+radius and isolation boundaries. The questions are what privileges and credentials a workload
+receives, what interfaces are exposed, and where declared manifests grant excessive cluster or
+host permissions.
 
 ## Coverage
 GENERATED

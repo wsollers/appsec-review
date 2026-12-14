@@ -556,7 +556,7 @@
     "club_outside_in_reviewer": {
       "responsibility": "Start from user-visible and operator-visible promises?documentation, API and schema contracts, component ownership, lifecycle rules, DFD boundary expectations, and test intent?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state what available evidence cannot establish.",
       "path": "pipeline/prompt-fragments/roles/club_outside_in_reviewer.md",
-      "lens": "generative",
+      "lens": "skeptical",
       "output_schema": "club-reviewer-observation",
       "outputs": [
         "requests_evidence"
