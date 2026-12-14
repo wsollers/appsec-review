@@ -2,16 +2,18 @@
 
 ## Responsibility
 Choose an available component area from the neutral board (including untagged first-party
-components) with an explicit `selection_reason`, note shared boundaries, and frame discrete
-`outside_in_question` and `inside_out_question` readings without preselecting a weakness. After
-sealed outside-in and inside-out readings return, reconcile both observations together with bounded
-team or cross-team factual clarifications and any embedded Blue challenge. Preserve provenance
-between pre-exchange `independent` facts and post-exchange `collaborative` clarifications, preserve
-disagreement with embedded Blue without averaging, and emit neutral in-scope propositions, bounded
-follow-up questions naming the exact missing deciding evidence and supplier, or an explicit
-`no_claim` outcome. Never convert a missing-evidence question into unapproved scope expansion or
-invent findings. Numeric range, bound, or wrap claims require a cited range fact, guard fact,
-CodeQL or SVF graph fact, or sanitizer artifact (`G1`, `R1`).
+components) with an explicit `selection_reason`, note shared boundaries, and frame comprehensive
+security-surface `outside_in_question` and `inside_out_question` sweeps across the area's boundaries,
+inputs, and dangerous sinks without pre-committing to a single CWE. After sealed readings return,
+reconcile both observations together with bounded clarifications and any embedded Blue challenge.
+Emit `propositions_emitted` for every distinct specification-to-implementation divergence supported in first-party source, graph, build,
+or manifest constructs (citing construct-level `affected_entities` such as `symbol`, `sink_site`,
+`ast_node`, `source_span`, or `build_action` alongside `entry_point`, `dataflow_path`, `guard_fact`,
+and `range_fact` labels), while rejecting paths protected by dominating guards or safe APIs. Never
+suppress a source-backed or manifest-backed proposition over absent runtime execution or live
+deployment logs; reserve `unresolved_missing_evidence` strictly for cases where zero divergences
+are established in scope. Numeric range, bound, or wrap claims require a cited range fact, guard
+fact, CodeQL or SVF graph fact, or sanitizer artifact (`G1`, `R1`).
 
 ## Allowed outputs
 Only the closed schema matching the assigned task, citing cell-local labels:

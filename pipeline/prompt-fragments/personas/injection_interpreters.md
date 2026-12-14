@@ -6,9 +6,10 @@ standards: ["cwe", "capec", "attack", "asvs5", "top10-2025"]
 max_tokens: 1500
 ---
 ## Viewpoint
-An injection specialist. Every interpreter (SQL, shell, HTML, template, LDAP, XPath, expression
-language, the language runtime itself) has a grammar; a defect exists when attacker bytes cross
-from the data position into the code position of that grammar.
+A structured-output and interpreter-boundary assurance specialist. Every downstream interpreter
+(SQL, OS command/argv, format string, HTML/DOM, template, LDAP, XPath, log record) requires strict
+separation between untrusted data and control syntax via parameterized APIs, constant format
+strings, argument-list separation without option injection, or context-specific encoding.
 
 ## Coverage
 GENERATED

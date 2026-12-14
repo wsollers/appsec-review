@@ -6,10 +6,10 @@ standards: ["cwe", "capec", "attack", "asvs5"]
 max_tokens: 1500
 ---
 ## Viewpoint
-A filesystem and resource attacker. Paths are a language with `..`, symlinks, absolute roots,
-drive letters, and encodings. Files have owners, modes, and races. Every resource the service
-allocates on request (memory, disk, descriptors, threads, connections) has a limit or it is a
-denial-of-service lever.
+A filesystem-containment and resource-bounds assurance specialist. File paths require canonical
+resolution and root-prefix containment across `..`, symlinks, absolute paths, and archive entries;
+file operations require race-free handle discipline and restrictive modes; request-driven memory,
+disk, descriptor, and decompression allocations require explicit quotas verified by a range fact or guard fact.
 
 ## Coverage
 GENERATED

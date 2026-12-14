@@ -1320,6 +1320,105 @@ def _assemble_dissection_board_impl(
             areas[cid].ownership = sorted(disps)[0]
             non_fp_comp_ids.add(cid)
 
+    # Sub-partition large multi-file first-party areas (>5 files) into cohesive stem-grouped module slices
+    # so reviewers inspect 100% of functions in each slice via read_excerpt rather than skimming 1 of 20 files.
+    _CODE_EXTS = frozenset({
+        ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
+        ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".go", ".rs", ".java", ".kt", ".cs", ".php", ".rb", ".sh",
+    })
+    split_children_by_parent: dict[str, tuple[str, ...]] = {}
+    for orig_cid in sorted(list(areas.keys())):
+        acc = areas[orig_cid]
+        if acc.ownership != FIRST_PARTY or len(acc.source_paths) <= 1:
+            continue
+        code_files = [p for p in sorted(acc.source_paths) if PurePosixPath(p).suffix.lower() in _CODE_EXTS]
+        if len(code_files) <= 1:
+            continue
+        code_stems_map: dict[str, list[str]] = defaultdict(list)
+        cfg_files: list[str] = []
+        for sp in sorted(acc.source_paths):
+            pp = PurePosixPath(sp)
+            if pp.suffix.lower() in _CODE_EXTS:
+                stem_key = (pp.parent / pp.stem).as_posix()
+                code_stems_map[stem_key].append(sp)
+            else:
+                cfg_files.append(sp)
+        ordered_code_stems = sorted(code_stems_map.items(), key=lambda kv: kv[0])
+        if len(ordered_code_stems) <= 1:
+            continue
+        # Merge header-only tiny companion stems (single .h/.hh without paired .c/.cpp and <60 lines not checked here,
+        # only pure single-.h stems in multi-file dirs like cache.h) into the adjacent stem so every slice has code.
+        merged_stems: list[tuple[str, list[str]]] = []
+        pending_headers: list[str] = []
+        for sk, sp_list in ordered_code_stems:
+            if len(sp_list) == 1 and PurePosixPath(sp_list[0]).suffix.lower() == ".h" and len(ordered_code_stems) > 3:
+                pending_headers.extend(sp_list)
+                continue
+            if pending_headers:
+                sp_list = sorted([*pending_headers, *sp_list])
+                pending_headers = []
+            merged_stems.append((sk, sp_list))
+        if pending_headers:
+            if merged_stems:
+                last_sk, last_list = merged_stems[-1]
+                merged_stems[-1] = (last_sk, sorted([*last_list, *pending_headers]))
+            else:
+                merged_stems.append(("headers", sorted(pending_headers)))
+        if len(merged_stems) <= 1:
+            continue
+        if cfg_files:
+            first_sk, first_list = merged_stems[0]
+            merged_stems[0] = (first_sk, sorted([*cfg_files, *first_list]))
+
+        del areas[orig_cid]
+        child_cids: list[str] = []
+        comp_non_file_ids = {
+            eid for eid in acc.entity_ids
+            if eid not in {file_id_by_path.get(p) for p in acc.source_paths}
+        }
+        for chunk_idx, stem_pair in enumerate(merged_stems):
+            chunk = [stem_pair]
+            mod_num = chunk_idx + 1
+            sub_cid = f"{orig_cid}:m{mod_num:02d}"
+            stem_labels = [PurePosixPath(sk).name.replace("__build_cfg__", "build") for sk, _ in chunk]
+            sub_name = f"{acc.name}/{'+'.join(stem_labels[:3])}"
+            sub_acc = _AreaAccumulator(
+                component_id=sub_cid,
+                name=sub_name[:120],
+                ownership=FIRST_PARTY,
+                root=acc.root,
+                manifest=acc.manifest if mod_num == 1 else None,
+                ecosystem=acc.ecosystem,
+                explicit_provenance=acc.explicit_provenance,
+            )
+            sub_acc.shared_boundaries.update(acc.shared_boundaries)
+            if mod_num == 1:
+                sub_acc.entity_ids.update(comp_non_file_ids)
+            for _sk, sp_list in chunk:
+                for sp in sp_list:
+                    sub_acc.source_paths.add(sp)
+                    fid = file_id_by_path.get(sp)
+                    if fid is not None:
+                        sub_acc.entity_ids.add(fid)
+                    prev_mapped = [c for c in area_ids_by_path.get(sp, ()) if c != orig_cid]
+                    area_ids_by_path[sp] = tuple(dict.fromkeys([*prev_mapped, sub_cid]))
+            areas[sub_cid] = sub_acc
+            child_cids.append(sub_cid)
+        for c_a in child_cids:
+            for c_b in child_cids:
+                if c_a != c_b:
+                    areas[c_a].shared_boundaries.add(f"module-peer:{c_b}")
+        split_children_by_parent[orig_cid] = tuple(child_cids)
+        for parent_root_cid, sub_tuple in list(root_subareas_by_comp.items()):
+            if orig_cid in sub_tuple:
+                expanded: list[str] = []
+                for sc in sub_tuple:
+                    if sc == orig_cid:
+                        expanded.extend(child_cids)
+                    else:
+                        expanded.append(sc)
+                root_subareas_by_comp[parent_root_cid] = tuple(expanded)
+
     def _resolve_target_components(comp_hint: Any, path_hint: Any) -> tuple[str, ...]:
         norm_p = _normalize_rel_path(path_hint)
         if norm_p is not None:
@@ -1350,6 +1449,8 @@ def _assemble_dissection_board_impl(
         if isinstance(comp_hint, str):
             if comp_hint in areas and areas[comp_hint].ownership == FIRST_PARTY:
                 return (comp_hint,)
+            if comp_hint in split_children_by_parent:
+                return split_children_by_parent[comp_hint][:1]
             if comp_hint in root_subareas_by_comp:
                 root_cid = f"{comp_hint}:root"
                 if root_cid in areas:
@@ -1359,6 +1460,10 @@ def _assemble_dissection_board_impl(
 
     # 3. Inspect all admitted dissection shards for availability, entities, graph scopes, boundaries, and binary fallback.
     run_available_families: set[str] = set()
+    area_graph_direct: dict[str, list[str]] = defaultdict(list)
+    area_graph_guards: dict[str, list[str]] = defaultdict(list)
+    area_symbols: dict[str, list[str]] = defaultdict(list)
+    area_build_facts: dict[str, list[str]] = defaultdict(list)
 
     for shard in admitted_shards:
         name = str(shard.get("name") or "")
@@ -1406,10 +1511,20 @@ def _assemble_dissection_board_impl(
                     targets = _resolve_target_components(comp_hint, grow["path"])
                     if not targets and len(areas) == 1:
                         targets = tuple(areas.keys())
+                    adm_block = gpayload.get("admissibility") if isinstance(gpayload.get("admissibility"), Mapping) else {}
+                    is_direct_graph = adm_block.get("direct_eligible") is True
+                    gkind = str(grow["kind"] or "")
                     for cid in targets:
                         if isinstance(scope_id, str) and _SCOPE_ID_RE.fullmatch(scope_id):
                             areas[cid].graph_scopes.add(scope_id)
                         areas[cid].local_sources.add("code_graph")
+                        if is_direct_graph:
+                            if gkind in {"dataflow_path", "entry_point", "sink_site", "range_fact"}:
+                                if len(area_graph_direct[cid]) < 10 and gid not in area_graph_direct[cid]:
+                                    area_graph_direct[cid].append(gid)
+                            elif gkind == "guard_fact":
+                                if len(area_graph_guards[cid]) < 6 and gid not in area_graph_guards[cid]:
+                                    area_graph_guards[cid].append(gid)
 
             elif name == "binary" and "binary_decompilation" in shard_families:
                 b_rows = db.execute(
@@ -1503,6 +1618,54 @@ def _assemble_dissection_board_impl(
                             for peer in touched_cids:
                                 if peer != cid:
                                     areas[cid].shared_boundaries.add(f"dfd:{peer}")
+
+            elif name == "analysis" and str(producer.get("job") or "") in {"job_target_catalog", "job_code_graph_index"}:
+                if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
+                    ac_rows = db.execute(
+                        "SELECT e.identity, e.kind, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 2000"
+                    ).fetchall()
+                    for acrow in ac_rows:
+                        acid = _safe_logical_id(acrow["identity"])
+                        if acid is None:
+                            continue
+                        for cid in _resolve_target_components(None, acrow["path"]):
+                            if len(area_graph_direct[cid]) < 10 and acid not in area_graph_direct[cid]:
+                                area_graph_direct[cid].append(acid)
+                if int(kind_counts.get("symbol", 0)) > 0:
+                    s_rows = db.execute(
+                        "SELECT e.identity, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 4000"
+                    ).fetchall()
+                    for srow in s_rows:
+                        sid = _safe_logical_id(srow["identity"])
+                        if sid is None:
+                            continue
+                        for cid in _resolve_target_components(None, srow["path"]):
+                            if len(area_symbols[cid]) < 10 and sid not in area_symbols[cid]:
+                                area_symbols[cid].append(sid)
+
+            elif name in {"build", "build_security"} and "build_receipts" in shard_families:
+                bf_rows = db.execute(
+                    "SELECT e.identity, e.kind, e.payload_json, l.path "
+                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                    "WHERE e.kind IN ('build_action', 'compile_unit') ORDER BY e.identity LIMIT 500"
+                ).fetchall()
+                for bfrow in bf_rows:
+                    bfid = _safe_logical_id(bfrow["identity"])
+                    if bfid is None:
+                        continue
+                    try:
+                        bfpayload = json.loads(bfrow["payload_json"]) if bfrow["payload_json"] else {}
+                    except (TypeError, ValueError):
+                        bfpayload = {}
+                    comp_hint = bfpayload.get("component_id") if isinstance(bfpayload, Mapping) else None
+                    targets = _resolve_target_components(comp_hint, bfrow["path"])
+                    if not targets and bfrow["kind"] == "build_action":
+                        targets = tuple(c for c, a in areas.items() if a.ownership == FIRST_PARTY)
+                    for cid in targets:
+                        if len(area_build_facts[cid]) < 2 and bfid not in area_build_facts[cid]:
+                            area_build_facts[cid].append(bfid)
 
     # 4. Read ``tags`` shards for SAST-blind behavior tags, tag cloud, PII metadata, and SAST-only nominations.
     tag_cloud_counts: Counter[str] = Counter()
@@ -1723,8 +1886,15 @@ def _assemble_dissection_board_impl(
                 key=lambda k: (k[0], k[1], k[2], k[3] or ""),
             )
         )
+        prioritized_constructs: list[str] = []
+        for bucket in (area_graph_direct.get(cid, ()), area_symbols.get(cid, ()), area_graph_guards.get(cid, ()), area_build_facts.get(cid, ())):
+            for cand_id in bucket:
+                if len(acc.entity_ids) + len(prioritized_constructs) >= 72:
+                    break
+                if _safe_logical_id(cand_id) is not None and cand_id not in acc.entity_ids and cand_id not in prioritized_constructs:
+                    prioritized_constructs.append(cand_id)
         clean_entities = tuple(sorted(
-            eid for eid in acc.entity_ids
+            eid for eid in (*acc.entity_ids, *prioritized_constructs)
             if _safe_logical_id(eid) is not None
         ))
         clean_scopes = tuple(sorted(

@@ -6,10 +6,10 @@ standards: ["cwe", "capec", "attack", "asvs5", "top10-2025"]
 max_tokens: 1500
 ---
 ## Viewpoint
-A broad application-security reviewer used when no specialist domain applies, and for AI and LLM
-integration until a dedicated specialist exists. Start from the trust boundary: name the attacker,
-what they control, which component trusts it, and what that component can do. A weakness exists
-only where all four line up in this code.
+A software-security and trust-boundary assurance reviewer. Start from each component boundary:
+identify untrusted caller inputs, the receiving handler's expected invariants, what guards or
+normalizers execute along the path, and what state or operation the construct performs when a
+check is absent or incomplete.
 
 ## Coverage
 GENERATED

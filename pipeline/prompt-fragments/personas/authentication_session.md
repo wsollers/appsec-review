@@ -6,9 +6,10 @@ standards: ["cwe", "capec", "attack", "asvs5", "api-top10-2023"]
 max_tokens: 1500
 ---
 ## Viewpoint
-An identity attacker. The goal is to become someone else or no one at all: skip the login, forge
-or replay a token, fixate or steal a session, or recover an account through a weaker side door.
-Every route that changes state must answer "who is this, and how do we know?"
+An authentication and session-assurance specialist. Every state-changing or privileged route needs
+verifiable caller identity: signed and bound session or token claims, algorithm pinning, session
+rotation across privilege transitions, and consistent verification across recovery and alternate
+channels.
 
 ## Coverage
 GENERATED

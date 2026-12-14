@@ -1627,8 +1627,47 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
     assembly = run.assembly() if need_leads else None
     projection = run.projection()
     merge = run.merge_document() if need_leads else None
-    claims = [claim for claim in (projection or {}).get("claims", ()) if isinstance(claim, Mapping)]
-    relations = (projection or {}).get("relations") if isinstance((projection or {}).get("relations"), Mapping) else {}
+    claims = [dict(claim) for claim in (projection or {}).get("claims", ()) if isinstance(claim, Mapping)]
+    raw_relations = (projection or {}).get("relations") if isinstance((projection or {}).get("relations"), Mapping) else {}
+    relations: dict[str, Any] = {str(k): list(v) if isinstance(v, (list, tuple)) else v for k, v in raw_relations.items()}
+    ds_ver_for_score = run.independent_club_verification_downstream()
+    if isinstance(ds_ver_for_score, Mapping) and isinstance(ds_ver_for_score.get("propositions"), list):
+        by_cid = {str(c.get("claim_id")): c for c in claims if _string(c.get("claim_id"))}
+        for vp in ds_ver_for_score["propositions"]:
+            if not isinstance(vp, Mapping) or not _string(vp.get("claim_id")):
+                continue
+            vcid = str(vp["claim_id"])
+            vpkg = f"independent_club:{vp.get('proposition_id', vcid)}"
+            if vcid in by_cid:
+                existing_lanes = list(by_cid[vcid].get("origin_lanes") or [])
+                if "independent_review_club" not in existing_lanes:
+                    by_cid[vcid]["origin_lanes"] = sorted({*existing_lanes, "independent_review_club"})
+                existing_pkgs = list(by_cid[vcid].get("proposal_packages") or [])
+                if vpkg not in existing_pkgs:
+                    by_cid[vcid]["proposal_packages"] = sorted({*existing_pkgs, vpkg})
+            else:
+                synth_claim = {
+                    "claim_id": vcid,
+                    "lane": "independent_review_club",
+                    "package_id": vpkg,
+                    "state": str(vp.get("state") or "proposed"),
+                    "weakness_cwe": vp.get("cwe_id"),
+                    "security_predicate": vp.get("security_predicate"),
+                    "affected_entities": list(vp.get("affected_entities") or ()),
+                    "origin_lanes": ["independent_review_club"],
+                    "proposal_packages": [vpkg],
+                    "origin_submissions": [{"proposition_id": vp.get("proposition_id"), "lane": "independent_review_club"}],
+                }
+                claims.append(synth_claim)
+                by_cid[vcid] = synth_claim
+            v_rels = vp.get("resolved_relations")
+            if isinstance(v_rels, list) and v_rels:
+                existing_rel_list = list(relations.get(vcid) or [])
+                seen_rids = {str(r.get("relation_id")) for r in existing_rel_list if isinstance(r, Mapping)}
+                for vr in v_rels:
+                    if isinstance(vr, Mapping) and str(vr.get("relation_id")) not in seen_rids:
+                        existing_rel_list.append(dict(vr))
+                relations[vcid] = existing_rel_list
     judge_verdicts = (projection or {}).get("judge_verdicts") if isinstance((projection or {}).get("judge_verdicts"), Mapping) else {}
     proposal_packages = (merge or {}).get("proposal_packages") if isinstance((merge or {}).get("proposal_packages"), Mapping) else {}
     findings = run.finding_packages()
@@ -2184,6 +2223,13 @@ def _confirmed_claim_ids_for_row(
     confirmed: set[str] = set()
     if report_available:
         confirmed |= row_claim_ids & reported_claims
+    for c in row_claims:
+        if (
+            c.get("state") == "confirmed"
+            and "independent_review_club" in (c.get("origin_lanes") or ())
+            and str(c["claim_id"]) in row_claim_ids
+        ):
+            confirmed.add(str(c["claim_id"]))
     for fp in row.get("finding_packages", ()) if isinstance(row.get("finding_packages"), list) else ():
         if (
             isinstance(fp, Mapping)

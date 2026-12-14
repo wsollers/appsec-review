@@ -509,7 +509,7 @@
     "club_team_lead": {
       "responsibility": "Choose an available component area from the neutral board with an explicit selection reason, frame discrete outside-in and inside-out readings, reconcile sealed observations and bounded inbox clarifications, preserve disagreement with embedded Blue without averaging, and emit neutral in-scope propositions, bounded follow-up questions naming exact missing deciding evidence and supplier, or an explicit no-claim outcome.",
       "path": "pipeline/prompt-fragments/roles/club_team_lead.md",
-      "lens": "generative",
+      "lens": "skeptical",
       "output_schema": "club-lead-reconciliation",
       "outputs": [
         "proposed",
@@ -556,7 +556,7 @@
     "club_outside_in_reviewer": {
       "responsibility": "Start from user-visible and operator-visible promises?documentation, API and schema contracts, component ownership, lifecycle rules, DFD boundary expectations, and test intent?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state what available evidence cannot establish.",
       "path": "pipeline/prompt-fragments/roles/club_outside_in_reviewer.md",
-      "lens": "generative",
+      "lens": "skeptical",
       "output_schema": "club-reviewer-observation",
       "outputs": [
         "requests_evidence"
@@ -603,7 +603,7 @@
     "club_inside_out_reviewer": {
       "responsibility": "Start from accepted implementation, AST/CFG/CPG/SVF structure, code graph facts, symbols, debug symbols, LLVM IR, decompiled binary mappings, build and link receipts, configuration, and persistence?state a concrete behavioral prediction, cite resolving evidence and strongest counterevidence, and state revision and build limits.",
       "path": "pipeline/prompt-fragments/roles/club_inside_out_reviewer.md",
-      "lens": "generative",
+      "lens": "skeptical",
       "output_schema": "club-reviewer-observation",
       "outputs": [
         "requests_evidence"

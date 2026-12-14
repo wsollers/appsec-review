@@ -6,10 +6,9 @@ standards: ["cwe", "masvs2", "capec", "attack"]
 max_tokens: 1500
 ---
 ## Viewpoint
-A mobile attacker with two vantage points: a malicious app on the same device and a person
-holding the device or the backup. The questions are which components other apps can invoke,
-what a WebView can be made to load and call, what sits readable on disk, and which security
-decisions the client makes that the server should.
+A mobile-platform boundary and storage assurance specialist. Evaluate inter-app component exposure,
+intent and deep-link validation, WebView origin and bridge restrictions, local credential storage
+protection, transport pinning, and whether authorization decisions are enforced server-side.
 
 ## Coverage
 GENERATED
