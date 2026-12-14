@@ -419,9 +419,10 @@ class _Worker:
             if self.poisoned:
                 raise ExecutionContractError("Copilot worker teardown is unconfirmed")
             safety.check_running()
-            if self.client is not None and (_catalog_clock() >= self.expires or self.home != auth_home()):
-                # list_models caches until disconnect in the pinned SDK. Rotating just the
-                # adapter's dict would silently reuse expired availability/authorization data.
+            if self.client is not None and self.home != auth_home():
+                self.close(min(deadline, time.monotonic() + _CLEANUP_SECONDS))
+                safety.check_running()
+            elif self.client is not None and _catalog_clock() >= self.expires:
                 self.close(min(deadline, time.monotonic() + _CLEANUP_SECONDS))
                 safety.check_running()
             if self.loop is None:

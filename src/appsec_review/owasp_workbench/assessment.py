@@ -475,11 +475,21 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     budget = int(profile["max_input_tokens"])
 
     def estimate(view: Mapping[str, Any]) -> int:
-        # Size staged parts against the evidence-bearing turns, not the much smaller framing question.
+        # Size staged parts against the evidence-bearing turns; for wire-compacted transports,
+        # measure the actual wire-encoded request rather than held-in-Python routing/hash metadata.
+        from appsec_review.inference.wire_codec import encode_request_for_wire
         stages = (Stage.ELABORATE, Stage.CONCLUDE) if settings.review_flow is ReviewFlow.STAGED else (None,)
-        return max(estimate_tokens(_request(view, batch=batch, role=role, guidance=guidance, text=text,
-                                            profile=profile, settings=settings, transcript=(), queries=0,
-                                            turn=0, retry=0, part=None, stage=stage)) for stage in stages)
+        vals = []
+        for stage in stages:
+            req = _request(view, batch=batch, role=role, guidance=guidance, text=text,
+                           profile=profile, settings=settings, transcript=(), queries=0,
+                           turn=0, retry=0, part=None, stage=stage)
+            if str(profile.get("provider")) == "copilot-sdk":
+                wire_req, _ = encode_request_for_wire(req)
+                vals.append(estimate_tokens(wire_req))
+            else:
+                vals.append(estimate_tokens(req))
+        return max(vals)
 
     parts = plan_parts(packages, estimate=estimate, budget=budget, max_supported_obligations=settings.max_obligations_per_part)
     outcomes: list[dict[str, Any]] = []
@@ -640,7 +650,11 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                 part=part_tag, repair_errors=repair_errors, stage=staged.stage if staged else None)
 
             request = build_request(current_view)
-            estimate = estimate_tokens(request)
+            if str(profile.get("provider")) == "copilot-sdk":
+                from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_wire
+                estimate = estimate_tokens(_enc_wire(request)[0])
+            else:
+                estimate = estimate_tokens(request)
             if estimate > max_tokens and (transcript or repair_errors):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(

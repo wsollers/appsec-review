@@ -79,6 +79,7 @@ class ModelResult:
     cache_write_tokens: int | None = None
     client_reused: bool | None = None
     client_cold_start_ms: int | None = None
+    peak_input_tokens: int | None = None
 
 
 class Infer(Protocol):

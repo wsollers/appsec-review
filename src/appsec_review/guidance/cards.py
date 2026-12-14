@@ -361,26 +361,60 @@ def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admi
     seeds = sorted(capability.entities)[:MAX_ITEMS]
     receipts = {}
     if seeds and capability.indexes and hasattr(core, "resolve_identities"):
-        from appsec_review.retrieval.core import retrieval_caller
-        with retrieval_caller(job_id=job_id, caller_kind="admission_population"):
-            resolved = core.resolve_identities(seeds, indexes=capability.indexes)
-        for eid in seeds:
-            response = resolved[eid]
-            rows = response["results"]
-            if rows and rows[0]["identity"] != eid:
-                raise GuidanceError("seed attribution returned a different entity")
-            found = rows[0] if rows else None
-            binding = None
-            if found:
-                shards = [shard for shard in response["indexes"] if (shard["name"], shard["shard_id"]) ==
-                          (found["index"], found["shard_id"])]
-                if len(shards) != 1 or found["index"] not in capability.indexes:
-                    raise GuidanceError("seed attribution has no unique admitted shard")
-                binding = shards[0]["sha256"]
-            receipts[eid] = {"status": response["status"], "shard_sha256": binding,
-                             "content_sha256": _digest(found) if found else None,
-                             "truncated": response["truncated"], "coverage_gap_count": len(response["coverage_gaps"]),
-                             "coverage_gaps_sha256": _digest(response["coverage_gaps"])}
+        cache = getattr(core, "_admission_seed_receipt_cache", None)
+        cache_lock = getattr(core, "_admission_seed_receipt_lock", None)
+        if cache is None:
+            import threading as _threading
+            cache = {}
+            cache_lock = _threading.Lock()
+            try:
+                setattr(core, "_admission_seed_receipt_cache", cache)
+                setattr(core, "_admission_seed_receipt_lock", cache_lock)
+            except AttributeError:
+                cache = None
+        idx_key = (core.manifest_sha256, tuple(capability.indexes))
+        missing_seeds: list[str] = []
+        if cache is not None and cache_lock is not None:
+            with cache_lock:
+                for eid in seeds:
+                    hit = cache.get((idx_key, eid))
+                    if hit is not None:
+                        receipts[eid] = dict(hit)
+                    else:
+                        missing_seeds.append(eid)
+        else:
+            missing_seeds = list(seeds)
+        if missing_seeds:
+            from appsec_review.retrieval.core import retrieval_caller
+            with retrieval_caller(job_id=job_id, caller_kind="admission_population"):
+                resolved = core.resolve_identities(missing_seeds, indexes=capability.indexes)
+            newly_computed: dict[str, dict[str, Any]] = {}
+            for eid in missing_seeds:
+                response = resolved[eid]
+                rows = response["results"]
+                if rows and rows[0]["identity"] != eid:
+                    raise GuidanceError("seed attribution returned a different entity")
+                found = rows[0] if rows else None
+                binding = None
+                if found:
+                    shards = [shard for shard in response["indexes"] if (shard["name"], shard["shard_id"]) ==
+                              (found["index"], found["shard_id"])]
+                    if len(shards) != 1 or found["index"] not in capability.indexes:
+                        raise GuidanceError("seed attribution has no unique admitted shard")
+                    binding = shards[0]["sha256"]
+                rec = {"status": response["status"], "shard_sha256": binding,
+                       "content_sha256": _digest(found) if found else None,
+                       "truncated": response["truncated"], "coverage_gap_count": len(response["coverage_gaps"]),
+                       "coverage_gaps_sha256": _digest(response["coverage_gaps"])}
+                receipts[eid] = rec
+                newly_computed[eid] = rec
+            if cache is not None and cache_lock is not None and newly_computed:
+                with cache_lock:
+                    if len(cache) > 65536:
+                        cache.clear()
+                    for eid, rec in newly_computed.items():
+                        cache[(idx_key, eid)] = dict(rec)
+        receipts = {eid: receipts[eid] for eid in seeds}
     directory = {}
     if reviewer_directory:
         limits = getattr(core, "limits", None)

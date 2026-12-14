@@ -366,10 +366,12 @@ class Execution:
                 raise ModelOutputError("model reply exceeded response byte bound")
             if self.max_total_response_bytes is not None and self.response_bytes > self.max_total_response_bytes:
                 raise ExecutionLimit("cumulative_output_byte_bound")
-            if usage.input_tokens is not None and usage.input_tokens > request.max_input_tokens:
+            peak_in = getattr(result, "peak_input_tokens", None)
+            checked_input_tokens = peak_in if isinstance(peak_in, int) and peak_in > 0 else usage.input_tokens
+            if checked_input_tokens is not None and checked_input_tokens > request.max_input_tokens:
                 # A prompt that tokenized denser than the 4-byte/token precheck still produced a parsed reply.
                 raise ModelTokenCapExceeded(
-                    result, tokens=int(usage.input_tokens), cap=int(request.max_input_tokens), dimension="input"
+                    result, tokens=int(checked_input_tokens), cap=int(request.max_input_tokens), dimension="input"
                 )
             if usage.output_tokens is not None and usage.output_tokens > request.max_output_tokens:
                 # The reply is complete and parsed; only the accounting tripped. The caller keeps or drops it.

@@ -451,7 +451,14 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         if request.reasoning not in (model.supported_reasoning_efforts or []):
             raise ValueError(f"Copilot model {request.model} does not support reasoning "
                              f"effort {request.reasoning}")
-        prompt = _prompt_text(request)
+        from .wire_codec import encode_request_for_wire
+        wire_request, wire_codec = encode_request_for_wire(request)
+        prompt = _prompt_text(wire_request)
+        effective_max_output = (
+            min(request.max_output_tokens, 32768)
+            if str(request.model).startswith("gemini-")
+            else request.max_output_tokens
+        )
         expected_prompt_limit = _expected_prompt_limit_floor(model, request)
         usage: list[AssistantUsageData] = []
         last_session_error: Any | None = None
@@ -511,7 +518,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             enable_session_telemetry=False, request_extensions=False,
             infinite_sessions={"enabled": False},
             model_capabilities=ModelCapabilitiesOverride(limits=ModelLimitsOverride(
-                max_prompt_tokens=request.max_input_tokens, max_output_tokens=request.max_output_tokens)),
+                max_prompt_tokens=request.max_input_tokens, max_output_tokens=effective_max_output)),
             on_event=observe,
             **session_kwargs,
         )
@@ -576,6 +583,8 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             reports = [counts(item) for item in usage]
             totals = {name: total_reported([token_count(row[name]) for row in reports])
                       for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
+            per_call_inputs = [v for row in reports if (v := token_count(row["input_tokens"])) is not None]
+            peak_input_tokens = max(per_call_inputs) if per_call_inputs else None
             invalid_usage = any(value is not None and token_count(value) is None
                                 for row in reports for value in row.values())
             if any(value is not None and not isinstance(value, str) for value in reported):
@@ -595,7 +604,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 raise ModelOutputError("Copilot requested tools in a tool-free inference session")
             raw = data.content
             try:
-                proposal = parse_model_payload(raw, request.schema)
+                proposal = wire_codec.reconstitute(parse_model_payload(raw, request.schema))
             except ModelOutputError as exc:
                 bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
                 raise ModelOutputError(
@@ -608,7 +617,8 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 ) from exc
             result = ModelResult(proposal=proposal, **totals, raw_response=raw, served_model=request.model,
                                  served_provider="copilot-sdk",
-                                 usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None)
+                                 usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None,
+                                 peak_input_tokens=peak_input_tokens)
             return Usage.from_result(result).normalize(result)
 
 def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
