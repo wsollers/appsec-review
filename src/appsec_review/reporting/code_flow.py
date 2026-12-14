@@ -1041,7 +1041,7 @@ def to_dot(diagram: FlowDiagram) -> str:
         node_style = "rounded,filled,dashed" if node.role == "guard" else "rounded,filled"
         lines.append(
             f'  "{_dot_escape(node.node_id)}" [label="{label_str}", '
-            f'style="{node_style}", color="#{style.accent}", fillcolor="#{style.fill}"];'
+            f'style="{node_style}", color="#{style.accent}", fillcolor="#FFFFFF"];'
         )
 
     for edge in diagram.edges:
@@ -1115,8 +1115,8 @@ def to_mermaid(diagram: FlowDiagram) -> str:
         style = STYLE_BY_KIND[role_box_kind(role)]
         dash = ",stroke-dasharray: 4 3" if role == "guard" else ""
         lines.append(
-            f"    classDef role_{role} fill:#{style.fill},stroke:#{style.accent},"
-            f"color:#{neutrals['ink']},stroke-width:1.5px{dash};"
+            f"    classDef role_{role} fill:#FFFFFF,stroke:#{style.accent},"
+            f"color:#{neutrals['ink']},stroke-width:1.2px{dash};"
         )
     for node in diagram.nodes:
         lines.append(f"    class {id_map[node.node_id]} role_{node.role};")

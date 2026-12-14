@@ -1048,33 +1048,32 @@ def collect_live_report_data(
 
 def _live_css() -> str:
     return dossier_base_css() + """
-.live-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.6rem}
-.refresh-pill{display:inline-flex;align-items:center;gap:.4rem;font-size:.76rem;background:var(--panel);
-  border:1px solid var(--rule);border-radius:999px;padding:.2rem .65rem;color:var(--muted);font-family:var(--mono)}
+.live-banner{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.45rem}
+.refresh-pill{display:inline-flex;align-items:center;gap:.35rem;font-size:.72rem;background:var(--panel);
+  border:1px solid var(--rule);border-radius:1px;padding:.14rem .45rem;color:var(--muted);font-family:var(--mono)}
 .refresh-pill a{color:var(--brand);text-decoration:none;font-weight:600}
 .refresh-pill a:hover{text-decoration:underline}
-.stat .sub{font-size:.73rem;color:var(--muted);margin-top:.16rem}
-.progress-track{display:flex;height:10px;border-radius:999px;overflow:hidden;background:var(--panel);
-  border:1px solid var(--rule);margin:.45rem 0 .75rem}
+.stat .sub{font-size:.7rem;color:var(--muted);margin-top:.12rem}
+.progress-track{display:flex;height:6px;border-radius:0;overflow:hidden;background:var(--panel);
+  border:1px solid var(--rule);margin:.35rem 0 .55rem}
 .progress-seg{height:100%}
 .progress-seg[data-tone=pending]{background:var(--rule)}
-.wave-grid{display:grid;gap:.45rem;margin:.5rem 0}
-.job-pills{display:flex;flex-wrap:wrap;gap:.38rem;padding:.25rem 0}
-.job-pill{display:inline-flex;align-items:center;gap:.35rem;font-size:.78rem;border:1px solid var(--rule);
-  border-radius:5px;padding:.18rem .48rem;background:var(--panel)}
-.job-pill code{font-size:.76rem}
+.wave-grid{display:grid;gap:.35rem;margin:.4rem 0}
+.job-pills{display:flex;flex-wrap:wrap;gap:.3rem;padding:.2rem 0}
+.job-pill{display:inline-flex;align-items:center;gap:.3rem;font-size:.74rem;border:1px solid var(--rule);
+  border-radius:1px;padding:.12rem .38rem;background:#fff}
+.job-pill code{font-size:.74rem}
 .meta-chip{display:inline-block;background:var(--panel);color:var(--muted);border:1px solid var(--rule);
-  font-size:.68rem;font-weight:600;padding:.12rem .45rem;border-radius:3px;line-height:1.3;font-family:var(--mono)}
-.findings-empty-panel{position:relative;min-height:260px;display:flex;flex-direction:column;
-  align-items:center;justify-content:center;border:1.5px dashed var(--rule);border-radius:8px;
-  background:repeating-linear-gradient(-28deg,var(--panel),var(--panel) 14px,transparent 14px,transparent 28px);
-  padding:2rem 1.5rem;margin:.75rem 0 1rem;overflow:hidden;text-align: center}
-.na-watermark-svg{width:min(520px,92%);height:auto;max-height:220px;color:var(--brand);user-select:none;pointer-events:none}
-.findings-empty-caption{position:relative;z-index:1;max-width:44rem;margin-top:.55rem;font-size:.86rem;
-  color:var(--muted);background:var(--panel);padding:.4rem .8rem;border-radius:4px;border:1px solid var(--rule)}
+  font-size:.66rem;font-weight:600;padding:.08rem .35rem;border-radius:1px;line-height:1.25;font-family:var(--mono)}
+.findings-empty-panel{position:relative;min-height:180px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;border:1px dashed var(--rule);border-radius:0;
+  background:var(--panel);padding:1.25rem 1rem;margin:.5rem 0 .75rem;overflow:hidden;text-align:center}
+.na-watermark-svg{width:min(400px,88%);height:auto;max-height:160px;color:var(--brand);user-select:none;pointer-events:none}
+.findings-empty-caption{position:relative;z-index:1;max-width:44rem;margin-top:.4rem;font-size:.82rem;
+  color:var(--muted);background:#fff;padding:.3rem .65rem;border-radius:0;border:1px solid var(--rule)}
 .section-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;
-  gap:.5rem;border-bottom:1px solid var(--rule);padding-bottom:.35rem;margin:2.2rem 0 .8rem}
-.section-head h2{margin:0;padding:0;border:0;font-size:1.35rem}
+  gap:.4rem;border-bottom:1px solid var(--brand);padding-bottom:.22rem;margin:1.5rem 0 .55rem}
+.section-head h2{margin:0;padding:0;border:0;font-size:1.15rem}
 """
 
 

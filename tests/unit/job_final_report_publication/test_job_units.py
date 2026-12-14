@@ -35,9 +35,14 @@ from dataclasses import dataclass, field
 from appsec_review.runtime.artifacts import iter_instance_gaps, unit_step_dir
 
 
-@dataclass(frozen=True)
 class _PinnedJobContext(JobContext):
-    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
+    def __init__(self, *args: Any, upstream_handoffs: Mapping[str, str] | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        object.__setattr__(self, "_pinned_upstream_handoffs", dict(upstream_handoffs or {}))
+
+    @property
+    def upstream_handoffs(self) -> Mapping[str, str]:
+        return getattr(self, "_pinned_upstream_handoffs", {})
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from tests.dossier_fixture import settings as dossier_settings
 from tests.unit.review_decision_audit_wiring.helpers import events, put, verified_document

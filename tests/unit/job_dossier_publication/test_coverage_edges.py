@@ -207,7 +207,11 @@ def test_accepted_remediation_projection_retains_exact_edits_and_outcomes(
         projected = next(row["patch"] for row in model["remediation"] if row["stage"] == "Planning")
         assert projected["artifact"] == patch_ref
         assert projected["files"] == read_bound_json(env.root, patch_ref)["files"]
-    assert model["remediation_guide"]["proposed_diff"] is None
+        assert model["remediation_guide"]["proposed_diff"] is not None
+        assert "--- a/src/example.c" in model["remediation_guide"]["proposed_diff"]
+        assert "+++ b/src/example.c" in model["remediation_guide"]["proposed_diff"]
+    else:
+        assert model["remediation_guide"]["proposed_diff"] is None
     result = render_dossier(env.root, env.root / "rendered", model,
                             settings=settings(render_pdf=False), repository_root=ROOT)
     assert result["status"] == "latex_only"

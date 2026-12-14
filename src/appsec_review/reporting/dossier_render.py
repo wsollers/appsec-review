@@ -83,36 +83,49 @@ def _render_block(block: Block) -> list[str]:
                 f"| {idx} | {_md_text(role_title(node.role))} | {loc_cell} | {' - '.join(op_parts)} |"
             )
     elif isinstance(block, Box):
-        lines.extend([f"### {_md_text(block.title)}", ""])
-        for label in (block.meta, block.chip, *block.badges):
-            if label:
-                lines.extend([_md_text(label), ""])
+        badge_tags = " | ".join(_md_code(b) for b in block.badges if b)
+        heading_suffix = f" ({badge_tags})" if badge_tags else ""
+        lines.append(f"### {_md_text(block.title)}{heading_suffix}")
+        if block.meta:
+            lines.append(f"*{_md_text(block.meta)}*")
+        lines.append("")
         for item in block.items:
             if isinstance(item, Para):
-                lines.extend([_md_text(item.text), *_md_truncation(item.truncation)])
+                if item.text:
+                    prefix = "*" if item.muted else ""
+                    suffix = "*" if item.muted else ""
+                    lines.extend([f"{prefix}{_md_text(item.text)}{suffix}", *_md_truncation(item.truncation), ""])
+                elif item.truncation:
+                    lines.extend([*_md_truncation(item.truncation), ""])
             elif isinstance(item, Fields):
                 for row in item.rows:
                     value = _md_code(row.value) if row.mono else _md_text(row.value)
                     lines.extend([f"- **{_md_text(row.label)}**: {value}",
                                   *_md_truncation(row.truncation)])
+                lines.append("")
             elif isinstance(item, Code):
                 fence = "```"
                 while fence in item.text:
                     fence += "`"
-                lines.extend([_md_text(item.caption), "", fence + "text", item.text, fence,
-                              *_md_truncation(item.truncation)])
+                lang = "diff" if "diff" in (item.caption or "").lower() else "text"
+                if item.caption:
+                    lines.extend([f"*{_md_text(item.caption)}*", ""])
+                lines.extend([fence + lang, item.text, fence, *_md_truncation(item.truncation), ""])
             elif isinstance(item, Bullets):
-                lines.extend("- " + _md_text(value) for value in item.items)
+                if item.items:
+                    lines.extend("- " + _md_text(value) for value in item.items)
                 lines.extend(_md_truncation(item.omitted))
+                if item.items or item.omitted:
+                    lines.append("")
             elif isinstance(item, Table):
                 lines.append("| " + " | ".join(_md_text(value) for value in item.headers) + " |")
                 lines.append("| " + " | ".join("---" for _ in item.headers) + " |")
                 for row in item.rows:
-                    lines.append("| " + " | ".join(_md_text(cell.text) for cell in row) + " |")
+                    lines.append("| " + " | ".join((_md_code(cell.text) if cell.mono and cell.text else _md_text(cell.text)) for cell in row) + " |")
                 lines.extend(_md_truncation(item.omitted))
+                lines.append("")
             else:
                 raise TypeError(f"unsupported dossier Markdown item: {type(item).__name__}")
-            lines.append("")
     else:
         raise TypeError(f"unsupported dossier Markdown block: {type(block).__name__}")
     return lines
@@ -124,16 +137,26 @@ def render_dossier_markdown(dossier: Mapping[str, Any]) -> str:
     lines = [
         f"# {_md_text(document.title)}: {_md_text(document.subtitle)}",
         "",
-        f"- **Run**: {_md_code(document.run_id)}",
-        f"- **Dossier ID**: {_md_code(dossier['dossier_id'])}",
-        f"- **Kind**: {_md_code(dossier['kind'])}",
-        f"- **Visibility**: {_md_code(dossier['visibility'])} (PROTECTED DEVELOPER ARTIFACT - DO NOT DISTRIBUTE)",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| **Run** | {_md_code(document.run_id)} |",
+        f"| **Dossier ID** | {_md_code(dossier['dossier_id'])} |",
+        f"| **Kind** | {_md_code(dossier['kind'])} |",
+        f"| **Visibility** | {_md_code(dossier['visibility'])} (PROTECTED DEVELOPER ARTIFACT) |",
         "",
     ]
     for block in document.blocks:
-        lines.extend(_render_block(block))
-        lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
+        rendered = _render_block(block)
+        if rendered:
+            lines.extend(rendered)
+            if lines[-1] != "":
+                lines.append("")
+    collapsed: list[str] = []
+    for line in lines:
+        if line == "" and collapsed and collapsed[-1] == "":
+            continue
+        collapsed.append(line)
+    return "\n".join(collapsed).rstrip() + "\n"
 
 
 def template_identity(directory: Path) -> dict[str, Any]:

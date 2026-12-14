@@ -110,6 +110,14 @@ def _parser() -> argparse.ArgumentParser:
     palette = commands.add_parser("palette", help="print or write the generated LaTeX palette")
     palette.add_argument("--write", action="store_true", help="write it into the template directory")
     palette.add_argument("--template-dir", default=None)
+    fsummary = commands.add_parser(
+        "findings-summary",
+        help="render FINDINGS-SUMMARY.md with resolved severity, CWE, and target source file:line",
+    )
+    fsummary.add_argument("--run", required=True, help="run id (under --runs-dir) or a run/export directory")
+    fsummary.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
+    fsummary.add_argument("--out", "--output-dir", dest="out", required=True, help="output directory or .md path")
+    fsummary.add_argument("--label", default=None, help="optional package label shown in the heading")
     return root
 
 
@@ -422,6 +430,43 @@ def _load_candidate_inputs(run_dir: Path) -> tuple[dict, tuple]:
     return report, dossiers
 
 
+def _findings_summary(args: argparse.Namespace) -> int:
+    from .findings_summary import SUMMARY_FILENAME, build_findings_summary, load_run_findings_context, render_findings_summary_markdown
+
+    run_dir = _resolve_run(args.run, args.runs_dir)
+    if not run_dir.is_dir():
+        print(f"error: {run_dir} is not a directory", file=sys.stderr)
+        return 2
+    out_target = Path(args.out)
+    if out_target.resolve() == run_dir.resolve() or run_dir.resolve() in out_target.resolve().parents:
+        print("error: --out must not write inside the run directory", file=sys.stderr)
+        return 2
+    try:
+        ctx = load_run_findings_context(run_dir)
+        summary = build_findings_summary(
+            run_id=ctx["run_id"],
+            final_report=ctx["final_report"],
+            gate=ctx["gate"],
+            dossiers=ctx["dossiers"],
+            projection=ctx["projection"],
+            detailed_report=ctx["detailed_report"],
+            label=args.label,
+        )
+        md_text = render_findings_summary_markdown(summary)
+    except (OSError, ValueError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    dest = out_target if out_target.suffix.lower() == ".md" else (out_target / SUMMARY_FILENAME)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _write(dest, md_text)
+    print(json.dumps({
+        "run_id": summary["run_id"],
+        "counts": summary["counts"],
+        "file": str(dest),
+    }, sort_keys=True))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy_renderer=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -433,6 +478,8 @@ def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy
         return _benchmark(args)
     if args.command == "model-comparison":
         return _model_comparison(args)
+    if args.command == "findings-summary":
+        return _findings_summary(args)
     if args.command == "palette":
         directory = Path(args.template_dir) if args.template_dir else default_template_dir()
         if args.write:

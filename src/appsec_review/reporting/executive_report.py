@@ -176,20 +176,26 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
     remedies = dossier.get("remediation") or ()
     if not remedies:
         items.append(Para("No accepted remediation proposal or validation was supplied."))
-    for remedy in remedies:
-        items.append(Para(f"{words(remedy.get('stage'))}: {words(remedy.get('status'))}. "
-                          f"{clean(remedy.get('reason'))}"))
-        items.append(_fields((("Violated invariant", clean(remedy.get("violated_invariant")) or "not recorded"),
-                              ("Corrected invariant", clean(remedy.get("corrected_invariant")) or "not recorded"))))
-        for name in ("affected_interfaces", "compatibility_effects", "deployment_prerequisites",
-                     "validation_checks", "residual_risks", "scope_limitations"):
-            if remedy.get(name):
-                items += [Para(words(name).capitalize(), muted=True), _bullets(remedy[name])]
-        if remedy.get("regression_safety"):
-            items.append(Para("Proposed regression safety assertion: " + clean(remedy["regression_safety"])))
-        for check in remedy.get("checks") or ():
-            items.append(Para(f"{words(check.get('dimension'))}: {words(check.get('status'))}; "
-                              f"{clean(check.get('reason'))}."))
+    else:
+        shown_invariants = False
+        for remedy in remedies:
+            items.append(Para(f"{words(remedy.get('stage'))}: {words(remedy.get('status'))}. "
+                              f"{clean(remedy.get('reason'))}"))
+            v_inv = clean(remedy.get("violated_invariant"))
+            c_inv = clean(remedy.get("corrected_invariant"))
+            if v_inv or c_inv or not shown_invariants:
+                items.append(_fields((("Violated invariant", v_inv or "not recorded"),
+                                      ("Corrected invariant", c_inv or "not recorded"))))
+                shown_invariants = True
+            for name in ("affected_interfaces", "compatibility_effects", "deployment_prerequisites",
+                         "validation_checks", "residual_risks", "scope_limitations"):
+                if remedy.get(name):
+                    items += [Para(words(name).capitalize(), muted=True), _bullets(remedy[name])]
+            if remedy.get("regression_safety"):
+                items.append(Para("Proposed regression safety assertion: " + clean(remedy["regression_safety"])))
+            for check in remedy.get("checks") or ():
+                items.append(Para(f"{words(check.get('dimension'))}: {words(check.get('status'))}; "
+                                  f"{clean(check.get('reason'))}."))
         items.append(Para("Proposal/checks only; not a verified fix. Runtime regression was not performed by policy.",
                           muted=True))
     items.append(_fields((("Finding package", item["finding_package_id"]),
