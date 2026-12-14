@@ -17,27 +17,42 @@ _PIN_RE = re.compile(r"(?:attempt_[0-9]{4,}|[0-9a-f]{64})")
 
 
 def selected_steps(dependencies: dict[str, set[str]], job_id: str, *,
-                   additional_jobs: list[str] | tuple[str, ...] = ()) -> list[str]:
+                   additional_jobs: list[str] | tuple[str, ...] = (),
+                   from_steps: list[str] | tuple[str, ...] = ()) -> list[str]:
     if not isinstance(additional_jobs, (list, tuple)):
         raise ValueError("additional restart boundaries must be a list of jobs")
+    if not isinstance(from_steps, (list, tuple)):
+        raise ValueError("step restart boundaries must be a list of step keys")
     roots = [job_id, *additional_jobs]
     if (any(not isinstance(root, str) or not re.fullmatch(r"job_[a-z][a-z0-9_]*", root)
             for root in roots) or len(set(roots)) != len(roots)):
         raise ValueError("restart boundary must name a distinct registered job")
+    if any(not isinstance(step, str) or not step for step in from_steps) or len(set(from_steps)) != len(from_steps):
+        raise ValueError("step restart boundaries must name distinct step keys")
     selected = set()
-    for root in roots:
+    for idx, root in enumerate(roots):
         prefix = root.removeprefix("job_") + "__"
         steps = {key for key in dependencies if key.startswith(prefix)}
         if prefix + "begin" not in steps or prefix + "finalize" not in steps:
             raise ValueError("restart boundary is absent from the parent execution plan")
-        selected.update(steps)
+        if idx == 0 and from_steps:
+            for step in from_steps:
+                if step not in steps or step == prefix + "begin":
+                    raise ValueError(f"step restart boundary must be a non-begin step of {job_id}: {step}")
+            selected.update(from_steps)
+        else:
+            selected.update(steps)
     if any(not parents <= dependencies.keys() for parents in dependencies.values()):
         raise ValueError("execution plan contains unknown dependencies")
     while True:
         added = {key for key, parents in dependencies.items() if parents & selected} - selected
         if not added:
-            return sorted(selected)
+            break
         selected.update(added)
+    primary_prefix = job_id.removeprefix("job_") + "__"
+    if primary_prefix + "finalize" not in selected:
+        raise ValueError("step restart selection must reach job finalize")
+    return sorted(selected)
 
 
 def snapshot_shape(snapshot) -> dict:
@@ -200,7 +215,11 @@ def scoped_source_repair(config, root, roots: list[str], selected: list[str], al
         for job_id in active_jobs
     }
     selected_set = set(selected)
-    selected_jobs = [job_id for job_id in active_jobs if job_id.removeprefix("job_") + "__begin" in selected_set]
+    selected_jobs = [
+        job_id for job_id in active_jobs
+        if job_id.removeprefix("job_") + "__begin" in selected_set
+        or job_id.removeprefix("job_") + "__finalize" in selected_set
+    ]
     if not selected_jobs:
         raise ValueError("parent re-execution selects no registered application jobs")
     selected_job_set = set(selected_jobs)
@@ -327,8 +346,10 @@ def execute_request(request: dict) -> dict:
             step.key: {handle.step_key for item in step.inputs for handle in item.upstream_output_handles}
             for step in old.steps
         }
+        from_steps = list(request.get("from_steps") or ())
         selected = selected_steps(dependencies, request["from_job"],
-                                  additional_jobs=request.get("additional_jobs", ()))
+                                  additional_jobs=request.get("additional_jobs", ()),
+                                  from_steps=from_steps)
         stats = instance.get_run_step_stats(parent.run_id)
         outside_failures = [step.step_key for step in stats
                             if step.status.value == "FAILURE" and step.step_key not in selected]
@@ -336,6 +357,44 @@ def execute_request(request: dict) -> dict:
             raise ValueError("other failed steps are outside the requested boundary: " + ", ".join(outside_failures))
         known = KnownExecutionState.build_for_reexecution(instance, parent)
         outputs = retained_outputs(instance, old, set(selected), known)
+        retained_attempt_root = None
+        if from_steps:
+            from appsec_review.runtime.artifacts import unit_step_dir
+            primary_prefix = request["from_job"].removeprefix("job_") + "__"
+            retained_job_steps = sorted(
+                key for key in dependencies
+                if key.startswith(primary_prefix) and key not in set(selected)
+            )
+            begin_outputs = [item for item in outputs if item["step_key"] == primary_prefix + "begin"]
+            if len(begin_outputs) != 1:
+                raise ValueError("step-level re-execution requires retained begin claim output")
+            begin_path = (
+                Path(instance.storage_directory())
+                / begin_outputs[0]["run_id"]
+                / begin_outputs[0]["step_key"]
+                / begin_outputs[0]["output_name"]
+            )
+            begin_claim = ParentContextReader(io.BytesIO(begin_path.read_bytes())).load()
+            if not isinstance(begin_claim, dict) or not isinstance(begin_claim.get("attempt_path"), str):
+                raise ValueError("retained begin claim lacks attempt_path")
+            retained_attempt_root = (root / begin_claim["attempt_path"]).resolve()
+            if root.resolve() not in retained_attempt_root.parents or not (retained_attempt_root / "claim.json").is_file():
+                raise ValueError("retained attempt directory or claim.json is missing")
+            for step_key in retained_job_steps:
+                if step_key == primary_prefix + "begin":
+                    continue
+                unit_id = step_key.removeprefix(primary_prefix).replace("__", ".")
+                u_dir = unit_step_dir(retained_attempt_root, unit_id)
+                st_file = u_dir / "status.json"
+                res_file = u_dir / "result.json"
+                if not st_file.is_file() or not res_file.is_file():
+                    raise ValueError(f"retained unit {unit_id} is missing status.json or result.json")
+                st_doc = json.loads(st_file.read_text(encoding="utf-8"))
+                if st_doc.get("status") != "SUCCEEDED":
+                    raise ValueError(f"retained unit {unit_id} is not SUCCEEDED: {st_doc.get('status')}")
+                exp_sha = st_doc.get("result_sha256")
+                if isinstance(exp_sha, str) and hashlib.sha256(res_file.read_bytes()).hexdigest() != exp_sha:
+                    raise ValueError(f"retained unit {unit_id} result.json failed SHA-256 verification")
         if not outputs:
             raise ValueError("targeted recovery requires retained upstream outputs")
         known = known.update_for_step_selection(selected)
@@ -358,6 +417,8 @@ def execute_request(request: dict) -> dict:
         }
         if request.get("additional_jobs"):
             plan["additional_jobs"] = request["additional_jobs"]
+        if from_steps:
+            plan["from_steps"] = from_steps
         plan["sha256"] = hashlib.sha256(canonical(plan)).hexdigest()
         if request["action"] == "preview":
             return plan
@@ -369,6 +430,56 @@ def execute_request(request: dict) -> dict:
                 persist_configuration_revision(config, root)
             for root_job in roots:
                 prepare_topological_restart(root, root_job, active_deps)
+            if from_steps and retained_attempt_root is not None:
+                primary_prefix = request["from_job"].removeprefix("job_") + "__"
+                rerun_units = {
+                    step_key.removeprefix(primary_prefix).replace("__", ".")
+                    for step_key in selected
+                    if step_key.startswith(primary_prefix)
+                    and step_key not in {primary_prefix + "begin", primary_prefix + "finalize"}
+                }
+                gaps_path = retained_attempt_root / "gaps.jsonl"
+                if gaps_path.is_file():
+                    kept_lines: list[bytes] = []
+                    for raw_line in gaps_path.read_bytes().splitlines(keepends=True):
+                        stripped = raw_line.strip()
+                        if not stripped:
+                            continue
+                        row = json.loads(stripped.decode("utf-8"))
+                        if row.get("unit_id") not in rerun_units:
+                            kept_lines.append(raw_line if raw_line.endswith(b"\n") else raw_line + b"\n")
+                    tmp_gaps = gaps_path.with_suffix(".jsonl.tmp")
+                    tmp_gaps.write_bytes(b"".join(kept_lines))
+                    tmp_gaps.replace(gaps_path)
+                stale_status = retained_attempt_root / "status.json"
+                if stale_status.is_file():
+                    stale_status.unlink()
+            try:
+                from appsec_review.observability.monitor_inputs import record_graph_selection
+                selected_set = set(selected)
+                selected_job_ids = sorted(
+                    job_id for job_id in active_deps
+                    if job_id.removeprefix("job_") + "__begin" in selected_set
+                    or job_id.removeprefix("job_") + "__finalize" in selected_set
+                )
+                selected_job_set = set(selected_job_ids)
+                monitor_jobs = {
+                    job_id: tuple(p for p in active_deps[job_id] if p in selected_job_set)
+                    for job_id in selected_job_ids
+                }
+                partial_jobs = [
+                    job_id for job_id in selected_job_ids
+                    if not ({k for k in dependencies if k.startswith(job_id.removeprefix("job_") + "__")} <= selected_set)
+                ]
+                record_graph_selection(
+                    config,
+                    root,
+                    monitor_jobs,
+                    dagster_run_id=request["dagster_run_id"],
+                    partial_jobs=partial_jobs,
+                )
+            except Exception:  # noqa: BLE001
+                pass
         tags = {
             **remote_job.tags,
             **request["tags"],

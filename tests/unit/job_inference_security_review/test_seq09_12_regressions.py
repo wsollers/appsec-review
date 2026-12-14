@@ -504,3 +504,140 @@ def test_seq12_post_build_hardening_leads_bind_executable_and_render_triage_cont
     )
     assert "smoke_server" in item["message"]
     assert "now=false" in item["message"]
+
+
+def test_t5279_non_directory_cell_attempts_reuse_cached_population_without_index_rows(
+    review_context, evidence_core, monkeypatch,
+) -> None:
+    from appsec_review.inference import ModelResult
+    from appsec_review.review.models import CellStatus
+    from appsec_review.review.package_view import PackageView
+
+    ctx = review_context
+    core, ids = evidence_core
+    ctx.settings = replace(
+        ctx.settings,
+        retry=replace(ctx.settings.retry, max_attempts=2, retry_on_invalid_output=True, backoff_seconds=(0,)),
+    )
+    ctx.review_grant(Role.RED_TEAM_ANALYST, ctx.index_names)
+    monkeypatch.setattr(core, "dataset_inventory", lambda *_: pytest.fail("unexpected inventory walk"))
+    seed = ids["parse_token"]
+    work = PackageWork("pkg-non-dir", Lane.LEAD, "a" * 64, {}, (1, "pkg-non-dir"), "e" * 64, (seed,), None)
+    view = PackageView({}, {"K1": seed}, {}, frozenset(), (), frozenset((seed,)))
+    cell = team_handler._cell(
+        ctx,
+        work,
+        {"stack": "generic"},
+        role=Role.RED_TEAM_ANALYST,
+        persona="generalist",
+        task="lead_red_stack",
+        kind="proposer",
+        view=view,
+        task_input={"package_id": "pkg-non-dir"},
+    )
+    seen_cards = []
+
+    def respond(request, **_):
+        names = [row["name"] for row in request.capability_artifact_card["datasets"]]
+        assert not any(name.startswith("index/") for name in names), names
+        assert any(name in {"code_graph", "observations", "analysis"} for name in names), names
+        seen_cards.append(names)
+        if len(seen_cards) == 1:
+            return ModelResult({"action": "invalid"}, 15, 5)
+        return ModelResult({"action": "final", "result": {"claims": []}}, 15, 5)
+
+    ctx.infer = respond
+    team_handler._run(ctx, cell, team_handler._validator(ctx, Role.RED_TEAM_ANALYST))
+    assert cell.record.status == CellStatus.SUCCEEDED
+    assert len(seen_cards) == 2
+
+
+def test_t5279_review_admission_retrieval_gap_records_worker_gap_without_integrity_error(
+    review_context, evidence_core, monkeypatch,
+) -> None:
+    import appsec_review.guidance.cards as cards_mod
+    from appsec_review.inference import ModelResult
+    from appsec_review.review.models import CellStatus
+    from appsec_review.review.package_view import PackageView
+
+    ctx = review_context
+    _core, ids = evidence_core
+    ctx.settings = replace(
+        ctx.settings,
+        retry=replace(ctx.settings.retry, max_attempts=2, retry_on_timeout=True, backoff_seconds=(0,)),
+    )
+    ctx.review_grant(Role.HYPOTHESIS_HUNTER, ctx.index_names)
+    seed = ids["parse_token"]
+
+    # Case 1: transient RetrievalGap on attempt 1 -> retried cleanly -> SUCCEEDED on attempt 2.
+    real_admission = cards_mod.review_admission
+    attempts = {"count": 0}
+
+    def flaky_admission(*args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RetrievalGap("dataset inventory execution-time budget exceeded")
+        return real_admission(*args, **kwargs)
+
+    monkeypatch.setattr(cards_mod, "review_admission", flaky_admission)
+    work = PackageWork("pkg-hunt-flaky", Lane.HUNT, "b" * 64, {}, (1, "pkg-hunt-flaky"), "e" * 64, (seed,), None)
+    view = PackageView({}, {"K1": seed}, {}, frozenset(), (), frozenset((seed,)))
+    cell = team_handler._cell(
+        ctx,
+        work,
+        {"stack": "generic"},
+        role=Role.HYPOTHESIS_HUNTER,
+        persona="generalist",
+        task="entry_down",
+        kind="proposer",
+        view=view,
+        task_input={"package_id": "pkg-hunt-flaky"},
+    )
+    ctx.infer = lambda _req, **_: ModelResult({"action": "final", "result": {"claims": []}}, 10, 4)
+    team_handler._run(ctx, cell, team_handler._validator(ctx, Role.HYPOTHESIS_HUNTER))
+    assert cell.record.status == CellStatus.SUCCEEDED
+    assert cell.record.attempts == 2
+
+    # Case 2: persistent RetrievalGap across all attempts -> TIMED_OUT + WORKER_GAP, no IntegrityError.
+    monkeypatch.setattr(
+        cards_mod,
+        "review_admission",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RetrievalGap("dataset inventory execution-time budget exceeded")),
+    )
+    work2 = PackageWork("pkg-hunt-timeout", Lane.HUNT, "c" * 64, {}, (2, "pkg-hunt-timeout"), "e" * 64, (seed,), None)
+    cell2 = team_handler._cell(
+        ctx,
+        work2,
+        {"stack": "generic"},
+        role=Role.HYPOTHESIS_HUNTER,
+        persona="generalist",
+        task="entry_down",
+        kind="proposer",
+        view=view,
+        task_input={"package_id": "pkg-hunt-timeout"},
+    )
+    team_handler._run(ctx, cell2, team_handler._validator(ctx, Role.HYPOTHESIS_HUNTER))
+    assert cell2.record.status == CellStatus.TIMED_OUT
+    assert [g.gap_class for g in cell2.outcome.gaps] == [GapClass.WORKER_GAP]
+    assert [g.reason for g in cell2.outcome.gaps] == ["retrieval_admission_timeout"]
+
+    # Case 3: RetrievalIntegrityError still fails closed as IntegrityError.
+    monkeypatch.setattr(
+        cards_mod,
+        "review_admission",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RetrievalIntegrityError("shard sha256 mismatch")),
+    )
+    work3 = PackageWork("pkg-hunt-corrupt", Lane.HUNT, "d" * 64, {}, (3, "pkg-hunt-corrupt"), "e" * 64, (seed,), None)
+    cell3 = team_handler._cell(
+        ctx,
+        work3,
+        {"stack": "generic"},
+        role=Role.HYPOTHESIS_HUNTER,
+        persona="generalist",
+        task="entry_down",
+        kind="proposer",
+        view=view,
+        task_input={"package_id": "pkg-hunt-corrupt"},
+    )
+    with pytest.raises(IntegrityError):
+        team_handler._run(ctx, cell3, team_handler._validator(ctx, Role.HYPOTHESIS_HUNTER))

@@ -775,3 +775,62 @@ def test_owasp_lead_scope_gaps_and_package_gap_compaction_stay_within_budget(tmp
     assert compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 0) == list(uncompacted_83kb_gaps)
     assert len(compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 1)) == 33
     assert len(compact_coverage_gaps(uncompacted_83kb_gaps, f"lead/{owasp_obs_id}", 2)) == 11
+
+
+def test_reexecute_selected_steps_from_steps_salvages_completed_units() -> None:
+    reexec = _load_reexecute_module()
+    deps = {
+        "independent_review_club__begin": set(),
+        "independent_review_club__finalize": {"independent_review_club__begin"},
+        "inference_security_review__begin": {"independent_review_club__finalize"},
+        "inference_security_review__scope__accept_manifest": {"inference_security_review__begin"},
+        "inference_security_review__scope__assemble_scope": {"inference_security_review__scope__accept_manifest"},
+        "inference_security_review__triage__lead_severity": {"inference_security_review__scope__assemble_scope"},
+        "inference_security_review__packages__plan_hunt_campaign": {"inference_security_review__scope__assemble_scope"},
+        "inference_security_review__packages__assemble_lead_packages": {"inference_security_review__triage__lead_severity"},
+        "inference_security_review__packages__assemble_hunt_packages": {
+            "inference_security_review__triage__lead_severity",
+            "inference_security_review__packages__plan_hunt_campaign",
+        },
+        "inference_security_review__lead_review__teams": {"inference_security_review__packages__assemble_lead_packages"},
+        "inference_security_review__hunt_review__teams": {"inference_security_review__packages__assemble_hunt_packages"},
+        "inference_security_review__merge__claims": {
+            "inference_security_review__lead_review__teams",
+            "inference_security_review__hunt_review__teams",
+        },
+        "inference_security_review__scoring__score_claims": {"inference_security_review__merge__claims"},
+        "inference_security_review__publication__build_publications": {"inference_security_review__scoring__score_claims"},
+        "inference_security_review__finalize": {"inference_security_review__publication__build_publications"},
+        "report_writing__begin": {"inference_security_review__finalize"},
+        "report_writing__finalize": {"report_writing__begin"},
+    }
+    selected = reexec.selected_steps(
+        deps,
+        "job_inference_security_review",
+        from_steps=(
+            "inference_security_review__lead_review__teams",
+            "inference_security_review__hunt_review__teams",
+        ),
+    )
+    assert selected == [
+        "inference_security_review__finalize",
+        "inference_security_review__hunt_review__teams",
+        "inference_security_review__lead_review__teams",
+        "inference_security_review__merge__claims",
+        "inference_security_review__publication__build_publications",
+        "inference_security_review__scoring__score_claims",
+        "report_writing__begin",
+        "report_writing__finalize",
+    ]
+    with pytest.raises(ValueError, match="non-begin step"):
+        reexec.selected_steps(
+            deps,
+            "job_inference_security_review",
+            from_steps=("inference_security_review__begin",),
+        )
+    with pytest.raises(ValueError, match="non-begin step"):
+        reexec.selected_steps(
+            deps,
+            "job_inference_security_review",
+            from_steps=("report_writing__begin",),
+        )

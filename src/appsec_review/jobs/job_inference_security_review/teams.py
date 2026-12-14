@@ -50,7 +50,7 @@ from appsec_review.inference import ModelRequest, ModelResult, ReviewModelReques
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.inference.usage import Usage
-from appsec_review.retrieval.core import RetrievalIntegrityError, retrieval_caller
+from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import EntityKind
 from appsec_review.retrieval.observations import SEVERITY_ORDER
@@ -278,6 +278,20 @@ class ReviewContext:
         if cached is None:
             raise IntegrityError("no grant population for the reviewer's exact admitted indexes and view")
         return copy.deepcopy(cached)
+
+    def cell_population(self, core: Any, capability: CellCapability) -> dict[str, Any]:
+        """Cached non-directory dataset population for the cell's exact admitted indexes."""
+        if (self.run_id != capability.run_id
+                or getattr(core, "run_id", None) != capability.run_id
+                or getattr(core, "manifest_sha256", None) != capability.manifest_sha256
+                or getattr(self.core, "manifest_sha256", None) != capability.manifest_sha256
+                or (capability.read_view_sha256 is not None
+                    and getattr(core, "read_view_sha256", None) != capability.read_view_sha256)):
+            raise IntegrityError("cell population differs from the accepted run or manifest")
+        if core is not self.core:
+            return review_population(core, capability.indexes, job_id="job_inference_security_review",
+                                     index_families=False)
+        return self._population(capability.indexes)
 
     def review_grant(self, role: Role, indexes: Sequence[str], *, expand: bool = False):
         population = self._population(indexes)
@@ -870,7 +884,11 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
                                receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
-                               grant_population=lambda core, cap: ctx.reported_issue_population(core, cap),
+                               grant_population=lambda core, cap: (
+                                   ctx.reported_issue_population(core, cap)
+                                   if cell.spec.uses_reviewer_directory(cap)
+                                   else ctx.cell_population(core, cap)
+                               ),
                                max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
                                retry_on_provider_error=retry.retry_on_provider_error,
                                retry_on_invalid_output=retry.retry_on_invalid_output,
@@ -896,6 +914,8 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
         return
     except IntegrityError:
         _mark_aborted(ctx)
+        raise
+    except RetrievalGap:
         raise
     except Exception as exc:
         _mark_aborted(ctx)

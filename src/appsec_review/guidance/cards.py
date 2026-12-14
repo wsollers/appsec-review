@@ -350,8 +350,10 @@ def review_admission(core: Any, capability: Any, *, job_id: str = "guidance_admi
         raise GuidanceError("card manifest differs from the issued capability")
     if reviewer_directory and (capability.scanner_blind or capability.role not in {r for r, _ in REPORTED_ISSUE_TASKS}):
         raise GuidanceError("reported-issue directory is not available to this capability")
-    if reviewer_directory and grant_population is not None:
+    if grant_population is not None:
         population = grant_population(core, capability)
+        if not reviewer_directory:
+            population = {name: row for name, row in population.items() if not name.startswith("index/")}
     else:
         population = review_population(core, capability.indexes, job_id=job_id, index_families=reviewer_directory)
     # This is an attribution lookup, not the availability decision. A miss cannot certify

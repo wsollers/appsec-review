@@ -407,7 +407,11 @@ def _build_dagster_graph(
                     run_cfg = configs.for_run(context.dagster_run)
                     correlated = {
                         **dict(claim),
-                        "orchestration": {**dict(claim.get("orchestration", {})), "node": context.op.name},
+                        "orchestration": {
+                            **dict(claim.get("orchestration", {})),
+                            "run_id": context.run_id,
+                            "node": context.op.name,
+                        },
                     }
                     output = runner_factory(run_cfg).execute_or_reuse_unit(
                         selected_job,
@@ -445,7 +449,15 @@ def _build_dagster_graph(
             @guarded_op(configs)
             def finalize(context, claim, **_units):
                 run_cfg = configs.for_run(context.dagster_run)
-                outcome = runner_factory(run_cfg).finalize_attempt(selected, claim)
+                correlated = {
+                    **dict(claim),
+                    "orchestration": {
+                        **dict(claim.get("orchestration", {})),
+                        "run_id": context.run_id,
+                        "node": context.op.name,
+                    },
+                }
+                outcome = runner_factory(run_cfg).finalize_attempt(selected, correlated)
                 attempt_id = str(outcome["status"]["attempt_id"])
                 job_status = str(outcome["status"]["status"])
                 context.instance.add_run_tags(

@@ -507,9 +507,20 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     view = spec.view
     attempt.labels = (view.table(citable_package) if view is not None else LabelTable({}, known=citable_package))
     from appsec_review.guidance.cards import review_admission, review_tool_catalog
-    admission = review_admission(core, capability, job_id="job_inference_security_review",
-                                 reviewer_directory=spec.uses_reviewer_directory(capability),
-                                 grant_population=grant_population)
+    from appsec_review.retrieval.core import RetrievalGap
+    try:
+        admission = review_admission(core, capability, job_id="job_inference_security_review",
+                                     reviewer_directory=spec.uses_reviewer_directory(capability),
+                                     grant_population=grant_population)
+    except RetrievalGap as exc:
+        timed_out = "budget exceeded" in str(exc)
+        attempt.retry_error = TimeoutError(str(exc)) if timed_out else exc
+        attempt.end(
+            CellStatus.TIMED_OUT if timed_out else CellStatus.FAILED,
+            GapClass.WORKER_GAP,
+            "retrieval_admission_timeout" if timed_out else "retrieval_admission_gap",
+        )
+        return attempt
     grant = capability.public_view()
     task_input = {
         "protocol": PROTOCOL, "task": spec.task, "round": spec.round, "input": _plain(spec.task_input),

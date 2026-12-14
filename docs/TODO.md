@@ -510,6 +510,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5276 | [Isolate a development routing rejection to one remediation cell](#t-5276-isolate-a-development-routing-rejection-to-one-remediation-cell) | pipeline | done (2026-12-12, remediation cell routing) |
 | T-5277 | [Isolate Copilot routing and prompt-budget rejections as non-faulting review gaps](#t-5277-isolate-copilot-routing-and-prompt-budget-rejections-as-non-faulting-review-gaps) | review | done (2026-12-13, fix/copilot-routing-gaps) |
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
+| T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 
 ## Active entries
 
@@ -6764,6 +6765,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Determine using captured `data/logs/copilot-routing-rejections/` diagnostics and Copilot SDK / CAPI headers or session parameters why `claude-opus-5.5` sessions enforce a `128,000` prompt-token ceiling despite advertising a `1,000,000` context window, and either enable the true long-context entitlement on the SDK wire request or align `copilot-prod-opus-5.5` / `copilot-dev-opus-5.5` `max_input_tokens` and review cell context compaction to the actually served CAPI prompt ceiling.
 - **Done when:** Either `claude-opus-5.5` Copilot SDK requests reliably serve prompts above `128,000` tokens up to the advertised long-context budget without `400 exceeds the limit of 128000`, or the Opus 5.5 profile token caps and multi-turn transcript compaction bounds keep review cells within `128,000` tokens so `unrequested_prompt_budget` gaps drop to zero.
 - **Refs:** `T-5277`, `src/appsec_review/inference/copilot_sdk.py`, `config/profiles/copilot-prod-opus-5.5.toml`, `/home/wsollers/appsec-review-audits/2026-12-13-0002/copilot-prompt-budget-issue.md`.
+
+### T-5279 — Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP
+
+- **State:** done (2026-12-14, fix/retrieval-gap-and-step-salvage)
+- **Area:** review
+- **Why:** During `2026-12-13-0002` Epoch 4 (`2fdf9ab3-8fa7-4c4a-a205-5fadb88d591b`), `review_admission` only consulted `grant_population` (`ReviewContext._populations`) when `reviewer_directory=True`, causing non-directory cells (hunters, red-team, judges) to re-run `core.dataset_inventory()` across all `237` SQLite shards on every cell attempt (`1,000+` redundant scans across 14 threads). When one scan exceeded the `2,000 ms` `RetrievalGap` budget in `hunt_review.teams`, `cells._run_attempt` let `RetrievalGap` escape unguarded and `teams._run` wrapped it into `IntegrityError`, aborting the lane despite `918` completed cell receipts.
+- **Scope:** Route non-directory `review_admission` calls through `ReviewContext.cell_population` (`_populations` cache, stripping `index/*` rows); catch `RetrievalGap` in `cells._run_attempt` as a retryable cell `WORKER_GAP` receipt (`TIMED_OUT` on budget exceeded, `FAILED` otherwise) without bypassing `RetrievalIntegrityError`; avoid wrapping `RetrievalGap` into `IntegrityError` in `teams._run`; and add `--restart-from-step` (`from_steps`) to `reexecute_run.py` / `ops.py` plus active `run_id` correlation in `adapter.py` so mid-job Dagster re-execution can salvage completed pre-lane units and sealed `cell/v1` receipts when authorized.
+- **Done when:** Non-directory review cells reuse cached dataset populations without rescanning SQLite shards per attempt, `RetrievalGap` in `review_admission` records a bounded `WORKER_GAP` receipt (`COMPLETED_WITH_GAPS`) instead of faulting the lane while `RetrievalIntegrityError` still fails closed, and `--restart-from-step` selects and validates mid-job unit step boundaries cleanly.
+- **Refs:** `src/appsec_review/guidance/cards.py`, `src/appsec_review/jobs/job_inference_security_review/teams.py`, `src/appsec_review/review/cells.py`, `src/appsec_review/orchestration/dagster/adapter.py`, `deploy/dagster/bin/reexecute_run.py`, `deploy/dagster/bin/ops.py`.
 
 ## Legacy backlog
 
