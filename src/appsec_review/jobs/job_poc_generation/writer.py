@@ -28,7 +28,11 @@ from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
 )
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.inference.execution import Execution, RetryPolicy
+from appsec_review.inference.execution import (
+    Execution,
+    RetryPolicy,
+    step_down_gemini_reasoning_on_timeout,
+)
 from appsec_review.inference.usage import total_reported
 from appsec_review.storage import atomic_bytes, canonical_json
 
@@ -245,7 +249,8 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
              max_declaration_name_chars: int | None = None,
              max_harness_bytes: int | None = None,
              can_repair_decline: bool = False,
-             call_denylist: Any = frozenset()) -> Attempt:
+             call_denylist: Any = frozenset(),
+             last_error: BaseException | None = None) -> Attempt:
     active_settings = settings if settings is not None else default_writer_settings()
     active_bounds = bounds if bounds is not None else active_settings.bounds
     eff_min_requests = (min_requests_per_turn if min_requests_per_turn is not None
@@ -325,6 +330,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
             max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
             repair_errors=repair if turn_number == 1 else (), cell_id=f"poc-writer:{claim_id}")
+        request = step_down_gemini_reasoning_on_timeout(request, number, last_error)
         entry: dict[str, Any] = {"turn": turn_number, "request_sha256": _sha(asdict(request)),
                                  "final_required": final_required, "action": None, "response_sha256": None,
                                  "retrievals": []}
@@ -334,9 +340,10 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
         try:
             response = engine.call(infer, request, timeout_seconds=profile.timeout_seconds,
                                    retry_count=number - 1, retry_reason=retry_reason)
-        except ModelOutputError:
+        except ModelOutputError as exc:
             attempt.status, attempt.reason = "invalid", "model_output_unparseable"
             attempt.repair_errors = (f"the reply was not exactly one {TURN_SCHEMA} object",)
+            attempt.failure = exc
             return attempt
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
             attempt.status, attempt.reason = "timed_out", "provider_timeout"
@@ -497,6 +504,7 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
     attempts: list[Attempt] = []
     repair: tuple[str, ...] = ()
     retry_reason = None
+    last_error: BaseException | None = None
     for number in range(1, policy.attempts + 1):
         attempt = _attempt(number, brief, guidance, profile, infer, reader, schemas, repair, claim_id,
                            engine, retry_reason,
@@ -510,7 +518,8 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
                            max_declaration_name_chars=max_declaration_name_chars,
                            max_harness_bytes=max_harness_bytes,
                            can_repair_decline=(number < policy.attempts and active_settings.retry_on_invalid_output),
-                           call_denylist=active_settings.policy.call_denylist)
+                           call_denylist=active_settings.policy.call_denylist,
+                           last_error=last_error)
         attempts.append(attempt)
         if attempt.status in {"answered", "declined"}:
             return WriterOutcome("answered" if attempt.status == "answered" else "declined", attempt.result, "",
@@ -522,6 +531,7 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
         if not retry:
             break
         repair = attempt.repair_errors
+        last_error = attempt.failure if isinstance(attempt.failure, BaseException) else None
         retry_reason = ("timeout" if attempt.status == "timed_out" else
                         "provider" if attempt.status == "failed" else "schema")
     last = attempts[-1]

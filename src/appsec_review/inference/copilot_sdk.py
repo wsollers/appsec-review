@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import subprocess
 import time
 from typing import Any, Mapping, Sequence
 
@@ -19,8 +21,84 @@ from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, ProviderError
-from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _reset_connection, _run, auth_home
+from ._copilot_worker import (
+    ConnectionObservation,
+    _cleanup_failure,
+    _connection,
+    _managed,
+    _private_directory,
+    _reset_connection,
+    _run,
+    _send_and_wait,
+    auth_home,
+    kill_process_group,
+    popen_in_process_group,
+)
 from .usage import Usage, attach_peak_tokens, reported_cache_write, token_count, total_reported
+
+
+def _terminate_subprocess_group(proc: subprocess.Popen[Any]) -> None:
+    if os.name == "posix":
+        pid = getattr(proc, "pid", None)
+        if isinstance(pid, int) and pid > 0 and pid != os.getpid() and pid != os.getpgrp():
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                try:
+                    proc.kill()
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+        else:
+            try:
+                proc.kill()
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    else:
+        try:
+            proc.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+
+def run_worker_subprocess(
+    argv: Sequence[str],
+    *,
+    timeout_seconds: float,
+    input_text: str | None = None,
+    env: Mapping[str, str] | None = None,
+    cwd: str | Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run a Copilot helper subprocess in its own process group and kill the full group on timeout."""
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+    }
+    if env is not None:
+        popen_kwargs["env"] = dict(env)
+    if cwd is not None:
+        popen_kwargs["cwd"] = str(cwd)
+    proc = popen_in_process_group(list(argv), **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(input=input_text, timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        _terminate_subprocess_group(proc)
+        try:
+            proc.communicate(timeout=1.0)
+        except Exception:
+            pass
+        raise ModelTimeout("Copilot worker subprocess timed out") from None
+    except BaseException:
+        if proc.poll() is None:
+            _terminate_subprocess_group(proc)
+            try:
+                proc.communicate(timeout=1.0)
+            except Exception:
+                pass
+        raise
+    return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
 
 
 def _available(model: Any) -> bool:
@@ -531,7 +609,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         ):
             # The outer deadline covers authentication, catalog lookup, creation, and inference.
             try:
-                response = await session.send_and_wait(prompt, timeout=timeout_seconds)
+                response = await _send_and_wait(session, prompt, timeout_seconds=timeout_seconds)
             except (asyncio.CancelledError, TimeoutError) as original:
                 try:
                     # _run owns the single cleanup deadline; wait_for could itself wait forever

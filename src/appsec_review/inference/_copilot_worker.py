@@ -5,10 +5,14 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+import inspect
 import json
 import math
 import os
 from pathlib import Path
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,10 +21,120 @@ from .errors import ExecutionContractError, ExecutionLimit, FailureCategory, Mod
 
 
 _CLEANUP_SECONDS = 5
+_STOP_TIMEOUT_SECONDS = 3.0
 _CATALOG_TTL_SECONDS = 300
 _catalog_clock = time.monotonic
 _startup_clock = time.monotonic
 _local = threading.local()
+_POPEN_PATCH_LOCK = threading.Lock()
+
+
+class _GroupedSubprocessModule:
+    """Ensure Copilot CLI subprocesses spawn in their own POSIX session/process group."""
+
+    _appsec_pgroup_wrapped = True
+
+    def __init__(self, underlying):
+        self._underlying = underlying
+
+    def Popen(self, *args, **kwargs):
+        if os.name == "posix":
+            kwargs.setdefault("start_new_session", True)
+        return self._underlying.Popen(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._underlying, name)
+
+
+def _ensure_sdk_process_group_popen() -> None:
+    client_mod = sys.modules.get("copilot.client")
+    if client_mod is None:
+        try:
+            import copilot.client as client_mod  # type: ignore[no-redef]
+        except ImportError:
+            return
+    subproc = getattr(client_mod, "subprocess", None)
+    if subproc is None or getattr(subproc, "_appsec_pgroup_wrapped", False):
+        return
+    with _POPEN_PATCH_LOCK:
+        subproc = getattr(client_mod, "subprocess", None)
+        if subproc is not None and not getattr(subproc, "_appsec_pgroup_wrapped", False):
+            client_mod.subprocess = _GroupedSubprocessModule(subproc)
+
+
+def popen_in_process_group(*args, **kwargs) -> subprocess.Popen:
+    if os.name == "posix":
+        kwargs.setdefault("start_new_session", True)
+    return subprocess.Popen(*args, **kwargs)
+
+
+def kill_process_group(proc) -> bool:
+    if proc is None:
+        return False
+    pid = getattr(proc, "pid", None)
+    poll = getattr(proc, "poll", None)
+    if callable(poll) and poll() is not None:
+        return True
+    if os.name == "posix" and isinstance(pid, int) and pid > 0 and pid != os.getpid() and pid != os.getpgrp():
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            kill_fn = getattr(proc, "kill", None)
+            if callable(kill_fn):
+                try:
+                    kill_fn()
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+    else:
+        kill_fn = getattr(proc, "kill", None)
+        if callable(kill_fn):
+            try:
+                kill_fn()
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    wait_fn = getattr(proc, "wait", None)
+    if callable(wait_fn):
+        try:
+            wait_fn(timeout=1.0)
+        except Exception:
+            pass
+    return bool(callable(poll) and poll() is not None)
+
+
+def _kill_client_processes(client) -> bool:
+    if getattr(client, "_is_external_server", False):
+        return False
+    reaped_any = False
+    seen_ids: set[int] = set()
+    for attr in ("_cli_process", "_process"):
+        proc = getattr(client, attr, None)
+        if proc is None or id(proc) in seen_ids:
+            continue
+        seen_ids.add(id(proc))
+        pid = getattr(proc, "pid", None)
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            continue
+        if kill_process_group(proc):
+            reaped_any = True
+    return reaped_any
+
+
+def _accepts_timeout_kwarg(fn) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return True
+    for param in sig.parameters.values():
+        if param.kind is inspect.Parameter.VAR_KEYWORD or param.name == "timeout":
+            return True
+    return False
+
+
+async def _send_and_wait(session, prompt: str, *, timeout_seconds: float):
+    send_fn = session.send_and_wait
+    if _accepts_timeout_kwarg(send_fn):
+        return await send_fn(prompt, timeout=timeout_seconds)
+    return await send_fn(prompt)
 
 
 class _UnconfirmedTeardown(ExecutionContractError):
@@ -72,6 +186,7 @@ async def _client():
     except ImportError as exc:
         raise ProviderError("Copilot SDK is unavailable; install appsec-review[copilot]",
                             code="sdk_unavailable") from exc
+    _ensure_sdk_process_group_popen()
     home = auth_home()
     if not home.is_dir():
         raise ProviderError("Copilot worker login is missing", code="authentication_missing")
@@ -121,7 +236,34 @@ async def _stopping(client):
     try:
         yield
     finally:
-        await client.stop()
+        stop_timeout = max(0.001, min(float(_STOP_TIMEOUT_SECONDS), float(_CLEANUP_SECONDS)))
+        stop_error: BaseException | None = None
+        timed_out = False
+        try:
+            await asyncio.wait_for(client.stop(), timeout=stop_timeout)
+        except TimeoutError as exc:
+            timed_out = True
+            stop_error = exc
+        except BaseException as exc:
+            stop_error = exc
+        finally:
+            force_stopped = False
+            if timed_out:
+                force_stop = getattr(client, "force_stop", None)
+                if callable(force_stop):
+                    try:
+                        await asyncio.wait_for(
+                            force_stop(),
+                            timeout=max(0.001, min(1.0, float(_CLEANUP_SECONDS))),
+                        )
+                        force_stopped = True
+                    except BaseException:
+                        pass
+            reaped = _kill_client_processes(client)
+            if timed_out and (force_stopped or reaped):
+                stop_error = None
+        if stop_error is not None:
+            raise stop_error
 
 
 def _cleanup_failure(message: str, *, pending_tasks: int = 0) -> ExecutionContractError:

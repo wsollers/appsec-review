@@ -7,13 +7,14 @@ Infer implementations must honor their timeout and finish cancellation before re
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
 from typing import Any, Protocol
 from uuid import uuid4
@@ -26,7 +27,7 @@ from appsec_review.storage.shared import current, immutable_bytes
 from .cyber_filter import ActiveDispatch, active_dispatch_scope
 from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
-    ModelTokenCapExceeded, ProviderError, failure_category,
+    ModelTimeout, ModelTokenCapExceeded, ProviderError, failure_category,
 )
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest, prepared_prompt
 from .usage import Usage, token_count
@@ -34,6 +35,52 @@ from .usage import Usage, token_count
 EXECUTION_VERSION = "bounded-model-execution/1"
 RECEIPT_SCHEMA = "appsec-review/model-execution-receipt/1"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:/@+-]{1,256}\Z")
+_GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+_GEMINI_DELIBERATION_MARKERS = (
+    "session_error",
+    "query",
+    "timeout",
+    "timed out",
+    "jsonrpc_error",
+    "network",
+)
+
+
+def _is_gemini_timeout_or_query_error(last_error: BaseException | None) -> bool:
+    if last_error is None:
+        return False
+    if isinstance(last_error, (TimeoutError, subprocess.TimeoutExpired)):
+        return True
+    if isinstance(last_error, ProviderError) and last_error.retryable:
+        code = str(last_error.code or "").strip().lower()
+        if code in {"session_error", "provider_failure"}:
+            return True
+        detail_text = json.dumps(last_error.provider_detail or {}, sort_keys=True, default=str).lower()
+        combined = f"{code} {last_error} {detail_text}".lower()
+        if any(marker in combined for marker in _GEMINI_DELIBERATION_MARKERS):
+            return True
+    return False
+
+
+def step_down_gemini_reasoning_on_timeout(
+    request: ModelRequest | ReviewModelRequest,
+    attempt: int,
+    last_error: BaseException | None,
+) -> ModelRequest | ReviewModelRequest:
+    """Step Gemini high/xhigh/max reasoning down to medium on retry after a deliberation timeout or query error."""
+    if (
+        not isinstance(request, (ModelRequest, ReviewModelRequest))
+        or type(attempt) is not int
+        or attempt < 2
+        or not _is_gemini_timeout_or_query_error(last_error)
+    ):
+        return request
+    if (
+        str(request.model).strip().lower().startswith("gemini-")
+        and str(request.reasoning).strip().lower() in _GEMINI_HIGH_REASONING
+    ):
+        return replace(request, reasoning="medium")
+    return request
 
 
 def _identity(value: str) -> str:
@@ -243,8 +290,11 @@ class Execution:
         self.execution_id = uuid4().hex
         self.receipts: list[CallReceipt] = []
         self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
+        self._last_error: BaseException | None = None
 
     def retry(self, attempt: int, error: BaseException | FailureCategory, policy: RetryPolicy) -> bool:
+        if isinstance(error, BaseException):
+            self._last_error = error
         if not policy.allows(attempt, error):
             return False
         self.deadline.wait(policy.delay(attempt), sleep=self.sleep)
@@ -286,6 +336,15 @@ class Execution:
             raise ExecutionContractError("retry_count must be a non-negative integer")
         if retry_reason is not None and retry_reason not in {value.value for value in FailureCategory}:
             raise ExecutionContractError("retry_reason must be a closed failure category")
+        if retry_count >= 1 and retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}:
+            prior_error = self._last_error
+            if prior_error is None:
+                prior_error = (
+                    ModelTimeout("retry after timeout")
+                    if retry_reason == FailureCategory.TIMEOUT.value
+                    else ProviderError("retry after provider error", retryable=True, code="session_error")
+                )
+            request = step_down_gemini_reasoning_on_timeout(request, retry_count + 1, prior_error)
         encoded = _json(asdict(request))
         request_hash = hashlib.sha256(encoded).hexdigest()
         guidance_hash = self.guidance_sha256 or (
@@ -379,9 +438,11 @@ class Execution:
                     result, tokens=int(effective_out), cap=int(request.max_output_tokens), dimension="output"
                 )
             self.deadline.remaining()
+            self._last_error = None
             return result
         except BaseException as exc:
             error = exc
+            self._last_error = exc
             # First-error admission may have latched a stop around the original dispatch error.
             # Retain the observation, never replace that cancellation or an accounting failure.
             routing_error = CopilotRoutingError.observed(exc)

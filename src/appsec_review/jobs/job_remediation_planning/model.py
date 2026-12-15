@@ -14,8 +14,14 @@ from appsec_review.fault_context import fault_context_fields
 from appsec_review.inference import Infer, ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
+    failure_category,
 )
-from appsec_review.inference.execution import CallContext, Execution
+from appsec_review.inference.execution import (
+    CallContext,
+    Execution,
+    RetryPolicy,
+    step_down_gemini_reasoning_on_timeout,
+)
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import UnitContext, execution_safety
@@ -148,11 +154,13 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             raise IntegrityError("unexpected remediation model unit")
         context = CallContext(unit.job.run_root, unit.job.run_id, unit.job.config.job_id, unit.job.attempt_id,
                               unit.step_id, unit.task_id)
-    engine = Execution(timeout_seconds=max(1, profile.max_turns) * profile.timeout_seconds,
-                       max_calls=profile.max_turns, context=context)
+    policy = RetryPolicy(2, on_timeout=True, on_provider_error=True, on_invalid_output=False)
+    max_calls = max(1, profile.max_turns * policy.attempts)
+    engine = Execution(timeout_seconds=max_calls * profile.timeout_seconds,
+                       max_calls=max_calls, context=context)
     for number in range(1, profile.max_turns + 1):
         remaining_queries = max(0, profile.max_queries - queries)
-        request = ReviewModelRequest(
+        base_request = ReviewModelRequest(
             TURN_SCHEMA, role, "", "", guidance_sha256, guidance_text,
             {"task": dict(task), "protocol": {"actions": ["retrieve", "final"] if retrieve else ["final"],
               **turn_limits,
@@ -173,61 +181,95 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                                   "final_required": number == profile.max_turns or queries >= profile.max_queries}},
             tuple(transcript), profile.provider, profile.model, profile.reasoning,
             profile.max_input_tokens, profile.max_output_tokens, cell_id=cell_id)
-        receipt_count = len(engine.receipts)
-        try:
-            result = engine.call(infer, request, timeout_seconds=profile.timeout_seconds)
-        except CopilotRoutingError as exc:
-            if execution_safety.active() or exc.__cause__ is not None or profile.provider != "copilot-sdk":
-                raise
-            # Before routing diagnostics, these were handled output/provider failures. Neither
-            # yields an answer. Only a pinned ordinary dev job gets the cell-specific disposition.
-            receipt["reason"] = ("model_failure:ProviderError" if exc.dispatch_category is FailureCategory.PROVIDER
-                                 else "model_failure:ModelOutputError")
-            call = engine.receipts[-1]
-            if call.usage.input_tokens is not None and call.usage.input_tokens > profile.max_input_tokens:
-                receipt["reason"] = "input_budget_exceeded"
+        result = None
+        retry_reason: str | None = None
+        last_error: BaseException | None = None
+        terminal_break = False
+        for attempt in range(1, policy.attempts + 1):
+            request = step_down_gemini_reasoning_on_timeout(base_request, attempt, last_error)
+            receipt_count = len(engine.receipts)
+            try:
+                result = engine.call(
+                    infer,
+                    request,
+                    timeout_seconds=profile.timeout_seconds,
+                    retry_count=attempt - 1,
+                    retry_reason=retry_reason,
+                )
                 break
-            if call.usage.output_tokens is not None and call.usage.output_tokens > profile.max_output_tokens:
-                receipt["reason"] = "output_budget_exceeded"
+            except CopilotRoutingError as exc:
+                if execution_safety.active() or exc.__cause__ is not None or profile.provider != "copilot-sdk":
+                    raise
+                # Before routing diagnostics, these were handled output/provider failures. Neither
+                # yields an answer. Only a pinned ordinary dev job gets the cell-specific disposition.
+                receipt["reason"] = ("model_failure:ProviderError" if exc.dispatch_category is FailureCategory.PROVIDER
+                                     else "model_failure:ModelOutputError")
+                call = engine.receipts[-1]
+                if call.usage.input_tokens is not None and call.usage.input_tokens > profile.max_input_tokens:
+                    receipt["reason"] = "input_budget_exceeded"
+                    terminal_break = True
+                    break
+                if call.usage.output_tokens is not None and call.usage.output_tokens > profile.max_output_tokens:
+                    receipt["reason"] = "output_budget_exceeded"
+                    terminal_break = True
+                    break
+                if (unit is not None and unit.job.resolved_config_sha256 and exc.code == "served_model_mismatch"
+                        and call.dispatched and call.served_model and call.served_model != call.requested_model
+                        and not os.environ.get(MODE_ENVIRONMENT)):
+                    config = context_configuration(unit.job)
+                    if (config["configuration_profile"]["name"] == "copilot-dev"
+                            and "defensive_evidence_arm" not in config):
+                        receipt["reason"] = exc.code
+                        receipt["gap_id"] = f"{cell_id}:{exc.code}:{call.invocation_id}"
+                terminal_break = True
                 break
-            if (unit is not None and unit.job.resolved_config_sha256 and exc.code == "served_model_mismatch"
-                    and call.dispatched and call.served_model and call.served_model != call.requested_model
-                    and not os.environ.get(MODE_ENVIRONMENT)):
-                config = context_configuration(unit.job)
-                if (config["configuration_profile"]["name"] == "copilot-dev"
-                        and "defensive_evidence_arm" not in config):
-                    receipt["reason"] = exc.code
-                    receipt["gap_id"] = f"{cell_id}:{exc.code}:{call.invocation_id}"
+            except ModelTokenCapExceeded as exc:
+                receipt["reason"] = ("input_budget_exceeded" if exc.dimension == "input"
+                                     else "output_budget_exceeded")
+                terminal_break = True
+                break
+            except ExecutionLimit as exc:
+                receipt["reason"] = {"input_byte_bound": "input_budget_exceeded",
+                                     "cumulative_output_byte_bound": "output_budget_exceeded"}.get(exc.code, exc.code)
+                if exc.code == "execution_deadline":
+                    _deadline_coverage(receipt, exc)
+                terminal_break = True
+                break
+            except ModelOutputError as exc:
+                receipt["reason"] = ("output_budget_exceeded" if "byte bound" in str(exc)
+                                     else f"model_failure:{type(exc).__name__}")
+                terminal_break = True
+                break
+            except (TimeoutError, subprocess.TimeoutExpired, ProviderError) as exc:
+                try:
+                    can_retry = engine.retry(attempt, exc, policy)
+                except ExecutionLimit as deadline_exc:
+                    receipt["reason"] = deadline_exc.code
+                    if deadline_exc.code == "execution_deadline":
+                        _deadline_coverage(receipt, deadline_exc)
+                    terminal_break = True
+                    break
+                if can_retry:
+                    last_error = exc
+                    retry_reason = failure_category(exc).value
+                    continue
+                receipt["reason"] = f"model_failure:{type(exc).__name__}"
+                if not isinstance(exc, ProviderError):
+                    _deadline_coverage(receipt, exc)
+                terminal_break = True
+                break
+            finally:
+                call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
+                if call is not None and call.dispatched:
+                    turns.append({"number": number, "response_sha256": call.response_sha256,
+                                  "invocation_id": call.invocation_id, "requested_model": call.requested_model,
+                                  "served_model": call.served_model, "failure_code": call.failure_code,
+                                  "execution_receipt": engine.receipt_refs[-1] if engine.receipt_refs else None,
+                                  **call.usage.actual, "usage_source": call.usage.source,
+                                  "usage_unavailable_reason": call.usage.unavailable_reason,
+                                  "duration_ms": call.elapsed_ms})
+        if terminal_break or result is None:
             break
-        except ModelTokenCapExceeded as exc:
-            receipt["reason"] = ("input_budget_exceeded" if exc.dimension == "input"
-                                 else "output_budget_exceeded")
-            break
-        except ExecutionLimit as exc:
-            receipt["reason"] = {"input_byte_bound": "input_budget_exceeded",
-                                 "cumulative_output_byte_bound": "output_budget_exceeded"}.get(exc.code, exc.code)
-            if exc.code == "execution_deadline":
-                _deadline_coverage(receipt, exc)
-            break
-        except ModelOutputError as exc:
-            receipt["reason"] = ("output_budget_exceeded" if "byte bound" in str(exc)
-                                 else f"model_failure:{type(exc).__name__}")
-            break
-        except (TimeoutError, subprocess.TimeoutExpired, ProviderError) as exc:
-            receipt["reason"] = f"model_failure:{type(exc).__name__}"
-            if not isinstance(exc, ProviderError):
-                _deadline_coverage(receipt, exc)
-            break
-        finally:
-            call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
-            if call is not None and call.dispatched:
-                turns.append({"number": number, "response_sha256": call.response_sha256,
-                              "invocation_id": call.invocation_id, "requested_model": call.requested_model,
-                              "served_model": call.served_model, "failure_code": call.failure_code,
-                              "execution_receipt": engine.receipt_refs[-1] if engine.receipt_refs else None,
-                              **call.usage.actual, "usage_source": call.usage.source,
-                              "usage_unavailable_reason": call.usage.unavailable_reason,
-                              "duration_ms": call.elapsed_ms})
         value = result.proposal
         singular_request = False
         batch: list[Mapping[str, Any]] = []

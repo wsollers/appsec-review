@@ -13,7 +13,12 @@ from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
+from appsec_review.inference.execution import (
+    CallContext,
+    Execution,
+    RetryPolicy,
+    step_down_gemini_reasoning_on_timeout,
+)
 from appsec_review.inference.recording import recorded
 from appsec_review.inference.usage import total_reported
 from appsec_review.observability import PipelineLog
@@ -643,11 +648,13 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     for turn in range(settings.max_turns):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
+        prior_retry_error: BaseException | None = None
         for retry in range(policy.attempts):
             def build_request(view: Mapping[str, Any]) -> ReviewModelRequest:
-                return _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
-                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
-                                part=part_tag, repair_errors=repair_errors, stage=staged.stage if staged else None)
+                req = _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
+                               settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
+                               part=part_tag, repair_errors=repair_errors, stage=staged.stage if staged else None)
+                return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
 
             request = build_request(current_view)
             if str(profile.get("provider")) == "copilot-sdk":
@@ -779,6 +786,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 cleaned_error = redact(str(retry_error))[0][:240]
                 if cleaned_error and cleaned_error not in repair_errors:
                     repair_errors = (*repair_errors, cleaned_error)[-4:]
+            prior_retry_error = retry_error
             retry_reason = failure_category(retry_error).value
         if terminal != "succeeded":
             break
