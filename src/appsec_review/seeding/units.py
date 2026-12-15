@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 import posixpath
 import re
 
-from .ledger import Seed
+from .ledger import Seed, seed_path_tier
 from .plan import SourceScanIncomplete, SourceScanLimit
 
 SOURCE_ROOT = "/scratch/source/"
@@ -179,7 +179,7 @@ def select_units(
         raise ValueError("unit_limit must be positive and include_scan_files not negative")
     if header_unit_limit is not None and header_unit_limit < 1:
         raise ValueError("header_unit_limit must be positive when set")
-    seed_list = sorted(seeds, key=lambda seed: (seed.rank, seed.key))
+    seed_list = sorted(seeds, key=lambda seed: (seed_path_tier(seed.path), seed.rank, seed.key))
     order = sorted(range(len(rows)), key=lambda index: (relative_source(rows[index]), index))
     mains: dict[str, list[int]] = {}
     for index in order:

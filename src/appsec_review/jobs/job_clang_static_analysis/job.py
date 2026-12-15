@@ -136,11 +136,6 @@ def _job_open_sqlite(job_ctx: Any, artifact_spec: Any, filename: str, *, instanc
     return _job_output_file(job_ctx, artifact_spec, filename, instance=instance)
 
 
-def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
-    if hasattr(job_ctx, "record_gap"):
-        job_ctx.record_gap(gap, unit_id=unit_id)
-
-
 def _publish_scope_artifacts(
     unit: UnitContext,
     *,
@@ -970,6 +965,7 @@ def build_job(*, executor_factory: Any = None) -> Job:
                                     runnable))
         gaps = [f"{item['case_id']}: {gap}" for item in results for gap in item["gaps"]]
         gaps.extend(f"{case_id}: {reason}" for case_id, reason in unavailable.items())
+        gaps = list(dict.fromkeys(gaps))
         status = "NOT_APPLICABLE" if not results and not unavailable else (
             "SUCCEEDED" if results and not gaps else "COMPLETED_WITH_GAPS")
         return {"scopes": results, "scope_count": len(results), "gaps": gaps,
@@ -979,24 +975,23 @@ def build_job(*, executor_factory: Any = None) -> Job:
         loaded, analyzed = unit.output("load.accepted_cpp"), unit.output("analyze.scopes")
         skipped = analyzed.get("not_applicable_scopes", [])
         skipped_indexes = [_skipped_scope_index(unit, item) for item in skipped]
+        analyzed_gaps = list(dict.fromkeys(str(gap) for gap in analyzed["gaps"]))
         manifest = _publish_scope_artifacts(
             unit,
             results=[*analyzed["scopes"], *skipped_indexes],
             unavailable=loaded["unavailable"],
-            gaps=analyzed["gaps"],
+            gaps=analyzed_gaps,
             upstream_manifest=loaded["upstream"].get("manifest"),
         )
-        for gap in analyzed["gaps"]:
-            _job_record_gap(unit.job, {"code": "clang_static_gap", "message": str(gap)}, unit_id=unit.unit_id)
         counts = {"scopes": len(analyzed["scopes"]) + len(skipped),
                   "analyzed_scopes": len(analyzed["scopes"]), "not_applicable_scopes": len(skipped),
                   "observations": sum(item["observation_count"] for item in analyzed["scopes"]),
-                  "gap_count": len(analyzed["gaps"])}
+                  "gap_count": len(analyzed_gaps)}
         summary = _job_output_file(unit.job, CLANG_STATIC_SUMMARY, "clang-static-analysis-summary.json")
         atomic_json(summary, {"schema": CLANG_STATIC_HANDOFF_SCHEMA, "upstream": loaded["upstream"],
                               "counts": counts, "scopes": analyzed["scopes"],
                               "not_applicable_scopes": skipped,
-                              "unavailable": loaded["unavailable"], "gaps": analyzed["gaps"]})
+                              "unavailable": loaded["unavailable"], "gaps": analyzed_gaps})
         publish_status = ("NOT_APPLICABLE" if analyzed["terminal_status"] == "NOT_APPLICABLE"
                           else "SUCCEEDED")
         return {"schema": CLANG_STATIC_HANDOFF_SCHEMA, "artifact": artifact(unit.job.run_root, summary),
