@@ -173,6 +173,48 @@ MAX_LEDGER_BYTES = 256 * 1024 * 1024
 CONFIRMED_STAGES = frozenset({"confirmed", "reported"})
 POSITIVE_CLASSES = frozenset({"true_positive_code", "true_positive_dependency"})
 NEGATIVE_CLASSES = frozenset({"fixed_code", "fixed_dependency", "false_positive"})
+_NORM_CWE_RE = re.compile(r"CWE-0*(\d+)", re.IGNORECASE)
+CWE_EQUIVALENCE_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-131", "CWE-787", "CWE-788"}),
+    frozenset({"CWE-119", "CWE-125", "CWE-126", "CWE-127", "CWE-170"}),
+    frozenset({"CWE-190", "CWE-191", "CWE-192", "CWE-194", "CWE-195", "CWE-196", "CWE-197", "CWE-680", "CWE-681", "CWE-682"}),
+    frozenset({"CWE-74", "CWE-77", "CWE-78", "CWE-88"}),
+    frozenset({"CWE-22", "CWE-23", "CWE-36", "CWE-59", "CWE-61", "CWE-73"}),
+    frozenset({"CWE-415", "CWE-416", "CWE-825"}),
+    frozenset({"CWE-89", "CWE-564", "CWE-943"}),
+    frozenset({"CWE-79", "CWE-80", "CWE-83", "CWE-87"}),
+    frozenset({"CWE-94", "CWE-95", "CWE-96", "CWE-1336"}),
+    frozenset({"CWE-93", "CWE-113"}),
+    frozenset({"CWE-287", "CWE-288", "CWE-290", "CWE-294", "CWE-306", "CWE-384"}),
+    frozenset({"CWE-256", "CWE-259", "CWE-312", "CWE-321", "CWE-522", "CWE-798"}),
+    frozenset({"CWE-269", "CWE-284", "CWE-285", "CWE-639", "CWE-732", "CWE-862", "CWE-863"}),
+    frozenset({"CWE-295", "CWE-311", "CWE-319", "CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-338", "CWE-347"}),
+    frozenset({"CWE-362", "CWE-366", "CWE-367"}),
+    frozenset({"CWE-400", "CWE-401", "CWE-674", "CWE-770", "CWE-772", "CWE-789", "CWE-835", "CWE-1333"}),
+    frozenset({"CWE-494", "CWE-829", "CWE-1104", "CWE-1357", "CWE-1395"}),
+    frozenset({"CWE-611", "CWE-776"}),
+)
+
+
+def normalize_smoke_cwe(value: Any) -> str | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return f"CWE-{value}"
+    if isinstance(value, str):
+        match = _NORM_CWE_RE.search(value)
+        if match:
+            return f"CWE-{int(match.group(1))}"
+    return None
+
+
+def cwes_compatible(cwe_a: Any, cwe_b: Any) -> bool:
+    """Whether two CWE identifiers match directly, belong to the same sibling group, or one is absent."""
+    norm_a = normalize_smoke_cwe(cwe_a)
+    norm_b = normalize_smoke_cwe(cwe_b)
+    if norm_a is None or norm_b is None:
+        return True
+    if norm_a == norm_b:
+        return True
+    return any(norm_a in group and norm_b in group for group in CWE_EQUIVALENCE_GROUPS)
 REFUTING_STATES = frozenset({"contradicted", "not_reachable", "not_exploitable_in_observed_configuration"})
 PENDING_STATES = frozenset({"proposed", "supported", "insufficient_evidence", "confirmed"})
 UNDECIDED_BUCKETS = frozenset({"verification_backlog", "withheld"})
@@ -1706,11 +1748,13 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
             packages_by_source[identity].append(package)
     claim_proposal_packages_by_id: dict[str, list[str]] = {}
     claim_origin_lanes_by_id: dict[str, list[str]] = {}
+    claim_cwe_by_id: dict[str, str | None] = {}
     for claim in claims:
         cid = str(claim.get("claim_id"))
         pkgs_for_claim = _claim_proposal_packages(claim, merge)
         claim_proposal_packages_by_id[cid] = pkgs_for_claim
         claim_origin_lanes_by_id[cid] = _claim_origin_lanes(claim, merge, package_lanes, pkgs_for_claim)
+        claim_cwe_by_id[cid] = normalize_smoke_cwe(claim.get("weakness_cwe") or claim.get("cwe"))
     findings_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for finding in findings:
         findings_by_claim[str(finding["claim_id"])].append(finding)
@@ -1762,6 +1806,8 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
                     and packages[package_id]["kind"] == "finding_lead" for package_id in proposing)
                 site_source = "dependency"
             elif item.path:
+                if item.klass in NEGATIVE_CLASSES and not cwes_compatible(item.cwe, claim_cwe_by_id.get(claim_id)):
+                    continue
                 # Only the claim's primary site (the affected construct) can fall inside the planted span; a
                 # citation of an entry point or a dataflow context inside the span is never a match.
                 sites, site_source = sites_by_claim[claim_id]
@@ -1784,6 +1830,11 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
                          "claims": sorted(matched_claims, key=lambda row: row["claim_id"])})
             continue
         matched_claim_ids = {claim["claim_id"] for claim in matched_claims}
+        compatible_claim_ids = {
+            claim["claim_id"]
+            for claim in matched_claims
+            if item.klass in DEPENDENCY_CLASSES or cwes_compatible(item.cwe, claim_cwe_by_id.get(claim["claim_id"]))
+        }
         matched_claims_by_item[item.item_id] = matched_claim_ids
         verdicts = [{"claim_id": claim_id, "verdict": _string(verdict.get("verdict")), "cell_id": _string(verdict.get("cell_id"))}
                     for claim_id in sorted(matched_claim_ids)
@@ -1791,8 +1842,10 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
         finding_rows = [{"finding_package_id": str(finding.get("finding_package_id")), "claim_id": claim_id,
                          "state": _string(finding.get("state")), "bucket": buckets.get(str(finding.get("finding_package_id"))),
                          "technical_severity": _technical_severity(finding)}
-                        for claim_id in sorted(matched_claim_ids) for finding in findings_by_claim.get(claim_id, ())]
-        reported = any(claim_id in reported_claims for claim_id in matched_claim_ids)
+                        for claim_id in sorted(matched_claim_ids)
+                        for finding in findings_by_claim.get(claim_id, ())
+                        if _string(finding.get("state")) != "confirmed" or claim_id in compatible_claim_ids]
+        reported = any(claim_id in reported_claims for claim_id in compatible_claim_ids)
         citing_lines = sorted({loc.record()["entity_id"]: loc for loc in citing}.values(),
                               key=lambda loc: (loc.path, loc.start_line, loc.entity_id))[:MAX_CITING_LINES]
         observed = _observed_disposition(leads, packages, matched_claims, finding_rows, reported)
@@ -1835,7 +1888,7 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
         reported_claims=reported_claims,
         report_available=report is not None,
     )
-    return {"items": rows, "metrics": _metrics(rows, reported_claims, report is not None),
+    return {"items": rows, "metrics": _metrics(rows, reported_claims, report is not None, claim_cwe_by_id),
             "by_axis": axis_metrics(rows), "funnel": dict(sorted(Counter(row["stage"] for row in rows).items())),
             "team_grades": team_grades,
             "complexity": _complexity(run, key.get("complexity")),
@@ -2026,7 +2079,12 @@ def _outcome(item: _Planted, observed: str, reported: bool, report_available: bo
     return "not_evaluable", f"unknown expected_disposition {item.expected!r}"
 
 
-def _metrics(rows: Sequence[Mapping[str, Any]], reported_claims: set[str], report_available: bool) -> dict[str, Any]:
+def _metrics(
+    rows: Sequence[Mapping[str, Any]],
+    reported_claims: set[str],
+    report_available: bool,
+    claim_cwes: Mapping[str, str | None] | None = None,
+) -> dict[str, Any]:
     by_class: dict[str, dict[str, Any]] = {}
     for klass in PLANTED_CLASSES:
         members = [row for row in rows if row["class"] == klass]
@@ -2042,7 +2100,13 @@ def _metrics(rows: Sequence[Mapping[str, Any]], reported_claims: set[str], repor
     true_claims: set[str] = set()
     planted_claims: set[str] = set()
     for row in rows:
-        ids = {claim["claim_id"] for claim in row["claims"]}
+        is_dep = str(row["class"]) in DEPENDENCY_CLASSES
+        row_cwe = row.get("cwe")
+        ids = {
+            claim["claim_id"]
+            for claim in row["claims"]
+            if is_dep or claim_cwes is None or cwes_compatible(row_cwe, claim_cwes.get(claim["claim_id"]))
+        }
         planted_claims |= ids
         if row["class"].startswith("true_positive"):
             true_claims |= ids

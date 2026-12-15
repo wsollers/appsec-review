@@ -21,6 +21,8 @@ the ``find`` result inside :func:`resolve_relation`; nothing a model writes can 
 """
 from __future__ import annotations
 
+from pathlib import PurePosixPath
+import re
 from typing import Any, Collection, Iterable, Mapping
 
 from appsec_review.graph.contract import (
@@ -36,6 +38,7 @@ from appsec_review.review.models import (  # make_gap is re-exported for compati
     make_gap,
 )
 from appsec_review.review import admission
+from appsec_review.review.numeric_reasoning import normalize_cwe
 from appsec_review.review.obligations import ADMISSIBILITY_RULES_VERSION
 from appsec_review.review.warrants import (
     WARRANT_RULE_VERSION, PredicateWarrant, WarrantScope, bind_warrant_relation_id, evaluate_warrant,
@@ -91,7 +94,169 @@ BINARY_CITATION_GAP = "binary-derived evidence must cite binary hash, function a
 GUARD_CONTRADICTION_ROLES: frozenset[str] = frozenset({"blue_team_refuter", "independent_verifier", "judge"})
 _GUARD_KINDS = frozenset({EntityKind.GUARD_FACT, EntityKind.RANGE_FACT})
 NOT_BOUNDING_REASON = "guard_not_shown_to_bound_destination"
+CWE113_HTTP_FRAMING_REASON = "cwe_113_requires_http_header_framing"
 MAX_RELATION_REASON = 200
+
+_BUILD_OR_DEPENDENCY_MANIFEST_NAMES: frozenset[str] = frozenset({
+    "cmakelists.txt", "makefile", "makefile.am", "makefile.in", "gnumakefile",
+    "meson.build", "meson_options.txt", "meson.options", "configure.ac", "configure.in",
+    "build", "build.bazel", "build.gn", "workspace", "workspace.bazel", "module.bazel",
+    "sconstruct", "sconscript", "build.ninja", "conanfile.txt", "conanfile.py",
+    "vcpkg.json", "vcpkg-configuration.json", "cargo.toml", "cargo.lock",
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+    "yarn.lock", "bun.lockb", "bun.lock", "go.mod", "go.sum", "go.work",
+    "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "pipfile",
+    "pipfile.lock", "poetry.lock", "uv.lock", "gemfile", "gemfile.lock",
+    "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts",
+    "settings.gradle", "settings.gradle.kts", "gradle.lockfile", "libs.versions.toml",
+    "packages.config", "packages.lock.json", "directory.packages.props",
+    "directory.build.props", "package.swift", "package.resolved", "pubspec.yaml",
+    "pubspec.lock", "mix.exs", "mix.lock",
+})
+_BUILD_OR_DEPENDENCY_MANIFEST_SUFFIXES: tuple[str, ...] = (
+    ".cmake", ".pc", ".csproj", ".fsproj", ".vbproj", ".vcxproj", ".props", ".targets",
+    ".podspec", ".gradle",
+)
+_VENDORED_PATH_SEGMENTS: frozenset[str] = frozenset({
+    "vendor", "vendors", "third_party", "third-party", "thirdparty", "vendored",
+    "external", "externals", "extern", "deps", "dependencies", "subprojects",
+    "bundled", "node_modules",
+})
+_SUPPLY_CHAIN_ADVISORY_SCANNERS: frozenset[str] = frozenset({
+    "native-advisory-lookup", "cve-bin-tool", "tool-cve-bin-tool",
+    "tool-osv-scanner", "osv-scanner", "osv", "tool-grype", "grype",
+    "tool-trivy", "trivy",
+})
+_NATIVE_VERSION_EVIDENCE_KINDS: frozenset[str] = frozenset({
+    "macro_version", "macro_version_tuple", "pkgconfig_version", "cmake_version",
+})
+_HTTP_HEADER_FRAMING_RE = re.compile(
+    r"HTTP/[123](?:\.[01])?\b"
+    r"|\b(?:Content-Type|Content-Length|Content-Disposition|Transfer-Encoding"
+    r"|Set-Cookie|WWW-Authenticate|Cache-Control|Strict-Transport-Security"
+    r"|Access-Control-Allow-[A-Za-z-]+|X-Frame-Options|X-Content-Type-Options)\s*:"
+    r"|\bLocation\s*:"
+    r"|\bStatus\s*:\s*\d{3}\b"
+    r"|\b(?:set_header|add_header|append_header|write_header|send_header"
+    r"|setHeader|addHeader|putHeader|ResponseHeader|HeaderWrite|HttpResponse"
+    r"|http_response|HeaderMap)\b"
+    r"|\bhttp::(?:response|field|header)\b"
+    r"|\bw\.Header\s*\(\s*\)",
+    re.IGNORECASE,
+)
+
+
+def is_build_or_dependency_manifest_path(path: str | None) -> bool:
+    """Whether ``path`` names a build script or package/dependency manifest."""
+    if not isinstance(path, str) or not path.strip():
+        return False
+    norm = path.replace("\\", "/").strip("/")
+    if not norm:
+        return False
+    base = PurePosixPath(norm).name.casefold()
+    if base in _BUILD_OR_DEPENDENCY_MANIFEST_NAMES:
+        return True
+    if base.startswith("requirements") and base.endswith((".txt", ".in")):
+        return True
+    return base.endswith(_BUILD_OR_DEPENDENCY_MANIFEST_SUFFIXES)
+
+
+def _is_vendored_component_path(path: str | None) -> bool:
+    if not isinstance(path, str) or not path.strip():
+        return False
+    parts = [p.casefold() for p in path.replace("\\", "/").split("/") if p and p != "."]
+    return any(part in _VENDORED_PATH_SEGMENTS for part in parts[:-1])
+
+
+def _entity_logical_path(entity: Mapping[str, Any]) -> str | None:
+    loc = entity.get("location")
+    if isinstance(loc, Mapping) and isinstance(loc.get("path"), str) and loc["path"]:
+        return str(loc["path"])
+    payload = entity.get("payload")
+    if isinstance(payload, Mapping) and isinstance(payload.get("path"), str) and payload["path"]:
+        return str(payload["path"])
+    name = entity.get("name")
+    if isinstance(name, str) and ("/" in name or is_build_or_dependency_manifest_path(name)):
+        return name
+    return None
+
+
+def _is_target_inventory_dependency(entity: Mapping[str, Any]) -> bool:
+    if entity.get("kind") != EntityKind.DEPENDENCY_PACKAGE.value or entity.get("index") != "inventory":
+        return False
+    payload = entity.get("payload")
+    if not isinstance(payload, Mapping):
+        return False
+    has_target_binding = any(
+        payload.get(k) is not None
+        for k in ("dependency_id", "package_root", "native_candidate", "observations")
+    )
+    has_version_or_purl = bool(
+        (isinstance(payload.get("version"), str) and payload["version"].strip())
+        or (isinstance(payload.get("purl"), str) and payload["purl"].strip())
+    )
+    return has_target_binding and has_version_or_purl
+
+
+def _infer_supply_chain_tool_predicates(entity: Mapping[str, Any]) -> tuple[Predicate, ...]:
+    if entity.get("kind") != EntityKind.TOOL_OBSERVATION.value:
+        return ()
+    payload = entity.get("payload")
+    if not isinstance(payload, Mapping):
+        return ()
+    if entity.get("index") == "inventory" and payload.get("kind") in _NATIVE_VERSION_EVIDENCE_KINDS:
+        return (Predicate.AFFECTED_CONSTRUCT,)
+    common = payload.get("common") if isinstance(payload.get("common"), Mapping) else {}
+    obs_class = str(common.get("observation_class") or payload.get("observation_class") or "").strip().lower()
+    scanner = str(
+        common.get("scanner")
+        or payload.get("scanner")
+        or payload.get("scanner_identity")
+        or payload.get("tool_id")
+        or ""
+    ).split(":", 1)[0].strip().lower()
+    if (
+        obs_class in {"dependency_advisory", "dependency", "artifact_scanner"}
+        or scanner in _SUPPLY_CHAIN_ADVISORY_SCANNERS
+        or payload.get("advisory") is not None
+        or payload.get("advisory_id") is not None
+        or (isinstance(payload.get("observation"), Mapping) and isinstance(payload["observation"].get("matches"), list))
+    ):
+        return (Predicate.AFFECTED_CONSTRUCT,)
+    return ()
+
+
+def has_http_header_framing(entity: Mapping[str, Any], excerpt: str | None = None) -> bool:
+    """Whether ``entity`` or ``excerpt`` demonstrates HTTP header / HTTP status-line framing (``CWE-113``)."""
+    payload = entity.get("payload")
+    if isinstance(payload, Mapping):
+        result = payload.get("result")
+        if isinstance(result, Mapping):
+            sink = result.get("sink")
+            if isinstance(sink, Mapping):
+                sink_class = str(sink.get("sink_class") or "").lower()
+                sink_cwe = normalize_cwe(str(sink["cwe_family"])) if sink.get("cwe_family") else None
+                rule_id = str(sink.get("rule_id") or "").lower()
+                if (
+                    sink_class == "header_injection"
+                    or sink_cwe == "CWE-113"
+                    or any(tok in rule_id for tok in ("http", "headerwrite", "response-splitting", "responseheader"))
+                ):
+                    return True
+        common = payload.get("common") if isinstance(payload.get("common"), Mapping) else {}
+        rule_text = " ".join(
+            str(v)
+            for v in (common.get("rule_id"), payload.get("rule_id"), payload.get("rule"))
+            if v
+        ).lower()
+        if any(tok in rule_text for tok in ("http", "response-splitting", "header-injection", "set-cookie")):
+            return True
+    fragments = [
+        text
+        for text in (excerpt, entity.get("text"), entity.get("name"))
+        if isinstance(text, str) and text
+    ]
+    return any(_HTTP_HEADER_FRAMING_RE.search(fragment) for fragment in fragments)
 
 
 def graph_fact_predicates(entity_kind: EntityKind | str, fact_payload: Mapping[str, Any] | None
@@ -227,7 +392,7 @@ def binary_anchor(entity: Mapping[str, Any]) -> tuple[str, str, int, int] | None
 def _resolve_citation_entity(
     core: RetrievalCore, *, claim_id: str, predicate: Predicate, entity_id: str,
     rule_predicates: Iterable[Predicate], round: int,
-) -> tuple[LogicalIdentity, Mapping[str, Any], bool, str, str, str, Admissibility] | Gap:
+) -> tuple[LogicalIdentity, Mapping[str, Any], str | None, bool, str, str, str, Admissibility] | Gap:
     def gap(reason: str) -> Gap:
         return make_gap(GapClass.EVIDENCE_GAP, claim_id, reason, predicate=predicate, round=round)
 
@@ -263,15 +428,54 @@ def _resolve_citation_entity(
     locator = _locator(entity)
     # The graph payload is the accepted entity's, never the citation's: a model cannot set it.
     payload = entity.get("payload") if parsed.kind in GRAPH_KINDS else None
-    admissibility = classify(parsed.kind, predicate, tuple(rule_predicates),
+    effective_rules = tuple(rule_predicates)
+    if not effective_rules and parsed.kind is EntityKind.TOOL_OBSERVATION:
+        effective_rules = _infer_supply_chain_tool_predicates(entity)
+    admissibility = classify(parsed.kind, predicate, effective_rules,
                              payload if isinstance(payload, Mapping) else None)
-    return parsed, entity, complete, shard_id, content_sha256, locator, admissibility
+    if admissibility not in SATISFYING_ADMISSIBILITY:
+        entity_path = _entity_logical_path(entity)
+        if (
+            parsed.kind in {EntityKind.SOURCE_FILE, EntityKind.SOURCE_SPAN, EntityKind.DOCUMENT_RECORD}
+            and is_build_or_dependency_manifest_path(entity_path)
+            and predicate in {Predicate.AFFECTED_CONSTRUCT, Predicate.CONFIGURATION_ENABLES}
+        ):
+            admissibility = Admissibility.DIRECT_FOR_MAPPED_PREDICATE
+        elif (
+            parsed.kind is EntityKind.SOURCE_FILE
+            and _is_vendored_component_path(entity_path)
+            and predicate is Predicate.AFFECTED_CONSTRUCT
+        ):
+            admissibility = Admissibility.DIRECT_FOR_MAPPED_PREDICATE
+        elif _is_target_inventory_dependency(entity) and predicate is Predicate.AFFECTED_CONSTRUCT:
+            admissibility = Admissibility.DIRECT_FOR_MAPPED_PREDICATE
+    return parsed, entity, excerpt, complete, shard_id, content_sha256, locator, admissibility
+
+
+def _requires_http_framing_downgrade(
+    *,
+    effective_cwe: str | None,
+    predicate: Predicate,
+    kind: RelationKind,
+    entity: Mapping[str, Any],
+    excerpt: str | None,
+) -> bool:
+    if effective_cwe != "CWE-113" or kind is not RelationKind.SUPPORTS:
+        return False
+    if predicate not in {
+        Predicate.AFFECTED_CONSTRUCT,
+        Predicate.SOURCE_TO_SINK_REACHABILITY,
+        Predicate.MISSING_OR_INEFFECTIVE_GUARD,
+    }:
+        return False
+    return not has_http_header_framing(entity, excerpt)
 
 
 def resolve_relation(core: RetrievalCore, *, claim_id: str, predicate: Predicate, kind: RelationKind,
                      entity_id: str, producing_cell_id: str, retrieval_receipt_sha256: str | None,
                      rule_predicates: Iterable[Predicate] = (), round: int = 0,
-                     role: str | None = None) -> EvidenceRelation | Gap:
+                     role: str | None = None, claim: Claim | None = None,
+                     weakness_cwe: str | None = None) -> EvidenceRelation | Gap:
     """Re-resolve one citation against the accepted manifest and return a relation or gap.
 
     ``role`` is the citing cell's role value; it only matters for a ``contradicts`` citation of a guard or range fact.
@@ -284,12 +488,21 @@ def resolve_relation(core: RetrievalCore, *, claim_id: str, predicate: Predicate
                                         rule_predicates=rule_predicates, round=round)
     if isinstance(resolved, Gap):
         return resolved
-    parsed, entity, complete, shard_id, content_sha256, locator, admissibility = resolved
+    parsed, entity, excerpt, complete, shard_id, content_sha256, locator, admissibility = resolved
     payload = entity.get("payload") if parsed.kind in GRAPH_KINDS else None
     reason: str | None = None
+    raw_cwe = weakness_cwe if weakness_cwe is not None else (claim.weakness_cwe if claim is not None else None)
+    effective_cwe = normalize_cwe(str(raw_cwe)) if raw_cwe is not None and str(raw_cwe).strip() else None
     if (kind is RelationKind.CONTRADICTS and predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD
             and parsed.kind in _GUARD_KINDS and admissibility is Admissibility.DIRECT_FOR_MAPPED_PREDICATE):
         kind, reason = guard_relation_kind(core, parsed.kind, payload if isinstance(payload, Mapping) else None, role)
+    elif _requires_http_framing_downgrade(
+        effective_cwe=effective_cwe, predicate=predicate, kind=kind, entity=entity, excerpt=excerpt,
+    ):
+        kind = RelationKind.QUALIFIES
+        if admissibility in SATISFYING_ADMISSIBILITY:
+            admissibility = Admissibility.ANALYST_ASSESSED
+        reason = CWE113_HTTP_FRAMING_REASON
     body = {
         "claim_id": claim_id, "predicate": predicate.value, "kind": kind.value, "entity_id": parsed.value,
         "entity_kind": parsed.kind.value, "admissibility": admissibility.value, "shard_id": shard_id,
@@ -329,7 +542,12 @@ def resolve_warranted_relation(
                                         rule_predicates=rule_predicates, round=round)
     if isinstance(resolved, Gap):
         return resolved
-    parsed, entity, complete, shard_id, content_sha256, locator, admissibility = resolved
+    parsed, entity, excerpt, complete, shard_id, content_sha256, locator, admissibility = resolved
+    effective_cwe = normalize_cwe(str(claim.weakness_cwe)) if claim.weakness_cwe else None
+    if _requires_http_framing_downgrade(
+        effective_cwe=effective_cwe, predicate=predicate, kind=requested_kind, entity=entity, excerpt=excerpt,
+    ) and admissibility in SATISFYING_ADMISSIBILITY:
+        admissibility = Admissibility.ANALYST_ASSESSED
     warrant = evaluate_warrant(
         core, claim=claim, predicate=predicate, requested_relation=requested_kind,
         entity=entity, admissibility=admissibility, complete=complete, shard_id=shard_id,

@@ -44,10 +44,12 @@ from .model import (
 from .smoke_score import (
     AXIS_KEY,
     AXIS_LABEL,
+    CWE_EQUIVALENCE_GROUPS,
     LOW_CONFIDENCE_PLANTED,
     OUTPUT_DIRECTORY,
     RunData,
     SmokeScoreError,
+    cwes_compatible,
     load_answer_key,
     primary_sites,
     score_run,
@@ -829,11 +831,16 @@ def _match_record_to_planted_item(rec: Mapping[str, Any], item: Mapping[str, Any
     if isinstance(s_start, int) and isinstance(s_end, int) and isinstance(r_start, int) and isinstance(r_end, int):
         if not (r_start <= s_end + _LINE_WINDOW_SLACK and r_end >= s_start - _LINE_WINDOW_SLACK):
             return False
-    item_cwe = _norm_cwe(item.get("cwe"))
-    rec_cwe = _norm_cwe(rec.get("cwe"))
-    if item_cwe and rec_cwe and item_cwe != rec_cwe and klass.startswith("true_positive"):
+    if not _record_cwe_compatible_with_item(rec, item):
         return False
     return True
+
+
+def _record_cwe_compatible_with_item(rec: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    klass = str(item.get("class") or "")
+    if "dependency" in klass:
+        return True
+    return cwes_compatible(_norm_cwe(item.get("cwe")), _norm_cwe(rec.get("cwe")))
 
 
 def _reconcile_keyed(
@@ -869,13 +876,14 @@ def _reconcile_keyed(
         for fp_ref in scored.get("finding_packages", ()) if isinstance(scored.get("finding_packages"), list) else ():
             if isinstance(fp_ref, Mapping) and isinstance(fp_ref.get("finding_package_id"), str):
                 fid = fp_ref["finding_package_id"]
-                if fid in by_finding_records and fid not in seen_fids:
+                rec = by_finding_records.get(fid)
+                if rec is not None and fid not in seen_fids and _record_cwe_compatible_with_item(rec, item):
                     seen_fids.add(fid)
-                    matched_recs.append(by_finding_records[fid])
+                    matched_recs.append(rec)
         for cl_ref in scored.get("claims", ()) if isinstance(scored.get("claims"), list) else ():
             if isinstance(cl_ref, Mapping) and isinstance(cl_ref.get("claim_id"), str):
                 for rec in by_claim_records.get(cl_ref["claim_id"], ()):
-                    if rec["finding_id"] not in seen_fids:
+                    if rec["finding_id"] not in seen_fids and _record_cwe_compatible_with_item(rec, item):
                         seen_fids.add(rec["finding_id"])
                         matched_recs.append(rec)
         for rec in records:

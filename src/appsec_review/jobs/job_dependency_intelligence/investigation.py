@@ -135,12 +135,24 @@ def _candidate_name_bases(candidate_name: str) -> tuple[str, str | None]:
     return normalized, None
 
 
+def _strip_lib_prefix(name: str) -> str:
+    if name.startswith("lib-") and len(name) > 4:
+        return name[4:]
+    if name.startswith("lib") and len(name) > 3:
+        return name[3:]
+    return name
+
+
 def _names_compatible(fact_name: str, candidate_name: str, release: str | None = None) -> bool:
     norm_fact = _normalized_name(fact_name)
     norm_cand, series_base = _candidate_name_bases(candidate_name)
-    if norm_fact == norm_cand:
+    if norm_fact == norm_cand or _strip_lib_prefix(norm_fact) == _strip_lib_prefix(norm_cand):
         return True
-    if series_base is not None and norm_fact == series_base:
+    if norm_cand == "libpng" and norm_fact == "png-libpng":
+        return True
+    if series_base is not None and (
+        norm_fact == series_base or _strip_lib_prefix(norm_fact) == _strip_lib_prefix(series_base)
+    ):
         series = norm_cand[len(series_base) + 1:]
         return release is None or release == series or release.startswith(series + ".")
     return False
@@ -696,8 +708,18 @@ class _Investigation:
                 self.metrics["omitted_files"] += 1
         if len(payload["available_files"]) < len(catalog):
             self.gap("bounds", scope, "files_per_root/field_bytes/max_payload_bytes: catalog paths omitted")
+        discovery_header_paths = list(dict.fromkeys(
+            ev["path"]
+            for item in candidates
+            for eid in item["release"]["evidence_ids"]
+            if (ev := self.evidence.get(eid)) is not None
+            and ev["kind"] in {"macro_version", "macro_version_tuple"}
+            and ev["path"] in payload["available_files"]
+        ))
         plan = self.request("plan", payload)
         if plan is None:
+            if self.last_failure_kind is not None and discovery_header_paths:
+                self._apply_deterministic_headers_only(scope, name, domain, candidate["root_id"], candidates, discovery_header_paths)
             return
         if (set(plan) != {"schema", "candidate_id", "files", "version_patterns"}
                 or plan["schema"] != PLAN_SCHEMA or plan["candidate_id"] != scope
@@ -715,6 +737,8 @@ class _Investigation:
             elif path not in selected:
                 selected.append(path)
         if not selected:
+            if discovery_header_paths:
+                self._apply_deterministic_headers_only(scope, name, domain, candidate["root_id"], candidates, discovery_header_paths)
             return
         metadata_payload = {
             "schema": METADATA_SCHEMA, "candidate_id": scope, "candidate": payload["candidate"],
@@ -751,9 +775,16 @@ class _Investigation:
         if not metadata_payload["files"]:
             self.gap("input_missing", scope, "no readable metadata fits the evidence payload")
             return
+        extra_header_reads: dict[str, _Read] = {}
+        for hdr_path in discovery_header_paths:
+            if hdr_path not in reads:
+                hdr_read = self.read(self.files[domain, candidate["root_id"], hdr_path])
+                if hdr_read is not None:
+                    extra_header_reads[hdr_path] = hdr_read
+        all_reads = {**reads, **extra_header_reads}
         facts: list[_Fact] = []
         tuple_conflict = False
-        for read in reads.values():
+        for read in all_reads.values():
             parsed, conflict = _facts(read, name, self.fingerprint, self.bounds, self.gap)
             facts.extend(parsed)
             tuple_conflict |= conflict
@@ -761,7 +792,7 @@ class _Investigation:
         proposals: dict[str, list[tuple[str, bool, list[str]]]] = defaultdict(list)
         # Header version macros the parser itself read under the component root are direct
         # evidence without a model citation; every other field still needs the model's citation.
-        proposals["version"].extend(self.header_literals(scope, facts, reads))
+        proposals["version"].extend(self.header_literals(scope, facts, all_reads))
         response = self.request("metadata", metadata_payload)
         if response is None and self.last_failure_kind == "model_failure":
             non_header_files = [
@@ -835,6 +866,47 @@ class _Investigation:
         conflict_ids = []
         prior_versions = {item["release"]["value"] for item in candidates
                           if item["release"]["status"] == "corroborated" and item["release"]["value"]}
+        if len(direct_versions | prior_versions) > 1 or tuple_conflict:
+            for fact in facts:
+                if fact.field != "version":
+                    continue
+                for path, first, last in fact.spans:
+                    read = all_reads[path]
+                    if read.offsets[last] - read.offsets[first - 1] <= self.bounds.field_bytes:
+                        conflict_ids.append(self.file_evidence(read, first, last))
+        for item in candidates:
+            self.apply(item, proposals, facts, tuple_conflict, conflict_ids)
+
+    def _apply_deterministic_headers_only(
+        self,
+        scope: str,
+        name: str,
+        domain: str,
+        root_id: str,
+        candidates: list[NativeCandidate],
+        header_paths: Sequence[str],
+    ) -> None:
+        reads: dict[str, _Read] = {}
+        for path in header_paths:
+            read = self.read(self.files[domain, root_id, path])
+            if read is not None:
+                reads[path] = read
+        if not reads:
+            return
+        facts: list[_Fact] = []
+        tuple_conflict = False
+        for read in reads.values():
+            parsed, conflict = _facts(read, name, self.fingerprint, self.bounds, self.gap)
+            facts.extend(parsed)
+            tuple_conflict |= conflict
+        proposals: dict[str, list[tuple[str, bool, list[str]]]] = defaultdict(list)
+        proposals["version"].extend(self.header_literals(scope, facts, reads))
+        if not proposals["version"] and not tuple_conflict:
+            return
+        direct_versions = {fact.value for fact in facts if fact.field == "version" and fact.direct}
+        prior_versions = {item["release"]["value"] for item in candidates
+                          if item["release"]["status"] == "corroborated" and item["release"]["value"]}
+        conflict_ids: list[str] = []
         if len(direct_versions | prior_versions) > 1 or tuple_conflict:
             for fact in facts:
                 if fact.field != "version":
