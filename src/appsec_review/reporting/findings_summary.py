@@ -14,6 +14,16 @@ import re
 from typing import Any, Mapping, Sequence
 
 from appsec_review.review.secret_redaction import redact_code_secrets, redact_prose_secrets
+from .executive_candidates import (
+    _ACTIVE_CHAIN_STATUSES,
+    _FIX_LABELS,
+    _FIX_RANK,
+    _POC_DRAFT_STATES,
+    _POC_VERIFIED_STATES,
+    _SHIP_BLOCK_RANK,
+    _classify_poc,
+    _extract_independent_club_summary,
+)
 
 SUMMARY_FILENAME = "FINDINGS-SUMMARY.md"
 
@@ -435,19 +445,68 @@ def build_findings_summary(
                 if isinstance(rel, Mapping) and rel.get("claim_id"):
                     relations_by_claim.setdefault(str(rel["claim_id"]), []).append(rel)
 
-    rem_by_pkg: dict[str, str] = {}
+    val_by_key: dict[str, str] = {}
+    plan_by_key: dict[str, str] = {}
+    roadmap_rem_by_key: dict[str, str] = {}
+    poc_by_key: dict[str, str] = {}
+    roadmap_poc_by_key: dict[str, str] = {}
+    chain_keys: set[str] = set()
+
     if isinstance(final_report, Mapping):
-        for r_item in ((final_report.get("remediation_roadmap") or ())):
-            if isinstance(r_item, Mapping) and r_item.get("finding_package_id") and r_item.get("validation_status"):
-                rem_by_pkg[str(r_item["finding_package_id"])] = str(r_item["validation_status"])
-        for sec_key in ("remediation_validation", "remediation_planning"):
+        for sec_key in ("remediation_validation", "remediation"):
             sec_obj = final_report.get(sec_key)
             if isinstance(sec_obj, Mapping):
                 for item in sec_obj.get("items") or ():
-                    if isinstance(item, Mapping):
-                        fpid = str((item.get("finding") or {}).get("finding_package_id") or item.get("finding_package_id") or "")
-                        if fpid and fpid not in rem_by_pkg and item.get("status"):
-                            rem_by_pkg[fpid] = str(item["status"])
+                    if isinstance(item, Mapping) and item.get("status"):
+                        st = str(item["status"])
+                        fbind = item.get("finding") if isinstance(item.get("finding"), Mapping) else {}
+                        for k in (fbind.get("finding_package_id"), fbind.get("claim_id"), item.get("finding_package_id"), item.get("claim_id")):
+                            if isinstance(k, str) and k and k not in val_by_key:
+                                val_by_key[k] = st
+        plan_obj = final_report.get("remediation_planning")
+        if isinstance(plan_obj, Mapping):
+            for item in plan_obj.get("items") or ():
+                if isinstance(item, Mapping) and item.get("status"):
+                    st = str(item["status"])
+                    fbind = item.get("finding") if isinstance(item.get("finding"), Mapping) else {}
+                    for k in (fbind.get("finding_package_id"), fbind.get("claim_id"), item.get("finding_package_id"), item.get("claim_id")):
+                        if isinstance(k, str) and k and k not in plan_by_key:
+                            plan_by_key[k] = st
+        for sec_key in ("poc_outcomes", "poc"):
+            sec_obj = final_report.get(sec_key)
+            if isinstance(sec_obj, Mapping):
+                for item in sec_obj.get("items") or ():
+                    if isinstance(item, Mapping) and item.get("status"):
+                        st = str(item["status"])
+                        fbind = item.get("finding") if isinstance(item.get("finding"), Mapping) else {}
+                        for k in (fbind.get("finding_package_id"), fbind.get("claim_id"), item.get("finding_package_id"), item.get("claim_id")):
+                            if isinstance(k, str) and k and k not in poc_by_key:
+                                poc_by_key[k] = st
+        for r_item in (final_report.get("remediation_roadmap") or ()):
+            if isinstance(r_item, Mapping):
+                rst = str(r_item.get("validation_status") or r_item.get("remediation_tier") or "")
+                rpoc_obj = r_item.get("poc_posture") if isinstance(r_item.get("poc_posture"), Mapping) else {}
+                pst = str(rpoc_obj.get("status") or r_item.get("poc_status") or "")
+                for k in (r_item.get("finding_package_id"), r_item.get("claim_id")):
+                    if isinstance(k, str) and k:
+                        if rst and k not in roadmap_rem_by_key:
+                            roadmap_rem_by_key[k] = rst
+                        if pst and k not in roadmap_poc_by_key:
+                            roadmap_poc_by_key[k] = pst
+        for card in (final_report.get("attack_chain_cards") or ()):
+            if isinstance(card, Mapping):
+                for step in (card.get("steps") or ()):
+                    if isinstance(step, Mapping):
+                        for k in (step.get("finding_package_id"), step.get("claim_id")):
+                            if isinstance(k, str) and k:
+                                chain_keys.add(k)
+        chains_sec = final_report.get("attack_chains")
+        if isinstance(chains_sec, Mapping):
+            for ch in (chains_sec.get("items") or ()):
+                if isinstance(ch, Mapping) and str(ch.get("status") or "") in _ACTIVE_CHAIN_STATUSES:
+                    for cid_ref in (ch.get("component_claim_ids") or ()):
+                        if isinstance(cid_ref, str) and cid_ref:
+                            chain_keys.add(cid_ref)
 
     publishable_raw: list[Mapping[str, Any]] = []
     backlog_raw: list[Mapping[str, Any]] = []
@@ -484,12 +543,66 @@ def build_findings_summary(
         lane = str(pkg.get("lane") or (ddoc or {}).get("lane") or (cl or {}).get("lane") or "unspecified")
         sb = pkg.get("ship_block") if isinstance(pkg.get("ship_block"), Mapping) else {}
         disposition = str(sb.get("status") or "not_recorded")
+
+        inline_rem = ""
+        if isinstance(pkg.get("remediation"), Mapping):
+            inline_rem = str(pkg["remediation"].get("status") or "")
+        elif isinstance(pkg.get("remediation_status"), str):
+            inline_rem = pkg["remediation_status"]
+        ddoc_rem = ""
+        if isinstance(ddoc, Mapping):
+            for r_entry in (ddoc.get("remediation") or ()):
+                if isinstance(r_entry, Mapping) and r_entry.get("status"):
+                    ddoc_rem = str(r_entry["status"])
+            if not ddoc_rem:
+                ddoc_rem = str((ddoc.get("remediation_guide") or {}).get("validation_tier") or "")
+        roadmap_rem = roadmap_rem_by_key.get(fpid) or roadmap_rem_by_key.get(cid) or ""
+        non_default_roadmap_rem = roadmap_rem if roadmap_rem != "manual_design_required" else ""
         rem_status = (
-            rem_by_pkg.get(fpid)
-            or ((ddoc.get("remediation_guide") or {}).get("validation_tier") if isinstance(ddoc, Mapping) else None)
-            or (det.get("remediation_validation_status") if isinstance(det, Mapping) else None)
+            val_by_key.get(fpid)
+            or val_by_key.get(cid)
+            or inline_rem
+            or plan_by_key.get(fpid)
+            or plan_by_key.get(cid)
+            or non_default_roadmap_rem
+            or ddoc_rem
+            or (str(det.get("remediation_validation_status")) if isinstance(det, Mapping) and det.get("remediation_validation_status") else "")
+            or roadmap_rem
             or "none"
         )
+        rem_low = str(rem_status).strip().lower()
+        fix_label = _FIX_LABELS.get(
+            rem_low,
+            "None" if rem_low in ("", "none") else _clean_cell(rem_low.replace("_", " ").title(), identity=True, max_len=36),
+        )
+
+        inline_poc = ""
+        if isinstance(pkg.get("poc"), Mapping):
+            inline_poc = str(pkg["poc"].get("status") or "")
+        elif isinstance(pkg.get("poc"), str):
+            inline_poc = pkg["poc"]
+        ddoc_poc = ""
+        if isinstance(ddoc, Mapping):
+            raw_dpoc = ddoc.get("poc")
+            if isinstance(raw_dpoc, Mapping):
+                ddoc_poc = str(raw_dpoc.get("status") or "")
+            elif isinstance(raw_dpoc, str):
+                ddoc_poc = raw_dpoc
+        det_poc = str(det.get("poc_status") or "") if isinstance(det, Mapping) else ""
+        roadmap_poc = roadmap_poc_by_key.get(fpid) or roadmap_poc_by_key.get(cid) or ""
+        non_default_roadmap_poc = roadmap_poc if roadmap_poc not in ("not_available", "not_run") else ""
+        poc_status = (
+            inline_poc
+            or poc_by_key.get(fpid)
+            or poc_by_key.get(cid)
+            or ddoc_poc
+            or det_poc
+            or non_default_roadmap_poc
+            or "none"
+        )
+        poc_verified, poc_label = _classify_poc(poc_status)
+
+        chain_elevated = bool(pkg.get("attack_chains")) or (fpid in chain_keys) or (cid in chain_keys)
         title = _clean_cell(pkg.get("title") or (ddoc or {}).get("title") or fpid or cid, code=True, max_len=140)
         missing_preds = [str(p) for p in (pkg.get("missing_predicates") or ()) if p]
         withheld_reasons = [str(r) for r in (pkg.get("withheld_reasons") or ()) if r]
@@ -504,8 +617,13 @@ def build_findings_summary(
             "cwe": cwe,
             "primary_location": location,
             "lane": lane,
+            "poc_status": str(poc_status),
+            "poc_label": poc_label,
+            "poc_verified": poc_verified,
             "remediation_status": str(rem_status),
+            "fix_label": fix_label,
             "ship_block_status": disposition,
+            "chain_elevated": chain_elevated,
             "missing_predicates": missing_preds,
             "withheld_reasons": withheld_reasons,
             "title": title,
@@ -516,9 +634,12 @@ def build_findings_summary(
             items,
             key=lambda r: (
                 r["severity_rank"],
-                r["primary_location"] == "unlocated",
-                r["primary_location"],
-                r["finding_package_id"] or r["claim_id"],
+                _SHIP_BLOCK_RANK.get(r["ship_block_status"], 99),
+                0 if r["chain_elevated"] else 1,
+                0 if r["poc_verified"] else 1,
+                _FIX_RANK.get(r["remediation_status"].strip().lower(), 4),
+                r["finding_package_id"],
+                r["claim_id"],
             ),
         )
 
@@ -527,6 +648,51 @@ def build_findings_summary(
     withheld_rows = _sort_rows([_normalize_row(p, "withheld") for p in withheld_raw])
 
     sev_counts = Counter(r["severity"] for r in confirmed_rows)
+    poc_compile_cnt = sum(
+        1 for r in confirmed_rows
+        if r["poc_verified"] and r["poc_status"].strip().lower() != "static_ast_verified"
+    )
+    poc_ast_cnt = sum(
+        1 for r in confirmed_rows
+        if r["poc_status"].strip().lower() == "static_ast_verified"
+    )
+    poc_draft_cnt = sum(
+        1 for r in confirmed_rows
+        if r["poc_status"].strip().lower() in _POC_DRAFT_STATES
+    )
+    fix_build_cnt = sum(
+        1 for r in confirmed_rows
+        if r["remediation_status"].strip().lower() in ("build_checked", "validated_compile_only")
+    )
+    fix_static_cnt = sum(
+        1 for r in confirmed_rows
+        if r["remediation_status"].strip().lower() == "static_checked"
+    )
+    fix_syntax_cnt = sum(
+        1 for r in confirmed_rows
+        if r["remediation_status"].strip().lower() == "in_memory_patch_and_syntax_verified"
+    )
+    fix_proposed_cnt = sum(
+        1 for r in confirmed_rows
+        if r["remediation_status"].strip().lower() in ("proposal_generated", "proposal_only", "patch_synthesized", "proposed")
+    )
+
+    club = _extract_independent_club_summary(final_report) if isinstance(final_report, Mapping) else None
+    club_dict = (
+        {
+            "sast_blind": club.sast_blind,
+            "evaluated": club.evaluated,
+            "confirmed": club.confirmed,
+            "supported": club.supported,
+            "contradicted": club.contradicted,
+            "insufficient_evidence": club.insufficient_evidence,
+            "novel": club.novel,
+            "overlapping": club.overlapping,
+        }
+        if club is not None
+        else None
+    )
+
     return {
         "run_id": _clean_cell(run_id, identity=True, max_len=80),
         "label": _clean_cell(label, identity=True, max_len=96) if label else None,
@@ -541,11 +707,48 @@ def build_findings_summary(
             "confirmed_by_severity": {
                 k: sev_counts.get(k, 0) for k in ("critical", "high", "medium", "low", "unrated")
             },
+            "poc_verified": poc_compile_cnt + poc_ast_cnt,
+            "poc_by_tier": {
+                "compile_verified": poc_compile_cnt,
+                "static_ast_verified": poc_ast_cnt,
+                "draft_unverified": poc_draft_cnt,
+            },
+            "fix_by_tier": {
+                "build_checked": fix_build_cnt,
+                "static_checked": fix_static_cnt,
+                "syntax_checked": fix_syntax_cnt,
+                "proposed": fix_proposed_cnt,
+            },
         },
+        "independent_club_verification": club_dict,
         "confirmed": confirmed_rows,
         "verification_backlog": backlog_rows,
         "withheld": withheld_rows,
     }
+
+
+def _format_poc_cell(row: Mapping[str, Any]) -> str:
+    raw = str(row.get("poc_status") or "none").strip()
+    low = raw.lower()
+    if not raw or low in ("none", "not_run", "not_available"):
+        return "`none`"
+    label = str(row.get("poc_label") or "").strip()
+    if not label:
+        _, label = _classify_poc(raw)
+    return f"{_clean_cell(label, identity=True, max_len=36)} (`{_clean_cell(raw, identity=True, max_len=36)}`)"
+
+
+def _format_fix_cell(row: Mapping[str, Any]) -> str:
+    raw = str(row.get("remediation_status") or "none").strip()
+    low = raw.lower()
+    if not raw or low == "none":
+        return "`none`"
+    label = str(row.get("fix_label") or "").strip()
+    if not label or label.lower() == low.replace("_", " "):
+        label = _FIX_LABELS.get(low, "")
+    if label:
+        return f"{_clean_cell(label, identity=True, max_len=36)} (`{_clean_cell(raw, identity=True, max_len=44)}`)"
+    return f"`{_clean_cell(raw, identity=True, max_len=44)}`"
 
 
 def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
@@ -555,6 +758,10 @@ def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
     counts = summary["counts"]
     sev = counts["confirmed_by_severity"]
     complete_txt = "yes" if summary["review_complete"] else "no (limitations recorded)"
+    poc_tiers = counts.get("poc_by_tier") or {}
+    fix_tiers = counts.get("fix_by_tier") or {}
+    poc_verified_total = int(counts.get("poc_verified", 0) or 0)
+    fix_validated_total = int(fix_tiers.get("build_checked", 0) or 0) + int(fix_tiers.get("static_checked", 0) or 0)
 
     lines: list[str] = [
         f"# Findings Summary — `{run_id}`{label_suffix}",
@@ -566,21 +773,42 @@ def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
         f"| **Review Complete** | `{complete_txt}` |",
         f"| **Finding Packages** | `{counts['total']}` total (`{counts['publishable']}` confirmed publishable, `{counts['verification_backlog']}` verification backlog, `{counts['withheld']}` withheld) |",
         f"| **Confirmed by Severity** | Critical `{sev['critical']}` \\| High `{sev['high']}` \\| Medium `{sev['medium']}` \\| Low `{sev['low']}` \\| Unrated `{sev['unrated']}` |",
+        (
+            f"| **Engineering Readiness** | Verified PoCs `{poc_verified_total}` "
+            f"(Compile-Verified `{poc_tiers.get('compile_verified', 0)}`, "
+            f"AST-Verified `{poc_tiers.get('static_ast_verified', 0)}`, "
+            f"Draft Unverified `{poc_tiers.get('draft_unverified', 0)}`) \\| "
+            f"Validated Fixes `{fix_validated_total}` "
+            f"(Build-Checked `{fix_tiers.get('build_checked', 0)}`, "
+            f"Static-Checked `{fix_tiers.get('static_checked', 0)}`) |"
+        ),
+    ]
+    club = summary.get("independent_club_verification")
+    if isinstance(club, Mapping):
+        lines.append(
+            f"| **SAST-Blind Independent Club** | Evaluated `{club.get('evaluated', 0)}` \\| "
+            f"Confirmed `{club.get('confirmed', 0)}` \\| Supported `{club.get('supported', 0)}` \\| "
+            f"Contradicted `{club.get('contradicted', 0)}` \\| "
+            f"Novel `{club.get('novel', 0)}` vs Overlapping `{club.get('overlapping', 0)}` |"
+        )
+    lines.extend([
         "",
         f"## 1. Confirmed Publishable Findings ({counts['publishable']})",
         "",
-    ]
+    ])
 
     if summary["confirmed"]:
         lines.extend([
-            "| # | Package ID | Severity | CWE | Primary Location | Lane | Fix Validation | Title |",
-            "| ---: | --- | --- | --- | --- | --- | --- | --- |",
+            "| # | Package ID | Severity | CWE | Primary Location | Lane | PoC Verification | Fix Validation | Title |",
+            "| ---: | --- | --- | --- | --- | --- | --- | --- | --- |",
         ])
         for idx, row in enumerate(summary["confirmed"], start=1):
             sev_cell = f"**{row['severity'].upper()}**" if row["severity"] in {"critical", "high"} else f"`{row['severity']}`"
+            poc_cell = _format_poc_cell(row)
+            fix_cell = _format_fix_cell(row)
             lines.append(
                 f"| {idx} | `{row['short_id']}` | {sev_cell} | `{row['cwe']}` | `{row['primary_location']}` | "
-                f"`{row['lane']}` | `{row['remediation_status']}` | {row['title']} |"
+                f"`{row['lane']}` | {poc_cell} | {fix_cell} | {row['title']} |"
             )
         lines.append("")
     else:
