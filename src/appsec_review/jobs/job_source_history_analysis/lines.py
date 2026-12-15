@@ -13,9 +13,12 @@ This over-approximates attribution and never drops a touched region.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 import re
-from typing import Any
+from typing import Any, BinaryIO
+
+from .git import CHUNK_BYTES, iter_tokens
 
 
 LINE_HISTORY_IDENTITY = "appsec-review/history-line-regions/1"
@@ -53,6 +56,159 @@ def parse_file_history(data: bytes) -> list[dict[str, Any]]:
         elif raw.startswith(b"Binary files "):
             commits[-1]["binary"] = True
     return commits
+
+
+_RENAME_STATUS = re.compile(rb"[RC][0-9]*")
+_MAX_HEADER_LINE_BYTES = 32 * 1024
+
+
+def _iter_bounded_lines(stream: BinaryIO, *, max_keep_bytes: int = _MAX_HEADER_LINE_BYTES) -> Iterator[tuple[bytes, int, bool]]:
+    """Yield ``(leading_bytes, total_line_bytes, truncated)`` reading ``CHUNK_BYTES`` chunks only."""
+    kept = bytearray()
+    total = 0
+    while True:
+        chunk = stream.read(CHUNK_BYTES)
+        if not chunk:
+            break
+        start = 0
+        while True:
+            end = chunk.find(b"\n", start)
+            piece = chunk[start:] if end < 0 else chunk[start:end]
+            room = max_keep_bytes - len(kept)
+            if room > 0:
+                kept.extend(piece[:room])
+            total += len(piece)
+            if end < 0:
+                break
+            yield bytes(kept), total, total > max_keep_bytes
+            kept.clear()
+            total = 0
+            start = end + 1
+    if total > 0 or kept:
+        yield bytes(kept), total, total > max_keep_bytes
+
+
+def parse_rename_targets_stream(
+    stream: BinaryIO,
+    *,
+    max_record_bytes: int,
+    path_prefix: str = ".",
+) -> set[str]:
+    """Return target-relative paths involved in any rename/copy in ``--diff-filter=R --name-status -z``."""
+    tokens = iter_tokens(stream, max_record_bytes)
+    renamed: set[str] = set()
+
+    def _add(raw_path: bytes) -> None:
+        rel = raw_path.decode("utf-8", "surrogateescape")
+        renamed.add(rel if path_prefix == "." else f"{path_prefix}/{rel}")
+
+    for raw in tokens:
+        token = raw.lstrip(b"\n")
+        if not token:
+            continue
+        if token.startswith(b"\x01"):
+            lines = [part for part in token.split(b"\n") if part]
+            token = lines[-1] if len(lines) > 1 else b""
+            if not token:
+                continue
+        if _RENAME_STATUS.fullmatch(token):
+            old_raw = next(tokens, None)
+            new_raw = next(tokens, None)
+            if old_raw is None or new_raw is None:
+                raise ValueError("git rename status record is truncated")
+            _add(old_raw)
+            _add(new_raw)
+    return renamed
+
+
+def parse_batched_file_history_stream(
+    stream: BinaryIO,
+    batch_paths: Sequence[str],
+    *,
+    path_prefix: str = ".",
+    max_file_output_bytes: int | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], set[str], int]:
+    """Stream ``-U0`` multi-file history into per-path records, isolating any fallback paths."""
+    by_git_path: dict[bytes, str] = {}
+    fallback: set[str] = set()
+    histories: dict[str, list[dict[str, Any]]] = {}
+    byte_totals: dict[str, int] = defaultdict(int)
+    for path in batch_paths:
+        if "\n" in path or "\r" in path:
+            fallback.add(path)
+            continue
+        git_rel = path[len(path_prefix) + 1:] if path_prefix != "." else path
+        by_git_path[git_rel.encode("utf-8", "surrogateescape")] = path
+        histories[path] = []
+    current_commit: str | None = None
+    current_path: str | None = None
+    in_hunk_body = False
+    commits_seen = 0
+    for head, line_len, truncated_line in _iter_bounded_lines(stream):
+        if not truncated_line:
+            commit_match = _COMMIT.fullmatch(head)
+            if commit_match is not None:
+                current_commit = commit_match.group(1).decode()
+                current_path = None
+                in_hunk_body = False
+                commits_seen += 1
+                continue
+        if current_commit is None:
+            if head.strip():
+                raise ValueError("file history output does not begin with a commit header")
+            continue
+        if head.startswith(b"diff --git "):
+            in_hunk_body = False
+            current_path = None
+            if truncated_line or not head.startswith(b"diff --git a/"):
+                fallback.update(batch_paths)
+                for item in batch_paths:
+                    histories.pop(item, None)
+                break
+            rest = head[13:]
+            if len(rest) >= 3 and (len(rest) - 3) % 2 == 0:
+                half = (len(rest) - 3) // 2
+                if rest[half:half + 3] == b" b/" and rest[:half] == rest[half + 3:]:
+                    matched = by_git_path.get(rest[:half])
+                    if matched is not None and matched not in fallback:
+                        current_path = matched
+                        histories[current_path].append({"commit": current_commit, "hunks": [], "binary": False})
+                        byte_totals[current_path] += line_len + 42
+            continue
+        if not in_hunk_body and head.startswith((b"rename to ", b"rename from ", b"copy to ", b"copy from ")):
+            if not truncated_line:
+                target_raw = head.split(b" ", 2)[2]
+                matched = by_git_path.get(target_raw)
+                if matched is not None:
+                    fallback.add(matched)
+                    histories.pop(matched, None)
+                    if current_path == matched:
+                        current_path = None
+            continue
+        if current_path is None:
+            continue
+        byte_totals[current_path] += line_len + 1
+        if max_file_output_bytes is not None and byte_totals[current_path] > max_file_output_bytes:
+            fallback.add(current_path)
+            histories.pop(current_path, None)
+            current_path = None
+            continue
+        if head.startswith(b"@@ -"):
+            in_hunk_body = True
+            hunk = _HUNK.match(head) if not truncated_line else None
+            if hunk is None:
+                fallback.add(current_path)
+                histories.pop(current_path, None)
+                current_path = None
+                continue
+            old_start, old_length, new_start, new_length = hunk.groups()
+            histories[current_path][-1]["hunks"].append([
+                int(old_start), 1 if old_length is None else int(old_length),
+                int(new_start), 1 if new_length is None else int(new_length),
+            ])
+        elif not in_hunk_body and head.startswith(b"Binary files "):
+            histories[current_path][-1]["binary"] = True
+    return histories, fallback, commits_seen
 
 
 def _region(start: int, length: int) -> Span:
