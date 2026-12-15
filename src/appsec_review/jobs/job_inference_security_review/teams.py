@@ -383,6 +383,12 @@ class ReviewContext:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _peelf_dissection_present: bool | None = None
     _binary_or_dissection_present: bool | None = None
+    _attempted_package_ids: set[str] = field(default_factory=set)
+    _had_prior_receipts: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self._had_prior_receipts is None:
+            self._had_prior_receipts = _dir_has_cell_receipts(self.receipts_root)
 
     def profile(self, role: Role) -> ModelProfileSettings:
         return self.settings.profile_for(role)
@@ -914,6 +920,113 @@ def _validator(ctx: ReviewContext, role: Role, *, claim_id: str | None = None, t
     return validate
 
 
+def _dir_has_cell_receipts(receipts_root: Path | None) -> bool:
+    if not isinstance(receipts_root, Path):
+        return False
+    try:
+        with os.scandir(receipts_root) as entries:
+            return any(entry.is_dir(follow_symlinks=False) and entry.name.startswith("cell-") for entry in entries)
+    except OSError:
+        return False
+
+
+def _may_have_reusable_red_cells(ctx: Any, package_id: str) -> bool:
+    if getattr(ctx, "cell_cache", None) is not None:
+        return True
+    lock = getattr(ctx, "_lock", None)
+    attempted = getattr(ctx, "_attempted_package_ids", None)
+    if attempted is not None:
+        if lock is not None:
+            with lock:
+                if package_id in attempted:
+                    return True
+        elif package_id in attempted:
+            return True
+    prior = getattr(ctx, "_had_prior_receipts", None)
+    if prior is None:
+        prior = _dir_has_cell_receipts(getattr(ctx, "receipts_root", None))
+        try:
+            ctx._had_prior_receipts = prior
+        except AttributeError:
+            pass
+    return bool(prior)
+
+
+def _mark_package_attempted(ctx: Any, package_id: str) -> None:
+    attempted = getattr(ctx, "_attempted_package_ids", None)
+    if attempted is None:
+        return
+    lock = getattr(ctx, "_lock", None)
+    if lock is not None:
+        with lock:
+            attempted.add(package_id)
+    else:
+        attempted.add(package_id)
+
+
+def _suppress_fault_context(exc: CellBudgetExceeded, ctx: Any) -> CellBudgetExceeded:
+    """Prevent expected budget denials from emitting ERROR FAULT_CONTEXT snapshots."""
+    try:
+        from appsec_review.fault_context import _Frozen
+        run_root = getattr(ctx, "run_root", None)
+        if isinstance(run_root, Path):
+            vars(exc)["_appsec_frozen_fault"] = _Frozen(
+                run_root,
+                str(getattr(ctx, "run_id", "-")),
+                "job_inference_security_review",
+                str(getattr(ctx, "attempt_id", "-")),
+                {},
+            )
+    except Exception:
+        pass
+    return exc
+
+
+def _call_budget_exhaustion(
+    budget: Any,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    replay: bool = False,
+    include_team_packages: bool = False,
+) -> str | None:
+    reason_fn = getattr(budget, "exhaustion_reason_for", None)
+    if callable(reason_fn):
+        return reason_fn(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            replay=replay,
+            include_team_packages=include_team_packages,
+        )
+    if include_team_packages:
+        can_launch = getattr(budget, "can_launch", None)
+        if callable(can_launch) and not can_launch():
+            snap_fn = getattr(budget, "snapshot", None)
+            snap = snap_fn() if callable(snap_fn) else None
+            return getattr(snap, "exhausted", None) or "budget_team_packages"
+    allowed_fn = getattr(budget, "cell_launch_allowed", None)
+    if callable(allowed_fn) and not allowed_fn():
+        exhausted_fn = getattr(budget, "usage_exhausted", None)
+        return (exhausted_fn() if callable(exhausted_fn) else None) or "call_reservation_denied"
+    return None
+
+
+def _can_afford_cell_turn(
+    budget: Any,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    replay: bool = False,
+) -> bool:
+    afford_fn = getattr(budget, "can_reserve_call", None)
+    if callable(afford_fn):
+        return bool(afford_fn(input_tokens=input_tokens, output_tokens=output_tokens, replay=replay))
+    allowed_fn = getattr(budget, "cell_launch_allowed", None)
+    if callable(allowed_fn):
+        return bool(allowed_fn())
+    return True
+
+
 class CellCallAccounting:
     """Reserve and settle physical dispatches against the launched team's shared job budget."""
 
@@ -928,18 +1041,37 @@ class CellCallAccounting:
         safety.check_running()
         if _is_aborted(self.ctx) or not getattr(self.ctx, "allow_new_calls", True):
             self.denial_reason = "lane_aborted" if _is_aborted(self.ctx) else "team_package_not_admitted"
-            raise CellBudgetExceeded(self.denial_reason)
+            raise _suppress_fault_context(CellBudgetExceeded(self.denial_reason), self.ctx)
+        replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
+        exhausted = _call_budget_exhaustion(
+            self.ctx.budget,
+            input_tokens=request.max_input_tokens,
+            output_tokens=request.max_output_tokens,
+            replay=replay,
+        )
+        if exhausted is not None:
+            self.denial_reason = exhausted
+            raise _suppress_fault_context(CellBudgetExceeded(f"job budget exhausted ({exhausted})"), self.ctx)
         if not self.active_started and self.ctx.budget.snapshot().timing_mode == "active_v2":
             self.ctx.budget.resume_execution(self.owner_id)
             self.active_started = True
         reservation = self.ctx.budget.reserve_call(
             owner_id=self.owner_id, input_tokens=request.max_input_tokens,
             output_tokens=request.max_output_tokens,
-            replay=os.environ.get(MODE_ENVIRONMENT) == "replay")
+            replay=replay)
         if reservation is None:
-            ceiling = self.ctx.budget.usage_exhausted()
-            self.denial_reason = ceiling or "call_reservation_denied"
-            raise CellBudgetExceeded(f"job budget exhausted ({ceiling})")
+            ceiling = (
+                _call_budget_exhaustion(
+                    self.ctx.budget,
+                    input_tokens=request.max_input_tokens,
+                    output_tokens=request.max_output_tokens,
+                    replay=replay,
+                )
+                or getattr(self.ctx.budget, "usage_exhausted", lambda: None)()
+                or "call_reservation_denied"
+            )
+            self.denial_reason = ceiling
+            raise _suppress_fault_context(CellBudgetExceeded(f"job budget exhausted ({ceiling})"), self.ctx)
         return reservation
 
     def settle(self, reservation: str, *, usage: Usage, dispatched: bool) -> None:
@@ -1039,10 +1171,14 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
                                receipts_root=ctx.receipts_root, validate_final=validate, memo=_memo(ctx, cell),
-                               grant_population=lambda core, cap: (
-                                   ctx.reported_issue_population(core, cap)
-                                   if cell.spec.uses_reviewer_directory(cap)
-                                   else ctx.cell_population(core, cap)
+                               grant_population=(
+                                   (lambda core, cap: (
+                                       ctx.reported_issue_population(core, cap)
+                                       if cell.spec.uses_reviewer_directory(cap)
+                                       else ctx.cell_population(core, cap)
+                                   ))
+                                   if hasattr(ctx, "cell_population")
+                                   else None
                                ),
                                max_attempts=retry.max_attempts, retry_on_timeout=retry.retry_on_timeout,
                                retry_on_provider_error=retry.retry_on_provider_error,
@@ -1054,15 +1190,31 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
                                accounting=guard,
                                launch_allowed=lambda: not _is_aborted(ctx)
                                    and getattr(ctx, "allow_new_calls", True)
-                                   and ctx.budget.cell_launch_allowed(),
+                                   and _can_afford_cell_turn(
+                                       ctx.budget,
+                                       input_tokens=getattr(cell.spec, "max_input_tokens", getattr(profile, "max_input_tokens", 0)),
+                                       output_tokens=getattr(cell.spec, "max_output_tokens", getattr(profile, "max_output_tokens", 0)),
+                                       replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+                                   ),
                                execution_context=CallContext(ctx.run_root, ctx.run_id,
                                    "job_inference_security_review", ctx.attempt_id,
                                    f"{cell.spec.lane.value}_review", "teams",
                                    package_id=cell.spec.package_id, lane=cell.spec.lane.value))
     except CellNotLaunched:
+        replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
+        exhausted = (
+            _call_budget_exhaustion(
+                ctx.budget,
+                input_tokens=getattr(cell.spec, "max_input_tokens", getattr(profile, "max_input_tokens", 0)),
+                output_tokens=getattr(cell.spec, "max_output_tokens", getattr(profile, "max_output_tokens", 0)),
+                replay=replay,
+            )
+            or getattr(ctx.budget, "usage_exhausted", lambda: None)()
+            or "call_reservation_denied"
+        )
         reason = ("lane aborted after contract failure" if _is_aborted(ctx) else
                   "team package is not admitted" if not getattr(ctx, "allow_new_calls", True) else
-                  f"job budget exhausted ({ctx.budget.usage_exhausted()})")
+                  f"job budget exhausted ({exhausted})")
         cell.record, gap = _not_launched(cell, reason)
         cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
         completed(cell.outcome, 0)
@@ -1606,13 +1758,400 @@ def _coverage_row(work: PackageWork, cell: _Cell) -> dict[str, Any]:
             "persona": cell.spec.persona, "status": state, "cell_id": cell.cell_id, "reason": None}
 
 
+_UNLAUNCHED_GUIDANCE_FALLBACK: dict[str, Any] = {
+    "bundle": {
+        "sha256": "0" * 64,
+        "sections": [
+            {"name": "receipt", "capability": {"query_sources": [], "query_procedures": {}}},
+            {"name": "procedures", "items": []},
+        ],
+    },
+    "text": "",
+}
+
+
+def _covers_for_unlaunched(ctx: Any, min_count: int) -> Mapping[str, Sequence[str]]:
+    raw = getattr(ctx, "covers", None) or {}
+    covers: dict[str, Sequence[str]] = dict(raw)
+    covers.setdefault("generalist", ())
+    if len(covers) < min_count:
+        repo_root = getattr(ctx, "repository_root", None)
+        if isinstance(repo_root, Path):
+            try:
+                reg = load_registry(repo_root)
+                for pid, record in (reg.get("personas") or {}).items():
+                    if isinstance(record, Mapping) and "path" in record:
+                        covers.setdefault(str(pid), ())
+            except Exception:
+                pass
+    return covers
+
+
+def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
+    """Pure in-memory routing for unlaunched packages (0 SQLite queries)."""
+    document = work.document if isinstance(work.document, Mapping) else {}
+    scope = document.get("scope") if isinstance(document.get("scope"), Mapping) else {}
+    source_languages = getattr(ctx, "source_languages", None) or {}
+    build_unit_languages = getattr(ctx, "build_unit_languages", None) or {}
+    languages: dict[str, float] = {}
+    for identity in scope.get("source_ids", ()):
+        language = source_languages.get(identity)
+        if language and (tag := _LANGUAGE_TAGS.get(language.lower())):
+            languages[tag] = languages.get(tag, 0.0) + 1.0
+    for language in build_unit_languages.get(str(scope.get("build_unit_id")), ()):
+        if tag := _LANGUAGE_TAGS.get(language.lower()):
+            languages[tag] = languages.get(tag, 0.0) + 1.0
+    tags: dict[str, float] = {}
+    cached_names = getattr(ctx, "_names", None) or {}
+    for entry in document.get("context", ()):
+        if not isinstance(entry, Mapping):
+            continue
+        if entry.get("kind") == "tag_assignment":
+            raw_name = entry.get("name") or cached_names.get(entry.get("id"))
+            if isinstance(raw_name, str) and raw_name:
+                tags[raw_name] = tags.get(raw_name, 0.0) + 1.0
+    unit_facets = document.get("unit_facets")
+    if isinstance(unit_facets, Mapping):
+        for facet_list in unit_facets.values():
+            if isinstance(facet_list, (list, tuple)):
+                for facet_tag in facet_list:
+                    if isinstance(facet_tag, str) and facet_tag:
+                        tags[facet_tag] = tags.get(facet_tag, 0.0) + 1.0
+    lead_cwes = sorted({
+        cwe for lead in document.get("lead_menu", ()) if isinstance(lead, Mapping)
+        for cwe in lead.get("rule_cwe", ()) if isinstance(cwe, str)
+    })
+    for cwe in lead_cwes:
+        tag = "cwe:" + cwe.split("-", 1)[-1].lstrip("0")
+        tags[tag] = tags.get(tag, 0.0) + 1.0
+    subject = sorted(tag for tag in tags if tag.startswith(("infra:", "func:")))
+    facets = sorted(tag for tag in tags if tag.split(":", 1)[0] in FACET_NAMESPACES)
+    components = sorted(tag for tag in tags if tag.startswith("component:"))
+    build_facts: set[str] = set()
+    fact_refs: set[str] = set()
+    neighborhood = document.get("neighborhood")
+    build = (neighborhood.get("build") or {}) if isinstance(neighborhood, Mapping) else {}
+    flags = set(build.get("flags", ())) if isinstance(build, Mapping) else set()
+    for flag, fact in (("-ffreestanding", "freestanding"), ("-nostdlib", "no-libc")):
+        if flag in flags:
+            build_facts.add(fact)
+            if build.get("ref"):
+                fact_refs.add(build["ref"])
+    if isinstance(build, Mapping) and build.get("compiler") in {"emcc", "em++", "emcc.py"}:
+        build_facts.add("wasm")
+        if build.get("ref"):
+            fact_refs.add(build["ref"])
+    stack = route_stack(
+        languages=languages,
+        components=components,
+        build_facts=build_facts,
+        interfaces=(),
+        subject_tags=subject,
+        facet_tags=facets,
+    )
+    gaps: list[Gap] = []
+    if stack.get("routing_gap"):
+        gaps.append(make_gap(GapClass.ROUTING_GAP, f"{work.package_id}:routing:stack", stack.get("reason", "")))
+    routing: dict[str, Any] = {
+        "stack": stack["stack"],
+        "stack_basis": stack["basis"],
+        "tags": sorted(tags),
+        "facets": facets,
+        "round": work.round_index,
+        "fact_refs": sorted(fact_refs),
+        "exploration": _exploratory(work),
+    }
+    red_size = max(1, int(ctx.settings.teams.red_per_team))
+    covers = _covers_for_unlaunched(ctx, red_size if work.lane is Lane.HUNT else 1)
+    if work.lane is Lane.LEAD:
+        persona = route_persona(
+            covers,
+            lead_cwe=lead_cwes[0] if lead_cwes else None,
+            location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")),
+        )
+        routing.update(
+            persona=persona["persona"],
+            persona_basis=persona["basis"],
+            matched_tags=persona["matched_tags"],
+        )
+        if persona.get("routing_gap"):
+            gaps.append(make_gap(
+                GapClass.ROUTING_GAP,
+                f"{work.package_id}:routing:persona",
+                persona.get("reason", ""),
+            ))
+    else:
+        retrieval_doc = document.get("retrieval") if isinstance(document.get("retrieval"), Mapping) else {}
+        sources = unit_sources(getattr(ctx, "available_sources", ()), retrieval_doc.get("graph_families", ()))
+        if any(item["state"] == ClaimState.CONFIRMED.value for item in work.known_claims):
+            sources = (*sources, "confirmed_claims")
+        panel = hunt_panel(
+            covers,
+            unit_tags=tags,
+            available_sources=sources,
+            round_index=work.round_index,
+            size=red_size,
+        )
+        routing.update(persona=panel["cells"][0]["persona"], panel=panel["cells"], panel_rule=panel["rule"])
+        for item in panel["gaps"]:
+            gaps.append(make_gap(
+                GapClass.COVERAGE_GAP,
+                f"{work.package_id}:strategy:{item['strategy']}",
+                item["reason"],
+            ))
+        if panel.get("routing_gap"):
+            gaps.append(make_gap(
+                GapClass.ROUTING_GAP,
+                f"{work.package_id}:routing:panel",
+                "panel_includes_generalist",
+            ))
+        routing["strategy_gaps"] = list(panel["gaps"])
+        expected_strategies = {"sink_up", "entry_down", "control_gap"}
+        if work.round_index:
+            expected_strategies.add("variant")
+        accounted = {item["strategy"] for item in panel["cells"]} | {item["strategy"] for item in panel["gaps"]}
+        for strategy in sorted(expected_strategies - accounted):
+            item = {"strategy": strategy, "reason": "panel_size_cutoff", "gap_class": GapClass.COVERAGE_GAP.value}
+            routing["strategy_gaps"].append(item)
+            gaps.append(make_gap(
+                GapClass.COVERAGE_GAP,
+                f"{work.package_id}:strategy:{strategy}",
+                item["reason"],
+                round=work.round_index,
+            ))
+        routing["expected_strategies"] = sorted(expected_strategies)
+    expected = [item["persona"] for item in rank_personas(covers, tags) if item["score"] > 0]
+    selected_personas = {item["persona"] for item in routing.get("panel", ())} or {routing["persona"]}
+    routing["expected_personas"] = expected
+    routing["missing_personas"] = sorted(set(expected) - selected_personas)
+    for persona_id in routing["missing_personas"]:
+        gaps.append(make_gap(
+            GapClass.COVERAGE_GAP,
+            f"{work.package_id}:specialist:{persona_id}",
+            "expected_specialist_not_scheduled",
+            round=work.round_index,
+        ))
+    routing["gaps"] = gaps
+    return routing
+
+
+def _unlaunched_red_cell(
+    ctx: ReviewContext,
+    work: PackageWork,
+    routing: Mapping[str, Any],
+    *,
+    role: Role,
+    persona: str,
+    task: str,
+    strategy: str | None = None,
+) -> _Cell:
+    profile = ctx.profile(role)
+    blind = bool(work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
+    granted_entities = tuple(
+        sorted({
+            item for item in work.entities
+            if not blind or not str(item).startswith(TOOL_OBSERVATION_PREFIX)
+        })
+    )
+    manifest_sha256 = (
+        getattr(getattr(ctx, "core", None), "manifest_sha256", None)
+        or (
+            str(work.document["manifest_sha256"])
+            if isinstance(work.document, Mapping) and work.document.get("manifest_sha256")
+            else None
+        )
+        or "0" * 64
+    )
+    read_view_sha256 = (
+        getattr(getattr(ctx, "core", None), "read_view_sha256", None)
+        if work.lane == Lane.LEAD
+        else None
+    )
+    retrieval_doc = work.document.get("retrieval") if isinstance(work.document, Mapping) else None
+    graph_scopes = tuple(retrieval_doc.get("graph_scopes", ())) if isinstance(retrieval_doc, Mapping) else ()
+    capability = CellCapability.issue(
+        run_id=ctx.run_id,
+        manifest_sha256=manifest_sha256,
+        package_id=work.package_id,
+        package_sha256=work.sha256,
+        role=role,
+        round=work.round_index,
+        tools=(),
+        indexes=(),
+        read_view_sha256=read_view_sha256,
+        entities=granted_entities,
+        entity_prefixes=(),
+        graph_scopes=graph_scopes,
+        max_queries=profile.max_queries,
+        max_turns=profile.max_turns,
+        page_size=min(100, getattr(ctx, "max_page_size", 20)),
+        max_depth=min(8, getattr(ctx, "max_depth", 4)),
+        max_result_bytes=MAX_RESULT_BYTES,
+        scanner_blind=blind,
+    )
+    stack = str(routing["stack"])
+    guidance = _UNLAUNCHED_GUIDANCE_FALLBACK
+    if (
+        role is Role.HYPOTHESIS_HUNTER
+        and callable(getattr(ctx, "bundle", None))
+        and isinstance(getattr(ctx, "repository_root", None), Path)
+    ):
+        try:
+            guidance = ctx.bundle(
+                role=role,
+                persona=persona,
+                stack=stack,
+                task=task,
+                lane=work.lane,
+                capability=capability,
+                population={},
+            )
+        except Exception:
+            guidance = _UNLAUNCHED_GUIDANCE_FALLBACK
+    schema = RESULT_SCHEMAS[role]
+    invocation = RedInvocation(role, work.round_index, work.basis, _lead_ids(work))
+    validator_ver = (
+        ctx.red_validator_version()
+        if callable(getattr(ctx, "red_validator_version", None))
+        else VALIDATOR_VERSION
+    )
+    spec = CellSpec(
+        manifest_sha256=manifest_sha256,
+        lane=work.lane,
+        package_id=work.package_id,
+        package_sha256=work.sha256,
+        claim_id=None,
+        role=role,
+        persona=persona,
+        stack_profile=stack,
+        strategy=strategy,
+        task=task,
+        task_input={"package_id": work.package_id, "task": task, "round": work.round_index},
+        round=work.round_index,
+        round_delta_sha256=sha256_hex({
+            "round": work.round_index,
+            "known_claims": work.known_claims,
+            "prior_claim_ids": work.prior_claim_ids,
+            "pending_requests": work.pending_requests,
+            "active_claim_limit": work.active_claim_limit,
+        }),
+        evidence_set=granted_entities,
+        guidance_bundle_sha256=guidance["bundle"]["sha256"],
+        guidance_text=guidance["text"],
+        provider=profile.provider,
+        model=profile.model,
+        reasoning=profile.reasoning,
+        max_input_tokens=profile.max_input_tokens,
+        max_output_tokens=profile.max_output_tokens,
+        timeout_seconds=profile.timeout_seconds,
+        output_schema=OUTPUT_SCHEMAS[schema],
+        validator_version=validator_ver,
+        reuse_basis=work.basis,
+        view=None,
+        expand=None,
+        admission=_admission_summary(set(), capability, {}, guidance["bundle"]),
+    )
+    cell = _Cell(spec, capability, "red", strategy, invocation)
+    if role == Role.HYPOTHESIS_HUNTER:
+        cell.assignment = hunter_activity.assignment(
+            spec,
+            capability,
+            work.document,
+            routing,
+            guidance["bundle"],
+            configured=work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()),
+        )
+    return cell
+
+
+def _unlaunched_red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]) -> list[_Cell]:
+    if work.lane is Lane.LEAD:
+        return [
+            _unlaunched_red_cell(
+                ctx, work, routing,
+                role=Role.RED_TEAM_ANALYST,
+                persona=routing["persona"],
+                task=lens,
+            )
+            for lens in LEAD_LENSES[:ctx.settings.teams.red_per_team]
+        ]
+    return [
+        _unlaunched_red_cell(
+            ctx, work, routing,
+            role=Role.HYPOTHESIS_HUNTER,
+            persona=item["persona"],
+            task=item["strategy"],
+            strategy=item["strategy"],
+        )
+        for item in routing["panel"][:ctx.settings.teams.red_per_team]
+    ]
+
+
+def _fast_drain_exhaustion(ctx: ReviewContext, work: PackageWork) -> str | None:
+    if work.round_index != 0:
+        return None
+    red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
+    red_profile = ctx.profile(red_role)
+    if not getattr(red_profile, "enabled", True):
+        return None
+    if _may_have_reusable_red_cells(ctx, work.package_id):
+        return None
+    if not getattr(ctx, "allow_new_calls", True):
+        return "team_package_not_admitted"
+    replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
+    return _call_budget_exhaustion(
+        ctx.budget,
+        input_tokens=red_profile.max_input_tokens,
+        output_tokens=red_profile.max_output_tokens,
+        replay=replay,
+        include_team_packages=True,
+    )
+
+
+def _record_budget_drained_team(result: TeamResult, work: PackageWork, reds: list[_Cell], exhausted: str) -> None:
+    reason = (
+        f"cell_budget_exceeded:{exhausted}"
+        if exhausted == "team_package_not_admitted"
+        else f"cell_budget_exceeded:job budget exhausted ({exhausted})"
+    )
+    result.gaps.append(make_gap(GapClass.BUDGET_GAP, work.package_id, reason, round=work.round_index))
+    for cell in reds:
+        gap = make_gap(GapClass.BUDGET_GAP, cell.cell_id, reason, round=work.round_index)
+        cell.record = CellRecord(
+            cell_id=cell.cell_id,
+            lane=cell.spec.lane,
+            package_id=cell.spec.package_id,
+            role=cell.spec.role,
+            persona=cell.spec.persona,
+            stack_profile=cell.spec.stack_profile,
+            task=cell.spec.task,
+            claim_id=cell.spec.claim_id,
+            status=CellStatus.NOT_LAUNCHED,
+            attempts=0,
+            gap_ids=(gap.gap_id,),
+            receipt_sha256=None,
+        )
+        cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
+        _record(result, cell)
+        if work.lane is Lane.HUNT:
+            result.coverage.append(_coverage_row(work, cell))
+
+
 def run_team(ctx: ReviewContext, work: PackageWork, *, launch: bool, not_launched_reason: str = "") -> TeamResult:
     """Run one package's team to terminal records. Only an :class:`IntegrityError` escapes."""
     from contextlib import nullcontext
-    from appsec_review.storage.validation import validation_scope
+    from appsec_review.storage.validation import current_validation, validation_scope
 
     run_root = getattr(ctx, "run_root", None)
-    scope_cm = validation_scope(run_root) if isinstance(run_root, Path) else nullcontext()
+    fast = (not launch) or _is_aborted(ctx) or (_fast_drain_exhaustion(ctx, work) is not None)
+    if isinstance(run_root, Path):
+        scope_cm = (
+            nullcontext()
+            if fast and current_validation(run_root) is not None
+            else validation_scope(run_root, use_run_snapshot=not fast)
+        )
+    else:
+        scope_cm = nullcontext()
     with scope_cm:
         return _run_team_scoped(ctx, work, launch=launch, not_launched_reason=not_launched_reason)
 
@@ -1623,16 +2162,33 @@ def _run_team_scoped(ctx: ReviewContext, work: PackageWork, *, launch: bool,
                         package_entities=frozenset(work.entities), warrant_scope=_warrant_scope(work))
     reds: list[_Cell] = []
     try:
+        if not launch:
+            routing = _route_without_sqlite(ctx, work)
+            result.routing = {key: value for key, value in routing.items() if key != "gaps"}
+            result.gaps.extend(routing["gaps"])
+            reds = _unlaunched_red_cells(ctx, work, routing)
+            _skip(result, work, reds, not_launched_reason or "not launched", GapClass.BUDGET_GAP)
+            return result
+        if _is_aborted(ctx):
+            routing = _route_without_sqlite(ctx, work)
+            result.routing = {key: value for key, value in routing.items() if key != "gaps"}
+            result.gaps.extend(routing["gaps"])
+            reds = _unlaunched_red_cells(ctx, work, routing)
+            _skip(result, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
+            return result
+        exhausted = _fast_drain_exhaustion(ctx, work)
+        if exhausted is not None:
+            routing = _route_without_sqlite(ctx, work)
+            result.routing = {key: value for key, value in routing.items() if key != "gaps"}
+            result.gaps.extend(routing["gaps"])
+            reds = _unlaunched_red_cells(ctx, work, routing)
+            _record_budget_drained_team(result, work, reds, exhausted)
+            return result
+        _mark_package_attempted(ctx, work.package_id)
         routing = route(ctx, work)
         result.routing = {key: value for key, value in routing.items() if key != "gaps"}
         result.gaps.extend(routing["gaps"])
         reds = _red_cells(ctx, work, routing)
-        if not launch:
-            _skip(result, work, reds, not_launched_reason or "not launched", GapClass.BUDGET_GAP)
-            return result
-        if _is_aborted(ctx):
-            _skip(result, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
-            return result
         admitted = ctx.budget.reserve(work.lane)
         if not admitted:
             ctx = replace(ctx, allow_new_calls=False)
@@ -1801,8 +2357,26 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
         if _is_aborted(ctx):
             stop = "lane_aborted"
             break
-        if not ctx.budget.cell_launch_allowed():
-            stop = str(ctx.budget.usage_exhausted())
+        red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
+        red_profile = ctx.profile(red_role)
+        round_exhausted = (
+            _call_budget_exhaustion(
+                ctx.budget,
+                input_tokens=red_profile.max_input_tokens,
+                output_tokens=red_profile.max_output_tokens,
+                replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+            )
+            if getattr(red_profile, "enabled", True)
+            and not getattr(ctx, "_had_prior_receipts", False)
+            and getattr(ctx, "cell_cache", None) is None
+            else (
+                getattr(ctx.budget, "usage_exhausted", lambda: None)()
+                if not ctx.budget.cell_launch_allowed()
+                else None
+            )
+        )
+        if round_exhausted is not None:
+            stop = str(round_exhausted)
             break
         if selective_followup and round_index == 0:
             prior_cutoffs = len(result.cutoff_obligation_ids)
