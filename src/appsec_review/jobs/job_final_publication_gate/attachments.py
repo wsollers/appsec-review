@@ -21,6 +21,8 @@ from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHE
 from appsec_review.jobs.job_independent_review_club.manager import CLUB_SCHEMA_DIRECTORY, ClubSchemaSet
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
     INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
+    PromotedClubFindings,
+    load_promoted_club_findings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.candidates import read_candidates
@@ -112,8 +114,32 @@ def _finding(binding: Any, findings: Mapping[str, Mapping[str, Any]], *, confirm
     return parsed.as_dict()
 
 
+def _merge_promoted_findings(
+    run_root: Path,
+    findings: Mapping[str, Mapping[str, Any]],
+    bindings: list[dict[str, str]],
+    *,
+    promoted: PromotedClubFindings | None = None,
+) -> dict[str, Mapping[str, Any]]:
+    loaded = load_promoted_club_findings(run_root) if promoted is None else promoted
+    if not loaded.findings:
+        return dict(findings)
+    merged: dict[str, Mapping[str, Any]] = dict(findings)
+    existing_claim_ids = {str(row.get("claim_id") or "") for row in merged.values()}
+    added_any = False
+    for f_id, f_proj in loaded.findings.items():
+        if f_id not in merged and str(f_proj.get("claim_id") or "") not in existing_claim_ids:
+            merged[f_id] = f_proj
+            bindings.append({"path": str(f_proj["path"]), "sha256": str(f_proj["sha256"])})
+            added_any = True
+    if added_any and loaded.manifest_ref is not None:
+        bindings.append(reference(loaded.manifest_ref))
+    return merged
+
+
 def _poc(run_root: Path, document: Mapping[str, Any], review: Mapping[str, Any], schemas: SchemaSet,
-         bindings: list[dict[str, str]]) -> tuple[list[dict[str, Any]], int]:
+         bindings: list[dict[str, str]], *,
+         promoted: PromotedClubFindings | None = None) -> tuple[list[dict[str, Any]], int]:
     errors = schemas.errors("poc-generation", document)
     require(not errors, "PoC summary does not satisfy its schema: " + "; ".join(errors[:3]))
     contracts.verify_nonexecution_assurance({key: document[key] for key in contracts.nonexecution_assurance()})
@@ -132,6 +158,21 @@ def _poc(run_root: Path, document: Mapping[str, Any], review: Mapping[str, Any],
     candidates = read_candidates(source)
     require(candidates is not None, "accepted review has no supported PoC candidate contract")
     expected = {item.claim_id: item for item in candidates}
+    loaded_promoted = load_promoted_club_findings(run_root) if promoted is None else promoted
+    if loaded_promoted.poc_candidates:
+        added_cand = False
+        for cand in loaded_promoted.poc_candidates:
+            if cand.claim_id not in expected:
+                expected[cand.claim_id] = cand
+                added_cand = True
+                if cand.package_id in loaded_promoted.package_records:
+                    pkg_rec = loaded_promoted.package_records[cand.package_id]
+                    bindings.append({"path": str(pkg_rec["path"]), "sha256": str(pkg_rec["sha256"])})
+                if cand.finding_package_id in loaded_promoted.findings:
+                    f_proj = loaded_promoted.findings[cand.finding_package_id]
+                    bindings.append({"path": str(f_proj["path"]), "sha256": str(f_proj["sha256"])})
+        if added_cand and loaded_promoted.manifest_ref is not None:
+            bindings.append(reference(loaded_promoted.manifest_ref))
     rows = document["candidates"]
     claims = [row["claim_id"] for row in rows]
     omitted = document["omitted_claims"]
@@ -183,12 +224,14 @@ def _poc(run_root: Path, document: Mapping[str, Any], review: Mapping[str, Any],
 
 def _remediation(run_root: Path, name: str, document: Mapping[str, Any], findings: Mapping[str, Mapping[str, Any]],
                  bindings: list[dict[str, str]], schemas: SchemaSet,
-                 plans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                 plans: list[dict[str, Any]], *,
+                 promoted: PromotedClubFindings | None = None) -> list[dict[str, Any]]:
+    effective_findings = _merge_promoted_findings(run_root, findings, bindings, promoted=promoted)
     key = "plan" if name == "remediation_planning" else "validation"
     expected_schema = contracts.REMEDIATION_PLAN_SCHEMA if key == "plan" else contracts.REMEDIATION_VALIDATION_SCHEMA
     result = []
     for row in document["items"]:
-        finding = _finding(row["finding"], findings, confirmed=True)
+        finding = _finding(row["finding"], effective_findings, confirmed=True)
         require(row["status"] in STATUSES[name], f"unsupported {name} status")
         ref = row[key]
         if ref is not None:
@@ -196,7 +239,7 @@ def _remediation(run_root: Path, name: str, document: Mapping[str, Any], finding
             require(not schemas.errors(key, artifact), f"{key} artifact does not satisfy its schema")
             require(artifact.get("schema") == expected_schema and artifact.get("run_id") == document["run_id"]
                     and artifact.get("finding") == finding
-                    and artifact.get("adjudication_id") == findings[finding["finding_package_id"]]["adjudication_id"],
+                    and artifact.get("adjudication_id") == effective_findings[finding["finding_package_id"]]["adjudication_id"],
                     f"{key} artifact has mismatched identity")
             contracts.verify_nonexecution_assurance(artifact["assurance"])
             require(artifact.get("status") == row["status"] and artifact.get("upstream") == document["upstream"]
@@ -218,7 +261,7 @@ def _remediation(run_root: Path, name: str, document: Mapping[str, Any], finding
                        "gap_ids": list(row["gap_ids"]), **contracts.nonexecution_assurance()})
     ids = [row["finding"]["finding_package_id"] for row in result]
     require(len(ids) == len(set(ids)) and set(ids) == {
-        identity for identity, finding in findings.items() if finding["state"] == "confirmed"},
+        identity for identity, finding in effective_findings.items() if finding["state"] == "confirmed"},
         f"{name} does not exactly account for the confirmed finding intake")
     return sorted(result, key=lambda row: row["finding"]["finding_package_id"])
 
@@ -271,6 +314,8 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
     attachments: dict[str, list[dict[str, Any]]] = {name: [] for name in (*PRODUCERS, "attack_chains")}
     bindings = list(review["bindings"])
     findings = {row["finding_package_id"]: row for row in review["packages"]}
+    promoted = load_promoted_club_findings(run_root)
+    remediation_findings = _merge_promoted_findings(run_root, findings, bindings, promoted=promoted)
     handoffs: dict[str, dict[str, str]] = {}
     for name, (job, handoff_schema, schema, unit) in PRODUCERS.items():
         if not enabled.get(name, False):
@@ -326,13 +371,23 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
         omitted = 0
         if name == "poc_generation":
             projected, omitted = _poc(run_root, document, review,
-                                     SchemaSet(repository_root / "docs" / "schemas" / "poc-generation"), bindings)
+                                     SchemaSet(repository_root / "docs" / "schemas" / "poc-generation"), bindings,
+                                     promoted=promoted)
         elif name == "dossiers":
-            projected = _dossiers(run_root, document, findings, attachments["poc_generation"], bindings)
+            dossier_findings = (
+                remediation_findings
+                if any(
+                    isinstance(row.get("finding"), Mapping)
+                    and row["finding"].get("finding_package_id") in promoted.findings
+                    for row in (*document.get("items", ()), *document.get("omitted", ()))
+                )
+                else findings
+            )
+            projected = _dossiers(run_root, document, dossier_findings, attachments["poc_generation"], bindings)
             omitted = len(document["omitted"])
         else:
-            projected = _remediation(run_root, name, document, findings, bindings, remediation_schemas,
-                                    attachments["remediation_planning"])
+            projected = _remediation(run_root, name, document, remediation_findings, bindings, remediation_schemas,
+                                    attachments["remediation_planning"], promoted=promoted)
         attachments[name] = projected
         bindings.extend((handoff_ref, summary_ref))
         handoffs[name] = handoff_ref

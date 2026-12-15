@@ -1,8 +1,9 @@
 """Confirmed-only accepted intake and bounded index-to-run-workspace source resolution."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationBounds
@@ -11,8 +12,65 @@ from appsec_review.jobs.completion_contracts import FindingBinding
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
 from appsec_review.jobs.job_remediation_planning.prioritization import rank_findings_risk_first
+from appsec_review.retrieval.core import RetrievalGap, retrieval_caller
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.secret_redaction import redact_source_line
 from .patches import safe_file
+
+_COMPILED_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".c++",
+    ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp",
+    ".rs", ".go",
+})
+_PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
+_MAX_COMPILED_BINARY_FACTS = 8
+_MAX_LOCAL_BUFFERS = 8
+_MAX_DOMINATING_GUARDS = 6
+
+
+def merge_promoted_club_review(run_root: Path, verified: Mapping[str, Any]) -> dict[str, Any]:
+    from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+        load_promoted_club_findings,
+    )
+
+    promoted = load_promoted_club_findings(run_root)
+    if not promoted.findings:
+        return verified if isinstance(verified, dict) else dict(verified)
+    existing_fids = {item["finding_package_id"] for item in verified["packages"]}
+    existing_cids = {item["claim_id"] for item in verified["packages"]}
+    novel_confirmed = [
+        item for item in promoted.findings.values()
+        if item.get("state") == "confirmed"
+        and item["finding_package_id"] not in existing_fids
+        and item["claim_id"] not in existing_cids
+    ]
+    if not novel_confirmed:
+        return verified if isinstance(verified, dict) else dict(verified)
+    augmented = dict(verified)
+    augmented["packages"] = sorted(
+        [*verified["packages"], *novel_confirmed],
+        key=lambda row: str(row["finding_package_id"]),
+    )
+    partition = dict(verified["partition"])
+    partition["confirmed"] = sorted({
+        *partition["confirmed"],
+        *(item["finding_package_id"] for item in novel_confirmed),
+    })
+    augmented["partition"] = partition
+    bound_set = {(str(b["path"]), str(b["sha256"])) for b in verified.get("bindings", ())}
+    if promoted.manifest_ref is not None:
+        bound_set.add((str(promoted.manifest_ref["path"]), str(promoted.manifest_ref["sha256"])))
+    for item in novel_confirmed:
+        bound_set.add((str(item["path"]), str(item["sha256"])))
+    augmented["bindings"] = [{"path": p, "sha256": s} for p, s in sorted(bound_set)]
+    rel_map = dict(verified.get("_promoted_club_relations") or {})
+    for item in novel_confirmed:
+        cid = str(item["claim_id"])
+        if cid in promoted.relations_by_claim:
+            rel_map[cid] = list(promoted.relations_by_claim[cid])
+    if rel_map:
+        augmented["_promoted_club_relations"] = rel_map
+    return augmented
 
 
 def load_review(run_root: Path, repository_root: Path, bounds: RemediationBounds) -> dict[str, Any]:
@@ -21,7 +79,7 @@ def load_review(run_root: Path, repository_root: Path, bounds: RemediationBounds
                                     max_packages=bounds.max_packages).document
     if verified["run_id"] != run_root.name:
         raise IntegrityError("remediation review run identity mismatch")
-    return verified
+    return merge_promoted_club_review(run_root, verified)
 
 
 def confirmed_findings(review: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -39,8 +97,18 @@ def binding(finding: Mapping[str, Any]) -> dict[str, str]:
 def evidence_relations(run_root: Path, review: Mapping[str, Any], finding: Mapping[str, Any]) -> list[dict[str, Any]]:
     projection = read_bound_json(run_root, review["inputs"]["projection"])
     wanted = set(finding["direct_evidence"])
-    rows = [row for row in projection["relations"].get(finding["claim_id"], ())
-            if row["relation_id"] in wanted]
+    claim_id = str(finding["claim_id"])
+    raw_rows = projection["relations"].get(claim_id)
+    if not raw_rows:
+        promoted_map = review.get("_promoted_club_relations")
+        if isinstance(promoted_map, Mapping) and claim_id in promoted_map:
+            raw_rows = promoted_map[claim_id]
+        elif finding.get("cohort") == "independent_review_club":
+            from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+                load_promoted_club_findings,
+            )
+            raw_rows = load_promoted_club_findings(run_root).relations_by_claim.get(claim_id, ())
+    rows = [row for row in (raw_rows or ()) if row["relation_id"] in wanted]
     if {row["relation_id"] for row in rows} != wanted:
         raise IntegrityError("confirmed finding evidence is absent from the accepted projection")
     return rows
@@ -143,8 +211,132 @@ class SourceReader:
 CoreFactory = Callable[[Path, Mapping[str, Any]], Any]
 
 
+def _guard_text(guard: Any) -> str:
+    if isinstance(guard, str):
+        raw = " ".join(guard.split())
+    elif isinstance(guard, Mapping):
+        cand = (
+            guard.get("summary")
+            or guard.get("display")
+            or guard.get("instruction")
+            or guard.get("asm")
+            or guard.get("condition")
+            or guard.get("text")
+        )
+        if isinstance(cand, str) and cand.strip():
+            raw = " ".join(cand.split())
+        elif isinstance(guard.get("mnemonic"), str) and guard["mnemonic"].strip():
+            ops = guard.get("operands")
+            op_str = (
+                ", ".join(str(x).strip() for x in ops if str(x).strip())
+                if isinstance(ops, Sequence) and not isinstance(ops, (str, bytes, bytearray))
+                else str(ops or "").strip()
+            )
+            raw = f"{guard['mnemonic'].strip()} {op_str}".strip()
+        else:
+            raw = ""
+    else:
+        raw = ""
+    return " ".join(redact_source_line(raw).split())[:160] if raw else ""
+
+
+def _compiled_binary_facts(reader: SourceReader, *, core: Any = None) -> list[dict[str, Any]]:
+    from appsec_review.jobs.job_poc_generation.inputs import core_find
+
+    effective_core = core if core is not None else getattr(reader, "core", None)
+    raw_indexes = getattr(effective_core, "indexes", None)
+    if (
+        effective_core is None
+        or not callable(getattr(effective_core, "find", None))
+        or not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple))
+        or "build_security" not in raw_indexes
+    ):
+        return []
+    compiled_paths = [
+        src_path for src_path in reader.files
+        if PurePosixPath(src_path).suffix.lower() in _COMPILED_SOURCE_SUFFIXES
+    ]
+    if not compiled_paths:
+        return []
+    facts: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    with retrieval_caller(job_id="job_remediation_planning", caller_kind="compiled_binary_facts", if_unset=True):
+        for src_path in compiled_paths:
+            try:
+                resp = core_find(
+                    effective_core,
+                    kind="binary_function",
+                    path=src_path,
+                    indexes=("build_security",),
+                    limit=_MAX_COMPILED_BINARY_FACTS,
+                )
+            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+                continue
+            for row in resp.get("results") or ():
+                if not isinstance(row, Mapping):
+                    continue
+                ident = str(row.get("identity") or "")
+                if ident.startswith("asr:tool_observation:") or row.get("kind") not in (None, "binary_function"):
+                    continue
+                payload = row.get("payload")
+                if not isinstance(payload, Mapping) or payload.get("producer") != _PEELF_DISSECTION_PRODUCER:
+                    continue
+                dedup_key = ident or f"{src_path}:{payload.get('function')}:{payload.get('va')}:{row.get('name')}"
+                if dedup_key in seen_ids:
+                    continue
+                seen_ids.add(dedup_key)
+                raw_fn = str(payload.get("demangled_name") or payload.get("function") or row.get("name") or "unknown").strip()
+                fn_name = redact_source_line(raw_fn, assignments=False).strip() or "unknown"
+                frame_raw = payload.get("stack_frame_bytes")
+                frame_bytes = int(frame_raw) if isinstance(frame_raw, int) and not isinstance(frame_raw, bool) else None
+                canary_raw = payload.get("has_stack_canary")
+                has_canary = canary_raw if isinstance(canary_raw, bool) else None
+                buffers: list[dict[str, Any]] = []
+                raw_buffers = payload.get("local_buffers")
+                if isinstance(raw_buffers, Sequence) and not isinstance(raw_buffers, (str, bytes, bytearray)):
+                    for buf in raw_buffers[:_MAX_LOCAL_BUFFERS]:
+                        if isinstance(buf, Mapping):
+                            b_entry: dict[str, Any] = {
+                                "name": redact_source_line(str(buf.get("name") or "local").strip(), assignments=False),
+                            }
+                            btype = redact_source_line(str(buf.get("type") or "").strip(), assignments=False)
+                            if btype:
+                                b_entry["type"] = btype
+                            bsize = buf.get("size_bytes")
+                            if isinstance(bsize, int) and not isinstance(bsize, bool):
+                                b_entry["size_bytes"] = int(bsize)
+                            foff = buf.get("frame_offset")
+                            if isinstance(foff, int) and not isinstance(foff, bool):
+                                b_entry["frame_offset"] = int(foff)
+                            buffers.append(b_entry)
+                        elif isinstance(buf, str) and buf.strip():
+                            buffers.append({"name": redact_source_line(buf.strip(), assignments=False)})
+                guards: list[str] = []
+                raw_guards = payload.get("dominating_guards")
+                if isinstance(raw_guards, Sequence) and not isinstance(raw_guards, (str, bytes, bytearray)):
+                    for guard in raw_guards[:_MAX_DOMINATING_GUARDS]:
+                        gtext = _guard_text(guard)
+                        if gtext:
+                            guards.append(gtext)
+                loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                entry: dict[str, Any] = {
+                    "function": fn_name,
+                    "path": str(loc.get("path") or payload.get("source_file") or src_path),
+                    "stack_frame_bytes": frame_bytes,
+                    "has_stack_canary": has_canary,
+                    "local_buffers": buffers,
+                    "dominating_guards": guards,
+                }
+                if ident:
+                    entry["ref"] = ident
+                facts.append(entry)
+                if len(facts) >= _MAX_COMPILED_BINARY_FACTS:
+                    return facts
+    return facts
+
+
 def writer_task(finding: Mapping[str, Any], relations: list[dict[str, Any]],
-                reader: SourceReader) -> dict[str, Any]:
+                reader: SourceReader, *, core: Any = None) -> dict[str, Any]:
     """The production writer input, shared with bounded offline competence experiments."""
     from .contracts import ANSWER_FIELDS
 
@@ -153,7 +345,8 @@ def writer_task(finding: Mapping[str, Any], relations: list[dict[str, Any]],
     gaps = list(reader.gaps)
     if len(relations) > len(bounded_relations) and "evidence_relation_bound_reached" not in gaps:
         gaps.append("evidence_relation_bound_reached")
-    return {"kind": "remediation_proposal", "finding": binding(finding), "title": finding["title"],
+    compiled_facts = _compiled_binary_facts(reader, core=core)
+    task_doc: dict[str, Any] = {"kind": "remediation_proposal", "finding": binding(finding), "title": finding["title"],
             "accepted_evidence": bounded_relations, "source_files": list(reader.files.values()),
             "source_gaps": gaps,
             "bounds": {
@@ -189,3 +382,6 @@ def writer_task(finding: Mapping[str, Any], relations: list[dict[str, Any]],
                              {"start": 0, "end": 0, "old": "", "new": "<replacement>"}]}]},
             "regression_spec_fields": ["fixtures", "assertions", "positive_cases", "negative_cases",
                                        "before", "after", "safety_assertion"]}
+    if compiled_facts:
+        task_doc["compiled_binary_facts"] = compiled_facts
+    return task_doc

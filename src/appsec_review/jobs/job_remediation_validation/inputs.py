@@ -11,7 +11,12 @@ from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import REMEDIATION_PLANNING_HANDOFF_SCHEMA, REMEDIATION_PLANNING_JOB
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_remediation_planning.contracts import verify_plan
-from appsec_review.jobs.job_remediation_planning.inputs import binding, confirmed_findings
+from appsec_review.jobs.job_remediation_planning.inputs import (
+    binding,
+    confirmed_findings,
+    load_review,
+    merge_promoted_club_review,
+)
 from appsec_review.review.models import IntegrityError
 
 
@@ -34,8 +39,9 @@ def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
     errors = schemas.errors("planning", summary)
     if errors:
         raise IntegrityError(f"accepted remediation planning summary schema mismatch: {'; '.join(errors[:3])}")
-    expected = [binding(item) for item in confirmed_findings(review)]
-    if (summary["run_id"] != run_root.name or summary["upstream"]["review_handoff"] != review["inputs"]["review_handoff"]
+    effective_review = merge_promoted_club_review(run_root, review)
+    expected = [binding(item) for item in confirmed_findings(effective_review)]
+    if (summary["run_id"] != run_root.name or summary["upstream"]["review_handoff"] != effective_review["inputs"]["review_handoff"]
             or [item["finding"] for item in summary["items"]] != expected
             or output["item_count"] != len(expected) or output["gaps"] != summary["gaps"]
             or summary["gaps"] != sorted({gap for row in summary["items"] for gap in row["gap_ids"]})):

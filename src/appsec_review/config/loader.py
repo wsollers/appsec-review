@@ -1041,9 +1041,11 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 )
             continue
         settings = table(job["settings"], f"{field}.settings", {"models", "roles", "budgets", "lanes", "teams", "rounds"})
-        for section, key in (("teams", "review_teams"), ("rounds", "max_active_claims")):
-            if section in settings:
-                keys += typed(settings[section], f"{field}.settings.{section}", {key: int})
+        if "teams" in settings:
+            keys += typed(settings["teams"], f"{field}.settings.teams", {"review_teams": int})
+        if "rounds" in settings:
+            keys += typed(settings["rounds"], f"{field}.settings.rounds",
+                          {"max_active_claims": int, "selective_followup_enabled": bool})
         if "lanes" in settings:
             keys += typed(settings["lanes"], f"{field}.settings.lanes",
                           {"exploration_enabled": bool, "exploration_reserve": int})

@@ -23,6 +23,9 @@ from appsec_review.jobs.accepted_review import (
     open_source_context_core,
     read_job_outputs,
 )
+from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+    load_promoted_club_findings,
+)
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review.models import IntegrityError
 
@@ -86,10 +89,36 @@ def verify_inputs(run_root: Path, *, review_schemas: SchemaSet,
         lane_document = read_bound_json(run_root, outputs[f"packages.assemble_{lane}_packages"]["artifact"])
         for record in lane_document["packages"]:
             records[record["package_id"]] = {"path": record["path"], "sha256": record["sha256"], "lane": lane}
+    merged_bindings = list(document["bindings"])
+    promoted = load_promoted_club_findings(run_root)
+    if promoted.poc_candidates:
+        existing_claim_ids = {cand.claim_id for cand in candidates}
+        novel_candidates = tuple(
+            cand for cand in promoted.poc_candidates if cand.claim_id not in existing_claim_ids
+        )
+        if novel_candidates:
+            for f_id, f_proj in promoted.findings.items():
+                if f_id not in findings and f_proj.get("claim_id") not in existing_claim_ids:
+                    findings[f_id] = f_proj
+                    merged_bindings.append({"path": str(f_proj["path"]), "sha256": str(f_proj["sha256"])})
+            for pkg_id, pkg_rec in promoted.package_records.items():
+                if pkg_id not in records:
+                    records[pkg_id] = pkg_rec
+                    merged_bindings.append({"path": str(pkg_rec["path"]), "sha256": str(pkg_rec["sha256"])})
+            if promoted.manifest_ref is not None:
+                merged_bindings.append({
+                    "path": str(promoted.manifest_ref["path"]),
+                    "sha256": str(promoted.manifest_ref["sha256"]),
+                })
+            candidates = (*candidates, *novel_candidates)
+            problems = check_against_review(candidates, findings)
+            _require(not problems, "poc_candidates disagree with the verified review: " + "; ".join(problems[:3]))
+            unique_bindings = {(row["path"], row["sha256"]) for row in merged_bindings}
+            merged_bindings = [{"path": path, "sha256": digest} for path, digest in sorted(unique_bindings)]
     return VerifiedInputs(
         str(document["run_id"]), dict(inputs["job_handoff"]),
         dict(inputs["review_handoff"]), str(document["review"]["status"]), str(scope["manifest_sha256"]),
-        str(scope["manifest_path"]), candidates, findings, records, bindings=tuple(document["bindings"]))
+        str(scope["manifest_path"]), candidates, findings, records, bindings=tuple(merged_bindings))
 
 
 def load_package(run_root: Path, inputs: VerifiedInputs, package_id: str) -> Mapping[str, Any] | None:

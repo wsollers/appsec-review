@@ -87,6 +87,7 @@ from appsec_review.review.evidence import resolve_relation, resolve_warranted_re
 from appsec_review.review.evidence_obligations import (
     BudgetDisposition,
     EvidenceObligation,
+    FollowupPackageInput,
     LANE_OBLIGATIONS_SCHEMA,
     OBLIGATION_POLICY_VERSION,
     ObligationReasonCode,
@@ -96,6 +97,7 @@ from appsec_review.review.evidence_obligations import (
     obligation_json,
     pending_followup_requests,
     reconcile_obligations,
+    select_packages_for_followup_round,
     semantic_round_fingerprint,
     submission_from_request,
 )
@@ -231,6 +233,7 @@ class ReviewContext:
     # Lane A's accepted (R5/R6) seeds, supplied to lane B so hunters do not re-propose lead claims
     # and can hunt variants of confirmed ones; ``None`` when no other lane's results were supplied.
     cross_lane_seeds: tuple[Mapping[str, Any], ...] | None = None
+    admitted_scope_entities: Sequence[str] | frozenset[str] | None = None
     # Accepted native link facts for derived chain continuity (``chains._native_facts``): injected, or
     # loaded once from the run when ``attack_chains.derived_continuity`` names ``same_native_executable``.
     native_continuity: Any = None
@@ -1398,10 +1401,10 @@ def _reconcile_team(
     )
 
 
-def _round_state(ctx: ReviewContext, work: PackageWork, result: TeamResult) -> tuple[list[dict[str, Any]], str]:
-    """Only deterministic R5 states, with R6 independence, can supply accepted seed facts."""
-    known = []
-    states = []
+def _claim_adjudications(
+    ctx: ReviewContext, work: PackageWork, result: TeamResult,
+) -> list[tuple[Claim, list[EvidenceRelation], Any]]:
+    decisions: list[tuple[Claim, list[EvidenceRelation], Any]] = []
     warrants_enabled = _warrants_enabled(ctx)
     tiebreak_enabled = _r3_tiebreak_enabled(ctx)
     for claim in sorted(result.claims, key=lambda item: item.claim_id):
@@ -1420,6 +1423,15 @@ def _round_state(ctx: ReviewContext, work: PackageWork, result: TeamResult) -> t
                               warrants=claim_warrants, warrant_policy_enabled=warrants_enabled,
                               verifier_cell_ids=verifier_cell_ids, judge_verdicts=claim_judge_verdicts,
                               r3_tiebreak_enabled=tiebreak_enabled)
+        decisions.append((claim, relations, decision))
+    return decisions
+
+
+def _round_state(ctx: ReviewContext, work: PackageWork, result: TeamResult) -> tuple[list[dict[str, Any]], str]:
+    """Only deterministic R5 states, with R6 independence, can supply accepted seed facts."""
+    known = []
+    states = []
+    for claim, relations, decision in _claim_adjudications(ctx, work, result):
         states.append({"claim_id": claim.claim_id, "state": decision.state.value,
                        "predicates": [(item.predicate.value, item.outcome.value) for item in decision.predicates]})
         if decision.state not in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
@@ -1452,7 +1464,10 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
     previous = None
     stable = 0
     stop = "max_rounds"
-    for round_index in range(ctx.settings.rounds.max_rounds):
+    round_index = 0
+    effective_max_rounds = ctx.settings.rounds.max_rounds
+    selective_followup = bool(getattr(ctx.settings.rounds, "selective_followup_enabled", False))
+    while round_index < effective_max_rounds:
         _team_body(ctx, work, routing, reds, result)
         known, fingerprint = _round_state(ctx, work, result)
         result.seeds = [dict(item) for item in known]
@@ -1471,7 +1486,56 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
         if not ctx.budget.cell_launch_allowed():
             stop = str(ctx.budget.usage_exhausted())
             break
-        if round_index + 1 >= ctx.settings.rounds.max_rounds:
+        if selective_followup and round_index == 0:
+            prior_cutoffs = len(result.cutoff_obligation_ids)
+            pending = _pending_requests(ctx, work, result)
+            if not pending:
+                break
+            new_cutoffs = max(0, len(result.cutoff_obligation_ids) - prior_cutoffs)
+            outside_unfulfilled = sum(
+                1 for req in result.requests
+                if req["claim_id"] not in result.withdrawn_claims
+                and not set(req["anchors"]).issubset(work.entities)
+            )
+            admitted_scope = getattr(ctx, "admitted_scope_entities", None)
+            fulfillment = fulfill_evidence_requests(
+                ctx.core,
+                work.entities,
+                pending,
+                unfulfilled_prior=new_cutoffs + outside_unfulfilled,
+                max_requests=ctx.settings.red_output.max_evidence_requests,
+                admitted_scope_entities=admitted_scope,
+                enable_one_hop_expansion=True,
+            )
+            claim_adjs = [dec for _claim, _rels, dec in _claim_adjudications(ctx, work, result)]
+            pkg_input = FollowupPackageInput(
+                package_id=work.package_id,
+                obligations=result.obligations,
+                fulfilled_items=fulfillment.fulfilled_items,
+                claim_adjudications=claim_adjs,
+            )
+            decisions = select_packages_for_followup_round([pkg_input], max_followup_packages=1)
+            result.counts["evidence_requests_fulfilled"] += fulfillment.fulfilled_count
+            result.counts["evidence_requests_unfulfilled"] += fulfillment.unfulfilled_count
+            result.rounds[-1]["evidence_requests_fulfilled"] = fulfillment.fulfilled_count
+            result.rounds[-1]["evidence_requests_unfulfilled"] = fulfillment.unfulfilled_count
+            if not decisions or not decisions[0].selected:
+                break
+            effective_max_rounds = max(effective_max_rounds, 2)
+            widened_entities = tuple(sorted(set(work.entities) | set(fulfillment.extra_entities)))
+            result.package_entities = frozenset(widened_entities)
+            previous = fingerprint
+            round_index += 1
+            work = replace(work, round_index=round_index, entities=widened_entities,
+                           known_claims=tuple(known),
+                           prior_claim_ids=tuple(sorted(item.claim_id for item in result.claims)),
+                           pending_requests=pending,
+                           fulfilled_evidence=fulfillment.fulfilled_items)
+            routing = route(ctx, work)
+            result.gaps.extend(routing["gaps"])
+            reds[:] = _red_cells(ctx, work, routing)
+            continue
+        if round_index + 1 >= effective_max_rounds:
             break
         previous = fingerprint
         prior_cutoffs = len(result.cutoff_obligation_ids)
@@ -1493,7 +1557,8 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
         result.counts["evidence_requests_unfulfilled"] += fulfillment.unfulfilled_count
         result.rounds[-1]["evidence_requests_fulfilled"] = fulfillment.fulfilled_count
         result.rounds[-1]["evidence_requests_unfulfilled"] = fulfillment.unfulfilled_count
-        work = replace(work, round_index=round_index + 1, known_claims=tuple(known),
+        round_index += 1
+        work = replace(work, round_index=round_index, known_claims=tuple(known),
                        prior_claim_ids=tuple(sorted(item.claim_id for item in result.claims)),
                        pending_requests=pending,
                        fulfilled_evidence=fulfillment.fulfilled_items)
