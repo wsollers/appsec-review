@@ -1202,3 +1202,78 @@ def deduplicate_verifier_propositions(
             merged_all.append(_merge_proposition_cluster(clusters[root_idx]))
 
     return tuple(sorted(merged_all, key=lambda p: (p.claim_id, p.area_id, p.proposition_id)))
+
+
+def derive_club_model_inflight_caps(
+    *,
+    max_concurrent_inflight_calls: int,
+    models: Mapping[str, Any],
+    explicit_caps: Mapping[str, int] | None = None,
+) -> dict[str, int]:
+    """Derive deterministic per-model inflight caps bounded by ``max_concurrent_inflight_calls``.
+
+    When multiple distinct models share the club (for example ``gemini-4-carbon`` discovery/lead
+    calls alongside fast ``gpt-6.3-astra`` framing, outside-in, embedded-blue, and rescue calls)
+    and ``max_concurrent_inflight_calls >= 4``, slow primary models are capped below the global
+    limit so reserved fast-lane capacity remains permanently unstarved.
+    """
+    if type(max_concurrent_inflight_calls) is not int or max_concurrent_inflight_calls < 1:
+        raise ValueError("max_concurrent_inflight_calls must be a positive integer")
+    total = max_concurrent_inflight_calls
+
+    profile_to_model: dict[str, str] = {}
+    for prof_name, prof_cfg in sorted(models.items()):
+        model_name = (
+            prof_cfg["model"]
+            if isinstance(prof_cfg, Mapping)
+            else getattr(prof_cfg, "model", None)
+        )
+        if not isinstance(model_name, str) or not model_name:
+            raise ValueError(f"club model profile {prof_name!r} is missing a valid model identifier")
+        profile_to_model[str(prof_name)] = model_name
+
+    distinct_models = tuple(sorted(set(profile_to_model.values())))
+    if not distinct_models:
+        raise ValueError("models must define at least one model profile")
+
+    caps: dict[str, int] = {}
+    if len(distinct_models) <= 1 or total <= 3:
+        for model_name in distinct_models:
+            caps[model_name] = total
+    else:
+        default_model = profile_to_model.get("default", distinct_models[0])
+        gemini_models = tuple(m for m in distinct_models if m.startswith("gemini-"))
+        heavy_set = set(gemini_models) if gemini_models else {default_model}
+        if len(heavy_set) == len(distinct_models):
+            heavy_set = {default_model}
+        heavy_models = tuple(m for m in distinct_models if m in heavy_set)
+        fast_models = tuple(m for m in distinct_models if m not in heavy_set)
+
+        if total <= 16:
+            heavy_budget = min(8 * len(heavy_models), max(len(heavy_models), (total + 2) // 2))
+            heavy_budget = min(heavy_budget, total - len(fast_models))
+        else:
+            fast_reserve = max(6, total - (total + 1) // 2)
+            heavy_budget = max(len(heavy_models), total - min(total - len(heavy_models), fast_reserve))
+        fast_budget = max(len(fast_models), total - heavy_budget)
+
+        for idx, m in enumerate(heavy_models):
+            base, rem = divmod(heavy_budget, len(heavy_models))
+            caps[m] = max(1, base + (1 if idx < rem else 0))
+        for idx, m in enumerate(fast_models):
+            base, rem = divmod(fast_budget, len(fast_models))
+            caps[m] = max(1, base + (1 if idx < rem else 0))
+
+    if explicit_caps is not None:
+        if not isinstance(explicit_caps, Mapping):
+            raise ValueError("explicit_caps must be a mapping when provided")
+        for raw_key, raw_cap in sorted(explicit_caps.items(), key=lambda item: str(item[0])):
+            if type(raw_cap) is not int or not 1 <= raw_cap <= total:
+                raise ValueError(
+                    f"model inflight cap for {raw_key!r} must be an integer between 1 and {total}"
+                )
+            key_str = str(raw_key)
+            resolved_model = profile_to_model.get(key_str, key_str)
+            caps[resolved_model] = raw_cap
+
+    return dict(sorted(caps.items()))
