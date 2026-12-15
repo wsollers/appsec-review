@@ -2,13 +2,17 @@
 id: persona_sweep
 version: 2
 roles: ["hypothesis_hunter"]
-requests_tools: ["find", "query_call_paths", "query_cfg_function", "query_cpg_slice", "query_doc_drift", "query_engineering_signals", "query_hotspots", "query_sca_reachability", "query_threat_boundaries", "read_excerpt", "search", "trace"]
+requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_cpg_slice", "query_doc_drift", "query_engineering_signals", "query_hotspots", "query_sca_reachability", "query_threat_boundaries", "read_excerpt", "search", "trace"]
 max_tokens: 400
 ---
 ## Question
 Review this unit as the assigned specialist. Using the persona's coverage and likely failure
 modes, look for the weaknesses that specialist would expect in a unit with these tags and this
 stack.
+When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
+`find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
+`stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks
+(catching `-O2` UB-elided checks or verifying surviving bounds guards).
 
 ## Expected result
 Zero or more hypotheses in the role's result schema with per-predicate evidence that names

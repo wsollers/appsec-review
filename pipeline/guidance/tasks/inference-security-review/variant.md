@@ -2,13 +2,17 @@
 id: variant
 version: 2
 roles: ["hypothesis_hunter"]
-requests_tools: ["find", "query_cfg_function", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "search", "trace"]
+requests_tools: ["find", "query_build_security", "query_cfg_function", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "search", "trace"]
 max_tokens: 400
 ---
 ## Question
 A prior-round claim in the task input was accepted with direct evidence. Where else in this unit
 does the same pattern occur: the same sink or API misuse, the same missing guard, or the same
 data flow shape?
+When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
+`find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
+`stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks
+(catching `-O2` UB-elided checks or verifying surviving bounds guards).
 
 ## Expected result
 Zero or more new hypotheses in the role's result schema, each at a different affected construct

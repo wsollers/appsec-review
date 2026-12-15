@@ -2,13 +2,14 @@
 id: blind_verifier
 version: 4
 roles: ["independent_verifier"]
-requests_tools: ["find", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "resolve_evidence", "trace"]
+requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_cpg_slice", "query_guard_dominators", "query_syntax", "read_excerpt", "resolve_evidence", "trace"]
 max_tokens: 650
 ---
 ## Question
 For the neutral hypothesis and `affected` constructs in the task input, independently verify every
 required predicate against `module_source_excerpts` (when supplied) and `area_entities` (using
-`find`, `query_call_paths`, `query_cfg_function`, `query_code_graph`, `query_cpg_slice`,
+`find`, `query_build_security`, `query_call_paths`, `query_cfg_function`, `query_code_graph`,
+`query_cpg_slice`,
 `query_guard_dominators`, `query_syntax`, `read_excerpt`, `resolve_evidence`, or `trace` if not
 already inline):
 1. Cite specific construct and graph-fact labels from `area_entities` (never bare `source_file`
@@ -24,6 +25,10 @@ already inline):
    constant-time MAC comparison, caller-ownership enforcement, or dominating mutex locks. If an
    effective control holds on the path, answer `contradicts` citing that construct—never affirm
    `supports` on a mitigated function.
+When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
+`find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
+`stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks
+(catching `-O2` UB-elided checks or verifying surviving bounds guards).
 
 ## Expected result
 One concise stance per required predicate in `appsec-review/verifier-compact/1` citing construct and

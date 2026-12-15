@@ -73,6 +73,7 @@
         "coverage",
         "find",
         "list_codeql_databases",
+        "query_build_security",
         "query_call_paths",
         "query_cfg_function",
         "query_code_graph",
@@ -213,6 +214,7 @@
       "tools": [
         "find",
         "list_codeql_databases",
+        "query_build_security",
         "query_call_paths",
         "query_cfg_function",
         "query_code_graph",
@@ -252,6 +254,7 @@
       "tools": [
         "find",
         "list_codeql_databases",
+        "query_build_security",
         "query_call_paths",
         "query_cfg_function",
         "query_code_graph",
