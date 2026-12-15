@@ -35,13 +35,15 @@ preserving existing/imported timing. In contrast, ``timing_mode`` is an exact-mo
 """
 from __future__ import annotations
 
+import atexit
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import threading
@@ -53,7 +55,7 @@ from appsec_review.config.inference_review import BudgetSettings
 from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.inference.usage import Usage, token_count
 from appsec_review.review.models import Lane
-from appsec_review.storage import atomic_json, bounded_file_lock
+from appsec_review.storage import FileLock, LockUnavailable, atomic_json, bounded_file_lock
 
 
 BUDGET_SCHEMA_V1 = "appsec-review/inference-review-budget/1"
@@ -72,6 +74,123 @@ _LEGACY_PATH = re.compile(
     r"data/jobs/job_inference_security_review/attempts/attempt_[0-9]{4}/budget/budget\.json")
 _REALTIME_CLOCK = time.time
 _MAX_SYSTEM_CLOCK_SLEW_SECONDS = 60.0
+_UNSET = object()
+_TOUCHED_BUDGETS: set[Path] = set()
+_TOUCHED_BUDGETS_LOCK = threading.Lock()
+
+
+def _reset_budget_locks_after_fork() -> None:
+    global _TOUCHED_BUDGETS_LOCK
+    _TOUCHED_BUDGETS_LOCK = threading.Lock()
+    _TOUCHED_BUDGETS.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_budget_locks_after_fork)
+
+
+def _sync_touched_budgets() -> None:
+    with _TOUCHED_BUDGETS_LOCK:
+        paths = sorted(_TOUCHED_BUDGETS)
+        _TOUCHED_BUDGETS.clear()
+    for path in paths:
+        try:
+            with path.open("rb") as stream:
+                os.fsync(stream.fileno())
+        except OSError:
+            continue
+
+
+atexit.register(_sync_touched_budgets)
+
+
+@contextmanager
+def _short_file_lock(path: Path, timeout_seconds: int):
+    """Acquire a kernel lock with microsecond exponential backoff rather than 50ms sleep polling."""
+    lock = FileLock(path)
+    deadline = time.monotonic() + timeout_seconds
+    delay = 0.00005
+    while True:
+        try:
+            lock.__enter__()
+            break
+        except LockUnavailable:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2.0, 0.001)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _publish_private_bytes(target: Path, payload: bytes) -> tuple[int, int, int, int]:
+    """Write a worker-private .tmp-<hex>.json file and publish atomically via os.replace."""
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = parent / f".tmp-{os.urandom(16).hex()}.json"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+        coarse_ns = os.fstat(fd).st_mtime_ns
+        fine_ns = time.time_ns()
+        if fine_ns == coarse_ns:
+            fine_ns += 1
+        os.utime(fd, ns=(fine_ns, fine_ns))
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
+    os.close(fd)
+    try:
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
+    with _TOUCHED_BUDGETS_LOCK:
+        _TOUCHED_BUDGETS.add(target)
+    stat = target.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+def _empty_settlement_sums() -> dict[str, Any]:
+    return {
+        "turns": 0,
+        "known": {name: 0 for name in _TOKENS},
+        "unknown": {name: 0 for name in _TOKENS},
+        "liability": {name: 0 for name in _TOKENS[:2]},
+        "replayed_turns": 0,
+        "replayed": {name: 0 for name in _TOKENS},
+        "replay_unknown": {name: 0 for name in _TOKENS},
+    }
+
+
+def _accumulate_settlement(sums: dict[str, Any], receipt: Mapping[str, Any]) -> None:
+    if not receipt["dispatched"]:
+        return
+    sums["turns"] += 1
+    usage = receipt["usage"]
+    replay = usage["source"] == "replay"
+    if replay:
+        sums["replayed_turns"] += 1
+    for name in _TOKENS:
+        if usage[name] is None:
+            (sums["replay_unknown"] if replay else sums["unknown"])[name] += 1
+            if not replay and name in sums["liability"]:
+                sums["liability"][name] += receipt["reservation"][name]
+        else:
+            (sums["replayed"] if replay else sums["known"])[name] += usage[name]
 
 
 def _identity(value: object, name: str) -> str:
@@ -175,8 +294,18 @@ class JobBudget:
         self._new_timing_mode = _new_timing_mode
         self._run_root = Path(_run_root).resolve() if _run_root is not None else None
         self._thread_lock = threading.Lock()
-        self._read_cache: tuple[tuple[int, int, int, int], dict[str, Any], tuple[dict[str, int], ...]] | None = None
-        self._transact(lambda state, now: None)
+        self._cond = threading.Condition(self._thread_lock)
+        self._acquiring_lock = False
+        self._flushing = False
+        self._flush_error: BaseException | None = None
+        self._generation = 0
+        self._written_generation = 0
+        self._cached_state: dict[str, Any] | None = None
+        self._cached_stat: tuple[int, int, int, int] | None = None
+        self._cached_attempts_sig: Any = _UNSET
+        self._settlement_sums: dict[str, Any] = _empty_settlement_sums()
+        self._encoded_settlements: dict[str, str] = {}
+        self._transact(lambda state, sums, now: (None, False))
 
     @classmethod
     def for_run(cls, run_root: Path, limits: BudgetSettings, *,
@@ -220,10 +349,25 @@ class JobBudget:
         attempts = self._run_root / BUDGET_DIRECTORY.parent / "attempts"
         if attempts.resolve() != attempts:
             raise ExecutionContractError("legacy attempt directory is not run-owned")
-        if any(not directory.is_dir() or not (directory / "budget.json").is_file()
-               for directory in attempts.glob("*/budget")):
+        attempt_entries = (
+            sorted(
+                (entry for entry in attempts.iterdir() if not entry.name.startswith(".tmp-")),
+                key=lambda item: item.name,
+            )
+            if attempts.is_dir()
+            else []
+        )
+        budget_dirs = [
+            entry / "budget"
+            for entry in attempt_entries
+            if (entry / "budget").exists() or (entry / "budget").is_symlink()
+        ]
+        if any(
+            not directory.is_dir() or not (directory / "budget.json").is_file()
+            for directory in budget_dirs
+        ):
             raise ExecutionContractError("legacy budget directory changed: missing its ledger")
-        sources = sorted(attempts.glob("*/budget/budget.json"))
+        sources = sorted(directory / "budget.json" for directory in budget_dirs)
         expected = state.get("legacy_imports")
         if not isinstance(expected, dict):
             raise ExecutionContractError("missing legacy import identity registry")
@@ -249,7 +393,7 @@ class JobBudget:
                 inodes.add(inode)
                 if (source.parent / "budget.lock").is_symlink():
                     raise ExecutionContractError("legacy budget lock must be run-owned")
-                locks.enter_context(bounded_file_lock(source.parent / "budget.lock", self.lock_timeout_seconds))
+                locks.enter_context(_short_file_lock(source.parent / "budget.lock", self.lock_timeout_seconds))
             for relative, source in paths.items():
                 attempt = source.parent.parent
                 documents: dict[str, Any] = {}
@@ -423,52 +567,339 @@ class JobBudget:
         if any(state[name] != known[name] for name in USAGE_COUNTERS):
             raise ExecutionContractError("budget counters disagree with settlement receipts")
 
-    def _transact(self, mutate: Callable[[dict[str, Any], float], Any]) -> tuple[Any, dict[str, Any], float]:
-        with self._thread_lock, bounded_file_lock(self.lock_path, self.lock_timeout_seconds), ExitStack() as locks:
-            now = self.clock()
-            if not _number(now):
-                raise ExecutionContractError("invalid budget clock")
-            if self.state_path.exists():
+    def _attempts_signature(self) -> Any:
+        if self._run_root is None:
+            return None
+        attempts = self._run_root / BUDGET_DIRECTORY.parent / "attempts"
+        try:
+            astat = os.lstat(attempts)
+        except OSError:
+            return ("absent",)
+        import stat as stat_mod
+        if stat_mod.S_ISLNK(astat.st_mode):
+            return ("symlink",)
+        if not stat_mod.S_ISDIR(astat.st_mode):
+            return ("non_dir",)
+        # Fast path when no legacy imports exist and attempts/ dir itself was not modified:
+        prev = self._cached_attempts_sig
+        dir_key = (astat.st_dev, astat.st_ino, astat.st_mtime_ns)
+        if (
+            isinstance(prev, tuple)
+            and len(prev) == 2
+            and prev[0] == "empty_legacy"
+            and prev[1] == dir_key
+            and self._cached_state is not None
+            and not self._cached_state["legacy_imports"]
+        ):
+            return prev
+        items: list[tuple[Any, ...]] = []
+        for entry in sorted(attempts.iterdir(), key=lambda p: p.name):
+            if entry.name.startswith(".tmp-"):
+                continue
+            bdir = entry / "budget"
+            if bdir.is_symlink():
+                items.append((entry.name, "budget_symlink"))
+                continue
+            if not bdir.exists():
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                items.append((entry.name, "invalid_entry"))
+                continue
+            for label, candidate in (
+                ("ledger", bdir / "budget.json"),
+                ("claim", entry / "claim.json"),
+                ("status", entry / "status.json"),
+            ):
                 try:
-                    state = json.loads(self.state_path.read_text(encoding="utf-8"),
-                                       object_pairs_hook=_unique_object)
-                except (ValueError, UnicodeError) as exc:
-                    raise ExecutionContractError("invalid job budget JSON") from exc
-                self._validate_base(state)
-                before = json.dumps(state, sort_keys=True)
-                if state["schema"] == BUDGET_SCHEMA_V1 and "accounting_version" not in state:
-                    if set(state) != _LEGACY_FIELDS:
-                        raise ExecutionContractError("malformed legacy job budget")
-                    self._initialize_accounting(state, legacy=True)
-            else:
-                state = {"schema": BUDGET_SCHEMA, "limits": asdict(self.limits), "started_at": now,
-                         "team_packages": {lane.value: 0 for lane in Lane},
-                         **{name: 0 for name in USAGE_COUNTERS}, "exhausted": None}
-                self._initialize_accounting(state, legacy=False)
-                before = None
-            self._validate(state)
-            if before is not None:
-                now = self._clamp_system_clock(
-                    now, max(state["started_at"], state["timing"]["last_observed_at"])
+                    cstat = os.lstat(candidate)
+                except OSError:
+                    items.append((entry.name, label, "missing"))
+                else:
+                    if stat_mod.S_ISLNK(cstat.st_mode):
+                        items.append((entry.name, label, "symlink"))
+                    else:
+                        items.append((entry.name, label, cstat.st_dev, cstat.st_ino, cstat.st_mtime_ns, cstat.st_size))
+        if not items:
+            return ("empty_legacy", dir_key)
+        return tuple(items)
+
+    def _is_cache_current_unlocked(self, *, check_attempts: bool = True) -> bool:
+        if self._cached_state is None or self._cached_stat is None:
+            return False
+        if self._state_stat_key() != self._cached_stat:
+            return False
+        if check_attempts and self._attempts_signature() != self._cached_attempts_sig:
+            return False
+        return True
+
+    def _rebuild_caches_from_state_locked(self, state: dict[str, Any]) -> None:
+        sums = _empty_settlement_sums()
+        encoded: dict[str, str] = {}
+        for rid, receipt in state["settlements"].items():
+            _accumulate_settlement(sums, receipt)
+            encoded[rid] = (
+                json.dumps(rid, ensure_ascii=False)
+                + ":"
+                + json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            )
+        self._cached_state = state
+        self._settlement_sums = sums
+        self._encoded_settlements = encoded
+
+    def _ensure_synced_with_disk_locked(self, locks: ExitStack) -> None:
+        if self._is_cache_current_unlocked():
+            return
+        now = self.clock()
+        if not _number(now):
+            raise ExecutionContractError("invalid budget clock")
+        needs_persist = False
+        if self.state_path.exists():
+            try:
+                state = json.loads(
+                    self.state_path.read_text(encoding="utf-8"),
+                    object_pairs_hook=_unique_object,
                 )
-            now = self._import_attempts(state, now, fresh=before is None, locks=locks)
-            self._validate(state)
-            now = self._clamp_system_clock(now, state["timing"]["last_observed_at"])
-            if now < state["timing"]["last_observed_at"]:
-                raise ExecutionContractError("budget clock regressed")
-            state["timing"]["last_observed_at"] = now
-            self._update_exhaustion(state, now)
-            result = mutate(state, now)
-            known, _, _, _, _, _ = self._totals(state)
-            state.update({name: known[name] for name in USAGE_COUNTERS})
-            self._update_exhaustion(state, now)
-            self._validate(state)
-            if json.dumps(state, sort_keys=True) != before:
-                atomic_json(self.state_path, state)
-            stat_key = self._state_stat_key()
-            if stat_key is not None:
-                self._read_cache = (stat_key, state, self._totals(state))
-            return result, state, now
+            except (ValueError, UnicodeError) as exc:
+                raise ExecutionContractError("invalid job budget JSON") from exc
+            self._validate_base(state)
+            if state["schema"] == BUDGET_SCHEMA_V1 and "accounting_version" not in state:
+                if set(state) != _LEGACY_FIELDS:
+                    raise ExecutionContractError("malformed legacy job budget")
+                self._initialize_accounting(state, legacy=True)
+                needs_persist = True
+            fresh = False
+        else:
+            state = {
+                "schema": BUDGET_SCHEMA,
+                "limits": asdict(self.limits),
+                "started_at": now,
+                "team_packages": {lane.value: 0 for lane in Lane},
+                **{name: 0 for name in USAGE_COUNTERS},
+                "exhausted": None,
+            }
+            self._initialize_accounting(state, legacy=False)
+            fresh = True
+            needs_persist = True
+        self._validate(state)
+        if not fresh:
+            now = self._clamp_system_clock(
+                now, max(state["started_at"], state["timing"]["last_observed_at"])
+            )
+        now = self._import_attempts(state, now, fresh=fresh, locks=locks)
+        self._validate(state)
+        now = self._clamp_system_clock(now, state["timing"]["last_observed_at"])
+        if now < state["timing"]["last_observed_at"]:
+            raise ExecutionContractError("budget clock regressed")
+        prev_exhausted = state["exhausted"]
+        state["timing"]["last_observed_at"] = now
+        self._update_exhaustion(state, now)
+        if state["exhausted"] != prev_exhausted:
+            needs_persist = True
+        self._validate(state)
+        self._rebuild_caches_from_state_locked(state)
+        self._cached_attempts_sig = self._attempts_signature()
+        if needs_persist:
+            self._generation += 1
+        else:
+            self._cached_stat = self._state_stat_key()
+
+    def _snapshot_for_serialize_locked(
+        self,
+    ) -> tuple[dict[str, Any], dict[str, str], dict[str, dict[str, Any]]]:
+        state = self._cached_state
+        assert state is not None
+        timing = state["timing"]
+        snap_base: dict[str, Any] = {
+            "schema": state["schema"],
+            "limits": state["limits"],
+            "started_at": state["started_at"],
+            "team_packages": dict(state["team_packages"]),
+            **{name: state[name] for name in USAGE_COUNTERS},
+            "exhausted": state["exhausted"],
+            "accounting_version": state["accounting_version"],
+            "direct_usage": dict(state["direct_usage"]),
+            "direct_unknown": dict(state["direct_unknown"]),
+            "historical_usage_complete": state["historical_usage_complete"],
+            "reservations": dict(state["reservations"]),
+            "settlements": {},
+            "ceased_owners": dict(state["ceased_owners"]),
+            "legacy_imports": state["legacy_imports"],
+            "timing": {
+                "mode": timing["mode"],
+                "active_seconds": timing["active_seconds"],
+                "active_since": timing["active_since"],
+                "owners": {k: dict(v) for k, v in timing["owners"].items()},
+                "last_observed_at": timing["last_observed_at"],
+            },
+        }
+        encoded_copy = dict(self._encoded_settlements)
+        missing = {k: v for k, v in state["settlements"].items() if k not in encoded_copy}
+        return snap_base, encoded_copy, missing
+
+    @staticmethod
+    def _serialize_snapshot(
+        snap_base: dict[str, Any],
+        encoded_copy: dict[str, str],
+        missing: dict[str, dict[str, Any]],
+    ) -> tuple[bytes, dict[str, str]]:
+        newly_encoded: dict[str, str] = {}
+        for rid, receipt in missing.items():
+            entry = (
+                json.dumps(rid, ensure_ascii=False)
+                + ":"
+                + json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            )
+            encoded_copy[rid] = entry
+            newly_encoded[rid] = entry
+        raw = json.dumps(snap_base, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        if encoded_copy:
+            joined = ",".join(encoded_copy[k] for k in sorted(encoded_copy))
+            raw = raw.replace('"settlements":{}', f'"settlements":{{{joined}}}', 1)
+        return (raw + "\n").encode("utf-8"), newly_encoded
+
+    def _drain_pending_writes_locked(self) -> None:
+        while self._written_generation < self._generation:
+            target_gen = self._generation
+            snap_base, encoded_copy, missing = self._snapshot_for_serialize_locked()
+            self._cond.release()
+            try:
+                payload, newly_encoded = self._serialize_snapshot(snap_base, encoded_copy, missing)
+                new_stat = _publish_private_bytes(self.state_path, payload)
+            except BaseException as exc:
+                self._cond.acquire()
+                self._flush_error = exc
+                raise
+            self._cond.acquire()
+            if newly_encoded and self._cached_state is not None:
+                for rid, enc in newly_encoded.items():
+                    if rid in self._cached_state["settlements"]:
+                        self._encoded_settlements[rid] = enc
+            self._cached_stat = new_stat
+            self._written_generation = target_gen
+            self._cond.notify_all()
+
+    def _compute_sticky_exhaustion(
+        self, state: dict[str, Any], known: Mapping[str, int], now: float
+    ) -> str | None:
+        if state["exhausted"] is not None:
+            return state["exhausted"]
+        for counter, ceiling in _CEILINGS:
+            if known[counter] >= getattr(self.limits, ceiling):
+                return ceiling
+        if (
+            self.limits.budget_team_packages != "all"
+            and sum(state["team_packages"].values()) >= self.limits.budget_team_packages
+        ):
+            return "budget_team_packages"
+        if self._elapsed(state, now) >= self.limits.timeout_seconds:
+            return "timeout_seconds"
+        return None
+
+    def _apply_in_memory_locked(
+        self,
+        mutate: Callable[[dict[str, Any], dict[str, Any], float], tuple[Any, bool]],
+    ) -> tuple[Any, dict[str, Any], float, bool]:
+        state = self._cached_state
+        assert state is not None
+        sums = self._settlement_sums
+        now = self.clock()
+        if not _number(now):
+            raise ExecutionContractError("invalid budget clock")
+        now = self._clamp_system_clock(
+            now, max(state["started_at"], state["timing"]["last_observed_at"])
+        )
+        if now < state["timing"]["last_observed_at"]:
+            raise ExecutionContractError("budget clock regressed")
+        result, mutated = mutate(state, sums, now)
+        totals = self._totals_from_sums(state, sums)
+        known = totals[0]
+        new_exhausted = self._compute_sticky_exhaustion(state, known, now)
+        exhausted_changed = new_exhausted != state["exhausted"]
+        state["timing"]["last_observed_at"] = now
+        if mutated or exhausted_changed:
+            for name in USAGE_COUNTERS:
+                state[name] = known[name]
+            state["exhausted"] = new_exhausted
+            self._generation += 1
+            return result, state, now, True
+        return result, state, now, False
+
+    def _transact(
+        self,
+        mutate: Callable[[dict[str, Any], dict[str, Any], float], tuple[Any, bool]],
+    ) -> tuple[Any, dict[str, Any], float]:
+        with self._cond:
+            while True:
+                if self._flushing and self._cached_state is not None:
+                    result, state, now, _changed = self._apply_in_memory_locked(mutate)
+                    target_gen = self._generation
+                    if target_gen > self._written_generation:
+                        while self._written_generation < target_gen and self._flush_error is None:
+                            self._cond.wait()
+                        if self._flush_error is not None:
+                            raise self._flush_error
+                    return result, state, now
+                if not self._acquiring_lock and not self._flushing:
+                    self._acquiring_lock = True
+                    break
+                self._cond.wait()
+
+        try:
+            with _short_file_lock(self.lock_path, self.lock_timeout_seconds), ExitStack() as locks:
+                with self._cond:
+                    self._ensure_synced_with_disk_locked(locks)
+                    self._flush_error = None
+                    self._flushing = True
+                    self._acquiring_lock = False
+                    self._cond.notify_all()
+                    try:
+                        result, state, now, _changed = self._apply_in_memory_locked(mutate)
+                    except BaseException:
+                        try:
+                            self._drain_pending_writes_locked()
+                        finally:
+                            self._flushing = False
+                            self._cond.notify_all()
+                        raise
+                    try:
+                        self._drain_pending_writes_locked()
+                    finally:
+                        self._flushing = False
+                        self._cond.notify_all()
+                    return result, state, now
+        except BaseException as exc:
+            with self._cond:
+                if self._acquiring_lock or self._flushing:
+                    self._flush_error = exc
+                    self._acquiring_lock = False
+                    self._flushing = False
+                    self._cond.notify_all()
+            raise
+
+    def _totals_from_sums(
+        self, state: dict[str, Any], sums: Mapping[str, Any]
+    ) -> tuple[dict[str, int], ...]:
+        known = dict(state["direct_usage"])
+        for imported in state["legacy_imports"].values():
+            for name in USAGE_COUNTERS:
+                known[name] += imported["ledger"][name]
+        known["model_turns"] += sums["turns"]
+        for name in _TOKENS:
+            known[name] += sums["known"][name]
+        unknown = {name: state["direct_unknown"][name] + sums["unknown"][name] for name in _TOKENS}
+        reserved = {"model_turns": len(state["reservations"]), "input_tokens": 0, "output_tokens": 0}
+        for reservation in state["reservations"].values():
+            if not reservation["replay"]:
+                for name in _TOKENS[:2]:
+                    reserved[name] += reservation[name]
+        liability = {
+            name: (getattr(self.limits, f"max_{name}") if state["direct_unknown"][name] else 0)
+            + sums["liability"][name]
+            for name in _TOKENS[:2]
+        }
+        replayed = {"model_turns": sums["replayed_turns"], **dict(sums["replayed"])}
+        replay_unknown = dict(sums["replay_unknown"])
+        return known, unknown, reserved, liability, replayed, replay_unknown
 
     def _totals(self, state: dict[str, Any]) -> tuple[dict[str, int], ...]:
         known = dict(state["direct_usage"])
@@ -514,7 +945,7 @@ class JobBudget:
 
     def _update_exhaustion(self, state: dict[str, Any], now: float) -> None:
         if state["exhausted"] is not None:
-            return                      # sticky: once stopped, launches never resume
+            return
         for counter, ceiling in _CEILINGS:
             if state[counter] >= getattr(self.limits, ceiling):
                 state["exhausted"] = ceiling
@@ -525,14 +956,19 @@ class JobBudget:
         elif self._elapsed(state, now) >= self.limits.timeout_seconds:
             state["exhausted"] = "timeout_seconds"
 
-    def _usage_exhaustion(self, state: dict[str, Any], now: float) -> str | None:
-        known, _, reserved, liability, _, _ = self._totals(state)
+    def _usage_exhaustion_from_totals(
+        self, state: dict[str, Any], totals: tuple[dict[str, int], ...], now: float
+    ) -> str | None:
+        known, _, reserved, liability, _, _ = totals
         for counter, ceiling in _CEILINGS:
             if known[counter] + reserved.get(counter, 0) + liability.get(counter, 0) >= getattr(self.limits, ceiling):
                 return ceiling
         if self._elapsed(state, now) >= self.limits.timeout_seconds:
             return "timeout_seconds"
         return None
+
+    def _usage_exhaustion(self, state: dict[str, Any], now: float) -> str | None:
+        return self._usage_exhaustion_from_totals(state, self._totals(state), now)
 
     def _exhaustion(self, state: dict[str, Any], now: float) -> str | None:
         return state["exhausted"] or self._usage_exhaustion(state, now)
@@ -541,11 +977,15 @@ class JobBudget:
         """Count one team-package launch for ``lane``; False (launch nothing) when exhausted."""
         selected = Lane(lane)
 
-        def mutate(state: dict[str, Any], now: float) -> bool:
-            if self._exhaustion(state, now) is not None:
-                return False
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[bool, bool]:
+            totals = self._totals_from_sums(state, sums)
+            exhausted = self._compute_sticky_exhaustion(state, totals[0], now) or self._usage_exhaustion_from_totals(
+                state, totals, now
+            )
+            if exhausted is not None:
+                return False, False
             state["team_packages"][selected.value] += 1
-            return True
+            return True, True
 
         return self._transact(mutate)[0]
 
@@ -559,8 +999,8 @@ class JobBudget:
         A team already launched keeps launching its own cells after the team-package ceiling is
         reached; any turn, token, query, or wall-clock ceiling stops new cell launches.
         """
-        _, state, now = self._transact(lambda state, now: None)
-        return self._usage_exhaustion(state, now)
+        state, totals, now = self._read_for_admission()
+        return self._usage_exhaustion_from_totals(state, totals, now)
 
     def cell_launch_allowed(self) -> bool:
         """Whether a new cell inside a launched team may start; checked before every cell launch."""
@@ -573,45 +1013,44 @@ class JobBudget:
             return None
         return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
-    def _read_for_admission(self) -> tuple[dict[str, Any], tuple[dict[str, int], ...], float]:
-        with self._thread_lock:
-            now = self.clock()
-            if not _number(now):
-                raise ExecutionContractError("invalid budget clock")
-            stat_key = self._state_stat_key()
-            cached = self._read_cache
-            if stat_key is not None and cached is not None and cached[0] == stat_key:
-                state, totals = cached[1], cached[2]
-            else:
-                with bounded_file_lock(self.lock_path, self.lock_timeout_seconds), ExitStack() as locks:
-                    if not self.state_path.exists():
-                        raise ExecutionContractError("missing job budget state")
-                    try:
-                        state = json.loads(self.state_path.read_text(encoding="utf-8"),
-                                           object_pairs_hook=_unique_object)
-                    except (ValueError, UnicodeError) as exc:
-                        raise ExecutionContractError("invalid job budget JSON") from exc
-                    self._validate_base(state)
-                    if state["schema"] == BUDGET_SCHEMA_V1 and "accounting_version" not in state:
-                        if set(state) != _LEGACY_FIELDS:
-                            raise ExecutionContractError("malformed legacy job budget")
-                        self._initialize_accounting(state, legacy=True)
-                    self._validate(state)
-                    now = self._clamp_system_clock(
-                        now, max(state["started_at"], state["timing"]["last_observed_at"])
-                    )
-                    now = self._import_attempts(state, now, fresh=False, locks=locks)
-                    self._validate(state)
-                    totals = self._totals(state)
-                    refreshed_key = self._state_stat_key()
-                    if refreshed_key is not None:
-                        self._read_cache = (refreshed_key, state, totals)
-            now = self._clamp_system_clock(
-                now, max(state["started_at"], state["timing"]["last_observed_at"])
-            )
-            if now < state["timing"]["last_observed_at"]:
-                raise ExecutionContractError("budget clock regressed")
-            return state, totals, now
+    def _read_for_admission(self, *, check_attempts: bool = False) -> tuple[dict[str, Any], tuple[dict[str, int], ...], float]:
+        with self._cond:
+            if self._flushing and self._cached_state is not None:
+                state = self._cached_state
+                now = self.clock()
+                if not _number(now):
+                    raise ExecutionContractError("invalid budget clock")
+                now = self._clamp_system_clock(
+                    now, max(state["started_at"], state["timing"]["last_observed_at"])
+                )
+                if now < state["timing"]["last_observed_at"]:
+                    raise ExecutionContractError("budget clock regressed")
+                return state, self._totals_from_sums(state, self._settlement_sums), now
+            if not self._acquiring_lock and self._is_cache_current_unlocked(check_attempts=check_attempts):
+                state = self._cached_state
+                assert state is not None
+                now = self.clock()
+                if not _number(now):
+                    raise ExecutionContractError("invalid budget clock")
+                now = self._clamp_system_clock(
+                    now, max(state["started_at"], state["timing"]["last_observed_at"])
+                )
+                if now < state["timing"]["last_observed_at"]:
+                    raise ExecutionContractError("budget clock regressed")
+                state["timing"]["last_observed_at"] = now
+                return state, self._totals_from_sums(state, self._settlement_sums), now
+
+        with _short_file_lock(self.lock_path, self.lock_timeout_seconds), ExitStack() as locks:
+            with self._cond:
+                if not self.state_path.exists():
+                    raise ExecutionContractError("missing job budget state")
+                self._ensure_synced_with_disk_locked(locks)
+                if self._written_generation < self._generation:
+                    self._drain_pending_writes_locked()
+                state = self._cached_state
+                assert state is not None
+                now = state["timing"]["last_observed_at"]
+                return state, self._totals_from_sums(state, self._settlement_sums), now
 
     def exhaustion_reason_for(self, *, input_tokens: int = 0, output_tokens: int = 0,
                               replay: bool = False, include_team_packages: bool = False) -> str | None:
@@ -682,17 +1121,24 @@ class JobBudget:
                 or any(usage[name] is not None and token_count(usage[name]) is None for name in _TOKENS[:2])):
             raise ValueError("budget charges must be non-negative integers")
 
-        def mutate(state: dict[str, Any], now: float) -> None:
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
+            del sums, now
+            changed = False
             for name, value in usage.items():
-                if value is not None:
+                if value is not None and value != 0:
                     state["direct_usage"][name] += value
+                    changed = True
             if model_turns:
                 for name in _TOKENS:
                     if usage.get(name) is None:
                         state["direct_unknown"][name] += model_turns
+                        changed = True
+            return None, changed
 
         _, state, now = self._transact(mutate)
-        return self._exhaustion(state, now)
+        with self._cond:
+            totals = self._totals_from_sums(state, self._settlement_sums)
+            return state["exhausted"] or self._usage_exhaustion_from_totals(state, totals, now)
 
     def reserve_call(self, *, owner_id: str, input_tokens: int, output_tokens: int,
                      replay: bool = False) -> str | None:
@@ -705,17 +1151,24 @@ class JobBudget:
         _identity(owner_id, "owner_id")
         if token_count(input_tokens) is None or token_count(output_tokens) is None or type(replay) is not bool:
             raise ExecutionContractError("invalid call reservation")
+        candidate_id = uuid4().hex
+        reservation_doc = {
+            "owner_id": owner_id,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "replay": replay,
+        }
 
-        def mutate(state: dict[str, Any], now: float) -> str | None:
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[str | None, bool]:
             if owner_id in state["ceased_owners"]:
                 raise ExecutionContractError("ceased budget owner cannot dispatch")
             if state["timing"]["mode"] == "active_v2" and owner_id not in state["timing"]["owners"]:
                 raise ExecutionContractError("call owner has no active execution")
-            known, _, reserved, liability, _, _ = self._totals(state)
+            known, _, reserved, liability, _, _ = self._totals_from_sums(state, sums)
             if not replay and any(state["direct_unknown"][name] for name in _TOKENS[:2]):
-                return None
+                return None, False
             if self._elapsed(state, now) >= self.limits.timeout_seconds:
-                return None
+                return None, False
             requested = {"model_turns": 1, "input_tokens": 0 if replay else input_tokens,
                          "output_tokens": 0 if replay else output_tokens, "retrieval_queries": 0}
             for counter, ceiling in _CEILINGS:
@@ -723,13 +1176,11 @@ class JobBudget:
                 if known[counter] >= limit or (
                         known[counter] + reserved.get(counter, 0) + liability.get(counter, 0)
                         + requested[counter] > limit):
-                    return None
-            identifier = uuid4().hex
-            if identifier in state["reservations"] or identifier in state["settlements"]:
+                    return None, False
+            if candidate_id in state["reservations"] or candidate_id in state["settlements"]:
                 raise ExecutionContractError("call reservation identity collision")
-            state["reservations"][identifier] = {"owner_id": owner_id, "input_tokens": input_tokens,
-                                                  "output_tokens": output_tokens, "replay": replay}
-            return identifier
+            state["reservations"][candidate_id] = reservation_doc
+            return candidate_id, True
 
         return self._transact(mutate)[0]
 
@@ -765,7 +1216,8 @@ class JobBudget:
         if type(dispatched) is not bool:
             raise ExecutionContractError("dispatched must be boolean")
 
-        def mutate(state: dict[str, Any], now: float) -> None:
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
+            del now
             existing = state["settlements"].get(reservation_id)
             reservation = existing["reservation"] if existing else state["reservations"].get(reservation_id)
             if reservation is None:
@@ -774,30 +1226,37 @@ class JobBudget:
             if existing:
                 if existing["usage"] != reported or existing["dispatched"] != dispatched:
                     raise ExecutionContractError("conflicting call settlement")
-                return
-            state["settlements"][reservation_id] = {
+                return None, False
+            receipt = {
                 "reservation": reservation, "usage": reported, "dispatched": dispatched,
                 "cessation_evidence": None}
+            state["settlements"][reservation_id] = receipt
             del state["reservations"][reservation_id]
+            _accumulate_settlement(sums, receipt)
+            return None, True
 
         _, state, now = self._transact(mutate)
-        return self._exhaustion(state, now)
+        with self._cond:
+            totals = self._totals_from_sums(state, self._settlement_sums)
+            return state["exhausted"] or self._usage_exhaustion_from_totals(state, totals, now)
 
     def resume_execution(self, owner_id: str) -> None:
         """Start/join active-v2 union time using a new immutable run/attempt owner identity."""
         _identity(owner_id, "owner_id")
 
-        def mutate(state: dict[str, Any], now: float) -> None:
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
+            del sums
             timing = state["timing"]
             if timing["mode"] != "active_v2":
                 raise ExecutionContractError("wall-clock budgets cannot opt into active timing")
             if owner_id in state["ceased_owners"]:
                 raise ExecutionContractError("ceased execution requires a new immutable owner_id")
             if owner_id in timing["owners"]:
-                return
+                return None, False
             if timing["active_since"] is None:
                 timing["active_since"] = now
             timing["owners"][owner_id] = {"started_at": now, "stopped_at": None}
+            return None, True
 
         self._transact(mutate)
 
@@ -820,7 +1279,8 @@ class JobBudget:
         _identity(owner_id, "owner_id")
         _identity(cessation_evidence, "cessation_evidence")
 
-        def mutate(state: dict[str, Any], now: float) -> None:
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
+            del sums
             if state["timing"]["mode"] != "active_v2":
                 raise ExecutionContractError("wall-clock budgets cannot pause")
             if owner_id not in state["timing"]["owners"]:
@@ -831,9 +1291,10 @@ class JobBudget:
             if existing:
                 if existing["evidence"] != cessation_evidence:
                     raise ExecutionContractError("conflicting owner cessation evidence")
-                return
+                return None, False
             state["ceased_owners"][owner_id] = {"evidence": cessation_evidence, "dispatched": None}
             self._close_execution(state, owner_id, now)
+            return None, True
 
         self._transact(mutate)
 
@@ -851,7 +1312,7 @@ class JobBudget:
         if type(dispatched) is not bool:
             raise ExecutionContractError("dispatched must be boolean")
 
-        def mutate(state: dict[str, Any], now: float) -> tuple[str, ...]:
+        def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[tuple[str, ...], bool]:
             closure = {"evidence": cessation_evidence, "dispatched": dispatched}
             existing = state["ceased_owners"].get(owner_id)
             if existing:
@@ -859,7 +1320,7 @@ class JobBudget:
                     raise ExecutionContractError("conflicting owner reconciliation")
                 return tuple(sorted(key for key, receipt in state["settlements"].items()
                                     if receipt["reservation"]["owner_id"] == owner_id
-                                    and receipt["cessation_evidence"] == cessation_evidence))
+                                    and receipt["cessation_evidence"] == cessation_evidence)), False
             selected = sorted(key for key, r in state["reservations"].items() if r["owner_id"] == owner_id)
             if (not selected and owner_id not in state["timing"]["owners"]
                     and not any(r["reservation"]["owner_id"] == owner_id for r in state["settlements"].values())):
@@ -867,40 +1328,56 @@ class JobBudget:
             state["ceased_owners"][owner_id] = closure
             for identifier in selected:
                 reservation = state["reservations"].pop(identifier)
-                state["settlements"][identifier] = {
+                receipt = {
                     "reservation": reservation, "dispatched": dispatched,
                     "usage": self._reported_usage(None, replay=reservation["replay"], dispatched=dispatched),
                     "cessation_evidence": cessation_evidence}
+                state["settlements"][identifier] = receipt
+                _accumulate_settlement(sums, receipt)
             self._close_execution(state, owner_id, now)
-            return tuple(selected)
+            return tuple(selected), True
 
         return self._transact(mutate)[0]
 
     def snapshot(self) -> BudgetSnapshot:
-        _, state, now = self._transact(lambda state, now: None)
-        known, unknown, reserved, liability, replayed, replay_unknown = self._totals(state)
-        return BudgetSnapshot(team_packages=dict(state["team_packages"]),
-                              **{name: state[name] for name in USAGE_COUNTERS},
-                              started_at=state["started_at"], exhausted=self._exhaustion(state, now),
-                              timing_mode=state["timing"]["mode"], elapsed_seconds=self._elapsed(state, now),
-                              active_execution_seconds=self._active_seconds(state, now),
-                              active_owners=tuple(sorted(k for k, v in state["timing"]["owners"].items()
-                                                         if v["stopped_at"] is None)),
+        state, totals, now = self._read_for_admission(check_attempts=True)
+        with self._cond:
+            known, unknown, reserved, liability, replayed, replay_unknown = totals
+            sticky = self._compute_sticky_exhaustion(state, known, now)
+            exhausted = sticky or self._usage_exhaustion_from_totals(state, totals, now)
+            team_packages = dict(state["team_packages"])
+            counters = {name: known[name] for name in USAGE_COUNTERS}
+            started_at = state["started_at"]
+            timing_mode = state["timing"]["mode"]
+            elapsed_seconds = self._elapsed(state, now)
+            active_execution_seconds = self._active_seconds(state, now)
+            active_owners = tuple(sorted(k for k, v in state["timing"]["owners"].items()
+                                         if v["stopped_at"] is None))
+            historical_complete = state["historical_usage_complete"]
+            has_billable_res = any(not r["replay"] for r in state["reservations"].values())
+            live_res = len(state["reservations"])
+            imported = {path: value["ledger_sha256"]
+                        for path, value in state["legacy_imports"].items()}
+        return BudgetSnapshot(team_packages=team_packages,
+                              **counters,
+                              started_at=started_at, exhausted=exhausted,
+                              timing_mode=timing_mode, elapsed_seconds=elapsed_seconds,
+                              active_execution_seconds=active_execution_seconds,
+                              active_owners=active_owners,
                               cache_tokens=known["cache_tokens"],
                               **{f"actual_{name}": known[name] if not unknown[name]
-                                 and state["historical_usage_complete"]
-                                 and not any(not r["replay"] for r in state["reservations"].values())
+                                 and historical_complete
+                                 and not has_billable_res
                                  else None for name in _TOKENS},
-                              unknown_usage=unknown, historical_usage_complete=state["historical_usage_complete"],
-                              historical_usage_quality=("versioned" if state["historical_usage_complete"]
+                              unknown_usage=unknown, historical_usage_complete=historical_complete,
+                              historical_usage_quality=("versioned" if historical_complete
                                                         else "legacy_unverified"),
                               **{f"reserved_{name}": value for name, value in reserved.items()},
                               **{f"liability_{name}": value for name, value in liability.items()},
                               **{f"replayed_{name}": value for name, value in replayed.items()},
                               replayed_unknown_usage=replay_unknown,
-                              live_reservations=len(state["reservations"]),
-                              imported_ledgers={path: value["ledger_sha256"]
-                                                for path, value in state["legacy_imports"].items()})
+                              live_reservations=live_res,
+                              imported_ledgers=imported)
 
     def team_packages(self) -> dict[Lane, int]:
         """Per-lane launched team-packages, the consumed counts for ``FairShareScheduler.next``."""

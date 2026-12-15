@@ -14,7 +14,9 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
+import threading
 from typing import Any, Mapping, TYPE_CHECKING
+import weakref
 
 from appsec_review.fault_context import activity, fault_context_fields, fault_scope
 
@@ -427,8 +429,116 @@ def current() -> SharedArtifacts | None:
     return _ACTIVE.get()
 
 
+def _close_worker_scope_entries(
+    scope_lock: threading.Lock,
+    entries: list[tuple[threading.Thread, Any]],
+    *,
+    wait_for_threads: bool,
+    suppress_errors: bool = False,
+) -> list[threading.Thread]:
+    with scope_lock:
+        pending = list(entries)
+        entries.clear()
+    if not pending:
+        return []
+
+    def _exit_entries(items: list[tuple[threading.Thread, Any]]) -> None:
+        first_error: BaseException | None = None
+        for _thread, scope in items:
+            try:
+                scope.__exit__(None, None, None)
+            except BaseException as exc:
+                if suppress_errors:
+                    continue
+                if first_error is None:
+                    first_error = exc
+                else:
+                    first_error.add_note(
+                        f"Additional worker teardown failure ({type(exc).__name__}): {exc}"
+                    )
+        if first_error is not None:
+            raise first_error
+
+    if wait_for_threads:
+        current_thread = threading.current_thread()
+        for thread, _scope in pending:
+            if thread is not current_thread and thread.is_alive():
+                thread.join()
+        _exit_entries(pending)
+        return []
+
+    ready: list[tuple[threading.Thread, Any]] = []
+    running: list[tuple[threading.Thread, Any]] = []
+    for item in pending:
+        if item[0].is_alive():
+            running.append(item)
+        else:
+            ready.append(item)
+    reapers: list[threading.Thread] = []
+    try:
+        if ready:
+            _exit_entries(ready)
+    finally:
+        if running:
+            def _reap_after_join() -> None:
+                current_thread = threading.current_thread()
+                for thread, scope in running:
+                    if thread is not current_thread and thread.is_alive():
+                        thread.join()
+                    try:
+                        scope.__exit__(None, None, None)
+                    except BaseException:
+                        pass
+
+            reaper = threading.Thread(
+                target=_reap_after_join,
+                name="appsec-worker-scope-reaper",
+                daemon=True,
+            )
+            reaper.start()
+            reapers.append(reaper)
+    return reapers
+
+
 class PublicationThreadPoolExecutor(ThreadPoolExecutor):
     """Preserve the invoking attempt context across parallel worker threads with isolated validation copies."""
+
+    def __init__(
+        self,
+        max_workers: int | None = None,
+        thread_name_prefix: str = "",
+        initializer=None,
+        initargs: tuple[Any, ...] = (),
+    ) -> None:
+        super().__init__(
+            max_workers=max_workers,
+            thread_name_prefix=thread_name_prefix,
+            initializer=initializer,
+            initargs=initargs,
+        )
+        self._worker_scope_lock = threading.Lock()
+        self._worker_scopes: list[tuple[threading.Thread, Any]] = []
+        self._worker_reapers: list[threading.Thread] = []
+        self._thread_worker_scope = threading.local()
+        self._scope_finalizer = weakref.finalize(
+            self,
+            _close_worker_scope_entries,
+            self._worker_scope_lock,
+            self._worker_scopes,
+            wait_for_threads=True,
+            suppress_errors=True,
+        )
+
+    def _ensure_thread_worker_scope(self) -> None:
+        if getattr(self._thread_worker_scope, "entered", False):
+            return
+        from appsec_review.inference._copilot_worker import worker_scope
+
+        scope = worker_scope()
+        scope.__enter__()
+        self._thread_worker_scope.entered = True
+        with self._worker_scope_lock:
+            self._worker_scopes.append((threading.current_thread(), scope))
 
     def submit(self, fn, /, *args, **kwargs):
         from appsec_review.runtime.execution_safety import operation
@@ -437,6 +547,7 @@ class PublicationThreadPoolExecutor(ThreadPoolExecutor):
         parent_validation = _VAL_ACTIVE.get()
 
         def guarded():
+            self._ensure_thread_worker_scope()
             token = bind_validation_copy(parent_validation) if parent_validation is not None else None
             try:
                 with (operation(f"thread.{getattr(fn, '__name__', type(fn).__name__)}"),
@@ -450,6 +561,37 @@ class PublicationThreadPoolExecutor(ThreadPoolExecutor):
                     reset_validation(token)
 
         return super().submit(copy_context().run, guarded)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        super().shutdown(wait=wait, cancel_futures=cancel_futures)
+        new_reapers = _close_worker_scope_entries(
+            self._worker_scope_lock,
+            self._worker_scopes,
+            wait_for_threads=wait,
+        )
+        if new_reapers:
+            with self._worker_scope_lock:
+                self._worker_reapers.extend(new_reapers)
+        if wait:
+            with self._worker_scope_lock:
+                reapers = list(self._worker_reapers)
+                self._worker_reapers.clear()
+            current_thread = threading.current_thread()
+            for reaper in reapers:
+                if reaper is not current_thread and reaper.is_alive():
+                    reaper.join()
+            self._scope_finalizer.detach()
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            self.shutdown(wait=True)
+        except BaseException as cleanup:
+            if exc_val is not None:
+                from appsec_review.inference._copilot_worker import _cleanup_over
+
+                _cleanup_over(exc_val, cleanup)
+            raise
+        return False
 
 
 @contextmanager
@@ -466,6 +608,7 @@ def publication_scope(context: "JobContext"):
     """Bind resource, container, review-path, and hash-cache scopes for an active job attempt."""
     from appsec_review.container_runtime.image_builder import image_builder_scope
     from appsec_review.container_runtime.native_client import native_engine_scope
+    from appsec_review.inference._copilot_worker import worker_scope
     from appsec_review.runtime.resources import review_resource_scope
     from appsec_review.runtime.scope import review_scope
 
@@ -502,6 +645,7 @@ def publication_scope(context: "JobContext"):
             snapshot=snap_copy,
             use_run_snapshot=is_post_gather,
         ),
+        worker_scope(),
         publication_scope_for_owner(SharedArtifacts.for_job(context)),
     ):
         yield
