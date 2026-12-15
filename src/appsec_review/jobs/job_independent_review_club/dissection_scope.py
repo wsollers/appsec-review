@@ -353,12 +353,16 @@ def _is_excluded_target_path(path: str | None) -> bool:
     return any(root in lowered_parts for root in EVALUATOR_ROOTS)
 
 
+_TIMELINE_SAFE_AREA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
+
+
 def _make_area_id(component_id: str) -> str:
-    candidate = f"area:{component_id}"
-    if len(candidate) <= 256 and _SCOPE_ID_RE.fullmatch(candidate):
+    normalized_cid = re.sub(r"[\/]+", ":", component_id).strip(":")
+    candidate = f"area:{normalized_cid}" if normalized_cid else "area:component"
+    if len(candidate) <= 256 and _TIMELINE_SAFE_AREA_ID_RE.fullmatch(candidate) and ".." not in candidate:
         return candidate
     digest = hashlib.sha256(component_id.encode("utf-8")).hexdigest()[:16]
-    safe_prefix = re.sub(r"[^A-Za-z0-9_.:/-]+", "-", component_id)[:180].strip("-") or "component"
+    safe_prefix = re.sub(r"[^A-Za-z0-9_.:-]+", "-", normalized_cid).replace("..", "-")[:180].strip("-:") or "component"
     return f"area:{safe_prefix}:{digest}"
 
 
@@ -377,6 +381,249 @@ def _fallback_partition_key(rel_path: str) -> tuple[str, str, str]:
 def _sanitize_subarea_slug(raw_slug: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_./-]+", "-", raw_slug.strip("/")).strip("-")
     return cleaned or "root"
+
+
+MAX_AREA_SYMBOLS = 128
+MAX_AREA_NON_CALLABLE_SYMBOLS = 16
+MAX_AREA_GRAPH_DIRECT = 32
+MAX_AREA_GRAPH_GUARDS = 12
+MAX_AREA_CONSTRUCT_ENTITIES = 192
+_MAX_STEMS_PER_SLICE = 4
+_MAX_SLICE_SOURCE_BYTES = 32_768
+
+_EXECUTABLE_CODE_EXTS: frozenset[str] = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp",
+    ".py", ".pyw", ".pyx", ".go", ".rs",
+    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".java", ".kt", ".kts", ".scala", ".groovy",
+    ".cs", ".fs", ".vb",
+    ".php", ".rb", ".pl", ".pm", ".lua", ".swift", ".m", ".mm", ".dart", ".ex", ".exs", ".erl",
+    ".sh", ".bash", ".zsh", ".ksh", ".ps1", ".bat", ".cmd",
+    ".sql", ".graphql", ".gql", ".proto", ".sol",
+})
+
+_IGNORE_OR_FORMAT_DOTFILES: frozenset[str] = frozenset({
+    ".gitignore", ".dockerignore", ".helmignore", ".npmignore", ".eslintignore", ".prettierignore",
+    ".editorconfig", ".gitattributes", ".gitmodules", ".gitkeep", ".clang-format", ".clang-tidy",
+    ".flake8", ".pylintrc", ".prettierrc", ".prettierrc.json", ".prettierrc.yml", ".prettierrc.yaml",
+    ".eslintrc", ".browserslistrc", ".nvmrc", ".python-version", ".ruby-version", ".tool-versions",
+    ".yamllint", ".markdownlint.json", ".markdownlint.yaml", ".markdownlint.yml",
+})
+
+_DEPLOYABLE_OR_BUILD_BASENAMES: frozenset[str] = frozenset({
+    "cmakelists.txt", "makefile", "gnumakefile", "dockerfile", "containerfile", "vagrantfile",
+    "jenkinsfile", "procfile", "gemfile", "rakefile", "justfile", "build", "build.bazel",
+    "workspace", "workspace.bazel", "meson.build", "meson_options.txt", "cargo.toml",
+    "pyproject.toml", "package.json", "composer.json", "pom.xml", "build.gradle",
+    "build.gradle.kts", "settings.gradle", "go.mod", "requirements.txt", "pipfile",
+    "nginx.conf", "caddyfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml",
+    "compose.yaml", "chart.yaml", "values.yaml", "serverless.yml", "serverless.yaml",
+    "app.yaml", "web.config", "appsettings.json", "host.json", "local.settings.json",
+    "vercel.json", "firebase.json",
+})
+
+_DEPLOYABLE_OR_BUILD_EXTS: frozenset[str] = frozenset({
+    ".tf", ".tfvars", ".hcl", ".bicep", ".dockerfile", ".cmake", ".mk", ".gradle",
+    ".csproj", ".sln", ".props", ".targets", ".toml", ".ini", ".conf", ".cfg",
+    ".env", ".properties", ".xml", ".plist", ".yml", ".yaml",
+})
+
+_DOC_OR_STATIC_ASSET_EXTS: frozenset[str] = frozenset({
+    ".md", ".markdown", ".rst", ".adoc", ".asciidoc", ".txt", ".ipynb",
+    ".jsonl", ".ndjson", ".csv", ".tsv", ".pdf", ".png", ".jpg", ".jpeg",
+    ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".lock",
+})
+
+_DOC_PROSE_STEMS: frozenset[str] = frozenset({
+    "license", "copying", "notice", "changelog", "changes", "history",
+    "authors", "contributors", "patents", "readme", "codeowners",
+    "security", "contributing", "code_of_conduct",
+})
+
+_STATIC_DATA_DIR_NAMES: frozenset[str] = frozenset({
+    "postman", "records", "samples", "sample", "examples", "fixtures",
+    "mocks", "docs", "doc", "notebooks", "datasets", "seed", "seeds",
+})
+
+_CALLABLE_SYMBOL_KINDS: frozenset[str] = frozenset({
+    "function", "method", "cxxmethod", "constructor", "functiontemplate",
+    "conversionfunction", "procedure", "closure", "lambda", "handler",
+    "endpoint", "subroutine", "def", "fn", "func",
+})
+
+_DESTRUCTOR_SYMBOL_KINDS: frozenset[str] = frozenset({"destructor"})
+
+_NON_CALLABLE_SYMBOL_KINDS: frozenset[str] = frozenset({
+    "constant", "const", "variable", "var", "global", "field", "member",
+    "property", "parameter", "parmvar", "typedef", "typealias", "type_alias",
+    "type", "struct", "class", "interface", "enum", "enumconstant",
+    "enum_constant", "union", "namespace", "module", "package", "macro",
+    "import", "include",
+})
+
+_CALLABLE_AST_NODE_TYPES: tuple[str, ...] = (
+    "function_definition",
+    "function_declaration",
+    "method_declaration",
+    "method_definition",
+    "constructor_declaration",
+    "function_item",
+    "generator_function_declaration",
+    "local_function_statement",
+)
+
+
+def _is_deployable_or_build_config_path(rel_path: str) -> bool:
+    norm = _normalize_rel_path(rel_path)
+    if norm is None:
+        return False
+    pp = PurePosixPath(norm)
+    name_lower = pp.name.lower()
+    suffix_lower = pp.suffix.lower()
+    if name_lower in _IGNORE_OR_FORMAT_DOTFILES:
+        return False
+    if name_lower in _DEPLOYABLE_OR_BUILD_BASENAMES:
+        return True
+    if (
+        name_lower.startswith(("dockerfile.", "docker-compose.", "compose.", "requirements", "constraints", "appsettings.", "tsconfig."))
+        and suffix_lower in {"", ".yml", ".yaml", ".txt", ".json"}
+    ):
+        return True
+    if suffix_lower in _DEPLOYABLE_OR_BUILD_EXTS:
+        parts_lower = {part.lower() for part in pp.parts[:-1]}
+        if suffix_lower in {".yml", ".yaml"} and parts_lower & {"docs", "doc", "postman", "samples", "examples"}:
+            return False
+        return True
+    return False
+
+
+def _is_non_executable_scaffolding_path(rel_path: str) -> bool:
+    norm = _normalize_rel_path(rel_path)
+    if norm is None:
+        return False
+    pp = PurePosixPath(norm)
+    name_lower = pp.name.lower()
+    suffix_lower = pp.suffix.lower()
+    if suffix_lower in _EXECUTABLE_CODE_EXTS or _is_deployable_or_build_config_path(norm):
+        return False
+    if name_lower in _IGNORE_OR_FORMAT_DOTFILES:
+        return True
+    stem_lower = pp.stem.lower()
+    if (name_lower in _DOC_PROSE_STEMS or stem_lower in _DOC_PROSE_STEMS) and suffix_lower in {"", ".md", ".markdown", ".txt", ".rst", ".adoc"}:
+        return True
+    if suffix_lower in _DOC_OR_STATIC_ASSET_EXTS:
+        return True
+    if suffix_lower == ".json":
+        parts_lower = {part.lower() for part in pp.parts}
+        if parts_lower & _STATIC_DATA_DIR_NAMES or "postman" in name_lower or name_lower.endswith((".schema.json", ".sample.json")):
+            return True
+    return False
+
+
+def _is_zero_code_scaffolding_area(source_paths: Iterable[str]) -> bool:
+    paths = [p for p in (_normalize_rel_path(sp) for sp in source_paths) if p is not None]
+    if not paths:
+        return False
+    for p in paths:
+        suffix = PurePosixPath(p).suffix.lower()
+        if suffix in _EXECUTABLE_CODE_EXTS or _is_deployable_or_build_config_path(p):
+            return False
+        if not (_is_non_executable_scaffolding_path(p) or suffix == ".json"):
+            return False
+    return True
+
+
+def _classify_symbol_tier(name: Any, decl_text: Any, payload: Mapping[str, Any] | None) -> int:
+    raw_kind = ""
+    if isinstance(payload, Mapping):
+        raw_kind = str(payload.get("symbol_kind") or payload.get("kind") or "").strip().lower()
+    sym_name = str(name or "").strip()
+    unqual = sym_name.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    if raw_kind in _NON_CALLABLE_SYMBOL_KINDS:
+        return 3
+    if raw_kind in _DESTRUCTOR_SYMBOL_KINDS or unqual.startswith("~"):
+        return 2
+    if raw_kind in _CALLABLE_SYMBOL_KINDS:
+        return 0
+    decl = str(decl_text or "").strip()
+    if decl.startswith(("typedef ", "using ", "struct ", "class ", "enum ", "union ", "#define ", "const ", "constexpr ", "static const ", "extern const ")) and "(" not in decl:
+        return 3
+    if "(" in decl or decl.startswith(("def ", "async def ", "func ", "fn ", "function ", "pub fn ")):
+        return 0
+    if (unqual.isupper() and len(unqual) >= 3) or unqual.startswith(("g_", "k_", "s_")):
+        return 3
+    return 1
+
+
+def _select_area_symbols_round_robin(
+    symbol_by_file: Mapping[str, Sequence[tuple[int, int, str]]],
+    callable_ast_by_file: Mapping[str, Sequence[tuple[int, str]]],
+    *,
+    max_symbols: int = MAX_AREA_SYMBOLS,
+    max_non_callable: int = MAX_AREA_NON_CALLABLE_SYMBOLS,
+) -> list[str]:
+    selected: list[str] = []
+    seen: set[str] = set()
+    covered_callable_lines: set[tuple[str, int]] = set()
+    all_files = sorted(set(symbol_by_file) | set(callable_ast_by_file))
+    if not all_files:
+        return selected
+
+    def _rr(buckets_by_file: Mapping[str, list[str]], cap: int) -> None:
+        idx = 0
+        while len(selected) < cap:
+            progressed = False
+            for fkey in all_files:
+                flist = buckets_by_file.get(fkey, ())
+                if idx < len(flist):
+                    progressed = True
+                    cand = flist[idx]
+                    if cand not in seen:
+                        seen.add(cand)
+                        selected.append(cand)
+                        if len(selected) >= cap:
+                            return
+            if not progressed:
+                break
+            idx += 1
+
+    callable_by_file: dict[str, list[str]] = {}
+    destructor_by_file: dict[str, list[str]] = {}
+    non_callable_by_file: dict[str, list[str]] = {}
+    for fkey in all_files:
+        rows = sorted(symbol_by_file.get(fkey, ()), key=lambda item: (item[1], item[0], item[2]))
+        c_list, d_list, n_list = [], [], []
+        for tier, start_line, sid in rows:
+            if tier <= 1:
+                c_list.append(sid)
+                if start_line > 0:
+                    covered_callable_lines.add((fkey, start_line))
+            elif tier == 2:
+                d_list.append(sid)
+                if start_line > 0:
+                    covered_callable_lines.add((fkey, start_line))
+            else:
+                n_list.append(sid)
+        callable_by_file[fkey] = c_list
+        destructor_by_file[fkey] = d_list
+        non_callable_by_file[fkey] = n_list
+
+    _rr(callable_by_file, max_symbols)
+    if len(selected) < max_symbols:
+        _rr(destructor_by_file, max_symbols)
+    if len(selected) < max_symbols and callable_ast_by_file:
+        ast_by_file = {
+            fkey: [
+                aid
+                for s_line, aid in sorted(callable_ast_by_file.get(fkey, ()), key=lambda item: (item[0], item[1]))
+                if (fkey, s_line) not in covered_callable_lines
+            ]
+            for fkey in all_files
+        }
+        _rr(ast_by_file, max_symbols)
+    if len(selected) < max_symbols and max_non_callable > 0:
+        _rr(non_callable_by_file, min(max_symbols, len(selected) + max_non_callable))
+    return selected
 
 
 def is_dissection_admissible_shard(raw: Mapping[str, Any]) -> bool:
@@ -1055,6 +1302,7 @@ def _assemble_dissection_board_impl(
 
     # 2. Discover source files & partition root-scoped or ungrouped first-party source files.
     file_id_by_path: dict[str, str] = {}
+    file_bytes_by_path: dict[str, int] = {}
     non_first_party_paths: set[str] = set()
     area_ids_by_path: dict[str, tuple[str, ...]] = {}
     file_dispositions_by_comp: dict[str, set[str]] = defaultdict(set)
@@ -1065,7 +1313,7 @@ def _assemble_dissection_board_impl(
         with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
             rows = db.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, "
-                "l.path, l.target_snapshot, l.file_sha256 "
+                "l.path, l.target_snapshot, l.file_sha256, l.end_byte "
                 "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                 "WHERE e.kind = 'source_file' ORDER BY e.identity"
             ).fetchall()
@@ -1108,6 +1356,12 @@ def _assemble_dissection_board_impl(
                 continue
 
             file_id_by_path[norm_path] = logical_id
+            raw_eb = row["end_byte"]
+            file_bytes_by_path[norm_path] = (
+                int(raw_eb)
+                if isinstance(raw_eb, int) and raw_eb > 0
+                else (int(payload["size_bytes"]) if isinstance(payload.get("size_bytes"), int) and int(payload["size_bytes"]) > 0 else 0)
+            )
             disp = _file_disposition(norm_path, payload, dispositions)
             decision = resolve_ownership(norm_path, catalog_components)
 
@@ -1325,12 +1579,31 @@ def _assemble_dissection_board_impl(
             areas[cid].ownership = sorted(disps)[0]
             non_fp_comp_ids.add(cid)
 
-    # Sub-partition large multi-file first-party areas (>5 files) into cohesive stem-grouped module slices
-    # so reviewers inspect 100% of functions in each slice via read_excerpt rather than skimming 1 of 20 files.
-    _CODE_EXTS = frozenset({
-        ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
-        ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".go", ".rs", ".java", ".kt", ".cs", ".php", ".rb", ".sh",
-    })
+    scaffolding_cids = [
+        cid for cid, acc in sorted(areas.items())
+        if acc.ownership == FIRST_PARTY and _is_zero_code_scaffolding_area(acc.source_paths)
+    ]
+    if scaffolding_cids:
+        scaffolding_set = set(scaffolding_cids)
+        for parent_root_cid, sub_tuple in list(root_subareas_by_comp.items()):
+            kept_subs = tuple(sc for sc in sub_tuple if sc not in scaffolding_set)
+            if kept_subs:
+                if any(sc in scaffolding_set for sc in sub_tuple) and parent_root_cid in comp_meta_by_id:
+                    areas[kept_subs[0]].entity_ids.update(comp_meta_by_id[parent_root_cid]["logical_ids"])
+                root_subareas_by_comp[parent_root_cid] = kept_subs
+            else:
+                root_subareas_by_comp.pop(parent_root_cid, None)
+        for drop_cid in scaffolding_cids:
+            dropped_acc = areas.pop(drop_cid, None)
+            if dropped_acc is not None:
+                for sp in dropped_acc.source_paths:
+                    rem_cids = tuple(c for c in area_ids_by_path.get(sp, ()) if c != drop_cid)
+                    if rem_cids:
+                        area_ids_by_path[sp] = rem_cids
+                    else:
+                        area_ids_by_path.pop(sp, None)
+
+    _CODE_EXTS = _EXECUTABLE_CODE_EXTS
     split_children_by_parent: dict[str, tuple[str, ...]] = {}
     for orig_cid in sorted(list(areas.keys())):
         acc = areas[orig_cid]
@@ -1346,17 +1619,15 @@ def _assemble_dissection_board_impl(
             if pp.suffix.lower() in _CODE_EXTS:
                 stem_key = (pp.parent / pp.stem).as_posix()
                 code_stems_map[stem_key].append(sp)
-            else:
+            elif not _is_non_executable_scaffolding_path(sp):
                 cfg_files.append(sp)
         ordered_code_stems = sorted(code_stems_map.items(), key=lambda kv: kv[0])
         if len(ordered_code_stems) <= 1:
             continue
-        # Merge header-only tiny companion stems (single .h/.hh without paired .c/.cpp and <60 lines not checked here,
-        # only pure single-.h stems in multi-file dirs like cache.h) into the adjacent stem so every slice has code.
         merged_stems: list[tuple[str, list[str]]] = []
         pending_headers: list[str] = []
         for sk, sp_list in ordered_code_stems:
-            if len(sp_list) == 1 and PurePosixPath(sp_list[0]).suffix.lower() == ".h" and len(ordered_code_stems) > 3:
+            if len(sp_list) == 1 and PurePosixPath(sp_list[0]).suffix.lower() in {".h", ".hh", ".hpp", ".hxx"} and len(ordered_code_stems) > 2:
                 pending_headers.extend(sp_list)
                 continue
             if pending_headers:
@@ -1371,9 +1642,26 @@ def _assemble_dissection_board_impl(
                 merged_stems.append(("headers", sorted(pending_headers)))
         if len(merged_stems) <= 1:
             continue
+
+        stem_chunks: list[list[tuple[str, list[str]]]] = []
+        cur_chunk: list[tuple[str, list[str]]] = []
+        cur_bytes = 0
+        for sk, sp_list in merged_stems:
+            st_bytes = sum(file_bytes_by_path.get(p, 0) for p in sp_list)
+            if cur_chunk and (len(cur_chunk) >= _MAX_STEMS_PER_SLICE or (cur_bytes + st_bytes > _MAX_SLICE_SOURCE_BYTES)):
+                stem_chunks.append(cur_chunk)
+                cur_chunk = [(sk, sp_list)]
+                cur_bytes = st_bytes
+            else:
+                cur_chunk.append((sk, sp_list))
+                cur_bytes += st_bytes
+        if cur_chunk:
+            stem_chunks.append(cur_chunk)
+        if len(stem_chunks) <= 1:
+            continue
         if cfg_files:
-            first_sk, first_list = merged_stems[0]
-            merged_stems[0] = (first_sk, sorted([*cfg_files, *first_list]))
+            first_sk, first_list = stem_chunks[0][0]
+            stem_chunks[0][0] = (first_sk, sorted([*cfg_files, *first_list]))
 
         del areas[orig_cid]
         child_cids: list[str] = []
@@ -1381,8 +1669,7 @@ def _assemble_dissection_board_impl(
             eid for eid in acc.entity_ids
             if eid not in {file_id_by_path.get(p) for p in acc.source_paths}
         }
-        for chunk_idx, stem_pair in enumerate(merged_stems):
-            chunk = [stem_pair]
+        for chunk_idx, chunk in enumerate(stem_chunks):
             mod_num = chunk_idx + 1
             sub_cid = f"{orig_cid}:m{mod_num:02d}"
             stem_labels = [PurePosixPath(sk).name.replace("__build_cfg__", "build") for sk, _ in chunk]
@@ -1468,6 +1755,10 @@ def _assemble_dissection_board_impl(
     area_graph_direct: dict[str, list[str]] = defaultdict(list)
     area_graph_guards: dict[str, list[str]] = defaultdict(list)
     area_symbols: dict[str, list[str]] = defaultdict(list)
+    area_symbol_candidates: dict[str, dict[str, list[tuple[int, int, str]]]] = defaultdict(lambda: defaultdict(list))
+    area_seen_symbols: dict[str, set[str]] = defaultdict(set)
+    area_callable_ast: dict[str, dict[str, list[tuple[int, str]]]] = defaultdict(lambda: defaultdict(list))
+    area_seen_ast: dict[str, set[str]] = defaultdict(set)
     area_build_facts: dict[str, list[str]] = defaultdict(list)
 
     for shard in admitted_shards:
@@ -1496,9 +1787,9 @@ def _assemble_dissection_board_impl(
 
             if name == "graph" and entity_total > 0:
                 g_rows = db.execute(
-                    "SELECT e.identity, e.kind, e.payload_json, l.path "
+                    "SELECT e.identity, e.kind, e.name, e.text, e.payload_json, l.path, l.start_line "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 5000"
+                    "WHERE e.kind != 'tool_observation' ORDER BY l.path, l.start_line, e.identity LIMIT 20000"
                 ).fetchall()
                 for grow in g_rows:
                     gid = _safe_logical_id(grow["identity"])
@@ -1525,11 +1816,22 @@ def _assemble_dissection_board_impl(
                         areas[cid].local_sources.add("code_graph")
                         if is_direct_graph:
                             if gkind in {"dataflow_path", "entry_point", "sink_site", "range_fact"}:
-                                if len(area_graph_direct[cid]) < 10 and gid not in area_graph_direct[cid]:
+                                if len(area_graph_direct[cid]) < MAX_AREA_GRAPH_DIRECT and gid not in area_graph_direct[cid]:
                                     area_graph_direct[cid].append(gid)
                             elif gkind == "guard_fact":
-                                if len(area_graph_guards[cid]) < 6 and gid not in area_graph_guards[cid]:
+                                if len(area_graph_guards[cid]) < MAX_AREA_GRAPH_GUARDS and gid not in area_graph_guards[cid]:
                                     area_graph_guards[cid].append(gid)
+                        if gkind == "symbol" and gid not in area_seen_symbols[cid]:
+                            area_seen_symbols[cid].add(gid)
+                            gtier = _classify_symbol_tier(grow["name"], grow["text"], gpayload)
+                            gnorm_p = _normalize_rel_path(grow["path"]) or ""
+                            gs_line = int(grow["start_line"]) if isinstance(grow["start_line"], int) else 0
+                            area_symbol_candidates[cid][gnorm_p].append((gtier, gs_line, gid))
+                        elif gkind == "ast_node" and str(grow["name"] or "") in _CALLABLE_AST_NODE_TYPES and gid not in area_seen_ast[cid]:
+                            area_seen_ast[cid].add(gid)
+                            gnorm_p = _normalize_rel_path(grow["path"]) or ""
+                            gs_line = int(grow["start_line"]) if isinstance(grow["start_line"], int) else 0
+                            area_callable_ast[cid][gnorm_p].append((gs_line, gid))
 
             elif name == "binary" and "binary_decompilation" in shard_families:
                 b_rows = db.execute(
@@ -1624,31 +1926,58 @@ def _assemble_dissection_board_impl(
                                 if peer != cid:
                                     areas[cid].shared_boundaries.add(f"dfd:{peer}")
 
-            elif name == "analysis" and str(producer.get("job") or "") in {"job_target_catalog", "job_code_graph_index"}:
+            elif name == "analysis":
                 if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
                     ac_rows = db.execute(
                         "SELECT e.identity, e.kind, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 2000"
+                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 10000"
                     ).fetchall()
                     for acrow in ac_rows:
                         acid = _safe_logical_id(acrow["identity"])
                         if acid is None:
                             continue
                         for cid in _resolve_target_components(None, acrow["path"]):
-                            if len(area_graph_direct[cid]) < 10 and acid not in area_graph_direct[cid]:
+                            if len(area_graph_direct[cid]) < MAX_AREA_GRAPH_DIRECT and acid not in area_graph_direct[cid]:
                                 area_graph_direct[cid].append(acid)
                 if int(kind_counts.get("symbol", 0)) > 0:
                     s_rows = db.execute(
-                        "SELECT e.identity, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 4000"
+                        "SELECT e.identity, e.name, e.text, e.payload_json, l.path, l.start_line "
+                        "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 50000"
                     ).fetchall()
                     for srow in s_rows:
                         sid = _safe_logical_id(srow["identity"])
                         if sid is None:
                             continue
-                        for cid in _resolve_target_components(None, srow["path"]):
-                            if len(area_symbols[cid]) < 10 and sid not in area_symbols[cid]:
-                                area_symbols[cid].append(sid)
+                        try:
+                            spayload = json.loads(srow["payload_json"]) if srow["payload_json"] else {}
+                        except (TypeError, ValueError):
+                            spayload = {}
+                        tier = _classify_symbol_tier(srow["name"], srow["text"], spayload if isinstance(spayload, Mapping) else None)
+                        norm_sp = _normalize_rel_path(srow["path"]) or ""
+                        s_line = int(srow["start_line"]) if isinstance(srow["start_line"], int) else 0
+                        comp_hint = spayload.get("component_id") if isinstance(spayload, Mapping) else None
+                        for cid in _resolve_target_components(comp_hint, srow["path"]):
+                            if sid not in area_seen_symbols[cid]:
+                                area_seen_symbols[cid].add(sid)
+                                area_symbol_candidates[cid][norm_sp].append((tier, s_line, sid))
+                if int(kind_counts.get("ast_node", 0)) > 0:
+                    ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
+                    ast_rows = db.execute(
+                        f"SELECT e.identity, l.path, l.start_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY l.path, l.start_line, e.identity LIMIT 25000",
+                        _CALLABLE_AST_NODE_TYPES,
+                    ).fetchall()
+                    for ast_row in ast_rows:
+                        aid = _safe_logical_id(ast_row["identity"])
+                        if aid is None:
+                            continue
+                        norm_ap = _normalize_rel_path(ast_row["path"]) or ""
+                        a_line = int(ast_row["start_line"]) if isinstance(ast_row["start_line"], int) else 0
+                        for cid in _resolve_target_components(None, ast_row["path"]):
+                            if aid not in area_seen_ast[cid]:
+                                area_seen_ast[cid].add(aid)
+                                area_callable_ast[cid][norm_ap].append((a_line, aid))
 
             elif name in {"build", "build_security"} and "build_receipts" in shard_families:
                 bf_rows = db.execute(
@@ -1671,6 +2000,12 @@ def _assemble_dissection_board_impl(
                     for cid in targets:
                         if len(area_build_facts[cid]) < 2 and bfid not in area_build_facts[cid]:
                             area_build_facts[cid].append(bfid)
+
+    for cid in sorted(set(area_symbol_candidates) | set(area_callable_ast)):
+        area_symbols[cid] = _select_area_symbols_round_robin(
+            area_symbol_candidates.get(cid, {}),
+            area_callable_ast.get(cid, {}),
+        )
 
     # 4. Read ``tags`` shards for SAST-blind behavior tags, tag cloud, PII metadata, and SAST-only nominations.
     tag_cloud_counts: Counter[str] = Counter()
@@ -1892,9 +2227,9 @@ def _assemble_dissection_board_impl(
             )
         )
         prioritized_constructs: list[str] = []
-        for bucket in (area_graph_direct.get(cid, ()), area_symbols.get(cid, ()), area_graph_guards.get(cid, ()), area_build_facts.get(cid, ())):
+        for bucket in (area_symbols.get(cid, ()), area_graph_direct.get(cid, ()), area_graph_guards.get(cid, ()), area_build_facts.get(cid, ())):
             for cand_id in bucket:
-                if len(acc.entity_ids) + len(prioritized_constructs) >= 72:
+                if len(acc.entity_ids) + len(prioritized_constructs) >= MAX_AREA_CONSTRUCT_ENTITIES:
                     break
                 if _safe_logical_id(cand_id) is not None and cand_id not in acc.entity_ids and cand_id not in prioritized_constructs:
                     prioritized_constructs.append(cand_id)
