@@ -1,11 +1,19 @@
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Mapping
+from collections import Counter, deque
+from collections.abc import Mapping, Sequence
+from concurrent.futures import FIRST_EXCEPTION, wait
+import copy
+from dataclasses import dataclass, field
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any
+from uuid import uuid4
 
 from appsec_review.config.owasp import AssessmentMode, parse_resolved_settings as parse_settings
 from appsec_review.applicability import resolved_configuration_identity
@@ -17,6 +25,7 @@ from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.storage.atomic import timed_fsync
 from appsec_review.owasp_workbench import (
     assess_batch, build_applicability, build_finding_packages, classify_components,
     control_records, deterministic_join, fingerprint_inputs, load_catalogs,
@@ -74,7 +83,13 @@ from appsec_review.jobs.artifacts import (
 )
 import sqlite3
 from appsec_review.owasp_workbench.assessment import prepare_guidance, run_batch
-from appsec_review.owasp_workbench.engine import UNRESOLVED_OUTCOMES
+from appsec_review.owasp_workbench.engine import (
+    DEFAULT_MAX_WORKERS,
+    UNRESOLVED_OUTCOMES,
+    batch_requires_independent_review,
+    review_batches,
+)
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
@@ -480,7 +495,109 @@ def _status(gapped: bool) -> ProducerStatus:
     return ProducerStatus.COMPLETED_WITH_GAPS if gapped else ProducerStatus.SUCCEEDED
 
 
-def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Job:
+_VALIDATION_BATCH_SPOOL_SCHEMA = "appsec-review/owasp-validation-batch-spool/1"
+_VALIDATION_STAMP_SCHEMA = "appsec-review/owasp-validation-spool-stamp/1"
+
+
+@dataclass
+class _ValidationCoordState:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    done: threading.Event = field(default_factory=threading.Event)
+    started: bool = False
+    results: tuple[dict[str, Any], ...] | None = None
+    error: BaseException | None = None
+
+
+def _clone_resolver(resolver: Any) -> Any:
+    if resolver is None or not hasattr(resolver, "__dict__") or not hasattr(resolver, "metrics"):
+        return resolver
+    cloned = copy.copy(resolver)
+    cloned.metrics = {key: 0 for key in resolver.metrics}
+    if hasattr(resolver, "_subject_cache"):
+        cloned._subject_cache = dict(resolver._subject_cache)
+    if hasattr(resolver, "_entity_cache"):
+        cloned._entity_cache = dict(resolver._entity_cache)
+    return cloned
+
+
+def _close_resolver_thread_pool(resolver: Any) -> None:
+    core = getattr(resolver, "core", None)
+    close_thread = getattr(core, "_close_current_thread_pool", None)
+    if callable(close_thread):
+        close_thread()
+
+
+def _warm_resolver(resolver: Any) -> None:
+    core = getattr(resolver, "core", None)
+    warm = getattr(core, "warm_shard_digests", None)
+    if callable(warm):
+        warm()
+
+
+def _close_resolver_core(resolver: Any) -> None:
+    core = getattr(resolver, "core", None)
+    close = getattr(core, "close", None)
+    if callable(close):
+        close()
+
+
+def _atomic_spool_json(path: Path, document: Mapping[str, Any]) -> None:
+    payload = canonical_json(document)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f"{path.name}.tmp-{uuid4().hex}.json"
+    try:
+        with tmp_path.open("wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            timed_fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _read_spool_record(
+    path: Path, *, key_sha: str, pos: int, batch_id: str,
+) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(doc, Mapping)
+        or doc.get("schema") != _VALIDATION_BATCH_SPOOL_SCHEMA
+        or doc.get("key_sha256") != key_sha
+        or doc.get("position") != pos
+        or doc.get("batch_id") != batch_id
+        or not isinstance(doc.get("launched"), bool)
+        or not isinstance(doc.get("result"), Mapping)
+    ):
+        return None
+    return dict(doc)
+
+
+def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
+              max_workers: int = DEFAULT_MAX_WORKERS) -> Job:
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
+    validation_state_lock = threading.Lock()
+    validation_states: dict[str, _ValidationCoordState] = {}
     def transport():
         from appsec_review.inference import infer as default_infer
         return infer or default_infer
@@ -582,41 +699,294 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
             typed = parse_settings(settings)
             work = unit.output("batching.partition_work")["work"]
             packages_by_batch = unit.output("batching.build_packages")["packages"]
+            batches = list(work["batches"])
             index = CELLS.index(cell_id)
-            assigned = [batch for position, batch in enumerate(work["batches"])
-                        if position % len(CELLS) == index]
-            ready_batches = [batch for batch in work["batches"]
+            assigned_positions = [pos for pos in range(len(batches)) if pos % len(CELLS) == index]
+            assigned = [batches[pos] for pos in assigned_positions]
+            if not batches:
+                return {"cell": cell_id, "batch_results": [], "assigned_batch_count": 0,
+                        "gaps": [], "failed_batch_count": 0, "terminal_status": _status(False)}
+            ready_positions = {
+                pos for pos, batch in enumerate(batches)
                 if typed.mode is AssessmentMode.QUALIFICATION or any(
                     obligation.get("supported") for package in packages_by_batch[batch["batch_id"]]
-                    for obligation in package["proof_obligations"])]
+                    for obligation in package["proof_obligations"])
+            }
+            ready_batches = [batches[pos] for pos in range(len(batches)) if pos in ready_positions]
             admitted = {batch["batch_id"] for batch in ready_batches[:typed.max_batches]}
-            resolver = None
-            results = []
-            log = PipelineLog(unit.job.run_root)
-            for batch in assigned:
-                ready = batch in ready_batches
-                launched = ready and batch["batch_id"] in admitted and fail_cell != cell_id
-                if launched and typed.mode is AssessmentMode.ASSESSMENT and resolver is None:
-                    resolver = _resolver(unit)
-                log.write("OWASP_WORKER_STARTED" if launched else "OWASP_WORKER_NOT_DISPATCHED", run_id=unit.job.run_id,
-                    job_id="job_owasp_control_assessment", attempt_id=unit.job.attempt_id,
-                    step_id="validation", task_id=cell_id, details={"batch_id": batch["batch_id"],
-                    "model": dict(unit.job.config.settings["model"]), "cell": cell_id})
-                result = assess_batch(batch, packages_by_batch[batch["batch_id"]],
-                    fail=fail_cell == cell_id or ready and batch["batch_id"] not in admitted,
-                    assessment_mode=typed.mode.value,
-                    worker=(lambda request: run_batch(repository_root=unit.job.repository_root,
-                        run_root=unit.job.run_root, batch=request["batch"], packages=request["packages"],
-                        settings=typed, worker_profile=settings["model"],
-                        reviewer_profile=settings["models"][typed.reviewer_profile],
-                        resolver=resolver, infer=transport(), independent=False,
-                        attempt_id=unit.job.attempt_id, unit_id=unit.unit_id))
-                    if typed.mode is AssessmentMode.ASSESSMENT else None)
-                if ready and batch["batch_id"] not in admitted:
+
+            def _is_launched(pos: int) -> bool:
+                return (pos in ready_positions and batches[pos]["batch_id"] in admitted
+                        and fail_cell != CELLS[pos % len(CELLS)])
+
+            def _evaluate_position(pos: int, base_resolver: Any, *, key_sha: str = "") -> dict[str, Any]:
+                batch = batches[pos]
+                canonical_cell = CELLS[pos % len(CELLS)]
+                ready = pos in ready_positions
+                is_admitted = batch["batch_id"] in admitted
+                cell_failed = fail_cell == canonical_cell
+                launched = ready and is_admitted and not cell_failed
+                batch_resolver = (_clone_resolver(base_resolver)
+                                  if (launched and typed.mode is AssessmentMode.ASSESSMENT) else None)
+                try:
+                    result = assess_batch(
+                        batch, packages_by_batch[batch["batch_id"]],
+                        fail=cell_failed or (ready and not is_admitted),
+                        assessment_mode=typed.mode.value,
+                        worker=(lambda request, _res=batch_resolver, _uid=f"validation.{canonical_cell}": run_batch(
+                            repository_root=unit.job.repository_root, run_root=unit.job.run_root,
+                            batch=request["batch"], packages=request["packages"], settings=typed,
+                            worker_profile=settings["model"],
+                            reviewer_profile=settings["models"][typed.reviewer_profile],
+                            resolver=_res, infer=transport(), independent=False,
+                            attempt_id=unit.job.attempt_id, unit_id=_uid))
+                        if typed.mode is AssessmentMode.ASSESSMENT else None)
+                finally:
+                    _close_resolver_thread_pool(batch_resolver)
+                if ready and not is_admitted:
                     result["terminal_state"] = "not_dispatched"
                     for row in result["results"]:
                         row["gaps"] = ["batch not launched: max_batches cap; row remains accounted and unresolved"]
                         row["execution_completion"] = "not_dispatched"
+                return {"schema": _VALIDATION_BATCH_SPOOL_SCHEMA, "key_sha256": key_sha,
+                        "position": pos, "batch_id": batch["batch_id"], "launched": launched, "result": result}
+
+            def _try_claim_multiprocess(claim_path: Path) -> bool:
+                claim_path.parent.mkdir(parents=True, exist_ok=True)
+                for _ in range(2):
+                    try:
+                        fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    except FileExistsError:
+                        try:
+                            owner_pid = int(claim_path.read_text(encoding="ascii").strip() or "0")
+                        except (OSError, ValueError):
+                            owner_pid = 0
+                        if owner_pid > 0 and _pid_alive(owner_pid):
+                            return False
+                        claim_path.unlink(missing_ok=True)
+                        continue
+                    try:
+                        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+                    finally:
+                        os.close(fd)
+                    return True
+                return False
+
+            def _execute_work_stealing(
+                positions: Sequence[int], *, worker_limit: int, batches_dir: Path | None = None,
+                claims_dir: Path | None = None, key_sha: str = "", multiprocess: bool = False,
+            ) -> dict[int, dict[str, Any]]:
+                launched_count = sum(1 for pos in positions if _is_launched(pos))
+                base_resolver = None
+                if launched_count > 0 and typed.mode is AssessmentMode.ASSESSMENT:
+                    base_resolver = _resolver(unit)
+                    _warm_resolver(base_resolver)
+                try:
+                    outcomes: dict[int, dict[str, Any]] = {}
+                    remaining_positions: list[int] = []
+                    for pos in positions:
+                        if batches_dir is not None:
+                            cached_doc = _read_spool_record(
+                                batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha,
+                                pos=pos, batch_id=batches[pos]["batch_id"])
+                            if cached_doc is not None:
+                                outcomes[pos] = cached_doc
+                                continue
+                        remaining_positions.append(pos)
+                    if not remaining_positions:
+                        return outcomes
+                    worker_count = min(len(remaining_positions), max(1, worker_limit))
+                    use_pool = (typed.mode is AssessmentMode.ASSESSMENT
+                                and sum(1 for pos in remaining_positions if _is_launched(pos)) > 1
+                                and worker_count > 1)
+
+                    def _process_one(pos: int) -> dict[str, Any] | None:
+                        if batches_dir is not None:
+                            existing = _read_spool_record(
+                                batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha,
+                                pos=pos, batch_id=batches[pos]["batch_id"])
+                            if existing is not None:
+                                return existing
+                        claim_path = (claims_dir / f"batch_{pos:06d}.claim"
+                                      if (multiprocess and claims_dir is not None) else None)
+                        if claim_path is not None and not _try_claim_multiprocess(claim_path):
+                            return None
+                        try:
+                            record = _evaluate_position(pos, base_resolver, key_sha=key_sha)
+                            if batches_dir is not None:
+                                _atomic_spool_json(batches_dir / f"batch_{pos:06d}.json", record)
+                            return record
+                        finally:
+                            if claim_path is not None:
+                                claim_path.unlink(missing_ok=True)
+
+                    if not use_pool:
+                        for pos in remaining_positions:
+                            rec = _process_one(pos)
+                            if rec is not None:
+                                outcomes[pos] = rec
+                    else:
+                        queue: deque[int] = deque(remaining_positions)
+                        queue_lock = threading.Lock()
+
+                        def _worker_loop() -> dict[int, dict[str, Any]]:
+                            local: dict[int, dict[str, Any]] = {}
+                            while True:
+                                with queue_lock:
+                                    if not queue:
+                                        return local
+                                    pos = queue.popleft()
+                                rec = _process_one(pos)
+                                if rec is not None:
+                                    local[pos] = rec
+
+                        with PublicationThreadPoolExecutor(
+                            max_workers=worker_count, thread_name_prefix="owasp-validation"
+                        ) as pool:
+                            futures = [pool.submit(_worker_loop) for _ in range(worker_count)]
+                            pending = set(futures)
+                            first_exc: BaseException | None = None
+                            while pending:
+                                done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                                for fut in done:
+                                    exc = fut.exception()
+                                    if exc is not None and first_exc is None:
+                                        first_exc = exc
+                                if first_exc is not None:
+                                    with queue_lock:
+                                        queue.clear()
+                                    for fut in pending:
+                                        fut.cancel()
+                                    break
+                            if first_exc is not None:
+                                raise first_exc
+                            for fut in futures:
+                                outcomes.update(fut.result())
+
+                    if multiprocess and batches_dir is not None and claims_dir is not None:
+                        for pos in assigned_positions:
+                            while pos not in outcomes:
+                                loaded_doc = _read_spool_record(
+                                    batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha,
+                                    pos=pos, batch_id=batches[pos]["batch_id"])
+                                if loaded_doc is not None:
+                                    outcomes[pos] = loaded_doc
+                                    break
+                                rec = _process_one(pos)
+                                if rec is not None:
+                                    outcomes[pos] = rec
+                                    break
+                                time.sleep(0.02)
+                    return outcomes
+                finally:
+                    if base_resolver is not None:
+                        _close_resolver_core(base_resolver)
+
+            attempt_root = getattr(unit.job, "attempt_root", None)
+            if attempt_root is None:
+                local_outcomes = _execute_work_stealing(assigned_positions, worker_limit=max_workers)
+                cell_records = [local_outcomes[pos] for pos in assigned_positions]
+            else:
+                orchestration = getattr(unit.job, "orchestration", None) or {}
+                is_multiprocess = orchestration.get("system") == "dagster"
+                key_sha = hashlib.sha256(canonical_json({
+                    "attempt_root": str(Path(attempt_root).resolve()), "fail_cell": fail_cell,
+                    "settings": dict(settings),
+                    "batches": [{"batch_id": item.get("batch_id"), "fingerprint": item.get("fingerprint")}
+                                for item in batches],
+                })).hexdigest()
+                spool_dir = Path(attempt_root) / "metadata" / "validation-spool" / key_sha[:24]
+                batches_dir = spool_dir / "batches"
+                claims_dir = spool_dir / "claims"
+                stamp_path = spool_dir / "stamp.json"
+                ordered_positions = [*assigned_positions,
+                                     *(pos for pos in range(len(batches)) if pos % len(CELLS) != index)]
+                if is_multiprocess:
+                    step_workers = 1
+                    if hasattr(unit.job.config, "step"):
+                        try:
+                            step_workers = max(1, min(len(CELLS), int(unit.job.config.step("validation").workers)))
+                        except (KeyError, TypeError, ValueError):
+                            step_workers = 1
+                    mp_outcomes = _execute_work_stealing(
+                        ordered_positions, worker_limit=max(1, math.ceil(max_workers / step_workers)),
+                        batches_dir=batches_dir, claims_dir=claims_dir, key_sha=key_sha, multiprocess=True)
+                    cell_records = [mp_outcomes[pos] for pos in assigned_positions]
+                else:
+                    with validation_state_lock:
+                        state = validation_states.get(key_sha)
+                        if state is None:
+                            state = _ValidationCoordState()
+                            validation_states[key_sha] = state
+                    with state.lock:
+                        if state.results is not None:
+                            all_records, leader = state.results, False
+                        elif state.started:
+                            all_records, leader = None, False
+                        else:
+                            state.started = True
+                            all_records, leader = None, True
+                    if all_records is None and not leader:
+                        state.done.wait()
+                        with state.lock:
+                            if state.error is not None:
+                                raise state.error
+                            assert state.results is not None
+                            all_records = state.results
+                    elif leader:
+                        try:
+                            reused_records: list[dict[str, Any]] | None = None
+                            if stamp_path.is_file():
+                                try:
+                                    stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+                                except (OSError, ValueError):
+                                    stamp = {}
+                                raw_records = stamp.get("records") if isinstance(stamp, Mapping) else None
+                                if (isinstance(stamp, Mapping)
+                                        and stamp.get("schema") == _VALIDATION_STAMP_SCHEMA
+                                        and stamp.get("key_sha256") == key_sha
+                                        and stamp.get("batch_count") == len(batches)
+                                        and isinstance(raw_records, list)
+                                        and len(raw_records) == len(batches)):
+                                    reused_records = [dict(item) for item in raw_records]
+                            if reused_records is not None:
+                                all_records = tuple(reused_records)
+                            else:
+                                sp_outcomes = _execute_work_stealing(
+                                    ordered_positions, worker_limit=max_workers,
+                                    batches_dir=None, key_sha=key_sha, multiprocess=False)
+                                all_records = tuple(sp_outcomes[pos] for pos in range(len(batches)))
+                                _atomic_spool_json(stamp_path, {
+                                    "schema": _VALIDATION_STAMP_SCHEMA, "key_sha256": key_sha,
+                                    "batch_count": len(batches), "records": list(all_records)})
+                            with state.lock:
+                                state.results = all_records
+                            with validation_state_lock:
+                                if len(validation_states) > 8:
+                                    for old_key in list(validation_states):
+                                        if old_key != key_sha and validation_states[old_key].done.is_set():
+                                            validation_states.pop(old_key, None)
+                                            break
+                            state.done.set()
+                        except BaseException as exc:
+                            with state.lock:
+                                state.error = exc
+                            with validation_state_lock:
+                                validation_states.pop(key_sha, None)
+                            state.done.set()
+                            raise
+                    assert all_records is not None
+                    cell_records = [all_records[pos] for pos in assigned_positions]
+
+            results = []
+            log = PipelineLog(unit.job.run_root)
+            for batch, record in zip(assigned, cell_records, strict=True):
+                launched = bool(record["launched"])
+                result = copy.deepcopy(record["result"])
+                log.write("OWASP_WORKER_STARTED" if launched else "OWASP_WORKER_NOT_DISPATCHED", run_id=unit.job.run_id,
+                    job_id="job_owasp_control_assessment", attempt_id=unit.job.attempt_id,
+                    step_id="validation", task_id=cell_id, details={"batch_id": batch["batch_id"],
+                    "model": dict(unit.job.config.settings["model"]), "cell": cell_id})
                 results.append(result)
                 log.write(
                     "OWASP_WORKER_COMPLETED",
@@ -640,34 +1010,54 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None) -> Jo
         settings = unit.job.config.settings
         typed = parse_settings(settings)
         batches = [batch for cell in CELLS for batch in unit.output(f"validation.{cell}")["batch_results"]]
-        reviewed_batches = []
-        resolver = None
+        if typed.mode is AssessmentMode.ASSESSMENT:
+            batches_by_id = {
+                item["batch_id"]: item
+                for item in unit.output("batching.partition_work")["work"]["batches"]
+            }
+            packages_by_batch = unit.output("batching.build_packages")["packages"]
+            needs_review = any(batch_requires_independent_review(batch) for batch in batches)
+            base_resolver = _resolver(unit) if needs_review else None
+            if base_resolver is not None:
+                _warm_resolver(base_resolver)
+            try:
+                def review(batch: Mapping[str, Any]) -> Mapping[str, Any]:
+                    if not batch_requires_independent_review(batch):
+                        return dict(batch)
+                    bid = batch["batch_id"]
+                    batch_resolver = _clone_resolver(base_resolver)
+                    try:
+                        return run_batch(
+                            repository_root=unit.job.repository_root,
+                            run_root=unit.job.run_root,
+                            batch=batches_by_id[bid],
+                            packages=packages_by_batch[bid],
+                            settings=typed,
+                            worker_profile=settings["model"],
+                            reviewer_profile=settings["models"][typed.reviewer_profile],
+                            resolver=batch_resolver,
+                            infer=transport(),
+                            worker_result=batch["worker"],
+                            validation_retrieval=batch["metrics"].get("retrieval"),
+                            attempt_id=unit.job.attempt_id,
+                            unit_id=unit.unit_id,
+                        )
+                    finally:
+                        _close_resolver_thread_pool(batch_resolver)
 
-        def review(batch):
-            nonlocal resolver
-            if (
-                "worker" not in batch
-                or batch["worker"]["status"] == "not_dispatched"
-                or batch["worker"].get("proposal") is None
-            ):
-                reviewed_batches.append(batch)
-                return batch
-            if resolver is None:
-                resolver = _resolver(unit)
-            bid = batch["batch_id"]
-            original = next(item for item in unit.output("batching.partition_work")["work"]["batches"]
-                            if item["batch_id"] == bid)
-            value = run_batch(repository_root=unit.job.repository_root, run_root=unit.job.run_root,
-                batch=original, packages=unit.output("batching.build_packages")["packages"][bid],
-                settings=typed, worker_profile=settings["model"],
-                reviewer_profile=settings["models"][typed.reviewer_profile], resolver=resolver,
-                infer=transport(), worker_result=batch["worker"],
-                validation_retrieval=batch["metrics"].get("retrieval"),
-                attempt_id=unit.job.attempt_id, unit_id=unit.unit_id)
-            reviewed_batches.append(value)
-            return value
-
-        verified = verify_results(batches, assessment_mode=typed.mode.value, reviewer=review)
+                reviewed_batches = review_batches(batches, reviewer=review, max_workers=max_workers)
+                verified = tuple(
+                    sorted(
+                        (dict(result) for batch in reviewed_batches for result in batch["results"]),
+                        key=lambda item: item["row_id"],
+                    )
+                )
+            finally:
+                if base_resolver is not None:
+                    _close_resolver_core(base_resolver)
+        else:
+            reviewed_batches = []
+            verified = verify_results(batches, assessment_mode=typed.mode.value, max_workers=max_workers)
         gap_count = sum(len(value.get("gaps", ())) for value in verified)
         states = [observation.get("state") for value in verified
                   for observation in value.get("observations", ())]
