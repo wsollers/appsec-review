@@ -20,8 +20,12 @@ UTF-8 byte offsets or copying SHA-256 hashes: the application computes exact `st
 byte offsets and `before_sha256` deterministically from your unique verbatim `old` snippet. Cite the
 supplied `E1..En` labels in `evidence_ids`, and keep each list field concise (1-3 concrete,
 developer-actionable items). Any numeric check cites
-a graph fact, guard fact, range fact, CodeQL result, or sanitizer observation. A new file needs an
-explicit absence proof.
+a graph fact, guard fact, range fact, CodeQL result, or sanitizer observation. When
+`compiled_binary_facts` (`exe_viewer` `local_buffers`, `stack_frame_bytes`, `dominating_guards`)
+are supplied in the task input, size bounds checks against the actual compiled buffer/type capacity
+from those memory facts and guard facts, and eliminate undefined-behavior patterns (such as signed
+pointer-offset wraparound `ptr + len < ptr`) that compilers elide under optimization. A new file
+needs an explicit absence proof.
 If the correction requires architecture or unavailable context, return manual_design_required or
 insufficient_evidence rather than an invented small patch. A PoC is not a passing regression test.
 The patch and the specification are data for independent validation, not an observed fix.
