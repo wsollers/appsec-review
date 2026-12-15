@@ -38,9 +38,10 @@ from appsec_review.inference.errors import (
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
 from appsec_review.inference.usage import Usage
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
+from appsec_review.graph.contract import QUERY_CODE_GRAPH
 from appsec_review.review.capability import (
-    EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, AuthorityDenied, CellCapability, TOOL_SCHEMAS,
-    normalize_request,
+    EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, TOOL_OBSERVATION_PREFIX, AuthorityDenied,
+    CellCapability, TOOL_SCHEMAS, normalize_request,
 )
 from appsec_review.review.cell_retrieval import adapt_graph_request, corrected_shape, expand_plan, related_identities
 from appsec_review.review import hunter_activity
@@ -876,9 +877,41 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
     """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself."""
     view = spec.view
     original = request
-    request, notes = adapt_graph_request(core, request)
+    orig_norm = normalize_request(original)
+    orig_params = orig_norm.get("parameters") if isinstance(orig_norm, Mapping) else None
+    orig_raw_subject = orig_params.get("subject") if isinstance(orig_params, Mapping) else None
+    orig_resolved_subject = (
+        attempt.labels.labels.get(orig_raw_subject, orig_raw_subject)
+        if isinstance(orig_raw_subject, str)
+        else None
+    )
+    orig_subject_in_scope = bool(
+        isinstance(orig_resolved_subject, str)
+        and (capability.entity_in_scope(orig_resolved_subject) or orig_resolved_subject in attempt.seen)
+    )
+    request, notes = adapt_graph_request(
+        core,
+        request,
+        capability=capability,
+        labels=attempt.labels.labels,
+        seen=attempt.seen,
+    )
+    auth_granted: set[str] | frozenset[str] = attempt.seen
+    if (
+        orig_subject_in_scope
+        and isinstance(request, Mapping)
+        and request.get("tool") == QUERY_CODE_GRAPH
+        and isinstance(request.get("parameters"), Mapping)
+    ):
+        adapted_subject = request["parameters"].get("subject")
+        if (
+            isinstance(adapted_subject, str)
+            and _LOGICAL_ID.fullmatch(adapted_subject)
+            and not (capability.scanner_blind and adapted_subject.startswith(TOOL_OBSERVATION_PREFIX))
+        ):
+            auth_granted = attempt.seen | {adapted_subject}
     decision = capability.authorize(
-        request, queries_used=attempt.queries, granted=attempt.seen, labels=attempt.labels.labels,
+        request, queries_used=attempt.queries, granted=auth_granted, labels=attempt.labels.labels,
         locator_paths=view.locator_paths if view is not None else frozenset())
     tool = request.get("tool") if isinstance(request, Mapping) else None
     tool = tool if isinstance(tool, str) and tool in TOOL_SCHEMAS else "<unknown>"
@@ -888,7 +921,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         activity["adapted"] = bool(notes or original != normalize_request(request))
         if not isinstance(decision, AuthorityDenied):
             effective = hunter_activity.safe_parameters({"tool": decision.tool, "parameters": decision.parameters},
-                                                        capability, attempt.labels, attempt.seen)
+                                                        capability, attempt.labels, auth_granted)
             activity.update(effective_parameters=effective["parameters"], effective_omitted=effective["omitted"])
         call["activity"] = activity
     entry["retrievals"].append(call)
@@ -910,7 +943,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                 shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
                 attempt.repeated += f" {shown}"
         return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
-                "corrected": corrected_shape(request, decision.code, capability.tools),
+                "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
                 "counted_as_query": decision.code != "query_cap_exceeded"}
     attempt.queries += 1
     try:
