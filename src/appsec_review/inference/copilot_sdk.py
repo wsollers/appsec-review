@@ -20,7 +20,7 @@ from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, ProviderError
 from ._copilot_worker import ConnectionObservation, _cleanup_failure, _connection, _managed, _private_directory, _reset_connection, _run, auth_home
-from .usage import Usage, reported_cache_write, token_count, total_reported
+from .usage import Usage, attach_peak_tokens, reported_cache_write, token_count, total_reported
 
 
 def _available(model: Any) -> bool:
@@ -460,6 +460,8 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             else request.max_output_tokens
         )
         expected_prompt_limit = _expected_prompt_limit_floor(model, request)
+        observation.peak_input_tokens = None
+        observation.peak_output_tokens = None
         usage: list[AssistantUsageData] = []
         last_session_error: Any | None = None
 
@@ -583,10 +585,14 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             reports = [counts(item) for item in usage]
             totals = {name: total_reported([token_count(row[name]) for row in reports])
                       for name in ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")}
-            per_call_inputs = [v for row in reports if (v := token_count(row["input_tokens"])) is not None]
-            peak_input_tokens = max(per_call_inputs) if per_call_inputs else None
             invalid_usage = any(value is not None and token_count(value) is None
                                 for row in reports for value in row.values())
+            peak_input_tokens, peak_output_tokens = observation.record_subcall_peaks(
+                reports,
+                fallback_input_tokens=totals["input_tokens"],
+                fallback_output_tokens=totals["output_tokens"],
+                invalid=invalid_usage,
+            )
             if any(value is not None and not isinstance(value, str) for value in reported):
                 raise CopilotRoutingError("invalid_model_identity", usage=totals)
             served = set(reported)
@@ -615,10 +621,19 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     usage=totals if usage else None,
                     raw_response_truncated=len(bounded) > 2 * 1024 * 1024,
                 ) from exc
-            result = ModelResult(proposal=proposal, **totals, raw_response=raw, served_model=request.model,
-                                 served_provider="copilot-sdk",
-                                 usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None,
-                                 peak_input_tokens=peak_input_tokens)
+            result = attach_peak_tokens(
+                ModelResult(
+                    proposal=proposal,
+                    **totals,
+                    raw_response=raw,
+                    served_model=request.model,
+                    served_provider="copilot-sdk",
+                    usage_unavailable_reason="invalid_provider_usage" if invalid_usage else None,
+                    peak_input_tokens=peak_input_tokens,
+                ),
+                peak_input_tokens=peak_input_tokens,
+                peak_output_tokens=peak_output_tokens,
+            )
             return Usage.from_result(result).normalize(result)
 
 def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
@@ -645,8 +660,25 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         if failure is not error:
             raise failure from None
         raise
-    return replace(result, client_reused=observation.client_reused,
-                   client_cold_start_ms=observation.client_cold_start_ms)
+    base = ModelResult(**{name: getattr(result, name) for name in ModelResult.__slots__})
+    updated = replace(
+        base,
+        client_reused=observation.client_reused,
+        client_cold_start_ms=observation.client_cold_start_ms,
+    )
+    return attach_peak_tokens(
+        updated,
+        peak_input_tokens=(
+            observation.peak_input_tokens
+            if observation.peak_input_tokens is not None
+            else getattr(result, "peak_input_tokens", None)
+        ),
+        peak_output_tokens=(
+            observation.peak_output_tokens
+            if observation.peak_output_tokens is not None
+            else getattr(result, "peak_output_tokens", None)
+        ),
+    )
 
 
 def models(names: Sequence[str], *, timeout_seconds: int) -> dict[str, Any]:

@@ -1708,6 +1708,10 @@ class ClubManager:
         )
 
     @property
+    def settings(self) -> IndependentClubSettings:
+        return self._settings
+
+    @property
     def store(self) -> ClubCoordinationStore:
         return self._store
 
@@ -1830,6 +1834,31 @@ class ClubManager:
             self._symbol_cache[identity] = sym
         return sym
 
+    def _model_for_assignment(
+        self,
+        *,
+        role: Role,
+        task: str,
+        model_role_override: Role | None = None,
+    ) -> IndependentClubModelSettings:
+        if model_role_override is not None:
+            return self._settings.model_for_role(model_role_override)
+        lead_cfg = self._settings.model_for_role(role)
+        if role is Role.CLUB_TEAM_LEAD and task == TASK_SELECT_AREA:
+            if "astra" in self._settings.models:
+                return self._settings.models["astra"]
+            outside_cfg = self._settings.model_for_role(Role.CLUB_OUTSIDE_IN_REVIEWER)
+            if (
+                str(lead_cfg.model).startswith("gemini-")
+                and outside_cfg.model != lead_cfg.model
+                and (
+                    str(outside_cfg.model).startswith("gpt-")
+                    or "astra" in str(outside_cfg.model).lower()
+                )
+            ):
+                return outside_cfg
+        return lead_cfg
+
     def _issue_capability(
         self,
         area: ComponentBoardItem,
@@ -1936,7 +1965,11 @@ class ClubManager:
                 )
 
             assert lease.attempt_id is not None
-            model_cfg = self._settings.model_for_role(model_role_override or role)
+            model_cfg = self._model_for_assignment(
+                role=role,
+                task=task,
+                model_role_override=model_role_override,
+            )
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
             raw_bin_dissection, bin_entity_ids = (
@@ -2002,11 +2035,17 @@ class ClubManager:
                 capability=capability,
             )
 
-            inline_excerpts = (
-                build_inline_module_excerpts(self._core, labelled_entities)
-                if phase_name != "select_and_frame_area"
-                else []
-            )
+            if phase_name == "select_and_frame_area":
+                inline_excerpts = []
+            elif task == TASK_RECONCILE:
+                inline_excerpts = build_inline_module_excerpts(
+                    self._core,
+                    labelled_entities,
+                    max_file_chars=6_000,
+                    max_total_chars=18_000,
+                )
+            else:
+                inline_excerpts = build_inline_module_excerpts(self._core, labelled_entities)
             dfd_context = (
                 build_inline_dfd_threat_context(self._core, all_paths, area.shared_boundaries)
                 if phase_name != "select_and_frame_area"
@@ -3136,8 +3175,8 @@ class ClubManager:
             output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
             expander=_make_reconciliation_expander(self._schemas),
             extra_entities=rec_extra_entities,
-            max_turns_override=1,
-            max_queries_override=0,
+            max_turns_override=3,
+            max_queries_override=8,
         )
         if not rec_outcome.succeeded or rec_outcome.payload is None or rec_outcome.returned_before_cutoff:
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)

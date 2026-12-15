@@ -213,9 +213,47 @@ class _Attempt:
     output_tokens: int | None = 0
     retry_error: BaseException | FailureCategory = FailureCategory.SCHEMA
     previous_receipt: dict[str, Any] | None = None
+    reasoning: str | None = None
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
+
+
+_GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+
+
+def _is_gemini_deliberation_failure(prior: _Attempt) -> bool:
+    err = prior.retry_error
+    if (
+        isinstance(err, (TimeoutError, subprocess.TimeoutExpired))
+        or prior.status is CellStatus.TIMED_OUT
+        or prior.reason == "provider_timeout"
+    ):
+        return True
+    if isinstance(err, ProviderError) and err.retryable:
+        code = str(err.code or "").strip().lower()
+        if code in {"session_error", "provider_failure"}:
+            return True
+        detail_text = json.dumps(err.provider_detail or {}, sort_keys=True, default=str).lower()
+        combined = f"{code} {err} {detail_text}".lower()
+        if any(
+            marker in combined
+            for marker in ("session_error", "query", "timeout", "timed out", "jsonrpc_error", "network")
+        ):
+            return True
+    return False
+
+
+def _effective_attempt_reasoning(spec: CellSpec, retry_index: int, prior_attempts: Sequence[_Attempt]) -> str:
+    if (
+        retry_index >= 1
+        and prior_attempts
+        and str(spec.model).startswith("gemini-")
+        and spec.reasoning in _GEMINI_HIGH_REASONING
+        and any(_is_gemini_deliberation_failure(prior) for prior in prior_attempts)
+    ):
+        return "medium"
+    return spec.reasoning
 
 
 def _validate_turn_limits(min_requests_per_turn: int, max_requests_per_turn: int,
@@ -267,6 +305,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         attempt = _Attempt(number)
         if paths and spec.role == Role.HYPOTHESIS_HUNTER:
             attempt.previous_receipt = {"attempt": attempts[-1].number, "sha256": file_sha256(paths[-1])}
+        effective_reasoning = _effective_attempt_reasoning(spec, retry_index, attempts)
+        attempt.reasoning = effective_reasoning
         try:
             attempt = _run_attempt(spec, cell_id, number, infer=infer, core=core, capability=capability,
                                    grant_population=grant_population,
@@ -275,6 +315,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    retry_reason=(failure_category(attempts[-1].retry_error).value
                                                  if attempts and isinstance(attempts[-1].retry_error, BaseException)
                                                  else attempts[-1].retry_error.value if attempts else None),
+                                   reasoning_override=effective_reasoning,
                                    min_requests_per_turn=min_requests_per_turn,
                                    max_requests_per_turn=max_requests_per_turn,
                                    max_window_lines=max_window_lines)
@@ -496,12 +537,15 @@ def _bind(spec: CellSpec, capability: CellCapability, core: Any) -> str:
 def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, core: Any,
                  capability: CellCapability, validate_final: ValidateFinal,
                  repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
-                 retry_reason: str | None = None, attempt: _Attempt | None = None,
+                 retry_reason: str | None = None, reasoning_override: str | None = None,
+                 attempt: _Attempt | None = None,
                  grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
                  max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> _Attempt:
     attempt = attempt if attempt is not None else _Attempt(number)
+    effective_reasoning = reasoning_override if reasoning_override is not None else spec.reasoning
+    attempt.reasoning = effective_reasoning
     transcript: list[dict[str, Any]] = []
     citable_package = set(spec.evidence_set)
     view = spec.view
@@ -558,7 +602,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             guidance_text=spec.guidance_text, task_input={**task_input, "artifact_admission": {
                 **task_input["artifact_admission"], "previous_catalog_sha256": previous_catalog_sha256}},
             transcript=tuple(transcript),
-            provider=spec.provider, model=spec.model, reasoning=spec.reasoning,
+            provider=spec.provider, model=spec.model, reasoning=effective_reasoning,
             max_input_tokens=spec.max_input_tokens, max_output_tokens=spec.max_output_tokens,
             repair_errors=repair_errors if turn_number == 1 else (), cell_id=cell_id)
         previous_catalog_sha256 = request.capability_artifact_card.get("catalog_sha256")
@@ -580,9 +624,44 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.retry_error = FailureCategory.BUDGET
             return attempt
         except ModelTokenCapExceeded as exc:
-            # The reply exists; the per-call output cap is a budget gap on the cell, decided below once the turn
-            # is parsed (run 2026-11-16-0005 discarded complete final answers of 5 hunters and a lane A cell).
-            over_cap, response = exc, exc.result
+            # The reply exists; check peak single-subcall tokens before recording a cell budget gap
+            # while keeping summed output_tokens for billing and JobBudget accounting.
+            cap_usage = Usage.from_result(exc.result)
+            if exc.dimension == "output":
+                effective_out = (
+                    cap_usage.peak_output_tokens
+                    if cap_usage.peak_output_tokens is not None
+                    else cap_usage.output_tokens
+                )
+                over_cap = (
+                    ModelTokenCapExceeded(
+                        exc.result,
+                        tokens=int(effective_out),
+                        cap=int(spec.max_output_tokens),
+                        dimension="output",
+                    )
+                    if effective_out is not None and effective_out > spec.max_output_tokens
+                    else exc if effective_out is None else None
+                )
+            elif exc.dimension == "input":
+                effective_in = (
+                    cap_usage.peak_input_tokens
+                    if cap_usage.peak_input_tokens is not None
+                    else cap_usage.input_tokens
+                )
+                over_cap = (
+                    ModelTokenCapExceeded(
+                        exc.result,
+                        tokens=int(effective_in),
+                        cap=int(spec.max_input_tokens),
+                        dimension="input",
+                    )
+                    if effective_in is not None and effective_in > spec.max_input_tokens
+                    else exc if effective_in is None else None
+                )
+            else:
+                over_cap = exc
+            response = exc.result
         except ExecutionLimit as exc:
             reason = "cell_deadline" if exc.code == "execution_deadline" else "cell_token_cap"
             attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{reason}")
@@ -621,12 +700,36 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 _usage(attempt, entry, receipt.usage, dispatched=receipt.dispatched)
                 entry.update(receipt.prompt_metrics, client_reused=receipt.client_reused,
                              client_cold_start_ms=receipt.client_cold_start_ms)
-                entry["execution"] = {"version": receipt.execution_version,
-                                      "failure_category": receipt.category,
-                                      "invocation_id": receipt.invocation_id,
-                                      "requested_model": receipt.requested_model,
-                                      "served_model": receipt.served_model, "failure_code": receipt.failure_code,
-                                      "retry_count": receipt.retry_count, "retry_reason": receipt.retry_reason}
+                exec_meta: dict[str, Any] = {
+                    "version": receipt.execution_version,
+                    "failure_category": receipt.category,
+                    "invocation_id": receipt.invocation_id,
+                    "requested_model": receipt.requested_model,
+                    "served_model": receipt.served_model,
+                    "failure_code": receipt.failure_code,
+                    "retry_count": receipt.retry_count,
+                    "retry_reason": receipt.retry_reason,
+                }
+                if effective_reasoning != spec.reasoning:
+                    exec_meta["requested_reasoning"] = effective_reasoning
+                entry["execution"] = exec_meta
+        turn_usage = (
+            execution.receipts[-1].usage
+            if len(execution.receipts) > recorded_before
+            else Usage.from_result(response)
+        )
+        effective_out = (
+            turn_usage.peak_output_tokens
+            if turn_usage.peak_output_tokens is not None
+            else turn_usage.output_tokens
+        )
+        if over_cap is None and effective_out is not None and effective_out > spec.max_output_tokens:
+            over_cap = ModelTokenCapExceeded(
+                response,
+                tokens=int(effective_out),
+                cap=int(spec.max_output_tokens),
+                dimension="output",
+            )
         entry["response_sha256"] = sha256_hex(response.raw_response if response.raw_response is not None
                                               else _plain(response.proposal))
         remaining_queries_before = max(0, capability.max_queries - attempt.queries)
@@ -710,7 +813,11 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             ).encode("utf-8")
         )
         added_tokens = (added_bytes + 1) // 2
-        reported_input_tokens = entry.get("input_tokens")
+        reported_input_tokens = (
+            turn_usage.peak_input_tokens
+            if turn_usage.peak_input_tokens is not None
+            else entry.get("input_tokens")
+        )
         projected_input_tokens = (
             reported_input_tokens + added_tokens
             if type(reported_input_tokens) is int
@@ -1388,6 +1495,8 @@ def _write_receipt(cell_root: Path, spec: CellSpec, cell_id: str, capability: Ce
         "result": attempt.result,
         "result_sha256": sha256_hex(attempt.result) if attempt.result is not None else None,
     }
+    if attempt.reasoning is not None and attempt.reasoning != spec.reasoning:
+        document["reasoning"] = attempt.reasoning
     if spec.admission is not None:
         document["admission"] = spec.admission
     if spec.role == Role.HYPOTHESIS_HUNTER:
@@ -1414,7 +1523,7 @@ _RECEIPT_KEYS = frozenset({"schema", "cell_id", "attempt", "attempt_id", "execut
                            "provider", "model", "status", "gap_class", "reason", "turns", "counts",
                            "gaps", "security_events", "seen_identities", "label_table", "compact_result",
                            "feedback", "repair_errors", "result", "result_sha256"})
-_OPTIONAL_RECEIPT_KEYS = frozenset({"reused_from", "admission", "verifier_metrics", "hunter_activity"})
+_OPTIONAL_RECEIPT_KEYS = frozenset({"reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning"})
 _REUSED_FROM_KEYS = frozenset({"cell_id", "attempt", "receipt_sha256", "memo_key"})
 
 

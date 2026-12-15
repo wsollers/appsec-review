@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 import json
@@ -171,6 +171,32 @@ class ConnectionObservation:
     client_reused: bool | None = None
     client_cold_start_ms: int | None = None
     policy_refusal: ProviderError | None = None
+    peak_input_tokens: int | None = None
+    peak_output_tokens: int | None = None
+
+    def record_subcall_peaks(
+        self,
+        reports: Sequence[Mapping[str, object]],
+        *,
+        fallback_input_tokens: int | None = None,
+        fallback_output_tokens: int | None = None,
+        invalid: bool = False,
+    ) -> tuple[int | None, int | None]:
+        from .usage import peak_reported, token_count
+
+        if invalid:
+            self.peak_input_tokens = None
+            self.peak_output_tokens = None
+            return None, None
+        peak_in = peak_reported([row.get("input_tokens") for row in reports])
+        if peak_in is None:
+            peak_in = token_count(fallback_input_tokens)
+        peak_out = peak_reported([row.get("output_tokens") for row in reports])
+        if peak_out is None:
+            peak_out = token_count(fallback_output_tokens)
+        self.peak_input_tokens = peak_in
+        self.peak_output_tokens = peak_out
+        return peak_in, peak_out
 
 
 _JSONRPC_CALLER_ERROR_CODES = frozenset({-32700, -32600, -32601, -32602})
