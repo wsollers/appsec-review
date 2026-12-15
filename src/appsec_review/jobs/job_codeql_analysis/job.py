@@ -72,19 +72,15 @@ PRODUCES: tuple[Artifact, ...] = (
 )
 _UPSTREAM_JOBS = (
     "job_review_intake", "job_target_catalog", "job_target_analysis_plan",
-    "job_change_context_analysis", "job_project_build", "job_language_build",
-    "job_artifact_indexing", "job_debug_symbol_indexing", "job_artifact_security_analysis",
-    "job_post_build_security_assessment", "job_evidence_collection", "job_tree_sitter_ast",
-    "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_clang_static_analysis",
-    "job_cpg_analysis", "job_svf_alias_analysis",
+    "job_project_build", "job_language_build",
+    "job_artifact_indexing", "job_evidence_collection", "job_tree_sitter_ast",
+    "job_cpp_compiled_analysis", "job_cpp_symbol_index",
 )
 CONSUMES: tuple[Artifact, ...] = tuple(a for j in _UPSTREAM_JOBS for a in ARTIFACTS_BY_JOB[j])
 SCHEDULE_AFTER = (
-    "job_language_build", "job_artifact_indexing", "job_debug_symbol_indexing",
-    "job_artifact_security_analysis", "job_cpp_compiled_analysis", "job_clang_static_analysis",
-    "job_cpp_symbol_index", "job_cpg_analysis", "job_svf_alias_analysis",
-    "job_post_build_security_assessment", "job_evidence_collection",
-    "job_tree_sitter_ast", "job_change_context_analysis",
+    "job_language_build", "job_artifact_indexing",
+    "job_cpp_compiled_analysis", "job_cpp_symbol_index",
+    "job_evidence_collection", "job_tree_sitter_ast",
 )
 
 
@@ -1032,7 +1028,32 @@ def _export_identity(database: Mapping[str, Any], profile: Mapping[str, Any],
     })).hexdigest()
 
 
-def _default_export_executor(image: Any, run_root: Path, settings: CodeQLAnalysisSettings) -> Any:
+EXPORT_MAX_THREADS = 3
+EXPORT_MAX_RAM_MB = 2560
+
+
+class _ExportRuntimeSettings:
+    """Right-sized runtime resource view so >=3 ``codeql-graph-export`` scopes fit concurrently."""
+
+    __slots__ = ("_base", "threads", "ram_mb", "compile_threads", "compile_ram_mb")
+
+    def __init__(self, base: Any) -> None:
+        raw_threads, raw_ram = action_resources(base, "export")
+        self._base = base
+        self.threads = min(raw_threads, EXPORT_MAX_THREADS)
+        self.ram_mb = min(raw_ram, EXPORT_MAX_RAM_MB)
+        self.compile_threads = self.threads
+        self.compile_ram_mb = self.ram_mb
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def _export_execution_settings(settings: Any) -> _ExportRuntimeSettings:
+    return settings if isinstance(settings, _ExportRuntimeSettings) else _ExportRuntimeSettings(settings)
+
+
+def _default_export_executor(image: Any, run_root: Path, settings: Any) -> Any:
     return CodeQLExecutor(image=image, run_root=run_root, settings=settings)
 
 
@@ -1261,7 +1282,8 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
 
 
 def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
-                executor_factory: Any = None, seed_plan: seeding.SeedPlan | None = None) -> Mapping[str, Any]:
+                executor_factory: Any = None, seed_plan: seeding.SeedPlan | None = None,
+                runtime_settings: Any = None) -> Mapping[str, Any]:
     """Run (or verify and reuse) the hash-pinned graph export of one scope's database.
 
     In seeded mode the export runs only when the scope has seeds; a scope without any is SKIPPED
@@ -1339,15 +1361,16 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                         scope_id=scope.scope_id, tool_invocation_id=event["tool_invocation_id"]):
         _stage_export(unit, scope_root, staging, profile, mode=export.mode,
                      depth=export.seed_depth if seeded_mode else 0, seed_rows=seed_rows)
+    exec_settings = settings if (runtime_settings is None or executor_factory is not None) else runtime_settings
     image = CodeQLImage(**_safe_json(run_root, database["image"]))
-    executor = (executor_factory or _default_export_executor)(image, run_root, settings)
-    compiled = _precompile_export_pack(unit, image, executor, scope_root, profile, settings,
+    executor = (executor_factory or _default_export_executor)(image, run_root, exec_settings)
+    compiled = _precompile_export_pack(unit, image, executor, scope_root, profile, exec_settings,
                                        language=scope.language, event=event)
     if compiled is not None:
         shutil.rmtree(staging, ignore_errors=True)
         return {**base, "export_status": "FAILED", "export_identity": identity,
                 "export_execution": compiled["execution"], "gaps": compiled["gaps"]}
-    export_threads, export_ram_mb = action_resources(settings, "export")
+    export_threads, export_ram_mb = action_resources(exec_settings, "export")
     argv = graph_export_arguments(
         database="export/database", pack="export/pack", columns="export/columns.json",
         asset_lock="export/assets.lock.json", language=scope.language, output_dir="exports",
@@ -1461,9 +1484,11 @@ def _precompile_export_pack(unit: UnitContext, image: Any, executor: Any, scope_
 
 def _export_isolated(unit: UnitContext, database: Mapping[str, Any], *,
                      executor_factory: Any = None,
-                     seed_plan: seeding.SeedPlan | None = None) -> Mapping[str, Any]:
+                     seed_plan: seeding.SeedPlan | None = None,
+                     runtime_settings: Any = None) -> Mapping[str, Any]:
     try:
-        return _export_one(unit, database, executor_factory=executor_factory, seed_plan=seed_plan)
+        return _export_one(unit, database, executor_factory=executor_factory, seed_plan=seed_plan,
+                           runtime_settings=runtime_settings)
     except (RuntimeError, TimeoutError) as exc:
         safety.fail(f"CodeQL export producer failed: {type(exc).__name__}", action="codeql.export")
         scope = _scope_from(database["scope"])
@@ -1816,12 +1841,8 @@ def build_job() -> Job:
             identity = _accepted_handoff_identity(unit.job.run_root, job_id)
             upstream_handoffs[job_id] = identity
             upstream_manifests.extend(_accepted_index_manifests(unit.job.run_root, identity, job_id=job_id))
-        # Direct application runs may not schedule these sibling producers, while Wave 1 does.
-        # Compose every accepted sibling that exists so a final CodeQL publication cannot replace
-        # unrelated static, post-build, AST, or artifact-security evidence.
-        for job_id in ("job_artifact_security_analysis", "job_post_build_security_assessment",
-                       "job_evidence_collection", "job_tree_sitter_ast", "job_cpp_symbol_index",
-                       "job_cpg_analysis", "job_change_context_analysis"):
+        # Direct application runs may not schedule these sibling seed producers, while Wave 1 does.
+        for job_id in ("job_evidence_collection", "job_tree_sitter_ast", "job_cpp_symbol_index"):
             identity = _optional_accepted_handoff_identity(unit.job.run_root, job_id)
             if identity is None:
                 continue
@@ -1850,9 +1871,12 @@ def build_job() -> Job:
         shared_seeds = None
         shared_seed_lock = threading.Lock()
 
+        export_runtime = _export_execution_settings(settings)
+
         def admitted(action, function, *args, scope_id, query_profile=None):
+            effective_settings = export_runtime if action == "export" else settings
             threads, ram = (
-                (1, 1) if action == "normalize" else action_resources(settings, action)
+                (1, 1) if action == "normalize" else action_resources(effective_settings, action)
             )
             overhead = 0 if action == "normalize" else 1024
             request = Reservation(threads, ram + overhead + budget.staging_memory_mb)
@@ -1946,7 +1970,7 @@ def build_job() -> Job:
                     ]
                 scope_plan = _seed_plan(unit, plan_value.scopes, extra_observation_shards=extra_shards,
                                         prepared=language_seeds)
-            return _export_isolated(unit, value, seed_plan=scope_plan)
+            return _export_isolated(unit, value, seed_plan=scope_plan, runtime_settings=export_runtime)
 
         def export_ready(value):
             if (not settings.export_queries.enabled or value.get("terminal_status") != "SUCCEEDED"

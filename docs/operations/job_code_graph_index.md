@@ -124,7 +124,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_review_prioritization`.
+Declared predecessors: `job_clang_static_analysis`, `job_svf_alias_analysis`, `job_review_prioritization`, `job_cpg_analysis`.
 
 ### Declared dataflow
 
