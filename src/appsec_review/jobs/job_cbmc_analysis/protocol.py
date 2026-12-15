@@ -1,6 +1,7 @@
 """Compiler admission and bounded native CBMC JSON, independent of Docker and the runtime."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 import json
 from pathlib import PurePosixPath
 import posixpath
@@ -157,22 +158,29 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
         elif any(value.startswith(prefix) and len(value) > len(prefix) for prefix in _JOINED_INCLUDE_PREFIXES):
             prefix = next(p for p in _JOINED_INCLUDE_PREFIXES if value.startswith(p) and len(value) > len(p))
             admitted.extend((prefix, _include(value[len(prefix):], working_directory)))
-        elif value.startswith("-std="):
+        elif value in {"-std", "--std"} or value.startswith(("-std=", "--std=")):
+            if value in {"-std", "--std"}:
+                if position == len(arguments):
+                    raise CompileRejected(f"{value} has no operand")
+                std_value = f"-std={arguments[position]}"
+                position += 1
+            else:
+                std_value = "-std=" + value.split("=", 1)[1]
             if is_cpp:
-                if re.fullmatch(r"-std=(?:c|gnu)\+\+(?:98|03)", value):
-                    cpp_std = value
-                    admitted.append(value)
+                if re.fullmatch(r"-std=(?:c|gnu)\+\+(?:98|03)", std_value):
+                    cpp_std = std_value
+                    admitted.append(std_value)
                 else:
                     raise CompileRejected(
-                        f"unsupported C++ language standard for CBMC goto-cc (only C++98/03 is supported): {value[:160]}"
+                        f"unsupported C++ language standard for CBMC goto-cc (only C++98/03 is supported): {std_value[:160]}"
                     )
             elif re.fullmatch(
                 r"-std=(?:c|gnu)(?:89|90|99|11|17|18|2x|23)|-std=iso9899:(?:1990|199409|1999|2011|2017|2018)",
-                value,
+                std_value,
             ):
-                admitted.append(value)
+                admitted.append(std_value)
             else:
-                raise CompileRejected(f"unsupported C language standard for CBMC goto-cc: {value[:160]}")
+                raise CompileRejected(f"unsupported C language standard for CBMC goto-cc: {std_value[:160]}")
         elif value in _BENIGN_COMPILE_FLAGS or _BENIGN_COMPILE_PATTERN.fullmatch(value):
             admitted.append(value)
         else:
@@ -185,6 +193,85 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
             "which CBMC goto-cc does not support"
         )
     return ("/usr/bin/goto-cc", "-c", *admitted, source, "-o", "/scratch/unit.goto"), tuple(replaced)
+
+
+@dataclass(frozen=True, slots=True)
+class CompilePreflight:
+    working_directory: str
+    argv: tuple[str, ...]
+    replaced: tuple[str, ...]
+    target_source: str
+    normalized_flags: tuple[str, ...]
+    logical_source_includes: tuple[str, ...]
+    uses_build_include: bool
+
+
+def _project_prefix(project_root: str) -> str:
+    value = str(project_root).strip("/")
+    return "" if value in {"", "."} else f"{value}/"
+
+
+def _normalize_admitted_include(path_value: str, prefix: str, *, is_file: bool) -> tuple[str, str | None, bool]:
+    if path_value == "/target/source" or path_value.startswith("/target/source/"):
+        rel = path_value.removeprefix("/target/source").lstrip("/")
+        combined = posixpath.normpath(f"{prefix}{rel}") if (prefix or rel) else "."
+        clean = "" if combined == "." else combined
+        logical = f"/logical/source/{clean}" if clean else "/logical/source"
+        inc_dir = posixpath.dirname(clean) if is_file else clean
+        return logical, inc_dir, False
+    if path_value == "/target/build" or path_value.startswith("/target/build/"):
+        return path_value, None, True
+    return path_value, None, False
+
+
+def preflight_compile_row(row: Mapping[str, Any], *, project_root: str = "") -> CompilePreflight:
+    working_directory = compile_working_directory(row)
+    argv, replaced = compile_argv(row)
+    prefix = _project_prefix(project_root)
+    rel_source = argv[-3].removeprefix("/target/source/")
+    target_source = posixpath.normpath(f"{prefix}{rel_source}") if (prefix or rel_source) else ""
+    admitted = argv[2:-3]
+    normalized: list[str] = []
+    source_includes: list[str] = []
+    uses_build = False
+    index = 0
+    while index < len(admitted):
+        token = admitted[index]
+        if token in {"-D", "-U"} and index + 1 < len(admitted):
+            normalized.append(f"{token}{admitted[index + 1]}")
+            index += 2
+            continue
+        if token in {"-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros"} and index + 1 < len(admitted):
+            logical, inc_dir, is_build = _normalize_admitted_include(
+                admitted[index + 1], prefix, is_file=token in {"-include", "-imacros"}
+            )
+            normalized.extend((token, logical))
+            if inc_dir is not None:
+                source_includes.append(inc_dir)
+            if is_build:
+                uses_build = True
+            index += 2
+            continue
+        if token.startswith("-I") and len(token) > 2:
+            logical, inc_dir, is_build = _normalize_admitted_include(token[2:], prefix, is_file=False)
+            normalized.extend(("-I", logical))
+            if inc_dir is not None:
+                source_includes.append(inc_dir)
+            if is_build:
+                uses_build = True
+            index += 1
+            continue
+        normalized.append(token)
+        index += 1
+    return CompilePreflight(
+        working_directory=working_directory,
+        argv=argv,
+        replaced=replaced,
+        target_source=target_source,
+        normalized_flags=tuple(normalized),
+        logical_source_includes=tuple(sorted(set(source_includes))),
+        uses_build_include=uses_build,
+    )
 
 def _object(pairs):
     result = {}
