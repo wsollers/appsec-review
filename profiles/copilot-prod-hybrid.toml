@@ -103,13 +103,13 @@ thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.planner]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gpt-6.3-astra"
 reasoning = "high"
-max_input_tokens = 200000
-max_output_tokens = 32768
+max_input_tokens = 256000
+max_output_tokens = 128000
 max_queries = 0
 max_turns = 2
-timeout_seconds = 600
+timeout_seconds = 300
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.blue]
@@ -160,9 +160,10 @@ r3_tiebreak_enabled = true
 budget_team_packages = "all"
 max_model_turns = 100000
 max_input_tokens = 10000000000
-max_output_tokens = 32768
+max_output_tokens = 1000000000
 max_retrieval_queries = 400000
 timeout_seconds = 86400
+page_size = 100
 
 [jobs.job_poc_generation.settings.models.default]
 provider = "copilot-sdk"

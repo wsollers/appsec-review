@@ -120,7 +120,7 @@ def test_copilot_prod_hybrid_gemini_profiles_respect_standard_tier_and_output_ca
             assert node["max_input_tokens"] <= 200000, entry
             if "max_turns" in node:
                 assert node["max_turns"] <= 4, entry
-    assert gemini_slots >= 7
+    assert gemini_slots >= 6
 
 
 def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
@@ -156,7 +156,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
                 assert entry["job_id"] in build_plan_astra_jobs, entry
                 astra_build_slots += 1
                 assert node["timeout_seconds"] <= 900, entry
-    assert astra_fast_slots == 6
+    assert astra_fast_slots == 7
     assert astra_build_slots == 4
 
     owasp_settings = config.job("job_owasp_control_assessment").typed_settings
@@ -174,7 +174,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         review_settings.models["default"].max_queries,
         review_settings.models["default"].timeout_seconds,
     ) == (4, 24, 600)
-    assert review_settings.models["planner"].timeout_seconds == 600
+    assert review_settings.models["planner"].timeout_seconds == 300
     assert review_settings.models["triage"].timeout_seconds == 300
     assert (
         review_settings.models["blue"].max_turns,
