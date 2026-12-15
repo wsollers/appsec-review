@@ -130,8 +130,9 @@ REQUIRED_BY_FAMILY: dict[ObligationFamily, tuple[Predicate, ...]] = {
 # unreachable. It stays in the vocabulary: relations may still be recorded for it (analyst-assessed
 # at best), and scoring derives the impact class from the claim's CWE.
 DERIVED_PREDICATES: frozenset[Predicate] = frozenset({_P.SECURITY_IMPACT})
-# CWE ids that make a claim a secrets claim whatever security predicate the worker chose.
+# CWE ids that make a claim a secrets or supply-chain claim whatever security predicate the worker chose.
 SECRET_CWES: frozenset[str] = frozenset({"CWE-798", "CWE-259", "CWE-321", "CWE-256", "CWE-312", "CWE-522"})
+SUPPLY_CHAIN_CWES: frozenset[str] = frozenset({"CWE-494", "CWE-829", "CWE-1104", "CWE-1357", "CWE-1395"})
 _SECURITY_PREDICATE_FAMILY: dict[SecurityPredicate, ObligationFamily] = {
     SecurityPredicate.AUTHN_BYPASS: ObligationFamily.ACCESS_CONTROL,
     SecurityPredicate.AUTHZ_BYPASS: ObligationFamily.ACCESS_CONTROL,
@@ -166,6 +167,8 @@ def obligation_family(security_predicate: SecurityPredicate | str | None = None,
     canonical_cwe = normalize_cwe(weakness_cwe) if weakness_cwe is not None else None
     if weakness_cwe in SECRET_CWES or canonical_cwe in SECRET_CWES:
         return ObligationFamily.SECRETS
+    if weakness_cwe in SUPPLY_CHAIN_CWES or canonical_cwe in SUPPLY_CHAIN_CWES:
+        return ObligationFamily.SUPPLY_CHAIN
     if security_predicate is None:
         return ObligationFamily.MEMORY_AND_INPUT
     parsed = SecurityPredicate(security_predicate)
@@ -231,6 +234,7 @@ def _policy_document(graph_predicates: Mapping[Family, Iterable[Predicate]] = GR
                                                                 key=lambda entry: entry[0].value)},
         "derived_predicates": sorted(item.value for item in DERIVED_PREDICATES),
         "secret_cwes": sorted(SECRET_CWES),
+        "supply_chain_cwes": sorted(SUPPLY_CHAIN_CWES),
         "security_predicate_families": {key.value: value.value for key, value
                                         in sorted(_SECURITY_PREDICATE_FAMILY.items(), key=lambda e: e[0].value)},
         "build_configuration_kinds": sorted(item.value for item in BUILD_CONFIGURATION_KINDS),
@@ -247,5 +251,5 @@ POLICY_SHA256 = sha256_hex(_policy_document())
 __all__ = ["ADMISSIBILITY_RULES_VERSION", "ALWAYS_REQUIRED", "BUILD_CONFIGURATION_KINDS", "CONFIGURATION_PREDICATE",
            "CONFIGURATION_SCOPED", "DERIVED_PREDICATES", "FACT_PREDICATES_RULE", "GRAPH_FACT_PREDICATES",
            "ObligationFamily", "POLICY_SHA256", "PRECONDITIONS_VERSION", "PREDICATE_ADMISSION_VERSION",
-           "Precondition", "REQUIRED_BY_FAMILY", "RULES_VERSION", "SECRET_CWES", "obligation_family",
-           "parse_precondition", "required_predicates", "required_predicates_for"]
+           "Precondition", "REQUIRED_BY_FAMILY", "RULES_VERSION", "SECRET_CWES", "SUPPLY_CHAIN_CWES",
+           "obligation_family", "parse_precondition", "required_predicates", "required_predicates_for"]

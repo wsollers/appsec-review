@@ -68,10 +68,26 @@ _STANDARD_RUNTIME_LIBRARIES = frozenset({
 })
 _DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\b(.*)")
 _DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\s+(.+?)\s*$")
-_TUPLE = re.compile(r"([A-Za-z0-9_]+?)_VERSION_(MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?")
-_TUPLE_PARTS = {"MAJOR": "MAJOR", "MINOR": "MINOR", "PATCH": "PATCH", "RELEASE": "PATCH", "MICRO": "PATCH"}
+_TUPLE_PART_NAMES = "MAJOR|MINOR|PATCH|RELEASE|MICRO|REVISION|SUBMINOR"
+_TUPLE = re.compile(rf"([A-Za-z0-9_]+?)_(?:VERSION|VER)_({_TUPLE_PART_NAMES})(?:_N)?")
+_TUPLE_PARTS = {
+    "MAJOR": "MAJOR",
+    "MINOR": "MINOR",
+    "PATCH": "PATCH",
+    "RELEASE": "PATCH",
+    "MICRO": "PATCH",
+    "REVISION": "PATCH",
+    "SUBMINOR": "PATCH",
+}
 # A ``FOO_VERSION`` macro spelled from the numeric tuple is an alias of it, never evaluated.
-_TUPLE_ALIAS = re.compile(r"(\w+)_VERSION_MAJOR\s*\.\s*\1_VERSION_MINOR\s*\.\s*\1_VERSION_(?:PATCH|RELEASE|MICRO)")
+_TUPLE_ALIAS = re.compile(
+    rf"(\w+)_(?:VERSION|VER)_MAJOR\s*\.\s*\1_(?:VERSION|VER)_MINOR\s*\.\s*\1_(?:VERSION|VER)_(?:{_TUPLE_PART_NAMES})"
+)
+_HEADER_GUARD_SUFFIX = re.compile(
+    r"_(?:H|HH|HPP|HXX|INC|INCLUDED)(?:_(?:INCLUDED|GUARD|\d+|[0-9A-Fa-f]{6,})|_+)?$",
+    re.I,
+)
+_PAREN_OR_BARE_INT = re.compile(r"\(\s*(\d+)\s*\)|(\d+)")
 # The only version-macro prefixes allowed to spell a component name differently (kept tiny).
 _MACRO_PREFIX_ALIASES = {"bz": "bzip2", "xxh": "xxhash"}
 _NON_COMPONENT_VERSION_PREFIXES = frozenset({
@@ -205,7 +221,10 @@ def _macro_subject(macro: str) -> str | None:
     """The component a release-shaped version macro speaks about, or None for other macros."""
     if macro in _KNOWN:
         return _KNOWN[macro]
-    match = re.fullmatch(r"(.+?)_VERSION(?:_(?:MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?)?", macro)
+    match = re.fullmatch(
+        rf"(.+?)_(?:VERSION(?:_(?:{_TUPLE_PART_NAMES})(?:_N)?)?|VER_(?:{_TUPLE_PART_NAMES})(?:_N)?)",
+        macro,
+    )
     if not match or match[1].casefold() in _NON_COMPONENT_VERSION_PREFIXES:
         return None
     return _prefix_name(match[1])
@@ -857,7 +876,7 @@ class _Discovery:
                     nd_match = re.fullmatch(r"!\s*defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|\s+([A-Za-z_]\w*))", raw_cond)
                     guard_name = (nd_match[1] or nd_match[2]) if nd_match else ""
                 if (re.fullmatch(r"[A-Za-z_]\w*", guard_name)
-                        and "VERSION" not in guard_name.upper()
+                        and ("VERSION" not in guard_name.upper() or bool(_HEADER_GUARD_SUFFIX.search(guard_name)))
                         and following[1] == "define"
                         and re.fullmatch(rf"{re.escape(guard_name)}(?:\s+\d+)?", following[2].strip())):
                     guard = index
@@ -871,6 +890,7 @@ class _Discovery:
         conditions: list[bool] = []
         tuples: dict[str, dict[str, tuple[int, tuple[int, int, int, int], str]]] = defaultdict(dict)
         emitted = False
+        string_version_emitted = False
         first_fact = len(self.facts)
         # Subjects of release-shaped macros this file could not read; they make the root's release
         # incomplete only when they speak about a release this file emits (or when it emits none).
@@ -889,10 +909,14 @@ class _Discovery:
             if not match:
                 continue
             macro, raw = match.groups()
-            if macro not in _KNOWN and not re.search(r"(?:^|_)VERSION(?:_|$)", macro):
+            if (
+                macro not in _KNOWN
+                and not re.search(r"(?:^|_)VERSION(?:_|$)", macro)
+                and not re.search(rf"(?:^|_)VER_(?:STRING|STR|{_TUPLE_PART_NAMES})(?:_N)?$", macro)
+            ):
                 continue
             generic_prefix = re.fullmatch(
-                r"(.+?)_VERSION(?:_(?:STRING|STR|NUMBER|MAJOR|MINOR|PATCH|RELEASE|MICRO)(?:_N)?)?",
+                rf"(.+?)_(?:VERSION(?:_(?:STRING|STR|NUMBER|{_TUPLE_PART_NAMES})(?:_N)?)?|VER_(?:STRING|STR|{_TUPLE_PART_NAMES})(?:_N)?)",
                 macro,
             )
             if generic_prefix and generic_prefix[1].casefold() in _NON_COMPONENT_VERSION_PREFIXES:
@@ -911,12 +935,14 @@ class _Discovery:
                 continue
             name, version = _KNOWN.get(macro), None
             tuple_match = _TUPLE.fullmatch(macro)
-            if re.fullmatch(r"\d+", raw) and len(raw) > 9:
+            int_match = _PAREN_OR_BARE_INT.fullmatch(raw) if tuple_match else None
+            int_digits = (int_match[1] or int_match[2]) if int_match else (raw if re.fullmatch(r"\d+", raw) else None)
+            if int_digits is not None and len(int_digits) > 9:
                 unread_subjects.extend([subject] if subject else [])
                 self.unsupported_file(file, "numeric version literal exceeds the supported encoding",
                                       span, line, affects_release=False)
                 continue
-            if _TUPLE_ALIAS.fullmatch(raw) and re.fullmatch(r".+_VERSION", macro):
+            if _TUPLE_ALIAS.fullmatch(raw) and re.fullmatch(r".+_(?:VERSION|VER)", macro):
                 self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
                                       span, line, affects_release=False)
                 continue
@@ -928,19 +954,24 @@ class _Discovery:
                 self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
                                       span, line, affects_release=False)
                 continue
-            base_version_macro = re.fullmatch(r"([A-Za-z0-9_]+?)_VERSION", macro)
-            if (
-                base_version_macro
-                and re.search(r"\b[A-Za-z0-9_]+_VERSION_MAJOR(?:_N)?\b", raw)
-                and re.search(r"\b[A-Za-z0-9_]+_VERSION_MINOR(?:_N)?\b", raw)
+            base_version_macro = re.fullmatch(r"([A-Za-z0-9_]+?)_(?:VERSION|VER)", macro)
+            if base_version_macro and (
+                (
+                    re.search(r"\b[A-Za-z0-9_]+_(?:VERSION|VER)_MAJOR(?:_N)?\b", raw)
+                    and re.search(r"\b[A-Za-z0-9_]+_(?:VERSION|VER)_MINOR(?:_N)?\b", raw)
+                )
+                or (
+                    {"MAJOR", "MINOR"} <= set(tuples.get(base_version_macro[1], ()))
+                    and re.search(r"\b" + re.escape(base_version_macro[1]) + r"_(?:LIB_)?(?:VERSION|VER)\w*\b", raw)
+                )
             ):
                 self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
                                       span, line, affects_release=False)
                 continue
-            if tuple_match and re.fullmatch(r"\d+", raw):
+            if tuple_match and int_digits is not None:
                 part = _TUPLE_PARTS[tuple_match[2]]
                 prior = tuples[tuple_match[1]].get(part)
-                if prior is not None and prior[0] != int(raw):
+                if prior is not None and prior[0] != int(int_digits):
                     key = file["domain"], file["root_id"], root
                     self.version_conflicts.add(key)
                     previous = self.file_evidence(file, "macro_version_component", prior[2], prior[1])
@@ -951,7 +982,7 @@ class _Discovery:
                             self.conflict_evidence[key].add(evidence)
                             self.support.append({"domain": file["domain"], "root_id": file["root_id"],
                                                  "root": root, "evidence_id": evidence})
-                tuples[tuple_match[1]][part] = (int(raw), span, line)
+                tuples[tuple_match[1]][part] = (int(int_digits), span, line)
                 continue
             if macro == "BOOST_VERSION" and re.fullmatch(r"\d+", raw):
                 packed = int(raw)
@@ -965,7 +996,10 @@ class _Discovery:
             else:
                 # A dotted release may be followed by a dated or descriptive tail, as in
                 # ``"1.0.6, 6-Sept-2010"``; the leading number is the release, the line is kept.
-                generic = re.fullmatch(r"(.+?)_VERSION(?:_(?:STRING|STR|NUMBER))?", macro)
+                generic = re.fullmatch(
+                    r"(.+?)_(?:VERSION(?:_(?:STRING|STR|NUMBER))?|VER_(?:STRING|STR))",
+                    macro,
+                )
                 literal = re.fullmatch(r'"(' + _VERSION + r')((?:[\s,;][^"\\]*)?)"', raw)
                 if literal and (not literal[2] or "." in literal[1]):
                     version = literal[1]
@@ -983,11 +1017,12 @@ class _Discovery:
                 self.emit(file, root, name, "macro_version", line, span, role="header",
                           release=version, strong=macro in _KNOWN)
                 emitted = True
+                string_version_emitted = True
             else:
                 unread_subjects.extend([subject] if subject else [])
                 self.unsupported_file(file, "version macro is not a supported literal", span, line,
                                       affects_release=False)
-        for prefix, values in sorted(tuples.items()):
+        for prefix, values in (() if string_version_emitted else sorted(tuples.items())):
             if set(values) not in ({"MAJOR", "MINOR", "PATCH"}, {"MAJOR", "MINOR"}):
                 for _, span, line in values.values():
                     self.unsupported_file(file, "incomplete literal version tuple", span, line)
