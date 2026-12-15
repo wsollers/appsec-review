@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import hmac
 import json
@@ -27,7 +27,7 @@ from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
-from appsec_review.retrieval.model import LOCATION_SCHEMA
+from appsec_review.retrieval.model import LOCATION_SCHEMA, normalize_relative_path
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.storage import canonical_json, file_sha256
@@ -308,6 +308,110 @@ class InexactLocation(ValueError):
         self.method = method
 
 
+_UNAMBIGUOUS_LINE_METHODS = frozenset({
+    "codeql-line-only",
+    "codeql-sarif-line",
+    "codeql-sarif-region",
+    "sarif-line-exact",
+})
+
+
+def _is_excluded_disposition_site(row: Row, snapshot: str, dispositions: SourceDispositions) -> bool:
+    """Return True when a snapshot-bound, canonically pathed site lies outside ``first_party``."""
+    if not dispositions.configured or not isinstance(row.payload, Mapping) or not isinstance(row.location, Mapping):
+        return False
+    if row.location.get("target_snapshot") != snapshot:
+        return False
+    raw_path = row.location.get("path")
+    file_sha = row.location.get("file_sha256")
+    if not isinstance(raw_path, str) or not isinstance(file_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", file_sha):
+        return False
+    try:
+        normalized = normalize_relative_path(raw_path)
+    except ValueError:
+        return False
+    return dispositions.classify(normalized) != FIRST_PARTY
+
+
+def _needs_line_byte_resolution(row: Row) -> bool:
+    return (
+        row.kind in {"entry_point", "sink_site"}
+        and isinstance(row.location, Mapping)
+        and row.location.get("start_byte") is None
+        and row.location.get("end_byte") is None
+    )
+
+
+def _materialize_line_bytes(row: Row, snapshot: str, source: SourceFile) -> Row:
+    """Resolve exact UTF-8 byte offsets from verified source bytes for an unambiguous line/column site."""
+    loc = row.location
+    if not isinstance(loc, Mapping):
+        raise ValueError("source location is missing")
+    if loc.get("target_snapshot") != snapshot:
+        raise ValueError("source location belongs to another snapshot")
+    raw_path = loc.get("path")
+    file_sha = loc.get("file_sha256")
+    if not isinstance(raw_path, str) or not isinstance(file_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", file_sha):
+        raise ValueError("location requires target snapshot and file sha256")
+    norm_path = normalize_relative_path(raw_path)
+    start_line = loc.get("start_line")
+    end_line = loc.get("end_line")
+    if type(start_line) is not int or type(end_line) is not int or start_line < 1 or end_line < start_line:
+        raise ValueError("source location coordinates are malformed")
+    start_col = loc.get("start_column")
+    end_col = loc.get("end_column")
+    has_cols = type(start_col) is int and type(end_col) is int
+    no_cols = start_col is None and end_col is None
+    if not (has_cols or no_cols) or (has_cols and (start_col < 1 or end_col < 1)):
+        raise ValueError("source location coordinates are malformed")
+    method = loc.get("mapping_method")
+    raw_conf = loc.get("confidence")
+    if not isinstance(method, str) or not method.strip() or type(raw_conf) not in {int, float}:
+        raise ValueError("invalid location mapping metadata")
+    conf = float(raw_conf)
+    if not 0.0 <= conf <= 1.0:
+        raise ValueError("invalid location mapping metadata")
+    ambiguous = bool(loc.get("ambiguous", False))
+    line_method_ok = method in _UNAMBIGUOUS_LINE_METHODS and 0.0 < conf <= 1.0
+    if ambiguous:
+        if conf != 1.0:
+            raise InexactLocation(method)
+        raise ValueError("source location is ambiguous")
+    if conf != 1.0 and not line_method_ok:
+        raise InexactLocation(method)
+    if has_cols:
+        sb = source.offset(start_line, start_col)
+        eb = source.offset(end_line, end_col)
+        if sb is None or eb is None:
+            raise ValueError("accepted lines/columns do not resolve to source bytes")
+        resolved_start_col, resolved_end_col = start_col, end_col
+    else:
+        if end_line > source.line_count:
+            raise ValueError("accepted lines do not resolve to source bytes")
+        sb = source.line_starts[start_line - 1]
+        eb = source.line_starts[end_line] - 1 if end_line < source.line_count else source.size
+        if eb > sb and source.data[eb - 1 : eb] == b"\r":
+            eb -= 1
+        end_line_start = source.line_starts[end_line - 1]
+        end_line_text = source.data[end_line_start:eb].decode("utf-8")
+        resolved_start_col = 1
+        resolved_end_col = 1 + len(end_line_text.encode("utf-16-le")) // 2
+    if eb <= sb:
+        raise InexactLocation(method)
+    resolved_loc = {
+        "producer_location": {},
+        **loc,
+        "path": norm_path,
+        "start_byte": sb,
+        "end_byte": eb,
+        "start_column": resolved_start_col,
+        "end_column": resolved_end_col,
+        "confidence": conf,
+        "ambiguous": False,
+    }
+    return replace(row, location=resolved_loc)
+
+
 def _exact_location(row: Row, snapshot: str) -> SourceLocation:
     if not isinstance(row.location, Mapping):
         raise ValueError("source location is missing")
@@ -317,14 +421,20 @@ def _exact_location(row: Row, snapshot: str) -> SourceLocation:
         raise ValueError("source location coordinates are malformed")
     if location.target_snapshot != snapshot:
         raise ValueError("source location belongs to another snapshot")
-    if location.confidence != 1.0 or location.end_byte <= location.start_byte:
+    line_located_ok = (
+        not location.ambiguous
+        and location.mapping_method in _UNAMBIGUOUS_LINE_METHODS
+        and 0.0 < location.confidence <= 1.0
+        and location.end_byte > location.start_byte
+    )
+    if (not line_located_ok and location.confidence != 1.0) or location.end_byte <= location.start_byte:
         raise InexactLocation(str(location.mapping_method))
     if location.ambiguous:
         raise ValueError("source location is ambiguous")
     return location
 
 
-def _graph_location(row: Row, snapshot: str) -> SourceLocation:
+def _graph_location(row: Row, snapshot: str, *, allow_line_native_identity: bool = False) -> SourceLocation:
     """Recheck the graph contract and identity, never trusting a published eligibility flag alone."""
     validate_payload(row.payload)
     if row.kind != row.payload["family"] or row.kind not in {"entry_point", "sink_site", "call_site"}:
@@ -340,22 +450,31 @@ def _graph_location(row: Row, snapshot: str) -> SourceLocation:
             or not scope["language"] or any(scope[key] is not None
             and (not isinstance(scope[key], str) or not scope[key]) for key in ("component_id", "build_unit_id"))):
         raise ValueError("graph scope identities are malformed")
-    native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
-              "start_byte": location.start_byte, "end_byte": location.end_byte}
+    base_fields: dict[str, Any] = {}
     if row.kind == "call_site":
-        native.update(caller_symbol=result["caller"]["symbol"], callee_name=result["callee"]["display"])
-        LogicalIdentity(EntityKind.SYMBOL, native["caller_symbol"])
+        base_fields.update(caller_symbol=result["caller"]["symbol"], callee_name=result["callee"]["display"])
+        LogicalIdentity(EntityKind.SYMBOL, base_fields["caller_symbol"])
     else:
         field = "source_class" if row.kind == "entry_point" else "sink_class"
         if not isinstance(result.get(field), str) or not result[field]:
             raise ValueError("operation class is missing")
-        native[field] = result[field]
+        base_fields[field] = result[field]
     if row.kind == "sink_site":
         argument = result.get("argument_index")
         if type(argument) is not int or argument < -1:
             raise ValueError("sink argument index is invalid")
-        native["argument_index"] = argument
-    if fact_identity(row.kind, snapshot, native).value != row.identity or row.native_id != row.identity:
+        base_fields["argument_index"] = argument
+    native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
+              "start_byte": location.start_byte, "end_byte": location.end_byte, **base_fields}
+    valid_identities = {fact_identity(row.kind, snapshot, native).value}
+    if allow_line_native_identity and row.kind != "call_site":
+        entity_kind = EntityKind(row.kind)
+        line_native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
+                       "start_line": location.start_line, "end_line": location.end_line, **base_fields}
+        valid_identities.add(LogicalIdentity.derive(entity_kind, snapshot, line_native).value)
+        col_native = {**line_native, "start_column": location.start_column, "end_column": location.end_column}
+        valid_identities.add(LogicalIdentity.derive(entity_kind, snapshot, col_native).value)
+    if row.identity not in valid_identities or row.native_id != row.identity:
         raise ValueError("graph native identity does not resolve to the accepted site")
     return location
 
@@ -445,12 +564,64 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
         if row.identity in conflicts:
             gap("conflicting_fact", "accepted shards disagree on the same logical fact")
             continue
+        if _is_excluded_disposition_site(row, scope.target_snapshot, active_dispositions):
+            continue
+        line_materialized = False
+        if _needs_line_byte_resolution(row):
+            loc_map = row.location
+            assert isinstance(loc_map, Mapping)
+            try:
+                validate_payload(row.payload)
+                norm_path = normalize_relative_path(str(loc_map.get("path") or ""))
+                file_sha = str(loc_map.get("file_sha256") or "")
+                if loc_map.get("target_snapshot") != scope.target_snapshot or not re.fullmatch(r"[0-9a-f]{64}", file_sha):
+                    raise ValueError("invalid graph site")
+            except (ValueError, TypeError, KeyError, AttributeError):
+                detail = ("source location belongs to another snapshot" if isinstance(row.location, Mapping)
+                          and row.location.get("target_snapshot") != scope.target_snapshot else "invalid graph site")
+                gap("malformed_fact", detail)
+                continue
+            try:
+                pre_native = source_native(loc_map.get("producer_location", {}))
+            except ValueError:
+                gap("source_unresolved", "invalid source provenance")
+                continue
+            pre_key = canonical_json({"path": norm_path, "sha256": file_sha, "native": pre_native})
+            if pre_key != cached_key:
+                cached_key, cached_source, cached_error = pre_key, None, None
+                try:
+                    cached_source = SourceFile(file_sha, indexes.source_bytes({**loc_map, "path": norm_path}))
+                except (OSError, ValueError, TypeError, KeyError):
+                    cached_error = "source bytes could not be verified"
+            if cached_error is not None or cached_source is None:
+                gap("source_unresolved", cached_error or "source bytes could not be verified")
+                continue
+            try:
+                row = _materialize_line_bytes(row, scope.target_snapshot, cached_source)
+                line_materialized = True
+            except InexactLocation as exc:
+                method = exc.method if exc.method in {
+                    "analyzer-diagnostic-point", "codeql-line-only", "codeql-macro-expansion-site", "codeql-name-scan",
+                    *_UNAMBIGUOUS_LINE_METHODS,
+                } else "inexact mapping"
+                inexact[(str(identity.get("shard_id", "default")), row.kind, method)] += 1
+                continue
+            except UnicodeDecodeError:
+                gap("source_unresolved", "source bytes are not valid UTF-8")
+                continue
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                if "accepted lines" in str(exc):
+                    gap("source_span_mismatch", "accepted lines/columns do not resolve to the exact byte span")
+                else:
+                    gap("malformed_fact", "invalid graph site")
+                continue
         try:
-            location = _graph_location(row, scope.target_snapshot)
+            location = _graph_location(row, scope.target_snapshot, allow_line_native_identity=line_materialized)
         except InexactLocation as exc:
             # One aggregated gap per shard, family and mapping method, distinct from a real snapshot mismatch.
             method = exc.method if exc.method in {
                 "analyzer-diagnostic-point", "codeql-line-only", "codeql-macro-expansion-site", "codeql-name-scan",
+                *_UNAMBIGUOUS_LINE_METHODS,
             } else "inexact mapping"
             inexact[(str(identity.get("shard_id", "default")), row.kind, method)] += 1
             continue

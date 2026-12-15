@@ -178,8 +178,15 @@ def _source_cfgs(unit: UnitContext, case_id: str, root: Path, subset: Sequence[M
     """
     base = _base()
     shutil.rmtree(root / "analysis" / "cfg", ignore_errors=True)
-    replay = _write_replay(unit, case_id, "cfg", subset)
-    execution = base._run_tool(unit, case_id, ("cfg",), executor_factory, label="cfg")
+    cataloged = {"mapping": {"files": (), "build_files": ()}}
+    try:
+        cataloged = unit.output("catalog.projects")["projects"].get(case_id, cataloged)
+    except Exception:
+        pass
+    replay, execution = base._run_replay_with_dedup(
+        unit, case_id, cataloged, subset, "cfg", executor_factory,
+        write_subset_file=True, label="cfg",
+    )
     found: dict[int, list[SourceCfg]] = {}
     if execution["timed_out"] or execution["oom_killed"]:
         reason_word = "timed out" if execution["timed_out"] else "ran out of memory"
@@ -284,8 +291,10 @@ def ir_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], set
         return finish(section, builder=builder, path=path, fingerprint=fingerprint, shard=shard,
                       extras={"entity_count": 0})
     subset = [commands[index] for index in selection.selected]
-    replay = _write_replay(unit, case_id, "ir", subset)
-    execution = base._run_tool(unit, case_id, ("ir",), executor_factory)
+    replay, execution = base._run_replay_with_dedup(
+        unit, case_id, cataloged, subset, "ir", executor_factory,
+        write_subset_file=True,
+    )
     from appsec_review.runtime import execution_safety as safety
     safety.failed_result(execution["timed_out"] or execution["oom_killed"] or execution["exit_code"] != 0,
                          "seeded IR execution failed", action="cpp.ir")
@@ -583,8 +592,10 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
                     f"{len(names_by_row) - len(selected)} translation unit(s) were not replayed for the AST")
     subset = [{**commands[index], "ast_filters": sorted(set(names_by_row[index])),
                "ast_linkages": sorted(set(linkages_by_row.get(index, ())))} for index in selected]
-    replay = _write_replay(unit, case_id, "ast", subset)
-    execution = base._run_tool(unit, case_id, ("ast",), executor_factory)
+    replay, execution = base._run_replay_with_dedup(
+        unit, case_id, cataloged, subset, "ast", executor_factory,
+        write_subset_file=True,
+    )
     from appsec_review.runtime import execution_safety as safety
     safety.failed_result(execution["timed_out"] or execution["oom_killed"] or execution["exit_code"] != 0,
                          "seeded AST execution failed", action="cpp.ast")

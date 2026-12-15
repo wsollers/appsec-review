@@ -18,7 +18,8 @@ from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_path
 
 from .behavior import Origin, SelectionCards, behavior_evidence
 from .producers import (
-    AcceptedIndexes, Row, Scope, _evidence, _exact_location, _graph_location, _resolving_span, _site_subjects,
+    AcceptedIndexes, Row, Scope, _evidence, _exact_location, _graph_location,
+    _is_excluded_disposition_site, _resolving_span, _site_subjects,
 )
 from .taxonomy import CapabilityRules, OperationRule, Vocabulary, assignment, merge_assignments
 
@@ -214,6 +215,8 @@ def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: V
                     matched = ([r for r in written if row.payload["syntax"]["written_name"] in r.names]
                                if index == "analysis" else _graph_matches(row, rules.operation_rules))
                     if not matched:
+                        continue
+                    if _is_excluded_disposition_site(row, scope.target_snapshot, active_dispositions):
                         continue
                     location = (_syntax_location(row, shard, scope.target_snapshot) if index == "analysis"
                                 else _graph_location(row, scope.target_snapshot))
