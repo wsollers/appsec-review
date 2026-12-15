@@ -4,7 +4,8 @@ Units, in dependency order: ``scope.accept_manifest``, ``scope.assemble_scope``,
 ``triage.lead_severity`` (audited severity for leads the scanner left unknown; see
 ``review/lead_triage.py``), ``packages.plan_hunt_campaign`` (the hunting campaign plan; ``review/hunt_plan.py``),
 ``packages.assemble_lead_packages``, ``packages.assemble_hunt_packages``, ``lead_review.teams``,
-``hunt_review.teams``, ``merge.claims``, ``adjudicate.apply_policy``, ``scoring.score_claims``,
+``hunt_review.teams``, ``club_verification.verify_propositions``, ``merge.claims``, ``adjudicate.apply_policy``,
+``scoring.score_claims``,
 ``attack_chains.compose_candidates``, ``attack_chains.refute_edges``, ``attack_chains.verify_weakest_links``,
 ``completeness.audit``, ``publication.publish_claim_ledger``, ``publication.compare_approved_questions``,
 ``publication.publish_handoff``.
@@ -35,7 +36,11 @@ from appsec_review.guidance.coverage import crosswalk_tags
 from appsec_review.guidance.compose import pin_bundle
 from appsec_review.guidance.routing import unit_sources
 from appsec_review.indexing.store import open_shard
-from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
+from appsec_review.jobs.accepted_review import (
+    SOURCE_CONTEXT_ARTIFACTS,
+    accepted_handoff_binding,
+    dedup_artifacts,
+)
 from appsec_review.jobs.artifacts import (
     ASSEMBLED_REVIEW_PACKAGES,
     ATTACK_CHAINS,
@@ -79,7 +84,7 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import collect_leads
-from appsec_review.storage.shared import SharedArtifacts
+from appsec_review.storage.shared import PublicationThreadPoolExecutor, SharedArtifacts
 from appsec_review.review.lead_triage import (
     assessments_from_document, disabled_document, handoff_summary, load_triage_guidance,
     run_triage,
@@ -100,6 +105,7 @@ from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
+from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
 
@@ -144,7 +150,9 @@ CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
 SCHEMA = "appsec-review/inference-security-review/1"
 TOPOLOGY = {"scope": ("accept_manifest", "assemble_scope"), "triage": ("lead_severity",),
             "packages": ("plan_hunt_campaign", "assemble_lead_packages", "assemble_hunt_packages"),
-            "lead_review": ("teams",), "hunt_review": ("teams",), "merge": ("claims",),
+            "lead_review": ("teams",), "hunt_review": ("teams",),
+            "club_verification": ("verify_propositions",),
+            "merge": ("claims",),
             "adjudicate": ("apply_policy",), "scoring": ("score_claims",),
             "attack_chains": ("compose_candidates", "refute_edges", "verify_weakest_links"),
             "completeness": ("audit",),
@@ -507,6 +515,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def job_data(unit: UnitContext) -> Path:
         return unit.job.attempt_root
 
+    club_preverify_lock = threading.Lock()
+    club_preverify_futures: dict[Path, tuple[PublicationThreadPoolExecutor, Any]] = {}
+
+    def _cleanup_club_preverify(attempt_root: Path) -> None:
+        with club_preverify_lock:
+            entry = club_preverify_futures.pop(Path(attempt_root).resolve(), None)
+        if entry is not None:
+            bg_pool, bg_fut = entry
+            bg_fut.cancel()
+            bg_pool.shutdown(wait=True, cancel_futures=True)
+
     # scope --------------------------------------------------------------------------------------
     def accept(unit: UnitContext) -> Mapping[str, Any]:
         scope = _scope(unit)
@@ -520,9 +539,47 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                 "sha256": str(shard["sha256"])} for shard in scope.shards]}
         unit.job.events.write("INFERENCE_REVIEW_SCOPE_ACCEPTED", manifest_sha256=scope.manifest_sha256,
                               shard_count=len(scope.shards))
-        return {"artifact": _write(unit, "accepted-scope.json", document, artifact=REVIEW_ACCEPTED_SCOPE),
-                "manifest_path": document["manifest_path"], "manifest_sha256": scope.manifest_sha256,
-                "shard_count": len(scope.shards), "gaps": [], "terminal_status": "SUCCEEDED"}
+        out = {"artifact": _write(unit, "accepted-scope.json", document, artifact=REVIEW_ACCEPTED_SCOPE),
+               "manifest_path": document["manifest_path"], "manifest_sha256": scope.manifest_sha256,
+               "shard_count": len(scope.shards), "gaps": [], "terminal_status": "SUCCEEDED"}
+        if (
+            not unit.job.orchestration.get("node")
+            and accepted_handoff_binding(unit.job.run_root, "job_independent_review_club") is not None
+        ):
+            from . import independent_club_bridge
+
+            attempt_key = Path(unit.job.attempt_root).resolve()
+            club_unit_root = unit_step_dir(unit.job.attempt_root, "club_verification.verify_propositions")
+            club_unit_root.mkdir(parents=True, exist_ok=True)
+            bg_unit = UnitContext(
+                job=unit.job,
+                unit_id="club_verification.verify_propositions",
+                step_id="club_verification",
+                task_id="verify_propositions",
+                unit_root=club_unit_root,
+                outputs=unit.outputs,
+            )
+            bg_settings = _settings(unit)
+            bg_repo = repo(unit)
+            bg_schemas = SchemaSet(bg_repo / SCHEMA_DIRECTORY)
+            bg_infer = infer or _default_infer()
+            bg_pool = PublicationThreadPoolExecutor(max_workers=1, thread_name_prefix="club-bridge-bg")
+            bg_fut = bg_pool.submit(
+                independent_club_bridge.preverify_independent_club_propositions,
+                unit=bg_unit,
+                scope=scope,
+                settings=bg_settings,
+                repository_root=bg_repo,
+                infer=bg_infer,
+                schemas=bg_schemas,
+            )
+            with club_preverify_lock:
+                prior = club_preverify_futures.pop(attempt_key, None)
+                club_preverify_futures[attempt_key] = (bg_pool, bg_fut)
+            if prior is not None:
+                prior[1].cancel()
+                prior[0].shutdown(wait=True, cancel_futures=True)
+        return out
 
     def assemble_scope(unit: UnitContext) -> Mapping[str, Any]:
         scope = _scope(unit)
@@ -1382,9 +1439,19 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 raise IntegrityError("bounded club report does not belong to the publishing review")
             club_gap = bool(comparison["gaps"])
         from . import independent_club_bridge
-        irc_verification = independent_club_bridge.verify_independent_club_propositions(
-            unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
-            infer=infer or _default_infer(), schemas=schemas, projection=projection)
+        if "club_verification.verify_propositions" in unit.outputs:
+            club_verif_out = unit.output("club_verification.verify_propositions")
+            if club_verif_out.get("enabled"):
+                preverified_doc = _read(unit.job.run_root, club_verif_out["preverified"])
+                irc_verification = independent_club_bridge.finalize_independent_club_verification(
+                    unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
+                    schemas=schemas, projection=projection, preverified_doc=preverified_doc)
+            else:
+                irc_verification = None
+        else:
+            irc_verification = independent_club_bridge.verify_independent_club_propositions(
+                unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
+                infer=infer or _default_infer(), schemas=schemas, projection=projection)
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,
@@ -1468,6 +1535,34 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                    if irc_verification is not None else {}),
                 **published_audit.unit_output()}
 
+    def verify_club_propositions(unit: UnitContext) -> Mapping[str, Any]:
+        from . import independent_club_bridge
+
+        attempt_key = Path(unit.job.attempt_root).resolve()
+        with club_preverify_lock:
+            bg_entry = club_preverify_futures.pop(attempt_key, None)
+        if bg_entry is not None:
+            bg_pool, bg_fut = bg_entry
+            try:
+                preverify_out = bg_fut.result()
+            finally:
+                bg_pool.shutdown(wait=True)
+        else:
+            scope = _scope(unit)
+            settings = _settings(unit)
+            repo_root = repo(unit)
+            preverify_out = independent_club_bridge.preverify_independent_club_propositions(
+                unit=unit,
+                scope=scope,
+                settings=settings,
+                repository_root=repo_root,
+                infer=infer or _default_infer(),
+                schemas=SchemaSet(repo_root / SCHEMA_DIRECTORY),
+            )
+        if preverify_out is None:
+            return {"enabled": False, "propositions_total": 0, "gaps": [], "terminal_status": "SUCCEEDED"}
+        return preverify_out
+
     units = (
         Unit("scope.accept_manifest", accept),
         Unit("scope.assemble_scope", assemble_scope, ("scope.accept_manifest",)),
@@ -1477,6 +1572,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
         Unit("lead_review.teams", review(Lane.LEAD), ("packages.assemble_lead_packages",)),
         Unit("hunt_review.teams", review(Lane.HUNT), ("packages.assemble_hunt_packages",)),
+        Unit("club_verification.verify_propositions", verify_club_propositions, ("scope.accept_manifest",)),
         Unit("merge.claims", merge, ("lead_review.teams", "hunt_review.teams")),
         Unit("adjudicate.apply_policy", adjudicate_unit, ("merge.claims",)),
         Unit("scoring.score_claims", score, ("adjudicate.apply_policy",)),
@@ -1486,7 +1582,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         Unit("completeness.audit", completeness, ("attack_chains.verify_weakest_links",)),
         Unit("publication.publish_claim_ledger", publish_ledger, ("completeness.audit",)),
         Unit("publication.compare_approved_questions", compare_approved_questions, ("publication.publish_claim_ledger",)),
-        Unit("publication.publish_handoff", publish_handoff, ("publication.compare_approved_questions",)),
+        Unit(
+            "publication.publish_handoff",
+            publish_handoff,
+            ("publication.compare_approved_questions", "club_verification.verify_propositions"),
+        ),
     )
 
     def validate(context, _result) -> None:
@@ -1498,10 +1598,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if not isinstance(context.config.typed_settings, InferenceSecurityReviewSettings):
             raise ValueError("job_inference_security_review settings are not typed")
 
+    unit_executor = UnitExecutor(units)
+
+    def execute_units(context) -> dict[str, Any]:
+        try:
+            return unit_executor.execute(context)
+        finally:
+            _cleanup_club_preverify(context.attempt_root)
+
     return Job(
         JOB_ID,
         "inference_security_review",
-        UnitExecutor(units).execute,
+        execute_units,
         input_validators=(validate,),
         schema_identity=SCHEMA,
         units=units,
