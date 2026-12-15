@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import contextlib
 import functools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import math
 from pathlib import Path, PurePosixPath
@@ -761,7 +761,16 @@ def relabel_for_model(value: Any, label_by_entity: Mapping[str, str]) -> Any:
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for k, v in value.items():
-            if k in {"observation_id", "participant_id", "assignment_id", "attempt_id"}:
+            if k in {
+                "observation_id",
+                "participant_id",
+                "sender_participant_id",
+                "recipient_participant_id",
+                "sender_team_id",
+                "recipient_team_id",
+                "assignment_id",
+                "attempt_id",
+            }:
                 continue
             out[str(k)] = relabel_for_model(v, label_by_entity)
         return out
@@ -1705,8 +1714,9 @@ class ClubManager:
         self._blue_dispositions: Counter[str] = Counter()
         self._claimed_areas_count = 0
         self._team_questions_sent: Counter[str] = Counter()
-        self._team_followups_used: Counter[str] = Counter()
+        self._team_followups_used: Counter[tuple[str, str]] = Counter()
         self._team_claimed_areas: dict[str, list[ComponentBoardItem]] = {}
+        self._inbox_answer_lock = threading.Lock()
 
         self._manager_token = self._store.register_manager()
         self._store.seed_board(scope.board_items)
@@ -1965,6 +1975,7 @@ class ClubManager:
         tools_override: Sequence[str] | None = None,
         model_role_override: Role | None = None,
         model_profile_override: str | None = None,
+        reasoning_override: str | None = None,
     ) -> _AssignmentOutcome:
         with self._inflight_semaphore:
             lease = self._store.begin_assignment(
@@ -2158,11 +2169,15 @@ class ClubManager:
                 provider=model_cfg.provider,
                 model=model_cfg.model,
                 reasoning=(
-                    "medium"
-                    if task == TASK_RECONCILE
-                    and str(model_cfg.model).startswith("gemini-")
-                    and model_cfg.reasoning in _GEMINI_HIGH_REASONING_LEVELS
-                    else model_cfg.reasoning
+                    reasoning_override
+                    if reasoning_override is not None
+                    else (
+                        "medium"
+                        if task == TASK_RECONCILE
+                        and str(model_cfg.model).startswith("gemini-")
+                        and model_cfg.reasoning in _GEMINI_HIGH_REASONING_LEVELS
+                        else model_cfg.reasoning
+                    )
                 ),
                 max_input_tokens=model_cfg.max_input_tokens,
                 max_output_tokens=model_cfg.max_output_tokens,
@@ -2623,6 +2638,108 @@ class ClubManager:
             # Collision occurred (area_claim_collisions incremented by store): retry remaining available areas!
         return None, None, None
 
+    def _target_area_owned_citations(
+        self,
+        target_area: ComponentBoardItem,
+        candidate_citations: Iterable[str],
+    ) -> tuple[str, ...]:
+        """Return SAST-blind candidate citations verified in accepted shards to belong to ``target_area``."""
+        owned_eids = set(target_area.entity_ids)
+        owned_paths = frozenset(target_area.source_paths)
+        owned_scopes = frozenset(target_area.graph_scopes)
+        blind = bind_cell_core(self._core, scanner_blind=True)
+        verified: list[str] = []
+        for raw_cid in candidate_citations:
+            cid = str(raw_cid or "").strip()
+            if not LOGICAL_ID_RE.fullmatch(cid) or cid.startswith(TOOL_OBSERVATION_PREFIX):
+                continue
+            if cid in owned_eids:
+                verified.append(cid)
+                continue
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inbox_scope_check", if_unset=True):
+                    rows = blind.find(identity=cid, limit=1).get("results", ()) or ()
+                for row in rows:
+                    if not isinstance(row, Mapping):
+                        continue
+                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                    lpath = loc.get("path")
+                    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+                    sc = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
+                    scope_id = sc.get("scope_id")
+                    if (isinstance(lpath, str) and lpath in owned_paths) or (
+                        isinstance(scope_id, str) and scope_id in owned_scopes
+                    ):
+                        verified.append(cid)
+                        break
+        return tuple(sorted(set(verified)))
+
+    def _resolve_board_target_area(
+        self,
+        raw_target_area_id: str,
+        *,
+        sender_team_id: str | None = None,
+    ) -> ComponentBoardItem | None:
+        raw = str(raw_target_area_id or "").strip()
+        if not raw or raw.startswith(TOOL_OBSERVATION_PREFIX):
+            return None
+        candidates = [raw]
+        if raw.startswith("dfd:"):
+            stripped = raw[4:].strip()
+            if stripped:
+                candidates.append(stripped)
+        for base_cand in list(candidates):
+            if not base_cand.startswith("area:"):
+                candidates.append(f"area:{base_cand}")
+
+        live_items: list[ComponentBoardItem] = []
+        seen_aids: set[str] = set()
+        for scope_item in self._scope.board_items:
+            live = self._store.get_board_item(scope_item.area_id) or scope_item
+            if live.area_id not in seen_aids:
+                seen_aids.add(live.area_id)
+                live_items.append(live)
+
+        by_area_id = {item.area_id: item for item in live_items}
+        for cand in candidates:
+            if cand in by_area_id:
+                return by_area_id[cand]
+        for cand in candidates:
+            for item in live_items:
+                if item.component_id == cand:
+                    return item
+
+        for cand in candidates:
+            prefix = f"{cand}:"
+            prefix_matches = [
+                item
+                for item in live_items
+                if item.area_id.startswith(prefix) or item.component_id.startswith(prefix)
+            ]
+            if prefix_matches:
+                if sender_team_id:
+                    other_claimed = [
+                        item
+                        for item in prefix_matches
+                        if item.claimed_by_team is not None and item.claimed_by_team != sender_team_id
+                    ]
+                    if other_claimed:
+                        return other_claimed[0]
+                    unclaimed = [item for item in prefix_matches if item.claimed_by_team is None]
+                    if unclaimed:
+                        return unclaimed[0]
+                else:
+                    claimed = [item for item in prefix_matches if item.claimed_by_team is not None]
+                    if claimed:
+                        return claimed[0]
+                return prefix_matches[0]
+
+        for cand in candidates:
+            resolved = resolve_followup_anchor(self._scope, cand)
+            if resolved is not None:
+                return by_area_id.get(resolved.area_id, resolved)
+        return None
+
     def _resolve_depth1_followup(
         self,
         *,
@@ -2650,62 +2767,38 @@ class ClubManager:
             },
         )
 
-        if current_depth >= self._settings.max_followup_depth:
-            return (
-                AutonomousFollowupRecord(
-                    followup_id=followup_id,
-                    team_id=team.team_id,
-                    origin_area_id=origin_area.area_id,
-                    origin_participant_id=team.lead.participant_id,
-                    subject_anchor=anchor,
-                    deciding_question=question,
-                    evidence_already_examined=examined,
-                    missing_evidence_description=missing_desc,
-                    appropriate_supplier=supplier,
-                    depth=current_depth + 1,
-                    resolution=FollowupResolution.DENIED_DEPTH_LIMIT,
-                ),
-                [],
+        def _rec(
+            res: FollowupResolution,
+            *,
+            depth: int = 1,
+            cites: tuple[str, ...] = (),
+            gid: str | None = None,
+            desc: str | None = None,
+        ) -> AutonomousFollowupRecord:
+            return AutonomousFollowupRecord(
+                followup_id=followup_id,
+                team_id=team.team_id,
+                origin_area_id=origin_area.area_id,
+                origin_participant_id=team.lead.participant_id,
+                subject_anchor=anchor,
+                deciding_question=question,
+                evidence_already_examined=examined,
+                missing_evidence_description=missing_desc if desc is None else desc,
+                appropriate_supplier=supplier,
+                depth=depth,
+                resolution=res,
+                resolved_citations=cites,
+                gap_id=gid,
             )
+
+        if current_depth >= self._settings.max_followup_depth:
+            return _rec(FollowupResolution.DENIED_DEPTH_LIMIT, depth=current_depth + 1), []
 
         if self._store.is_expired() or self._store.effective_worker_timeout() <= 0:
-            return (
-                AutonomousFollowupRecord(
-                    followup_id=followup_id,
-                    team_id=team.team_id,
-                    origin_area_id=origin_area.area_id,
-                    origin_participant_id=team.lead.participant_id,
-                    subject_anchor=anchor,
-                    deciding_question=question,
-                    evidence_already_examined=examined,
-                    missing_evidence_description=missing_desc,
-                    appropriate_supplier=supplier,
-                    depth=1,
-                    resolution=FollowupResolution.DENIED_EXPIRED,
-                ),
-                [],
-            )
+            return _rec(FollowupResolution.DENIED_EXPIRED), []
 
-        with self._lock:
-            used = self._team_followups_used[team.team_id]
-            if used >= self._settings.max_autonomous_followups_per_team:
-                return (
-                    AutonomousFollowupRecord(
-                        followup_id=followup_id,
-                        team_id=team.team_id,
-                        origin_area_id=origin_area.area_id,
-                        origin_participant_id=team.lead.participant_id,
-                        subject_anchor=anchor,
-                        deciding_question=question,
-                        evidence_already_examined=examined,
-                        missing_evidence_description=missing_desc,
-                        appropriate_supplier=supplier,
-                        depth=1,
-                        resolution=FollowupResolution.DENIED_OUT_OF_SCOPE,
-                    ),
-                    [],
-                )
-            self._team_followups_used[team.team_id] = used + 1
+        if not anchor or anchor.startswith(TOOL_OBSERVATION_PREFIX):
+            return _rec(FollowupResolution.DENIED_OUT_OF_SCOPE), []
 
         required_family = _SUPPLIER_TO_DISSECTION_FAMILY.get(supplier)
         if required_family is not None and required_family not in self._scope.available_sources:
@@ -2716,31 +2809,45 @@ class ClubManager:
                 scope_id=origin_area.area_id,
                 retryable=False,
             ))
-            return (
-                AutonomousFollowupRecord(
-                    followup_id=followup_id,
-                    team_id=team.team_id,
-                    origin_area_id=origin_area.area_id,
-                    origin_participant_id=team.lead.participant_id,
-                    subject_anchor=anchor,
-                    deciding_question=question,
-                    evidence_already_examined=examined,
-                    missing_evidence_description=missing_desc,
-                    appropriate_supplier=supplier,
-                    depth=1,
-                    resolution=FollowupResolution.UNRESOLVED_MISSING_EVIDENCE,
-                    resolved_citations=(),
-                    gap_id=str(gap["gap_id"]),
-                ),
-                [],
-            )
+            return _rec(FollowupResolution.UNRESOLVED_MISSING_EVIDENCE, gid=str(gap["gap_id"])), []
 
-        target_area = resolve_followup_anchor(self._scope, anchor)
+        origin_eids = frozenset(origin_area.entity_ids)
+        origin_paths = frozenset(origin_area.source_paths)
+        norm_anchor_path = (
+            PurePosixPath(anchor.replace("\\", "/")).as_posix().lstrip("./")
+            if not anchor.startswith("asr:")
+            else None
+        )
+        default_origin_cites = tuple(
+            eid
+            for eid in origin_area.entity_ids[:8]
+            if LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+        )
+        direct_in_origin = (
+            anchor == origin_area.area_id
+            or anchor == origin_area.component_id
+            or anchor in origin_eids
+            or (norm_anchor_path is not None and norm_anchor_path in origin_paths)
+        )
+        target_area: ComponentBoardItem | None = None
+        if not direct_in_origin:
+            target_area = resolve_followup_anchor(self._scope, anchor)
+            if target_area is not None and target_area.area_id == origin_area.area_id:
+                direct_in_origin = True
+
+        if direct_in_origin:
+            in_area_cites = (
+                (anchor,)
+                if LOGICAL_ID_RE.fullmatch(anchor) and not anchor.startswith(TOOL_OBSERVATION_PREFIX)
+                else default_origin_cites
+            )
+            return _rec(FollowupResolution.SETTLED, cites=in_area_cites), []
+
         matched_rows: list[dict[str, Any]] = []
         matched_ids: list[str] = []
         blind_lookup = bind_cell_core(self._core, scanner_blind=True)
 
-        if target_area is None and not anchor.startswith(TOOL_OBSERVATION_PREFIX):
+        if target_area is None:
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_depth1_followup", if_unset=True):
                 if LOGICAL_ID_RE.fullmatch(anchor):
                     found_resp = blind_lookup.find(identity=anchor, limit=10)
@@ -2766,6 +2873,13 @@ class ClubManager:
                 lpath = loc.get("path")
                 if target_area is None and isinstance(lpath, str):
                     target_area = resolve_followup_anchor(self._scope, lpath)
+            if (
+                matched_ids
+                and all(mid in origin_eids for mid in matched_ids)
+                and (target_area is None or target_area.area_id == origin_area.area_id)
+            ):
+                cites = tuple(dict.fromkeys(matched_ids[:8])) or default_origin_cites
+                return _rec(FollowupResolution.SETTLED, cites=cites), []
             if target_area is None and matched_ids:
                 target_area = origin_area
 
@@ -2777,24 +2891,16 @@ class ClubManager:
                 scope_id=origin_area.area_id,
                 retryable=False,
             ))
-            return (
-                AutonomousFollowupRecord(
-                    followup_id=followup_id,
-                    team_id=team.team_id,
-                    origin_area_id=origin_area.area_id,
-                    origin_participant_id=team.lead.participant_id,
-                    subject_anchor=anchor,
-                    deciding_question=question,
-                    evidence_already_examined=examined,
-                    missing_evidence_description=missing_desc,
-                    appropriate_supplier=supplier,
-                    depth=1,
-                    resolution=FollowupResolution.UNRESOLVED_MISSING_EVIDENCE,
-                    resolved_citations=(),
-                    gap_id=str(gap["gap_id"]),
-                ),
-                [],
-            )
+            return _rec(FollowupResolution.UNRESOLVED_MISSING_EVIDENCE, gid=str(gap["gap_id"])), []
+
+        quota_key = (team.team_id, origin_area.area_id)
+        quota_diag = (
+            f"{missing_desc} [quota_exhausted: max_autonomous_followups_per_team="
+            f"{self._settings.max_autonomous_followups_per_team} on {origin_area.area_id}]"
+        )[:1000]
+        with self._lock:
+            if self._team_followups_used[quota_key] >= self._settings.max_autonomous_followups_per_team:
+                return _rec(FollowupResolution.DENIED_OUT_OF_SCOPE, desc=quota_diag), []
 
         lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
         depth1_cap = self._issue_capability(
@@ -2841,44 +2947,15 @@ class ClubManager:
                 scope_id=origin_area.area_id,
                 retryable=False,
             ))
-            return (
-                AutonomousFollowupRecord(
-                    followup_id=followup_id,
-                    team_id=team.team_id,
-                    origin_area_id=origin_area.area_id,
-                    origin_participant_id=team.lead.participant_id,
-                    subject_anchor=anchor,
-                    deciding_question=question,
-                    evidence_already_examined=examined,
-                    missing_evidence_description=missing_desc,
-                    appropriate_supplier=supplier,
-                    depth=1,
-                    resolution=FollowupResolution.UNRESOLVED_MISSING_EVIDENCE,
-                    resolved_citations=(),
-                    gap_id=str(gap["gap_id"]),
-                ),
-                [],
-            )
+            return _rec(FollowupResolution.UNRESOLVED_MISSING_EVIDENCE, gid=str(gap["gap_id"])), []
+
+        with self._lock:
+            if self._team_followups_used[quota_key] >= self._settings.max_autonomous_followups_per_team:
+                return _rec(FollowupResolution.DENIED_OUT_OF_SCOPE, desc=quota_diag), []
+            self._team_followups_used[quota_key] += 1
 
         self._budget.charge_queries(1, 0, role=Role.CLUB_TEAM_LEAD, team_id=team.team_id)
-        return (
-            AutonomousFollowupRecord(
-                followup_id=followup_id,
-                team_id=team.team_id,
-                origin_area_id=origin_area.area_id,
-                origin_participant_id=team.lead.participant_id,
-                subject_anchor=anchor,
-                deciding_question=question,
-                evidence_already_examined=examined,
-                missing_evidence_description=missing_desc,
-                appropriate_supplier=supplier,
-                depth=1,
-                resolution=FollowupResolution.DISPATCHED_DEPTH1,
-                resolved_citations=resolved_cites,
-                gap_id=None,
-            ),
-            retrieved_rows[:24],
-        )
+        return _rec(FollowupResolution.DISPATCHED_DEPTH1, cites=resolved_cites), retrieved_rows[:24]
 
     def _normalize_verifier_propositions(
         self,
@@ -3051,6 +3128,7 @@ class ClubManager:
         round_num: int,
         task_input: Mapping[str, Any],
         extra_entities: Sequence[str],
+        extra_source_paths: Sequence[str] = (),
         lead_outcomes: list[_AssignmentOutcome],
         auto_finalize_lifecycle: AssignmentLifecycle | None = None,
     ) -> _AssignmentOutcome:
@@ -3069,6 +3147,7 @@ class ClubManager:
             output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
             expander=_make_reconciliation_expander(self._schemas),
             extra_entities=extra_entities,
+            extra_source_paths=extra_source_paths,
             auto_finalize_lifecycle=auto_finalize_lifecycle,
             max_turns_override=1,
             max_queries_override=0,
@@ -3101,6 +3180,7 @@ class ClubManager:
             output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
             expander=_make_reconciliation_expander(self._schemas),
             extra_entities=extra_entities,
+            extra_source_paths=extra_source_paths,
             package_id=rescue_pkg_id,
             package_sha256=rescue_pkg_sha,
             auto_finalize_lifecycle=auto_finalize_lifecycle,
@@ -3283,16 +3363,30 @@ class ClubManager:
                     metadata={"lifecycle": AssignmentLifecycle.SIGNED_OFF_FINAL.value},
                 )
 
-        # Deliver pending turn-boundary team_inbox / cross_team_inbox messages gated by Lead's capability.
+        # Deliver pending turn-boundary team_inbox / cross_team_inbox messages scoped to this exact area.
+        queued_area_cites = self._target_area_owned_citations(
+            area,
+            (
+                mc
+                for qm in self._store.list_inbox_messages()
+                if qm.get("delivery_state") == InboxDeliveryState.QUEUED.value
+                and (qm.get("target_area_id") == area.area_id or qm.get("area_id") == area.area_id)
+                for mc in (qm.get("citations") or ())
+            ),
+        )
         lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
         lead_inbox_cap = self._issue_capability(
             area,
             role=Role.CLUB_TEAM_LEAD,
             round_num=0,
             model_cfg=lead_cfg,
-            extra_entities=reader_citations,
+            extra_entities=tuple(sorted({*reader_citations, *queued_area_cites})),
         )
-        delivered_msgs = self._store.deliver_turn_boundary_messages(team.lead, lead_inbox_cap)
+        delivered_msgs = self._store.deliver_turn_boundary_messages(
+            team.lead,
+            lead_inbox_cap,
+            target_area_id=area.area_id,
+        )
         inbox_citations: list[str] = []
         for msg in delivered_msgs:
             for mcit in msg.get("citations", ()):
@@ -3336,40 +3430,62 @@ class ClubManager:
             return
 
         # Mark delivered cross-team questions answered now that Lead processed them in a completed turn.
+        r0_ans_summary = str(rec_outcome.payload.get("reconciliation_summary") or "").strip()
+        r0_ans_cites = tuple(
+            c
+            for c in _extract_response_identities(rec_outcome.payload)
+            if LOGICAL_ID_RE.fullmatch(c) and not c.startswith(TOOL_OBSERVATION_PREFIX)
+        )
         for msg in delivered_msgs:
             if msg.get("inbox_kind") == InboxKind.CROSS_TEAM.value:
+                fallback_cites = r0_ans_cites or tuple(
+                    str(mc)
+                    for mc in msg.get("citations", ())
+                    if LOGICAL_ID_RE.fullmatch(str(mc)) and not str(mc).startswith(TOOL_OBSERVATION_PREFIX)
+                )
                 with contextlib.suppress(IntegrityError):
-                    self._store.record_message_answered(team.lead, str(msg["message_id"]))
+                    self._store.record_message_answered(
+                        team.lead,
+                        str(msg["message_id"]),
+                        answer_body=r0_ans_summary,
+                        answer_citations=fallback_cites,
+                    )
 
         current_rec = dict(rec_outcome.payload)
         final_rec_outcome = rec_outcome
 
         # Enqueue non-blocking cross_team_questions (capped by max_cross_team_questions_per_team).
+        enqueued_question_ids: list[str] = []
         for q_idx, q_item in enumerate(current_rec.get("cross_team_questions", ())):
-            target_aid = str(q_item["target_area_id"]).strip()
-            if not target_aid or target_aid == area.area_id:
+            raw_target_aid = str(q_item["target_area_id"]).strip()
+            if not raw_target_aid or raw_target_aid == area.area_id:
                 continue
-            target_board = self._store.get_board_item(target_aid)
-            if target_board is not None and target_board.claimed_by_team == team.team_id:
+            target_board = self._resolve_board_target_area(raw_target_aid, sender_team_id=team.team_id)
+            if target_board is None or target_board.area_id == area.area_id:
                 continue
+            if target_board.claimed_by_team == team.team_id:
+                continue
+            target_aid = target_board.area_id
             with self._lock:
                 sent_cnt = self._team_questions_sent[team.team_id]
                 if sent_cnt >= self._settings.max_cross_team_questions_per_team:
                     break
                 self._team_questions_sent[team.team_id] = sent_cnt + 1
             with contextlib.suppress(IntegrityError):
-                self._store.enqueue_cross_team_question(
+                q_msg_id, _dedup = self._store.enqueue_cross_team_question(
                     team.lead,
                     target_area_id=target_aid,
                     logical_key=f"xteam|{team.team_id}|{area.area_id}|{q_idx}|{target_aid}",
                     boundary_question=str(q_item["boundary_question"]),
                     citations=tuple(q_item.get("citations", ())),
                 )
+                enqueued_question_ids.append(q_msg_id)
 
         # 3. Autonomous depth-1 cross-scope follow-up resolution.
         raw_followups = list(current_rec.get("followup_requests", ()))
         dispatched_fups: list[tuple[int, AutonomousFollowupRecord, list[dict[str, Any]]]] = []
         followup_citations: list[str] = []
+        followup_source_paths: list[str] = []
         for f_idx, f_req in enumerate(raw_followups):
             f_rec, f_rows = self._resolve_depth1_followup(
                 team=team,
@@ -3384,8 +3500,50 @@ class ClubManager:
             if f_rec.resolution is FollowupResolution.DISPATCHED_DEPTH1:
                 dispatched_fups.append((rec_pos, f_rec, f_rows))
                 followup_citations.extend(f_rec.resolved_citations)
+                resolved_target = resolve_followup_anchor(self._scope, f_rec.subject_anchor)
+                if resolved_target is not None:
+                    followup_source_paths.extend(resolved_target.source_paths)
+                for frow in f_rows:
+                    floc = frow.get("location") if isinstance(frow.get("location"), Mapping) else {}
+                    fpath = floc.get("path")
+                    if isinstance(fpath, str) and fpath:
+                        followup_source_paths.append(fpath)
 
         if dispatched_fups and not self._store.is_expired():
+            if enqueued_question_ids:
+                self._settle_pending_cross_team_inbox(message_ids=enqueued_question_ids)
+
+            answered_xteam_msgs: list[dict[str, Any]] = []
+            answered_xteam_cites: list[str] = []
+            for q_mid in enqueued_question_ids:
+                q_row = self._store.get_inbox_message(q_mid)
+                if q_row is None or q_row.get("delivery_state") != InboxDeliveryState.ANSWERED.value:
+                    continue
+                ans_cites = [
+                    str(ac)
+                    for ac in (q_row.get("answer_citations") or ())
+                    if LOGICAL_ID_RE.fullmatch(str(ac)) and not str(ac).startswith(TOOL_OBSERVATION_PREFIX)
+                ]
+                for acit in ans_cites:
+                    answered_xteam_cites.append(acit)
+                    self._store.record_collaborative_fact(
+                        team.lead,
+                        team_id=team.team_id,
+                        area_id=area.area_id,
+                        citation_id=acit,
+                        learned_from_message_id=q_mid,
+                    )
+                answered_xteam_msgs.append({
+                    "message_id": str(q_row["message_id"]),
+                    "inbox_kind": str(q_row["inbox_kind"]),
+                    "delivery_state": str(q_row["delivery_state"]),
+                    "target_area_id": q_row.get("target_area_id"),
+                    "subject": str(q_row.get("subject") or ""),
+                    "body": str(q_row.get("body") or ""),
+                    "answer_body": q_row.get("answer_body"),
+                    "citations": ans_cites,
+                })
+
             # Finalize round-0 reconciliation before running depth-1 final reconciliation.
             if rec_outcome.lease.attempt_id is not None:
                 self._store.finalize_assignment(
@@ -3395,7 +3553,8 @@ class ClubManager:
                     lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
                     payload=current_rec,
                 )
-            d1_entities = tuple(sorted({*rec_extra_entities, *followup_citations}))
+            d1_entities = tuple(sorted({*rec_extra_entities, *followup_citations, *answered_xteam_cites}))
+            d1_paths = tuple(sorted(set(followup_source_paths)))
             d1_outcome = self._execute_reconcile_with_rescue(
                 team=team,
                 area=area,
@@ -3406,7 +3565,7 @@ class ClubManager:
                     "area": area.to_dict(),
                     "outside_in_observation": sealed_pair[0].to_dict(),
                     "inside_out_observation": sealed_pair[1].to_dict(),
-                    "delivered_inbox_messages": delivered_msgs,
+                    "delivered_inbox_messages": [*delivered_msgs, *answered_xteam_msgs],
                     "followup_depth": 1,
                     "followup_results": [
                         {
@@ -3420,28 +3579,12 @@ class ClubManager:
                     ],
                 },
                 extra_entities=d1_entities,
+                extra_source_paths=d1_paths,
                 lead_outcomes=lead_rec_outcomes,
             )
             if d1_outcome.succeeded and d1_outcome.payload is not None and not d1_outcome.returned_before_cutoff:
                 current_rec = dict(d1_outcome.payload)
                 final_rec_outcome = d1_outcome
-                with self._lock:
-                    for pos, frec, _frows in dispatched_fups:
-                        self._followups[pos] = AutonomousFollowupRecord(
-                            followup_id=frec.followup_id,
-                            team_id=frec.team_id,
-                            origin_area_id=frec.origin_area_id,
-                            origin_participant_id=frec.origin_participant_id,
-                            subject_anchor=frec.subject_anchor,
-                            deciding_question=frec.deciding_question,
-                            evidence_already_examined=frec.evidence_already_examined,
-                            missing_evidence_description=frec.missing_evidence_description,
-                            appropriate_supplier=frec.appropriate_supplier,
-                            depth=frec.depth,
-                            resolution=FollowupResolution.SETTLED,
-                            resolved_citations=frec.resolved_citations,
-                            gap_id=frec.gap_id,
-                        )
                 # Any further follow-up requests at depth 1 are deterministically refused (DENIED_DEPTH_LIMIT).
                 for f2_idx, f2_req in enumerate(current_rec.get("followup_requests", ())):
                     denied_rec, _ = self._resolve_depth1_followup(
@@ -3756,40 +3899,301 @@ class ClubManager:
                 break
             self._process_claimed_area(team, claimed_area, sel_payload, sel_outcome)
 
-    def _settle_pending_cross_team_inbox(self) -> None:
-        """Give active team leads at most 1 bounded turn before cutoff to answer queued cross-team questions."""
+    def _settle_pending_cross_team_inbox(
+        self,
+        *,
+        message_ids: Sequence[str] | None = None,
+    ) -> None:
+        """Dispatch fast bounded SAST-blind answer turns per exact target area for pending cross-team questions."""
         if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
             return
-        queued = [
-            msg for msg in self._store.list_inbox_messages(inbox_kind=InboxKind.CROSS_TEAM)
-            if msg.get("delivery_state") == InboxDeliveryState.QUEUED.value
-        ]
-        if not queued:
+
+        msg_filter = (
+            frozenset(str(mid) for mid in message_ids if str(mid))
+            if message_ids is not None
+            else None
+        )
+        if msg_filter is not None and not msg_filter:
             return
-        for team in self._teams:
+
+        with self._inbox_answer_lock:
             if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
-                break
-            claimed_list = self._team_claimed_areas.get(team.team_id, ())
-            if not claimed_list:
-                continue
-            primary_area = claimed_list[-1]
-            lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
-            cap = self._issue_capability(primary_area, role=Role.CLUB_TEAM_LEAD, round_num=0, model_cfg=lead_cfg)
-            delivered = self._store.deliver_turn_boundary_messages(team.lead, cap)
-            if not delivered:
-                continue
-            for msg in delivered:
-                for mcit in msg.get("citations", ()):
-                    self._store.record_collaborative_fact(
-                        team.lead,
-                        team_id=team.team_id,
-                        area_id=primary_area.area_id,
-                        citation_id=str(mcit),
-                        learned_from_message_id=str(msg["message_id"]),
+                return
+
+            pending_states = {
+                InboxDeliveryState.QUEUED.value,
+                InboxDeliveryState.INCLUDED_IN_DISPATCHED_TURN.value,
+            }
+            pending = [
+                msg
+                for msg in self._store.list_inbox_messages(inbox_kind=InboxKind.CROSS_TEAM)
+                if msg.get("delivery_state") in pending_states
+                and (msg_filter is None or str(msg.get("message_id")) in msg_filter)
+            ]
+            if not pending:
+                return
+
+            team_by_id: dict[str, TeamRegistration] = {t.team_id: t for t in self._teams}
+            area_by_id: dict[str, ComponentBoardItem] = {}
+            for scope_item in self._scope.board_items:
+                live = self._store.get_board_item(scope_item.area_id) or scope_item
+                area_by_id[live.area_id] = live
+            with self._lock:
+                for tid, claimed_items in self._team_claimed_areas.items():
+                    for c_item in claimed_items:
+                        live_c = self._store.get_board_item(c_item.area_id) or c_item
+                        if live_c.claimed_by_team is None and tid in team_by_id:
+                            live_c = replace(live_c, claimed_by_team=tid)
+                        area_by_id[live_c.area_id] = live_c
+
+            grouped: dict[tuple[str, str], tuple[TeamRegistration, ComponentBoardItem, list[dict[str, Any]]]] = {}
+            for msg in pending:
+                raw_target_aid = str(msg.get("target_area_id") or "").strip()
+                target_area = area_by_id.get(raw_target_aid)
+                if target_area is None:
+                    resolved = self._resolve_board_target_area(
+                        raw_target_aid,
+                        sender_team_id=str(msg.get("sender_team_id") or ""),
                     )
-                if not self._store.is_expired():
+                    if resolved is not None:
+                        target_area = area_by_id.get(resolved.area_id, resolved)
+                if target_area is None:
+                    continue
+
+                owner_tid = (
+                    str(msg["recipient_team_id"])
+                    if msg.get("recipient_team_id") in team_by_id
+                    else (target_area.claimed_by_team if target_area.claimed_by_team in team_by_id else None)
+                )
+                if owner_tid is None:
+                    continue
+                responder_team = team_by_id[owner_tid]
+                key = (responder_team.team_id, target_area.area_id)
+                if key not in grouped:
+                    grouped[key] = (responder_team, target_area, [])
+                grouped[key][2].append(msg)
+
+            if not grouped:
+                return
+
+            preferred_profile = (
+                "astra"
+                if "astra" in self._settings.models
+                else ("default" if "default" in self._settings.models else None)
+            )
+            answer_model_cfg = (
+                self._settings.models[preferred_profile]
+                if preferred_profile is not None
+                else self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
+            )
+
+            ordered_groups = sorted(
+                grouped.values(),
+                key=lambda item: (item[0].team_index, item[1].area_id),
+            )
+            for responder_team, target_area, group_msgs in ordered_groups:
+                if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+                    break
+
+                queued_ids: list[str] = []
+                stranded_dispatched: list[dict[str, Any]] = []
+                for gmsg in group_msgs:
+                    mid = str(gmsg["message_id"])
+                    if gmsg.get("delivery_state") == InboxDeliveryState.QUEUED.value:
+                        if (
+                            gmsg.get("target_area_id") != target_area.area_id
+                            or gmsg.get("recipient_participant_id") is None
+                        ):
+                            with contextlib.suppress(IntegrityError):
+                                self._store.bind_cross_team_question_target(
+                                    responder_team.lead,
+                                    mid,
+                                    target_area.area_id,
+                                )
+                        queued_ids.append(mid)
+                    elif (
+                        gmsg.get("delivery_state") == InboxDeliveryState.INCLUDED_IN_DISPATCHED_TURN.value
+                        and gmsg.get("recipient_participant_id") == responder_team.lead.participant_id
+                    ):
+                        stranded_dispatched.append({
+                            "message_id": mid,
+                            "inbox_kind": str(gmsg["inbox_kind"]),
+                            "delivery_state": InboxDeliveryState.INCLUDED_IN_DISPATCHED_TURN.value,
+                            "target_area_id": target_area.area_id,
+                            "subject": str(gmsg.get("subject") or ""),
+                            "body": str(gmsg.get("body") or ""),
+                            "citations": list(gmsg.get("allowed_citations") or ()),
+                        })
+
+                sealed_pair: tuple[SealedObservation, SealedObservation] | None = None
+                target_reader_citations: tuple[str, ...] = ()
+                if self._store.are_both_observations_sealed(responder_team.team_id, target_area.area_id):
                     with contextlib.suppress(IntegrityError):
-                        self._store.record_message_answered(team.lead, str(msg["message_id"]))
+                        sealed_pair = self._store.read_sealed_observations_for_collaboration(
+                            responder_team.lead,
+                            responder_team.team_id,
+                            target_area.area_id,
+                        )
+                        target_reader_citations = tuple(sorted({
+                            *sealed_pair[0].citations,
+                            *sealed_pair[0].counterevidence_citations,
+                            *sealed_pair[1].citations,
+                            *sealed_pair[1].counterevidence_citations,
+                        }))
+
+                target_owned_msg_cites = self._target_area_owned_citations(
+                    target_area,
+                    (mc for gm in group_msgs for mc in (gm.get("citations") or ())),
+                )
+                cap = self._issue_capability(
+                    target_area,
+                    role=Role.CLUB_TEAM_LEAD,
+                    round_num=0,
+                    model_cfg=answer_model_cfg,
+                    extra_entities=tuple(sorted({*target_reader_citations, *target_owned_msg_cites})),
+                    max_turns_override=1,
+                    max_queries_override=0,
+                    tools_override=(),
+                )
+                delivered = (
+                    self._store.deliver_turn_boundary_messages(
+                        responder_team.lead,
+                        cap,
+                        target_area_id=target_area.area_id,
+                        message_ids=queued_ids,
+                    )
+                    if queued_ids
+                    else []
+                )
+                batch_msgs = [*delivered, *stranded_dispatched]
+                if not batch_msgs:
+                    continue
+
+                allowed_msg_citations: list[str] = []
+                for msg in batch_msgs:
+                    for mcit in msg.get("citations", ()):
+                        mcit_s = str(mcit)
+                        if LOGICAL_ID_RE.fullmatch(mcit_s) and not mcit_s.startswith(TOOL_OBSERVATION_PREFIX):
+                            allowed_msg_citations.append(mcit_s)
+                            self._store.record_collaborative_fact(
+                                responder_team.lead,
+                                team_id=responder_team.team_id,
+                                area_id=target_area.area_id,
+                                citation_id=mcit_s,
+                                learned_from_message_id=str(msg["message_id"]),
+                            )
+
+                if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+                    break
+
+                batch_ids = sorted(str(m["message_id"]) for m in batch_msgs)
+                batch_digest = canonical_digest({"messages": batch_ids, "area_id": target_area.area_id})[:16]
+                ans_task_input: dict[str, Any] = {
+                    "phase_name": "answer_cross_team_inbox",
+                    "area": target_area.to_dict(),
+                    "delivered_inbox_messages": batch_msgs,
+                    "followup_depth": 0,
+                    "followup_results": [],
+                }
+                if sealed_pair is not None:
+                    ans_task_input["outside_in_observation"] = sealed_pair[0].to_dict()
+                    ans_task_input["inside_out_observation"] = sealed_pair[1].to_dict()
+
+                ans_extra_entities = tuple(sorted({*target_reader_citations, *allowed_msg_citations}))
+                ans_pkg_id = f"inbox_answer:{target_area.area_id}:{batch_digest}"[:256]
+                ans_pkg_sha = canonical_digest({
+                    "area_id": target_area.area_id,
+                    "messages": batch_ids,
+                })
+                ans_outcome = self._execute_assignment(
+                    token=responder_team.lead,
+                    team_id=responder_team.team_id,
+                    role=Role.CLUB_TEAM_LEAD,
+                    persona="generalist",
+                    area=target_area,
+                    logical_key=f"inbox_answer|{responder_team.team_id}|{target_area.area_id}|{batch_digest}",
+                    phase_name="answer_cross_team_inbox",
+                    task=TASK_RECONCILE,
+                    round_num=1,
+                    task_input=ans_task_input,
+                    output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+                    expander=_make_reconciliation_expander(self._schemas),
+                    extra_entities=ans_extra_entities,
+                    package_id=ans_pkg_id,
+                    package_sha256=ans_pkg_sha,
+                    auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                    max_turns_override=1,
+                    max_queries_override=0,
+                    tools_override=(),
+                    model_profile_override=preferred_profile,
+                    reasoning_override="medium",
+                )
+                if (
+                    (not ans_outcome.succeeded or ans_outcome.payload is None)
+                    and preferred_profile == "astra"
+                    and "default" in self._settings.models
+                    and (
+                        self._settings.models["default"].provider,
+                        self._settings.models["default"].model,
+                    ) != (answer_model_cfg.provider, answer_model_cfg.model)
+                    and not self._store.is_expired()
+                    and self._budget.can_reserve_turn()[0]
+                ):
+                    rescue_pkg_sha = canonical_digest({
+                        "area_id": target_area.area_id,
+                        "messages": batch_ids,
+                        "rescue": "default",
+                    })
+                    ans_outcome = self._execute_assignment(
+                        token=responder_team.lead,
+                        team_id=responder_team.team_id,
+                        role=Role.CLUB_TEAM_LEAD,
+                        persona="generalist",
+                        area=target_area,
+                        logical_key=f"inbox_answer|{responder_team.team_id}|{target_area.area_id}|{batch_digest}|rescue:default",
+                        phase_name="answer_cross_team_inbox_rescue",
+                        task=TASK_RECONCILE,
+                        round_num=1,
+                        task_input=ans_task_input,
+                        output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+                        expander=_make_reconciliation_expander(self._schemas),
+                        extra_entities=ans_extra_entities,
+                        package_id=f"{ans_pkg_id}:rescue"[:256],
+                        package_sha256=rescue_pkg_sha,
+                        auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                        max_turns_override=1,
+                        max_queries_override=0,
+                        tools_override=(),
+                        model_profile_override="default",
+                        reasoning_override="medium",
+                    )
+
+                if (
+                    ans_outcome.succeeded
+                    and ans_outcome.payload is not None
+                    and not ans_outcome.returned_before_cutoff
+                    and not self._store.is_expired()
+                ):
+                    ans_summary = str(ans_outcome.payload.get("reconciliation_summary") or "").strip()
+                    payload_cites = tuple(
+                        c
+                        for c in _extract_response_identities(ans_outcome.payload)
+                        if LOGICAL_ID_RE.fullmatch(c) and not c.startswith(TOOL_OBSERVATION_PREFIX)
+                    )
+                    default_target_cites = tuple(
+                        eid
+                        for eid in target_area.entity_ids[:4]
+                        if LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+                    )
+                    ans_cites = payload_cites or tuple(dict.fromkeys(allowed_msg_citations)) or default_target_cites
+                    for msg in batch_msgs:
+                        with contextlib.suppress(IntegrityError):
+                            self._store.record_message_answered(
+                                responder_team.lead,
+                                str(msg["message_id"]),
+                                answer_body=ans_summary,
+                                answer_citations=ans_cites,
+                            )
 
     def run(self) -> ClubRunResult:
         """Execute all configured teams over the SAST-blind component board and close the session."""

@@ -237,6 +237,8 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
         )
     ),
     answer_message_id TEXT,
+    answer_body TEXT,
+    answer_citations_json TEXT,
     queued_at_ns INTEGER NOT NULL,
     delivered_at_ns INTEGER,
     answered_at_ns INTEGER,
@@ -470,6 +472,15 @@ class ClubCoordinationStore:
                 stmt = statement.strip()
                 if stmt:
                     conn.execute(stmt)
+
+            inbox_cols = {
+                str(col["name"])
+                for col in conn.execute("PRAGMA table_info(inbox_messages)").fetchall()
+            }
+            if "answer_body" not in inbox_cols:
+                conn.execute("ALTER TABLE inbox_messages ADD COLUMN answer_body TEXT")
+            if "answer_citations_json" not in inbox_cols:
+                conn.execute("ALTER TABLE inbox_messages ADD COLUMN answer_citations_json TEXT")
 
             row = conn.execute("SELECT * FROM club_session WHERE session_id = 1").fetchone()
             if row is None:
@@ -929,10 +940,9 @@ class ClubCoordinationStore:
                  WHERE inbox_kind = 'cross_team_inbox'
                    AND target_area_id = ?
                    AND recipient_participant_id IS NULL
-                   AND sender_team_id != ?
                    AND delivery_state = 'queued'
                 """,
-                (lead_token.team_id, lead_token.participant_id, area_id, lead_token.team_id),
+                (lead_token.team_id, lead_token.participant_id, area_id),
             )
             return True, AreaState.ASSIGNED
 
@@ -2272,14 +2282,69 @@ class ClubCoordinationStore:
             )
             return message_id, False
 
+    def bind_cross_team_question_target(
+        self,
+        lead_token: ExecutionToken,
+        message_id: str,
+        resolved_target_area_id: str,
+    ) -> bool:
+        if not isinstance(message_id, str) or not OPAQUE_MESSAGE_RE.fullmatch(message_id):
+            raise IntegrityError(f"invalid message_id: {message_id!r}")
+        _require_nonempty_str(resolved_target_area_id, "resolved_target_area_id")
+
+        with self._write_tx() as conn:
+            self._authenticate_token(
+                conn,
+                lead_token,
+                required_role=Role.CLUB_TEAM_LEAD,
+                require_team=True,
+            )
+            assert lead_token.team_id is not None
+            board_row = conn.execute(
+                "SELECT claimed_by_team FROM component_board WHERE area_id = ?",
+                (resolved_target_area_id,),
+            ).fetchone()
+            if board_row is None or board_row["claimed_by_team"] != lead_token.team_id:
+                return False
+            cur = conn.execute(
+                """
+                UPDATE inbox_messages
+                   SET target_area_id = ?,
+                       recipient_team_id = ?,
+                       recipient_participant_id = ?
+                 WHERE message_id = ?
+                   AND inbox_kind = 'cross_team_inbox'
+                   AND delivery_state = 'queued'
+                   AND (recipient_team_id IS NULL OR recipient_team_id = ?)
+                """,
+                (
+                    resolved_target_area_id,
+                    lead_token.team_id,
+                    lead_token.participant_id,
+                    message_id,
+                    lead_token.team_id,
+                ),
+            )
+            return cur.rowcount > 0
+
     def deliver_turn_boundary_messages(
         self,
         recipient_token: ExecutionToken,
         recipient_capability: CellCapability,
+        *,
+        target_area_id: str | None = None,
+        message_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         if not isinstance(recipient_capability, CellCapability):
             raise TypeError("recipient_capability must be a CellCapability")
         recipient_capability.verify()
+        if target_area_id is not None:
+            _require_nonempty_str(target_area_id, "target_area_id")
+        msg_id_filter: frozenset[str] | None = None
+        if message_ids is not None:
+            msg_id_filter = frozenset(str(mid) for mid in message_ids if str(mid))
+            if not msg_id_filter:
+                return []
 
         with self._write_tx() as conn:
             self._authenticate_token(conn, recipient_token)
@@ -2293,7 +2358,6 @@ class ClubCoordinationStore:
                            OR (
                                inbox_kind = 'cross_team_inbox'
                                AND recipient_participant_id IS NULL
-                               AND sender_team_id != ?
                                AND target_area_id IN (
                                    SELECT area_id FROM component_board WHERE claimed_by_team = ?
                                )
@@ -2303,7 +2367,6 @@ class ClubCoordinationStore:
                     """,
                     (
                         recipient_token.participant_id,
-                        recipient_token.team_id,
                         recipient_token.team_id,
                     ),
                 ).fetchall()
@@ -2317,6 +2380,22 @@ class ClubCoordinationStore:
                     """,
                     (recipient_token.participant_id,),
                 ).fetchall()
+
+            if target_area_id is not None:
+                rows = [
+                    row
+                    for row in rows
+                    if (
+                        row["inbox_kind"] == InboxKind.CROSS_TEAM.value
+                        and row["target_area_id"] == target_area_id
+                    )
+                    or (
+                        row["inbox_kind"] == InboxKind.TEAM.value
+                        and (row["area_id"] == target_area_id or row["area_id"] is None)
+                    )
+                ]
+            if msg_id_filter is not None:
+                rows = [row for row in rows if str(row["message_id"]) in msg_id_filter]
 
             delivered: list[dict[str, Any]] = []
             now_ns = int(self._clock_ns())
@@ -2441,6 +2520,9 @@ class ClubCoordinationStore:
         responder_token: ExecutionToken,
         message_id: str,
         answer_message_id: str | None = None,
+        *,
+        answer_body: str | None = None,
+        answer_citations: Sequence[str] = (),
     ) -> None:
         if not isinstance(message_id, str) or not OPAQUE_MESSAGE_RE.fullmatch(message_id):
             raise IntegrityError(f"invalid message_id: {message_id!r}")
@@ -2448,6 +2530,15 @@ class ClubCoordinationStore:
             not isinstance(answer_message_id, str) or not OPAQUE_MESSAGE_RE.fullmatch(answer_message_id)
         ):
             raise IntegrityError(f"invalid answer_message_id: {answer_message_id!r}")
+        clean_ans_citations = _validate_citations(answer_citations, field_name="answer_citations")
+        safe_ans_body: str | None = None
+        if answer_body is not None:
+            if not isinstance(answer_body, str):
+                raise TypeError("answer_body must be a string or None")
+            if TOOL_OBSERVATION_PREFIX in answer_body:
+                raise IntegrityError("answer_body contains forbidden SAST tool_observation identity")
+            stripped_ans = redact_prose_secrets(answer_body, secret_context=False).strip()
+            safe_ans_body = stripped_ans[:_MAX_MESSAGE_BODY_CHARS] if stripped_ans else None
 
         with self._write_tx() as conn:
             self._authenticate_token(conn, responder_token)
@@ -2480,12 +2571,16 @@ class ClubCoordinationStore:
                 UPDATE inbox_messages
                    SET delivery_state = ?,
                        answer_message_id = ?,
+                       answer_body = ?,
+                       answer_citations_json = ?,
                        answered_at_ns = ?
                  WHERE message_id = ?
                 """,
                 (
                     InboxDeliveryState.ANSWERED.value,
                     answer_message_id,
+                    safe_ans_body,
+                    _canonical_json_str(list(clean_ans_citations)) if clean_ans_citations else None,
                     int(self._clock_ns()),
                     message_id,
                 ),
@@ -2501,6 +2596,11 @@ class ClubCoordinationStore:
             else None
         )
         out["withheld_ungranted_citations"] = json.loads(row["withheld_ungranted_citations_json"])
+        out["answer_citations"] = (
+            json.loads(out["answer_citations_json"])
+            if out.get("answer_citations_json") is not None
+            else []
+        )
         return out
 
     def get_inbox_message(self, message_id: str) -> dict[str, Any] | None:
