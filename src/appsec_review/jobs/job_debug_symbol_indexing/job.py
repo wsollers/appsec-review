@@ -4,16 +4,19 @@ from array import array
 import bisect
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 import contextvars
 from dataclasses import asdict, replace
+from functools import lru_cache
 import hashlib
 import importlib
 import inspect
 import json
+import os
 from pathlib import Path
 import posixpath
 import re
+import stat
 import time
 from typing import Any
 
@@ -64,6 +67,12 @@ from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExec
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
+from appsec_review.storage.validation import (
+    current_validation,
+    observed_digest,
+    remember_digest,
+    validation_scope,
+)
 
 PRODUCES = (
     NORMALIZED_SYMBOLS,
@@ -134,26 +143,114 @@ _RECORD_KINDS = {
 }
 
 
+_COMPACT_SORTED_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+)
+_PRIVATE_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|(?:^|\s)/[^/\s]|\\\\)")
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+_HEX64_LOWER_RE = re.compile(r"[0-9a-f]{64}")
+_HEX32_RE = re.compile(r"[0-9a-fA-F]{32}")
+_HEX64_RE = re.compile(r"[0-9a-fA-F]{64}")
+_LINE_BREAK_RE = re.compile(rb"\r\n|\r|\n")
+_PATH_KEY_SUBSTRINGS = ("path", "directory", "comp_dir", "source")
+_EXACT_FILE_KEYS = frozenset({"file", "filename", "file_name", "source", "source_file"})
+_DEFAULT_FILE_SHA256 = file_sha256
+
+
 class FrameworkIntegrityError(SymbolIntegrityError):
     """Accepted run-owned evidence or its resolving reference changed."""
 
 
+def _run_validation_scope(root: Path):
+    resolved = Path(root)
+    return validation_scope(resolved) if resolved.is_dir() else nullcontext()
+
+
 def _digest(value: Any) -> str:
-    return hashlib.sha256(canonical_json(value)).hexdigest()
+    return hashlib.sha256(_COMPACT_SORTED_ENCODER.encode(value).encode("utf-8")).hexdigest()
+
+
+def _file_digest(
+    root: Path,
+    path: Path,
+    *,
+    st: os.stat_result | None = None,
+    force_rehash: bool = False,
+) -> str:
+    if force_rehash:
+        actual = file_sha256(path)
+        try:
+            remember_digest(root, path, actual)
+        except (OSError, ValueError):
+            pass
+        return actual
+    validation = current_validation(root)
+    if validation is None:
+        return file_sha256(path)
+    if st is None:
+        st = path.stat()
+    alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    mode_key = ("debug-symbol-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+    mode_val = stat.S_IMODE(st.st_mode)
+    with validation.lock:
+        prev_mode = validation.records.get(mode_key)
+        if prev_mode is not None and prev_mode != mode_val:
+            validation.aliases.pop(alias, None)
+        if file_sha256 is _DEFAULT_FILE_SHA256:
+            try:
+                digest = observed_digest(root, path)
+            except ValueError:
+                digest = file_sha256(path)
+        else:
+            cached = validation.aliases.get(alias)
+            if cached is not None:
+                digest = cached
+            else:
+                digest = file_sha256(path)
+                cur = path.stat()
+                if (
+                    cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns
+                ) == alias:
+                    try:
+                        remember_digest(root, path, digest)
+                    except ValueError:
+                        pass
+        validation.records[mode_key] = mode_val
+        return digest
 
 
 def _ref(root: Path, path: Path) -> dict[str, Any]:
-    return {"path": path.relative_to(root).as_posix(), "sha256": file_sha256(path),
-            "size_bytes": path.stat().st_size}
+    st = path.stat()
+    return {
+        "path": path.relative_to(root).as_posix(),
+        "sha256": _file_digest(root, path, st=st),
+        "size_bytes": st.st_size,
+    }
 
 
-def _verify(root: Path, ref: Mapping[str, Any], label: str, maximum: int | None = None) -> Path:
+def _verify(
+    root: Path,
+    ref: Mapping[str, Any],
+    label: str,
+    maximum: int | None = None,
+    *,
+    force_rehash: bool = False,
+) -> Path:
     try:
-        path = safe_path(root, str(ref["path"]))
-        size = path.stat().st_size
-        if not path.is_file() or maximum is not None and size > maximum:
+        raw_path = ref["path"]
+        if not isinstance(raw_path, str):
+            raise TypeError("reference path must be a string")
+        path = safe_path(root, raw_path)
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ValueError("missing or non-regular file")
+        size = st.st_size
+        if maximum is not None and size > maximum:
             raise ValueError("missing or oversized file")
-        if size != ref["size_bytes"] or file_sha256(path) != ref["sha256"]:
+        expected_sha = ref["sha256"]
+        if not isinstance(expected_sha, str) or size != ref["size_bytes"]:
+            raise ValueError("content hash mismatch")
+        if _file_digest(root, path, st=st, force_rehash=force_rehash) != expected_sha:
             raise ValueError("content hash mismatch")
         return path
     except (OSError, KeyError, TypeError, ValueError) as exc:
@@ -387,16 +484,17 @@ def _reader_build_image(producer):
 
 def _decision(unit: UnitContext, reader_identity: str, *, production: bool) -> Mapping[str, Any]:
     started = time.monotonic()
-    settings = parse_debug_symbol_settings(unit.job.config.settings)
-    inputs = _accepted_inputs(unit, settings)
-    target = CompilerTarget(settings["compiler_target"])
-    document = {"schema": DECISION_SCHEMA, "compiler_target": target.value,
-                "selected_lane": selected_path(target), "source_fingerprint": unit.job.source_fingerprint,
-                "reader_identity": reader_identity, "settings": settings,
-                "execution": execution_plan(unit.job.repository_root, unit.job.run_root)
-                if production else None, **inputs}
-    document["input_fingerprint"] = _digest(document)
-    identity = _artifact(unit, DEBUG_TARGET_DECISION, "decision.json", document)
+    with _run_validation_scope(unit.job.run_root):
+        settings = parse_debug_symbol_settings(unit.job.config.settings)
+        inputs = _accepted_inputs(unit, settings)
+        target = CompilerTarget(settings["compiler_target"])
+        document = {"schema": DECISION_SCHEMA, "compiler_target": target.value,
+                    "selected_lane": selected_path(target), "source_fingerprint": unit.job.source_fingerprint,
+                    "reader_identity": reader_identity, "settings": settings,
+                    "execution": execution_plan(unit.job.repository_root, unit.job.run_root)
+                    if production else None, **inputs}
+        document["input_fingerprint"] = _digest(document)
+        identity = _artifact(unit, DEBUG_TARGET_DECISION, "decision.json", document)
     _emit(unit, "DEBUG_SYMBOL_TARGET_SELECTED", target=target.value, lane=selected_path(target),
           started=started, artifact_count=len(inputs["artifacts"]), gap_count=len(inputs["gaps"]))
     return {"artifact": identity, "input_fingerprint": document["input_fingerprint"],
@@ -434,11 +532,12 @@ def _probe(root: Path, artifact: Mapping[str, Any], maximum: int) -> dict[str, A
             path = safe_path(root, ref["path"])
         except (KeyError, TypeError, ValueError) as exc:
             raise FrameworkIntegrityError("binary/debug artifact reference is invalid") from exc
-        size = path.stat().st_size
+        st = path.stat()
+        size = st.st_size
         if size > maximum:
             value["observed"] = {"size_bytes": size, "error": "max_input_bytes"}
             return {**artifact, "probe": value, "is_debug": is_debug, "gap": "max_input_bytes"}
-        value["observed"] = {"sha256": file_sha256(path), "size_bytes": size}
+        value["observed"] = {"sha256": _file_digest(root, path, st=st), "size_bytes": size}
         _verify(root, ref, "binary/debug artifact", maximum)
         with path.open("rb") as stream:
             header = stream.read(64)
@@ -462,9 +561,15 @@ def _probe(root: Path, artifact: Mapping[str, Any], maximum: int) -> dict[str, A
 
 
 def _private_text(value: str) -> str:
-    if re.search(r"(?:[A-Za-z]:[\\/]|(?:^|\s)/[^/\s]|\\\\)", value):
+    if ("/" in value or "\\" in value) and _PRIVATE_PATH_RE.search(value) is not None:
         return "source-name-sha256:" + hashlib.sha256(value.encode()).hexdigest()
     return value
+
+
+@lru_cache(maxsize=2048)
+def _is_path_like_key(key_str: str) -> bool:
+    low = key_str.lower()
+    return low in _EXACT_FILE_KEYS or any(part in low for part in _PATH_KEY_SUBSTRINGS)
 
 
 def _approved_data(value: Any, *, depth: int = 0) -> Any:
@@ -473,11 +578,11 @@ def _approved_data(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, Mapping):
         output = {}
         for key, child in value.items():
-            if (any(part in str(key).lower() for part in ("path", "directory", "comp_dir", "source"))
-                    or str(key).lower() in {"file", "filename", "file_name", "source", "source_file"}):
-                output[str(key) + "_sha256"] = _digest(child)
+            key_str = key if type(key) is str else str(key)
+            if _is_path_like_key(key_str):
+                output[key_str + "_sha256"] = _digest(child)
             else:
-                output[_private_text(str(key))] = _approved_data(child, depth=depth + 1)
+                output[_private_text(key_str)] = _approved_data(child, depth=depth + 1)
         return output
     if isinstance(value, (tuple, list)):
         return [_approved_data(child, depth=depth + 1) for child in value]
@@ -1040,14 +1145,19 @@ def _record_dict(record: Any) -> dict[str, Any]:
     }
 
 
+def _encoded_utf8_len(value: Any) -> int:
+    encoded = _COMPACT_SORTED_ENCODER.encode(value)
+    return len(encoded) if encoded.isascii() else len(encoded.encode("utf-8"))
+
+
 def _extraction_exceeds_output_bytes(result: Extraction, max_output_bytes: int) -> bool:
-    total = 32 + len(canonical_json(list(result.gaps))) + len(canonical_json(result.producer)) + 2
+    total = 32 + _encoded_utf8_len(list(result.gaps)) + _encoded_utf8_len(result.producer) + 2
     if total > max_output_bytes:
         return True
     for idx, record in enumerate(result.records):
         if idx:
             total += 1
-        total += len(canonical_json(_record_dict(record)))
+        total += _encoded_utf8_len(_record_dict(record))
         if total > max_output_bytes:
             return True
     return False
@@ -1214,7 +1324,11 @@ def _split_oversized_cu_group(
     return out
 
 
-def _partition_extraction(extraction: Extraction, max_entities: int = _SHARD_MAX_ENTITIES) -> list[tuple[Extraction, int]]:
+def _partition_extraction(
+    extraction: Extraction,
+    max_entities: int = _SHARD_MAX_ENTITIES,
+    precomputed_costs: Mapping[str, int] | None = None,
+) -> list[tuple[Extraction, int]]:
     records = extraction.records
     seen_keys: set[str] = set()
     record_costs: dict[str, int] = {}
@@ -1223,7 +1337,12 @@ def _partition_extraction(extraction: Extraction, max_entities: int = _SHARD_MAX
         if record.key in seen_keys:
             raise ValueError("duplicate native debug-symbol record key")
         seen_keys.add(record.key)
-        cost = lookup_cost([{"start": value.start, "end": value.end} for value in record.ranges])
+        if precomputed_costs is not None and record.key in precomputed_costs:
+            cost = precomputed_costs[record.key]
+        elif not record.ranges:
+            cost = 0
+        else:
+            cost = lookup_cost([{"start": value.start, "end": value.end} for value in record.ranges])
         check_lookup_rows(cost)
         record_costs[record.key] = cost
         total_cost += cost
@@ -1370,6 +1489,12 @@ def _links_into_deliverables(
 
 def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
              executor_factory=None) -> Mapping[str, Any]:
+    with _run_validation_scope(unit.job.run_root):
+        return _extract_scoped(unit, lane, reader_identity, extractor, executor_factory)
+
+
+def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extractor,
+                    executor_factory=None) -> Mapping[str, Any]:
     started = time.monotonic()
     decision = _read_decision(unit, reader_identity)
     target = CompilerTarget(decision["compiler_target"])
@@ -1453,6 +1578,31 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
     )
     companions_default = debug_candidates if target is CompilerTarget.MSVC else [None, *debug_candidates]
 
+    def _content_key(
+        artifact: Mapping[str, Any], candidate: Mapping[str, Any] | None,
+    ) -> tuple[str, str | None] | None:
+        if extractor is not None:
+            return None
+        b_ref = artifact.get("reference")
+        b_sha = b_ref.get("sha256") if isinstance(b_ref, Mapping) else None
+        if not isinstance(b_sha, str) or not b_sha:
+            return None
+        if candidate is None:
+            return (b_sha, None)
+        d_ref = candidate.get("reference")
+        d_sha = d_ref.get("sha256") if isinstance(d_ref, Mapping) else None
+        if not isinstance(d_sha, str) or not d_sha:
+            return None
+        return (b_sha, d_sha)
+
+    def _can_share_extraction(result: Any, executions: list[Any], invoke_exc: Exception | None) -> bool:
+        return (
+            invoke_exc is None
+            and isinstance(result, Extraction)
+            and bool(executions)
+            and any(att.get("outcome") == "succeeded" for att in executions if isinstance(att, Mapping))
+        )
+
     def _invoke_reader(artifact: Mapping[str, Any], candidate: Mapping[str, Any] | None):
         exporter = None
         try:
@@ -1469,26 +1619,34 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                             **({"exporter": exporter} if exporter is not None else {}))
             executions = list(exporter.attempts) if exporter is not None else []
             _verify(unit.job.run_root, artifact["reference"], "binary artifact",
-                    settings["reader"]["max_input_bytes"])
+                    settings["reader"]["max_input_bytes"], force_rehash=True)
             if candidate:
                 _verify(unit.job.run_root, candidate["reference"], "debug artifact",
-                        settings["reader"]["max_input_bytes"])
+                        settings["reader"]["max_input_bytes"], force_rehash=True)
             return result, executions, None
         except Exception as exc:
             return None, list(exporter.attempts) if exporter is not None else [], exc
 
     prefetched: dict[tuple[str, str | None], tuple[Any, list[Any], Exception | None]] = {}
+    shared_extractions: dict[tuple[str, str | None], tuple[Extraction, list[dict[str, Any]]]] = {}
+    partition_cache: dict[int, tuple[Extraction, list[tuple[Extraction, int]]]] = {}
 
     def _prefetch_batch(batch: list[dict[str, Any]]) -> None:
         if not can_parallelize or len(batch) <= 1 or not companions_default:
             return
         tasks: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+        seen_ckeys: set[tuple[str, str | None]] = set()
         for art in batch:
             if art.get("gap"):
                 continue
             for cand in companions_default:
                 if cand is not None and cand.get("gap"):
                     continue
+                ckey = _content_key(art, cand)
+                if ckey is not None:
+                    if ckey in shared_extractions or ckey in seen_ckeys:
+                        continue
+                    seen_ckeys.add(ckey)
                 tasks.append((art, cand))
         if len(tasks) <= 1:
             return
@@ -1496,13 +1654,19 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
                 (
+                    art,
+                    cand,
                     (art["artifact_identity"], cand["artifact_identity"] if cand else None),
                     pool.submit(contextvars.copy_context().run, _invoke_reader, art, cand),
                 )
                 for art, cand in tasks
             ]
-            for key, fut in futures:
-                prefetched[key] = fut.result()
+            for art, cand, key, fut in futures:
+                outcome = fut.result()
+                prefetched[key] = outcome
+                ckey = _content_key(art, cand)
+                if ckey is not None and _can_share_extraction(*outcome):
+                    shared_extractions[ckey] = (outcome[0], [dict(att) for att in outcome[1]])
 
     non_object_probes = [
         item for item in probes
@@ -1554,10 +1718,24 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                     gaps.append(candidate["gap"])
                     continue
                 cache_key = (artifact["artifact_identity"], candidate["artifact_identity"] if candidate else None)
+                ckey = _content_key(artifact, candidate)
                 if cache_key in prefetched:
                     result, executions, invoke_exc = prefetched.pop(cache_key)
+                elif ckey is not None and ckey in shared_extractions:
+                    try:
+                        _verify(unit.job.run_root, artifact["reference"],
+                                "binary artifact", settings["reader"]["max_input_bytes"])
+                        if candidate:
+                            _verify(unit.job.run_root, candidate["reference"],
+                                    "debug artifact", settings["reader"]["max_input_bytes"])
+                        cached_res, cached_execs = shared_extractions[ckey]
+                        result, executions, invoke_exc = cached_res, [dict(att) for att in cached_execs], None
+                    except Exception as exc:
+                        result, executions, invoke_exc = None, [], exc
                 else:
                     result, executions, invoke_exc = _invoke_reader(artifact, candidate)
+                    if ckey is not None and _can_share_extraction(result, executions, invoke_exc):
+                        shared_extractions[ckey] = (result, [dict(att) for att in executions])
                 reader_executions.extend(executions)
                 try:
                     if invoke_exc is not None:
@@ -1579,10 +1757,17 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
                     if _extraction_exceeds_output_bytes(result, settings["reader"]["max_output_bytes"]):
                         gaps.append("max_output_bytes")
                         continue
+                    candidate_costs: dict[str, int] = {}
                     for record in result.records:
-                        check_lookup_rows(lookup_cost([{"start": value.start, "end": value.end} for value in record.ranges]))
+                        rcost = (
+                            lookup_cost([{"start": value.start, "end": value.end} for value in record.ranges])
+                            if record.ranges else 0
+                        )
+                        check_lookup_rows(rcost)
+                        if record.key not in candidate_costs:
+                            candidate_costs[record.key] = rcost
                     if result.records:
-                        indexable_matches.append((result, candidate, executions))
+                        indexable_matches.append((result, candidate, executions, candidate_costs))
                         if candidate is None:
                             break
                     else:
@@ -1599,11 +1784,18 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
             elif verified_matches:
                 debug = next(iter(verified_matches.values()))
                 if indexable_matches:
-                    candidate_result, debug, selected_executions = indexable_matches[0]
+                    candidate_result, debug, selected_executions, candidate_costs = indexable_matches[0]
                     # A bounded/truncated candidate is not disproved by another complete match.
                     retained_gaps = [gap for gap in gaps if gap in _LIMIT_GAPS]
                     try:
-                        chunks = _partition_extraction(candidate_result, _SHARD_MAX_ENTITIES)
+                        pcached = partition_cache.get(id(candidate_result))
+                        if pcached is not None and pcached[0] is candidate_result:
+                            chunks = pcached[1]
+                        else:
+                            chunks = _partition_extraction(
+                                candidate_result, _SHARD_MAX_ENTITIES, precomputed_costs=candidate_costs,
+                            )
+                            partition_cache[id(candidate_result)] = (candidate_result, chunks)
                     except LookupLimitError as exc:
                         gaps.append(exc.gap)
                     except (ValueError, KeyError, TypeError):
@@ -1707,6 +1899,11 @@ def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
 
 
 def _publish(unit: UnitContext, reader_identity: str) -> Mapping[str, Any]:
+    with _run_validation_scope(unit.job.run_root):
+        return _publish_scoped(unit, reader_identity)
+
+
+def _publish_scoped(unit: UnitContext, reader_identity: str) -> Mapping[str, Any]:
     started = time.monotonic()
     decision = _read_decision(unit, reader_identity)
     lane = decision["selected_lane"]
@@ -1754,13 +1951,18 @@ def _validate_config(context, _result) -> None:
 
 
 def load_accepted_debug_symbols(run_root: Path) -> Mapping[str, Any]:
+    with _run_validation_scope(run_root):
+        return _load_accepted_debug_symbols_scoped(run_root)
+
+
+def _load_accepted_debug_symbols_scoped(run_root: Path) -> Mapping[str, Any]:
     summary_inputs = [
         item for item in resolve_artifact_inputs(run_root, replace(DEBUG_SYMBOL_SUMMARY, optional=True))
         if item.path.name != "index-manifest.json"
     ]
     if summary_inputs:
         summary_path = summary_inputs[-1].path
-        handoff_sha256 = file_sha256(summary_path)
+        handoff_sha256 = _file_digest(run_root, summary_path)
         document = json.loads(summary_path.read_text(encoding="utf-8"))
         manifest = document.get("index_manifest")
         if not isinstance(manifest, Mapping):
@@ -1823,7 +2025,13 @@ def build_job(*, extractor=None, executor_factory=None) -> Job:
         Unit("acceptance.publish_handoff", lambda unit: _publish(unit, reader_identity),
              ("extract.clang_dwarf", "extract.msvc_pdb")),
     )
-    return Job(JOB_ID, "debug_symbol_indexing", UnitExecutor(units).execute,
+    executor = UnitExecutor(units)
+
+    def _execute(context):
+        with _run_validation_scope(context.run_root):
+            return executor.execute(context)
+
+    return Job(JOB_ID, "debug_symbol_indexing", _execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA, units=units,
                run_input_identity=(lambda _, run_root: _digest({
                    "reader": reader_identity,
