@@ -36,7 +36,8 @@ from concurrent.futures import as_completed
 from dataclasses import dataclass, replace
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import threading
 from typing import Any, Callable, Collection, Mapping, Sequence
@@ -57,6 +58,9 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage.verify import ArtifactIntegrityError
 from appsec_review.review.lead_families import ASSESSED_VALUES, AssessedSeverity, Lead, LeadTriage
+from appsec_review.review.lead_triage_rules import (
+    BINARY_HARDENING_RULES_VERSION, is_canonical_binary_scanner, match_binary_hardening_rule,
+)
 from appsec_review.review.lead_triage_settings import (
     RULE_TABLE_VERSION, TriageRule, TriageSettings,
 )
@@ -81,6 +85,10 @@ MODEL_BASES = ("rule_semantics", "code_context", "exposure", "insufficient_conte
 CATALOG_SEVERITY = {"critical": "high", "high": "high", "medium": "medium"}
 MAX_MESSAGE_CHARS = 300
 MAX_LINE_CHARS = 200
+MANIFEST_MAX_EXCERPT_LINES = 120
+MANIFEST_MAX_EXCERPT_CHARS = 6_000
+_MANIFEST_TAIL_MARGIN = 32
+_MANIFEST_HEAD_CONTEXT = 24
 MAX_CONSEQUENCES = 4
 MAX_CWES = 3
 CODE_INSUFFICIENT = "triage_unresolved:insufficient_context"
@@ -248,7 +256,243 @@ def catalog_decision(lead: Lead, reference: CweReference | None, impact: ImpactC
     return Decision(severity, "cwe_catalog", "cwe_catalog", reason[:200], DERIVATION_RULE, cwe)
 
 
+def binary_hardening_decision(lead: Lead) -> Decision | None:
+    """``binary-hardening-rules/1`` over canonical binary-hardening and build-security check rules."""
+    matched = match_binary_hardening_rule(lead.scanner, lead.rule_id)
+    if matched is None:
+        return None
+    return Decision(
+        matched.severity,
+        "rule_table",
+        matched.basis,
+        matched.reason,
+        f"{BINARY_HARDENING_RULES_VERSION}#{matched.key}",
+        matched.key,
+    )
+
+
 # ------------------------------------------------------------------------------------------ model request
+
+_YAML_DOC_START = re.compile(r"^---(?:\s*(?:[#%!].*)?)?$")
+_YAML_DOC_END = re.compile(r"^\.\.\.(?:\s*(?:#.*)?)?$")
+_DOCKERFILE_FROM = re.compile(r"^\s*FROM\s+\S+", re.IGNORECASE)
+_HCL_HEREDOC = re.compile(r"^<<-?([A-Za-z_][A-Za-z0-9_]*)")
+_CONFIG_SECTION = re.compile(r"^\s*\[+[^\[\]]+\]+\s*(?:[#;].*)?$")
+_KV_PROP = re.compile(r"\b([A-Za-z_][A-Za-z0-9_.-]{0,47})=([^;\s()]{1,120})")
+
+_BINARY_SUFFIXES: frozenset[str] = frozenset({
+    ".elf", ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".obj", ".a", ".lib", ".ko",
+    ".wasm", ".pdb", ".dwp", ".dwo", ".pyc", ".pyo", ".class", ".jar", ".war", ".ear",
+    ".apk", ".ipa", ".aab", ".deb", ".rpm", ".whl", ".nupkg", ".tar", ".gz", ".tgz",
+    ".xz", ".bz2", ".zst", ".zip", ".7z",
+})
+_BINARY_DIRS: frozenset[str] = frozenset({
+    "build", "bin", "out", "dist", "artifacts", "release", "debug",
+})
+
+
+def manifest_kind(path: str | None) -> str | None:
+    """Declarative manifest class (``yaml``, ``hcl``, ``dockerfile``, ``json``, ``structured_config``), else None."""
+    if not path:
+        return None
+    posix = PurePosixPath(str(path).replace("\\", "/"))
+    name = posix.name.lower()
+    suffix = posix.suffix.lower()
+    if suffix in {".yaml", ".yml"} or name.endswith((".yaml.tpl", ".yml.tpl")):
+        return "yaml"
+    if suffix in {".tf", ".tfvars", ".hcl"}:
+        return "hcl"
+    if (
+        name in {"dockerfile", "containerfile"}
+        or name.startswith(("dockerfile.", "containerfile."))
+        or suffix in {".dockerfile", ".containerfile"}
+    ):
+        return "dockerfile"
+    if suffix == ".json" or name.endswith(".tf.json"):
+        return "json"
+    if suffix in {".toml", ".conf", ".ini", ".cfg", ".properties"}:
+        return "structured_config"
+    return None
+
+
+def _yaml_document_bounds(lines: Sequence[str], anchor: int) -> tuple[int, int]:
+    total = len(lines)
+    if _YAML_DOC_START.match(lines[anchor - 1]) and anchor < total:
+        anchor += 1
+    doc_start = 1
+    for idx in range(anchor - 1, 0, -1):
+        text = lines[idx - 1]
+        if _YAML_DOC_START.match(text) or _YAML_DOC_END.match(text):
+            doc_start = idx + 1
+            break
+    doc_end = total
+    for idx in range(max(doc_start, anchor), total + 1):
+        text = lines[idx - 1]
+        if _YAML_DOC_START.match(text):
+            doc_end = max(doc_start, idx - 1)
+            break
+        if _YAML_DOC_END.match(text):
+            doc_end = max(doc_start, idx - 1) if idx > anchor else idx
+            break
+    return doc_start, max(doc_start, doc_end)
+
+
+def _hcl_top_level_blocks(lines: Sequence[str]) -> list[tuple[int, int]]:
+    blocks: list[tuple[int, int]] = []
+    depth = 0
+    block_start: int | None = None
+    in_block_comment = False
+    heredoc_tag: str | None = None
+    lex_stack: list[str] = []
+    for line_no, raw in enumerate(lines, 1):
+        if heredoc_tag is not None:
+            if raw.strip() == heredoc_tag:
+                heredoc_tag = None
+            continue
+        pending_heredoc: str | None = None
+        i = 0
+        length = len(raw)
+        while i < length:
+            if in_block_comment:
+                end = raw.find("*/", i)
+                if end < 0:
+                    break
+                in_block_comment = False
+                i = end + 2
+                continue
+            mode = lex_stack[-1] if lex_stack else "code"
+            ch = raw[i]
+            if mode == "string":
+                if ch == "\\":
+                    i += 2
+                    continue
+                if raw[i:i + 3] == "$${":
+                    i += 3
+                    continue
+                if raw[i:i + 2] == "${":
+                    lex_stack.append("interp")
+                    i += 2
+                    continue
+                if ch == '"':
+                    lex_stack.pop()
+                i += 1
+                continue
+            if mode in {"interp", "interp_brace"}:
+                if ch == '"':
+                    lex_stack.append("string")
+                elif ch == "{":
+                    lex_stack.append("interp_brace")
+                elif ch == "}":
+                    lex_stack.pop()
+                i += 1
+                continue
+            if ch == "#" or raw[i:i + 2] == "//":
+                break
+            if raw[i:i + 2] == "/*":
+                in_block_comment = True
+                i += 2
+                continue
+            if ch == '"':
+                lex_stack.append("string")
+                i += 1
+                continue
+            if raw[i:i + 2] == "<<":
+                match = _HCL_HEREDOC.match(raw[i:])
+                if match is not None:
+                    pending_heredoc = match.group(1)
+                    i += match.end()
+                    continue
+            if ch == "{":
+                if depth == 0:
+                    block_start = line_no
+                depth += 1
+            elif ch == "}" and depth > 0:
+                depth -= 1
+                if depth == 0 and block_start is not None:
+                    blocks.append((block_start, line_no))
+                    block_start = None
+            i += 1
+        # Single-line quoted strings do not carry across newlines unless inside an active interpolation.
+        while lex_stack and lex_stack[-1] == "string":
+            lex_stack.pop()
+        if pending_heredoc is not None:
+            heredoc_tag = pending_heredoc
+    if depth > 0 and block_start is not None:
+        blocks.append((block_start, len(lines)))
+    return blocks
+
+
+def _hcl_block_bounds(lines: Sequence[str], anchor: int) -> tuple[int, int]:
+    total = len(lines)
+    blocks = _hcl_top_level_blocks(lines)
+    for b_start, b_end in blocks:
+        if b_start <= anchor <= b_end:
+            return b_start, b_end
+    prev_end = max((b_end for _, b_end in blocks if b_end < anchor), default=0)
+    next_block = next(((b_start, b_end) for b_start, b_end in blocks if b_start > anchor), None)
+    if next_block is not None and next_block[0] - anchor <= 4 and lines[anchor - 1].strip().startswith(("#", "//", "/*")):
+        return anchor, next_block[1]
+    next_start = next_block[0] if next_block is not None else total + 1
+    region_start = min(total, prev_end + 1)
+    region_end = max(region_start, min(total, next_start - 1))
+    return region_start, region_end
+
+
+def _dockerfile_stage_bounds(lines: Sequence[str], anchor: int) -> tuple[int, int]:
+    total = len(lines)
+    from_lines = [idx for idx, raw in enumerate(lines, 1) if _DOCKERFILE_FROM.match(raw)]
+    if not from_lines:
+        return 1, total
+    if anchor <= from_lines[0]:
+        end = (from_lines[1] - 1) if len(from_lines) > 1 else total
+        return 1, max(1, end)
+    current = max(idx for idx in from_lines if idx <= anchor)
+    start = 1 if current == from_lines[0] else current
+    next_from = next((idx for idx in from_lines if idx > current), total + 1)
+    return start, max(start, next_from - 1)
+
+
+def _section_bounds(lines: Sequence[str], anchor: int) -> tuple[int, int]:
+    total = len(lines)
+    if total <= MANIFEST_MAX_EXCERPT_LINES:
+        return 1, total
+    headers = [idx for idx, raw in enumerate(lines, 1) if _CONFIG_SECTION.match(raw)]
+    if not headers:
+        return 1, total
+    if anchor < headers[0]:
+        return 1, max(1, headers[0] - 1)
+    current = max(idx for idx in headers if idx <= anchor)
+    next_header = next((idx for idx in headers if idx > current), total + 1)
+    return current, max(current, next_header - 1)
+
+
+def _trim_manifest_window_chars(
+    window: list[str], *, first: int, anchor: int, max_chars: int
+) -> tuple[int, list[str]]:
+    if not window:
+        return first, window
+    lengths = [min(len(item.rstrip()), MAX_LINE_CHARS) + 1 for item in window]
+    if sum(lengths) <= max_chars:
+        return first, window
+    anchor_idx = max(0, min(len(window) - 1, anchor - first))
+    if sum(lengths[: anchor_idx + 1]) <= max_chars:
+        start_idx = 0
+    else:
+        start_idx = max(0, anchor_idx - 12)
+        while start_idx < anchor_idx and sum(lengths[start_idx : anchor_idx + 1]) > max_chars:
+            start_idx += 1
+    end_idx = start_idx
+    total_chars = 0
+    while end_idx < len(window):
+        next_total = total_chars + lengths[end_idx]
+        if next_total > max_chars and end_idx > anchor_idx and end_idx > start_idx:
+            break
+        if next_total > max_chars and end_idx > start_idx and start_idx == anchor_idx:
+            break
+        total_chars = next_total
+        end_idx += 1
+    return first + start_idx, window[start_idx:end_idx]
+
 
 def excerpt_window(lines: Sequence[str], line: int, max_lines: int) -> tuple[int, list[str]]:
     """Up to ``max_lines`` source lines centred on ``line`` (1-based); returns the first line number."""
@@ -256,6 +500,115 @@ def excerpt_window(lines: Sequence[str], line: int, max_lines: int) -> tuple[int
     last = min(len(lines), first + max_lines - 1)
     first = max(1, last - max_lines + 1)
     return first, [str(lines[number - 1]) for number in range(first, last + 1)]
+
+
+def read_manifest_or_source_excerpt(
+    lines: Sequence[str], *, path: str | None, line: int, max_excerpt_lines: int
+) -> tuple[int, list[str]]:
+    """Extract a structural enclosing block for declarative manifests, or symmetric ``excerpt_window`` for code."""
+    kind = manifest_kind(path)
+    if kind is None or not lines:
+        return excerpt_window(lines, line, max_excerpt_lines)
+    total = len(lines)
+    anchor = max(1, min(total, line))
+    if kind == "yaml":
+        block_start, block_end = _yaml_document_bounds(lines, anchor)
+    elif kind == "hcl":
+        block_start, block_end = _hcl_block_bounds(lines, anchor)
+    elif kind == "dockerfile":
+        block_start, block_end = _dockerfile_stage_bounds(lines, anchor)
+    elif kind == "structured_config":
+        block_start, block_end = _section_bounds(lines, anchor)
+    else:
+        block_start, block_end = (1, total) if total <= MANIFEST_MAX_EXCERPT_LINES else _hcl_block_bounds(lines, anchor)
+        if block_end - block_start < 2 and total > MANIFEST_MAX_EXCERPT_LINES:
+            block_start, block_end = 1, total
+
+    limit = max(max_excerpt_lines, MANIFEST_MAX_EXCERPT_LINES)
+    limit = min(limit, MANIFEST_MAX_EXCERPT_LINES)
+    tail_margin = min(_MANIFEST_TAIL_MARGIN, limit // 3)
+    if block_end - block_start + 1 <= limit:
+        first, last = block_start, block_end
+    elif anchor <= block_start + limit - tail_margin:
+        first = block_start
+        last = min(block_end, first + limit - 1)
+    else:
+        first = max(block_start, min(anchor - _MANIFEST_HEAD_CONTEXT, block_end - limit + 1))
+        last = min(block_end, first + limit - 1)
+
+    selected = [str(lines[number - 1]) for number in range(first, last + 1)]
+    return _trim_manifest_window_chars(selected, first=first, anchor=anchor, max_chars=MANIFEST_MAX_EXCERPT_CHARS)
+
+
+def _is_binary_or_non_text_lead(lead: Lead, unavailable_reason: str | None) -> bool:
+    if lead.family in {"post_build_hardening", "artifact_scanner", "dependency_advisory", "owasp_control"}:
+        return True
+    if is_canonical_binary_scanner(lead.scanner):
+        return True
+    if any(role == "artifact" for _, role in lead.related):
+        return True
+    reason_lower = (unavailable_reason or "").lower()
+    if "not utf-8" in reason_lower or "binary" in reason_lower:
+        return True
+    if lead.path:
+        posix = PurePosixPath(str(lead.path).replace("\\", "/"))
+        name_lower = posix.name.lower()
+        suffix_lower = posix.suffix.lower()
+        if suffix_lower in _BINARY_SUFFIXES or ".so." in name_lower:
+            return True
+        parts_lower = {part.lower() for part in posix.parts[:-1]}
+        if not suffix_lower and (parts_lower & _BINARY_DIRS) and manifest_kind(lead.path) is None:
+            return True
+    if lead.start_line is not None and lead.start_line <= 0 and manifest_kind(lead.path) is None:
+        return True
+    return False
+
+
+def _extract_non_text_properties(lead: Lead) -> dict[str, Any]:
+    props: dict[str, Any] = {}
+    if lead.message:
+        for key, val in _KV_PROP.findall(lead.message)[:8]:
+            props[key] = _short(val, 120)
+    if isinstance(lead.control_assessment, Mapping):
+        for key in ("control_identity", "control_status", "component_id"):
+            val = lead.control_assessment.get(key)
+            if isinstance(val, str) and val:
+                props[key] = _short(val, 120)
+    return props
+
+
+def non_text_artifact_context(lead: Lead, *, unavailable_reason: str | None) -> dict[str, Any] | None:
+    """Structured context attached when ``read_source_lines`` has no UTF-8 excerpt for a binary/non-text lead."""
+    if not _is_binary_or_non_text_lead(lead, unavailable_reason):
+        return None
+    summary: dict[str, Any] = {
+        "family": lead.family,
+        "scanner": _short(lead.scanner, 80),
+        "rule_id": _short(lead.rule_id, 160),
+        "severity_basis": _short(lead.severity_basis, 80),
+    }
+    if lead.native_severity:
+        summary["native_severity"] = _short(lead.native_severity, 64)
+    if lead.path:
+        summary["artifact_path"] = _short(lead.path, 200)
+    if lead.component_hint:
+        summary["component_hint"] = _short(lead.component_hint, 120)
+    if lead.build_unit_hint:
+        summary["build_unit_hint"] = _short(lead.build_unit_hint, 120)
+    related_artifacts = [_short(eid, 160) for eid, role in lead.related[:4] if role == "artifact"]
+    if related_artifacts:
+        summary["related_artifacts"] = related_artifacts
+    if unavailable_reason:
+        summary["unavailable_reason"] = _short(unavailable_reason, 120)
+    context: dict[str, Any] = {
+        "artifact_kind": "binary_or_non_text",
+        "finding_description": _short(lead.message, MAX_MESSAGE_CHARS) if lead.message else None,
+        "evidence_summary": summary,
+    }
+    props = _extract_non_text_properties(lead)
+    if props:
+        context["properties"] = props
+    return context
 
 
 def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader, reference: CweReference | None,
@@ -267,7 +620,8 @@ def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader
     """
     excerpt: list[str] | None = None
     note: str | None = None
-    if lead.start_line is None or not lead.path:
+    has_manifest_path = manifest_kind(lead.path) is not None
+    if lead.start_line is None or not lead.path or (lead.start_line <= 0 and not has_manifest_path):
         note = ("compiled binary hardening observation (no source line applies; rate by rule_semantics)"
                 if lead.family == "post_build_hardening" else "the lead has no source line")
     else:
@@ -280,16 +634,29 @@ def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader
         if lines is None:
             note = _short(reason or "source unavailable", 120)
         else:
-            first, window = excerpt_window(lines, lead.start_line, settings.max_excerpt_lines)
+            first, window = read_manifest_or_source_excerpt(
+                lines,
+                path=lead.path,
+                line=max(1, lead.start_line),
+                max_excerpt_lines=settings.max_excerpt_lines,
+            )
             secret = lead.family == "secret"
             excerpt = [f"{first + offset}| {(redact_source_line(text) if secret else text).rstrip()[:MAX_LINE_CHARS]}"
                        for offset, text in enumerate(window)]
-    return {"lead_id": lead.observation_id, "family": lead.family, "scanner": _short(lead.scanner, 80),
-            "rule_id": _short(lead.rule_id, 160), "message": _short(lead.message, MAX_MESSAGE_CHARS) if lead.message else None,
-            "cwe": list(lead.rule_cwe[:MAX_CWES]), "path": lead.path, "line": lead.start_line,
-            "excerpt": excerpt, "excerpt_unavailable": note,
-            "references": cwe_references(lead, reference, impact, full=True),
-            "tool_facts": tool_facts(lead)}
+    payload: dict[str, Any] = {
+        "lead_id": lead.observation_id, "family": lead.family, "scanner": _short(lead.scanner, 80),
+        "rule_id": _short(lead.rule_id, 160),
+        "message": _short(lead.message, MAX_MESSAGE_CHARS) if lead.message else None,
+        "cwe": list(lead.rule_cwe[:MAX_CWES]), "path": lead.path, "line": lead.start_line,
+        "excerpt": excerpt, "excerpt_unavailable": note,
+        "references": cwe_references(lead, reference, impact, full=True),
+        "tool_facts": tool_facts(lead),
+    }
+    if excerpt is None:
+        artifact_ctx = non_text_artifact_context(lead, unavailable_reason=note)
+        if artifact_ctx is not None:
+            payload["artifact_context"] = artifact_ctx
+    return payload
 
 
 def tool_facts(lead: Lead) -> list[dict[str, Any]]:
@@ -629,7 +996,11 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
     undecided: list[tuple[Lead, list[dict[str, Any]]]] = []
 
     for lead in ordered_leads:
-        decision = rule_table_decision(lead, settings.rules) or catalog_decision(lead, reference, impact)
+        decision = (
+            rule_table_decision(lead, settings.rules)
+            or catalog_decision(lead, reference, impact)
+            or binary_hardening_decision(lead)
+        )
         references = cwe_references(lead, reference, impact, full=False)
         if decision is not None:
             assessed = decision.assessed(lead.observation_id)
@@ -1041,9 +1412,11 @@ def menu_effective_severity(entry: Mapping[str, Any]) -> str:
 
 
 __all__ = [
-    "ARTIFACT_SCHEMA", "CODE_INSUFFICIENT", "CODE_UNCITED_NUMERIC", "RESULT_SCHEMA", "ROLE", "TASK", "TRIAGE_RULE",
-    "Decision", "TriageGuidance", "TriageOutcome", "assessments_from_document", "build_request", "catalog_decision",
-    "disabled_document", "display_severity", "finding_input", "handoff_summary", "load_triage_guidance",
-    "menu_effective_severity", "rule_table_decision", "run_triage", "supplied_fact_ids", "tool_facts",
-    "validate_result",
+    "ARTIFACT_SCHEMA", "CODE_INSUFFICIENT", "CODE_UNCITED_NUMERIC", "MANIFEST_MAX_EXCERPT_CHARS",
+    "MANIFEST_MAX_EXCERPT_LINES", "RESULT_SCHEMA", "ROLE", "TASK", "TRIAGE_RULE",
+    "Decision", "TriageGuidance", "TriageOutcome", "assessments_from_document", "binary_hardening_decision",
+    "build_request", "catalog_decision", "disabled_document", "display_severity", "finding_input",
+    "handoff_summary", "load_triage_guidance", "manifest_kind", "menu_effective_severity",
+    "non_text_artifact_context", "read_manifest_or_source_excerpt", "rule_table_decision", "run_triage",
+    "supplied_fact_ids", "tool_facts", "validate_result",
 ]
