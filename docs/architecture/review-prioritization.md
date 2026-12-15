@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_codeql_analysis", "job_evidence_collection", "job_review_prioritization", "job_source_history_analysis", "job_tree_sitter_ast"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Review prioritization
 

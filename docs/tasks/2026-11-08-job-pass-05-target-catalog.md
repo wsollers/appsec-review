@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "target acquisition and build"
 status: "historical"
 jobs: ["job_build_environment_analysis", "job_ci_configuration_analysis", "job_language_build", "job_project_build", "job_source_history_analysis", "job_target_analysis_plan", "job_target_catalog"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Job pass 05 — `job_target_catalog`
 

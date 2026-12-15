@@ -2628,11 +2628,14 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "adjudication_judge",
           "blue_team_refuter",
           "club_blue_challenger",
           "club_inside_out_reviewer",
           "club_outside_in_reviewer",
           "club_team_lead",
+          "hypothesis_hunter",
+          "independent_verifier",
           "poc_designer",
           "red_team_analyst"
         ]

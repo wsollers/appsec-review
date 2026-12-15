@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_language_build", "job_poc_generation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Operating proof-of-concept generation
 
@@ -28,18 +28,21 @@ compiler or runtime reproduction. That bounded result and the real
 [acceptance ledger](../reviews/evidence-completion-documentation-inventory.md#acceptance-ledger).
 
 `job_poc_generation` writes, for admitted judge-qualified candidates within its bounds, a **proof-of-concept unit-test
-function** that a developer can add to a test target and watch in a debugger. It validates the
-function and can check compilation against the project's own build; the shipped
-`settings.build.compile_check = false` disables that latter replay, not AST validation.
+function** that a developer can add to a test target and watch in a debugger across nine supported languages (`cpp`,
+`java`, `javascript`, `python`, `ruby`, `go`, `csharp`, `rust`, `php`), enriched with `compiled_functions` from
+`peelf_dissection/1` when binary dissection facts exist. It validates the function and, on compiled C/C++ units,
+replays object/sanitizer compilation against the project's own build by default (`settings.build.compile_check = true`;
+setting `compile_check = false` disables that replay while preserving AST/policy validation).
 It is the second half of the design in
 [`../architecture/review-judge-and-poc.md`](../architecture/review-judge-and-poc.md) (section 5); the decisions it
 took where that document left a choice open are in its section 8.
 
 - The function has **no `main`**, takes no arguments and uses only in-memory fixtures. A second function, the
   **negative control**, makes the same call with a safe input so the difference is visible.
-- The pipeline **never executes it**. It parses it and runs deterministic validators on the Clang AST.
-  When `build.compile_check` is enabled, it also compiles it (syntax, plain object, sanitizer object)
-  and checks that the symbols the object needs resolve. Nothing is linked
+- The pipeline **never executes it**. It runs `static_compile_check.py` (`appsec-review/poc-compile-check/2`, including
+  Python `ast` syntax parsing and 9-language prohibited-primitive checks) and, on C/C++ units, deterministic validators
+  on the Clang AST. When `build.compile_check` is enabled (the shipped default), it also compiles C/C++ plain and
+  sanitizer objects and checks that the symbols the object needs resolve. Nothing is linked
   into an executable and nothing is run.
 - The job is enabled for new configurations; a frozen older configuration can still require
   explicit manual production and gate admission.
@@ -225,9 +228,10 @@ Replay retains both attached and separated macro definitions/undefinitions (`-DF
 
 ### The compile check
 
-This optional replay is disabled in the shipped configuration. The validation stage still parses
-the generated function with Clang in the build image; `artifact_generated` is not compile or
-runtime verification. The steps below describe `build.compile_check = true`.
+This offline C/C++ object and sanitizer replay is enabled by default in the shipped configuration
+(`build.compile_check = true`). Setting `build.compile_check = false` still parses the generated
+function with Clang in the build image and records `artifact_generated` (not compile or runtime
+verification). The steps below describe `build.compile_check = true`.
 
 `build.workspace_file_limit` and `build.workspace_bytes_limit` bound the accepted workspace copy.
 `build.object_limit` admits one deterministic path-sorted prefix across object/static-library and

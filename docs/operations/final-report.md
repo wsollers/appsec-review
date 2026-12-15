@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_poc_generation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Operating the final publication gate and the final report
 
@@ -49,13 +49,11 @@ consumers, including separately enabled export.
 ### Final-report export integrity
 
 The existing `report.assemble` task writes `findings.sarif` and `sarif-export-result.json`
-alongside `final-report.json`; there is no separate SARIF job. In `report.render` and
-`report.render_pdf`, `job_final_report_publication` also emits three streamlined visual executive
-candidates (`executive-report-candidate-{a,b,c}.{md,html,tex,pdf}` with
-`receipt-candidate-{a,b,c}.json`, titled **Candidate A**, **Candidate B**, and **Candidate C**)
-that present severity distributions, verification funnels, domain posture charts, and concise
-top-risk summaries without dossier-level evidence dumps (which live in protected dossiers and
-[`job_detailed_finding_report`](job_detailed_finding_report.md)). In `report.render` and
+alongside `final-report.json`; there is no separate SARIF job. Executive Markdown, HTML, PDF, and
+candidate summaries order confirmed findings deterministically by technical severity, ship-block
+status, attack-chain participation, verified PoC tier, and validated remediation/fix tier while
+surfacing SAST-blind Independent Review Club summary statistics in high-density engineering-spec
+tables (`reporting/executive_report.py`, `reporting/findings_summary.py`). In `report.render` and
 `report.render_pdf`, `job_final_report_publication` also emits three streamlined visual executive
 candidates (`executive-report-candidate-{a,b,c}.{md,html,tex,pdf}` with
 `receipt-candidate-{a,b,c}.json`, titled **Candidate A**, **Candidate B**, and **Candidate C**)
@@ -518,7 +516,7 @@ provider, model, reasoning or budget setting because they call no model.
 ```toml
 [jobs.job_final_publication_gate.settings]
 enabled = true
-max_packages = 10000        # finding packages one gate accounts for (schema bound 10000)
+max_packages = 100000       # finding packages one gate accounts for
 
 [jobs.job_final_report_publication.settings]
 enabled = true
@@ -527,7 +525,7 @@ markdown_gap_ids = 16       # gap ids listed per finding and in total in final-r
 render_pdf = true           # render the executive final-report.pdf; false keeps the LaTeX and names the gap
 image_tag = "appsec-review/tool-report-latex:1.0.0"   # the dossier renderer image; image_id is bound from the host pins
 render_timeout_seconds = 600
-max_pdf_bytes = 16777216    # bound for the LaTeX, the PDF and each retained renderer log
+max_pdf_bytes = 67108864    # 64 MiB bound for the LaTeX, the PDF and each retained renderer log
 ```
 
 The two Markdown bounds change `final-report.md` only; `final-report.json` always carries every

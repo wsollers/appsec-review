@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry
@@ -40,6 +40,7 @@ Jobs: `job_inference_security_review`.
   "tools": [
     "find",
     "list_codeql_databases",
+    "query_build_security",
     "query_call_paths",
     "query_cfg_function",
     "query_code_graph",
@@ -657,6 +658,7 @@ Jobs: `job_inference_security_review`.
     "coverage",
     "find",
     "list_codeql_databases",
+    "query_build_security",
     "query_call_paths",
     "query_cfg_function",
     "query_code_graph",
@@ -751,6 +753,7 @@ Jobs: `job_inference_security_review`.
   "tools": [
     "find",
     "list_codeql_databases",
+    "query_build_security",
     "query_call_paths",
     "query_cfg_function",
     "query_code_graph",

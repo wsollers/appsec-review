@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_artifact_indexing", "job_codeql_analysis", "job_dependency_intelligence", "job_language_build", "job_poc_generation", "job_project_build", "job_remediation_validation", "job_review_intake", "job_sanitizer_build", "job_source_history_analysis", "job_target_catalog"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Native build-output discovery and named build-output exclusions
 

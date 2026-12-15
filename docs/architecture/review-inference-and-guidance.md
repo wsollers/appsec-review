@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_document_issue_analysis", "job_inference_security_review", "job_owasp_control_assessment", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_package_assembly", "job_review_prioritization", "job_security_tagging", "job_threat_model_generation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Review inference and guidance
 
@@ -129,14 +129,26 @@ called by the current project-build unit path.
 ### Model turns cannot grant themselves tools
 
 [ModelRequest and ReviewModelRequest](../../src/appsec_review/inference/request.py) carry the
-application-selected guidance and bounded task input. Review transports grant the model no tools:
-the application interprets retrieval requests between turns and checks the issued
+application-selected guidance and bounded task input. At the Python transport seam,
+[`wire_codec.py`](../../src/appsec_review/inference/wire_codec.py) (`WireCodec`) compacts 64-hex
+digests, typed citation envelopes and routing metadata into short aliases (`R*`/`O*`/`E*`/`X*` for
+OWASP, `L*` for lead triage, `A*`/`CU*`/`B*`/`S*` for post-build assessment, and `E*` plus
+line-numbered sources or unified diffs for remediation) and reconstitutes exact canonical
+structures in Python before schema and integrity validation. On retry after a Gemini deliberation
+timeout or retryable session error, [`execution.py`](../../src/appsec_review/inference/execution.py)
+steps reasoning down (`high`/`xhigh`/`max` -> `medium`), while [`usage.py`](../../src/appsec_review/inference/usage.py)
+records per-subcall `peak_input_tokens` and `peak_output_tokens`. Review transports grant the model
+no tools: the application interprets retrieval requests between turns and checks the issued
 [cell capability](../../src/appsec_review/review/capability.py).
 Cells are not general MCP clients. An MCP-only workbench route does not become a cell operation
 merely because it appears in the same repository.
 
 The generated [Capability & Artifact Card](../../src/appsec_review/guidance/cards.py) summarizes
-admitted availability, identities, citation shapes, operations and existing limits. It omits
+admitted availability, identities, citation shapes, operations and existing limits, while
+[`package_view.py`](../../src/appsec_review/review/package_view.py) surfaces first-party
+`peelf_dissection/1` (`tool-exe-viewer`) `BINARY_FUNCTION` records from `build_security` as `M*`
+rows and [`guidance/skills.py`](../../src/appsec_review/guidance/skills.py) auto-attaches the
+`binary-evidence` skill whenever binary dissection or Ghidra evidence is present. It omits
 protected bodies and counts omitted presentation items. It is not a second grant or a replacement
 for source custody and output validation.
 
@@ -157,7 +169,11 @@ relations are retained, but judges do not set claim state.
 
 [Deterministic adjudication](../../src/appsec_review/review/adjudication.py) counts only
 predicate-qualified evidence, handles contradiction and scope, and distinguishes partial support
-from confirmation with required evidence and independent verification. Blind context, distinct
+from confirmation with required evidence and independent verification. When dual-gated conflict
+tie-breaking is enabled (`roles.adjudication_judge.when = "conflict"` and `r3_tiebreak_enabled = true`
+under `r3-verifier-judge-tiebreak/1`), `adjudication_judge` convenes only on contested predicates
+with both direct support and direct contradiction, resolving the tie only when every convened judge
+verdict unanimously backs one side without creating missing predicates. Blind context, distinct
 model identity, resolving evidence and correctness are different properties. Model agreement is
 not a vote that supplies a missing predicate. For bounded follow-up requests ([T-153](../TODO.md)),
 [`evidence_obligations.py`](../../src/appsec_review/review/evidence_obligations.py)
@@ -166,27 +182,35 @@ and [`evidence-obligation.schema.json`](../schemas/evidence-obligation.schema.js
 `bind_claim_subject` derivation in `warrants.py`, and scoped warranted reconciliation. Team rounds,
 terminal ledger closure, exact accounting and protected audit continuations now consume those
 obligations. Delivery of a retrieved row is not semantic satisfaction; only admitted warranted
-evidence can close the exact obligation. The default one-round recipe performs no second pass.
+evidence can close the exact obligation. The default one-round recipe performs no second pass unless
+a profile sets `rounds.selective_followup_enabled = true`, which selectively runs a bounded Round-2
+pass with 1-hop cross-file index expansion (`fulfill_evidence_requests`) only on packages carrying
+open unresolved obligations.
 
 The [post-lane stages](../../src/appsec_review/jobs/job_inference_security_review/stages.py)
+and parallelized Club verifier bridge (`independent-club-verifier-bridge/1`, synthesizing
+`appsec-review/independent-club-promoted-downstream/1` for novel confirmed/supported Club findings)
 then score supported/confirmed claims from evidence-bound factors. Missing factors remain
 unrated or bounded; advisory reference scores are not target-specific proof. Shipment policy is
 separate from adjudication. Judge/basis/technical-severity selection for PoC candidates is separate
 again, and may include a supported claim without confirming it. An explicitly unconvened judge
 can yield `not_convened`; a selected failed or missing judge verdict cannot use that route.
 
-Attack-chain composition and challenges run before sealing the review ledger. Chain-cell
+Attack-chain composition and challenges (`chain_composer` -> `chain_refuter` ->
+`chain_weakest_link_verifier`) run before sealing the review ledger. Chain-cell
 accounting is checked independently and excluded from base-review completeness calculation.
 The review publishes supported packages as an unconfirmed verification backlog and confirmed
 packages as remediation intake. `EMPTY` and `DEGRADED` are never clean-target outcomes.
 
 ### Engineering artifacts preserve the assurance boundary
 
-PoC generation validates source/AST policy against the accepted build workspace. Project-command
-syntax/object/symbol replay is optional (`build.compile_check = false` in the checked-in recipe);
-validated but uncompiled candidates remain `artifact_generated`. It never links or executes
-generated functions. Remediation planning
-is confirmed-only and publishes inert exact patches plus safe regression specifications;
+PoC generation validates source/AST policy across nine supported languages (`appsec-review/poc-compile-check/2`
+plus Clang AST on C/C++) and enriches `PocBrief` with `compiled_functions` from `peelf_dissection/1`.
+Project-command syntax/object/symbol replay is enabled by default (`build.compile_check = true` in
+the checked-in recipe); when disabled, validated but uncompiled candidates remain `artifact_generated`.
+It never links or executes generated functions. Remediation planning
+is confirmed-only and uses `WireCodec` canonicalization and `compiled_binary_facts` to publish inert
+exact patches plus safe regression specifications;
 validation uses isolated scratch copies, independent semantic assessment and a commissioned
 before/after syntax adapter. Neither `compile_verified` nor `build_checked` means runtime proof
 or a fixed finding. Publication and metrics preserve these dimensions separately in
@@ -339,7 +363,7 @@ flowchart TD
   ledger --> decide["Deterministic adjudication & calibrated scoring"]
   decide --> chains["Attack chains: up to 6 links, evidence-qualified continuity and severity"]
   chains --> published["Sealed review handoff"]
-  published --> poc["job_poc_generation: policy/AST validation; optional native compile replay; never execution"]
+  published --> poc["job_poc_generation: 9-lang policy/AST validation + compile_check=true replay; never execution"]
   published --> rem["job_remediation_planning / job_remediation_validation: risk-first + 9-lang static verify"]
   published --> reporting["Gate-certified reporting"]
   poc --> reporting

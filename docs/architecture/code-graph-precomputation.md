@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "historical"
 jobs: ["job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_evidence_collection", "job_inference_security_review", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Code-graph precomputation for direct review evidence
 

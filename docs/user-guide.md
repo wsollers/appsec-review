@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "overview"
 status: "current"
 jobs: []
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 
 # appsec-review User Guide
@@ -163,16 +163,16 @@ flowchart TB
   end
 
   subgraph S5["Stage 5: Three-Cohort Adversarial Inference Review"]
-    doc --> club["job_independent_review_club (Cohort 1: SAST-blind outside-in / inside-out -> seal -> Blue -> handoff)"]
-    doc --> isr["job_inference_security_review (Cohort 2: Lane A SAST-seeded + Cohort 3: Lane B Hunt -> Blue -> Blind R6 Verifier -> R5 Adjudication + Attack Chains)"]
+    doc --> club["job_independent_review_club (Cohort 1: SAST-blind Turn-0/1 -> seal -> CWE refine & dedup -> Blue -> handoff)"]
+    doc --> isr["job_inference_security_review (Cohort 2: Lane A SAST + Cohort 3: Lane B Hunt -> selective Round-2 -> Blue -> Parallel Blind R6 Verifier -> R5/R3 Adjudication + Novel Club Promotion + Attack Chains)"]
     club --> isr
   end
 
   subgraph S6["Stage 6: Non-Executing PoC, Validated Remediation, Gate & Deliverables"]
-    isr --> poc["job_poc_generation (AST/policy-checked unit test + negative control)"]
-    isr --> remp["job_remediation_planning (inert exact byte-offset patches)"]
-    remp --> remv["job_remediation_validation (blinded semantic review + offline syntax replay)"]
-    poc --> dos["job_dossier_publication (protected developer dossiers)"]
+    isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay)"]
+    isr --> remp["job_remediation_planning (WireCodec-canonicalized inert exact byte-offset patches)"]
+    remp --> remv["job_remediation_validation (blinded unified-diff semantic review + offline syntax replay)"]
+    poc --> dos["job_dossier_publication (protected developer dossiers up to 128 MiB)"]
     remv --> dos
     isr --> dos
     dos --> gate["job_final_publication_gate (single deterministic certification barrier)"]
@@ -180,7 +180,7 @@ flowchart TB
     remv --> gate
     isr --> gate
     gate --> frep["job_final_report_publication (Report v4 + Candidate A/B/C + SARIF 2.1.0)"]
-    gate --> dfr["job_detailed_finding_report (3a taint / 3b fanout / 3c CFG visuals)"]
+    gate --> dfr["job_detailed_finding_report (3a taint / 3b fanout / 3c CFG via alternate_cpg + exe_viewer)"]
     gate --> vex["job_openvex_export (affected-only OpenVEX + companion)"]
   end
 ```
@@ -240,14 +240,15 @@ target:
 verification and deterministic adjudication contract:
 
 ```text
-  [Cohort 1: job_independent_review_club (SAST-blind)]
-    Turn 1 injects DFD trust boundaries + ASVS -> FM-* -> MITRE crosswalk
+  [Cohort 1: job_independent_review_club (SAST-blind; teams=6 in copilot-prod-hybrid)]
+    Turn 0 (select_and_frame_area on astra) claims board area; Turn 1 injects DFD boundaries +
+    ASVS -> FM-* -> MITRE crosswalk + peelf_dissection/1 module_binary_dissection
     +-- club_outside_in_reviewer (caller contracts, specs, trust boundaries) --+
     |                                                                          +--> Cryptographic Seal
     +-- club_inside_out_reviewer (specialist persona, state/memory/guards)  ---+    (before peer chat)
                                                                                          |
-        NeutralVerifierProposition <-- depth-1 follow-up <-- club_blue_challenger <-- club_team_lead
-        (zero club prose/votes)                              (advisory, no veto)      reconciliation
+        NeutralVerifierProposition <-- CWE Base/Variant refine & cross-team dedup <-- club_team_lead
+        + advisory club_blue_challenger (no veto) + depth-1 follow-up                 reconciliation
                   |
                   v
   +-----------------------------------------------------------------------------------------------+
@@ -256,23 +257,28 @@ verification and deterministic adjudication contract:
   |  [Cohort 2: Lane A (lead_review)]              [Cohort 3: Lane B (hunt_review)]               |
   |  Corroborated SAST, CodeQL, CSA, Infer,        hunt_planner + 19 specialist personas hunting  |
   |  CBMC, SCA reachability, CI + med/low          threat boundaries, OWASP gaps, doc drift &     |
-  |  exploration reserve -> red_team_analyst       SAST-silent code (seeded to skip Lane A hits)  |
+  |  exploration reserve -> red_team_analyst       SAST-silent code (M* peelf rows + binary skill)|
   |                  |                                              |                             |
   |                  +----------------------+-----------------------+                             |
+  |                                         v                                                     |
+  |                     Selective 1-Hop Cross-File Round-2 Follow-Up                              |
+  |                     (selective_followup_enabled: open obligations -> 1-hop index expansion)   |
+  |                                         |                                                     |
   |                                         v                                                     |
   |                     Adversarial Falsification (blue_team_refuter)                             |
   |                     - blue_control: dominating guards & sanitizers                            |
   |                     - blue_reachability: dead code & config breaks                            |
   |                                         |                                                     |
   |                                         v                                                     |
-  |                     Blind Predicate Verification (independent_verifier)                       |
+  |                     Parallel Blind Predicate Verification (independent_verifier)              |
   |                     - Fresh session; R6 byte-checked against forbidden_markers                |
   |                     - Independently tests 6 predicates against RetrievalCore                  |
-  |                     - Optional blind adjudication_judge on disputed claims                    |
+  |                     - Conflict-gated adjudication_judge (when="conflict", r3_tiebreak)        |
   |                                         |                                                     |
   |                                         v                                                     |
   |                     Deterministic R5 Adjudication (adjudication-rules/1)                      |
-  |                     + Multi-Step Exploit Synthesis (attack_chain_analyst)                     |
+  |                     + Downstream Promotion of Novel Confirmed Club Findings                   |
+  |                     + Attack-Chain Composition (composer -> refuter -> weakest_link_verifier) |
   +-----------------------------------------------------------------------------------------------+
 ```
 
@@ -283,30 +289,57 @@ verification and deterministic adjudication contract:
   4. `missing_or_ineffective_guard` — no dominating validation, bounds check, or authz guard blocks the state
   5. `configuration_enables` — build/deployment configuration activates the vulnerable path
   6. `security_impact` — concrete confidentiality, integrity, availability, or boundary violation results
-- **Pure Deterministic R5 Table (`src/appsec_review/review/adjudication.py`):** Evaluates only
-  complete direct warranted evidence relations—never vote counts or ungrounded opinions—in strict
-  precedence order: `r1_duplicate` -> `r2_out_of_scope` -> `r3_unresolved_contradiction` ->
+- **Deterministic R5 Table & Opt-In R3 Conflict Tie-Breaking (`src/appsec_review/review/adjudication.py`):**
+  Evaluates complete direct warranted evidence relations—never vote counts or ungrounded opinions—in
+  strict precedence order: `r1_duplicate` -> `r2_out_of_scope` -> `r3_unresolved_contradiction` ->
   `r4_direct_contradiction` (`not_reachable` or `not_exploitable_in_observed_configuration`) ->
-  `r5_confirmed` -> `r6_supported` -> `r7_insufficient_evidence`.
+  `r5_confirmed` -> `r6_supported` -> `r7_insufficient_evidence`. When a profile enables dual-gated
+  conflict tie-breaking (`roles.adjudication_judge.when = "conflict"` and
+  `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`), `adjudication_judge` is
+  convened only on contested predicates where direct support and direct contradiction coexist, and a
+  unanimous evidence-citing judge side resolves the tie without letting judge prose create missing
+  predicates.
+- **SAST-Blind Club Refinements & Downstream Promotion:** `job_independent_review_club` refines
+  umbrella MITRE Pillar/Class CWEs (such as `CWE-119`, `CWE-20`, `CWE-664`, `CWE-691`, `CWE-707`,
+  `CWE-74`) into specific Base/Variant CWEs (`refine_club_proposition_cwe`), deduplicates
+  overlapping propositions across teams (`propositions_deduplicated`), and hands neutral predicates
+  to the parallelized blind `independent_verifier` bridge (`independent-club-verifier-bridge/1`).
+  Novel Club findings that pass blind verification without duplicating Lane A/B claims are
+  synthesized into hash-bound downstream packages (`appsec-review/independent-club-promoted-downstream/1`
+  and `appsec-review/independent-club-promoted-relations/1`) so they flow through PoC generation,
+  remediation planning/validation, dossiers, and `job_final_publication_gate`.
+- **Bounded Multi-Finding Attack-Chain Composition (`chains.py`):** Across confirmed/supported
+  findings and `derived_continuity = ["same_native_executable"]` (or configured continuity
+  producers), `chain_composer` (`attack_chain_analyst`) proposes multi-step chains up to `max_links`
+  (`6`), `chain_refuter` (`blue_team_refuter`) challenges edge continuity across the five continuity
+  dimensions, and model-distinct `chain_weakest_link_verifier` (`independent_verifier`) verifies the
+  weakest link before deterministic `attack-chain-continuity/2` grading.
 
 ### Deep Dive: Non-Executing PoC & Exact-Patch Remediation (Stage 6)
 
 - **Proof-of-Concept Generation (`job_poc_generation`):** For judge-qualified `confirmed`/`supported`
-  candidates, `poc_writer` authors a self-contained unit-test function (`poc_<name>`) paired with a
-  safe negative-control function using only in-memory fixtures. Deterministic textual and Clang AST
-  validators reject `main`, preprocessor directives inside bodies, unbounded loops, file/network/shell
-  APIs, and unlisted symbols (`policy_denied`). Optional `build.compile_check` (default `false`)
-  compiles plain and `-fsanitize=address,undefined` object files with `--network none` and verifies
-  symbol resolution via `nm`, then hashes and discards the `.o` files. **No generated PoC is ever
-  linked into an executable or executed.**
+  candidates (including promoted novel Club findings), `PocBrief` surfaces `compiled_functions` from
+  `peelf_dissection/1`, and `poc_writer` authors a self-contained unit-test function (`poc_<name>`)
+  paired with a safe negative-control function using only in-memory fixtures across nine supported
+  languages (`cpp`, `java`, `javascript`, `python`, `ruby`, `go`, `csharp`, `rust`, `php`).
+  `static_compile_check.py` (`appsec-review/poc-compile-check/2`) enforces non-execution, prohibited
+  primitives, and Python `ast` syntax parsing; on compiled C/C++ units, Clang AST policy checks
+  reject `main`, `#` directives inside bodies, unbounded loops, file/network/shell APIs, and
+  unlisted symbols (`policy_denied`), and default-enabled `build.compile_check = true` compiles
+  plain and `-fsanitize=address,undefined` object files with `--network none` and verifies symbol
+  resolution via `nm`, then hashes and discards the `.o` files. **No generated PoC is ever linked
+  into an executable or executed.**
 - **Remediation Planning & Validation (`job_remediation_planning`, `job_remediation_validation`):**
-  For `confirmed` findings only, `remediation_writer` emits an inert JSON byte-offset patch
-  (`appsec-review/remediation-exact-patch/1`, pinned to each file's `before_sha256`, never a fuzzy
-  unified diff or shell script) plus invariants, compatibility risks, and a regression specification.
-  `job_remediation_validation` applies the edits in disposable run-owned copies of the accepted build
-  workspace and evaluates seven dimensions: `patch_applicability`, `policy`, blinded
-  `semantic_review` (`remediation_reviewer`, which never sees the writer's rationale),
-  `static_checks` (lexical/UTF-8/Python-AST checks), offline `build` (`native_syntax` `-fsyntax-only`
+  For `confirmed` findings only (up to `max_candidates = 256`, `max_packages = 100000`,
+  `max_source_bytes = 262144`), `remediation_writer` receives line-numbered multi-language workspace
+  sources and `compiled_binary_facts` (`peelf_dissection/1`), while Python-local `WireCodec`
+  canonicalizes edits into inert JSON byte-offset patches (`appsec-review/remediation-exact-patch/1`,
+  pinned to each file's `before_sha256`, never a shell script) plus invariants, compatibility risks,
+  and a regression specification. `job_remediation_validation` applies the edits in disposable
+  run-owned copies and evaluates seven dimensions: `patch_applicability`, `policy`, blinded
+  `semantic_review` (`remediation_reviewer`, which inspects a `WireCodec`-rendered unified diff and
+  compact `E*` evidence aliases without seeing the writer's rationale), `static_checks` (9-language
+  lexical/UTF-8/Python-AST/guard/sink checks), offline `build` (`native_syntax` `-fsyntax-only`
   replay comparing baseline vs patched exit codes), `regression_compile` (not performed), and
   `runtime_regression` (`not_performed_by_policy`). Validated patches report `build_checked` or
   `static_checked`—never "fixed" or runtime-verified.
@@ -317,17 +350,17 @@ verification and deterministic adjudication contract:
 
 ### Container Image Catalog Overview
 
-[`containers/catalog.toml`](../containers/catalog.toml) declares **66 entries** (**50 active runtime
-entries** across `base`, `build-asset`, `buildenv`, and `tool`, plus **16 migration-tracking entries**
-across `redesign`, `replacement`, and `retired`), built networkless (`--network none`) after
+[`containers/catalog.toml`](../containers/catalog.toml) declares **67 entries** (**50 enabled runtime
+images** across `base` (`4`), `buildenv` (`11`), and `tool` (`35`), plus **17 non-enabled migration
+and deferral entries** across `replacement` (`8`), `redesign` (`4`), `build-asset` (`1`,
+`audit-doc-convert` deferred), and `retired` (`4`)), built networkless (`--network none`) after
 hash-pinned asset verification via `containers/build.py`:
 
-| Catalog Kind | Count | Entries & Role |
+| Catalog Kind | Enabled Count | Entries & Role |
 | --- | --- | --- |
 | `base` | 4 | `base-ubuntu`, `base-python`, `base-php`, `base-jre` — pinned shared OS and language runtime bases |
-| `build-asset` | 1 | `audit-doc-convert` — offline document conversion helper |
 | `buildenv` | 11 | `buildenv-native-toolchain`, `audit-buildenv-cpp`, `audit-buildenv-msvc`, `audit-buildenv-rust-wasm`, `audit-buildenv-dotnet`, `audit-buildenv-go`, `audit-buildenv-java`, `audit-buildenv-php`, `audit-buildenv-python`, `audit-buildenv-typescript`, `audit-buildenv-android` — isolated hermetic build & compiler-capture environments |
-| `tool` | 34 | Security scanners, compilers/AST extractors, formal verifiers, decompilers, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
+| `tool` | 35 | Security scanners, compilers/AST extractors, formal verifiers, decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
 | Out-of-catalog CodeQL | Local | Built via `containers/tools/codeql/build-source-image.sh` on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries |
 
 ### Analyzer and Producer Capability Reference
@@ -344,6 +377,7 @@ hash-pinned asset verification via `containers/build.py`:
 | **Bounded Model Checking** | `tool-cbmc` | `job_cbmc_analysis` | Enabled | Finding-seeded CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
 | **Sanitizer Build Readiness** | `buildenv-native-toolchain` / `audit-buildenv-cpp` | `job_sanitizer_build` | Enabled | Isolated `ASan`/`UBSan` native rebuild verification and ELF instrumentation inventory (`sanitizer_build_index`; never executes binaries) |
 | **Debug Symbol Indexing** | Build image LLVM readers / `tool-native-cpp` | `job_debug_symbol_indexing` | Enabled | Build-bound DWARF and native PDB symbol/address/inlining tables (`normalized_symbols`) |
+| **Headless Binary Dissection & Flow Graphs** | `tool-exe-viewer` (`peelf_viewer` v1.1.0) | `job_post_build_security_assessment`, `job_detailed_finding_report` | Enabled | Offline `--clr`, `--rtti`, `--trace-to` (`peelf_trace/1`), and `--dissect` (`peelf_dissection/1`) first-party `BINARY_FUNCTION` indexing (`build_security`), `PackageView` `M*` rows, `PocBrief` `compiled_functions`, remediation `compiled_binary_facts`, Club `module_binary_dissection`, `binary-evidence` skill routing, and `3b`/`3c` binary call-fanout/CFG diagrams |
 | **Binary Decompilation & Hardening** | `tool-ghidra`, `tool-blint`, `tool-cve-bin-tool` | `job_binary_evidence_indexing`, `job_evidence_collection`, `job_artifact_security_analysis` | Enabled | Headless Ghidra pseudo-C & function tables (`binary_functions`), ELF/PE/Mach-O hardening checks (PIE, RELRO, NX, stack canaries), and offline binary version CVE matching |
 | **Universal AST, CFG & Alternate CPG** | `tool-tree-sitter` + internal synthesis | `job_tree_sitter_ast`, `job_code_graph_index` | Enabled | Multi-language ASTs, intra-procedural `appsec-review/tree-sitter-cfg/1`, and cross-procedural `appsec-review/alternate-cpg/1` slices |
 | **Legacy C/C++ Joern CPG & SVF Alias** | `tool-joern`, `tool-svf` | `job_cpg_analysis`, `job_svf_alias_analysis` | **Disabled** (`manual`) | Seeded `c2cpg` exports and LLVM-bitcode SVF pointer-alias sets; disabled by default in favor of universal Tree-sitter + CodeQL + Alternate CPG, available via explicit opt-in |
@@ -406,7 +440,7 @@ start.
 | `dev` *(default)* | `claude-cli` | `claude-haiku-5-5` | `claude-sonnet-5-5` (`planner`, `verifier`) — **distinct model** | `3` / `2` (`200` pkg cap) | Fast local development, smoke checks, and low-cost pipeline validation |
 | `wsollers1-dev` | `claude-cli` | Inherits `dev` (`claude-haiku-5-5`) | Inherits `dev` (`claude-sonnet-5-5`) + `64k`/`8k` 8-turn OWASP budget | `3` / `2` (`200` pkg cap) | Host-tuned development runs on `WSOLLERS1` (`-dev` override eligible) |
 | `prod` | `claude-cli` | `claude-fable-5-2` (`high`) | `claude-fable-5-2` (`strong`) — uniform model (`pending_distinct_verification`) | `7` / `2` (`"all"` pkgs) | Production audits on Claude CLI subscriptions |
-| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` tier) on discovery, `inside_out`, `club_team_lead`, `planner`, OWASP assessor, PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` tier) on target planning, build, post-build, SCA, triage, `outside_in` | **`gpt-6.3-astra`** on `blue_team_refuter`, `club_blue_challenger`, OWASP reviewer & remediation reviewer (cross-family OpenAI vs Google falsification); **`gemini-4-carbon`** (`strong`) on `independent_verifier` & `adjudication_judge` | `7` / `4` (`"all"` pkgs, `10B`/`1B` budget) | **Recommended Copilot production profile:** pairs high-recall affirmative discovery & patch synthesis with fast cross-family adversarial falsification within standard context tiers |
+| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns=4`, `high -> medium` timeout retry step-down) on discovery, `inside_out`, `club_team_lead` reconciliation, `planner`, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled`), OWASP `direct` assessor, PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s` on review/triage/outside-in) on target planning, build, post-build, SCA, triage, Club Turn-0 framing & `outside_in` | **`gpt-6.3-astra`** (`<=300s`, `max_turns=4`) on **`independent_verifier`** (**distinct model** vs Carbon discovery -> unlocks `ship_blocking`), `blue_team_refuter`, `club_blue_challenger`, OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `32768` out) | **Recommended Copilot production profile:** pairs Carbon affirmative discovery & PoC/patch synthesis with cross-family Astra falsification and distinct-model `ship_blocking` verification |
 | `copilot-prod` | `copilot-sdk` (+ inherited Claude CLI `planner`/`verifier`, [T-5270](TODO.md)) | `claude-sonnet-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong` on `independent_verifier`, `adjudication_judge`, OWASP reviewer) — **distinct model** | `7` / `4` (`"all"` pkgs) | Mixed-provider production when distinct-model `ship_blocking` confirmation is required (note [T-5270](TODO.md) all-Copilot guard caveat) |
 | `copilot-carbon-prod` | `copilot-sdk` | `gemini-4-carbon` (`high`, `800k`/`256k`) | `gemini-4-carbon` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family Gemini 4 Carbon production runs through Copilot SDK |
 | `copilot-prod-astra-6.2` | `copilot-sdk` | `gpt-6.2-astra` (`high`, `800k`/`256k`) | `gpt-6.2-astra` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family GPT 6.2 Astra production runs through Copilot SDK |
@@ -422,27 +456,36 @@ Empirical evaluation across live runs showed that frontier models differ sharply
 refusal behavior, context-tier pricing/prompt caps, and affirmative versus skeptical reasoning:
 
 1. **Affirmative vulnerability discovery & code synthesis (`gemini-4-carbon`, standard `<=200K`
-   input tier):** Assigned to `models.default` (Red analysts & hunters), `models.planner`, Club
-   `club_inside_out_reviewer` and `club_team_lead` (`160K` input / `1800s` worker timeout),
-   `models.verifier` and `models.strong` (`independent_verifier` and `adjudication_judge`), OWASP
-   `control_assessor`, `poc_writer`, and `remediation_writer`. Keeps prompts inside the standard
-   `<=200K` context window to avoid long-context upstream budget rejections while maximizing
-   deep invariant discovery and PoC/patch synthesis.
-2. **Skeptical falsification, specification reading & fast structured triage (`gpt-6.3-astra`,
-   standard `<=256K` input tier):** Assigned to `job_target_analysis_plan`, `job_project_build`,
-   `job_post_build_security_assessment`, `job_dependency_intelligence`, `models.triage`, Club
-   `club_outside_in_reviewer`, `models.blue` (`blue_team_refuter`), `club_blue_challenger`, OWASP
-   blinded `reviewer`, and `remediation_validation` `reviewer`. Every Gemini-authored vulnerability
-   claim, OWASP control judgment, and remediation patch is challenged by an OpenAI GPT-6.3-Astra
-   adversarial refuter or blinded reviewer.
+   input / `32,768` output, `<=600s`, `max_turns = 4`):** Assigned to `models.default` (Red analysts
+   & hunters), `models.planner`, Club `club_inside_out_reviewer` and `club_team_lead` reconciliation
+   (`160K` input / `32,768` output / `600s` call timeout, `1200s` worker assignment ceiling across
+   `teams = 6`), conflict-gated `models.strong` (`adjudication_judge` with `when = "conflict"` and
+   `r3_tiebreak_enabled = true`), OWASP `direct`-flow `control_assessor`, `poc_writer`, and
+   `remediation_writer`. On retry after a Gemini deliberation timeout or retryable session error,
+   `execution.py` steps reasoning down (`high`/`xhigh`/`max` -> `medium`), while `usage.py` tracks
+   per-subcall `peak_input_tokens` and `peak_output_tokens` alongside cumulative usage.
+2. **Skeptical falsification, specification reading, fast triage & distinct-model verification
+   (`gpt-6.3-astra`, standard `<=256K` input / `128K` output, `<=300s` on review/verifier/blue/triage/outside-in/reviewer
+   roles, `900s` on build/planning/SCA):** Assigned to `job_target_analysis_plan`,
+   `job_project_build`, `job_post_build_security_assessment`, `job_dependency_intelligence`,
+   `models.triage`, Club Turn-0 `select_and_frame_area` and `club_outside_in_reviewer`,
+   `models.blue` (`blue_team_refuter`), `club_blue_challenger`, **`models.verifier`
+   (`independent_verifier`)**, OWASP blinded `reviewer`, and `remediation_validation` `reviewer`.
+3. **Python-local `WireCodec` prompt compaction & reconstitution (`src/appsec_review/inference/wire_codec.py`):**
+   Holds 64-hex SHA-256 digests, full typed citation envelopes, and routing metadata in Python memory
+   for one LLM call, sending compact aliases over the wire (`R*`/`O*`/`E*`/`X*` in OWASP, `L*` in
+   lead triage, `A*`/`CU*`/`B*`/`S*` in post-build security assessment, and `E*` + line-numbered
+   sources / unified diffs in remediation) and reconstituting exact canonical structures before
+   schema and integrity validation.
 
 > **Distinct-model ship-blocking note:** Under `verification.require_distinct_model_for_ship_blocking = true`,
-> `ship-block-policy/1` compares the Red discovery model against `independent_verifier`. In uniform
-> profiles (`prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`,
-> `copilot-dev-*`) and in `copilot-prod-hybrid` (where both Red and `strong` use `gemini-4-carbon`),
-> confirmed findings are still R5 `confirmed` and R6 blind-verified, and carry the explicit label
-> `ship_blocking_pending_distinct_verification` rather than silently claiming cross-model verifier
-> distinctness. See [Runtime model profiles](operations/model-profiles.md) for full details.
+> `ship-block-policy/1` compares the Red discovery model against `independent_verifier`. Both `dev`,
+> `copilot-prod`, and **`copilot-prod-hybrid`** (`gpt-6.3-astra` verifier vs `gemini-4-carbon`
+> discovery, `model_distinct == True`) unlock **`ship_blocking`** on eligible confirmed findings. In
+> uniform profiles (`prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
+> `copilot-prod-opus-5.5`, `copilot-dev-*`), confirmed findings carry
+> `ship_blocking_pending_distinct_verification` rather than claiming cross-model distinctness. See
+> [Runtime model profiles](operations/model-profiles.md) for full details.
 
 ---
 
@@ -653,9 +696,10 @@ attempts.
 
 - **`ship_blocking` vs `ship_blocking_pending_distinct_verification`:** Assigned by
   `ship-block-policy/1` on `confirmed` high/critical reachable claims. When the run used a distinct
-  verifier model (`dev` or `copilot-prod`), eligible findings receive `ship_blocking`; when the run
-  used a uniform model or same-model Red/Verifier profile (`prod`, `copilot-prod-hybrid`,
-  `copilot-carbon-prod`, `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`), they receive
+  verifier model (`dev`, `copilot-prod`, or `copilot-prod-hybrid` where `gpt-6.3-astra` verifies
+  `gemini-4-carbon` discovery), eligible findings receive `ship_blocking`; when the run used a
+  uniform model profile (`prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
+  `copilot-prod-opus-5.5`, `copilot-dev-*`), they receive
   `ship_blocking_pending_distinct_verification` so release managers know R5/R6 passed on a single
   verifier model family.
 
@@ -663,9 +707,9 @@ attempts.
 
 | Deliverable | Producer Job / Tool | Formats & Location | Audience & Contents |
 | --- | --- | --- | --- |
-| **Executive Final Report & Visual Candidates A / B / C** | `job_final_report_publication` ([guide](operations/final-report.md)) | `jobs/job_final_report_publication/default/current/out/final_report_publications/` (`final-report.{json,md,html,pdf}`, `executive-report-candidate-{a,b,c}.{md,html,tex,pdf}`; re-render via `scripts/render-report.sh`) | **Security leadership & release owners:** `appsec-review/final-report/4` executive summary, severity & cohort funnels, OWASP/domain posture radar (`appsec-review/security-radar-tracker/2` where unknown axes render as **N/A**, never `0`), attack chains, and explicit coverage gaps |
+| **Executive Final Report & Visual Candidates A / B / C** | `job_final_report_publication` ([guide](operations/final-report.md)) | `jobs/job_final_report_publication/default/current/out/final_report_publications/` (`final-report.{json,md,html,pdf}`, `executive-report-candidate-{a,b,c}.{md,html,tex,pdf}`; re-render via `scripts/render-report.sh`) | **Security leadership & release owners:** Engineering-spec `appsec-review/final-report/4` executive summary (findings ordered by severity, ship-block status, attack-chain membership, verified PoC tier, and validated fix tier), SAST-blind Club statistics, OWASP/domain posture radar (`appsec-review/security-radar-tracker/2` where unknown axes render as **N/A**, never `0`), attack chains, and explicit coverage gaps |
 | **SARIF 2.1.0 Export** | `job_final_report_publication` | `.../out/final_report_sarif/findings.sarif` + `sarif-export-result.json` | **Code-scanning / IDE integration:** Gate-certified source locations and `optional_capability_limitations` metadata |
-| **Detailed Finding Report (`3a` / `3b` / `3c` Code Flows)** | `job_detailed_finding_report` ([guide](operations/job_detailed_finding_report.md)) | `jobs/job_detailed_finding_report/default/current/out/detailed_finding_reports/` (`JSON`, `MD`, `HTML`, `LaTeX`, `PDF`) | **Tech leads & AppSec engineers:** Pairs every publishable confirmed defect with deterministic **`3a`** (source taint/invariant flow), **`3b`** (Alternate CPG call-fanout slice), and **`3c`** (intra-procedural function CFG) diagrams |
+| **Detailed Finding Report (`3a` / `3b` / `3c` Code Flows)** | `job_detailed_finding_report` ([guide](operations/job_detailed_finding_report.md)) | `jobs/job_detailed_finding_report/default/current/out/detailed_finding_reports/` (`JSON`, `MD`, `HTML`, `LaTeX`, `PDF`) | **Tech leads & AppSec engineers:** Pairs every publishable confirmed defect with deterministic **`3a`** (source taint/invariant flow), **`3b`** (call-fanout slice from `alternate_cpg` or headless `tool-exe-viewer`), and **`3c`** (intra-procedural function CFG from `alternate_cpg` or `tool-exe-viewer`) diagrams |
 | **Protected Developer Dossiers** | `job_dossier_publication` ([guide](operations/dossier-publication.md)) | `jobs/job_dossier_publication/default/current/out/dossier_publications/` (`appsec-review/dossier/1`, up to `128 MiB`, `JSON`/`MD`/`HTML`/`LaTeX`/`PDF`) | **Developers fixing bugs:** Per-confirmed-finding and per-PoC-outcome package containing hash-verified source excerpts, R5/R6 predicate audit basis, `FlowDiagram` visuals, non-executing PoC unit test + negative control, and inert byte-offset remediation patch + 7-dimension validation receipt |
 | **Standalone OpenVEX Export** | `job_openvex_export` ([guide](operations/openvex-export.md)) | `jobs/job_openvex_export/default/current/out/openvex_documents/` | **Supply-chain & VEX consumers:** Deterministic model-free OpenVEX `affected` statements for gate-certified confirmed findings (`urn:appsec-review:source:<sha256>`) + protected limitations companion |
 | **Threat Model & STRIDE Views** | `job_threat_model_generation`, `job_threat_model_report` ([guide](operations/threat-model-generation.md)) | `jobs/job_threat_model_generation/default/current/out/` & `jobs/job_threat_model_report/default/current/out/` | **Architects:** Compound Sugiyama DFD/STRIDE SVG views, OTM JSON, `.tm7`, and rendered STRIDE reports |

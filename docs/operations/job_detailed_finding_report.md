@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 
 # detailed_finding_report
@@ -15,7 +15,7 @@ Assemble a deterministic per-defect visual report (`appsec-review/detailed-findi
 the certified final publication gate snapshot and optional accepted code-graph slices. Each
 publishable confirmed defect is paired with three complementary bounded code-flow diagrams —
 **3a** (source taint / invariant flow), **3b** (call-fanout slice from accepted `alternate_cpg` or
-offline `exe_viewer --graph fanout`), and **3c** (intra-procedural function control-flow graph) ?
+offline `tool-exe-viewer` `peelf_viewer --graph fanout,cfg`), and **3c** (intra-procedural function control-flow graph) —
 rendered across JSON, Markdown, HTML, LaTeX and PDF without re-adjudicating findings, reading the
 live target tree or upgrading assurance.
 
@@ -32,11 +32,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1325) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1055) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1114) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1208) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1258) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1360) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1087) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1146) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1241) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1292) |
 
 ### Accepted input declarations
 
@@ -117,20 +117,24 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
 
 ### `load`
 
-1. In `load.accepted_gate`, resolve `publication_gate_decisions` (`job_final_publication_gate`)
-   via `Job.consumes` (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
-   `jobs/job_final_publication_gate/*/current/out/` and re-verify the gate document plus bound
-   confirmed dossiers.
-2. Optionally read the consumed `job_code_graph_index` `alternate_cpg_index` artifact via
+1. In `load.accepted_inputs`, resolve `publication_gate_decisions` (`job_final_publication_gate`),
+   `code_graph_summary` (`job_code_graph_index`), and `language_build_receipts`
+   (`job_language_build`) via `Job.consumes` (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
+   upstream `current/out/` directories and re-verify the gate document plus bound confirmed
+   dossiers.
+2. Optionally read the consumed `job_code_graph_index` `alternate_cpg` artifact via
    `Job.consumes`; when absent or degraded, stream a bounded `appsec-review/producer-gap/1`
    qualification rather than inventing call-graph edges or reading unverified files.
 
 ### `report`
 
-1. In `report.assemble_diagrams`, build one ordered defect entry per gate-publishable confirmed
-   finding and materialize deterministic `3a` (taint/invariant chain), `3b` (bounded call-fanout
-   slice up to `max_fanout_nodes`), and `3c` (bounded function CFG up to `max_cfg_nodes`) diagram
-   bundles (`.svg`, `.mmd`, `.dot`) under `out/detailed_finding_reports/diagrams/<defect_slug>/`
+1. In `report.assemble`, build one ordered defect entry per gate-publishable confirmed
+   finding, resolve `3b` call-fanout and `3c` function CFG blocks from `alternate_cpg` first and—for
+   compiled native/managed defects missing graph slices—batch headless `tool-exe-viewer`
+   (`peelf_viewer` v1.1.0 `--headless --graph fanout,cfg --symbols-file` with optional `--debug-file`
+   under `--network none`) before falling back to honest dossier structural diagrams, and
+   materialize deterministic `3a`, `3b` (up to `max_fanout_nodes`), and `3c` (up to `max_cfg_nodes`)
+   diagram bundles (`.svg`, `.mmd`, `.dot`) under `out/detailed_finding_reports/diagrams/<defect_slug>/`
    plus `detailed-finding-report.json`.
 2. In `report.render`, render `detailed-finding-report.md` and self-contained
    `detailed-finding-report.html` embedding the inline SVG slices and explicit gap notices when a
@@ -153,10 +157,11 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
 
 ```mermaid
 flowchart LR
-  gate["jobs/job_final_publication_gate/*/current/out/publication_gate_decisions/"] --> load["load.accepted_gate"]
-  cpg["jobs/job_code_graph_index/*/current/out/alternate_cpg_index/ (optional)"] --> load
+  gate["jobs/job_final_publication_gate/*/current/out/publication_gate_decisions/"] --> load["load.accepted_inputs"]
+  cpg["jobs/job_code_graph_index/*/current/out/{code_graph_summary,alternate_cpg}/"] --> load
+  lbuild["jobs/job_language_build/*/current/out/language_build_receipts/"] --> load
   job["job_detailed_finding_report"] --> load
-  load --> assemble["report.assemble_diagrams"]
+  load --> assemble["report.assemble (+ headless tool-exe-viewer fanout,cfg fallback)"]
   assemble --> diag["diagrams/<defect>/{3a,3b,3c}.{svg,mmd,dot} + detailed-finding-report.json"]
   diag --> render["report.render"]
   render --> mdhtml["detailed-finding-report.md + detailed-finding-report.html"]
@@ -177,12 +182,13 @@ sibling defect diagrams and the JSON, Markdown and HTML publications.
 
 ## Acceptance
 
-1. **A. Inputs:** Verify that `load.accepted_gate` binds the exact consumed
-   `job_final_publication_gate` (and optional `job_code_graph_index`) `current` attempt bindings
-   and artifact hashes and never mounts or reads the live target checkout.
+1. **A. Inputs:** Verify that `load.accepted_inputs` binds the exact consumed
+   `job_final_publication_gate`, `job_code_graph_index`, and `job_language_build` `current` attempt
+   bindings and artifact hashes and never mounts or reads the live target checkout.
 2. **B. Independent comparison:** Compare the published defect count and IDs against the gate's
    `publishable_findings` bucket and verify that each defect owns deterministic `3a`, `3b`, and
-   `3c` diagram records matching the bound dossier evidence and `alternate_cpg` slice.
+   `3c` diagram records matching the bound dossier evidence, `alternate_cpg`, or headless
+   `tool-exe-viewer` binary graph slice.
 3. **C. Gaps:** Reconcile streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) records with
    missing graph slices or PDF renderer limitations; confirm no placeholder claims unverified
    reachability or execution.

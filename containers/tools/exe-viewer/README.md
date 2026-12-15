@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_detailed_finding_report", "job_post_build_security_assessment"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # exe-viewer tool image
 
@@ -18,6 +18,29 @@ is pinned by exact byte size and SHA-256 in `assets.lock.json` and is fetched in
 
 Target binaries and optional external debug symbol files are inspected statically in `--headless`
 mode and are never executed.
+
+## Pipeline consumers and headless modes
+
+`tool.toml` sets `static_adapter = false` (`output_bytes = 16777216`), so two dedicated pipeline
+jobs invoke `peelf_viewer` through `ContainerExecutor` under `--network none` with a read-only
+`/target` mount:
+
+- **Post-build binary dissection ([`job_post_build_security_assessment`](../../../docs/operations/job_post_build_security_assessment.md)):**
+  `peelf_dissection.py` runs `peelf_viewer --headless` over first-party ELF/PE/Mach-O/.NET build
+  outputs to extract `--clr` (.NET ECMA-335 metadata and P/Invoke bindings), `--rtti` (MSVC and
+  Itanium C++ class hierarchies and vtables), `--trace-to` (`peelf_trace/1` shortest entry-to-sink
+  call chains with dominating branch guards), and `--dissect` (`peelf_dissection/1` per-function
+  stack frame bytes, stack canary presence, local buffer frame offsets, and CFG guard summaries).
+  Dissected functions are indexed as `BINARY_FUNCTION` (`asr:binary_function:<sha256>`) entities in
+  `build_security` shards and surfaced downstream as `M*` rows in `PackageView`,
+  `module_binary_dissection` in Independent Review Club Turn-1 context, `compiled_functions` in
+  `PocBrief`, `compiled_binary_facts` in remediation planning, and automatic `binary-evidence`
+  runtime-skill attachment.
+- **Visual defect code-flow slices ([`job_detailed_finding_report`](../../../docs/operations/job_detailed_finding_report.md)):**
+  when `alternate_cpg` lacks a function's `3b` call-fanout or `3c` control-flow graph blocks,
+  `report.assemble` invokes batched `peelf_viewer --headless --graph fanout,cfg --symbols-file`
+  (supplying `--debug-file` when external DWARF/PDB artifacts are bound) within
+  `max_fanout_nodes` / `max_cfg_nodes`.
 
 ## Build
 

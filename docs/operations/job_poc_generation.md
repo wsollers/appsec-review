@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_poc_generation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 
 # poc_generation
@@ -16,11 +16,14 @@ then validate policy and, when enabled, compile them against an accepted native 
 Nothing is linked into an executable or run. `compile_verified` means compile checks passed,
 not exploit reproduction; compile failure neither refutes the finding nor changes its state.
 
-The default accepted verdicts are `red_correct` and `not_convened`. The latter means no judge
+The default accepted verdicts are `red_correct`, `not_convened`, `partly` and `unresolved`
+(`accepted_judge_verdicts` in `appsec-review.toml`). `not_convened` means no judge
 was selected, not a failed, unlaunched or incomplete selected judge. Existing candidate-state,
-technical-severity and resolving-basis checks still apply. `build.compile_check` defaults to
-false: AST policy validation remains, but project compile replay does not run and the retained
-outcome is `artifact_generated` with the disabled-check reason.
+technical-severity and resolving-basis checks still apply, and `PocBrief` includes
+`compiled_functions` from `peelf_dissection/1` when available. `build.compile_check` defaults to
+`true` on compiled C/C++ units (running offline syntax, plain-object, sanitizer-object, and symbol
+checks without linking or executing); when set to `false` or on non-native languages, validated
+source retains `artifact_generated` / `static_checked` with its explicit check disposition.
 
 The actual `validate.policy` path first runs the bounded static harness preflight and retains its
 `appsec-review/poc-compile-check/2` record in validation output and packaged `compile.json`.
@@ -43,12 +46,12 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L360) |
+| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L364) |
 | `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L199) |
-| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L384) |
+| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L388) |
 | `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L254) |
-| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L403) |
-| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L329) |
+| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L407) |
+| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L333) |
 | `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L285) |
 
 ### Accepted input declarations
