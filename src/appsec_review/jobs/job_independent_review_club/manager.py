@@ -11,7 +11,7 @@ verification.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 import contextlib
 import functools
 from dataclasses import dataclass, field, replace
@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import threading
 import time
+from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
@@ -84,6 +85,7 @@ from appsec_review.review.independent_club import (
     SealedObservation,
     canonical_digest,
     deduplicate_verifier_propositions,
+    derive_club_model_inflight_caps,
     refine_club_proposition_cwe,
 )
 from appsec_review.review.labels import LabelTable
@@ -980,6 +982,8 @@ class ClubBudgetAndMetrics:
         self._queries_denied = 0
         self._inflight = 0
         self._peak_inflight = 0
+        self._inflight_by_model: Counter[str] = Counter()
+        self._peak_inflight_by_model: dict[str, int] = {}
         self._reservations: dict[str, tuple[int, int]] = {}
         self._call_rows: list[dict[str, Any]] = []
         self._area_turnarounds: list[dict[str, Any]] = []
@@ -988,6 +992,11 @@ class ClubBudgetAndMetrics:
     def peak_inflight_calls(self) -> int:
         with self._lock:
             return self._peak_inflight
+
+    @property
+    def peak_inflight_by_model(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._peak_inflight_by_model)
 
     def can_reserve_turn(self) -> tuple[bool, str | None]:
         with self._lock:
@@ -1025,15 +1034,26 @@ class ClubBudgetAndMetrics:
                 self._settled_input += int(usage.input_tokens or 0)
                 self._settled_output += int(usage.output_tokens or 0)
 
-    def enter_inflight(self) -> None:
+    def enter_inflight(self, model: str | None = None) -> None:
         with self._lock:
             self._inflight += 1
             if self._inflight > self._peak_inflight:
                 self._peak_inflight = self._inflight
+            if model:
+                cur_m = self._inflight_by_model[model] + 1
+                self._inflight_by_model[model] = cur_m
+                if cur_m > self._peak_inflight_by_model.get(model, 0):
+                    self._peak_inflight_by_model[model] = cur_m
 
-    def exit_inflight(self) -> None:
+    def exit_inflight(self, model: str | None = None) -> None:
         with self._lock:
             self._inflight = max(0, self._inflight - 1)
+            if model:
+                nxt_m = max(0, self._inflight_by_model.get(model, 0) - 1)
+                if nxt_m > 0:
+                    self._inflight_by_model[model] = nxt_m
+                else:
+                    self._inflight_by_model.pop(model, None)
 
     def charge_queries(self, allowed: int, denied: int, *, role: Role, team_id: str) -> None:
         with self._lock:
@@ -1520,6 +1540,8 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
 def _make_blue_expander(
     schemas: ClubSchemaSet,
     proposition_count: int,
+    *,
+    single_proposition_index: int | None = None,
 ) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
     def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
         exp = Expansion()
@@ -1529,9 +1551,17 @@ def _make_blue_expander(
         candidate = dict(raw)
         if isinstance(candidate.get("challenges"), list):
             norm_ch: list[Any] = []
-            for ch_item in candidate["challenges"][:16]:
+            raw_list = candidate["challenges"][:16]
+            for ch_item in raw_list:
                 if isinstance(ch_item, Mapping):
                     cc = dict(ch_item)
+                    if (
+                        single_proposition_index is not None
+                        and len(raw_list) == 1
+                        and type(cc.get("proposition_index")) is int
+                        and int(cc["proposition_index"]) in {0, single_proposition_index}
+                    ):
+                        cc["proposition_index"] = single_proposition_index
                     for ck in ("scope_critique", "alternative_explanation"):
                         if isinstance(cc.get(ck), str) and len(cc[ck]) > 2000:
                             cc[ck] = cc[ck][:2000].rstrip()
@@ -1546,6 +1576,9 @@ def _make_blue_expander(
         if errs:
             exp.errors.extend(errs)
             return exp
+        if single_proposition_index is not None and len(raw["challenges"]) > 1:
+            exp.errors.append("single-proposition blue challenge may contain at most 1 challenge item")
+            return exp
         clean_challenges: list[dict[str, Any]] = []
         seen_indices: set[int] = set()
         for idx, ch in enumerate(raw["challenges"]):
@@ -1553,6 +1586,11 @@ def _make_blue_expander(
             if pidx < 0 or pidx >= proposition_count:
                 exp.errors.append(
                     f"challenges[{idx}].proposition_index {pidx} out of range (0..{max(0, proposition_count - 1)})"
+                )
+                continue
+            if single_proposition_index is not None and pidx != single_proposition_index:
+                exp.errors.append(
+                    f"challenges[{idx}].proposition_index {pidx} does not match expected index {single_proposition_index}"
                 )
                 continue
             if pidx in seen_indices:
@@ -1642,6 +1680,7 @@ class ClubManager:
         unit_id: str = "club.run_teams",
         clock_ns: Callable[[], int] = time.monotonic_ns,
         retry_backoff_seconds: tuple[int, ...] = (2, 5),
+        model_inflight_caps: Mapping[str, int] | None = None,
     ) -> None:
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
@@ -1681,6 +1720,16 @@ class ClubManager:
         }
 
         self._inflight_semaphore = threading.BoundedSemaphore(settings.max_concurrent_inflight_calls)
+        derived_model_caps = derive_club_model_inflight_caps(
+            max_concurrent_inflight_calls=settings.max_concurrent_inflight_calls,
+            models=settings.models,
+            explicit_caps=model_inflight_caps,
+        )
+        self._model_inflight_caps: Mapping[str, int] = MappingProxyType(derived_model_caps)
+        self._model_sem_lock = threading.Lock()
+        self._model_inflight_semaphores: dict[str, threading.BoundedSemaphore] = {
+            m_name: threading.BoundedSemaphore(cap) for m_name, cap in derived_model_caps.items()
+        }
         self._budget = ClubBudgetAndMetrics(settings)
         self._owns_store = store is None
         db_path = self._attempt_root / "coordination" / "club_board.sqlite3"
@@ -1699,6 +1748,9 @@ class ClubManager:
         self._pinned_bundles: set[str] = set()
         self._symbol_cache: dict[str, str | None] = {}
         self._entity_meta_cache: dict[str, dict[str, Any]] = {}
+        self._bin_dissection_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
+        self._excerpts_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
         self._selecting_areas: set[str] = set()
 
         self._reconciliations: list[dict[str, Any]] = []
@@ -1727,6 +1779,79 @@ class ClubManager:
     @property
     def settings(self) -> IndependentClubSettings:
         return self._settings
+
+    @property
+    def model_inflight_caps(self) -> Mapping[str, int]:
+        return self._model_inflight_caps
+
+    def _semaphore_for_model(self, model_name: str) -> threading.BoundedSemaphore:
+        sem = self._model_inflight_semaphores.get(model_name)
+        if sem is not None:
+            return sem
+        with self._model_sem_lock:
+            sem = self._model_inflight_semaphores.get(model_name)
+            if sem is None:
+                sem = threading.BoundedSemaphore(self._settings.max_concurrent_inflight_calls)
+                self._model_inflight_semaphores[model_name] = sem
+            return sem
+
+    @contextlib.contextmanager
+    def acquire_model_inflight_slot(self, model_name: str) -> Iterator[None]:
+        """Acquire per-model semaphore before global club semaphore so slow models never starve fast lanes."""
+        model_sem = self._semaphore_for_model(model_name)
+        with model_sem, self._inflight_semaphore:
+            yield
+
+    def _cached_bin_dissection(self, all_paths: tuple[str, ...]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+        with self._lock:
+            hit = self._bin_dissection_cache.get(all_paths)
+        if hit is not None:
+            return hit
+        computed = build_inline_binary_dissection_context(self._core, all_paths)
+        with self._lock:
+            self._bin_dissection_cache[all_paths] = computed
+        return computed
+
+    def _cached_module_excerpts(
+        self,
+        labelled_entities: Sequence[Mapping[str, Any]],
+        *,
+        max_file_chars: int | None = None,
+        max_total_chars: int | None = None,
+    ) -> list[dict[str, Any]]:
+        key = (
+            tuple((str(e.get("entity_id", "")), str(e.get("label", ""))) for e in labelled_entities),
+            max_file_chars,
+            max_total_chars,
+        )
+        with self._lock:
+            hit = self._excerpts_cache.get(key)
+        if hit is not None:
+            return list(hit)
+        kwargs: dict[str, int] = {}
+        if max_file_chars is not None:
+            kwargs["max_file_chars"] = max_file_chars
+        if max_total_chars is not None:
+            kwargs["max_total_chars"] = max_total_chars
+        computed = build_inline_module_excerpts(self._core, labelled_entities, **kwargs)
+        with self._lock:
+            self._excerpts_cache[key] = computed
+        return list(computed)
+
+    def _cached_dfd_context(
+        self,
+        all_paths: tuple[str, ...],
+        shared_boundaries: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        key = (all_paths, tuple(shared_boundaries))
+        with self._lock:
+            hit = self._dfd_context_cache.get(key)
+        if hit is not None:
+            return list(hit)
+        computed = build_inline_dfd_threat_context(self._core, all_paths, shared_boundaries)
+        with self._lock:
+            self._dfd_context_cache[key] = computed
+        return list(computed)
 
     @property
     def store(self) -> ClubCoordinationStore:
@@ -1976,14 +2101,25 @@ class ClubManager:
         model_role_override: Role | None = None,
         model_profile_override: str | None = None,
         reasoning_override: str | None = None,
+        on_lease_acquired: Callable[[], None] | None = None,
     ) -> _AssignmentOutcome:
-        with self._inflight_semaphore:
-            lease = self._store.begin_assignment(
-                token,
-                logical_key=logical_key,
-                area_id=area.area_id,
-                phase_name=phase_name,
-            )
+        model_cfg = self._model_for_assignment(
+            role=role,
+            task=task,
+            model_role_override=model_role_override,
+            model_profile_override=model_profile_override,
+        )
+        with self.acquire_model_inflight_slot(model_cfg.model):
+            try:
+                lease = self._store.begin_assignment(
+                    token,
+                    logical_key=logical_key,
+                    area_id=area.area_id,
+                    phase_name=phase_name,
+                )
+            finally:
+                if on_lease_acquired is not None:
+                    on_lease_acquired()
             if not lease.allowed:
                 if lease.deduplicated and lease.cached_payload is not None:
                     return _AssignmentOutcome(
@@ -2024,16 +2160,10 @@ class ClubManager:
                 )
 
             assert lease.attempt_id is not None
-            model_cfg = self._model_for_assignment(
-                role=role,
-                task=task,
-                model_role_override=model_role_override,
-                model_profile_override=model_profile_override,
-            )
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
             raw_bin_dissection, bin_entity_ids = (
-                build_inline_binary_dissection_context(self._core, all_paths)
+                self._cached_bin_dissection(all_paths)
                 if task in {TASK_INSIDE_OUT, TASK_BLUE_CHALLENGE, TASK_RECONCILE}
                 else ([], ())
             )
@@ -2108,16 +2238,15 @@ class ClubManager:
             if phase_name == "select_and_frame_area":
                 inline_excerpts = []
             elif task == TASK_RECONCILE:
-                inline_excerpts = build_inline_module_excerpts(
-                    self._core,
+                inline_excerpts = self._cached_module_excerpts(
                     labelled_entities,
                     max_file_chars=6_000,
                     max_total_chars=18_000,
                 )
             else:
-                inline_excerpts = build_inline_module_excerpts(self._core, labelled_entities)
+                inline_excerpts = self._cached_module_excerpts(labelled_entities)
             dfd_context = (
-                build_inline_dfd_threat_context(self._core, all_paths, area.shared_boundaries)
+                self._cached_dfd_context(all_paths, area.shared_boundaries)
                 if phase_name != "select_and_frame_area"
                 else []
             )
@@ -2295,7 +2424,7 @@ class ClubManager:
                 usage = Usage.from_result(None)
                 dispatched = False
                 call_status = "failed"
-                self._budget.enter_inflight()
+                self._budget.enter_inflight(model_cfg.model)
                 try:
                     dispatched = True
                     res = self._infer(request, timeout_seconds=clipped)
@@ -2316,7 +2445,7 @@ class ClubManager:
                     last_exc.append(exc)
                     raise
                 finally:
-                    self._budget.exit_inflight()
+                    self._budget.exit_inflight(model_cfg.model)
                     dur_ms = max(0, (self._clock_ns() - t0) // 1_000_000)
                     self._budget.settle_call(reservation_id, usage=usage, dispatched=dispatched)
                     if dispatched:
@@ -3204,29 +3333,36 @@ class ClubManager:
         blue_persona = self._blue_persona(team.team_index)
 
         # 1. Parallel isolated outside_in and inside_out initial readings (neither sees the other).
+        outside_lease_ready = threading.Event()
+
         def _run_outside() -> _AssignmentOutcome:
-            return self._execute_assignment(
-                token=team.outside_in,
-                team_id=team.team_id,
-                role=Role.CLUB_OUTSIDE_IN_REVIEWER,
-                persona=outside_persona,
-                area=area,
-                logical_key=f"outside_in|{team.team_id}|{area.area_id}",
-                phase_name="outside_in_reading",
-                task=TASK_OUTSIDE_IN,
-                round_num=0,
-                task_input={
-                    "area": area.to_dict(),
-                    "outside_in_question": str(selection_payload["outside_in_question"]),
-                    "direction": ReadingDirection.OUTSIDE_IN.value,
-                },
-                output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
-                expander=_make_observation_expander(self._schemas, ReadingDirection.OUTSIDE_IN),
-                max_turns_override=1,
-                max_queries_override=0,
-            )
+            try:
+                return self._execute_assignment(
+                    token=team.outside_in,
+                    team_id=team.team_id,
+                    role=Role.CLUB_OUTSIDE_IN_REVIEWER,
+                    persona=outside_persona,
+                    area=area,
+                    logical_key=f"outside_in|{team.team_id}|{area.area_id}",
+                    phase_name="outside_in_reading",
+                    task=TASK_OUTSIDE_IN,
+                    round_num=0,
+                    task_input={
+                        "area": area.to_dict(),
+                        "outside_in_question": str(selection_payload["outside_in_question"]),
+                        "direction": ReadingDirection.OUTSIDE_IN.value,
+                    },
+                    output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
+                    expander=_make_observation_expander(self._schemas, ReadingDirection.OUTSIDE_IN),
+                    max_turns_override=1,
+                    max_queries_override=0,
+                    on_lease_acquired=outside_lease_ready.set,
+                )
+            finally:
+                outside_lease_ready.set()
 
         def _run_inside() -> _AssignmentOutcome:
+            outside_lease_ready.wait()
             return self._execute_assignment(
                 token=team.inside_out,
                 team_id=team.team_id,
@@ -3660,7 +3796,8 @@ class ClubManager:
 
         # 4. Embedded Blue Challenge (skipped when 0 propositions emitted; never a veto!).
         blue_by_idx: dict[int, BlueChallengeRecord] = {}
-        blue_outcome: _AssignmentOutcome | None = None
+        blue_outcomes: list[_AssignmentOutcome] = []
+        prop_cites: tuple[str, ...] = ()
         if rec_outcome_kind != "propositions_emitted" or not props_list:
             with self._lock:
                 self._zero_proposition_blue_skips += 1
@@ -3673,91 +3810,158 @@ class ClubManager:
                 for c in (*p.get("affected_entities", ()), *p.get("citations", ()))
                 if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
             }))
-            blue_outcome = self._execute_assignment(
-                token=team.blue,
-                team_id=team.team_id,
-                role=Role.CLUB_BLUE_CHALLENGER,
-                persona=blue_persona,
-                area=area,
-                logical_key=f"blue|{team.team_id}|{area.area_id}",
-                phase_name="embedded_blue_challenge",
-                task=TASK_BLUE_CHALLENGE,
-                round_num=0,
-                task_input={
-                    "area": area.to_dict(),
-                    "propositions": [
-                        {
-                            "proposition_index": idx,
-                            "neutral_predicate": p["neutral_predicate"],
-                            "security_predicate": p["security_predicate"],
-                            "cwe_id": p["cwe_id"],
-                            "affected_entities": p["affected_entities"],
-                            "citations": p["citations"],
-                        }
-                        for idx, p in enumerate(props_list)
-                    ],
-                },
-                output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
-                expander=_make_blue_expander(self._schemas, len(props_list)),
-                extra_entities=prop_cites,
-                auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
-                max_turns_override=1,
-                max_queries_override=0,
-            )
-            if (
-                blue_outcome.succeeded
-                and blue_outcome.payload is not None
-                and blue_outcome.lease.attempt_id is not None
-                and not blue_outcome.returned_before_cutoff
-            ):
-                for ch in blue_outcome.payload.get("challenges", ()):
-                    pidx = int(ch["proposition_index"])
-                    disp = BlueChallengeDisposition(str(ch["disposition"]))
-                    lead_pos = str(props_list[pidx]["lead_position"])
-                    b_cwe, b_sec_pred = refine_club_proposition_cwe(
-                        None if props_list[pidx].get("cwe_id") is None else str(props_list[pidx]["cwe_id"]),
-                        str(props_list[pidx]["security_predicate"]),
-                        str(props_list[pidx]["neutral_predicate"]),
-                        accepted_cwe_ids=self._accepted_cwe_ids,
-                    )
-                    prop_id = _club_id(
-                        "prp",
-                        {
-                            "run_id": self._run_id,
-                            "attempt_id": self._attempt_id,
-                            "team_id": team.team_id,
-                            "area_id": area.area_id,
-                            "claim_id": claim_identity(
-                                normalize_entities(props_list[pidx]["affected_entities"], self._enclosing_symbol),
-                                b_cwe,
-                                b_sec_pred,
+
+            def _prop_cites_for(prop_entry: Mapping[str, Any]) -> tuple[str, ...]:
+                return tuple(sorted({
+                    str(c)
+                    for c in (*prop_entry.get("affected_entities", ()), *prop_entry.get("citations", ()))
+                    if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
+                }))
+
+            if len(props_list) == 1:
+                p0 = props_list[0]
+                single_out = self._execute_assignment(
+                    token=team.blue,
+                    team_id=team.team_id,
+                    role=Role.CLUB_BLUE_CHALLENGER,
+                    persona=blue_persona,
+                    area=area,
+                    logical_key=f"blue|{team.team_id}|{area.area_id}",
+                    phase_name="embedded_blue_challenge",
+                    task=TASK_BLUE_CHALLENGE,
+                    round_num=0,
+                    task_input={
+                        "area": area.to_dict(),
+                        "propositions": [
+                            {
+                                "proposition_index": 0,
+                                "neutral_predicate": p0["neutral_predicate"],
+                                "security_predicate": p0["security_predicate"],
+                                "cwe_id": p0["cwe_id"],
+                                "affected_entities": p0["affected_entities"],
+                                "citations": p0["citations"],
+                            }
+                        ],
+                    },
+                    output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
+                    expander=_make_blue_expander(self._schemas, 1, single_proposition_index=0),
+                    extra_entities=_prop_cites_for(p0),
+                    auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                    max_turns_override=1,
+                    max_queries_override=0,
+                )
+                blue_outcomes.append(single_out)
+            else:
+                lease_ready = [threading.Event() for _ in range(len(props_list))]
+                lease_ready[0].set()
+
+                def _run_blue_prop(prop_idx: int) -> _AssignmentOutcome:
+                    prop_item = props_list[prop_idx]
+                    next_event = lease_ready[prop_idx + 1] if prop_idx + 1 < len(props_list) else None
+                    try:
+                        if prop_idx > 0:
+                            lease_ready[prop_idx].wait()
+                        return self._execute_assignment(
+                            token=team.blue,
+                            team_id=team.team_id,
+                            role=Role.CLUB_BLUE_CHALLENGER,
+                            persona=blue_persona,
+                            area=area,
+                            logical_key=f"blue|{team.team_id}|{area.area_id}|p{prop_idx}",
+                            phase_name="embedded_blue_challenge",
+                            task=TASK_BLUE_CHALLENGE,
+                            round_num=0,
+                            task_input={
+                                "area": area.to_dict(),
+                                "propositions": [
+                                    {
+                                        "proposition_index": prop_idx,
+                                        "neutral_predicate": prop_item["neutral_predicate"],
+                                        "security_predicate": prop_item["security_predicate"],
+                                        "cwe_id": prop_item["cwe_id"],
+                                        "affected_entities": prop_item["affected_entities"],
+                                        "citations": prop_item["citations"],
+                                    }
+                                ],
+                            },
+                            output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
+                            expander=_make_blue_expander(
+                                self._schemas,
+                                len(props_list),
+                                single_proposition_index=prop_idx,
                             ),
-                            "index": pidx,
-                        },
-                    )
-                    ch_rec = BlueChallengeRecord(
-                        challenge_id=_club_id(
-                            "chl",
-                            {"team_id": team.team_id, "area_id": area.area_id, "proposition_id": prop_id},
-                        ),
-                        proposition_id=prop_id,
-                        team_id=team.team_id,
-                        area_id=area.area_id,
-                        participant_id=team.blue.participant_id,
-                        assignment_id=blue_outcome.lease.assignment_id,
-                        attempt_id=blue_outcome.lease.attempt_id,
-                        disposition=disp,
-                        scope_critique=str(ch["scope_critique"]),
-                        alternative_explanation=str(ch["alternative_explanation"]),
-                        citations=tuple(ch["citations"]),
-                        lead_response_position=lead_pos,
-                    )
-                    blue_by_idx[pidx] = ch_rec
-                    with self._lock:
-                        self._blue_challenges.append(ch_rec)
-                        self._blue_dispositions[disp.value] += 1
-                        if disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}:
-                            self._propositions_disputed_by_blue += 1
+                            extra_entities=_prop_cites_for(prop_item),
+                            auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                            max_turns_override=1,
+                            max_queries_override=0,
+                            on_lease_acquired=next_event.set if next_event is not None else None,
+                        )
+                    finally:
+                        if next_event is not None:
+                            next_event.set()
+
+                with PublicationThreadPoolExecutor(
+                    max_workers=min(len(props_list), 4),
+                    thread_name_prefix=f"club-blue-{team.team_index}",
+                ) as blue_pool:
+                    blue_futures = [blue_pool.submit(_run_blue_prop, idx) for idx in range(len(props_list))]
+                    blue_outcomes = [fut.result() for fut in blue_futures]
+
+            for bo in blue_outcomes:
+                if (
+                    bo.succeeded
+                    and bo.payload is not None
+                    and bo.lease.attempt_id is not None
+                    and not bo.returned_before_cutoff
+                ):
+                    for ch in bo.payload.get("challenges", ()):
+                        pidx = int(ch["proposition_index"])
+                        disp = BlueChallengeDisposition(str(ch["disposition"]))
+                        lead_pos = str(props_list[pidx]["lead_position"])
+                        b_cwe, b_sec_pred = refine_club_proposition_cwe(
+                            None if props_list[pidx].get("cwe_id") is None else str(props_list[pidx]["cwe_id"]),
+                            str(props_list[pidx]["security_predicate"]),
+                            str(props_list[pidx]["neutral_predicate"]),
+                            accepted_cwe_ids=self._accepted_cwe_ids,
+                        )
+                        prop_id = _club_id(
+                            "prp",
+                            {
+                                "run_id": self._run_id,
+                                "attempt_id": self._attempt_id,
+                                "team_id": team.team_id,
+                                "area_id": area.area_id,
+                                "claim_id": claim_identity(
+                                    normalize_entities(props_list[pidx]["affected_entities"], self._enclosing_symbol),
+                                    b_cwe,
+                                    b_sec_pred,
+                                ),
+                                "index": pidx,
+                            },
+                        )
+                        ch_rec = BlueChallengeRecord(
+                            challenge_id=_club_id(
+                                "chl",
+                                {"team_id": team.team_id, "area_id": area.area_id, "proposition_id": prop_id},
+                            ),
+                            proposition_id=prop_id,
+                            team_id=team.team_id,
+                            area_id=area.area_id,
+                            participant_id=team.blue.participant_id,
+                            assignment_id=bo.lease.assignment_id,
+                            attempt_id=bo.lease.attempt_id,
+                            disposition=disp,
+                            scope_critique=str(ch["scope_critique"]),
+                            alternative_explanation=str(ch["alternative_explanation"]),
+                            citations=tuple(ch["citations"]),
+                            lead_response_position=lead_pos,
+                        )
+                        blue_by_idx[pidx] = ch_rec
+                        with self._lock:
+                            self._blue_challenges.append(ch_rec)
+                            self._blue_dispositions[disp.value] += 1
+                            if disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}:
+                                self._propositions_disputed_by_blue += 1
 
         # 4b. Post-Blue Lead Reconsideration (H5): when Embedded Blue returns 'contradicts',
         # let Lead inspect Blue's counterevidence in 1 bounded turn: drop genuinely falsified FPs/fixes
@@ -3840,7 +4044,7 @@ class ClubManager:
                 in_res.actor_record,
                 *(o.actor_record for o in lead_rec_outcomes),
                 final_rec_outcome.actor_record,
-                blue_outcome.actor_record if blue_outcome is not None else None,
+                *(bo.actor_record for bo in blue_outcomes),
             ):
                 if act is not None and act.actor_id not in seen_actor_ids:
                     seen_actor_ids.add(act.actor_id)
@@ -3853,13 +4057,13 @@ class ClubManager:
                     in_res.cell_id,
                     *(o.cell_id for o in lead_rec_outcomes),
                     final_rec_outcome.cell_id,
-                    blue_outcome.cell_id if blue_outcome is not None else None,
+                    *(bo.cell_id for bo in blue_outcomes),
                     selection_outcome.lease.assignment_id if selection_outcome is not None else None,
                     out_res.lease.assignment_id,
                     in_res.lease.assignment_id,
                     *(o.lease.assignment_id for o in lead_rec_outcomes),
                     final_rec_outcome.lease.assignment_id,
-                    blue_outcome.lease.assignment_id if blue_outcome is not None else None,
+                    *(bo.lease.assignment_id for bo in blue_outcomes),
                 )
                 if m is not None
             ]
