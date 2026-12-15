@@ -231,13 +231,20 @@ def bound_inference_prompt(
     bounded_gaps = raw_gaps[: bounds.max_prompt_gaps]
 
     incoming_topology = dict(request.get("topology") or {})
+    applicable_raw_checks = sum(
+        1 for chk in raw_checks if isinstance(chk, Mapping) and chk.get("status") != "NOT_APPLICABLE"
+    )
+    applicable_bounded_checks = sum(
+        1 for chk in bounded_checks if isinstance(chk, Mapping) and chk.get("status") != "NOT_APPLICABLE"
+    )
     was_sliced = (
         len(bounded_actions) < len(raw_actions)
         or len(bounded_artifacts) < len(raw_artifacts)
-        or len(bounded_checks) < len(raw_checks)
+        or applicable_bounded_checks < applicable_raw_checks
         or len(bounded_gaps) < len(raw_gaps)
     )
     topology: dict[str, Any] = {
+        "compacted": bool(incoming_topology.get("compacted", False)),
         **incoming_topology,
         "actions": len(bounded_actions),
         "artifacts": len(bounded_artifacts),
@@ -250,6 +257,9 @@ def bound_inference_prompt(
             "raw_artifacts": int(incoming_topology.get("raw_artifacts", len(raw_artifacts))),
             "submitted_artifacts": len(bounded_artifacts),
             "raw_deterministic_results": int(incoming_topology.get("raw_deterministic_results", len(raw_checks))),
+            "raw_applicable_deterministic_results": int(
+                incoming_topology.get("raw_applicable_deterministic_results", applicable_raw_checks)
+            ),
             "submitted_deterministic_results": len(bounded_checks),
             "raw_coverage_gaps": int(incoming_topology.get("raw_coverage_gaps", len(raw_gaps))),
             "submitted_coverage_gaps": len(bounded_gaps),
@@ -1290,9 +1300,217 @@ def deterministic_checks(actions: Iterable[Mapping[str, Any]], artifacts: Iterab
     return checks
 
 
+_WIRE_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_MULTI_SCOPE_SPLIT_RE = re.compile(r"\s*[,;|\n]\s*|\s+(?:and|/|&)\s+")
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceValidationContext:
+    evidence_ids: set[str]
+    evidence_aliases: dict[str, str]
+    scope_aliases: dict[str, set[str]]
+    container_scopes: set[str]
+    provenance_evidence: dict[str, set[tuple[str, str]]]
+
+
+def post_build_wire_aliases(summary: Mapping[str, Any]) -> dict[str, str]:
+    counts: dict[str, int] = {"A": 0, "CU": 0, "B": 0, "S": 0}
+    id_to_alias: dict[str, str] = {}
+    alias_to_id: dict[str, str] = {}
+
+    def _register(raw_val: Any, prefix: str) -> None:
+        if isinstance(raw_val, str):
+            stripped = raw_val.strip()
+            if _WIRE_HEX64_RE.fullmatch(stripped) and stripped not in id_to_alias:
+                counts[prefix] += 1
+                alias = f"{prefix}{counts[prefix]}"
+                id_to_alias[stripped] = alias
+                alias_to_id[alias] = stripped
+
+    raw_actions = summary.get("actions")
+    if isinstance(raw_actions, list):
+        for act in raw_actions:
+            if isinstance(act, Mapping):
+                _register(act.get("build_action_id"), "A")
+                _register(act.get("compile_unit_id"), "CU")
+    raw_artifacts = summary.get("artifacts")
+    if isinstance(raw_artifacts, list):
+        for art in raw_artifacts:
+            if isinstance(art, Mapping):
+                _register(art.get("artifact_id"), "B")
+                _register(art.get("sha256"), "S")
+    if isinstance(raw_actions, list):
+        for act in raw_actions:
+            if not isinstance(act, Mapping):
+                continue
+            _register(act.get("build_action_id"), "A")
+            _register(act.get("compile_unit_id"), "CU")
+            if isinstance(act.get("linked_artifact_ids"), (list, tuple)):
+                for aid in act["linked_artifact_ids"]:
+                    _register(aid, "B")
+            if isinstance(act.get("input_artifact_ids"), (list, tuple)):
+                for aid in act["input_artifact_ids"]:
+                    _register(aid, "B")
+    if isinstance(raw_artifacts, list):
+        for art in raw_artifacts:
+            if isinstance(art, Mapping):
+                _register(art.get("artifact_id"), "B")
+                _register(art.get("sha256"), "S")
+    raw_checks = summary.get("deterministic_results")
+    if isinstance(raw_checks, list):
+        for chk in raw_checks:
+            if not isinstance(chk, Mapping):
+                continue
+            _register(chk.get("scope"), "S")
+            if isinstance(chk.get("evidence"), (list, tuple)):
+                for ev in chk["evidence"]:
+                    _register(ev, "S")
+    raw_dissection = summary.get("peelf_binary_dissection")
+    if isinstance(raw_dissection, Mapping) and isinstance(raw_dissection.get("binaries"), list):
+        for bitem in raw_dissection["binaries"]:
+            if isinstance(bitem, Mapping):
+                _register(bitem.get("artifact_id"), "B")
+                _register(bitem.get("sha256"), "S")
+    return alias_to_id
+
+
+def build_inference_validation_context(
+    actions: Iterable[Mapping[str, Any]],
+    records: Iterable[Mapping[str, Any]],
+    *,
+    case_id: str | None = None,
+    raw_case_id: str | None = None,
+    wire_summary: Mapping[str, Any] | None = None,
+) -> InferenceValidationContext:
+    action_list = list(actions)
+    record_list = list(records)
+    known: set[str] = set()
+    evidence_aliases: dict[str, str] = {}
+    scope_aliases: dict[str, set[str]] = defaultdict(set)
+    container_scopes: set[str] = set()
+    provenance_evidence: dict[str, set[tuple[str, str]]] = defaultdict(set)
+
+    for cid in (case_id, raw_case_id):
+        if isinstance(cid, str) and cid.strip():
+            container_scopes.add(cid.strip())
+
+    for rec in record_list:
+        art_id = str(rec["artifact_id"]) if rec.get("artifact_id") else ""
+        art_sha = str(rec["sha256"]) if rec.get("sha256") else ""
+        if art_id:
+            known.add(art_id)
+            scope_aliases[art_id].add(art_id)
+        if art_sha:
+            known.add(art_sha)
+        if art_id and art_sha:
+            evidence_aliases[art_id] = art_sha
+            scope_aliases[art_sha].add(art_id)
+        for pkey in ("path", "run_path"):
+            pval = rec.get(pkey)
+            if isinstance(pval, str) and pval.strip() and art_id:
+                pnorm = PurePosixPath(pval.strip()).as_posix()
+                scope_aliases[pnorm].add(art_id)
+                bname = PurePosixPath(pnorm).name
+                if bname:
+                    scope_aliases[bname].add(art_id)
+
+    obj_to_cu: dict[str, set[str]] = defaultdict(set)
+    for act in action_list:
+        for ckey in ("project", "build_root", "working_directory"):
+            cval = act.get(ckey)
+            if isinstance(cval, str) and cval.strip():
+                container_scopes.add(cval.strip())
+        act_id = str(act["build_action_id"]) if act.get("build_action_id") else ""
+        cu_id = str(act["compile_unit_id"]) if act.get("compile_unit_id") else ""
+        linked = [str(x) for x in (act.get("linked_artifact_ids") or ()) if x]
+        if act_id:
+            known.add(act_id)
+            scope_aliases[act_id].add(act_id)
+        if cu_id:
+            known.add(cu_id)
+            scope_aliases[cu_id].add(cu_id)
+            if act_id:
+                evidence_aliases[cu_id] = act_id
+                scope_aliases[act_id].add(cu_id)
+        for aid in linked:
+            if act_id:
+                scope_aliases[act_id].add(aid)
+                scope_aliases[aid].add(act_id)
+            if cu_id:
+                obj_to_cu[aid].add(cu_id)
+                scope_aliases[cu_id].add(aid)
+                scope_aliases[aid].add(cu_id)
+                aid_sha = evidence_aliases.get(aid)
+                if aid_sha:
+                    scope_aliases[aid_sha].add(cu_id)
+        out_scopes = {s for s in (cu_id, act_id, *linked) if s}
+        for okey in ("outputs", "resolved_outputs"):
+            for oval in (act.get(okey) or ()):
+                if isinstance(oval, str) and oval.strip():
+                    onorm = PurePosixPath(oval.strip()).as_posix()
+                    scope_aliases[onorm].update(out_scopes)
+                    bname = PurePosixPath(onorm).name
+                    if bname:
+                        scope_aliases[bname].update(out_scopes)
+        if cu_id:
+            for dval in (act.get("declared_inputs") or ()):
+                if isinstance(dval, str) and dval.strip():
+                    dnorm = PurePosixPath(dval.strip()).as_posix()
+                    scope_aliases[dnorm].add(cu_id)
+                    bname = PurePosixPath(dnorm).name
+                    if bname:
+                        scope_aliases[bname].add(cu_id)
+            for di in (act.get("discovered_inputs") or ()):
+                dpath = di.get("path") if isinstance(di, Mapping) else None
+                if isinstance(dpath, str) and dpath.strip():
+                    dnorm = PurePosixPath(dpath.strip()).as_posix()
+                    scope_aliases[dnorm].add(cu_id)
+                    bname = PurePosixPath(dnorm).name
+                    if bname:
+                        scope_aliases[bname].add(cu_id)
+        if act_id and len(linked) == 1:
+            only_aid = linked[0]
+            out_hashes = act.get("output_hashes") if isinstance(act.get("output_hashes"), Mapping) else {}
+            only_sha = str(out_hashes.get(only_aid) or evidence_aliases.get(only_aid) or "")
+            if only_sha:
+                provenance_evidence[act_id].add((only_sha, only_aid))
+            if cu_id:
+                provenance_evidence[only_aid].add((act_id, cu_id))
+                if only_sha:
+                    provenance_evidence[only_sha].add((act_id, cu_id))
+
+    for act in action_list:
+        linked = [str(x) for x in (act.get("linked_artifact_ids") or ()) if x]
+        inputs = [str(x) for x in (act.get("input_artifact_ids") or ()) if x]
+        contributing_cus = {cu for inp in inputs for cu in obj_to_cu.get(inp, ())}
+        if contributing_cus:
+            for aid in linked:
+                scope_aliases[aid].update(contributing_cus)
+                aid_sha = evidence_aliases.get(aid)
+                if aid_sha:
+                    scope_aliases[aid_sha].update(contributing_cus)
+
+    if isinstance(wire_summary, Mapping):
+        wire_map = post_build_wire_aliases(wire_summary)
+        for walias, hex_id in wire_map.items():
+            scope_aliases[walias].add(hex_id)
+            scope_aliases[walias].update(scope_aliases.get(hex_id, ()))
+
+    return InferenceValidationContext(
+        evidence_ids=known,
+        evidence_aliases=evidence_aliases,
+        scope_aliases={k: set(v) for k, v in scope_aliases.items()},
+        container_scopes=container_scopes,
+        provenance_evidence={k: set(v) for k, v in provenance_evidence.items()},
+    )
+
+
 def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[str, Any]],
                        evidence_ids: Iterable[str],
                        evidence_aliases: Mapping[str, str] | None = None,
+                       scope_aliases: Mapping[str, str | Iterable[str]] | None = None,
+                       container_scopes: Iterable[str] | None = None,
+                       provenance_evidence: Mapping[str, Iterable[tuple[str, str]]] | None = None,
                        bounds: PostBuildBounds = PostBuildBounds()) -> dict[str, Any]:
     allowed_proposal_keys = {"schema", "observations", "summary", "limitations"}
     if (not isinstance(proposal, Mapping)
@@ -1312,7 +1530,19 @@ def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[
                        for item in limitations)):
             raise ValueError("inference proposal limitations exceed bound")
     allowed = set(evidence_ids)
-    aliases = evidence_aliases or {}
+    aliases = dict(evidence_aliases or {})
+    normalized_scope_aliases: dict[str, set[str]] = {}
+    if scope_aliases:
+        for key, val in scope_aliases.items():
+            if isinstance(val, str):
+                normalized_scope_aliases[str(key)] = {val}
+            else:
+                normalized_scope_aliases[str(key)] = {str(v) for v in val if v}
+    container_scope_set = {str(s).strip() for s in (container_scopes or ()) if str(s).strip()}
+    prov_ev: dict[str, set[tuple[str, str]]] = {
+        str(key): {(str(pair[0]), str(pair[1])) for pair in pairs}
+        for key, pairs in (provenance_evidence or {}).items()
+    }
     by_check: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for item in checks:
         by_check[str(item["check_id"])].append(item)
@@ -1349,10 +1579,79 @@ def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[
             continue
         claim = raw["claim"]
         check_id = raw["check_id"]
-        candidates = by_check.get(check_id, [])
+        all_candidates = by_check.get(check_id, [])
+        all_candidate_scopes = {
+            str(item.get("scope")) for item in all_candidates if item.get("scope") is not None
+        }
+        applicable_candidate_scopes = {
+            str(item.get("scope"))
+            for item in all_candidates
+            if item.get("scope") is not None
+            and item.get("status") != "NOT_APPLICABLE"
+            and item.get("applicable") is not False
+        }
+
+        def _resolve_scope_token(tok: str) -> set[str]:
+            if tok in applicable_candidate_scopes:
+                return {tok}
+            if tok in normalized_scope_aliases:
+                app_hits = normalized_scope_aliases[tok] & applicable_candidate_scopes
+                if app_hits:
+                    return app_hits
+            if tok in all_candidate_scopes:
+                return {tok}
+            if tok in normalized_scope_aliases:
+                any_hits = normalized_scope_aliases[tok] & all_candidate_scopes
+                if any_hits:
+                    return any_hits
+            alias_hits = {
+                sc for sc, target in aliases.items() if target == tok and sc in applicable_candidate_scopes
+            }
+            if alias_hits:
+                return alias_hits
+            ev_hits = {
+                str(item.get("scope"))
+                for item in all_candidates
+                if item.get("scope") is not None
+                and item.get("status") != "NOT_APPLICABLE"
+                and item.get("applicable") is not False
+                and tok in item.get("evidence", ())
+            }
+            return ev_hits
+
+        candidates = list(all_candidates)
+        required_part_groups: list[set[str]] = []
         requested_scope = raw.get("scope")
         if requested_scope is not None:
-            candidates = [item for item in candidates if str(item.get("scope")) == str(requested_scope)]
+            req_s = str(requested_scope).strip()
+            if req_s.startswith("[") and req_s.endswith("]") and len(req_s) > 2:
+                req_s = req_s[1:-1].strip()
+            single_resolved = _resolve_scope_token(req_s) if req_s else set()
+            if single_resolved:
+                candidates = [item for item in candidates if str(item.get("scope")) in single_resolved]
+            elif req_s in container_scope_set:
+                pass
+            else:
+                parts = [p.strip() for p in _MULTI_SCOPE_SPLIT_RE.split(req_s) if p.strip()]
+                if len(parts) > 1:
+                    part_sets = [_resolve_scope_token(part) for part in parts]
+                    if all(part_sets):
+                        merged_scopes = set().union(*part_sets)
+                        required_part_groups = part_sets
+                        candidates = [item for item in candidates if str(item.get("scope")) in merged_scopes]
+                    else:
+                        candidates = []
+                else:
+                    candidates = []
+
+        candidate_scope_set = {
+            str(item.get("scope"))
+            for item in candidates
+            if item.get("scope") is not None
+            and item.get("status") != "NOT_APPLICABLE"
+            and item.get("applicable") is not False
+        } or {str(item.get("scope")) for item in candidates if item.get("scope") is not None}
+        evidence_raw_set = set(evidence)
         evidence_set = {aliases.get(item, item) for item in evidence}
 
         def _satisfies_check_evidence(item: Mapping[str, Any]) -> bool:
@@ -1360,18 +1659,33 @@ def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[
             if not req:
                 return False
             scope_val = item.get("scope")
+            scope_str = str(scope_val)
             for required_ev in req:
                 if not any(
-                    aliases.get(val, val) == required_ev and (val not in aliases or val == scope_val)
+                    (aliases.get(val, val) == required_ev and (val not in aliases or val == scope_val))
+                    or (required_ev, scope_str) in prov_ev.get(val, ())
                     for val in evidence
                 ):
                     return False
             return all(
-                val not in aliases or aliases[val] not in req or val == scope_val
+                val not in aliases
+                or aliases[val] not in req
+                or val == scope_val
+                or (scope_str in evidence_raw_set and val in candidate_scope_set)
                 for val in evidence
             )
 
         evidenced = [item for item in candidates if _satisfies_check_evidence(item)]
+        applicable_evidenced = [
+            item for item in evidenced
+            if item.get("status") != "NOT_APPLICABLE" and item.get("applicable") is not False
+        ]
+        if applicable_evidenced:
+            evidenced = applicable_evidenced
+        if required_part_groups:
+            evidenced_scopes = {str(item.get("scope")) for item in evidenced}
+            if not all(grp & evidenced_scopes for grp in required_part_groups):
+                evidenced = []
         exact = [item for item in evidenced if evidence_set == set(item.get("evidence", ()))]
         if len(exact) == 1:
             related = exact[0]
@@ -1380,7 +1694,11 @@ def validate_inference(proposal: Mapping[str, Any], *, checks: Iterable[Mapping[
         elif (
             len(evidenced) > 1
             and len({str(item.get("status")) for item in evidenced}) == 1
-            and not (len(exact) > 1 and len(evidence_set) == 1)
+            and not (
+                len(exact) > 1
+                and len(evidence_set) == 1
+                and len(evidence_raw_set & candidate_scope_set) <= 1
+            )
         ):
             related = sorted(evidenced, key=lambda item: str(item.get("scope", "")))[0]
         else:

@@ -67,9 +67,9 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from .assessment import (
     GUIDANCE_IDENTITY, NORMALIZER_VERSION, PARSER_VERSION, PROVENANCE_SCHEMA, RULE_VERSION,
     INFERENCE_PROPOSAL_SCHEMA, INFERENCE_RESPONSE_SCHEMA, SCHEMA, PostBuildBounds,
-    bound_inference_prompt, command_fingerprint, deterministic_checks, discover_io,
-    has_unexpanded_response_file, inspect_binary, normalize_action, parse_post_build_bounds,
-    shard_fingerprint, validate_inference,
+    bound_inference_prompt, build_inference_validation_context, command_fingerprint,
+    deterministic_checks, discover_io, has_unexpanded_response_file, inspect_binary,
+    normalize_action, parse_post_build_bounds, shard_fingerprint, validate_inference,
 )
 from .peelf_dissection import (
     ExecutorFactory as DissectionExecutorFactory,
@@ -729,34 +729,93 @@ def _resolve_producing_action(
     return None
 
 
+def _project_inference_artifact(value: Mapping[str, Any]) -> dict[str, Any]:
+    entry: dict[str, Any] = {}
+    for key in (
+        "artifact_id", "sha256", "format", "kind", "architecture", "bits",
+        "headers", "imports", "exports", "interpreter", "rpath", "runpath",
+        "dependencies", "archive_members", "build_id", "debug", "hardening",
+        "peelf_binary_dissection", "gaps",
+    ):
+        val = value.get(key)
+        if key == "peelf_binary_dissection" and val is None:
+            continue
+        entry[key] = val
+    sym = value.get("symbols")
+    if isinstance(sym, Mapping):
+        entry["symbols"] = {
+            key: sym.get(key) for key in ("present", "stripped") if key in sym
+        }
+    elif sym is not None:
+        entry["symbols"] = sym
+    return entry
+
+
 def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) -> tuple[dict[str, Any], bytes]:
     target_bytes = _safe_inference_json_bytes(budget_bytes)
+    orig_topology = request.get("topology") if isinstance(request.get("topology"), Mapping) else {}
+    orig_compacted = bool(orig_topology.get("compacted"))
     raw_encoded = canonical_json(request)
     if len(raw_encoded) <= target_bytes:
+        if "compacted" not in orig_topology:
+            uncompacted_doc = {
+                **request,
+                "topology": {**orig_topology, "compacted": False},
+            }
+            uncompacted_enc = canonical_json(uncompacted_doc)
+            if len(uncompacted_enc) <= target_bytes:
+                return uncompacted_doc, uncompacted_enc
         return dict(request), raw_encoded
 
     raw_actions = list(request.get("actions", ()))
     raw_artifacts = list(request.get("artifacts", ()))
     raw_checks = list(request.get("deterministic_results", ()))
     raw_gaps = list(request.get("coverage_gaps", ()))
-    orig_topology = request.get("topology") if isinstance(request.get("topology"), Mapping) else {}
     orig_raw_actions = int(orig_topology.get("raw_actions", len(raw_actions)))
     orig_raw_artifacts = int(orig_topology.get("raw_artifacts", len(raw_artifacts)))
     orig_raw_checks = int(orig_topology.get("raw_deterministic_results", len(raw_checks)))
     orig_raw_gaps = int(orig_topology.get("raw_coverage_gaps", len(raw_gaps)))
-    orig_compacted = bool(orig_topology.get("compacted"))
 
+    checks: list[dict[str, Any]] = []
+    check_details_omitted = False
+    for c in raw_checks:
+        if c.get("status") == "NOT_APPLICABLE":
+            continue
+        ev = list(c.get("evidence") or ())
+        if len(ev) > 4:
+            check_details_omitted = True
+        checks.append({"check_id": c.get("check_id"), "scope": c.get("scope"),
+                       "status": c.get("status"), "evidence": ev[:4]})
+    applicable_check_count = len(checks)
+    orig_raw_applicable_checks = int(
+        orig_topology.get("raw_applicable_deterministic_results", applicable_check_count)
+    )
+    priority = {"FAIL": 0, "UNKNOWN": 1, "PASS": 2}
+    checks.sort(key=lambda c: (priority.get(str(c.get("status")), 3), str(c.get("check_id")), str(c.get("scope"))))
+    fail_checks = [c for c in checks if c.get("status") in {"FAIL", "UNKNOWN"}]
+
+    low_level_tables_omitted = False
+    full_import_records: list[dict[str, Any]] = []
     artifact_tables_omitted = False
     compact_records: list[dict[str, Any]] = []
     for item in raw_artifacts:
         for dropped in ("headers", "sections", "relocations", "archive_members", "symbols"):
             if item.get(dropped):
+                low_level_tables_omitted = True
                 artifact_tables_omitted = True
-        entry = {key: item.get(key) for key in (
+        base_entry = {key: item.get(key) for key in (
             "artifact_id", "sha256", "format", "kind", "architecture", "bits",
             "interpreter", "rpath", "runpath", "dependencies", "build_id",
             "debug", "hardening", "peelf_binary_dissection", "gaps",
         ) if item.get(key) is not None}
+        full_entry = dict(base_entry)
+        for extra in ("imports", "exports"):
+            vals = item.get(extra)
+            if isinstance(vals, list) and vals:
+                full_entry[extra] = vals
+        full_import_records.append(full_entry)
+
+        entry = dict(base_entry)
         if item.get("kind") != "object":
             for extra in ("imports", "exports"):
                 vals = item.get(extra)
@@ -807,21 +866,6 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
             entry["linked_artifact_ids"] = linked[:16]
         compact_actions.append(entry)
 
-    checks: list[dict[str, Any]] = []
-    check_details_omitted = False
-    for c in raw_checks:
-        if c.get("status") == "NOT_APPLICABLE":
-            continue
-        ev = list(c.get("evidence") or ())
-        if len(ev) > 4:
-            check_details_omitted = True
-        checks.append({"check_id": c.get("check_id"), "scope": c.get("scope"),
-                       "status": c.get("status"), "evidence": ev[:4]})
-    applicable_check_count = len(checks)
-    priority = {"FAIL": 0, "UNKNOWN": 1, "PASS": 2}
-    checks.sort(key=lambda c: (priority.get(str(c.get("status")), 3), str(c.get("check_id")), str(c.get("scope"))))
-    fail_checks = [c for c in checks if c.get("status") in {"FAIL", "UNKNOWN"}]
-
     base = dict(request)
 
     def _assemble(
@@ -830,17 +874,25 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
         chks: list[dict[str, Any]],
         c_gaps: list[Any],
         *,
+        tables_dropped: bool | None = None,
+        actions_dropped: bool | None = None,
         extra_tables_omitted: bool = False,
     ) -> tuple[dict[str, Any], bytes]:
-        tables_omitted = bool(artifact_tables_omitted or extra_tables_omitted)
+        eff_tables_omitted = bool(
+            (artifact_tables_omitted if tables_dropped is None else tables_dropped)
+            or extra_tables_omitted
+        )
+        eff_actions_omitted = bool(
+            action_details_omitted if actions_dropped is None else actions_dropped
+        )
         was_compacted = bool(
             orig_compacted
-            or tables_omitted
-            or action_details_omitted
+            or eff_tables_omitted
+            or eff_actions_omitted
             or check_details_omitted
             or len(acts) < orig_raw_actions
             or len(arts) < orig_raw_artifacts
-            or len(chks) < orig_raw_checks
+            or len(chks) < orig_raw_applicable_checks
             or len(c_gaps) < orig_raw_gaps
         )
         topology: dict[str, Any] = {
@@ -852,12 +904,12 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
             "raw_artifacts": orig_raw_artifacts,
             "submitted_artifacts": len(arts),
             "raw_deterministic_results": orig_raw_checks,
-            "raw_applicable_deterministic_results": applicable_check_count,
+            "raw_applicable_deterministic_results": orig_raw_applicable_checks,
             "submitted_deterministic_results": len(chks),
             "raw_coverage_gaps": orig_raw_gaps,
             "submitted_coverage_gaps": len(c_gaps),
-            "artifact_tables_omitted": tables_omitted,
-            "action_details_omitted": bool(action_details_omitted),
+            "artifact_tables_omitted": eff_tables_omitted,
+            "action_details_omitted": eff_actions_omitted,
         }
         doc = {
             **base,
@@ -892,8 +944,23 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
                 hi = mid - 1
         return best_doc, best_enc, best_mid
 
-    # Tier 1: full compact actions, full compact artifacts, all applicable checks, bounded gaps.
+    # Tier 0: filter NOT_APPLICABLE checks while preserving full actions, artifacts, and gaps.
+    tier0_doc, tier0_enc = _assemble(
+        raw_actions, raw_artifacts, checks, raw_gaps, tables_dropped=False, actions_dropped=False,
+    )
+    if len(tier0_enc) <= target_bytes:
+        return tier0_doc, tier0_enc
+
+    # Tier 1a: drop low-level ELF section/symbol tables while keeping full imports/exports and full action details.
     gaps_40 = raw_gaps[:40]
+    tier1a_doc, tier1a_enc = _assemble(
+        raw_actions, full_import_records, checks, gaps_40,
+        tables_dropped=low_level_tables_omitted, actions_dropped=False,
+    )
+    if len(tier1a_enc) <= target_bytes:
+        return tier1a_doc, tier1a_enc
+
+    # Tier 1b: full compact actions, full compact artifacts, all applicable checks, bounded gaps.
     tier1_doc, tier1_enc = _assemble(compact_actions, compact_records, checks, gaps_40)
     if len(tier1_enc) <= target_bytes:
         return tier1_doc, tier1_enc
@@ -979,7 +1046,11 @@ def _compaction_gap_details(
         parts.append("artifact_tables=omitted")
     if topology.get("action_details_omitted"):
         parts.append("action_details=omitted")
-    if topology.get("submitted_deterministic_results") != topology.get("raw_deterministic_results"):
+    raw_applicable = topology.get(
+        "raw_applicable_deterministic_results",
+        topology.get("raw_deterministic_results"),
+    )
+    if topology.get("submitted_deterministic_results") != raw_applicable:
         parts.append(
             f"deterministic_results={topology['submitted_deterministic_results']}/"
             f"{topology['raw_deterministic_results']}"
@@ -1536,12 +1607,7 @@ def build_job(
                         "compile_unit_id", "linked_artifact_ids", "classification", "toolchain", "argv", "declared_inputs",
                         "working_directory", "discovered_inputs", "input_artifact_ids", "resolved_outputs",
                         "outputs", "output_hashes", "producer")} for value in provenance_value.get("actions", ())]
-            records = [{key: value.get(key) for key in ("artifact_id", "sha256", "format", "kind", "architecture", "bits",
-                        "headers", "sections", "imports", "exports", "relocations", "interpreter", "rpath", "runpath",
-                        "dependencies", "archive_members", "build_id", "debug", "symbols", "hardening",
-                        "peelf_binary_dissection", "gaps")
-                        if key != "peelf_binary_dissection" or value.get(key) is not None}
-                       for value in inspection_value.get("records", ())]
+            records = [_project_inference_artifact(value) for value in inspection_value.get("records", ())]
             case_dissection = summarize_case_peelf_dissection(inspection_value.get("records", ()))
             bounds: PostBuildBounds = parse_post_build_bounds(unit.job.config.settings.get("bounds"))
             raw_request = {"schema": "appsec-review/build-security-inference-request/1", "guidance": GUIDANCE_IDENTITY,
@@ -1609,12 +1675,13 @@ def build_job(
                         reasoning=str(settings["reasoning"]), max_input_tokens=int(settings["max_input_tokens"]),
                         max_output_tokens=int(settings["max_output_tokens"]))
                     model_request = base_model_request
-                    known = {str(item.get("build_action_id")) for item in actions} | {
-                        str(item.get("compile_unit_id")) for item in actions if item.get("compile_unit_id")} | {
-                        str(item.get("artifact_id")) for item in records} | {str(item.get("sha256")) for item in records}
-                    aliases = {str(item["compile_unit_id"]): str(item["build_action_id"])
-                               for item in actions if item.get("compile_unit_id")}
-                    aliases.update({str(item["artifact_id"]): str(item["sha256"]) for item in records})
+                    validation_ctx = build_inference_validation_context(
+                        actions,
+                        inspection_value.get("records", ()),
+                        case_id=_display(case_id),
+                        raw_case_id=case_id,
+                        wire_summary=request,
+                    )
                     calls, proposal = 0, None
                     last_error: Exception | None = None
                     policy = RetryPolicy(int(settings["retries"]) + 1, True, True, True)
@@ -1632,9 +1699,16 @@ def build_job(
                             proposal = engine.call(infer, model_request, timeout_seconds=int(settings["timeout_seconds"]),
                                                    retry_count=attempt - 1, retry_reason=retry_reason)
                             try:
-                                result = validate_inference(proposal.proposal, checks=deterministic_value["checks"],
-                                                            evidence_ids=known, evidence_aliases=aliases,
-                                                            bounds=bounds)
+                                result = validate_inference(
+                                    proposal.proposal,
+                                    checks=deterministic_value["checks"],
+                                    evidence_ids=validation_ctx.evidence_ids,
+                                    evidence_aliases=validation_ctx.evidence_aliases,
+                                    scope_aliases=validation_ctx.scope_aliases,
+                                    container_scopes=validation_ctx.container_scopes,
+                                    provenance_evidence=validation_ctx.provenance_evidence,
+                                    bounds=bounds,
+                                )
                             except ValueError as exc:
                                 raise ModelOutputError(str(exc)) from exc
                             accepted = True
