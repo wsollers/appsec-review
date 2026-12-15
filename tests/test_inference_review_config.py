@@ -293,12 +293,12 @@ def test_capacity_overlay_values_are_still_range_checked(tmp_path: Path) -> None
 
 def test_capacity_overlay_sets_the_resource_budget(tmp_path: Path) -> None:
     base = _variant(tmp_path / "base")
-    config = _variant(tmp_path / "overlaid", overlay="[review_policy.resources]\nio_slots = 4\n")
-    assert base.review_policy.resources.io_slots == 1
-    assert config.review_policy.resources.io_slots == 4
+    config = _variant(tmp_path / "overlaid", overlay="[review_policy.resources]\nio_slots = 8\n")
+    assert base.review_policy.resources.io_slots == 6
+    assert config.review_policy.resources.io_slots == 8
     assert config.review_policy.resources.cpu == base.review_policy.resources.cpu
     resolved = json.loads(config.resolved_json)
-    assert resolved["review_policy"]["resources"]["io_slots"] == 4
+    assert resolved["review_policy"]["resources"]["io_slots"] == 8
     assert resolved["configuration_overlay"]["keys"] == ["review_policy.resources.io_slots"]
 
 
