@@ -1,0 +1,145 @@
+"""Regression checks for final-report schema pins and ``copilot-prod-hybrid`` model routing."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+import tomllib
+
+from appsec_review.config import (
+    InferenceSecurityReviewSettings,
+    load_config,
+    parse_inference_review_settings,
+)
+from appsec_review.jobs.job_final_report_publication.contracts import FINAL_REPORT_SCHEMA_SHA256
+from appsec_review.jobs.job_review_intake.job import configured_models
+from appsec_review.review.independence import ActorRecord, model_distinct
+from appsec_review.review.models import ClaimState, Role
+from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockStatus, decide
+from appsec_review.storage import file_sha256
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_final_report_schema_pins_match_disk_and_have_no_unpinned_files() -> None:
+    schema_dir = ROOT / "docs" / "schemas" / "final-report"
+    assert schema_dir.is_dir()
+
+    on_disk_schemas = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(schema_dir.glob("*.schema.json"))
+    }
+    all_json_files = {path.name for path in sorted(schema_dir.glob("*.json"))}
+
+    assert set(FINAL_REPORT_SCHEMA_SHA256) == set(on_disk_schemas)
+    assert set(FINAL_REPORT_SCHEMA_SHA256) == all_json_files
+    for name, expected_sha in sorted(FINAL_REPORT_SCHEMA_SHA256.items()):
+        schema_path = schema_dir / name
+        assert schema_path.is_file(), f"missing pinned schema {name}"
+        assert on_disk_schemas[name] == expected_sha
+        assert file_sha256(schema_path) == expected_sha
+
+
+def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() -> None:
+    config = load_config(ROOT / "appsec-review.toml", profile="copilot-prod-hybrid", overlay="")
+    assert config.profile == "copilot-prod-hybrid"
+
+    resolved = json.loads(config.resolved_json)
+    models = configured_models(resolved)
+    assert models
+    assert {entry["provider"] for entry in models} == {"copilot-sdk"}
+    assert {entry["model"] for entry in models} == {"gemini-4-carbon", "gpt-6.3-astra"}
+
+    settings = config.job("job_inference_security_review").typed_settings
+    assert isinstance(settings, InferenceSecurityReviewSettings)
+
+    red_profile = settings.profile_for(Role.RED_TEAM_ANALYST)
+    hunter_profile = settings.profile_for(Role.HYPOTHESIS_HUNTER)
+    blue_profile = settings.profile_for(Role.BLUE_TEAM_REFUTER)
+    verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
+    judge_profile = settings.profile_for(Role.ADJUDICATION_JUDGE)
+
+    assert settings.roles[Role.INDEPENDENT_VERIFIER].model_profile == "verifier"
+    assert settings.roles[Role.BLUE_TEAM_REFUTER].model_profile == "blue"
+    assert settings.roles[Role.ADJUDICATION_JUDGE].model_profile == "strong"
+
+    assert (red_profile.provider, red_profile.model) == ("copilot-sdk", "gemini-4-carbon")
+    assert (hunter_profile.provider, hunter_profile.model) == ("copilot-sdk", "gemini-4-carbon")
+    assert (blue_profile.provider, blue_profile.model) == ("copilot-sdk", "gpt-6.3-astra")
+    assert (verifier_profile.provider, verifier_profile.model) == ("copilot-sdk", "gpt-6.3-astra")
+    assert (verifier_profile.max_input_tokens, verifier_profile.max_output_tokens, verifier_profile.timeout_seconds) == (
+        256000,
+        128000,
+        900,
+    )
+    assert (judge_profile.provider, judge_profile.model) == ("copilot-sdk", "gemini-4-carbon")
+
+    distinctness = settings.verifier_distinctness()
+    assert distinctness["require_distinct_model_for_ship_blocking"] is True
+    assert distinctness["distinct"] is True
+    assert distinctness["warning"] is None
+
+    verifier_actor = ActorRecord("actor-verifier", verifier_profile.provider, verifier_profile.model, "conv-v")
+    red_actors = [
+        ActorRecord("actor-red", red_profile.provider, red_profile.model, "conv-r"),
+        ActorRecord("actor-hunt", hunter_profile.provider, hunter_profile.model, "conv-h"),
+    ]
+    assert model_distinct(verifier_actor, red_actors) is True
+
+    decision = decide(
+        ShipBlockInputs(
+            claim_state=ClaimState.CONFIRMED,
+            technical_severity="high",
+            severity_score_id="score-1",
+            lead_families=("code_pattern",),
+            kev_listed=None,
+            verifier_model_distinct=model_distinct(verifier_actor, red_actors),
+        ),
+        settings.ship_block,
+        require_distinct_model=settings.verification.require_distinct_model_for_ship_blocking,
+    )
+    assert decision.status is ShipBlockStatus.SHIP_BLOCKING
+
+
+def test_copilot_prod_hybrid_gemini_profiles_respect_standard_tier_and_output_caps() -> None:
+    config = load_config(ROOT / "appsec-review.toml", profile="copilot-prod-hybrid", overlay="")
+    resolved = json.loads(config.resolved_json)
+
+    gemini_slots = 0
+    for entry in configured_models(resolved):
+        node = resolved["jobs"][entry["job_id"]]
+        for part in entry["setting"].split("."):
+            node = node[part]
+        if str(node["model"]).startswith("gemini-"):
+            gemini_slots += 1
+            assert node["max_output_tokens"] <= 32768, entry
+            assert node["max_input_tokens"] <= 200000, entry
+    assert gemini_slots >= 7
+
+
+def test_copilot_prod_hybrid_adjudication_judge_distinct_from_blue_and_supports_disagreement_mode() -> None:
+    config = load_config(ROOT / "appsec-review.toml", profile="copilot-prod-hybrid", overlay="")
+    loaded = config.job("job_inference_security_review").typed_settings
+    assert isinstance(loaded, InferenceSecurityReviewSettings)
+    assert loaded.judge is not None
+    assert loaded.judge.when in ("all", "disagreement")
+
+    raw_resolved = json.loads(config.resolved_json)["jobs"]["job_inference_security_review"]["settings"]
+    disagreement_raw = copy.deepcopy(raw_resolved)
+    disagreement_raw["roles"]["adjudication_judge"]["when"] = "disagreement"
+    parsed = parse_inference_review_settings(disagreement_raw)
+    assert parsed.judge is not None
+    assert parsed.judge.when == "disagreement"
+    assert parsed.judge.model_profile == "strong"
+
+    judge_profile = parsed.profile_for(Role.ADJUDICATION_JUDGE)
+    blue_profile = parsed.profile_for(Role.BLUE_TEAM_REFUTER)
+    judge_actor = ActorRecord("actor-judge", judge_profile.provider, judge_profile.model, "conv-j")
+    blue_actor = ActorRecord("actor-blue", blue_profile.provider, blue_profile.model, "conv-b")
+    assert model_distinct(judge_actor, [blue_actor]) is True
+
+    profile_doc = tomllib.loads((ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
+    assert profile_doc["jobs"]["job_inference_security_review"]["settings"]["roles"]["independent_verifier"] == {
+        "model_profile": "verifier"
+    }

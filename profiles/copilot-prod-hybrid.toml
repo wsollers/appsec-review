@@ -3,10 +3,11 @@
 #
 # Role specialization based on empirical model capability & safety-guardrail evaluation:
 # - gemini-4-carbon (high, standard <=200K context tier): affirmative vulnerability/control-gap discovery,
-#   inside-out code dissection, lead reconciliation, independent verification, PoC generation, and remediation writing.
+#   inside-out code dissection, lead reconciliation, adjudication judging, PoC generation, and remediation writing.
 # - gpt-6.3-astra (high, standard <=256K context tier): fast non-discovery planning, build repair, post-build
 #   hardening checks, dependency curation, lead triage, outside-in specification reading, adversarial Blue
-#   falsification (cross-family OpenAI vs Google challenge), and remediation review.
+#   falsification, blind independent verification (cross-family OpenAI vs Google discovery for ship_blocking
+#   distinctness), and remediation review.
 
 [jobs.job_target_analysis_plan.settings.model]
 provider = "copilot-sdk"
@@ -122,13 +123,13 @@ thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.verifier]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gpt-6.3-astra"
 reasoning = "high"
-max_input_tokens = 200000
-max_output_tokens = 32768
+max_input_tokens = 256000
+max_output_tokens = 128000
 max_queries = 40
 max_turns = 6
-timeout_seconds = 1800
+timeout_seconds = 900
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.strong]
@@ -146,7 +147,7 @@ thinking_min_output_tokens = 4096
 model_profile = "blue"
 
 [jobs.job_inference_security_review.settings.roles.independent_verifier]
-model_profile = "strong"
+model_profile = "verifier"
 
 [jobs.job_inference_security_review.settings.roles.adjudication_judge]
 model_profile = "strong"
