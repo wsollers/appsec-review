@@ -342,11 +342,9 @@ def _summary_counts(summary: Mapping[str, Any], name: str) -> tuple[int, int]:
         value.get("covered", 0), f"LLVM {name} covered")
 
 
-def _llvm(data: bytes, max_rows: int) -> CoverageDocument:
-    try:
-        root = json.loads(data.decode("utf-8-sig", errors="strict"))
-    except (UnicodeError, json.JSONDecodeError) as exc:
-        raise ValueError("LLVM coverage JSON is malformed") from exc
+def _llvm_from_root(root: Any, max_rows: int) -> CoverageDocument:
+    if max_rows < 1:
+        raise ValueError("coverage row bound must be positive")
     if not isinstance(root, Mapping) or not isinstance(root.get("data"), list):
         raise ValueError("LLVM coverage JSON has no data array")
     files: list[CoverageFile] = []
@@ -369,6 +367,14 @@ def _llvm(data: bytes, max_rows: int) -> CoverageDocument:
     if not files:
         raise ValueError("LLVM coverage JSON contains no source records")
     return CoverageDocument("llvm", _merge(files))
+
+
+def _llvm(data: bytes, max_rows: int) -> CoverageDocument:
+    try:
+        root = json.loads(data.decode("utf-8-sig", errors="strict"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("LLVM coverage JSON is malformed") from exc
+    return _llvm_from_root(root, max_rows)
 
 
 def parse_coverage(data: bytes, format_name: str, *, max_rows: int = 100_000) -> CoverageDocument:
