@@ -18,6 +18,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path, PurePosixPath
+import posixpath
 import re
 import shutil
 import threading
@@ -58,12 +59,20 @@ DANGEROUS_SINK_IMPORTS: tuple[str, ...] = (
     "sprintf",
     "vsprintf",
     "snprintf",
+    "vsnprintf",
+    "sscanf",
+    "fscanf",
     "printf",
     "fprintf",
     "vprintf",
     "vfprintf",
     "syslog",
     "gets",
+    "recvfrom",
+    "recv",
+    "recvmsg",
+    "WSARecvFrom",
+    "WSARecv",
     "SSL_CTX_set_cipher_list",
     "EVP_MD5",
 )
@@ -75,16 +84,106 @@ _SKIP_BOILERPLATE_SYMBOLS = frozenset({
     "__libc_start_main",
     "__libc_csu_init",
     "__libc_csu_fini",
+    "__libc_single_threaded",
     "__gmon_start__",
     "__cxa_finalize",
+    "__cxa_atexit",
+    "__gxx_personality_v0",
+    "__gxx_personality_seh0",
+    "_Unwind_Resume",
+    "_Unwind_Backtrace",
+    "_Unwind_RaiseException",
+    "__clang_call_terminate",
     "deregister_tm_clones",
     "register_tm_clones",
     "__do_global_dtors_aux",
     "frame_dummy",
+    "_DYNAMIC",
+    "_GLOBAL_OFFSET_TABLE_",
+    "_IO_stdin_used",
+    "_edata",
+    "_end",
+    "__bss_start",
+    "__data_start",
+    "data_start",
+    "__dso_handle",
+    "__TMC_END__",
+    "__FRAME_END__",
+    "__GNU_EH_FRAME_HDR",
+    "__abi_tag",
+    "__do_global_dtors_aux_fini_array_entry",
+    "__frame_dummy_init_array_entry",
+    "rust_begin_unwind",
+    "rust_eh_personality",
+    "rust_oom",
 })
 
+_NON_CODE_BOILERPLATE_PREFIXES: tuple[str, ...] = (
+    "DW.ref.",
+    "GCC_except_table",
+    ".L",
+    "_ZGV",
+    "_ZTI",
+    "_ZTS",
+    "_ZTV",
+    "_ZTT",
+)
+
+_BOILERPLATE_OR_STL_MANGLED_PREFIXES: tuple[str, ...] = (
+    *_NON_CODE_BOILERPLATE_PREFIXES,
+    "_ITM_",
+    "_GLOBAL__sub_I_",
+    "_GLOBAL__D_",
+    "__cxa_",
+    "__gxx_personality_",
+    "_Unwind_",
+    "__rust_",
+    "sub_0x0",
+    "_ZNSt",
+    "_ZNKSt",
+    "_ZSt",
+    "_ZN9__gnu_cxx",
+    "_ZNK9__gnu_cxx",
+    "_ZNSi",
+    "_ZNKSi",
+    "_ZNSo",
+    "_ZNKSo",
+    "_ZNSd",
+    "_ZNKSd",
+    "_ZNSs",
+    "_ZNKSs",
+    "_ZNSa",
+    "_ZNKSa",
+    "_ZN3std",
+    "_ZN4core9panicking",
+    "_ZN4core3fmt",
+    "_ZN4core3ptr",
+    "_ZN4core5slice",
+    "_ZN4core3str",
+    "_ZN4core6option",
+    "_ZN4core6result",
+    "_ZN5alloc",
+    "_ZN17compiler_builtins",
+    "_ZN9panic_unwind",
+    "_RNvCs",
+    "_RNvNtCs",
+)
+
+_STL_THUNK_RE = re.compile(r"^_ZT(?:hn|v0_n)[0-9]+_(?:NSt|NKSt|N9__gnu_cxx|NK9__gnu_cxx)")
+_COMPLETED_STATIC_RE = re.compile(r"^completed\.[0-9]+$")
+_CXX_CTOR_DTOR_MANGLED_RE = re.compile(r"(?:C[123]|D[012])E")
+_SECURITY_SYMBOL_RE = re.compile(
+    r"(?i)(?:handle|on_[a-z0-9]|parse|unpack|pack|decode|encode|decrypt|encrypt|"
+    r"verify|validate|auth|login|token|ticket|session|jwt|hmac|sha256|sha1|md5|sign|crypt|cipher|tls|ssl|"
+    r"packet|frame|datagram|message|msg|payload|proto|stream|socket|recv|send|connect|listen|accept|"
+    r"request|response|route|dispatch|endpoint|webhook|http|url|uri|header|cookie|body|json|xml|yaml|"
+    r"cmd|command|exec|spawn|shell|query|sql|script|eval|"
+    r"file|path|archive|zip|tar|upload|download|read|write|save|load|storage|store|crash|minidump|scrub|"
+    r"copy|buf|alloc|checkout|receipt|order|policy)"
+)
+
 _MAX_JSON_OUTPUT_BYTES = 16 * 1024 * 1024
-_MAX_DISSECT_FUNCTIONS = 8
+_MAX_DISSECT_FUNCTIONS = 16
 _MAX_TRACE_SINKS = 8
 _MAX_LOCALS_PER_FUNCTION = 10
 _MAX_GUARDS_PER_FUNCTION = 10
@@ -133,153 +232,593 @@ def _strip_sym_suffix(name: str) -> str:
     return cleaned.strip()
 
 
+def _is_itanium_nested_data_symbol(base: str) -> bool:
+    """Return True when ``base`` is an Itanium ``_ZN...E`` data symbol with no function signature."""
+    if not base.startswith("_ZN") or not base.endswith("E"):
+        return False
+    idx = 3
+    end = len(base) - 1
+    if idx >= end:
+        return False
+    seg_count = 0
+    while idx < end:
+        num_start = idx
+        while idx < end and base[idx].isdigit():
+            idx += 1
+        if idx == num_start:
+            return False
+        seg_len = int(base[num_start:idx])
+        if seg_len <= 0 or idx + seg_len > end:
+            return False
+        idx += seg_len
+        seg_count += 1
+    return idx == end and seg_count >= 1
+
+
+def _extract_demangled_qualified_name(base: str) -> str:
+    """Extract the qualified function/method name before top-level parameters in a demangled C++ symbol."""
+    normalized = base.replace("(anonymous namespace)", "_anon_ns_").strip()
+    if not normalized:
+        return ""
+    angle = 0
+    stop_idx = len(normalized)
+    idx = 0
+    n_len = len(normalized)
+    while idx < n_len:
+        ch = normalized[idx]
+        if ch == "<":
+            prev = normalized[:idx].rstrip()
+            if prev.endswith("operator") or prev.endswith("operator<"):
+                idx += 1
+                continue
+            angle += 1
+        elif ch == ">" and angle > 0:
+            prev = normalized[:idx].rstrip()
+            if not prev.endswith("operator") and not prev.endswith("operator-"):
+                angle -= 1
+        elif ch == "(" and angle == 0:
+            prev = normalized[:idx].rstrip()
+            if prev.endswith(("decltype", "noexcept", "__attribute__")):
+                depth = 1
+                idx += 1
+                while idx < n_len and depth > 0:
+                    if normalized[idx] == "(":
+                        depth += 1
+                    elif normalized[idx] == ")":
+                        depth -= 1
+                    idx += 1
+                continue
+            stop_idx = idx
+            break
+        idx += 1
+
+    head = normalized[:stop_idx].strip()
+    if not head:
+        return ""
+
+    tokens: list[str] = []
+    angle = 0
+    tok_start = 0
+    for pos, ch in enumerate(head):
+        if ch == "<":
+            prev = head[:pos].rstrip()
+            if not (prev.endswith("operator") or prev.endswith("operator<")):
+                angle += 1
+        elif ch == ">" and angle > 0:
+            prev = head[:pos].rstrip()
+            if not (prev.endswith("operator") or prev.endswith("operator-")):
+                angle -= 1
+        elif ch.isspace() and angle == 0:
+            if pos > tok_start:
+                tokens.append(head[tok_start:pos])
+            tok_start = pos + 1
+    if tok_start < len(head):
+        tokens.append(head[tok_start:])
+
+    if not tokens:
+        return ""
+    for tok in tokens:
+        cleaned_tok = tok.lstrip("*&")
+        if cleaned_tok.endswith("::operator") or cleaned_tok.startswith(("std::operator", "__gnu_cxx::operator")):
+            return cleaned_tok
+    return tokens[-1].lstrip("*&")
+
+
+def is_boilerplate_or_stl_symbol(symbol: Any) -> bool:
+    """Return True when ``symbol`` is C/C++/Rust/CRT boilerplate or C++ standard library machinery."""
+    raw = str(symbol or "").strip()
+    if not raw:
+        return False
+    base = _strip_sym_suffix(raw)
+    if not base:
+        return False
+    if base in _SKIP_BOILERPLATE_SYMBOLS:
+        return True
+    if base.startswith(_BOILERPLATE_OR_STL_MANGLED_PREFIXES):
+        return True
+    if _COMPLETED_STATIC_RE.match(base) or _STL_THUNK_RE.match(base):
+        return True
+    if _is_itanium_nested_data_symbol(base):
+        return True
+    if "::" in base:
+        qname = _extract_demangled_qualified_name(base)
+        if qname.startswith(("std::", "__gnu_cxx::")):
+            return True
+    return False
+
+
+def is_system_header_location(location: Any) -> bool:
+    """Return True when ``location`` points into a system or compiler toolchain header directory."""
+    if not isinstance(location, str):
+        return False
+    slashed = location.strip().replace("\\", "/")
+    if not slashed:
+        return False
+    match = _LOC_LINE_SUFFIX_RE.match(slashed)
+    path_part = match.group(1).strip() if match else slashed
+    if not path_part:
+        return False
+    if path_part.startswith(("/usr/include/", "/usr/lib/", "/lib/gcc/", "/lib64/gcc/")):
+        return True
+    if "/include/c++/" in path_part or "/lib/gcc/" in path_part:
+        return True
+    if path_part.startswith("/"):
+        normed = posixpath.normpath(path_part)
+        if normed.startswith(("/usr/include/", "/usr/lib/", "/lib/gcc/", "/lib64/gcc/", "/include/c++/")):
+            return True
+        if "/include/c++/" in normed or "/lib/gcc/" in normed:
+            return True
+    return False
+
+
+def _is_non_code_symbol(symbol: str) -> bool:
+    base = _strip_sym_suffix(symbol)
+    if not base:
+        return True
+    if base.startswith(_NON_CODE_BOILERPLATE_PREFIXES):
+        return True
+    if base in {
+        "_DYNAMIC",
+        "_GLOBAL_OFFSET_TABLE_",
+        "_IO_stdin_used",
+        "_edata",
+        "_end",
+        "__bss_start",
+        "__data_start",
+        "data_start",
+        "__dso_handle",
+        "__TMC_END__",
+        "__FRAME_END__",
+        "__GNU_EH_FRAME_HDR",
+        "__abi_tag",
+        "__do_global_dtors_aux_fini_array_entry",
+        "__frame_dummy_init_array_entry",
+    }:
+        return True
+    return _COMPLETED_STATIC_RE.match(base) is not None or _is_itanium_nested_data_symbol(base)
+
+
 def _compact_guard(guard: Mapping[str, Any]) -> dict[str, Any]:
+    comparison = str(guard.get("comparison") or "")[:160]
+    branch = str(guard.get("branch") or "")[:64]
     out: dict[str, Any] = {
         "address": str(guard.get("address") or "")[:32],
-        "comparison": str(guard.get("comparison") or "")[:160],
-        "branch": str(guard.get("branch") or "")[:64],
+        "comparison": comparison,
+        "branch": branch,
     }
     arm = str(guard.get("arm_toward_call") or "").strip()
     if arm:
         out["arm_toward_call"] = arm[:32]
     loc = _clean_source_loc(guard.get("source_file"), guard.get("source_line"))
+    if not loc and isinstance(guard.get("source_location"), str) and guard["source_location"].strip():
+        raw_loc = guard["source_location"].strip()
+        match = _LOC_LINE_SUFFIX_RE.match(raw_loc)
+        if match:
+            l_start = int(match.group(2))
+            l_end = int(match.group(3)) if match.group(3) else None
+            loc = _clean_source_loc(match.group(1), l_start, l_end)
+        else:
+            loc = _clean_source_loc(raw_loc, guard.get("source_line"))
     if loc:
         out["source_location"] = loc
+    raw_instr = str(guard.get("instruction") or "").strip()
+    if raw_instr:
+        out["instruction"] = raw_instr[:230]
+    elif comparison or branch:
+        out["instruction"] = "; ".join(part for part in (comparison, branch) if part)[:230]
     return out
+
+
+def _guard_priority_rank(guard: Mapping[str, Any]) -> int:
+    loc = str(guard.get("source_location") or guard.get("source_file") or "").strip()
+    if loc and not is_system_header_location(loc):
+        return 0
+    if not loc:
+        return 1
+    return 2
+
+
+def _collect_import_bases(entries: Any, available_by_base: dict[str, str]) -> None:
+    if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+        return
+    for entry in entries:
+        if isinstance(entry, str):
+            base = _strip_sym_suffix(entry)
+            if base:
+                available_by_base.setdefault(base, base)
+        elif isinstance(entry, Mapping):
+            for key in ("name", "symbol", "demangled_name", "function"):
+                val = str(entry.get(key) or "").strip()
+                base = _strip_sym_suffix(val)
+                if base:
+                    available_by_base.setdefault(base, base)
+            nested = entry.get("functions") or entry.get("symbols") or entry.get("imports")
+            if isinstance(nested, Sequence) and not isinstance(nested, (str, bytes)):
+                for sub in nested:
+                    if isinstance(sub, str):
+                        base = _strip_sym_suffix(sub)
+                        if base:
+                            available_by_base.setdefault(base, base)
+                    elif isinstance(sub, Mapping):
+                        val = str(sub.get("name") or sub.get("symbol") or "").strip()
+                        base = _strip_sym_suffix(val)
+                        if base:
+                            available_by_base.setdefault(base, base)
 
 
 def select_dangerous_imports(
     audit_doc: Mapping[str, Any],
     *,
+    record: Mapping[str, Any] | None = None,
     max_sinks: int = _MAX_TRACE_SINKS,
 ) -> list[str]:
-    """Return dangerous sink imports present in ``audit_doc`` in priority order."""
+    """Return dangerous sink imports present in ``audit_doc`` or ``record`` in priority order."""
     available_by_base: dict[str, str] = {}
 
-    raw_imports = audit_doc.get("imports")
-    if isinstance(raw_imports, Sequence) and not isinstance(raw_imports, (str, bytes)):
-        for entry in raw_imports:
-            if isinstance(entry, str):
-                base = _strip_sym_suffix(entry)
-                if base:
-                    available_by_base.setdefault(base, base)
-            elif isinstance(entry, Mapping):
-                for key in ("name", "symbol", "demangled_name", "function"):
-                    val = str(entry.get(key) or "").strip()
+    if isinstance(audit_doc, Mapping):
+        _collect_import_bases(audit_doc.get("imports"), available_by_base)
+        raw_symbols = audit_doc.get("symbols")
+        if isinstance(raw_symbols, Sequence) and not isinstance(raw_symbols, (str, bytes)):
+            for sym in raw_symbols:
+                if not isinstance(sym, Mapping):
+                    continue
+                if sym.get("dynamic") is True and int(sym.get("virtual_address") or 0) == 0:
+                    val = str(sym.get("name") or sym.get("demangled_name") or "").strip()
                     base = _strip_sym_suffix(val)
                     if base:
                         available_by_base.setdefault(base, base)
-                nested = entry.get("functions") or entry.get("symbols") or entry.get("imports")
-                if isinstance(nested, Sequence) and not isinstance(nested, (str, bytes)):
-                    for sub in nested:
-                        if isinstance(sub, str):
-                            base = _strip_sym_suffix(sub)
-                            if base:
-                                available_by_base.setdefault(base, base)
-                        elif isinstance(sub, Mapping):
-                            val = str(sub.get("name") or sub.get("symbol") or "").strip()
-                            base = _strip_sym_suffix(val)
-                            if base:
-                                available_by_base.setdefault(base, base)
 
-    raw_symbols = audit_doc.get("symbols")
-    if isinstance(raw_symbols, Sequence) and not isinstance(raw_symbols, (str, bytes)):
-        for sym in raw_symbols:
-            if not isinstance(sym, Mapping):
-                continue
-            if sym.get("dynamic") is True and int(sym.get("virtual_address") or 0) == 0:
-                val = str(sym.get("name") or sym.get("demangled_name") or "").strip()
-                base = _strip_sym_suffix(val)
-                if base:
-                    available_by_base.setdefault(base, base)
+    if isinstance(record, Mapping):
+        _collect_import_bases(record.get("imports"), available_by_base)
 
     selected: list[str] = []
+    seen_selected: set[str] = set()
     for sink in DANGEROUS_SINK_IMPORTS:
-        if sink in available_by_base:
-            selected.append(available_by_base[sink])
-            if len(selected) >= max_sinks:
+        chosen_sym: str | None = None
+        for variant in (sink, f"__{sink}_chk", f"__isoc99_{sink}", f"__isoc23_{sink}"):
+            if variant in available_by_base:
+                chosen_sym = available_by_base[variant]
                 break
-        elif f"__{sink}_chk" in available_by_base:
-            selected.append(available_by_base[f"__{sink}_chk"])
+        if chosen_sym and chosen_sym not in seen_selected:
+            seen_selected.add(chosen_sym)
+            selected.append(chosen_sym)
             if len(selected) >= max_sinks:
                 break
     return selected
+
+
+def _decode_itanium_qualified_name(sym: str) -> str:
+    """Best-effort extract ``ns::func`` from an Itanium mangled ``_Z...`` function symbol."""
+    base = _strip_sym_suffix(sym)
+    if not base.startswith("_Z"):
+        return ""
+    idx = 2
+    nested = False
+    if idx < len(base) and base[idx] == "N":
+        nested = True
+        idx += 1
+        while idx < len(base) and base[idx] in "KVrRO":
+            idx += 1
+    parts: list[str] = []
+    while idx < len(base):
+        if nested and base[idx] == "E":
+            break
+        if base[idx] == "I":
+            depth = 1
+            idx += 1
+            while idx < len(base) and depth > 0:
+                if base[idx] == "I":
+                    depth += 1
+                elif base[idx] == "E":
+                    depth -= 1
+                idx += 1
+            continue
+        if base[idx] == "B":
+            idx += 1
+            n_start = idx
+            while idx < len(base) and base[idx].isdigit():
+                idx += 1
+            if idx == n_start:
+                break
+            idx += int(base[n_start:idx])
+            continue
+        if not base[idx].isdigit():
+            break
+        n_start = idx
+        while idx < len(base) and base[idx].isdigit():
+            idx += 1
+        seg_len = int(base[n_start:idx])
+        if seg_len <= 0 or idx + seg_len > len(base):
+            break
+        seg = base[idx : idx + seg_len]
+        idx += seg_len
+        parts.append("_anon_ns_" if seg == "_GLOBAL__N_1" else seg)
+        if not nested:
+            break
+    return "::".join(parts)
+
+
+def _canonical_demangled_qname(sym: str) -> str:
+    base = _strip_sym_suffix(sym)
+    if base.startswith("_Z"):
+        return ""
+    qname = _extract_demangled_qualified_name(base)
+    if "[" in qname:
+        qname = re.sub(r"\[abi:[^\]]+\]", "", qname)
+    if "<" in qname:
+        qname = qname.split("<", 1)[0]
+    return qname.strip()
+
+
+def _tier2_symbol_rank(name: str, demangled: str = "") -> tuple[int, int]:
+    base = _strip_sym_suffix(name)
+    combined = f"{base} {demangled}".strip()
+    is_anon = 1 if ("_GLOBAL__N_1" in combined or "(anonymous namespace)" in combined) else 0
+    is_ctor_dtor = (
+        "::~" in combined
+        or base.startswith("_ZZ")
+        or (base.startswith("_Z") and _CXX_CTOR_DTOR_MANGLED_RE.search(base) is not None)
+    )
+    if is_ctor_dtor:
+        return (2, is_anon)
+    if base == "main" or _SECURITY_SYMBOL_RE.search(combined) is not None:
+        return (0, is_anon)
+    return (1, is_anon)
 
 
 def select_dissection_functions(
     audit_doc: Mapping[str, Any],
     trace_doc: Mapping[str, Any] | None = None,
     *,
+    record: Mapping[str, Any] | None = None,
     max_functions: int = _MAX_DISSECT_FUNCTIONS,
 ) -> list[str]:
-    """Select top sink-calling functions from ``trace_doc`` plus top defined functions."""
+    """Select first-party sink-calling and security-relevant functions, excluding STL/CRT boilerplate."""
+    if max_functions <= 0:
+        return []
+
+    imported_bases: dict[str, str] = {}
+    if isinstance(audit_doc, Mapping):
+        _collect_import_bases(audit_doc.get("imports"), imported_bases)
+    if isinstance(record, Mapping):
+        _collect_import_bases(record.get("imports"), imported_bases)
+
+    alias_map: dict[str, set[str]] = {}
+    if isinstance(audit_doc, Mapping):
+        raw_audit_syms = audit_doc.get("symbols")
+        if isinstance(raw_audit_syms, Sequence) and not isinstance(raw_audit_syms, (str, bytes)):
+            for sym in raw_audit_syms:
+                if not isinstance(sym, Mapping):
+                    continue
+                s_name = str(sym.get("name") or "").strip()
+                s_dem = str(sym.get("demangled_name") or "").strip()
+                if s_name and s_dem and s_name != s_dem:
+                    alias_map.setdefault(s_name, set()).add(s_dem)
+                    alias_map.setdefault(s_dem, set()).add(s_name)
+
     chosen: list[str] = []
     seen: set[str] = set()
+    seen_demangled_qnames: set[str] = set()
+    fallback_boilerplate: list[str] = []
+    seen_fallback: set[str] = set()
 
-    def _add(sym: str) -> None:
+    def _mark_seen(sym: str) -> None:
+        seen.add(sym)
+        base = _strip_sym_suffix(sym)
+        if base:
+            seen.add(base)
+        dem_q = _canonical_demangled_qname(sym)
+        if dem_q and ("(" in sym or "::" in sym):
+            seen_demangled_qnames.add(dem_q)
+        for alias in alias_map.get(sym, ()):
+            seen.add(alias)
+            alias_q = _canonical_demangled_qname(alias)
+            if alias_q:
+                seen_demangled_qnames.add(alias_q)
+
+    def _add_first_party(sym: str, demangled: str = "") -> None:
         cleaned = str(sym or "").strip()
-        if (
-            not cleaned
-            or cleaned in seen
-            or _strip_sym_suffix(cleaned) in _SKIP_BOILERPLATE_SYMBOLS
-            or cleaned.startswith("sub_0x0")
-        ):
+        if not cleaned or cleaned in seen or _strip_sym_suffix(cleaned) in seen:
             return
-        seen.add(cleaned)
+        if cleaned.startswith("_Z"):
+            decoded_q = _decode_itanium_qualified_name(cleaned)
+            if decoded_q and decoded_q in seen_demangled_qnames:
+                return
+        if is_boilerplate_or_stl_symbol(cleaned) or (demangled and is_boilerplate_or_stl_symbol(demangled)):
+            if not _is_non_code_symbol(cleaned) and cleaned not in seen_fallback:
+                seen_fallback.add(cleaned)
+                fallback_boilerplate.append(cleaned)
+            return
+        _mark_seen(cleaned)
+        if demangled:
+            seen.add(demangled)
+            dem_q = _canonical_demangled_qname(demangled)
+            if dem_q:
+                seen_demangled_qnames.add(dem_q)
         chosen.append(cleaned)
 
-    if isinstance(trace_doc, Mapping):
-        raw_traces = trace_doc.get("traces")
-        if isinstance(raw_traces, Sequence) and not isinstance(raw_traces, (str, bytes)):
-            # Direct callers of sinks first, then upstream entry/hop callers.
-            upstream_callers: list[str] = []
-            for trace in raw_traces:
-                if not isinstance(trace, Mapping):
-                    continue
-                for path in trace.get("paths") or ():
-                    if not isinstance(path, Mapping):
-                        continue
-                    hops = [h for h in (path.get("hops") or ()) if isinstance(h, Mapping)]
-                    if hops:
-                        _add(str(hops[-1].get("caller") or ""))
-                        for hop in hops[:-1]:
-                            upstream_callers.append(str(hop.get("caller") or ""))
-                    if len(chosen) >= max_functions:
-                        return chosen[:max_functions]
-            for caller in upstream_callers:
-                if len(chosen) >= max_functions:
-                    return chosen[:max_functions]
-                _add(caller)
+    def _add_fallback_if_code(sym: str) -> None:
+        cleaned = str(sym or "").strip()
+        if not cleaned or _is_non_code_symbol(cleaned) or cleaned in seen_fallback:
+            return
+        base = _strip_sym_suffix(cleaned)
+        if not base or base in imported_bases:
+            return
+        seen_fallback.add(cleaned)
+        fallback_boilerplate.append(cleaned)
 
-    raw_symbols = audit_doc.get("symbols")
-    if isinstance(raw_symbols, Sequence) and not isinstance(raw_symbols, (str, bytes)):
-        defined_fns: list[tuple[int, int, str]] = []
-        for idx, sym in enumerate(raw_symbols):
-            if not isinstance(sym, Mapping):
+    trace_sources: list[Any] = []
+    if isinstance(trace_doc, Mapping):
+        trace_sources.append(trace_doc.get("traces"))
+        trace_sources.append(trace_doc.get("entry_to_sink_traces"))
+    if isinstance(record, Mapping):
+        rec_traces = record.get("entry_to_sink_traces")
+        if isinstance(rec_traces, Mapping):
+            trace_sources.append(rec_traces.get("traces"))
+        elif isinstance(rec_traces, Sequence) and not isinstance(rec_traces, (str, bytes)):
+            trace_sources.append(rec_traces)
+
+    direct_trace_callers: list[str] = []
+    upstream_trace_callers: list[str] = []
+    for raw_traces in trace_sources:
+        if not isinstance(raw_traces, Sequence) or isinstance(raw_traces, (str, bytes)):
+            continue
+        for trace in raw_traces:
+            if not isinstance(trace, Mapping):
                 continue
-            va = int(sym.get("virtual_address") or 0)
-            size = int(sym.get("size") or 0)
-            sym_type = sym.get("type")
-            # ELF STT_FUNC == 2; also accept positive-sized defined code symbols when type is string/omitted.
-            is_func = sym_type == 2 or str(sym_type).lower() in {"func", "function"}
-            if va <= 0 or (size <= 0 and not is_func):
+            paths = trace.get("paths")
+            path_items: Sequence[Mapping[str, Any]] = (
+                [p for p in paths if isinstance(p, Mapping)]
+                if isinstance(paths, Sequence) and not isinstance(paths, (str, bytes)) and paths
+                else [trace]
+            )
+            for path in path_items:
+                hops = [h for h in (path.get("hops") or ()) if isinstance(h, Mapping)]
+                if hops:
+                    found_direct = False
+                    for hop in reversed(hops):
+                        caller = str(hop.get("caller") or hop.get("function") or "").strip()
+                        if not caller:
+                            continue
+                        if is_boilerplate_or_stl_symbol(caller):
+                            _add_fallback_if_code(caller)
+                            continue
+                        if not found_direct:
+                            direct_trace_callers.append(caller)
+                            found_direct = True
+                        else:
+                            upstream_trace_callers.append(caller)
+                    entry_sym = str(path.get("entry_symbol") or path.get("entry") or "").strip()
+                    if entry_sym:
+                        if is_boilerplate_or_stl_symbol(entry_sym):
+                            _add_fallback_if_code(entry_sym)
+                        else:
+                            upstream_trace_callers.append(entry_sym)
+                else:
+                    flat_caller = str(path.get("caller") or path.get("function") or "").strip()
+                    if flat_caller:
+                        if is_boilerplate_or_stl_symbol(flat_caller):
+                            _add_fallback_if_code(flat_caller)
+                        else:
+                            direct_trace_callers.append(flat_caller)
+                    entry_sym = str(path.get("entry_symbol") or path.get("entry") or "").strip()
+                    if entry_sym:
+                        if is_boilerplate_or_stl_symbol(entry_sym):
+                            _add_fallback_if_code(entry_sym)
+                        else:
+                            upstream_trace_callers.append(entry_sym)
+
+    for caller in direct_trace_callers:
+        if len(chosen) >= max_functions:
+            return chosen[:max_functions]
+        _add_first_party(caller)
+    for caller in upstream_trace_callers:
+        if len(chosen) >= max_functions:
+            return chosen[:max_functions]
+        _add_first_party(caller)
+
+    defined_candidates: list[tuple[tuple[int, int], int, int, str, str]] = []
+    cand_order = 0
+
+    if isinstance(audit_doc, Mapping):
+        raw_symbols = audit_doc.get("symbols")
+        if isinstance(raw_symbols, Sequence) and not isinstance(raw_symbols, (str, bytes)):
+            for sym in raw_symbols:
+                if not isinstance(sym, Mapping):
+                    continue
+                va = _safe_int(sym.get("virtual_address"), 0)
+                size = _safe_int(sym.get("size"), 0)
+                sym_type = sym.get("type")
+                is_func = sym_type == 2 or str(sym_type).lower() in {"func", "function"}
+                if va <= 0 or (size <= 0 and not is_func):
+                    continue
+                if sym.get("dynamic") is True and size <= 0:
+                    continue
+                name = str(sym.get("name") or sym.get("demangled_name") or "").strip()
+                demangled = str(sym.get("demangled_name") or "").strip()
+                base = _strip_sym_suffix(name)
+                if not base:
+                    continue
+                if base.startswith("__") or is_boilerplate_or_stl_symbol(name) or (
+                    demangled and is_boilerplate_or_stl_symbol(demangled)
+                ):
+                    _add_fallback_if_code(name)
+                    continue
+                cand_order += 1
+                defined_candidates.append((_tier2_symbol_rank(name, demangled), -size, cand_order, name, demangled))
+
+    if isinstance(record, Mapping):
+        raw_exports = record.get("exports")
+        if isinstance(raw_exports, Sequence) and not isinstance(raw_exports, (str, bytes)):
+            for exp in raw_exports:
+                exp_name = (
+                    str(exp.get("name") or exp.get("symbol") or "").strip()
+                    if isinstance(exp, Mapping)
+                    else str(exp or "").strip()
+                )
+                base = _strip_sym_suffix(exp_name)
+                if not base:
+                    continue
+                if base.startswith("__") or is_boilerplate_or_stl_symbol(exp_name):
+                    _add_fallback_if_code(exp_name)
+                    continue
+                cand_order += 1
+                defined_candidates.append((_tier2_symbol_rank(exp_name), 0, cand_order, exp_name, ""))
+
+        rec_symbols = record.get("symbols")
+        raw_defined: Sequence[Any] = ()
+        if isinstance(rec_symbols, Mapping):
+            dn = rec_symbols.get("defined_names")
+            if isinstance(dn, Sequence) and not isinstance(dn, (str, bytes)):
+                raw_defined = dn
+        elif isinstance(rec_symbols, Sequence) and not isinstance(rec_symbols, (str, bytes)):
+            raw_defined = rec_symbols
+
+        for sym_entry in raw_defined:
+            sym_name = (
+                str(sym_entry.get("name") or sym_entry.get("symbol") or "").strip()
+                if isinstance(sym_entry, Mapping)
+                else str(sym_entry or "").strip()
+            )
+            base = _strip_sym_suffix(sym_name)
+            if not base or base in imported_bases:
                 continue
-            if sym.get("dynamic") is True and size <= 0:
+            if base.startswith("__") or is_boilerplate_or_stl_symbol(sym_name):
+                _add_fallback_if_code(sym_name)
                 continue
-            name = str(sym.get("name") or sym.get("demangled_name") or "").strip()
-            base = _strip_sym_suffix(name)
-            if not base or base in _SKIP_BOILERPLATE_SYMBOLS or base.startswith("__"):
-                continue
-            priority = 0 if base == "main" else 1
-            defined_fns.append((priority, -size, name))
-        defined_fns.sort()
-        for _prio, _neg_sz, name in defined_fns:
-            if len(chosen) >= max_functions:
-                break
-            _add(name)
+            cand_order += 1
+            defined_candidates.append((_tier2_symbol_rank(sym_name), 0, cand_order, sym_name, ""))
+
+    defined_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    for _prio, _neg_sz, _ord, name, demangled in defined_candidates:
+        if len(chosen) >= max_functions:
+            break
+        _add_first_party(name, demangled)
+
+    if not chosen and fallback_boilerplate:
+        return fallback_boilerplate[:max_functions]
 
     return chosen[:max_functions]
-
 
 def summarize_peelf_dissection_bundle(
     audit_doc: Mapping[str, Any],
@@ -375,7 +914,7 @@ def summarize_peelf_dissection_bundle(
                 for loc in raw_locals[:_MAX_LOCALS_PER_FUNCTION]
             ]
 
-            merged_guards: list[dict[str, Any]] = []
+            raw_merged_guards: list[dict[str, Any]] = []
             seen_guards: set[tuple[str, str, str]] = set()
             for g in (
                 *(dominating_by_caller.get(symbol, ())),
@@ -384,13 +923,15 @@ def summarize_peelf_dissection_bundle(
             ):
                 if not isinstance(g, Mapping):
                     continue
-                cg = _compact_guard(g) if "comparison" in g else dict(g)
+                cg = _compact_guard(g) if ("comparison" in g or "branch" in g or "address" in g) else dict(g)
                 gkey = (str(cg.get("address") or ""), str(cg.get("comparison") or ""), str(cg.get("branch") or ""))
                 if gkey not in seen_guards:
                     seen_guards.add(gkey)
-                    merged_guards.append(cg)
-                if len(merged_guards) >= _MAX_GUARDS_PER_FUNCTION:
+                    raw_merged_guards.append(cg)
+                if len(raw_merged_guards) >= 128:
                     break
+            raw_merged_guards.sort(key=_guard_priority_rank)
+            merged_guards = raw_merged_guards[:_MAX_GUARDS_PER_FUNCTION]
 
             fn_entry: dict[str, Any] = {
                 "symbol": symbol,
@@ -414,6 +955,16 @@ def summarize_peelf_dissection_bundle(
                 fn.get("source_line_start"),
                 fn.get("source_line_end"),
             )
+            if (
+                (not src_loc or is_system_header_location(src_loc))
+                and not is_boilerplate_or_stl_symbol(symbol)
+                and not is_boilerplate_or_stl_symbol(raw_sym)
+            ):
+                for mg in merged_guards:
+                    mg_loc = str(mg.get("source_location") or "").strip()
+                    if mg_loc and not is_system_header_location(mg_loc):
+                        src_loc = mg_loc
+                        break
             if src_loc:
                 fn_entry["source_location"] = src_loc
             demangled_raw = str(fn.get("demangled_name") or "").strip()
@@ -627,13 +1178,19 @@ def _normalize_known_paths(known_source_paths: Iterable[str]) -> list[tuple[str,
 def _clean_candidate_rel_path(raw: Any) -> str | None:
     if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
         return None
-    slashed = raw.strip().replace("\\", "/")
-    if ".." in PurePosixPath(slashed).parts:
+    if is_system_header_location(raw):
         return None
+    slashed = raw.strip().replace("\\", "/")
     if slashed.startswith("/workspace/"):
-        slashed = slashed[len("/workspace/"):]
-    while slashed.startswith("./"):
-        slashed = slashed[2:]
+        inner = posixpath.normpath(slashed[len("/workspace/"):])
+        if inner in {"", ".", ".."} or inner.startswith(("../", "/")):
+            return None
+        slashed = inner
+    else:
+        if ".." in PurePosixPath(slashed).parts:
+            return None
+        while slashed.startswith("./"):
+            slashed = slashed[2:]
     if (
         not slashed
         or slashed.startswith("/")
@@ -647,7 +1204,30 @@ def _clean_candidate_rel_path(raw: Any) -> str | None:
     return PurePosixPath(slashed).as_posix()[:512]
 
 
-def _extract_source_file_and_line(fn: Mapping[str, Any]) -> tuple[str | None, int | None]:
+def _parse_location_string(loc_str: Any, fallback_line: int = 0) -> tuple[str | None, int | None]:
+    if not isinstance(loc_str, str) or not loc_str.strip() or is_system_header_location(loc_str):
+        return None, None
+    stripped = loc_str.strip()
+    match = _LOC_LINE_SUFFIX_RE.match(stripped)
+    if match:
+        cand = _clean_candidate_rel_path(match.group(1))
+        parsed_line = _safe_int(match.group(2), 0)
+        if cand is not None:
+            eff_line = parsed_line if parsed_line >= 1 else (fallback_line if fallback_line >= 1 else None)
+            return cand, eff_line
+        return None, None
+    cand = _clean_candidate_rel_path(stripped)
+    if cand is not None:
+        return cand, (fallback_line if fallback_line >= 1 else None)
+    return None, None
+
+
+def _extract_source_file_and_line(
+    fn: Mapping[str, Any],
+    *,
+    dominating_guards: Sequence[Mapping[str, Any]] = (),
+    allow_guard_fallback: bool = True,
+) -> tuple[str | None, int | None]:
     raw_file = fn.get("source_file")
     raw_line = (
         fn.get("source_line")
@@ -658,22 +1238,29 @@ def _extract_source_file_and_line(fn: Mapping[str, Any]) -> tuple[str | None, in
     )
     line_num = _safe_int(raw_line, 0)
     if isinstance(raw_file, str) and raw_file.strip():
-        cand = _clean_candidate_rel_path(raw_file)
-        if cand is not None:
-            return cand, (line_num if line_num >= 1 else None)
-        return None, None
-    loc_str = fn.get("source_location")
-    if isinstance(loc_str, str) and loc_str.strip():
-        match = _LOC_LINE_SUFFIX_RE.match(loc_str.strip())
-        if match:
-            cand = _clean_candidate_rel_path(match.group(1))
-            parsed_line = _safe_int(match.group(2), 0)
-            if cand is not None:
-                return cand, (parsed_line if parsed_line >= 1 else None)
-        else:
-            cand = _clean_candidate_rel_path(loc_str)
+        if not is_system_header_location(raw_file):
+            cand = _clean_candidate_rel_path(raw_file)
             if cand is not None:
                 return cand, (line_num if line_num >= 1 else None)
+            return None, None
+
+    cand, parsed_line = _parse_location_string(fn.get("source_location"), fallback_line=line_num)
+    if cand is not None:
+        return cand, parsed_line
+
+    if allow_guard_fallback:
+        for guard in dominating_guards:
+            if not isinstance(guard, Mapping):
+                continue
+            g_file = guard.get("source_file")
+            g_line = _safe_int(guard.get("source_line"), 0)
+            if isinstance(g_file, str) and g_file.strip() and not is_system_header_location(g_file):
+                g_cand = _clean_candidate_rel_path(g_file)
+                if g_cand is not None:
+                    return g_cand, (g_line if g_line >= 1 else None)
+            g_cand, g_parsed_line = _parse_location_string(guard.get("source_location"), fallback_line=g_line)
+            if g_cand is not None:
+                return g_cand, g_parsed_line
     return None, None
 
 
@@ -692,8 +1279,14 @@ def _resolve_source_against_known(
     matches = [orig for orig, rel in normalized_known if rel.endswith(suffix)]
     if len(matches) == 1:
         return matches[0], resolved_line, "peelf-dwarf-suffix"
+    subroot_matches: list[str] = []
+    for orig, rel in normalized_known:
+        rel_sub = rel[len("source/"):] if rel.startswith("source/") else rel
+        if "/" in rel_sub and cand.endswith("/" + rel_sub):
+            subroot_matches.append(orig)
+    if len(subroot_matches) == 1:
+        return subroot_matches[0], resolved_line, "peelf-dwarf-suffix"
     return None, None, None
-
 
 def _collect_trace_entries(record: Mapping[str, Any], dissection: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     collected: list[Mapping[str, Any]] = []
@@ -795,10 +1388,13 @@ def extract_indexable_dissected_functions(
     if not isinstance(dissection, Mapping) or dissection.get("schema") != PEELF_DISSECTION_SCHEMA:
         return []
 
-    raw_fns = dissection.get("dissected_functions")
-    if not (isinstance(raw_fns, Sequence) and not isinstance(raw_fns, (str, bytes))):
-        raw_fns = dissection.get("functions")
-    if not (isinstance(raw_fns, Sequence) and not isinstance(raw_fns, (str, bytes))):
+    raw_fns: Sequence[Any] | None = None
+    for fn_key in ("functions", "dissected_functions"):
+        cand_fns = dissection.get(fn_key)
+        if isinstance(cand_fns, Sequence) and not isinstance(cand_fns, (str, bytes)) and len(cand_fns) > 0:
+            raw_fns = cand_fns
+            break
+    if raw_fns is None:
         return []
 
     trace_entries = _collect_trace_entries(record, dissection)
@@ -918,11 +1514,11 @@ def extract_indexable_dissected_functions(
                 ),
             }
 
-        dominating_guards: list[dict[str, Any]] = []
+        collected_guards: list[dict[str, Any]] = []
         seen_guards: set[tuple[str, str, str]] = set()
 
         def _add_guard(raw_g: Any) -> None:
-            if len(dominating_guards) >= _MAX_INDEXED_GUARDS_PER_FUNCTION or not isinstance(raw_g, Mapping):
+            if len(collected_guards) >= 128 or not isinstance(raw_g, Mapping):
                 return
             comp_g = _compact_guard(raw_g) if ("comparison" in raw_g or "branch" in raw_g or "address" in raw_g) else _sanitize_dissection_value(raw_g, depth=1)
             if not isinstance(comp_g, dict) or not comp_g:
@@ -934,7 +1530,7 @@ def extract_indexable_dissected_functions(
             )
             if g_key not in seen_guards:
                 seen_guards.add(g_key)
-                dominating_guards.append(comp_g)
+                collected_guards.append(comp_g)
 
         for own_g in (fn.get("dominating_guards") or ()):
             _add_guard(own_g)
@@ -1019,10 +1615,22 @@ def extract_indexable_dissected_functions(
                             trace_rec["direct_caller_count"] = direct_count
                         fn_sink_traces.append(trace_rec)
 
+        collected_guards.sort(key=_guard_priority_rank)
+        dominating_guards = collected_guards[:_MAX_INDEXED_GUARDS_PER_FUNCTION]
+
         raw_pseudo = fn.get("decompiled_pseudo_c") if fn.get("decompiled_pseudo_c") is not None else fn.get("pseudo_c")
         decompiled_pseudo_c = raw_pseudo[:_MAX_PSEUDO_C_CHARS] if isinstance(raw_pseudo, str) and raw_pseudo.strip() else None
 
-        source_file, source_line = _extract_source_file_and_line(fn)
+        fn_is_boilerplate = (
+            is_boilerplate_or_stl_symbol(fn_name)
+            or is_boilerplate_or_stl_symbol(raw_sym)
+            or (bool(demangled_name) and is_boilerplate_or_stl_symbol(demangled_name))
+        )
+        source_file, source_line = _extract_source_file_and_line(
+            fn,
+            dominating_guards=collected_guards,
+            allow_guard_fallback=not fn_is_boilerplate,
+        )
         matched_source_path, matched_line, mapping_method = _resolve_source_against_known(
             source_file,
             source_line,
@@ -1331,7 +1939,11 @@ def harvest_peelf_binary_dissection(
             return None
 
         trace_doc: Mapping[str, Any] | None = None
-        sink_imports = select_dangerous_imports(audit_doc, max_sinks=_MAX_TRACE_SINKS)
+        sink_imports = select_dangerous_imports(
+            audit_doc,
+            record=record,
+            max_sinks=_MAX_TRACE_SINKS,
+        )
         if sink_imports:
             trace_args: list[str] = []
             for sink in sink_imports:
@@ -1343,6 +1955,7 @@ def harvest_peelf_binary_dissection(
         dissect_fns = select_dissection_functions(
             audit_doc,
             trace_doc,
+            record=record,
             max_functions=_MAX_DISSECT_FUNCTIONS,
         )
         if dissect_fns:
