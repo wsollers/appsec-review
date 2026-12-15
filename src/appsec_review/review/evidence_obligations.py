@@ -1582,3 +1582,338 @@ def ledger_closure_for_obligation(obligation: EvidenceObligation) -> tuple[Evide
         EvidenceRequestOutcome.UNSATISFIED,
         f"unsatisfied ({reason_code}, budget={obligation.budget_disposition.value})",
     )
+
+
+DEFAULT_MAX_FOLLOWUP_PACKAGES = 16
+
+_FOLLOWUP_REFUTED_STATES: frozenset[str] = frozenset({
+    "contradicted",
+    "not_reachable",
+    "not_exploitable_in_observed_configuration",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class FollowupPackageInput:
+    """Per-package Round-1 outcome evaluated by :func:`select_packages_for_followup_round`."""
+
+    package_id: str
+    obligations: Sequence[EvidenceObligation] = ()
+    fulfilled_items: Sequence[Mapping[str, Any]] = ()
+    claim_adjudications: Sequence[Mapping[str, Any]] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class FollowupPackageDecision:
+    """Deterministic selective Round-2 follow-up gate decision for one package."""
+
+    package_id: str
+    selected: bool
+    reason: str
+    fulfilled_count: int = 0
+    fulfilled_obligation_ids: tuple[str, ...] = ()
+    qualifying_claim_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedAdjudicationSummary:
+    claim_id: str
+    deciding_row: str | None
+    state: str | None
+    missing_predicates: tuple[str, ...] | None
+    is_refuted: bool
+    is_confirmed: bool
+    is_closed_other: bool
+    is_supported: bool
+
+    @property
+    def is_terminal_closed(self) -> bool:
+        return self.is_refuted or self.is_confirmed or self.is_closed_other
+
+
+def _enum_or_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    if hasattr(value, "value"):
+        return str(value.value)
+    return str(value)
+
+
+def _parse_adjudication_summary(raw: Any) -> _ParsedAdjudicationSummary:
+    if isinstance(raw, Mapping):
+        claim_id = str(raw["claim_id"])
+        deciding_row = _enum_or_str(raw.get("deciding_row"))
+        state = _enum_or_str(raw.get("state"))
+        raw_missing = raw.get("missing_predicates")
+        raw_preds = raw.get("predicates")
+    else:
+        claim_id = str(raw.claim_id)
+        deciding_row = _enum_or_str(getattr(raw, "deciding_row", None))
+        state = _enum_or_str(getattr(raw, "state", None))
+        raw_missing = getattr(raw, "missing_predicates", None)
+        raw_preds = getattr(raw, "predicates", None)
+
+    has_contradicted_predicate = False
+    derived_missing: list[str] | None = None
+    if raw_preds is not None:
+        derived_missing = []
+        for entry in raw_preds:
+            if isinstance(entry, Mapping):
+                req = bool(entry.get("required", True))
+                pred = _enum_or_str(entry.get("predicate")) or ""
+                outcome = _enum_or_str(entry.get("outcome")) or ""
+            elif isinstance(entry, (tuple, list)) and len(entry) == 2:
+                pred = _enum_or_str(entry[0]) or ""
+                outcome = _enum_or_str(entry[1]) or ""
+                req = pred != Predicate.SECURITY_IMPACT.value
+            else:
+                req = bool(getattr(entry, "required", True))
+                pred = _enum_or_str(getattr(entry, "predicate", None)) or ""
+                outcome = _enum_or_str(getattr(entry, "outcome", None)) or ""
+            if not req or not pred:
+                continue
+            if outcome == "contradicted":
+                has_contradicted_predicate = True
+            if outcome != "satisfied":
+                derived_missing.append(pred)
+
+    if raw_missing is not None:
+        missing_predicates: tuple[str, ...] | None = tuple(
+            sorted({_enum_or_str(item) or "" for item in raw_missing if _enum_or_str(item)})
+        )
+    elif derived_missing is not None:
+        missing_predicates = tuple(sorted(set(derived_missing)))
+    else:
+        missing_predicates = None
+
+    is_refuted = (
+        deciding_row == "r4_direct_contradiction"
+        or (state in _FOLLOWUP_REFUTED_STATES)
+        or has_contradicted_predicate
+    )
+    is_confirmed = (not is_refuted) and (
+        deciding_row == "r5_confirmed" or state == "confirmed"
+    )
+    is_closed_other = (not is_refuted and not is_confirmed) and (
+        deciding_row in {"r1_duplicate", "r2_out_of_scope"}
+        or state in {"duplicate", "out_of_scope"}
+    )
+    is_supported = (
+        not is_refuted
+        and not is_confirmed
+        and not is_closed_other
+        and (deciding_row == "r6_supported" or (deciding_row is None and state == "supported"))
+    )
+    return _ParsedAdjudicationSummary(
+        claim_id=claim_id,
+        deciding_row=deciding_row,
+        state=state,
+        missing_predicates=missing_predicates,
+        is_refuted=is_refuted,
+        is_confirmed=is_confirmed,
+        is_closed_other=is_closed_other,
+        is_supported=is_supported,
+    )
+
+
+def _normalize_followup_entry(
+    raw: Any,
+    *,
+    key_package_id: str | None = None,
+) -> tuple[str, Sequence[Any], Sequence[Mapping[str, Any]], Sequence[Any]]:
+    if isinstance(raw, Mapping):
+        pkg_id = str(raw.get("package_id") or key_package_id or "")
+        if key_package_id is not None and pkg_id != key_package_id:
+            raise IntegrityError(f"mismatched followup package_id {pkg_id!r} != {key_package_id!r}")
+        obligations = raw.get("obligations", ())
+        fulfilled_items = raw.get("fulfilled_items", ())
+        claim_adjudications = raw.get("claim_adjudications", ())
+    else:
+        pkg_id = str(getattr(raw, "package_id", None) or key_package_id or "")
+        if key_package_id is not None and pkg_id != key_package_id:
+            raise IntegrityError(f"mismatched followup package_id {pkg_id!r} != {key_package_id!r}")
+        obligations = getattr(raw, "obligations", ())
+        fulfilled_items = getattr(raw, "fulfilled_items", ())
+        claim_adjudications = getattr(raw, "claim_adjudications", ())
+    if not pkg_id.strip():
+        raise IntegrityError("followup package entry requires non-empty package_id")
+    return pkg_id, obligations, fulfilled_items, claim_adjudications
+
+
+def _coerce_obligation_view(item: Any) -> tuple[str, str, str, ObligationState]:
+    if isinstance(item, EvidenceObligation):
+        return item.obligation_id, item.claim_id, item.predicate.value, item.state
+    if isinstance(item, Mapping):
+        if item.get("schema") == OBLIGATION_SCHEMA:
+            parsed = obligation_from_json(item)
+            return parsed.obligation_id, parsed.claim_id, parsed.predicate.value, parsed.state
+        return (
+            str(item["obligation_id"]),
+            str(item["claim_id"]),
+            Predicate(item["predicate"]).value,
+            ObligationState(item.get("state", ObligationState.OPEN.value)),
+        )
+    raise IntegrityError(f"unsupported obligation record in followup selection: {type(item)!r}")
+
+
+def select_packages_for_followup_round(
+    package_outcomes: Iterable[Mapping[str, Any] | FollowupPackageInput | Any] | Mapping[str, Any],
+    *,
+    max_followup_packages: int = DEFAULT_MAX_FOLLOWUP_PACKAGES,
+) -> tuple[FollowupPackageDecision, ...]:
+    """Deterministically select packages for a selective Round-2 follow-up pass.
+
+    A package qualifies if and only if:
+    1. ``fulfilled_items`` contains at least one non-empty entry resolving a pending ``OPEN``
+       Round-1 obligation on a non-terminal claim (``reason="fulfilled_evidence_available"``), OR
+    2. ``claim_adjudications`` has a non-refuted ``r6_supported`` claim missing at most 1 required
+       predicate AND a pending ``OPEN`` ``EvidenceObligation`` on that exact ``(claim_id, predicate)``
+       (``reason="single_predicate_supported_gap"``).
+
+    Qualifying packages rank by ``("fulfilled_evidence_available" < "single_predicate_supported_gap",
+    -fulfilled_count, package_id)`` and are capped at ``max_followup_packages``. Clean packages,
+    ``r5_confirmed``-only packages, ``r4_direct_contradiction`` packages, and multi-gap unfulfilled
+    packages return ``selected=False`` with explicit skip reasons.
+    """
+    if max_followup_packages < 0:
+        raise ValueError("max_followup_packages must be non-negative")
+
+    normalized_entries: list[tuple[str, Sequence[Any], Sequence[Mapping[str, Any]], Sequence[Any]]] = []
+    if isinstance(package_outcomes, Mapping):
+        for key_pkg_id, entry in package_outcomes.items():
+            normalized_entries.append(_normalize_followup_entry(entry, key_package_id=str(key_pkg_id)))
+    else:
+        for entry in package_outcomes:
+            normalized_entries.append(_normalize_followup_entry(entry))
+
+    seen_pkg_ids: set[str] = set()
+    qualifying: list[tuple[int, int, str, FollowupPackageDecision]] = []
+    skipped: list[FollowupPackageDecision] = []
+
+    for pkg_id, obligations, fulfilled_items, claim_adjudications in normalized_entries:
+        if pkg_id in seen_pkg_ids:
+            raise IntegrityError(f"duplicate package_id in followup selection: {pkg_id!r}")
+        seen_pkg_ids.add(pkg_id)
+
+        adj_by_claim: dict[str, _ParsedAdjudicationSummary] = {}
+        for raw_adj in claim_adjudications:
+            parsed_adj = _parse_adjudication_summary(raw_adj)
+            adj_by_claim[parsed_adj.claim_id] = parsed_adj
+
+        ob_views = [_coerce_obligation_view(ob) for ob in obligations]
+        open_by_id: dict[str, tuple[str, str]] = {}
+        open_by_claim_pred: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for ob_id, claim_id, pred_val, state in ob_views:
+            if state is ObligationState.OPEN:
+                open_by_id[ob_id] = (claim_id, pred_val)
+                open_by_claim_pred[(claim_id, pred_val)].append(ob_id)
+
+        fulfilled_ob_ids: list[str] = []
+        fulfilled_claim_ids: list[str] = []
+        valid_fulfilled_count = 0
+        for item in fulfilled_items:
+            if not isinstance(item, Mapping):
+                continue
+            cits = item.get("resolved_citations") if "resolved_citations" in item else item.get("citations")
+            if not isinstance(cits, Sequence) or isinstance(cits, (str, bytes)) or len(cits) == 0:
+                continue
+            ob_id = str(item.get("obligation_id", ""))
+            bound = open_by_id.get(ob_id)
+            if bound is None:
+                continue
+            claim_id, _pred_val = bound
+            adj = adj_by_claim.get(claim_id)
+            if adj is not None and adj.is_terminal_closed:
+                continue
+            valid_fulfilled_count += 1
+            if ob_id not in fulfilled_ob_ids:
+                fulfilled_ob_ids.append(ob_id)
+            if claim_id not in fulfilled_claim_ids:
+                fulfilled_claim_ids.append(claim_id)
+
+        if valid_fulfilled_count > 0:
+            decision = FollowupPackageDecision(
+                package_id=pkg_id,
+                selected=True,
+                reason="fulfilled_evidence_available",
+                fulfilled_count=valid_fulfilled_count,
+                fulfilled_obligation_ids=tuple(fulfilled_ob_ids),
+                qualifying_claim_ids=tuple(sorted(fulfilled_claim_ids)),
+            )
+            qualifying.append((0, -valid_fulfilled_count, pkg_id, decision))
+            continue
+
+        single_gap_claims: list[str] = []
+        single_gap_obs: list[str] = []
+        for claim_id in sorted(adj_by_claim):
+            adj = adj_by_claim[claim_id]
+            if not adj.is_supported or adj.missing_predicates is None:
+                continue
+            if len(adj.missing_predicates) == 1:
+                missing_pred = adj.missing_predicates[0]
+                matching_obs = open_by_claim_pred.get((claim_id, missing_pred), ())
+                if matching_obs:
+                    single_gap_claims.append(claim_id)
+                    for ob_id in sorted(matching_obs):
+                        if ob_id not in single_gap_obs:
+                            single_gap_obs.append(ob_id)
+
+        if single_gap_claims:
+            decision = FollowupPackageDecision(
+                package_id=pkg_id,
+                selected=True,
+                reason="single_predicate_supported_gap",
+                fulfilled_count=0,
+                fulfilled_obligation_ids=tuple(single_gap_obs),
+                qualifying_claim_ids=tuple(single_gap_claims),
+            )
+            qualifying.append((1, 0, pkg_id, decision))
+            continue
+
+        all_claim_ids = set(adj_by_claim) | {cid for _oid, cid, _pred, _st in ob_views}
+        if not all_claim_ids and not ob_views:
+            skip_reason = "clean_package"
+        elif adj_by_claim and all(adj.is_confirmed for adj in adj_by_claim.values()):
+            skip_reason = "all_claims_confirmed"
+        elif (
+            adj_by_claim
+            and all(adj.is_terminal_closed for adj in adj_by_claim.values())
+            and any(adj.is_refuted for adj in adj_by_claim.values())
+        ):
+            skip_reason = "claims_contradicted"
+        elif any(
+            not adj.is_terminal_closed
+            and adj.missing_predicates is not None
+            and len(adj.missing_predicates) >= 2
+            for adj in adj_by_claim.values()
+        ):
+            skip_reason = "multi_predicate_unfulfilled_gap"
+        else:
+            skip_reason = "no_qualifying_followup_obligation"
+
+        skipped.append(
+            FollowupPackageDecision(
+                package_id=pkg_id,
+                selected=False,
+                reason=skip_reason,
+                fulfilled_count=0,
+            )
+        )
+
+    qualifying.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    skipped.sort(key=lambda item: item.package_id)
+
+    final_decisions: list[FollowupPackageDecision] = []
+    for idx, (_tier, _neg_cnt, _pkg_id, dec) in enumerate(qualifying):
+        if idx < max_followup_packages:
+            final_decisions.append(dec)
+        else:
+            final_decisions.append(
+                replace(
+                    dec,
+                    selected=False,
+                    reason="max_followup_packages_cap",
+                )
+            )
+    final_decisions.extend(skipped)
+    return tuple(final_decisions)

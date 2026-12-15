@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
@@ -9,13 +10,42 @@ from typing import Any, Mapping, Sequence
 from appsec_review.guidance.compose import bundle_sha256, section_sha256, verify_bundle
 from appsec_review.guidance.fragments import GuidanceError
 from appsec_review.guidance.skills import REVIEW_QUERY_SKILL as EVIDENCE_QUERYING_SKILL_ID, load_runtime_skill
-from appsec_review.retrieval.core import retrieval_caller
+from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError, Role
 
 DEFAULT_MAX_EVIDENCE_REQUESTS = 4
 MAX_CITATIONS_PER_REQUEST = 3
+
+_ONE_HOP_TRACE_LIMIT = 16
+_PATH_FIND_LIMIT = 16
+_TOKEN_FIND_LIMIT = 8
+_MAX_PRELIMINARY_FIND_CANDIDATES = 12
+_TOOL_OBSERVATION_PREFIX = "asr:tool_observation:"
+_PATH_LOOKUP_INDEXES: tuple[str, ...] = ("graph", "analysis", "source")
+_NAME_LOOKUP_INDEXES: tuple[str, ...] = ("graph", "source")
+
+_ABSTRACT_KIND_TARGETS: Mapping[str, frozenset[str]] = {
+    "source_line": frozenset({"source_file", "source_span", "ast_node", "symbol", "call_site", "sink_site"}),
+    "compiled_view": frozenset({
+        "ir_entity", "object_file", "library", "executable", "binary_function",
+        "binary_call_site", "binary_import", "binary_string", "bytecode_module",
+        "managed_assembly", "wasm_module",
+    }),
+    "dataflow": frozenset({"dataflow_path", "flow_summary", "entry_point", "guard_fact", "range_fact"}),
+    "configuration": frozenset({"build_action", "compile_unit", "evidence_artifact", "package"}),
+    "build_provenance": frozenset({
+        "build_action", "compile_unit", "build_artifact", "object_file",
+        "library", "executable", "package", "archive_member",
+    }),
+    "deployment": frozenset({"build_artifact", "evidence_artifact", "package", "archive_member", "executable"}),
+    "run_artifact": frozenset({"evidence_artifact", "build_artifact"}),
+}
+_STRUCTURED_FACT_KINDS: frozenset[str] = frozenset({
+    "guard_fact", "range_fact", "sink_site", "dataflow_path",
+    "flow_summary", "call_site", "entry_point",
+})
 
 DEFAULT_QUERYING_SKILL_ROLES = frozenset({
     Role.HYPOTHESIS_HUNTER,
@@ -112,7 +142,28 @@ def _citation_from_record(record: Mapping[str, Any], response: Mapping[str, Any]
     for key in ("guard_polarity", "resolution_tier", "verdict", "control_id"):
         if key in payload and payload[key] is not None:
             citation[key] = str(payload[key])[:120]
+    if "guard_polarity" not in citation:
+        result = payload.get("result")
+        if isinstance(result, Mapping) and result.get("polarity") is not None:
+            citation["guard_polarity"] = str(result["polarity"])[:120]
     return citation
+
+
+def _payload_search_terms(payload: Mapping[str, Any]) -> str:
+    parts: list[str] = [
+        str(payload.get("guard_polarity", "")),
+        str(payload.get("symbol", "")),
+        str(payload.get("qualified_name", "")),
+    ]
+    result = payload.get("result")
+    if isinstance(result, Mapping):
+        if result.get("polarity") is not None:
+            parts.append(str(result["polarity"]))
+        for subkey in ("condition", "callee", "caller", "api", "api_or_parameter"):
+            holder = result.get(subkey)
+            if isinstance(holder, Mapping) and holder.get("display") is not None:
+                parts.append(str(holder["display"]))
+    return " ".join(p for p in parts if p)
 
 
 def _matches_record(
@@ -129,7 +180,7 @@ def _matches_record(
     start = loc.get("start_line")
     end = loc.get("end_line") or start
     payload = record.get("payload") if isinstance(record.get("payload"), Mapping) else {}
-    haystack = f"{name} {kind} {path} {payload.get('guard_polarity', '')} {payload.get('symbol', '')}".lower()
+    haystack = f"{name} {kind} {path} {_payload_search_terms(payload)}".lower()
 
     for ref_path, ref_line in line_refs:
         if path and (path.endswith(ref_path) or ref_path.endswith(Path(path).name)):
@@ -138,11 +189,153 @@ def _matches_record(
                 score += 5
     for token in tokens:
         t_low = token.lower()
-        if t_low == name.lower():
+        if t_low == name.lower() or ("::" in t_low and t_low.rsplit("::", 1)[-1] == name.lower()):
             score += 5
         elif t_low in haystack:
             score += 2
     return score
+
+
+def _score_cross_file_candidate(
+    record: Mapping[str, Any],
+    *,
+    line_refs: Sequence[tuple[str, int]],
+    tokens: Sequence[str],
+    requested_kind: str,
+    is_one_hop: bool,
+) -> int:
+    score = _matches_record(record, line_refs=line_refs, tokens=tokens)
+    if is_one_hop:
+        score += 4
+    if score <= 0:
+        return 0
+    kind = str(record.get("kind", ""))
+    if requested_kind:
+        if kind == requested_kind:
+            score += 3
+        elif kind in _ABSTRACT_KIND_TARGETS.get(requested_kind, frozenset()):
+            score += 2
+    if kind in _STRUCTURED_FACT_KINDS:
+        score += 1
+    return score
+
+
+def _bounded_limit(core: Any, desired: int) -> int:
+    limits = getattr(core, "limits", None)
+    max_results = getattr(limits, "max_results", None)
+    if isinstance(max_results, int) and max_results > 0:
+        return min(desired, max_results)
+    return desired
+
+
+def _select_lookup_indexes(
+    core: Any,
+    preferred: tuple[str, ...],
+    *,
+    fallback: tuple[str, ...],
+) -> tuple[str, ...]:
+    raw_indexes = getattr(core, "indexes", None)
+    if isinstance(raw_indexes, Mapping):
+        present = tuple(idx for idx in preferred if idx in raw_indexes)
+        return present
+    return fallback
+
+
+def _trace_neighbor_ids(core: Any, anchor_id: str, *, limit: int) -> list[str]:
+    trace_fn = getattr(core, "trace", None)
+    if not callable(trace_fn) or limit < 1:
+        return []
+    try:
+        params = inspect.signature(trace_fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict[str, Any] = {"depth": 1, "limit": limit}
+    if "identity" in params or has_var_kw or not params:
+        kwargs["identity"] = anchor_id
+    elif "subject" in params:
+        kwargs["subject"] = anchor_id
+    else:
+        kwargs["identity"] = anchor_id
+    try:
+        resp = trace_fn(**kwargs)
+    except (RetrievalIntegrityError, IntegrityError):
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError):
+        return []
+    if not isinstance(resp, Mapping) or resp.get("status", "ok") != "ok":
+        return []
+    results = resp.get("results", ())
+    if not isinstance(results, Sequence):
+        return []
+    neighbors: list[str] = []
+    for row in results:
+        if not isinstance(row, Mapping):
+            continue
+        for key in ("source_id", "target_id", "identity"):
+            val = row.get(key)
+            if isinstance(val, str) and val and val != anchor_id and val not in neighbors:
+                neighbors.append(val)
+    return neighbors
+
+
+def _lookup_index_candidates(
+    core: Any,
+    *,
+    line_refs: Sequence[tuple[str, int]],
+    tokens: Sequence[str],
+) -> list[Mapping[str, Any]]:
+    find_fn = getattr(core, "find", None)
+    if not callable(find_fn):
+        return []
+    candidates: list[Mapping[str, Any]] = []
+    path_limit = _bounded_limit(core, _PATH_FIND_LIMIT)
+    token_limit = _bounded_limit(core, _TOKEN_FIND_LIMIT)
+    path_indexes = _select_lookup_indexes(core, _PATH_LOOKUP_INDEXES, fallback=_PATH_LOOKUP_INDEXES)
+    name_indexes = _select_lookup_indexes(core, _PATH_LOOKUP_INDEXES, fallback=_NAME_LOOKUP_INDEXES)
+
+    if path_indexes and path_limit >= 1:
+        seen_paths: set[str] = set()
+        for ref_path, _ref_line in line_refs:
+            if not ref_path or ref_path in seen_paths:
+                continue
+            seen_paths.add(ref_path)
+            try:
+                resp = find_fn(path=ref_path, indexes=path_indexes, limit=path_limit)
+            except (RetrievalIntegrityError, IntegrityError):
+                raise
+            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError):
+                continue
+            if isinstance(resp, Mapping) and resp.get("status", "ok") == "ok":
+                for item in resp.get("results", ()):
+                    if isinstance(item, Mapping):
+                        candidates.append(item)
+
+    if name_indexes and token_limit >= 1:
+        queried_names: set[str] = set()
+        for token in tokens:
+            if _LINE_RE.fullmatch(token):
+                continue
+            variants = [token]
+            if "::" in token:
+                tail = token.rsplit("::", 1)[-1]
+                if len(tail) >= 3:
+                    variants.append(tail)
+            for name_query in variants:
+                if name_query in queried_names:
+                    continue
+                queried_names.add(name_query)
+                try:
+                    resp = find_fn(name=name_query, indexes=name_indexes, limit=token_limit)
+                except (RetrievalIntegrityError, IntegrityError):
+                    raise
+                except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError):
+                    continue
+                if isinstance(resp, Mapping) and resp.get("status", "ok") == "ok":
+                    for item in resp.get("results", ()):
+                        if isinstance(item, Mapping):
+                            candidates.append(item)
+    return candidates
 
 
 def fulfill_evidence_requests(
@@ -152,32 +345,64 @@ def fulfill_evidence_requests(
     *,
     unfulfilled_prior: int = 0,
     max_requests: int = DEFAULT_MAX_EVIDENCE_REQUESTS,
+    admitted_scope_entities: Sequence[str] | None = None,
+    enable_one_hop_expansion: bool = False,
 ) -> EvidenceFulfillmentOutcome:
-    """Deliver canonical pending-obligation evidence within package scope, not semantic satisfaction."""
+    """Deliver canonical pending-obligation evidence within package or admitted review scope."""
     if max_requests < 0:
         raise ValueError("max_requests must be non-negative")
-    allowed = frozenset(package_entities)
+    cross_file_enabled = admitted_scope_entities is not None or bool(enable_one_hop_expansion)
+    is_scanner_blind = bool(getattr(core, "scanner_blind", False))
+    allowed = frozenset(
+        str(e) for e in package_entities
+        if not (is_scanner_blind and str(e).startswith(_TOOL_OBSERVATION_PREFIX))
+    )
+    scope_boundary: frozenset[str] | None = (
+        frozenset(
+            str(e) for e in admitted_scope_entities
+            if not str(e).startswith(_TOOL_OBSERVATION_PREFIX)
+        )
+        if admitted_scope_entities is not None
+        else None
+    )
+    admissible_ceiling: frozenset[str] | None = (
+        allowed | scope_boundary if scope_boundary is not None else None
+    )
+
     admitted = list(pending_requests[:max_requests])
     overflow = max(0, len(pending_requests) - len(admitted))
 
     records_by_id: dict[str, Mapping[str, Any]] = {}
     responses_by_id: dict[str, Mapping[str, Any]] = {}
-    if admitted and allowed:
+
+    def _resolve_batch(eids: Sequence[str]) -> None:
+        unresolved = sorted({eid for eid in eids if eid not in responses_by_id})
+        if not unresolved:
+            return
         # Each identity keeps its own shard binding, truncation and gaps. No combined
         # envelope may be attributed to a citation from a different lookup.
-        identities = sorted(allowed)
         with retrieval_caller(job_id="job_inference_security_review", caller_kind="evidence_fulfillment"):
-            responses = core.resolve_identities(identities)
-        for eid in identities:
-            response = responses[eid]
+            responses = core.resolve_identities(unresolved)
+        for eid in unresolved:
+            response = responses.get(eid)
+            if not isinstance(response, Mapping):
+                continue
+            responses_by_id[eid] = response
             if response.get("status") != "ok":
                 continue
-            found = response["results"]
+            found = response.get("results") or ()
             if found:
                 if found[0]["identity"] != eid:
                     raise IntegrityError("follow-up retrieval returned a different entity")
+                if is_scanner_blind and (
+                    eid.startswith(_TOOL_OBSERVATION_PREFIX)
+                    or str(found[0].get("kind", "")) == "tool_observation"
+                ):
+                    continue
                 records_by_id[eid] = found[0]
-                responses_by_id[eid] = response
+
+    if admitted and allowed:
+        _resolve_batch(sorted(allowed))
 
     fulfilled_items: list[dict[str, Any]] = []
     extra_entities: set[str] = set()
@@ -187,6 +412,7 @@ def fulfill_evidence_requests(
     for req in admitted:
         obligation_id = str(req["obligation_id"])
         question = str(req["question"])
+        requested_kind = str(req.get("requested_kind", ""))
         anchors = [str(a) for a in req.get("anchors", ()) if str(a) in allowed]
         line_refs, tokens = _extract_query_terms(question)
 
@@ -202,19 +428,123 @@ def fulfill_evidence_requests(
                 if len(citations) >= MAX_CITATIONS_PER_REQUEST:
                     break
 
-        if len(citations) < MAX_CITATIONS_PER_REQUEST and (line_refs or tokens):
-            scored: list[tuple[int, str, Mapping[str, Any]]] = []
-            for eid, rec in records_by_id.items():
-                if eid in seen_eids:
+        if not cross_file_enabled:
+            if len(citations) < MAX_CITATIONS_PER_REQUEST and (line_refs or tokens):
+                scored: list[tuple[int, str, Mapping[str, Any]]] = []
+                for eid, rec in records_by_id.items():
+                    if eid in seen_eids:
+                        continue
+                    match_score = _matches_record(rec, line_refs=line_refs, tokens=tokens)
+                    if match_score > 0:
+                        scored.append((match_score, eid, rec))
+                scored.sort(key=lambda item: (-item[0], item[1]))
+                for _score, eid, rec in scored[: MAX_CITATIONS_PER_REQUEST - len(citations)]:
+                    seen_eids.add(eid)
+                    extra_entities.add(eid)
+                    citations.append(_citation_from_record(rec, responses_by_id[eid]))
+        elif len(citations) < MAX_CITATIONS_PER_REQUEST:
+            scoped_anchors = [
+                str(a) for a in req.get("anchors", ())
+                if scope_boundary is not None
+                and str(a) in scope_boundary
+                and str(a) not in allowed
+                and str(a) not in seen_eids
+                and not str(a).startswith(_TOOL_OBSERVATION_PREFIX)
+            ]
+            one_hop_ids: list[str] = []
+            if anchors and callable(getattr(core, "trace", None)):
+                trace_limit = _bounded_limit(core, _ONE_HOP_TRACE_LIMIT)
+                with retrieval_caller(job_id="job_inference_security_review", caller_kind="evidence_fulfillment"):
+                    for anchor_id in anchors:
+                        for nid in _trace_neighbor_ids(core, anchor_id, limit=trace_limit):
+                            if (
+                                nid in seen_eids
+                                or nid.startswith(_TOOL_OBSERVATION_PREFIX)
+                                or (admissible_ceiling is not None and nid not in admissible_ceiling)
+                                or nid in one_hop_ids
+                            ):
+                                continue
+                            one_hop_ids.append(nid)
+
+            one_hop_set = frozenset(one_hop_ids)
+            preliminary_find_ids: list[str] = []
+            if (line_refs or tokens) and callable(getattr(core, "find", None)):
+                with retrieval_caller(job_id="job_inference_security_review", caller_kind="evidence_fulfillment"):
+                    raw_candidates = _lookup_index_candidates(core, line_refs=line_refs, tokens=tokens)
+                prelim_scored: list[tuple[int, str]] = []
+                seen_prelim: set[str] = set()
+                for cand in raw_candidates:
+                    cid = str(cand.get("identity", ""))
+                    if (
+                        not cid
+                        or cid in seen_eids
+                        or cid in seen_prelim
+                        or cid.startswith(_TOOL_OBSERVATION_PREFIX)
+                        or str(cand.get("kind", "")) == "tool_observation"
+                        or (admissible_ceiling is not None and cid not in admissible_ceiling)
+                    ):
+                        continue
+                    seen_prelim.add(cid)
+                    cscore = _score_cross_file_candidate(
+                        cand,
+                        line_refs=line_refs,
+                        tokens=tokens,
+                        requested_kind=requested_kind,
+                        is_one_hop=(cid in one_hop_set),
+                    )
+                    if cscore > 0:
+                        prelim_scored.append((cscore, cid))
+                prelim_scored.sort(key=lambda item: (-item[0], item[1]))
+                preliminary_find_ids = [cid for _s, cid in prelim_scored[:_MAX_PRELIMINARY_FIND_CANDIDATES]]
+
+            _resolve_batch([*scoped_anchors, *one_hop_ids, *preliminary_find_ids])
+
+            for scoped_anchor_id in scoped_anchors:
+                rec = records_by_id.get(scoped_anchor_id)
+                if (
+                    rec is None
+                    or scoped_anchor_id in seen_eids
+                    or scoped_anchor_id.startswith(_TOOL_OBSERVATION_PREFIX)
+                    or str(rec.get("kind", "")) == "tool_observation"
+                    or (admissible_ceiling is not None and scoped_anchor_id not in admissible_ceiling)
+                ):
                     continue
-                match_score = _matches_record(rec, line_refs=line_refs, tokens=tokens)
-                if match_score > 0:
-                    scored.append((match_score, eid, rec))
-            scored.sort(key=lambda item: (-item[0], item[1]))
-            for _score, eid, rec in scored[: MAX_CITATIONS_PER_REQUEST - len(citations)]:
-                seen_eids.add(eid)
-                extra_entities.add(eid)
-                citations.append(_citation_from_record(rec, responses_by_id[eid]))
+                seen_eids.add(scoped_anchor_id)
+                extra_entities.add(scoped_anchor_id)
+                citations.append(_citation_from_record(rec, responses_by_id[scoped_anchor_id]))
+                if len(citations) >= MAX_CITATIONS_PER_REQUEST:
+                    break
+
+            if len(citations) < MAX_CITATIONS_PER_REQUEST:
+                candidate_pool = (set(allowed) | one_hop_set | set(preliminary_find_ids)) - seen_eids
+                ranked: list[tuple[int, int, str, Mapping[str, Any]]] = []
+                for eid in candidate_pool:
+                    rec = records_by_id.get(eid)
+                    if rec is None:
+                        continue
+                    if eid not in allowed and (
+                        eid.startswith(_TOOL_OBSERVATION_PREFIX)
+                        or str(rec.get("kind", "")) == "tool_observation"
+                    ):
+                        continue
+                    if admissible_ceiling is not None and eid not in admissible_ceiling:
+                        continue
+                    cscore = _score_cross_file_candidate(
+                        rec,
+                        line_refs=line_refs,
+                        tokens=tokens,
+                        requested_kind=requested_kind,
+                        is_one_hop=(eid in one_hop_set),
+                    )
+                    if cscore > 0:
+                        ranked.append((cscore, 0 if eid in allowed else 1, eid, rec))
+                ranked.sort(key=lambda item: (-item[0], item[1], item[2]))
+                for _score, _in_pkg, eid, rec in ranked[: MAX_CITATIONS_PER_REQUEST - len(citations)]:
+                    if admissible_ceiling is not None and eid not in admissible_ceiling:
+                        raise IntegrityError("follow-up citation escaped admitted scope boundary")
+                    seen_eids.add(eid)
+                    extra_entities.add(eid)
+                    citations.append(_citation_from_record(rec, responses_by_id[eid]))
 
         if citations:
             fulfilled_count += 1
