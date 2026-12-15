@@ -13,10 +13,12 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import as_completed
 import contextlib
 from dataclasses import asdict, dataclass, field, replace
 import json
 from pathlib import Path
+import threading
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
@@ -103,7 +105,11 @@ from appsec_review.review.warrants import PredicateWarrant, WarrantScope
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.storage.shared import current as current_shared_owner, publish_named
+from appsec_review.storage.shared import (
+    PublicationThreadPoolExecutor,
+    current as current_shared_owner,
+    publish_named,
+)
 
 from .schemas import SchemaSet
 from .teams import has_binary_or_dissection_evidence
@@ -1094,6 +1100,44 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _VerifiedPropositionWork:
+    idx: int
+    prop: NeutralVerifierProposition
+    claim: Claim
+    area_paths: tuple[str, ...]
+    caller_ids: tuple[str, ...]
+    granted_entities: tuple[str, ...]
+    entity_meta: Mapping[str, Mapping[str, Any]]
+    relations: tuple[EvidenceRelation, ...]
+    rel_gaps: tuple[Gap, ...]
+    claim_warrants: Mapping[str, PredicateWarrant]
+    verifier_worker_gap: Gap | None
+    request_check_ref: dict[str, str] | None
+    independent: bool
+    ind_gaps: tuple[Gap, ...]
+    outcome: CellOutcome
+    cid: str
+    v_model_distinct: bool
+    v_provider_distinct: bool
+
+
+def _verifier_workers(settings: Any) -> int:
+    roles = getattr(settings, "roles", None)
+    if isinstance(roles, Mapping):
+        role_cfg = roles.get(Role.INDEPENDENT_VERIFIER)
+        if role_cfg is None:
+            role_cfg = roles.get(Role.INDEPENDENT_VERIFIER.value)
+        workers = getattr(role_cfg, "workers", None)
+        if type(workers) is int and workers >= 1:
+            return workers
+    verifier_cfg = getattr(settings, "verifier", None)
+    workers = getattr(verifier_cfg, "workers", None)
+    if type(workers) is int and workers >= 1:
+        return workers
+    return 4
+
+
 def _publish_request_check(run_root: Path, sidecar: Path, document: Mapping[str, Any]) -> dict[str, str]:
     owner = current_shared_owner()
     if owner is not None:
@@ -1236,22 +1280,82 @@ def verify_independent_club_propositions(
     binary_present = bool(board_doc.get("binary_evidence_present", False)) or has_binary_or_dissection_evidence(blind_raw_core)
     warrants_enabled = bool(getattr(getattr(settings, "warrant_policy", None), "enabled", False))
 
-    pinned_bundles: set[str] = set()
-    seen_club_claim_ids: set[str] = set()
-    promoted_claim_ids: set[str] = set()
-    proposition_records: list[dict[str, Any]] = []
-    promoted_items: list[dict[str, Any]] = []
-    promoted_poc_entries: list[dict[str, Any]] = []
-    bridge_gaps: list[str] = []
-    state_counts: Counter[str] = Counter()
-    independent_count = 0
-    disputed_verified_count = 0
+    admitted_indexes = tuple(
+        idx for idx in DISSECTION_INDEXES
+        if idx in blind_raw_core.indexes and idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+    )
+    verifier_workers = _verifier_workers(settings)
+    blind_raw_core.warm_shard_digests(max_workers=max(1, min(4, verifier_workers)))
 
+    bundle_lock = threading.Lock()
+    pinned_bundles: set[str] = set()
+    bundle_cache: dict[tuple[str, tuple[str, ...], int, int, int], tuple[str, str]] = {}
+
+    def _get_or_pin_bundle(
+        stack: str,
+        granted_tools: tuple[str, ...],
+        max_queries: int,
+        max_turns: int,
+        page_size: int,
+    ) -> tuple[str, str]:
+        cache_key = (stack, granted_tools, max_queries, max_turns, page_size)
+        with bundle_lock:
+            cached = bundle_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            receipt = {
+                "granted_tools": list(granted_tools),
+                "max_queries": max_queries,
+                "max_turns": max_turns,
+                "page_size": page_size,
+            }
+            bundle = compose_bundle(
+                repo_root,
+                role=Role.INDEPENDENT_VERIFIER.value,
+                persona="generalist",
+                stack=stack,
+                task=VERIFIER_TASK,
+                task_input={"lane": Lane.HUNT.value},
+                capability=receipt,
+                vocabulary=vocabulary,
+                crosswalk=crosswalk,
+                job="inference-security-review",
+                binary_evidence=binary_present,
+            )
+            bundle_sha = str(bundle["sha256"])
+            if bundle_sha not in pinned_bundles:
+                pin_bundle(run_root, bundle)
+                pinned_bundles.add(bundle_sha)
+            prompt_text = render_prompt(bundle)
+            bundle_cache[cache_key] = (bundle_sha, prompt_text)
+            return bundle_sha, prompt_text
+
+    # Pre-pin all guidance bundles on the main thread before concurrent verifier execution.
+    default_granted_tools = tuple(sorted(name for name in verifier_tools if name != EXPAND_TOOL))
+    default_page_size = int(min(100, settings.packages.max_page_size))
     for prop in propositions:
+        pre_area_entry = area_by_id.get(prop.area_id, {})
+        pre_area_paths = tuple(str(p) for p in pre_area_entry.get("source_paths", ()))
+        _get_or_pin_bundle(
+            _infer_stack_profile(pre_area_paths),
+            default_granted_tools,
+            int(verifier_profile.max_queries),
+            int(verifier_profile.max_turns),
+            default_page_size,
+        )
+
+    entity_meta_cache: dict[str, dict[str, Any]] = {}
+    entity_meta_lock = threading.RLock()
+    cell_locks_guard = threading.Lock()
+    cell_locks: dict[str, threading.Lock] = {}
+
+    def _cell_lock(cell_id: str) -> threading.Lock:
+        with cell_locks_guard:
+            return cell_locks.setdefault(cell_id, threading.Lock())
+
+    def _verify_one(idx: int, prop: NeutralVerifierProposition) -> _VerifiedPropositionWork:
         clean_view = prop.verifier_view()
         _assert_clean_verifier_view(clean_view)
-        if prop.disputed_by_embedded_blue:
-            disputed_verified_count += 1
 
         area_entry = area_by_id.get(prop.area_id, {})
         area_paths = tuple(str(p) for p in area_entry.get("source_paths", ()))
@@ -1267,7 +1371,12 @@ def verify_independent_club_propositions(
             *area_entities,
             *caller_ids,
         }))
-        v_meta = lookup_sast_blind_entity_meta(blind_raw_core, granted_entities)
+        v_meta = lookup_sast_blind_entity_meta(
+            blind_raw_core,
+            granted_entities,
+            cache=entity_meta_cache,
+            lock=entity_meta_lock,
+        )
         slice_view, labelled_entities = _build_area_view(granted_entities, area_paths, entity_meta=v_meta)
         label_by_entity = {entry["entity_id"]: entry["label"] for entry in labelled_entities}
 
@@ -1306,10 +1415,6 @@ def verify_independent_club_propositions(
 
         pkg_id = f"independent_club:{prop.proposition_id}"
         pkg_sha = sha256_hex(clean_view)
-        admitted_indexes = tuple(
-            idx for idx in DISSECTION_INDEXES
-            if idx in blind_raw_core.indexes and idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
-        )
         capability = CellCapability.issue(
             run_id=unit.job.run_id,
             manifest_sha256=scope.manifest_sha256,
@@ -1332,30 +1437,13 @@ def verify_independent_club_propositions(
         )
 
         stack = _infer_stack_profile(area_paths)
-        receipt = {
-            "granted_tools": sorted(name for name in capability.tools if name != EXPAND_TOOL),
-            "max_queries": capability.max_queries,
-            "max_turns": capability.max_turns,
-            "page_size": capability.page_size,
-        }
-        bundle = compose_bundle(
-            repo_root,
-            role=Role.INDEPENDENT_VERIFIER.value,
-            persona="generalist",
-            stack=stack,
-            task=VERIFIER_TASK,
-            task_input={"lane": Lane.HUNT.value},
-            capability=receipt,
-            vocabulary=vocabulary,
-            crosswalk=crosswalk,
-            job="inference-security-review",
-            binary_evidence=binary_present,
+        bundle_sha, prompt_text = _get_or_pin_bundle(
+            stack,
+            tuple(sorted(name for name in capability.tools if name != EXPAND_TOOL)),
+            capability.max_queries,
+            capability.max_turns,
+            capability.page_size,
         )
-        bundle_sha = str(bundle["sha256"])
-        if bundle_sha not in pinned_bundles:
-            pin_bundle(run_root, bundle)
-            pinned_bundles.add(bundle_sha)
-        prompt_text = render_prompt(bundle)
 
         claim = Claim(
             claim_id=prop.claim_id,
@@ -1415,142 +1503,217 @@ def verify_independent_club_propositions(
             return infer(req, timeout_seconds=timeout_seconds)
 
         retry = settings.retry
-        outcome: CellOutcome = run_cell(
-            spec,
-            infer=_capturing_infer,
-            core=verifier_core,
-            capability=capability,
-            receipts_root=cells_dir,
-            validate_final=lambda final, expected_cid=claim.claim_id: (
-                schemas.errors("verifier-result", final)
-                + (["result names a different claim"] if final.get("claim_id") != expected_cid else [])
-            ),
-            max_attempts=retry.max_attempts,
-            retry_on_timeout=retry.retry_on_timeout,
-            retry_on_provider_error=retry.retry_on_provider_error,
-            retry_on_invalid_output=retry.retry_on_invalid_output,
-            backoff_seconds=retry.backoff_seconds,
-            execution_context=CallContext(
-                run_root,
-                unit.job.run_id,
-                "job_inference_security_review",
-                unit.job.attempt_id,
-                "publication",
-                "publish_handoff",
-                package_id=pkg_id,
-            ),
-        )
-
-        origin_actors = [
-            ActorRecord(
-                actor_id=str(rec["actor_id"]),
-                provider=str(rec["provider"]),
-                model=str(rec["model"]),
-                conversation_id=str(rec["conversation_id"]),
-                prior_response_sha256=rec.get("prior_response_sha256"),
-                cache_key=rec.get("cache_key"),
-            )
-            for rec in prop.origin_actor_records
-        ]
-        verifier_actor = ActorRecord(
-            actor_id=make_id("actor", 1, {"cell_id": cid}),
-            provider=verifier_profile.provider,
-            model=verifier_profile.model,
-            conversation_id=cid,
-        )
-        v_model_distinct = model_distinct(verifier_actor, origin_actors)
-        v_provider_distinct = provider_distinct(verifier_actor, origin_actors)
-
-        relations: list[EvidenceRelation] = []
-        rel_gaps: list[Gap] = []
-        claim_warrants: dict[str, PredicateWarrant] = {}
-        verifier_worker_gap: Gap | None = None
-        request_check_ref: dict[str, str] | None = None
-        independent = False
-        ind_gaps: list[Gap] = []
-
-        if outcome.record.status is CellStatus.SUCCEEDED and outcome.result is not None:
-            seen_ids: set[str] = set(granted_entities)
-            if outcome.receipt_paths:
-                with contextlib.suppress(OSError, ValueError):
-                    rec_json = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))
-                    seen_ids.update(str(s) for s in rec_json.get("seen_identities", ()))
-            receipt_sha = outcome.record.receipt_sha256
-            w_scope = WarrantScope(target_snapshot=scope.target_snapshot) if warrants_enabled else None
-
-            for rel_item in outcome.result.get("proposed_relations", ()):
-                r_kind = RelationKind(str(rel_item["kind"]))
-                r_pred = Predicate(str(rel_item["predicate"]))
-                entity_id = str(rel_item["entity_id"])
-                if warrants_enabled:
-                    w_res = resolve_warranted_relation(
-                        blind_raw_core,
-                        claim=claim,
-                        predicate=r_pred,
-                        kind=r_kind,
-                        entity_id=entity_id,
-                        producing_cell_id=cid,
-                        retrieval_receipt_sha256=receipt_sha if entity_id in seen_ids else None,
-                        role=Role.INDEPENDENT_VERIFIER.value,
-                        scope=w_scope,
-                    )
-                    if isinstance(w_res, Gap):
-                        rel_gaps.append(w_res)
-                    else:
-                        rel_obj, warrant_obj = w_res
-                        relations.append(rel_obj)
-                        claim_warrants[rel_obj.relation_id] = warrant_obj
-                else:
-                    resolved = resolve_relation(
-                        blind_raw_core,
-                        claim_id=claim.claim_id,
-                        predicate=r_pred,
-                        kind=r_kind,
-                        entity_id=entity_id,
-                        producing_cell_id=cid,
-                        retrieval_receipt_sha256=receipt_sha if entity_id in seen_ids else None,
-                        role=Role.INDEPENDENT_VERIFIER.value,
-                    )
-                    if isinstance(resolved, Gap):
-                        rel_gaps.append(resolved)
-                    else:
-                        relations.append(_qualify_sast_blind_verifier_relation(resolved, claim, r_kind))
-
-            all_markers = sorted({*prop.forbidden_markers, *(act.actor_id for act in origin_actors)})
-            markers_sha = sha256_hex(all_markers)
-            request_bytes = b"\n".join(captured_requests) if captured_requests else None
-            if request_bytes is not None:
-                sidecar = cells_dir / cid / f"independence-attempt-{outcome.record.attempts}.json"
-                contains_marker = any(m.encode("utf-8") in request_bytes for m in all_markers if m)
-                request_check_ref = _publish_request_check(
+        with _cell_lock(cid):
+            outcome: CellOutcome = run_cell(
+                spec,
+                infer=_capturing_infer,
+                core=verifier_core,
+                capability=capability,
+                receipts_root=cells_dir,
+                validate_final=lambda final, expected_cid=claim.claim_id: (
+                    schemas.errors("verifier-result", final)
+                    + (["result names a different claim"] if final.get("claim_id") != expected_cid else [])
+                ),
+                max_attempts=retry.max_attempts,
+                retry_on_timeout=retry.retry_on_timeout,
+                retry_on_provider_error=retry.retry_on_provider_error,
+                retry_on_invalid_output=retry.retry_on_invalid_output,
+                backoff_seconds=retry.backoff_seconds,
+                execution_context=CallContext(
                     run_root,
-                    sidecar,
-                    {
-                        "schema": "appsec-review/verifier-request-check/1",
-                        "cell_id": cid,
-                        "attempt": outcome.record.attempts,
-                        "markers_sha256": markers_sha,
-                        "request_sha256s": [sha256_hex(b.decode("utf-8")) for b in captured_requests],
-                        "contains_forbidden_marker": contains_marker,
-                    },
-                )
-
-            independent, ind_gaps = verify_independence(
-                verifier_actor,
-                origin_actors,
-                request_bytes,
-                prop.forbidden_markers,
-                relations,
-                prop.required_predicates,
-                {receipt_sha} if receipt_sha else set(),
-                claim_id=claim.claim_id,
-                require_distinct_provider=False,
+                    unit.job.run_id,
+                    "job_inference_security_review",
+                    unit.job.attempt_id,
+                    "publication",
+                    "publish_handoff",
+                    package_id=pkg_id,
+                ),
             )
-            if independent:
-                independent_count += 1
-        else:
-            non_auth = [g for g in outcome.gaps if g.gap_class is not GapClass.AUTHORITY_ERROR]
-            verifier_worker_gap = non_auth[0] if non_auth else (outcome.gaps[0] if outcome.gaps else None)
+
+            origin_actors = [
+                ActorRecord(
+                    actor_id=str(rec["actor_id"]),
+                    provider=str(rec["provider"]),
+                    model=str(rec["model"]),
+                    conversation_id=str(rec["conversation_id"]),
+                    prior_response_sha256=rec.get("prior_response_sha256"),
+                    cache_key=rec.get("cache_key"),
+                )
+                for rec in prop.origin_actor_records
+            ]
+            verifier_actor = ActorRecord(
+                actor_id=make_id("actor", 1, {"cell_id": cid}),
+                provider=verifier_profile.provider,
+                model=verifier_profile.model,
+                conversation_id=cid,
+            )
+            v_model_distinct = model_distinct(verifier_actor, origin_actors)
+            v_provider_distinct = provider_distinct(verifier_actor, origin_actors)
+
+            relations: list[EvidenceRelation] = []
+            rel_gaps: list[Gap] = []
+            claim_warrants: dict[str, PredicateWarrant] = {}
+            verifier_worker_gap: Gap | None = None
+            request_check_ref: dict[str, str] | None = None
+            independent = False
+            ind_gaps: list[Gap] = []
+
+            if outcome.record.status is CellStatus.SUCCEEDED and outcome.result is not None:
+                seen_ids: set[str] = set(granted_entities)
+                if outcome.receipt_paths:
+                    with contextlib.suppress(OSError, ValueError):
+                        rec_json = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))
+                        seen_ids.update(str(s) for s in rec_json.get("seen_identities", ()))
+                receipt_sha = outcome.record.receipt_sha256
+                w_scope = WarrantScope(target_snapshot=scope.target_snapshot) if warrants_enabled else None
+
+                for rel_item in outcome.result.get("proposed_relations", ()):
+                    r_kind = RelationKind(str(rel_item["kind"]))
+                    r_pred = Predicate(str(rel_item["predicate"]))
+                    entity_id = str(rel_item["entity_id"])
+                    if warrants_enabled:
+                        w_res = resolve_warranted_relation(
+                            blind_raw_core,
+                            claim=claim,
+                            predicate=r_pred,
+                            kind=r_kind,
+                            entity_id=entity_id,
+                            producing_cell_id=cid,
+                            retrieval_receipt_sha256=receipt_sha if entity_id in seen_ids else None,
+                            role=Role.INDEPENDENT_VERIFIER.value,
+                            scope=w_scope,
+                        )
+                        if isinstance(w_res, Gap):
+                            rel_gaps.append(w_res)
+                        else:
+                            rel_obj, warrant_obj = w_res
+                            relations.append(rel_obj)
+                            claim_warrants[rel_obj.relation_id] = warrant_obj
+                    else:
+                        resolved = resolve_relation(
+                            blind_raw_core,
+                            claim_id=claim.claim_id,
+                            predicate=r_pred,
+                            kind=r_kind,
+                            entity_id=entity_id,
+                            producing_cell_id=cid,
+                            retrieval_receipt_sha256=receipt_sha if entity_id in seen_ids else None,
+                            role=Role.INDEPENDENT_VERIFIER.value,
+                        )
+                        if isinstance(resolved, Gap):
+                            rel_gaps.append(resolved)
+                        else:
+                            relations.append(_qualify_sast_blind_verifier_relation(resolved, claim, r_kind))
+
+                all_markers = sorted({*prop.forbidden_markers, *(act.actor_id for act in origin_actors)})
+                markers_sha = sha256_hex(all_markers)
+                request_bytes = b"\n".join(captured_requests) if captured_requests else None
+                if request_bytes is not None:
+                    sidecar = cells_dir / cid / f"independence-attempt-{outcome.record.attempts}.json"
+                    contains_marker = any(m.encode("utf-8") in request_bytes for m in all_markers if m)
+                    request_check_ref = _publish_request_check(
+                        run_root,
+                        sidecar,
+                        {
+                            "schema": "appsec-review/verifier-request-check/1",
+                            "cell_id": cid,
+                            "attempt": outcome.record.attempts,
+                            "markers_sha256": markers_sha,
+                            "request_sha256s": [sha256_hex(b.decode("utf-8")) for b in captured_requests],
+                            "contains_forbidden_marker": contains_marker,
+                        },
+                    )
+
+                independent, ind_gaps = verify_independence(
+                    verifier_actor,
+                    origin_actors,
+                    request_bytes,
+                    prop.forbidden_markers,
+                    relations,
+                    prop.required_predicates,
+                    {receipt_sha} if receipt_sha else set(),
+                    claim_id=claim.claim_id,
+                    require_distinct_provider=False,
+                )
+            else:
+                non_auth = [g for g in outcome.gaps if g.gap_class is not GapClass.AUTHORITY_ERROR]
+                verifier_worker_gap = non_auth[0] if non_auth else (outcome.gaps[0] if outcome.gaps else None)
+
+        return _VerifiedPropositionWork(
+            idx=idx,
+            prop=prop,
+            claim=claim,
+            area_paths=area_paths,
+            caller_ids=caller_ids,
+            granted_entities=granted_entities,
+            entity_meta=v_meta,
+            relations=tuple(relations),
+            rel_gaps=tuple(rel_gaps),
+            claim_warrants=claim_warrants,
+            verifier_worker_gap=verifier_worker_gap,
+            request_check_ref=request_check_ref,
+            independent=independent,
+            ind_gaps=tuple(ind_gaps),
+            outcome=outcome,
+            cid=cid,
+            v_model_distinct=v_model_distinct,
+            v_provider_distinct=v_provider_distinct,
+        )
+
+    verified_work: list[_VerifiedPropositionWork] = []
+    if propositions:
+        worker_count = max(1, min(len(propositions), verifier_workers))
+        try:
+            with PublicationThreadPoolExecutor(
+                max_workers=worker_count,
+                thread_name_prefix="club-verifier",
+            ) as pool:
+                futures = [
+                    pool.submit(_verify_one, idx, prop)
+                    for idx, prop in enumerate(propositions)
+                ]
+                for done in as_completed(futures):
+                    if done.exception() is not None:
+                        for pending in futures:
+                            pending.cancel()
+                        done.result()
+                verified_work = [future.result() for future in futures]
+        except BaseException:
+            blind_raw_core.close()
+            raise
+
+    seen_club_claim_ids: set[str] = set()
+    promoted_claim_ids: set[str] = set()
+    proposition_records: list[dict[str, Any]] = []
+    promoted_items: list[dict[str, Any]] = []
+    promoted_poc_entries: list[dict[str, Any]] = []
+    bridge_gaps: list[str] = []
+    state_counts: Counter[str] = Counter()
+    independent_count = 0
+    disputed_verified_count = 0
+
+    for work in verified_work:
+        prop = work.prop
+        claim = work.claim
+        area_paths = work.area_paths
+        caller_ids = work.caller_ids
+        granted_entities = work.granted_entities
+        v_meta = work.entity_meta
+        relations = list(work.relations)
+        rel_gaps = list(work.rel_gaps)
+        claim_warrants = work.claim_warrants
+        verifier_worker_gap = work.verifier_worker_gap
+        request_check_ref = work.request_check_ref
+        independent = work.independent
+        ind_gaps = list(work.ind_gaps)
+        outcome = work.outcome
+        cid = work.cid
+        v_model_distinct = work.v_model_distinct
+        v_provider_distinct = work.v_provider_distinct
+        if prop.disputed_by_embedded_blue:
+            disputed_verified_count += 1
+        if independent:
+            independent_count += 1
 
         scope_entities = set(granted_entities) | all_board_entities
         adj = adjudicate(
@@ -1702,6 +1865,8 @@ def verify_independent_club_propositions(
             "gap_ids": list(adj.gap_ids),
             "gaps": prop_gaps,
         })
+
+    blind_raw_core.close()
 
     if club_summary.get("gap_ids"):
         bridge_gaps.append(

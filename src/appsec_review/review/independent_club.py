@@ -498,6 +498,7 @@ class ClubCohortAccounting:
 BROAD_UMBRELLA_CWE_IDS: frozenset[str] = frozenset({
     "CWE-20",
     "CWE-74",
+    "CWE-119",
     "CWE-284",
     "CWE-362",
     "CWE-664",
@@ -525,6 +526,39 @@ _OOB_WRITE_RE = re.compile(
     r"\b(?:out[- ]of[- ]bounds\s+write|oob\s+write|buffer\s+(?:overflow|overrun|copy|write)"
     r"|(?:heap|stack)[ -](?:buffer[ -])?overflow|underwrite|writes?\s+(?:past|beyond|outside)"
     r"|memcpy|memmove|strcpy|strcat|sprintf|vsprintf|gets|overflow\w*)\b"
+)
+_OOB_READ_ONLY_RE = re.compile(
+    r"\b(?:out[- ]of[- ]bounds\s+read|oob\s+read|(?:buffer|heap|stack)[ -]over[- ]?read"
+    r"|reads?\s+(?:past|beyond|outside))\b"
+)
+_WRITE_MUTATE_RE = re.compile(
+    r"\b(?:writes?|writing|written|overwrite\w*|underwrite\w*|memcpy|memmove|memset"
+    r"|strcpy|strncpy|strcat|strncat|sprintf|vsprintf|snprintf|gets|corrupt\w*|store[ds]?|mutat\w*)\b"
+)
+_UAF_DIRECT_RE = re.compile(
+    r"\b(?:use[- ]after[- ]free|dangling\s+(?:pointer|ptr|reference|ref|view|iterator|span|handle)s?"
+    r"|(?:unrefreshed|invalidated|stale)\s+(?:\w+\s+){0,2}(?:pointer|ptr|reference|ref|view|iterator)s?)\b"
+)
+_PTR_ACROSS_REALLOC_OR_FREE_RE = re.compile(
+    r"\b(?:pointer|ptr|reference|view|iterator)s?\b.{0,80}\b(?:across|after)\s+(?:\w+\s+){0,2}"
+    r"(?:realloc\w*|resize\w*|resizing|free|freed|freeing|dealloc\w*|release[ds]?)\b"
+    r"|\b(?:realloc\w*|resize\w*|free|freed|dealloc\w*)\b.{0,80}\b(?:invalidat\w*|stale|unrefreshed|dangling)\b"
+)
+_SUBTRACTION_UNDERFLOW_RE = re.compile(
+    r"\bunderflow\w*\b"
+    r"|\bsubtract\w*\b.{0,80}\b(?:len(?:gth)?|size|size_t|unsigned|uint\d*_t|count|bytes?|offset|padding"
+    r"|trailer|header|remaining|payload|bounds?|capacity)\b"
+    r"|\b(?:len(?:gth)?|size|size_t|unsigned|uint\d*_t|count|bytes?|offset|padding|trailer|header|remaining"
+    r"|payload)\b.{0,60}\bsubtract\w*\b"
+)
+_CRLF_HEADER_INJECTION_RE = re.compile(
+    r"\bcrlf\b"
+    r"|\\[rn]"
+    r"|\b(?:carriage[- ]return|line[- ]feed)\b"
+    r"|\b(?:http|response|request|header)\s+splitting\b"
+    r"|\b(?:wire|http|request|response|mime|smtp)\s+headers?\b"
+    r"|\bheaders?\b.{0,60}\b(?:newline|line[- ]break)s?\b"
+    r"|\b(?:newline|line[- ]break)\s+injection\b"
 )
 _ARG_OPTION_MARKER_RE = re.compile(
     r"\bleading\s+(?:['\"`]?[-=]['\"`]?|(?:hyphen|dash)\b)"
@@ -639,12 +673,18 @@ def refine_club_proposition_cwe(
 
     text = " ".join(str(neutral_predicate or "").lower().split())
 
-    if sec_pred is SecurityPredicate.USE_AFTER_FREE and norm_cwe in {"CWE-664", "CWE-20", "CWE-691"}:
+    if sec_pred is SecurityPredicate.USE_AFTER_FREE and norm_cwe in {"CWE-119", "CWE-664", "CWE-20", "CWE-691"}:
         chosen = _pick("CWE-415", "CWE-416") if _DOUBLE_FREE_RE.search(text) else _pick("CWE-416")
         if chosen is not None:
             return chosen, sec_pred
 
-    if sec_pred is SecurityPredicate.RESOURCE_EXHAUSTION and norm_cwe in {"CWE-664", "CWE-20", "CWE-691", "CWE-682"}:
+    if sec_pred is SecurityPredicate.RESOURCE_EXHAUSTION and norm_cwe in {
+        "CWE-119",
+        "CWE-664",
+        "CWE-20",
+        "CWE-691",
+        "CWE-682",
+    }:
         if _INFINITE_LOOP_RE.search(text) and not _ALLOC_RESOURCE_RE.search(text):
             chosen = _pick("CWE-835", "CWE-400", "CWE-770")
         else:
@@ -652,25 +692,56 @@ def refine_club_proposition_cwe(
         if chosen is not None:
             return chosen, sec_pred
 
-    if sec_pred is SecurityPredicate.MEMORY_CORRUPTION and norm_cwe in {"CWE-20", "CWE-664", "CWE-682", "CWE-707"}:
-        if _TYPE_CONFUSION_RE.search(text):
-            chosen = _pick("CWE-843")
-            if chosen is not None:
-                return chosen, sec_pred
-        if _SIGNED_NEG_RE.search(text) and _UNSIGNED_COPY_RE.search(text):
-            chosen = _pick("CWE-195", "CWE-787")
-            if chosen is not None:
-                return chosen, sec_pred
-        if _FORMAT_STRING_RE.search(text):
-            chosen = _pick("CWE-134")
-            if chosen is not None:
-                return chosen, sec_pred
-        if _OOB_WRITE_RE.search(text):
-            chosen = _pick("CWE-787", "CWE-120")
-            if chosen is not None:
-                return chosen, sec_pred
+    if sec_pred is SecurityPredicate.MEMORY_CORRUPTION and norm_cwe in {
+        "CWE-119",
+        "CWE-20",
+        "CWE-664",
+        "CWE-682",
+        "CWE-691",
+        "CWE-707",
+    }:
+        if norm_cwe in {"CWE-119", "CWE-664", "CWE-20", "CWE-691"}:
+            if _DOUBLE_FREE_RE.search(text):
+                chosen = _pick("CWE-415", "CWE-416")
+                if chosen is not None:
+                    return chosen, SecurityPredicate.USE_AFTER_FREE
+            if _UAF_DIRECT_RE.search(text) or _PTR_ACROSS_REALLOC_OR_FREE_RE.search(text):
+                chosen = _pick("CWE-416")
+                if chosen is not None:
+                    return chosen, SecurityPredicate.USE_AFTER_FREE
+        if norm_cwe in {"CWE-119", "CWE-20", "CWE-664", "CWE-682", "CWE-707"}:
+            if _TYPE_CONFUSION_RE.search(text):
+                chosen = _pick("CWE-843")
+                if chosen is not None:
+                    return chosen, sec_pred
+            if _SIGNED_NEG_RE.search(text) and _UNSIGNED_COPY_RE.search(text):
+                chosen = _pick("CWE-195", "CWE-787")
+                if chosen is not None:
+                    return chosen, sec_pred
+            if _SUBTRACTION_UNDERFLOW_RE.search(text):
+                chosen = _pick("CWE-191", "CWE-787")
+                if chosen is not None:
+                    return chosen, sec_pred
+            if _FORMAT_STRING_RE.search(text):
+                chosen = _pick("CWE-134")
+                if chosen is not None:
+                    return chosen, sec_pred
+            if _OOB_READ_ONLY_RE.search(text) and not _WRITE_MUTATE_RE.search(text):
+                chosen = _pick("CWE-125")
+                if chosen is not None:
+                    return chosen, SecurityPredicate.OUT_OF_BOUNDS_READ
+            if _OOB_WRITE_RE.search(text) or norm_cwe == "CWE-119":
+                chosen = _pick("CWE-787", "CWE-120")
+                if chosen is not None:
+                    return chosen, sec_pred
 
-    if sec_pred is SecurityPredicate.OUT_OF_BOUNDS_READ and norm_cwe in {"CWE-20", "CWE-664", "CWE-682", "CWE-707"}:
+    if sec_pred is SecurityPredicate.OUT_OF_BOUNDS_READ and norm_cwe in {
+        "CWE-119",
+        "CWE-20",
+        "CWE-664",
+        "CWE-682",
+        "CWE-707",
+    }:
         chosen = _pick("CWE-125")
         if chosen is not None:
             return chosen, sec_pred
@@ -693,6 +764,12 @@ def refine_club_proposition_cwe(
             chosen = _pick("CWE-78", "CWE-88")
             if chosen is not None:
                 return chosen, SecurityPredicate.COMMAND_INJECTION
+
+    if norm_cwe in {"CWE-20", "CWE-74", "CWE-707"} and sec_pred is SecurityPredicate.INJECTION:
+        if _CRLF_HEADER_INJECTION_RE.search(text):
+            chosen = _pick("CWE-93", "CWE-113")
+            if chosen is not None:
+                return chosen, sec_pred
 
     if norm_cwe in {"CWE-362", "CWE-691"} and (
         sec_pred is SecurityPredicate.RACE_CONDITION or norm_cwe == "CWE-362"
@@ -728,11 +805,11 @@ def refine_club_proposition_cwe(
         if chosen is not None:
             return chosen, sec_pred
 
-    if norm_cwe in {"CWE-682", "CWE-20"} and sec_pred is SecurityPredicate.INTEGER_ERROR:
+    if norm_cwe in {"CWE-682", "CWE-20", "CWE-119"} and sec_pred is SecurityPredicate.INTEGER_ERROR:
         if _SIGNED_NEG_RE.search(text) and _UNSIGNED_COPY_RE.search(text):
             chosen = _pick("CWE-195", "CWE-681")
-        elif re.search(r"\bunderflow\w*\b", text):
-            chosen = _pick("CWE-191", "CWE-190")
+        elif _SUBTRACTION_UNDERFLOW_RE.search(text):
+            chosen = _pick("CWE-191", "CWE-787", "CWE-190")
         elif re.search(r"\b(?:divide|division|modulo)[- ]by[- ]zero\b", text):
             chosen = _pick("CWE-369")
         elif re.search(r"\b(?:overflow\w*|wrap\w*)\b", text):
