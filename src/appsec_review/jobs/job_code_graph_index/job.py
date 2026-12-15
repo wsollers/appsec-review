@@ -124,7 +124,10 @@ _ENVELOPE_SELECTION = IndexSelection(producer_indexes=())
 _CONSUMED_JOBS = frozenset(_UPSTREAM_JOBS)
 
 
-def _consumed_scope_shards(scopes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _consumed_scope_shards(
+    scopes: Iterable[Mapping[str, Any]],
+    extra: Sequence[Mapping[str, Any]] = (),
+) -> list[dict[str, Any]]:
     by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     for scope in scopes:
         inputs = scope["inputs"]
@@ -139,6 +142,11 @@ def _consumed_scope_shards(scopes: Iterable[Mapping[str, Any]]) -> list[dict[str
                 key = (ref["name"], ref["shard_id"], ref["sha256"])
                 if key not in by_key:
                     by_key[key] = dict(shard)
+    for shard in extra:
+        ref = s.shard_ref(shard)
+        key = (ref["name"], ref["shard_id"], ref["sha256"])
+        if key not in by_key:
+            by_key[key] = dict(shard)
     return [by_key[key] for key in sorted(by_key)]
 
 
@@ -299,6 +307,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             restored = s.restored_secondary(run_root, shard_set.shards)
             secondary = s.assign_secondary(run_root, [*shard_set.shards, *restored], codeql["scopes"])
             analyzers = s.assign_analyzers([*shard_set.shards, *restored], codeql["scopes"])
+            assigned_obs, unclaimed_obs = s.assign_observations(shard_set, codeql["scopes"])
             priority = s.priority_shards(shard_set) or None
             dispositions = job_dispositions(unit.job.config.settings)
             values: list[dict[str, Any]] = []
@@ -311,7 +320,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 scope["inputs"] = {
                     "secondary": secondary.get(scope["scope_id"], {producer.value: [] for producer in s.SECONDARY_PRODUCERS}),
                     "analyzers": analyzers.get(scope["scope_id"], {}),
-                    "observations": s.observation_shards(shard_set, scope), "priority": priority}
+                    "observations": assigned_obs.get(scope["scope_id"], []), "priority": priority}
                 scope["identity"] = s.scope_identity(
                     scope, snapshot=unit.job.source_fingerprint, catalog_release=current.release_id, columns_release=columns,
                     settings=settings, tool_version=tool_version, implementation=implementation)
@@ -320,7 +329,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 if not reusable:
                     unit.job.events.write("CHECKPOINT_MISSED", scope_id=scope["scope_id"], reason=reason)
                 values.append(scope)
-            consumed_shards = _consumed_scope_shards(values)
+            consumed_shards = _consumed_scope_shards(values, unclaimed_obs)
             endpoint_candidates = sorted(
                 [
                     item
@@ -335,9 +344,10 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 "accepted_manifest": {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha},
                 "catalog": {"release_id": current.release_id, "version": current.version, "revision": current.revision},
                 "columns_release": columns, "settings": asdict(settings), "tool_version": tool_version,
-                "implementation": implementation, "restored_secondary": restored, "scopes": values}
+                "implementation": implementation, "restored_secondary": restored,
+                "unclaimed_observations": unclaimed_obs, "scopes": values}
             summary = unit.job.output_file(CODE_GRAPH_SUMMARY, "code-graph-inputs.json")
-            atomic_json(summary, {**document, "scopes": [
+            atomic_json(summary, {**{k: v for k, v in document.items() if k != "unclaimed_observations"}, "scopes": [
                 {key: scope[key] for key in ("scope_id", "language", "build_unit_id", "export_status", "identity")}
                 | {"reused": scope["reused"] is not None} for scope in values]})
             unit.job.events.write("CODE_GRAPH_INPUTS_LOADED", scope_count=len(values),
@@ -483,8 +493,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 facts, symbols, relations, coverage = s.decode_stage(
                     s.read_artifact(run_root, stages[scope["scope_id"]]))
                 sources = s.scope_sources(unit.job.target_root, scope["files"])
-                observation_set = ShardSet(run_root, scope["inputs"]["observations"])
-                observations = list(observation_set.entities(observation_set.shards, kinds=("tool_observation",)))
+                observations = s.load_scope_observations(
+                    run_root, scope=scope, scopes=loaded["scopes"]
+                )
                 priority = None
                 if scope["inputs"]["priority"] is not None:
                     priority_set = ShardSet(run_root, scope["inputs"]["priority"])
@@ -532,7 +543,10 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
 
         with validation_scope(run_root):
             results = _map(unit, one, list(loaded["scopes"]))
-        gaps = [gap for item in results for gap in item["gaps"]]
+            unclaimed_gaps = s.unclaimed_observation_gaps(
+                run_root, loaded["scopes"], loaded.get("unclaimed_observations", ())
+            )
+        gaps = [*(gap for item in results for gap in item["gaps"]), *unclaimed_gaps]
         return {"scopes": results, "scope_count": len(results),
                 "reused_count": sum(bool(item.get("checkpoint_reused")) for item in results), "gaps": gaps,
                 "terminal_status": _status(gaps, empty=not results)}
@@ -554,7 +568,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             upstream_indexes = [*upstream["indexes"], *restored]
             present = {(str(item["name"]), str(item.get("shard_id", "default")), str(item["sha256"]))
                        for item in upstream_indexes}
-            consumed_shards = _consumed_scope_shards(loaded["scopes"])
+            consumed_shards = _consumed_scope_shards(loaded["scopes"], loaded.get("unclaimed_observations", ()))
             consumed = {(shard["name"], shard["shard_id"], shard["sha256"])
                         for shard in map(s.shard_ref, consumed_shards)}
             missing = sorted(consumed - present)
