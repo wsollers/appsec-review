@@ -29,7 +29,7 @@ place of the turn cap, incremental filing, the coverage ledger) is the follow-on
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import re
@@ -40,7 +40,11 @@ from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
 )
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.inference.execution import Execution, RetryPolicy
+from appsec_review.inference.execution import (
+    Execution,
+    RetryPolicy,
+    step_down_gemini_reasoning_on_timeout,
+)
 from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import SecurityPredicate
@@ -280,11 +284,7 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
             continue
         if symbol.path not in first_party:
             continue
-        leads = (
-            0
-            if scanner_blind
-            else sum(count for (path, line), count in lead_lines.items() if path == symbol.path and line == symbol.line)
-        )
+        leads = 0 if scanner_blind else int(lead_lines.get((symbol.path, int(symbol.line)), 0))
         functions.append(FunctionFact(symbol.identity, symbol.name, symbol.path, int(symbol.line),
                                       by_function[symbol.identity]["sink_site"],
                                       by_function[symbol.identity]["entry_point"], leads))
@@ -397,12 +397,13 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
                          "excluded": item.excluded_leads, "other": item.other_leads}
                         for item in listed_files if item.admitted_leads + item.excluded_leads + item.other_leads),
                        key=lambda row: (-row["admitted"], -row["other"], -row["excluded"], row["file"])))
+    files_per_component = Counter(item.component_id for item in listed_files)
     document = {
         "schema": BRIEF_SCHEMA, "run_id": inputs.run_id, "manifest_sha256": inputs.manifest_sha256,
         "untrusted": UNTRUSTED_NOTICE,
         "budget": {"agents": agents, "max_areas": max_areas, "hunt_max_units": hunt_max_units},
         "components": [{"component_id": component, "root": root,
-                        "files": sum(1 for item in listed_files if item.component_id == component)}
+                        "files": files_per_component[component]}
                        for component, root in inputs.components],
         "stack": {"languages": dict(inputs.languages),
                   "build_units": [{"build_unit_id": unit, "languages": list(languages)}
@@ -551,6 +552,14 @@ def validate_plan(proposal: Any, brief: Brief, settings: HuntingSettings | None 
                 kept.append(label)
             members[key] = kept
         resolved.append({**area, **members})
+    functions_by_file: dict[str, list[str]] = defaultdict(list)
+    for fn_label, fn_fact in brief.functions.items():
+        functions_by_file[fn_fact.path].append(fn_label)
+    entries_by_file: dict[str, list[str]] = defaultdict(list)
+    for ep_label, ep_fact in brief.entry_points.items():
+        if ep_fact.path:
+            entries_by_file[ep_fact.path].append(ep_label)
+
     unassigned: list[dict[str, Any]] = []
     for item in proposal["unassigned"]:
         label = str(item["id"])
@@ -566,8 +575,28 @@ def validate_plan(proposal: Any, brief: Brief, settings: HuntingSettings | None 
             else:
                 errors.append(f"{label} is both assigned to {owner[label]} and listed as unassigned")
             continue
+        reason_text = _short(item["reason"], 300)
+        if label in brief.files:
+            file_path = brief.files[label].path
+            file_members = [*functions_by_file.get(file_path, ()), *entries_by_file.get(file_path, ())]
+            unowned_members = [member for member in file_members if member not in owner]
+            if file_members and not unowned_members:
+                assigned_area = owner[file_members[0]]
+                if salvage:
+                    notes.append(f"salvaged: {label} is both assigned to {assigned_area} and unassigned; kept assigned")
+                else:
+                    errors.append(f"{label} is both assigned to {assigned_area} and listed as unassigned")
+                continue
+            owner[label] = "unassigned"
+            if unowned_members:
+                for member in unowned_members:
+                    owner[member] = "unassigned"
+                    unassigned.append({"id": member, "reason": reason_text})
+            else:
+                unassigned.append({"id": label, "reason": reason_text})
+            continue
         owner[label] = "unassigned"
-        unassigned.append({"id": label, "reason": _short(item["reason"], 300)})
+        unassigned.append({"id": label, "reason": reason_text})
     missing = [label for label in (*brief.functions, *brief.entry_points) if label not in owner]
     if missing:
         if salvage:
@@ -707,9 +736,66 @@ def _summary(plan: ValidatedPlan | None) -> dict[str, Any]:
             "entry_points_assigned": sum(len(area["entry_points"]) for area in plan.areas)}
 
 
+_GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+_MAX_PRIOR_CHARS = 8000
+
+
+def _step_down_planner_request(request: Any, attempt: int, last_error: BaseException | None) -> Any:
+    """Step Gemini high/xhigh/max reasoning down to medium on retry after timeout or retryable ProviderError."""
+    stepped = step_down_gemini_reasoning_on_timeout(request, attempt, last_error)
+    if stepped is not request:
+        return stepped
+    if (
+        type(attempt) is not int
+        or attempt < 2
+        or last_error is None
+        or not (
+            isinstance(last_error, (TimeoutError, subprocess.TimeoutExpired))
+            or (isinstance(last_error, ProviderError) and last_error.retryable)
+        )
+    ):
+        return request
+    model = str(getattr(request, "model", "")).strip().lower()
+    reasoning = str(getattr(request, "reasoning", "")).strip().lower()
+    if model.startswith("gemini-") and reasoning in _GEMINI_HIGH_REASONING:
+        return replace(request, reasoning="medium")
+    return request
+
+
+def _compact_prior_proposal(proposal: Any) -> str:
+    """Serialize a failed proposal for repair without echoing unbounded ID lists into the prompt."""
+    raw = json.dumps(proposal, sort_keys=True, default=str)
+    if len(raw) <= _MAX_PRIOR_CHARS or not isinstance(proposal, Mapping):
+        return raw
+    compact = dict(proposal)
+    raw_unassigned = compact.get("unassigned")
+    if isinstance(raw_unassigned, list) and len(raw_unassigned) > 24:
+        compact["unassigned"] = raw_unassigned[:24]
+        compact["unassigned_truncated"] = len(raw_unassigned) - 24
+    raw = json.dumps(compact, sort_keys=True, default=str)
+    if len(raw) <= _MAX_PRIOR_CHARS:
+        return raw
+    raw_areas = compact.get("areas")
+    if isinstance(raw_areas, list):
+        slim_areas: list[Any] = []
+        for area in raw_areas:
+            if not isinstance(area, Mapping):
+                slim_areas.append(area)
+                continue
+            area_copy = dict(area)
+            for key in ("functions", "entry_points", "files"):
+                vals = area_copy.get(key)
+                if isinstance(vals, list) and len(vals) > 32:
+                    area_copy[key] = vals[:32] + [f"...+{len(vals) - 32}_more"]
+            slim_areas.append(area_copy)
+        compact["areas"] = slim_areas
+        raw = json.dumps(compact, sort_keys=True, default=str)
+    return raw[:_MAX_PRIOR_CHARS]
+
+
 def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer: Callable[..., Any],
                 guidance: PlannerGuidance, schemas: Any, cell_id: str = "hunt-planner") -> PlannerOutcome:
-    """One model turn, then at most one repair turn carrying the validation errors; salvage on the last turn.
+    """One model turn, then at most one repair or timeout/provider retry turn; salvage on the last turn.
 
     A model problem never fails the run: the outcome falls back to the rank selection with a named gap.
     Programming errors propagate.
@@ -721,21 +807,28 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     current, prior = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id), None
     errors: list[str] = []
     retry_reason: str | None = None
+    last_error: BaseException | None = None
     plan: ValidatedPlan | None = None
     gap: str | None = None if profile.enabled else f"{FALLBACK_GAP}:model_profile_disabled"
     turn = 0
     for turn in range(1, policy.attempts + 1) if profile.enabled else ():
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
+        req_reasoning = getattr(current, "reasoning", None)
+        if req_reasoning is not None and req_reasoning != getattr(profile, "reasoning", None):
+            attempt["reasoning"] = req_reasoning
         attempts.append(attempt)
         over_cap: ModelTokenCapExceeded | None = None
         result = None
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
                                     retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
+            last_error = None
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            last_error = exc
             attempt["error"] = type(exc).__name__
             category, candidate_gap = FailureCategory.TIMEOUT, f"{FALLBACK_GAP}:timeout"
         except ModelTokenCapExceeded as exc:
+            last_error = None
             over_cap, result = exc, exc.result
         except ExecutionLimit as exc:
             attempt["error"] = exc.code
@@ -748,12 +841,14 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
             gap = f"{FALLBACK_GAP}:{exc.code}"
             break
         except ProviderError as exc:
+            last_error = exc
             attempt["error"] = type(exc).__name__
             if not exc.retryable:
                 gap = f"{FALLBACK_GAP}:provider_error"
                 break
             category, candidate_gap = FailureCategory.PROVIDER, f"{FALLBACK_GAP}:provider_error"
-        except ModelOutputError:
+        except ModelOutputError as exc:
+            last_error = exc
             attempt["error"] = "ModelOutputError"
             errors, prior = [f"the reply was not one bounded {RESULT_SCHEMA} JSON object"], None
             attempt["errors"] = errors
@@ -778,7 +873,7 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
                 attempt["error"] = over_cap.code
                 gap = f"{FALLBACK_GAP}:budget"
                 break
-            prior = json.dumps(result.proposal, sort_keys=True, default=str)
+            prior = _compact_prior_proposal(result.proposal)
             category, candidate_gap = FailureCategory.SCHEMA, None
         try:
             retry = execution.retry(turn, category, policy)
@@ -793,6 +888,8 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
         if category is FailureCategory.SCHEMA:
             current = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id,
                                     repair_errors=errors, prior=prior)
+        else:
+            current = _step_down_planner_request(current, turn + 1, last_error)
     if plan is None and gap is None:
         gap = f"{FALLBACK_GAP}:{'empty_plan' if any('assigns nothing' in error for attempt in attempts for error in attempt.get('errors', ())) else 'invalid_output'}"
     plan_id = f"plan-{sha256_hex({'fingerprint': fingerprint, 'plan': plan.record()})}" if plan is not None else None
@@ -835,23 +932,48 @@ class HuntSelection:
         plan = document["plan"]
         self.areas: dict[str, Mapping[str, Any]] = {area["area_id"]: area for area in plan["areas"]}
         self.sites: list[tuple[str, int | None, str, str]] = []       # (path, line, area_id, kind)
+        self._sites_by_path: dict[str, list[tuple[int | None, str]]] = defaultdict(list)
         self.area_files: dict[str, str] = {}
         for area in sorted(plan["areas"], key=lambda item: int(item["priority"])):
             for item in area["functions"]:
                 self.sites.append((item["path"], item["line"], area["area_id"], "function"))
+                self._sites_by_path[item["path"]].append((item["line"], area["area_id"]))
             for item in area["entry_points"]:
                 if item.get("path"):
                     self.sites.append((item["path"], item.get("line"), area["area_id"], "entry_point"))
+                    self._sites_by_path[item["path"]].append((item.get("line"), area["area_id"]))
             for item in area["files"]:
                 self.area_files.setdefault(item["path"], area["area_id"])
         self.unassigned_sites = [(item["path"], item.get("line")) for item in plan["unassigned"] if item.get("path")]
+        self._unassigned_by_path: dict[str, list[int | None]] = defaultdict(list)
+        for path, line in self.unassigned_sites:
+            self._unassigned_by_path[path].append(line)
 
     def _members(self, unit: Any) -> Counter:
         found: Counter = Counter()
-        for path, line, area_id, _kind in self.sites:
-            if _site_in_unit(unit, path, line, operation=unit.operation, paths=unit.paths):
+        operation = unit.operation
+        if operation is not None:
+            op_path = str(operation["path"])
+            start_line, end_line = int(operation["start_line"]), int(operation["end_line"])
+            for line, area_id in self._sites_by_path.get(op_path, ()):
+                if line is not None and start_line <= int(line) <= end_line:
+                    found[area_id] += 1
+            return found
+        for path in dict.fromkeys(unit.paths):
+            for _line, area_id in self._sites_by_path.get(path, ()):
                 found[area_id] += 1
         return found
+
+    def _has_unassigned_site(self, unit: Any) -> bool:
+        operation = unit.operation
+        if operation is not None:
+            op_path = str(operation["path"])
+            start_line, end_line = int(operation["start_line"]), int(operation["end_line"])
+            return any(
+                line is not None and start_line <= int(line) <= end_line
+                for line in self._unassigned_by_path.get(op_path, ())
+            )
+        return any(path in self._unassigned_by_path for path in unit.paths)
 
     def area_of(self, unit: Any) -> tuple[str | None, str | None]:
         """(area_id, reason) for one review unit; a unit outside every area gets a reason and no area."""
@@ -861,8 +983,7 @@ class HuntSelection:
         else:
             area_id = next((self.area_files[path] for path in unit.paths if path in self.area_files), None)
         if area_id is None:
-            if any(_site_in_unit(unit, path, line, operation=unit.operation, paths=unit.paths)
-                   for path, line in self.unassigned_sites):
+            if self._has_unassigned_site(unit):
                 return None, "unassigned"
             return None, "not_in_plan"
         if self.areas[area_id]["status"] != AREA_REACHED:

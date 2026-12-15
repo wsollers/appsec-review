@@ -24,7 +24,12 @@ from appsec_review.review.claims import (
     normalize_security_predicate,
 )
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.models import Predicate, Role, SecurityPredicate
+from appsec_review.review.models import (
+    SECURITY_PREDICATE_CWE_ROLLUP,
+    Predicate,
+    Role,
+    SecurityPredicate,
+)
 
 JOB_ID = "job_independent_review_club"
 JOB_NAME = "independent_review_club"
@@ -640,6 +645,128 @@ _IDENTITY_MARKER_RE = re.compile(
 )
 
 
+_NULL_DEREF_RE = re.compile(
+    r"\b(?:null|nullptr|unchecked\s+(?:alloc\w*|malloc|calloc|realloc|new))\b"
+)
+_CWE476_UNBOUNDED_OVERFLOW_RE = re.compile(
+    r"\b(?:buffer\s+(?:overflow|overrun)|(?:heap|stack)[ -](?:buffer[ -])?overflow"
+    r"|out[- ]of[- ]bounds\s+write|oob\s+write|writes?\s+(?:past|beyond|outside)"
+    r"|unbounded\s+(?:memcpy|memmove|strcpy|strcat|sprintf|copy)"
+    r"|(?:memcpy|memmove|strcpy|strcat)\b.{0,80}\b(?:fixed[- ](?:size|length)|overflow\w*|overrun\w*"
+    r"|without\s+(?:length|size|bounds?)\s+check))\b"
+)
+_INT_ERROR_TEXT_RE = re.compile(
+    r"\b(?:integer\s+(?:overflow|underflow|wrap\w*|truncat\w*)|(?:divide|division|modulo)[- ]by[- ]zero)\b"
+)
+_RACE_TEXT_RE = re.compile(r"\b(?:race\s+condition|data\s+race)\b")
+_CMD_INJECTION_TEXT_RE = re.compile(r"\b(?:command\s+injection|argument\s+injection|option\s+injection)\b")
+_PATH_TRAVERSAL_TEXT_RE = re.compile(r"\b(?:path\s+traversal|directory\s+traversal|symlink\s+traversal)\b")
+_INJECTION_TEXT_RE = re.compile(r"\b(?:sql|ldap|xpath|header|crlf|xss|template)\s+injection\b")
+_AUTHN_BYPASS_TEXT_RE = re.compile(
+    r"\b(?:authentication\s+bypass|unauthenticated\s+access|hard[- ]?coded\s+(?:secret|credential|password|key))\b"
+)
+_AUTHZ_BYPASS_TEXT_RE = re.compile(
+    r"\b(?:authorization\s+bypass|missing\s+authorization|privilege\s+escalation|idor"
+    r"|insecure\s+direct\s+object)\b"
+)
+_CRYPTO_WEAKNESS_TEXT_RE = re.compile(
+    r"\b(?:weak\s+(?:cipher|hash|crypto\w*|prng|random\w*)|md5|sha[- ]?1|3des|rc4|ecb\s+mode"
+    r"|broken\s+crypto\w*|unverified\s+signature)\b"
+)
+_RESOURCE_EXHAUSTION_TEXT_RE = re.compile(
+    r"\b(?:denial[- ]of[- ]service|resource\s+exhaustion|memory\s+exhaustion|unbounded\s+allocation)\b"
+)
+_INSECURE_CONFIG_TEXT_RE = re.compile(
+    r"\b(?:cleartext\s+transmission|world[- ]writable|insecure\s+(?:permission|configuration|default)s?"
+    r"|overly\s+permissive)\b"
+)
+
+_OTHER_SECURITY_PREDICATE_BY_CWE: Mapping[str, SecurityPredicate] = {
+    **SECURITY_PREDICATE_CWE_ROLLUP,
+    **dict.fromkeys(
+        ("CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-476", "CWE-787", "CWE-843", "CWE-415", "CWE-131"),
+        SecurityPredicate.MEMORY_CORRUPTION,
+    ),
+    "CWE-416": SecurityPredicate.USE_AFTER_FREE,
+    **dict.fromkeys(("CWE-125", "CWE-170", "CWE-126", "CWE-127"), SecurityPredicate.OUT_OF_BOUNDS_READ),
+    **dict.fromkeys(
+        ("CWE-190", "CWE-191", "CWE-195", "CWE-681", "CWE-682", "CWE-369"),
+        SecurityPredicate.INTEGER_ERROR,
+    ),
+    **dict.fromkeys(("CWE-22", "CWE-23", "CWE-59", "CWE-36", "CWE-73"), SecurityPredicate.PATH_TRAVERSAL),
+    **dict.fromkeys(("CWE-78", "CWE-88", "CWE-77"), SecurityPredicate.COMMAND_INJECTION),
+    **dict.fromkeys(
+        ("CWE-74", "CWE-79", "CWE-89", "CWE-93", "CWE-113", "CWE-134"),
+        SecurityPredicate.INJECTION,
+    ),
+    **dict.fromkeys(("CWE-287", "CWE-290", "CWE-306", "CWE-798", "CWE-384"), SecurityPredicate.AUTHN_BYPASS),
+    **dict.fromkeys(
+        ("CWE-284", "CWE-285", "CWE-639", "CWE-862", "CWE-863", "CWE-269", "CWE-352"),
+        SecurityPredicate.AUTHZ_BYPASS,
+    ),
+    **dict.fromkeys(
+        ("CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-347", "CWE-311", "CWE-338", "CWE-295", "CWE-321"),
+        SecurityPredicate.CRYPTO_WEAKNESS,
+    ),
+    **dict.fromkeys(("CWE-362", "CWE-367", "CWE-366"), SecurityPredicate.RACE_CONDITION),
+    **dict.fromkeys(
+        ("CWE-400", "CWE-770", "CWE-789", "CWE-835", "CWE-674", "CWE-1333", "CWE-401", "CWE-772"),
+        SecurityPredicate.RESOURCE_EXHAUSTION,
+    ),
+    **dict.fromkeys(
+        ("CWE-319", "CWE-732", "CWE-16", "CWE-250", "CWE-276", "CWE-778"),
+        SecurityPredicate.INSECURE_CONFIGURATION,
+    ),
+}
+
+
+def _infer_other_security_predicate(norm_cwe: str | None, text: str) -> SecurityPredicate:
+    """Resolve ``SecurityPredicate.OTHER`` to a domain-specific predicate from CWE or unambiguous text."""
+    if norm_cwe is not None and norm_cwe in _OTHER_SECURITY_PREDICATE_BY_CWE:
+        return _OTHER_SECURITY_PREDICATE_BY_CWE[norm_cwe]
+    if _UAF_DIRECT_RE.search(text) or _PTR_ACROSS_REALLOC_OR_FREE_RE.search(text):
+        return SecurityPredicate.USE_AFTER_FREE
+    if _DOUBLE_FREE_RE.search(text):
+        return SecurityPredicate.MEMORY_CORRUPTION
+    if _OOB_READ_ONLY_RE.search(text) and not _WRITE_MUTATE_RE.search(text):
+        return SecurityPredicate.OUT_OF_BOUNDS_READ
+    if _OOB_WRITE_RE.search(text) or _TYPE_CONFUSION_RE.search(text) or _NULL_DEREF_RE.search(text):
+        return SecurityPredicate.MEMORY_CORRUPTION
+    if (
+        (_SIGNED_NEG_RE.search(text) and _UNSIGNED_COPY_RE.search(text))
+        or _SUBTRACTION_UNDERFLOW_RE.search(text)
+        or _INT_ERROR_TEXT_RE.search(text)
+    ):
+        return SecurityPredicate.INTEGER_ERROR
+    if (
+        _TOCTOU_DIRECT_RE.search(text)
+        or (_FS_CHECK_RE.search(text) and _FS_USE_RE.search(text))
+        or _RACE_TEXT_RE.search(text)
+    ):
+        return SecurityPredicate.RACE_CONDITION
+    if (
+        _SHELL_INVOKE_MARKER_RE.search(text)
+        or (_ARG_OPTION_MARKER_RE.search(text) and _CMD_INVOKE_MARKER_RE.search(text))
+        or _CMD_INJECTION_TEXT_RE.search(text)
+    ):
+        return SecurityPredicate.COMMAND_INJECTION
+    if _PATH_TRAVERSAL_TEXT_RE.search(text):
+        return SecurityPredicate.PATH_TRAVERSAL
+    if _CRLF_HEADER_INJECTION_RE.search(text) or _FORMAT_STRING_RE.search(text) or _INJECTION_TEXT_RE.search(text):
+        return SecurityPredicate.INJECTION
+    if _AUTHN_BYPASS_TEXT_RE.search(text):
+        return SecurityPredicate.AUTHN_BYPASS
+    if _AUTHZ_BYPASS_TEXT_RE.search(text):
+        return SecurityPredicate.AUTHZ_BYPASS
+    if _CRYPTO_WEAKNESS_TEXT_RE.search(text):
+        return SecurityPredicate.CRYPTO_WEAKNESS
+    if _INFINITE_LOOP_RE.search(text) or _RESOURCE_EXHAUSTION_TEXT_RE.search(text):
+        return SecurityPredicate.RESOURCE_EXHAUSTION
+    if _INSECURE_CONFIG_TEXT_RE.search(text):
+        return SecurityPredicate.INSECURE_CONFIGURATION
+    return SecurityPredicate.OTHER
+
+
 def refine_club_proposition_cwe(
     cwe_id: str | None,
     security_predicate: SecurityPredicate | str,
@@ -647,13 +774,17 @@ def refine_club_proposition_cwe(
     *,
     accepted_cwe_ids: Collection[str] | None = None,
 ) -> tuple[str | None, SecurityPredicate]:
-    """Deterministically refine broad MITRE Pillar/umbrella Class CWEs into specific Base/Variant CWEs.
+    """Deterministically refine broad MITRE Pillar/umbrella Class CWEs and ``other`` predicates.
 
-    Already-specific CWEs (anything outside ``BROAD_UMBRELLA_CWE_IDS``) are never overwritten;
-    when ``accepted_cwe_ids`` is supplied, only accepted CWE IDs are returned.
+    Already-specific CWEs (anything outside ``BROAD_UMBRELLA_CWE_IDS``) are preserved unless a
+    ``security_predicate == "other"`` ``CWE-476`` proposition explicitly describes an unbounded
+    buffer copy/overflow rather than a NULL dereference; when ``accepted_cwe_ids`` is supplied,
+    only accepted CWE IDs are returned.
     """
     sec_pred, _ = normalize_security_predicate(security_predicate)
+    orig_was_other = sec_pred is SecurityPredicate.OTHER
     norm_cwe = normalize_cwe(str(cwe_id)) if cwe_id is not None and str(cwe_id).strip() else None
+    text = " ".join(str(neutral_predicate or "").lower().split())
     accepted: frozenset[str] | None = None
     if accepted_cwe_ids is not None:
         accepted = frozenset(
@@ -666,12 +797,21 @@ def refine_club_proposition_cwe(
                 return candidate
         return None
 
+    if orig_was_other:
+        sec_pred = _infer_other_security_predicate(norm_cwe, text)
+        if (
+            norm_cwe == "CWE-476"
+            and _CWE476_UNBOUNDED_OVERFLOW_RE.search(text)
+            and not _NULL_DEREF_RE.search(text)
+        ):
+            chosen = _pick("CWE-787", "CWE-120")
+            if chosen is not None:
+                return chosen, SecurityPredicate.MEMORY_CORRUPTION
+
     if norm_cwe is None or norm_cwe not in BROAD_UMBRELLA_CWE_IDS:
         if norm_cwe is not None and accepted is not None and norm_cwe not in accepted:
             return None, sec_pred
         return norm_cwe, sec_pred
-
-    text = " ".join(str(neutral_predicate or "").lower().split())
 
     if sec_pred is SecurityPredicate.USE_AFTER_FREE and norm_cwe in {"CWE-119", "CWE-664", "CWE-20", "CWE-691"}:
         chosen = _pick("CWE-415", "CWE-416") if _DOUBLE_FREE_RE.search(text) else _pick("CWE-416")
