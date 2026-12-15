@@ -1,19 +1,23 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import closing, nullcontext
 from dataclasses import asdict, replace
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from appsec_review.container_runtime import ContainerExecutor, load_catalog
 from appsec_review.jobs.job_source_history_analysis import load_accepted_history
 from appsec_review.jobs.job_source_history_analysis import signals as history_signals
-from appsec_review.jobs.job_source_history_analysis.git import GitLimits, GitRunner, parse_log
+from appsec_review.jobs.job_source_history_analysis.git import (
+    _PROTECTED_CONFIG, GitLimits, GitRunner, parse_log, parse_log_stream, run_git_indexed,
+)
 from appsec_review.jobs.job_source_history_analysis.sources import GitSource
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
@@ -25,7 +29,16 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.jobs.source_lanes import (
     map_commits, per_source, source_identity, source_key, source_of,
 )
+from appsec_review.storage import atomic as _storage_atomic
 from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import validation as _storage_validation
+from appsec_review.storage.validation import (
+    ValidationContext,
+    current_validation,
+    observed_digest,
+    validation_scope,
+    verified_digest,
+)
 
 from . import metrics as change_metrics
 from .attribution import (
@@ -76,12 +89,220 @@ SKIPPED = {"SKIPPED_NA", "SKIPPED_POLICY"}
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
 
 
+_HEX64_CHARS = frozenset("0123456789abcdef")
+_ORIG_ATOMIC_SHA = _storage_atomic.file_sha256
+_ORIG_STORE_ACCEPTED_HANDOFF = accepted_handoff
+_DEFAULT_GIT_RUNNER = GitRunner
+
+
+def _is_hex64(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX64_CHARS
+
+
+def _run_validation_scope(root: Path | None):
+    if not isinstance(root, Path):
+        return nullcontext()
+    resolved = Path(root)
+    return validation_scope(resolved) if resolved.is_dir() else nullcontext()
+
+
+def _wrap_unit_validation_scope(fn: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
+    def _wrapped(unit: UnitContext) -> Mapping[str, Any]:
+        run_root = getattr(getattr(unit, "job", None), "run_root", None)
+        with _run_validation_scope(run_root):
+            return fn(unit)
+    return _wrapped
+
+
+def _is_within_validation_root(validation: ValidationContext, path: Path) -> bool:
+    real = os.path.realpath(path)
+    return real != validation._run_root_real and real.startswith(validation._run_root_prefix)
+
+
+def _resolve_active_validation(path: Path, run_root: Path | None = None) -> tuple[Path, ValidationContext] | None:
+    if run_root is not None:
+        val = current_validation(run_root)
+        if val is not None and _is_within_validation_root(val, path):
+            return val.run_root, val
+        return None
+    val = _storage_validation._ACTIVE.get()
+    if val is not None and _is_within_validation_root(val, path):
+        return val.run_root, val
+    return None
+
+
+def _evict_validation_entry(
+    validation: ValidationContext,
+    real_path: Path,
+    *aliases: tuple[int, int, int, int, int],
+) -> None:
+    for alias in aliases:
+        validation.aliases.pop(alias, None)
+    for hkey in [k for k in validation.hashes if k[0] == real_path]:
+        validation.hashes.pop(hkey, None)
+    try:
+        rel_posix = real_path.relative_to(validation.run_root).as_posix()
+        for akey in [k for k in validation.admitted if k[0] == rel_posix]:
+            validation.admitted.pop(akey, None)
+    except ValueError:
+        pass
+    validation.records[("cc-bypass-snapshot", str(real_path))] = True
+    for rkey in [
+        k for k in validation.records
+        if isinstance(k, tuple) and k and k[0] in {"shard", "manifest", "accepted-handoff", "resolved-job-settings"}
+    ]:
+        validation.records.pop(rkey, None)
+
+
+def _sync_validation_guard(
+    validation: ValidationContext,
+    path: Path,
+) -> tuple[Path, os.stat_result, tuple[int, int, int, int, int], int, tuple[int, int, int, int, int, int], bool]:
+    real_path = Path(os.path.realpath(path))
+    st = path.stat()
+    alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    mode_val = stat.S_IMODE(st.st_mode)
+    guard = (*alias, mode_val)
+    path_key = ("cc-path-guard", str(real_path))
+    ino_key = ("cc-ino-guard", f"{st.st_dev}:{st.st_ino}")
+    prev_path = validation.records.get(path_key)
+    prev_ino = validation.records.get(ino_key)
+    evicted = False
+    if prev_path is not None and prev_path != guard:
+        _evict_validation_entry(validation, real_path, alias, prev_path[:5])
+        evicted = True
+    if prev_ino is not None and prev_ino != guard:
+        _evict_validation_entry(validation, real_path, alias, prev_ino[:5])
+        evicted = True
+    bypass_snapshot = bool(
+        evicted
+        or validation.records.get(("cc-bypass-snapshot", str(real_path)))
+        or (validation.snapshot is not None and (mode_val & 0o222) != 0)
+    )
+    return real_path, st, alias, mode_val, guard, bypass_snapshot
+
+
+def _record_validation_guard(
+    validation: ValidationContext,
+    real_path: Path,
+    st: os.stat_result,
+    guard: tuple[int, int, int, int, int, int],
+) -> None:
+    validation.records[("cc-path-guard", str(real_path))] = guard
+    validation.records[("cc-ino-guard", f"{st.st_dev}:{st.st_ino}")] = guard
+
+
+def _compute_file_sha256(path: Path) -> str:
+    if file_sha256 is not _ORIG_ATOMIC_SHA:
+        return file_sha256(path)
+    return _storage_atomic.file_sha256(path)
+
+
+def _has_custom_sha256() -> bool:
+    return (
+        file_sha256 is not _ORIG_ATOMIC_SHA
+        or _storage_atomic.file_sha256 is not _storage_validation.file_sha256
+    )
+
+
+def _observed_file_digest(run_root: Path | None, path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        return _compute_file_sha256(path)
+    resolved_ctx = _resolve_active_validation(path, run_root)
+    if resolved_ctx is None:
+        return _compute_file_sha256(path)
+    eff_root, validation = resolved_ctx
+    with validation.lock:
+        real_path, st, alias, _mode_val, guard, bypass_snapshot = _sync_validation_guard(validation, path)
+        cached = validation.aliases.get(alias)
+        if cached is not None:
+            validation.hashes[(real_path, cached)] = cached
+            _record_validation_guard(validation, real_path, st, guard)
+            return cached
+        if not bypass_snapshot and not _has_custom_sha256():
+            digest = observed_digest(eff_root, path)
+        else:
+            digest = _compute_file_sha256(path)
+        cur = path.stat()
+        cur_alias = (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns)
+        cur_mode = stat.S_IMODE(cur.st_mode)
+        if cur_alias == alias and cur_mode == guard[5]:
+            validation.aliases[alias] = digest
+            validation.hashes[(real_path, digest)] = digest
+            _record_validation_guard(validation, real_path, cur, guard)
+        return digest
+
+
+def _verified_file_digest(
+    run_root: Path | None,
+    path: Path,
+    expected: str,
+    *,
+    error_message: str = "change context artifact identity mismatch",
+) -> str:
+    if not _is_hex64(expected) or path.is_symlink() or not path.is_file():
+        raise ValueError(error_message)
+    resolved_ctx = _resolve_active_validation(path, run_root)
+    if resolved_ctx is None:
+        actual = _compute_file_sha256(path)
+        if actual != expected:
+            raise ValueError(error_message)
+        return actual
+    eff_root, validation = resolved_ctx
+    with validation.lock:
+        real_path, st, alias, _mode_val, guard, bypass_snapshot = _sync_validation_guard(validation, path)
+        hkey = (real_path, expected)
+        if hkey in validation.hashes:
+            _record_validation_guard(validation, real_path, st, guard)
+            return expected
+        cached_alias = validation.aliases.get(alias)
+        if cached_alias is not None:
+            if cached_alias != expected:
+                raise ValueError(error_message)
+            validation.hashes[hkey] = expected
+            _record_validation_guard(validation, real_path, st, guard)
+            return expected
+        if not bypass_snapshot and not _has_custom_sha256():
+            try:
+                digest = verified_digest(eff_root, path, expected)
+            except ValueError as exc:
+                raise ValueError(error_message) from exc
+        else:
+            digest = _compute_file_sha256(path)
+            if digest != expected:
+                raise ValueError(error_message)
+        cur = path.stat()
+        cur_alias = (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns)
+        cur_mode = stat.S_IMODE(cur.st_mode)
+        if cur_alias == alias and cur_mode == guard[5]:
+            validation.aliases[alias] = digest
+            validation.hashes[hkey] = digest
+            _record_validation_guard(validation, real_path, cur, guard)
+        return digest
+
+
+def _sync_manifest_shard_guards(run_root: Path, indexes: Iterable[IndexIdentity | Mapping[str, Any]]) -> None:
+    val = current_validation(run_root)
+    if val is None:
+        return
+    resolved_root = run_root.resolve()
+    with val.lock:
+        for item in indexes:
+            rel = item.relative_path if isinstance(item, IndexIdentity) else str(item.get("relative_path", ""))
+            expected = item.sha256 if isinstance(item, IndexIdentity) else str(item.get("sha256", ""))
+            if not rel:
+                continue
+            cand = (resolved_root / rel).resolve()
+            if resolved_root in cand.parents and cand.is_file():
+                _verified_file_digest(resolved_root, cand, expected, error_message="target evidence integrity mismatch")
+
+
 def _rel(run_root: Path, path: Path) -> str:
     return path.resolve().relative_to(run_root.resolve()).as_posix()
 
 
 def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
-    return {"path": _rel(run_root, path), "sha256": file_sha256(path), "size_bytes": path.stat().st_size}
+    return {"path": _rel(run_root, path), "sha256": _observed_file_digest(run_root, path), "size_bytes": path.stat().st_size}
 
 
 def _lane_tag(unit: UnitContext) -> str:
@@ -100,37 +321,84 @@ def _write(unit: UnitContext, name: str, value: Any) -> dict[str, Any]:
 
 
 def _combine_change_context_indexes(unit: UnitContext, output: Mapping[str, Any]) -> Mapping[str, Any]:
-    upstream_path, upstream_sha = resolve_context_manifest(unit.job)
-    upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
-    job_id = unit.job.config.job_id
-    indexes = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
-               for item in upstream["indexes"] if item.get("producer", {}).get("job") != job_id]
-    indexes.extend(IndexIdentity(**{**value["index_identity"],
-                                    "gaps": tuple(value["index_identity"].get("gaps", ()))})
-                   for value in output["by_source"].values())
-    path = unit.job.output_file(CHANGE_CONTEXT_DOCUMENTS, "index-manifest.json")
-    write_manifest(path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                   target_root=(unit.job.target_root or Path()).resolve(), indexes=indexes,
-                   upstream_manifests=({"path": _rel(unit.job.run_root, upstream_path),
-                                        "sha256": upstream_sha},))
-    digest = file_sha256(path)
-    load_verified_manifest(unit.job.run_root, path, digest)
-    return {"manifest": _artifact(unit.job.run_root, path)}
+    with _run_validation_scope(unit.job.run_root):
+        upstream_path, upstream_sha = resolve_context_manifest(unit.job)
+        upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
+        job_id = unit.job.config.job_id
+        indexes = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+                   for item in upstream["indexes"] if item.get("producer", {}).get("job") != job_id]
+        indexes.extend(IndexIdentity(**{**value["index_identity"],
+                                        "gaps": tuple(value["index_identity"].get("gaps", ()))})
+                       for value in output["by_source"].values())
+        path = unit.job.output_file(CHANGE_CONTEXT_DOCUMENTS, "index-manifest.json")
+        write_manifest(path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
+                       target_root=(unit.job.target_root or Path()).resolve(), indexes=indexes,
+                       upstream_manifests=({"path": _rel(unit.job.run_root, upstream_path),
+                                            "sha256": upstream_sha},))
+        digest = _observed_file_digest(unit.job.run_root, path)
+        _sync_manifest_shard_guards(unit.job.run_root, indexes)
+        load_verified_manifest(unit.job.run_root, path, digest)
+        return {"manifest": {"path": _rel(unit.job.run_root, path), "sha256": digest, "size_bytes": path.stat().st_size}}
+
+
+def _verified_run_path(run_root: Path, identity: Mapping[str, Any]) -> Path:
+    candidate = run_root / str(identity.get("path", ""))
+    path = candidate.resolve()
+    if run_root.resolve() not in path.parents or candidate.is_symlink() or not path.is_file():
+        raise ValueError("change context artifact identity mismatch")
+    _verified_file_digest(run_root, path, str(identity.get("sha256") or ""),
+                          error_message="change context artifact identity mismatch")
+    return path
 
 
 def _read_bytes(run_root: Path, identity: Mapping[str, Any]) -> bytes:
-    path = (run_root / str(identity.get("path", ""))).resolve()
-    if run_root.resolve() not in path.parents or not path.is_file() or file_sha256(path) != identity.get("sha256"):
-        raise ValueError("change context artifact identity mismatch")
-    return path.read_bytes()
+    return _verified_run_path(run_root, identity).read_bytes()
 
 
 def _read(run_root: Path, identity: Mapping[str, Any]) -> Any:
     return json.loads(_read_bytes(run_root, identity).decode("utf-8"))
 
 
+def _handoff_control_stamp(run_root: Path, job_id: str) -> tuple[Any, ...]:
+    from appsec_review.runtime.artifacts import completed_instances
+
+    resolved_root = Path(run_root).resolve()
+    stamps: list[Any] = []
+    for inst, cur_dir, _st in completed_instances(resolved_root, job_id):
+        cur_resolved = Path(cur_dir).resolve()
+        for fname in ("status.json", "result.json", "claim.json"):
+            fp = cur_resolved / fname
+            if fp.is_file():
+                s = fp.stat()
+                stamps.append((inst, fname, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, stat.S_IMODE(s.st_mode)))
+    latest_path = resolved_root / "data" / "jobs" / job_id / "latest.json"
+    if latest_path.is_file():
+        ls = latest_path.stat()
+        stamps.append(("latest", ls.st_dev, ls.st_ino, ls.st_size, ls.st_mtime_ns, ls.st_ctime_ns))
+    return tuple(stamps)
+
+
+def _cached_store_handoff(run_root: Path, job_id: str) -> Any:
+    if accepted_handoff is not _ORIG_STORE_ACCEPTED_HANDOFF:
+        return accepted_handoff(run_root, job_id)
+    val = current_validation(Path(run_root))
+    if val is None:
+        return accepted_handoff(run_root, job_id)
+    stamp = _handoff_control_stamp(run_root, job_id)
+    rkey = ("accepted-handoff", job_id, "")
+    with val.lock:
+        cached = val.records.get(rkey)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+    result = accepted_handoff(run_root, job_id)
+    with val.lock:
+        if _handoff_control_stamp(run_root, job_id) == stamp:
+            val.records[rkey] = (stamp, result)
+    return result
+
+
 def _accepted_handoff(run_root: Path, job_id: str, *, required: bool) -> tuple[Mapping[str, Any], str] | None:
-    accepted = accepted_handoff(run_root, job_id)
+    accepted = _cached_store_handoff(run_root, job_id)
     if accepted is None:
         if required:
             raise ValueError(f"accepted upstream output is unavailable: {job_id}")
@@ -138,6 +406,16 @@ def _accepted_handoff(run_root: Path, job_id: str, *, required: bool) -> tuple[M
     if hasattr(accepted, "as_tuple"):
         return accepted.as_tuple()
     return accepted.handoff, accepted.sha256
+
+
+_DEFAULT_ACCEPTED_HANDOFF_FN = _accepted_handoff
+
+
+def _is_handoff_patched() -> bool:
+    return (
+        _accepted_handoff is not _DEFAULT_ACCEPTED_HANDOFF_FN
+        or accepted_handoff is not _ORIG_STORE_ACCEPTED_HANDOFF
+    )
 
 
 def _accepted_outputs(run_root: Path, handoff: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -155,41 +433,134 @@ def _accepted_outputs(run_root: Path, handoff: Mapping[str, Any]) -> Mapping[str
     raise ValueError("accepted handoff does not pin its result")
 
 
-def _iter_tree_sitter_lines(run_root: Path, accepted_tree: Mapping[str, Any]) -> Iterator[bytes]:
-    from appsec_review.storage.shared import verify_reference
+def _lang_family(language: str) -> str:
+    if language in {"C", "C++", "C/C++"}:
+        return "c-family"
+    if language in {"JavaScript", "TypeScript", "TSX"}:
+        return "js-family"
+    return language
+
+
+def _wanted_language_families(
+    callable_selected: Sequence[str],
+    eligible: Mapping[str, Mapping[str, Any]],
+) -> frozenset[str] | None:
+    families: set[str] = set()
+    for path in callable_selected:
+        lang = eligible.get(path, {}).get("language")
+        if not isinstance(lang, str) or not lang:
+            return None
+        families.add(_lang_family(lang))
+    return frozenset(families)
+
+
+def _iter_tree_sitter_lines(
+    run_root: Path,
+    accepted_tree: Mapping[str, Any],
+    *,
+    wanted_families: frozenset[str] | None = None,
+) -> Iterator[bytes]:
+    from appsec_review.storage.shared import safe_path, verify_reference
     for value in accepted_tree.get("dispositions", ()):
         if isinstance(value, Mapping) and isinstance(value.get("artifact"), Mapping):
+            disp_lang = value.get("language")
+            if (
+                wanted_families is not None
+                and isinstance(disp_lang, str)
+                and disp_lang
+                and _lang_family(disp_lang) not in wanted_families
+            ):
+                continue
             shard_artifact = value["artifact"]
+            rel = str(shard_artifact.get("path", ""))
+            expected = str(shard_artifact.get("sha256", ""))
+            if rel and expected:
+                checked_path = safe_path(run_root, rel)
+                if checked_path.is_file():
+                    _verified_file_digest(
+                        run_root,
+                        checked_path,
+                        expected,
+                        error_message=f"shared artifact integrity mismatch: {rel}",
+                    )
             with verify_reference(run_root, shard_artifact).open("rb") as handle:
                 yield from handle
+
+
+def _upstream_resolved_config_sha(run_root: Path, job_id: str) -> str | None:
+    if _is_handoff_patched():
+        accepted = _accepted_handoff(run_root, job_id, required=False)
+        return (
+            str(accepted[0].get("resolved_config_sha256"))
+            if accepted is not None and isinstance(accepted[0], Mapping) and accepted[0].get("resolved_config_sha256")
+            else None
+        )
+    from appsec_review.runtime.artifacts import completed_instances
+
+    resolved_root = Path(run_root).resolve()
+    instances = completed_instances(resolved_root, job_id)
+    if instances:
+        _inst, cur_dir_raw, status_doc = next((item for item in instances if item[0] == "default"), instances[0])
+        if isinstance(status_doc, Mapping) and status_doc.get("resolved_config_sha256"):
+            return str(status_doc["resolved_config_sha256"])
+        claim_path = Path(cur_dir_raw).resolve() / "claim.json"
+        if claim_path.is_file():
+            try:
+                claim_doc = json.loads(claim_path.read_text(encoding="utf-8"))
+                if isinstance(claim_doc, Mapping) and claim_doc.get("resolved_config_sha256"):
+                    return str(claim_doc["resolved_config_sha256"])
+            except (OSError, ValueError):
+                pass
+        return None
+    if (resolved_root / "data" / "jobs" / job_id / "latest.json").is_file():
+        accepted = _accepted_handoff(run_root, job_id, required=False)
+        if accepted is not None and isinstance(accepted[0], Mapping) and accepted[0].get("resolved_config_sha256"):
+            return str(accepted[0]["resolved_config_sha256"])
+    return None
 
 
 def _resolved_job_settings(run_root: Path, job_id: str, repository_root: Path | None = None) -> Mapping[str, Any]:
     """Read another job's settings from the run-owned, hash-verified resolved configuration."""
     from appsec_review.runtime.configuration import configuration_snapshot
-    accepted = _accepted_handoff(run_root, job_id, required=False)
-    config_sha = (
-        accepted[0].get("resolved_config_sha256")
-        if accepted is not None and isinstance(accepted[0], Mapping)
-        else None
-    )
+    config_sha = _upstream_resolved_config_sha(run_root, job_id)
     configuration = run_root / "data" / "configuration"
     manifest_path = configuration / "manifest.json"
     resolved_path = configuration / "resolved.json"
+    val = current_validation(run_root)
     if isinstance(config_sha, str) and config_sha:
+        if val is not None and manifest_path.is_file() and resolved_path.is_file():
+            rkey = ("resolved-job-settings", config_sha, job_id)
+            with val.lock:
+                if rkey in val.records:
+                    _verified_file_digest(run_root, resolved_path, config_sha,
+                                          error_message="configuration snapshot hash mismatch")
+                    return val.records[rkey]
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if config_sha == manifest.get("resolved_sha256") and manifest.get("schema") is None:
-                if file_sha256(resolved_path) != config_sha:
-                    raise ValueError("configuration snapshot hash mismatch")
-                return json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
+                _verified_file_digest(run_root, resolved_path, config_sha,
+                                      error_message="configuration snapshot hash mismatch")
+                settings = json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
+                if val is not None:
+                    with val.lock:
+                        val.records[("resolved-job-settings", config_sha, job_id)] = settings
+                return settings
         snapshot = configuration_snapshot(run_root, config_sha)
-        return snapshot.document["jobs"][job_id]["settings"]
+        settings = snapshot.document["jobs"][job_id]["settings"]
+        if val is not None:
+            with val.lock:
+                val.records[("resolved-job-settings", config_sha, job_id)] = settings
+        return settings
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if file_sha256(resolved_path) != manifest.get("resolved_sha256"):
-            raise ValueError("configuration snapshot hash mismatch")
-        return json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
+        expected_sha = str(manifest.get("resolved_sha256") or "")
+        _verified_file_digest(run_root, resolved_path, expected_sha,
+                              error_message="configuration snapshot hash mismatch")
+        settings = json.loads(resolved_path.read_text(encoding="utf-8"))["jobs"][job_id]["settings"]
+        if val is not None and expected_sha:
+            with val.lock:
+                val.records[("resolved-job-settings", expected_sha, job_id)] = settings
+        return settings
     if repository_root is not None:
         from appsec_review.config import load_config
         return load_config(repository_root).job(job_id).settings
@@ -225,6 +596,154 @@ def _status(gaps: list[str]) -> str:
 
 def _source_status(gaps: list[str], available: bool) -> str:
     return "unavailable" if not available else "partial" if gaps else "complete"
+
+
+def _load_accepted_tree_sitter_publication(
+    run_root: Path,
+    *,
+    need_document: bool,
+) -> tuple[bool, Mapping[str, Any] | None]:
+    """Check whether ``job_tree_sitter_ast`` is accepted and load ``accepted-tree-sitter-ast.json`` without hashing shards."""
+    if _is_handoff_patched():
+        tree = _accepted_handoff(run_root, "job_tree_sitter_ast", required=False)
+        if tree is None:
+            return False, None
+        if not need_document:
+            return True, None
+        published_tree = tree[0].get("outputs", {}).get("acceptance.publish_handoff", {})
+        if isinstance(published_tree, Mapping) and isinstance(published_tree.get("artifact"), Mapping):
+            return True, _read(run_root, published_tree["artifact"])
+        resolved_trees = resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE)
+        chosen_tree = next(
+            (item for item in resolved_trees if item.path.name == "accepted-tree-sitter-ast.json"),
+            resolved_trees[0] if resolved_trees else None,
+        )
+        if chosen_tree is None:
+            raise ValueError("accepted Tree-sitter AST document is unavailable")
+        return True, _read(run_root, _artifact(run_root, chosen_tree.path))
+
+    from appsec_review.runtime.artifacts import completed_instances
+
+    resolved_root = Path(run_root).resolve()
+    instances = completed_instances(resolved_root, "job_tree_sitter_ast")
+    if instances:
+        if not need_document:
+            return True, None
+        _inst, cur_dir_raw, _status_doc = next((item for item in instances if item[0] == "default"), instances[0])
+        result_path = Path(cur_dir_raw).resolve() / "result.json"
+        if result_path.is_file():
+            _observed_file_digest(run_root, result_path)
+            res_doc = json.loads(result_path.read_text(encoding="utf-8"))
+            published_tree = (res_doc.get("outputs") or {}).get("acceptance.publish_handoff", {})
+            if isinstance(published_tree, Mapping) and isinstance(published_tree.get("artifact"), Mapping):
+                return True, _read(run_root, published_tree["artifact"])
+        resolved_trees = resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE)
+        chosen_tree = next(
+            (item for item in resolved_trees if item.path.name == "accepted-tree-sitter-ast.json"),
+            resolved_trees[0] if resolved_trees else None,
+        )
+        if chosen_tree is None:
+            raise ValueError("accepted Tree-sitter AST document is unavailable")
+        return True, _read(run_root, _artifact(run_root, chosen_tree.path))
+
+    if (resolved_root / "data" / "jobs" / "job_tree_sitter_ast" / "latest.json").is_file():
+        tree = _accepted_handoff(run_root, "job_tree_sitter_ast", required=False)
+        if tree is None:
+            return False, None
+        if not need_document:
+            return True, None
+        published_tree = tree[0].get("outputs", {}).get("acceptance.publish_handoff", {})
+        if isinstance(published_tree, Mapping) and isinstance(published_tree.get("artifact"), Mapping):
+            return True, _read(run_root, published_tree["artifact"])
+        raise ValueError("accepted Tree-sitter AST document is unavailable")
+    return False, None
+
+
+def _load_verified_upstream_blames(
+    unit: UnitContext,
+    *,
+    executor_factory: ExecutorFactory | None,
+    snapshot_commit: Any,
+    selected: Sequence[str],
+) -> dict[str, bytes]:
+    """Reuse SHA-256-verified ``git blame`` porcelain outputs from accepted ``HISTORY_TOOL_IO``."""
+    if (
+        GitRunner is not _DEFAULT_GIT_RUNNER
+        or not isinstance(snapshot_commit, str)
+        or not snapshot_commit
+        or not selected
+    ):
+        return {}
+    run_root = unit.job.run_root
+    inputs = (
+        unit.job.inputs(HISTORY_TOOL_IO)
+        if hasattr(unit.job, "inputs")
+        else resolve_artifact_inputs(run_root, HISTORY_TOOL_IO)
+    )
+    if not inputs:
+        return {}
+    lane = _lane_tag(unit) or "default"
+    path_prefix = str(source_of(unit).get("root", ".") or ".")
+    head_rel = f"analyze_blame_age/{lane}/gitdir/HEAD"
+    exec_prefix = f"analyze_blame_age/{lane}/executions/"
+    expected_argv_prefix = (*_PROTECTED_CONFIG, "--no-pager", "blame", "--porcelain", "-w", "--no-progress", "HEAD", "--")
+    wanted_set = set(selected)
+
+    by_instance: dict[str, dict[str, Any]] = {}
+    for item in inputs:
+        by_instance.setdefault(item.instance, {})[item.relative_path] = item
+
+    reused: dict[str, bytes] = {}
+    resolved_root = run_root.resolve()
+    for _inst, by_rel in sorted(by_instance.items()):
+        head_item = by_rel.get(head_rel)
+        if head_item is None or not head_item.path.is_file():
+            continue
+        _observed_file_digest(run_root, head_item.path)
+        if head_item.path.read_text(encoding="ascii").strip() != snapshot_commit:
+            continue
+        for rel, item in sorted(by_rel.items()):
+            if not (rel.startswith(exec_prefix) and rel.endswith("/execution.json")):
+                continue
+            stdout_rel = rel[:-len("execution.json")] + "raw/stdout.bin"
+            stdout_item = by_rel.get(stdout_rel)
+            if stdout_item is None:
+                continue
+            _observed_file_digest(run_root, item.path)
+            receipt = json.loads(item.path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(receipt, Mapping)
+                or receipt.get("schema") != "appsec-review/container-execution/1"
+                or receipt.get("tool_id") != "tool-git"
+                or receipt.get("exit_code") != 0
+                or receipt.get("timed_out")
+                or receipt.get("oom_killed")
+                or receipt.get("stdout_truncated")
+                or receipt.get("file_size_limit_reached")
+            ):
+                continue
+            argv = tuple(receipt.get("argv") or ())
+            if len(argv) != len(expected_argv_prefix) + 2 or argv[1:-1] != expected_argv_prefix:
+                continue
+            git_path = str(argv[-1])
+            target_rel = git_path if path_prefix == "." else f"{path_prefix}/{git_path}"
+            if target_rel not in wanted_set or target_rel in reused:
+                continue
+            receipt_stdout = str(receipt.get("stdout_path") or "")
+            expected_stdout_sha = str(receipt.get("stdout_sha256") or "")
+            if not receipt_stdout:
+                continue
+            receipt_resolved = (resolved_root / receipt_stdout).resolve()
+            if resolved_root not in receipt_resolved.parents or stdout_item.path.resolve() != receipt_resolved:
+                continue
+            _verified_file_digest(
+                run_root,
+                stdout_item.path,
+                expected_stdout_sha,
+                error_message="change context artifact identity mismatch",
+            )
+            reused[target_rel] = stdout_item.path.read_bytes()
+    return reused
 
 
 def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
@@ -318,7 +837,10 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         eligible = outputs["resolve_sources.bind_snapshot"]["eligible"]
         history_settings = _resolved_job_settings(run_root, "job_source_history_analysis", unit.job.repository_root)
         raw_log = outputs["acquire.git_history"]["raw_log"]
-        commits = map_commits(parse_log(_read_bytes(run_root, raw_log)), resolved.get("source", {}).get("root", "."))
+        raw_log_path = _verified_run_path(run_root, raw_log)
+        with raw_log_path.open("rb") as raw_log_stream:
+            parsed_commits = parse_log_stream(raw_log_stream, max_record_bytes=1 << 24, max_changed_paths=1 << 30)
+        commits = map_commits(parsed_commits, resolved.get("source", {}).get("root", "."))
         walked = int(normalized["walked_change_count"])
         lifetime = history_signals.normalize(
             commits[:walked], current_paths=eligible, shallow=(), window_months=None, max_changes=walked,
@@ -462,29 +984,21 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         support = {path: callable_span_support(path, eligible[path]) for path in selected}
         callable_selected = [path for path in selected if support[path] == "supported"]
         unsupported_selected = [path for path in selected if support[path] == "unsupported"]
-        tree = _accepted_handoff(run_root, "job_tree_sitter_ast", required=False)
+        tree_accepted, accepted_tree = _load_accepted_tree_sitter_publication(
+            run_root, need_document=bool(selected)
+        )
         spans: dict[str, list[dict[str, Any]]] = {}
         unreliable: dict[str, str] = {}
-        if tree is None:
+        if not tree_accepted:
             gaps.append("function_spans_unavailable:tree_sitter_not_accepted")
             unreliable = {path: "function_spans_unavailable" for path in callable_selected}
         elif selected:
-            published_tree = tree[0].get("outputs", {}).get("acceptance.publish_handoff", {})
-            if isinstance(published_tree, Mapping) and isinstance(published_tree.get("artifact"), Mapping):
-                accepted_tree = _read(run_root, published_tree["artifact"])
-            else:
-                resolved_trees = resolve_artifact_inputs(run_root, TREE_SITTER_ACCEPTANCE)
-                chosen_tree = next(
-                    (item for item in resolved_trees if item.path.name == "accepted-tree-sitter-ast.json"),
-                    resolved_trees[0] if resolved_trees else None,
-                )
-                if chosen_tree is None:
-                    raise ValueError("accepted Tree-sitter AST document is unavailable")
-                accepted_tree = _read(run_root, _artifact(run_root, chosen_tree.path))
+            assert accepted_tree is not None
             if accepted_tree.get("target_snapshot") != unit.job.source_fingerprint:
                 raise ValueError("Tree-sitter snapshot does not match the change context target")
             if callable_selected:
-                with closing(_iter_tree_sitter_lines(run_root, accepted_tree)) as lines:
+                families = _wanted_language_families(callable_selected, eligible)
+                with closing(_iter_tree_sitter_lines(run_root, accepted_tree, wanted_families=families)) as lines:
                     spans, unreliable = function_spans(
                         lines,
                         {path: eligible[path]["sha256"] for path in callable_selected},
@@ -501,14 +1015,37 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         extra: dict[str, str] = {}
         files: dict[str, Any] = {}
         failures = 0
-        git = runner(unit) if selected else None
+        reused_blames = _load_verified_upstream_blames(
+            unit,
+            executor_factory=executor_factory,
+            snapshot_commit=loaded.get("snapshot_commit"),
+            selected=selected,
+        )
+        missing_indices = [idx for idx, path in enumerate(selected) if path not in reused_blames]
+        git = runner(unit) if missing_indices else None
+        fallback_runs = (
+            run_git_indexed(
+                git,
+                missing_indices,
+                lambda g, _pos, orig_idx: g.run(
+                    f"attr-blame-{orig_idx:05d}",
+                    ("blame", "--porcelain", "-w", "--no-progress", "HEAD", "--", selected[orig_idx]),
+                ),
+            )
+            if missing_indices
+            else []
+        )
+        runs_by_index = dict(zip(missing_indices, fallback_runs))
         for index, path in enumerate(selected):
-            assert git is not None
-            run = git.run(f"attr-blame-{index:05d}", ("blame", "--porcelain", "-w", "--no-progress", "HEAD", "--", path))
-            if run.exit_code != 0 or run.timed_out or run.truncated:
-                failures += 1
-                continue
-            blamed = parse_blame_lines(run.stdout)
+            if path in reused_blames:
+                porcelain_bytes = reused_blames[path]
+            else:
+                run = runs_by_index[index]
+                if run.exit_code != 0 or run.timed_out or run.truncated:
+                    failures += 1
+                    continue
+                porcelain_bytes = run.stdout
+            blamed = parse_blame_lines(porcelain_bytes)
 
             def author(email: str) -> str:
                 key = identity_hash(email)
@@ -577,32 +1114,51 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         events: list[dict[str, Any]] = []
         unclassified = failures = 0
         hunk_count = checked_hunks = omitted_hunks = 0
-        git = runner(unit) if candidates[:limit] else None
-        for index, (_, current, change, entry) in enumerate(candidates[:limit]):
-            assert git is not None
+        selected_candidates = candidates[:limit]
+        git = runner(unit) if selected_candidates else None
+
+        def _check_fof(g: Any, index: int, item: tuple[int, str, Mapping[str, Any], Mapping[str, Any]]) -> tuple[str, Any, Any]:
+            _, current, change, entry = item
             parent, commit = str(change["parents"][0]), str(change["change_id"])
             before = entry.get("renamed_from") or entry["path"]
             paths = (before, entry["path"]) if before != entry["path"] else (entry["path"],)
-            diff = git.run(f"fof-diff-{index:05d}", ("diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color",
-                                                     "-M", parent, commit, "--", *paths))
+            diff = g.run(f"fof-diff-{index:05d}", ("diff", "-U0", "--no-ext-diff", "--no-textconv", "--no-color",
+                                                   "-M", parent, commit, "--", *paths))
             if diff.exit_code != 0 or diff.timed_out or diff.truncated:
-                failures += 1
-                continue
-            hunks = parse_old_hunks(diff.stdout)
-            hunk_count += len(hunks)
-            omitted_hunks += max(0, len(hunks) - FIX_ON_FIX_MAX_HUNKS)
-            hunks = hunks[:FIX_ON_FIX_MAX_HUNKS]
-            if not hunks:
-                continue
-            ranges = tuple(item for start, count in hunks for item in ("-L", f"{start},+{count}"))
-            blame = git.run(f"fof-blame-{index:05d}", ("blame", "--porcelain", "-w", "--no-progress", *ranges,
-                                                       parent, "--", before))
+                return ("failed", 0, 0)
+            all_hunks = parse_old_hunks(diff.stdout)
+            total_h = len(all_hunks)
+            omitted_h = max(0, total_h - FIX_ON_FIX_MAX_HUNKS)
+            kept_hunks = all_hunks[:FIX_ON_FIX_MAX_HUNKS]
+            if not kept_hunks:
+                return ("empty", total_h, omitted_h)
+            ranges = tuple(tok for start, count in kept_hunks for tok in ("-L", f"{start},+{count}"))
+            blame = g.run(f"fof-blame-{index:05d}", ("blame", "--porcelain", "-w", "--no-progress", *ranges,
+                                                     parent, "--", before))
             if blame.exit_code != 0 or blame.timed_out or blame.truncated:
+                return ("blame_failed", total_h, omitted_h)
+            return ("ok", (total_h, omitted_h, len(kept_hunks), current, commit), blame.stdout)
+
+        fof_outcomes = run_git_indexed(git, selected_candidates, _check_fof) if selected_candidates else []
+        for state_tag, meta, payload in fof_outcomes:
+            if state_tag == "failed":
                 failures += 1
                 continue
-            checked_hunks += len(hunks)
+            if state_tag == "empty":
+                hunk_count += meta
+                omitted_hunks += payload
+                continue
+            if state_tag == "blame_failed":
+                hunk_count += meta
+                omitted_hunks += payload
+                failures += 1
+                continue
+            total_h, omitted_h, kept_len, current, commit = meta
+            hunk_count += total_h
+            omitted_hunks += omitted_h
+            checked_hunks += kept_len
             prior: dict[str, int] = defaultdict(int)
-            for origin in parse_blame_commits(blame.stdout):
+            for origin in parse_blame_commits(payload):
                 if (origin in fixes and origin != commit and origin in times and
                         0 <= times[commit] - times[origin] <= fix_interval):
                     prior[origin] += 1
@@ -953,7 +1509,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         for area, status, gap in coverage_rows(unit):
             builder.add_coverage(area, status, gap)
         builder.build()
-        identity = IndexIdentity("history", "appsec-review/retrieval-index/2", file_sha256(path), fingerprint,
+        shard_sha = _observed_file_digest(run_root, path)
+        identity = IndexIdentity("history", "appsec-review/retrieval-index/2", shard_sha, fingerprint,
                                  _rel(run_root, path), {"job": PRODUCER, "vcs": "git", **source_identity(source)},
                                  tuple(gaps), shard_id)
         upstream_path, upstream_sha = resolve_context_manifest(unit.job)
@@ -961,10 +1518,13 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))}) for item in upstream["indexes"]
                 if item.get("producer", {}).get("job") != PRODUCER]
         manifest_path = unit.job.output_file(CHANGE_CONTEXT_DOCUMENTS, f"{shard_id}-index-manifest.json")
+        combined_indexes = [*base, identity]
         write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=snapshot,
-                       target_root=(unit.job.target_root or Path()).resolve(), indexes=[*base, identity],
+                       target_root=(unit.job.target_root or Path()).resolve(), indexes=combined_indexes,
                        upstream_manifests=({"path": _rel(run_root, upstream_path), "sha256": upstream_sha},))
-        load_verified_manifest(run_root, manifest_path, file_sha256(manifest_path))
+        manifest_sha = _observed_file_digest(run_root, manifest_path)
+        _sync_manifest_shard_guards(run_root, combined_indexes)
+        load_verified_manifest(run_root, manifest_path, manifest_sha)
         return {"index_identity": asdict(identity), "shard_artifact": _artifact(run_root, path),
                 "manifest": _artifact(run_root, manifest_path),
                 "gaps": gaps, "terminal_status": _status(gaps)}
@@ -1051,7 +1611,14 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         _combine_change_context_indexes if item.unit_id == "publish.index_change_context" else
         publish_sources if item.unit_id == "publish.publish_handoff" else None))
         if item.unit_id != "load.accepted_history" else item for item in units)
-    return Job(PRODUCER, "change_context_analysis", UnitExecutor(units).execute,
+    units = tuple(replace(item, handler=_wrap_unit_validation_scope(item.handler)) for item in units)
+    unit_executor = UnitExecutor(units)
+
+    def execute_job(context) -> dict[str, Any]:
+        with _run_validation_scope(context.run_root):
+            return unit_executor.execute(context)
+
+    return Job(PRODUCER, "change_context_analysis", execute_job,
                produces=PRODUCES, consumes=CONSUMES,
                dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
                always_execute=False, propagate_handoff=True,

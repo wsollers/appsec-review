@@ -13,15 +13,21 @@ on every individual record. Reaching any bound is a named gap; partial output is
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 import io
+import math
 from pathlib import Path
+import queue
 import re
-from typing import Any, BinaryIO
+import threading
+from typing import Any, BinaryIO, TypeVar
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount
-from appsec_review.container_runtime.executor import FILE_SIZE_SIGNAL_EXIT
+from appsec_review.container_runtime.executor import FILE_SIZE_SIGNAL_EXIT, _default_runner
+from appsec_review.runtime.resources import reserve_execution
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .sources import GitSource
 
@@ -30,6 +36,11 @@ TOOL_ID = "tool-git"
 ARGV_VERSION = "appsec-review/git-argv/2"
 PARSER_IDENTITY = "appsec-review/git-history-stream-parser/3"
 CHUNK_BYTES = 64 * 1024
+MAX_GIT_WORKERS = 4
+MAX_LINE_HISTORY_BATCH_FILES = 64
+MAX_LINE_HISTORY_BATCH_BYTES = 4 * 1024 * 1024
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 LIMIT_RANGES: Mapping[str, tuple[int, int]] = {
     "max_output_bytes": (1, 64 * 1024 * 1024 * 1024),
     "max_record_bytes": (64, 16 * 1024 * 1024),
@@ -141,7 +152,11 @@ class GitRunner:
         output_name = f"{name}.bin"
         argv = (self.tool.executable, *_PROTECTED_CONFIG, "--no-pager", *arguments)
         if output_file:
-            argv = (*argv[:-1], f"--output=/scratch/{output_name}", argv[-1])
+            if "--" in argv:
+                separator_index = argv.index("--")
+                argv = (*argv[:separator_index - 1], f"--output=/scratch/{output_name}", *argv[separator_index - 1:])
+            else:
+                argv = (*argv[:-1], f"--output=/scratch/{output_name}", argv[-1])
         output_path = scratch / output_name
         if output_path.exists() or output_path.is_symlink():
             output_path.unlink()
@@ -191,9 +206,117 @@ class GitRunner:
             "--no-ext-diff", "--no-textconv", "--no-mailmap", "--no-color", "--no-abbrev",
             f"--max-count={max_count}", "--format=%x01%H", "HEAD", "--", path))
 
+    def _can_reserve_batch(self) -> bool:
+        return (
+            isinstance(self.executor, ContainerExecutor)
+            and isinstance(getattr(self.tool, "cpus", None), str)
+            and isinstance(getattr(self.tool, "memory", None), str)
+            and isinstance(getattr(self.executor.catalog, "admission_timeout_seconds", None), int)
+        )
+
+    @contextmanager
+    def batch_scope(self) -> Iterator[None]:
+        """Hold one scanner resource lease across a bounded sequence of Git invocations."""
+        cm = (
+            reserve_execution(
+                cpu=self.tool.cpus,
+                memory=self.tool.memory,
+                action=f"scanner.{TOOL_ID}",
+                timeout_seconds=self.executor.catalog.admission_timeout_seconds,
+            )
+            if self._can_reserve_batch()
+            else nullcontext()
+        )
+        with cm:
+            yield
+
+    def batched_file_history_renames(self, max_count: int) -> GitRun:
+        """Emit NUL-delimited first-parent rename pairs across up to ``max_count`` commits."""
+        return self.run("lines-renames", (
+            "-c", "diff.renameLimit=0",
+            "log", "--first-parent", "--diff-merges=first-parent", "-M", "--diff-filter=R",
+            "--name-status", "-z", "--no-ext-diff", "--no-textconv", "--no-mailmap",
+            "--no-color", "--no-abbrev", f"--max-count={max_count}", "--format=%x01%H", "HEAD",
+        ), output_file=True)
+
+    def batched_file_history(self, batch_index: int, paths: Sequence[str], max_count: int) -> GitRun:
+        """Zero-context first-parent patches for a bounded batch of non-renamed files."""
+        return self.run(f"lines-batch-{batch_index:05d}", (
+            "log", "--first-parent", "--diff-merges=first-parent", "-M", "--unified=0",
+            "--no-ext-diff", "--no-textconv", "--no-mailmap", "--no-color", "--no-abbrev",
+            f"--max-count={max_count}", "--format=%x01%H", "HEAD", "--", *paths,
+        ), output_file=True)
+
     def blame(self, index: int, path: str) -> GitRun:
         return self.run(f"blame-{index:05d}", (
             "blame", "--porcelain", "-w", "--no-progress", "HEAD", "--", path))
+
+
+def _parallel_worker_budget(git_runner: GitRunner, item_count: int, max_workers: int) -> int:
+    if item_count <= 1 or max_workers <= 1 or not git_runner._can_reserve_batch():
+        return 1
+    runner_fn = getattr(git_runner.executor, "runner", None)
+    if runner_fn is not _default_runner and not getattr(runner_fn, "thread_safe", False):
+        return 1
+    from appsec_review.runtime import resources as _resources
+
+    if _resources._ACTIVE.get() is not None:
+        return 1
+    owner = _resources._OWNER.get()
+    if owner is None:
+        return min(max_workers, item_count)
+    budget = owner[0].budget
+    req_cpu = max(1, math.ceil(float(git_runner.tool.cpus)))
+    mem_str = git_runner.tool.memory
+    req_mem = int(mem_str[:-1]) * (1024 if mem_str[-1] == "g" else 1) + budget.staging_memory_mb
+    cpu_slots = budget.cpu // req_cpu
+    mem_slots = budget.memory_mb // max(1, req_mem)
+    io_slots = budget.io_slots if budget.io_slots > 0 else max_workers
+    return max(1, min(max_workers, item_count, cpu_slots, mem_slots, io_slots))
+
+
+def run_git_indexed(
+    git_runner: Any,
+    items: Sequence[_T],
+    fn: Callable[[Any, int, _T], _R],
+    *,
+    max_workers: int = MAX_GIT_WORKERS,
+) -> list[_R]:
+    """Execute indexed read-only Git queries deterministically with per-worker lease reuse."""
+    if not items:
+        return []
+    if not isinstance(git_runner, GitRunner):
+        return [fn(git_runner, index, item) for index, item in enumerate(items)]
+    workers = _parallel_worker_budget(git_runner, len(items), max_workers)
+    if workers <= 1:
+        with git_runner.batch_scope():
+            return [fn(git_runner, index, item) for index, item in enumerate(items)]
+    work_queue: queue.Queue[tuple[int, _T]] = queue.Queue()
+    for index, item in enumerate(items):
+        work_queue.put((index, item))
+    results: list[_R | None] = [None] * len(items)
+    stop = threading.Event()
+
+    def _worker() -> None:
+        if stop.is_set() or work_queue.empty():
+            return
+        with git_runner.batch_scope():
+            while not stop.is_set():
+                try:
+                    index, item = work_queue.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    results[index] = fn(git_runner, index, item)
+                except BaseException:
+                    stop.set()
+                    raise
+
+    with PublicationThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-batch") as pool:
+        futures = [pool.submit(_worker) for _ in range(workers)]
+        for future in futures:
+            future.result()
+    return [value for value in results]  # type: ignore[misc]
 
 
 def iter_tokens(stream: BinaryIO, max_record_bytes: int) -> Iterator[bytes]:
