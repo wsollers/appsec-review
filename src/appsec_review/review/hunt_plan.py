@@ -439,7 +439,7 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
             "rules": [
                 "Every N and E id of this brief appears in exactly one area or in unassigned with a reason.",
                 "Reference files, functions and entry points only by the F, N and E ids of this brief.",
-                f"At most {agents} agents in total and at most {max_areas} areas; priority 1 is hunted first.",
+                f"At most {agents} concurrent agents per area and at most {max_areas} areas (up to {hunt_max_units} hunt units); priority 1 is hunted first.",
                 f"weakness_classes use the closed security_predicate vocabulary; mission is at most {max_mission_chars} characters.",
             ],
             "weakness_classes": [item.value for item in SecurityPredicate],
@@ -612,15 +612,34 @@ def validate_plan(proposal: Any, brief: Brief, settings: HuntingSettings | None 
         return None, errors[:20]
     if not any(area["files"] or area["functions"] or area["entry_points"] for area in resolved):
         return None, ["the plan assigns nothing: every area is empty"]
+    budget_doc = brief.document.get("budget") if isinstance(brief.document, Mapping) else None
+    raw_max_units = budget_doc.get("hunt_max_units") if isinstance(budget_doc, Mapping) else None
+    hunt_max_units = raw_max_units if type(raw_max_units) is int and raw_max_units >= 0 else None
+    unit_budget = (
+        min(len(brief.units), hunt_max_units)
+        if brief.units and hunt_max_units is not None
+        else len(brief.units)
+        if brief.units
+        else hunt_max_units
+        if hunt_max_units is not None
+        else effective.max_areas
+    )
+    multi_wave = unit_budget > effective.agents
+    area_limit = min(effective.max_areas, unit_budget) if multi_wave else effective.max_areas
     remaining = effective.agents
     final: list[dict[str, Any]] = []
     for index, area in enumerate(resolved):
         requested = max(1, int(area["agents"]))
-        granted = min(requested, remaining) if index < effective.max_areas else 0
+        if index >= area_limit:
+            granted = 0
+        elif multi_wave:
+            granted = min(requested, effective.agents)
+        else:
+            granted = min(requested, remaining)
+            remaining -= granted
         if granted != requested:
             notes.append(f"clamped: area {area['area_id']} asked for {requested} agents and receives {granted} "
                          f"(budget {effective.agents}, max_areas {effective.max_areas})")
-        remaining -= granted
         final.append({
             "area_id": str(area["area_id"]), "title": _short(area["title"], 120),
             "mission": _short(area["mission"], max_mission_chars), "weakness_classes": list(area["weakness_classes"]),
@@ -1041,8 +1060,31 @@ class HuntSelection:
             chosen.append((int(self.areas[area_id]["priority"]), item.position, item))
             assignments[item.unit.key] = area_id
         chosen.sort(key=lambda entry: (entry[0], entry[1]))
-        hunted = tuple(entry[2] for entry in chosen[:hunt_max_units])
-        for _priority, _position, item in chosen[hunt_max_units:]:
+        if len(chosen) <= hunt_max_units:
+            selected_entries = chosen
+            overflow_entries: list[tuple[int, int, RankedUnit]] = []
+        elif hunt_max_units == 0:
+            selected_entries = []
+            overflow_entries = chosen
+        else:
+            seen_areas: set[str] = set()
+            first_per_area: list[tuple[int, int, RankedUnit]] = []
+            rest_entries: list[tuple[int, int, RankedUnit]] = []
+            for entry in chosen:
+                area_key = assignments[entry[2].unit.key]
+                if area_key not in seen_areas and len(first_per_area) < hunt_max_units:
+                    seen_areas.add(area_key)
+                    first_per_area.append(entry)
+                else:
+                    rest_entries.append(entry)
+            quota_left = hunt_max_units - len(first_per_area)
+            selected_entries = sorted(
+                (*first_per_area, *rest_entries[:quota_left]),
+                key=lambda entry: (entry[0], entry[1]),
+            )
+            overflow_entries = rest_entries[quota_left:]
+        hunted = tuple(entry[2] for entry in selected_entries)
+        for _priority, _position, item in overflow_entries:
             reasons[item.unit.key] = f"beyond_hunt_max_units:{assignments.pop(item.unit.key)}"
         gaps = tuple(ScopeGap("lane_b_hunt", key, "skipped",
                               f"{reason}: the hunting campaign plan {self.plan_id} did not reach this unit"
