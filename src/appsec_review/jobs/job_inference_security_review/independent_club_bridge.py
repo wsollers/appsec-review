@@ -58,6 +58,7 @@ from appsec_review.review.capability import (
     SCANNER_BLIND_FORBIDDEN_TOOLS,
     TOOL_OBSERVATION_PREFIX,
     CellCapability,
+    tool_has_granted_index,
 )
 from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
@@ -1968,19 +1969,23 @@ def verify_independent_club_propositions(
     tax_root = repo_root / _TAXONOMY
     vocabulary = load_vocabulary(tax_root / "vocabulary.json", file_sha256(tax_root / "vocabulary.json"))
     crosswalk = load_crosswalk(tax_root / "crosswalk.json", file_sha256(tax_root / "crosswalk.json"), vocabulary)
-    verifier_role_tools = (
-        (set(registry["roles"][Role.INDEPENDENT_VERIFIER.value]["tools"]) & IN_PROCESS_TOOLS)
-        - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
-    )
-    verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
-    verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
-    binary_present = bool(board_doc.get("binary_evidence_present", False)) or has_binary_or_dissection_evidence(blind_raw_core)
-    warrants_enabled = bool(getattr(getattr(settings, "warrant_policy", None), "enabled", False))
-
     admitted_indexes = tuple(
         idx for idx in DISSECTION_INDEXES
         if idx in blind_raw_core.indexes and idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
     )
+    raw_verifier_role_tools = (
+        (set(registry["roles"][Role.INDEPENDENT_VERIFIER.value]["tools"]) & IN_PROCESS_TOOLS)
+        - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
+    )
+    verifier_role_tools = {
+        tool
+        for tool in raw_verifier_role_tools
+        if tool_has_granted_index(tool, admitted_indexes, scanner_blind=True)
+    }
+    verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
+    verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
+    binary_present = bool(board_doc.get("binary_evidence_present", False)) or has_binary_or_dissection_evidence(blind_raw_core)
+    warrants_enabled = bool(getattr(getattr(settings, "warrant_policy", None), "enabled", False))
     verifier_workers = _verifier_workers(settings)
     blind_raw_core.warm_shard_digests(max_workers=max(1, min(4, verifier_workers)))
 

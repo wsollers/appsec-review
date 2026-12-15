@@ -13,11 +13,12 @@ The tool catalog is `appsec_review.mcp.schema.TOOLS`, the runtime source that
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields
 import hmac
 import math
 import re
-from typing import Any, Mapping
+from typing import Any
 
 from appsec_review.graph.contract import FAMILY_KINDS, GRAPH_INDEX, QUERY_CODE_GRAPH
 from appsec_review.mcp.schema import TOOLS
@@ -25,8 +26,10 @@ from appsec_review.retrieval.graph import request_error as graph_request_error
 from appsec_review.debug_symbols.contract import INDEX_NAME as DEBUG_SYMBOL_INDEX, QUERY_TOOL as QUERY_DEBUG_SYMBOLS
 from appsec_review.retrieval.debug_symbols import request_error as debug_symbol_request_error, row_in_scope
 from appsec_review.retrieval.index import INDEX_NAMES
+from appsec_review.retrieval.model import EntityKind, RelationKind as RetrievalRelationKind
 from appsec_review.retrieval.neighborhood import LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD
 from appsec_review.retrieval.syntax import QUERY_SYNTAX, row_in_scope as syntax_row_in_scope
+from appsec_review.retrieval.syntax_contract import GUARD_POLARITIES
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError, Role
 
@@ -104,6 +107,32 @@ _REGEX_LIKE = re.compile(r"(\.\*|\.\+|\(\?|\[\^|\[[^\]]*-[^\]]*\]|\{\d+(,\d*)?\}
 # quotes every search term, but statement separators, comments, and set/schema operators do not.
 _SQL_LIKE = re.compile(r"(?i)(;|--|/\*|\*/|\bunion\s+(all\s+)?select\b|\b(drop|attach|detach|pragma)\s+\w)")
 _PARAMETER_EXEMPT_FROM_TEXT_CHECK = frozenset({"cursor"})   # HMAC-verified by the core
+_ENTITY_KINDS = frozenset(item.value for item in EntityKind)
+_RETRIEVAL_RELATION_KINDS = frozenset(item.value for item in RetrievalRelationKind)
+_GUARD_POLARITIES = frozenset(GUARD_POLARITIES)
+_DOC_DRIFT_KINDS = frozenset({
+    "missing_auth_middleware",
+    "undocumented_route",
+    "unmapped_declared_operation",
+    "parameter_constraint_drift",
+    "role_or_scope_mismatch",
+})
+_ENGINEERING_SIGNAL_FAMILIES = frozenset({
+    "history",
+    "change_context",
+    "test_coverage",
+    "profile",
+    "priority",
+})
+_SEARCH_WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
+
+
+def tool_has_granted_index(tool: str, indexes: Iterable[str], *, scanner_blind: bool = False) -> bool:
+    """Return True when ``tool`` is backed by at least one allowed index in ``indexes``."""
+    if tool not in TOOL_INDEXES:
+        return True
+    effective = TOOL_INDEXES[tool] - (SCANNER_BLIND_FORBIDDEN_INDEXES if scanner_blind else frozenset())
+    return bool(effective and (effective & set(indexes)))
 
 
 # Spellings models use for the same request. They change the shape only: the normalized request still passes
@@ -497,6 +526,8 @@ class CellCapability:
                 line = None
             else:
                 line = loc_line
+        if error := _precondition_error(tool, normalized):
+            return deny("schema_violation", error)
         if tool in INDEX_PARAMETER_TOOLS:
             requested = parameters.get("indexes")
             if requested is None:
@@ -600,7 +631,72 @@ def _value_error(value: Any, schema: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _precondition_error(tool: str, normalized: Mapping[str, Any]) -> str | None:
+    for key, val in normalized.items():
+        if val == "" or (isinstance(val, list) and "" in val):
+            return f"{key}: string length out of bounds"
+    if tool == "find":
+        if all(normalized.get(key) is None for key in ("identity", "kind", "name", "path")):
+            return "find requires at least one of identity, kind, name, path or locator"
+        if normalized.get("kind") is not None and normalized["kind"] not in _ENTITY_KINDS:
+            return "kind: value is not in the closed set"
+    elif tool == "search":
+        if not _SEARCH_WORD.search(normalized["query"]):
+            return "search query requires searchable terms"
+        if any(item not in _ENTITY_KINDS for item in normalized.get("kinds", ())):
+            return "kinds: value is not in the closed set"
+    elif tool == "trace":
+        if any(item not in _RETRIEVAL_RELATION_KINDS for item in normalized.get("relations", ())):
+            return "relations: value is not in the closed set"
+    elif tool == "query_cfg_function":
+        if all(normalized.get(key) is None for key in ("subject", "function_name", "path")):
+            return "query_cfg_function requires at least one of subject, function_name or locator"
+    elif tool == "query_guard_dominators":
+        if all(normalized.get(key) is None for key in ("subject", "path", "node_id")):
+            return "query_guard_dominators requires at least one of subject, node_id or locator"
+        if normalized.get("polarity") is not None and normalized["polarity"] not in _GUARD_POLARITIES:
+            return "polarity: value is not in the closed set"
+    elif tool == "query_cpg_slice":
+        if all(normalized.get(key) is None for key in ("criterion_node_id", "path", "line", "function_name")):
+            return "query_cpg_slice requires at least one of criterion_node_id, function_name, line or locator"
+    elif tool == QUERY_CODEQL_NEIGHBORHOOD:
+        given = [key for key in ("seed", "symbol", "observation") if normalized.get(key) is not None]
+        if len(given) != 1:
+            return "query_codeql_neighborhood requires exactly one of seed, symbol or observation"
+        symbol = normalized.get("symbol")
+        if isinstance(symbol, str) and symbol.startswith("asr:") and not (
+            _LOGICAL_ID.fullmatch(symbol) and symbol.startswith("asr:symbol:")
+        ):
+            return "symbol identity must be an asr:symbol:... identity"
+    elif tool == "query_owasp_gaps":
+        if normalized.get("status") not in {None, "not_satisfied"}:
+            return "status must be not_satisfied"
+    elif tool == "query_doc_drift":
+        if normalized.get("drift_kind") is not None and normalized["drift_kind"] not in _DOC_DRIFT_KINDS:
+            return "drift_kind: value is not in the closed set"
+    elif tool == "query_engineering_signals":
+        if (
+            normalized.get("signal_family") is not None
+            and normalized["signal_family"] not in _ENGINEERING_SIGNAL_FAMILIES
+        ):
+            return "signal_family: value is not in the closed set"
+    elif tool == "query_observations":
+        if normalized.get("source") is not None and not str(normalized["source"]).startswith("asr:source_file:"):
+            return "source filter requires a source_file identity"
+        if (normalized.get("start_line") is not None or normalized.get("end_line") is not None) and normalized.get("path") is None:
+            return "start_line and end_line require a locator"
+    elif tool == "query_artifacts":
+        if normalized.get("kind") is not None and normalized["kind"] not in _ENTITY_KINDS:
+            return "kind: value is not in the closed set"
+        if (
+            normalized.get("producing_build_action") is not None
+            and not str(normalized["producing_build_action"]).startswith("asr:build_action:")
+        ):
+            return "producing_build_action requires a build_action identity"
+    return None
+
+
 __all__ = ["AuthorityDenied", "Authorized", "CAPABILITY_SCHEMA", "CellCapability", "EXPAND_SCHEMA", "EXPAND_TOOL",
            "GRAPH_ROW_KINDS", "IN_PROCESS_TOOLS", "LOCATOR_TOOLS", "SCANNER_BLIND_FORBIDDEN_INDEXES",
            "SCANNER_BLIND_FORBIDDEN_TOOLS", "TOOL_INDEXES", "TOOL_OBSERVATION_PREFIX", "TOOL_SCHEMAS",
-           "normalize_request"]
+           "normalize_request", "tool_has_granted_index"]
