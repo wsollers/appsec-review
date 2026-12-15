@@ -3705,6 +3705,10 @@ workers = 1
 workers = 1
 [jobs.job_inference_security_review.steps.hunt_review.tasks.teams]
 
+[jobs.job_inference_security_review.steps.club_verification]
+workers = 1
+[jobs.job_inference_security_review.steps.club_verification.tasks.verify_propositions]
+
 [jobs.job_inference_security_review.steps.merge]
 workers = 1
 [jobs.job_inference_security_review.steps.merge.tasks.claims]

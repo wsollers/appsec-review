@@ -134,6 +134,7 @@ _JOB_STEP_POOLS: Mapping[str, Mapping[str, str]] = {
     "job_inference_security_review": {
         "lead_review": "inference_teams",
         "hunt_review": "inference_teams",
+        "club_verification": "inference_teams",
         "scoring": "inference_score",
         "attack_chains": "inference_teams",
         "publication": "lifecycle",
