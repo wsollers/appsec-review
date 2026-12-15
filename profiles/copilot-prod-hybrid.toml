@@ -39,6 +39,10 @@ retries = 2
 
 [jobs.job_owasp_control_assessment.settings]
 max_turns = 4
+max_queries = 24
+max_source_lines = 800
+max_evidence_per_component = 400
+max_subjects_per_control = 32
 review_flow = "direct"
 
 [jobs.job_owasp_control_assessment.settings.model]

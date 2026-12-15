@@ -18,7 +18,8 @@ from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
 from .standards import digest
 from . import c_subjects
 from .subject_selection import (
-    LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, parse_gaps, parse_subjects, select_subjects, subject_language,
+    LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
+    subject_language,
 )
 
 
@@ -188,8 +189,8 @@ def _evidence_content(record: Mapping[str, Any]) -> dict[str, Any]:
 
 class EvidenceResolver:
     def __init__(self, core: RetrievalCore, scope: AcceptedScope, max_source_lines: int = 120):
-        if type(max_source_lines) is not int or not 1 <= max_source_lines <= 500:
-            raise ValueError("OWASP source line cap must be between 1 and 500")
+        if type(max_source_lines) is not int or not 1 <= max_source_lines <= 2000:
+            raise ValueError("OWASP source line cap must be between 1 and 2000")
         if (core.run_id != scope.run_id or core.run_root != scope.run_root
                 or core.manifest_sha256 != scope.manifest_sha256
                 or getattr(core, "view_identity", core.manifest_sha256)
@@ -481,13 +482,14 @@ class EvidenceResolver:
                 "identity": identity, "payload": payload, "location": location,
                 "locator": expected, "content": raw}),
         }
-        if len(excerpt) > 16000:
-            gaps.append(f"excerpt character cap reached; {len(excerpt) - 16000} redacted characters omitted")
+        excerpt_cap = max_excerpt_chars(max_lines)
+        if len(excerpt) > excerpt_cap:
+            gaps.append(f"excerpt character cap reached; {len(excerpt) - excerpt_cap} redacted characters omitted")
             truncated = True
         self.metrics["truncations"] += int(truncated)
         return {
             "evidence_id": digest(reference), "reference": reference, "category": category,
-            "excerpt": excerpt[:16000], "redaction": {"rule": REDACTION_RULE, "applied": was_redacted},
+            "excerpt": excerpt[:excerpt_cap], "redaction": {"rule": REDACTION_RULE, "applied": was_redacted},
             "truncated": truncated, "limitations": gaps,
             "expansion": {"tool": "find", "identity": identity},
             **({"source_subject": source_subject} if source_subject is not None else {}),
@@ -677,7 +679,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
         for subject in selected:
             if len(evidence) >= settings.max_evidence_per_component:
-                omitted_subjects += 1
+                if subject.recognized:
+                    omitted_subjects += 1
                 continue
             locator = {"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
                        "lines": [subject.first, subject.last],

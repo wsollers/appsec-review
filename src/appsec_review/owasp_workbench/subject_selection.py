@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+import re
 from typing import Any, Mapping, Sequence
 
 from . import c_subjects
@@ -18,8 +19,15 @@ from .standards import digest
 
 
 SELECTION_RULE = "owasp-complete-source-subjects/2"
+DEFAULT_EXCERPT_CHARS = 16_000
+_PLAIN_C_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PYTHON = "python"
 C_CPP = c_subjects.LANGUAGE
+
+
+def max_excerpt_chars(max_lines: int) -> int:
+    """Scale the excerpt character bound proportionally above the 120-line baseline."""
+    return max(DEFAULT_EXCERPT_CHARS, (max_lines * DEFAULT_EXCERPT_CHARS) // 120)
 LANGUAGE_LABELS = {PYTHON: "Python", C_CPP: "C/C++"}
 _PYTHON_NAMES = frozenset({"python", "python3"})
 _NO_SUBJECT_GAP = {
@@ -121,14 +129,45 @@ def _parse_python(text: str) -> tuple[SourceSubject, ...]:
     return tuple(sorted(result, key=lambda item: (item.first, item.last, item.kind, item.name)))
 
 
+def _c_direct_call(caller_excerpt: str, callee_name: str) -> bool:
+    caller_text = c_subjects.blank(caller_excerpt)
+    brace = caller_text.find("{")
+    if brace < 0:
+        return False
+    body_start = brace + 1
+    body = caller_text[body_start:]
+    call = re.search(r"(?<![\w.>:])\b" + re.escape(callee_name) + r"\s*\(", body)
+    if call is None or body[:call.start()].rstrip().endswith((".", "->", "::")):
+        return False
+    shadow = re.compile(r"\b" + re.escape(callee_name) + r"\b")
+    if shadow.search(caller_text[:body_start]) or shadow.search(body[:call.start()]):
+        return False
+    prefix = re.split(r"[;{}]", body[:call.start()])[-1].strip()
+    words = prefix.replace("*", " ").replace("&", " ").split()
+    if prefix != "return" and words and all(re.fullmatch(r"[A-Za-z_]\w*", word) for word in words):
+        return False
+    return True
+
+
+def _c_call_linked(primary: SourceSubject, candidate: SourceSubject, lines: Sequence[str]) -> bool:
+    if primary.kind != "function" or candidate.kind != "function":
+        return False
+    if not _PLAIN_C_IDENT.fullmatch(primary.name) or not _PLAIN_C_IDENT.fullmatch(candidate.name):
+        return False
+    prim_excerpt = "\n".join(lines[primary.first - 1:primary.last])
+    cand_excerpt = "\n".join(lines[candidate.first - 1:candidate.last])
+    return _c_direct_call(cand_excerpt, primary.name) or _c_direct_call(prim_excerpt, candidate.name)
+
+
 def select_subjects(subjects: Sequence[SourceSubject], text: str, *, max_lines: int,
                     hints: Sequence[Mapping[str, Any]] = (), language: str = PYTHON
                     ) -> tuple[list[SourceSubject], list[str]]:
     """Prefer bounded module context for routes, then indexed complete subjects as fallback."""
     lines = text.splitlines()
+    excerpt_cap = max_excerpt_chars(max_lines)
     module = next((item for item in subjects if item.kind == "module" and item.recognized), None)
     if (module is not None and module.last - module.first + 1 <= max_lines
-            and len("\n".join(lines[module.first - 1:module.last])) <= 16000):
+            and len("\n".join(lines[module.first - 1:module.last])) <= excerpt_cap):
         return [module], []
 
     def indexed(subject: SourceSubject) -> bool:
@@ -140,10 +179,22 @@ def select_subjects(subjects: Sequence[SourceSubject], text: str, *, max_lines: 
                           key=lambda item: (not indexed(item), item.first, item.last, item.name)):
         if subject.last - subject.first + 1 > max_lines:
             gaps.append(f"{subject.name}: complete subject exceeds max_source_lines; 1 subject omitted")
-        elif len("\n".join(lines[subject.first - 1:subject.last])) > 16000:
+        elif len("\n".join(lines[subject.first - 1:subject.last])) > excerpt_cap:
             gaps.append(f"{subject.name}: complete subject exceeds excerpt character cap; 1 subject omitted")
         else:
             selected.append(subject)
+    if language == C_CPP and selected:
+        recognized_selected = tuple(selected)
+        for candidate in sorted(
+            (item for item in subjects if not item.recognized and item.kind == "function"),
+            key=lambda item: (not indexed(item), item.first, item.last, item.name),
+        ):
+            if candidate.last - candidate.first + 1 > max_lines:
+                continue
+            if len("\n".join(lines[candidate.first - 1:candidate.last])) > excerpt_cap:
+                continue
+            if any(_c_call_linked(primary, candidate, lines) for primary in recognized_selected):
+                selected.append(candidate)
     if not any(item.recognized for item in subjects):
         gaps.append(_NO_SUBJECT_GAP[language])
     return selected, gaps
