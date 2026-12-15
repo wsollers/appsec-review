@@ -11,10 +11,11 @@ target binary, harvesting:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 from types import MappingProxyType
 from typing import Any
@@ -88,6 +89,16 @@ _MAX_HOPS_PER_PATH = 8
 _MAX_PINVOKE_ENTRIES = 24
 _MAX_RTTI_CLASSES = 16
 _MAX_RTTI_VTABLES = 16
+_MAX_INDEXED_DISSECT_FUNCTIONS = 64
+_MAX_INDEXED_GUARDS_PER_FUNCTION = 8
+_MAX_INDEXED_SINK_TRACES_PER_FUNCTION = 4
+_MAX_PSEUDO_C_CHARS = 4096
+_DENIED_PAYLOAD_KEY_RE = re.compile(
+    r"(?i)^(path|argv|command(?:_line|_text)?|credentials?|environment|model(?:_output|_text)?|"
+    r"raw_artifacts?|source_text|stderr|stdout|protected(?:_artifacts?|_data)?)$"
+)
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_LOC_LINE_SUFFIX_RE = re.compile(r"^(.+):([0-9]+)(?:-([0-9]+))?$")
 
 
 def _clean_source_loc(source_file: Any, line_start: Any = None, line_end: Any = None) -> str | None:
@@ -401,6 +412,19 @@ def summarize_peelf_dissection_bundle(
             )
             if src_loc:
                 fn_entry["source_location"] = src_loc
+            demangled_raw = str(fn.get("demangled_name") or "").strip()
+            if demangled_raw:
+                fn_entry["demangled_name"] = demangled_raw[:256]
+            elif fn.get("demangled_symbol") and str(fn.get("demangled_symbol")).strip() != raw_sym:
+                fn_entry["demangled_name"] = str(fn.get("demangled_symbol")).strip()[:256]
+            raw_params = fn.get("parameters")
+            if isinstance(raw_params, Sequence) and not isinstance(raw_params, (str, bytes)) and raw_params:
+                fn_entry["parameters"] = [
+                    _sanitize_dissection_value(param, depth=1) for param in raw_params[:16]
+                ]
+            raw_pseudo = fn.get("decompiled_pseudo_c") if fn.get("decompiled_pseudo_c") is not None else fn.get("pseudo_c")
+            if isinstance(raw_pseudo, str) and raw_pseudo.strip():
+                fn_entry["decompiled_pseudo_c"] = raw_pseudo[:_MAX_PSEUDO_C_CHARS]
             functions.append(fn_entry)
 
     raw_clr = audit_doc.get("clr") if isinstance(audit_doc.get("clr"), Mapping) else {}
@@ -512,6 +536,563 @@ def summarize_peelf_dissection_bundle(
         "clr": clr_summary,
         "rtti": rtti_summary,
     }
+
+
+def _sanitize_dissection_value(value: Any, *, depth: int = 0) -> Any:
+    if depth > 5:
+        return None
+    if isinstance(value, Mapping):
+        cleaned: dict[str, Any] = {}
+        for raw_key, child in list(value.items())[:64]:
+            key = str(raw_key)[:96]
+            if not key or _DENIED_PAYLOAD_KEY_RE.fullmatch(key):
+                continue
+            sanitized_child = _sanitize_dissection_value(child, depth=depth + 1)
+            if sanitized_child is not None or child is None:
+                cleaned[key] = sanitized_child
+        return cleaned
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        out_list: list[Any] = []
+        for item in list(value)[:64]:
+            sanitized_item = _sanitize_dissection_value(item, depth=depth + 1)
+            if sanitized_item is not None:
+                out_list.append(sanitized_item)
+        return out_list
+    if isinstance(value, str):
+        return value[:_MAX_PSEUDO_C_CHARS]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:512]
+
+
+def _norm_va(raw: Any) -> str:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return hex(raw).lower() if raw > 0 else ""
+    text_val = str(raw or "").strip().lower()
+    if not text_val:
+        return ""
+    if text_val.startswith("0x"):
+        try:
+            parsed = int(text_val, 16)
+            return hex(parsed).lower() if parsed > 0 else ""
+        except ValueError:
+            return text_val[:32]
+    if text_val.isdigit():
+        parsed = int(text_val, 10)
+        return hex(parsed).lower() if parsed > 0 else ""
+    return text_val[:32]
+
+
+def _format_va(raw: Any) -> str:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return hex(raw) if raw > 0 else ""
+    return str(raw or "").strip()[:32]
+
+
+def _safe_int(raw: Any, default: int = 0) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    if isinstance(raw, int):
+        return raw
+    try:
+        text_val = str(raw).strip()
+        return int(text_val, 16) if text_val.lower().startswith("0x") else int(text_val, 10)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_known_paths(known_source_paths: Iterable[str]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in known_source_paths:
+        if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+            continue
+        slashed = raw.strip().replace("\\", "/")
+        if slashed.startswith("/") or _WINDOWS_DRIVE_RE.match(slashed):
+            continue
+        parts = PurePosixPath(slashed).parts
+        if not parts or any(part in {"", ".", ".."} for part in parts):
+            continue
+        norm = PurePosixPath(slashed).as_posix()
+        if norm not in seen:
+            seen.add(norm)
+            out.append((norm, norm))
+    return out
+
+
+def _clean_candidate_rel_path(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        return None
+    slashed = raw.strip().replace("\\", "/")
+    if ".." in PurePosixPath(slashed).parts:
+        return None
+    if slashed.startswith("/workspace/"):
+        slashed = slashed[len("/workspace/"):]
+    while slashed.startswith("./"):
+        slashed = slashed[2:]
+    if (
+        not slashed
+        or slashed.startswith("/")
+        or slashed.startswith("<external-path>/")
+        or _WINDOWS_DRIVE_RE.match(slashed)
+    ):
+        return None
+    parts = PurePosixPath(slashed).parts
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        return None
+    return PurePosixPath(slashed).as_posix()[:512]
+
+
+def _extract_source_file_and_line(fn: Mapping[str, Any]) -> tuple[str | None, int | None]:
+    raw_file = fn.get("source_file")
+    raw_line = (
+        fn.get("source_line")
+        if fn.get("source_line") is not None
+        else fn.get("source_line_start")
+        if fn.get("source_line_start") is not None
+        else fn.get("line")
+    )
+    line_num = _safe_int(raw_line, 0)
+    if isinstance(raw_file, str) and raw_file.strip():
+        cand = _clean_candidate_rel_path(raw_file)
+        if cand is not None:
+            return cand, (line_num if line_num >= 1 else None)
+        return None, None
+    loc_str = fn.get("source_location")
+    if isinstance(loc_str, str) and loc_str.strip():
+        match = _LOC_LINE_SUFFIX_RE.match(loc_str.strip())
+        if match:
+            cand = _clean_candidate_rel_path(match.group(1))
+            parsed_line = _safe_int(match.group(2), 0)
+            if cand is not None:
+                return cand, (parsed_line if parsed_line >= 1 else None)
+        else:
+            cand = _clean_candidate_rel_path(loc_str)
+            if cand is not None:
+                return cand, (line_num if line_num >= 1 else None)
+    return None, None
+
+
+def _resolve_source_against_known(
+    cand: str | None,
+    source_line: int | None,
+    normalized_known: Sequence[tuple[str, str]],
+) -> tuple[str | None, int | None, str | None]:
+    if not cand or not normalized_known:
+        return None, None, None
+    resolved_line = source_line if (isinstance(source_line, int) and source_line >= 1) else 1
+    for orig, rel in normalized_known:
+        if cand == rel:
+            return orig, resolved_line, "peelf-dwarf-exact"
+    suffix = "/" + cand
+    matches = [orig for orig, rel in normalized_known if rel.endswith(suffix)]
+    if len(matches) == 1:
+        return matches[0], resolved_line, "peelf-dwarf-suffix"
+    return None, None, None
+
+
+def _collect_trace_entries(record: Mapping[str, Any], dissection: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    collected: list[Mapping[str, Any]] = []
+    for candidate in (
+        record.get("entry_to_sink_traces"),
+        dissection.get("entry_to_sink_traces"),
+        dissection.get("sink_traces"),
+        record.get("peelf_trace"),
+    ):
+        if isinstance(candidate, Mapping):
+            if "schema" in candidate and candidate.get("schema") != PEELF_TRACE_SCHEMA:
+                continue
+            raw_traces = candidate.get("traces")
+            if isinstance(raw_traces, Sequence) and not isinstance(raw_traces, (str, bytes)):
+                for item in raw_traces:
+                    if isinstance(item, Mapping):
+                        collected.append(item)
+        elif isinstance(candidate, Sequence) and not isinstance(candidate, (str, bytes)):
+            for item in candidate:
+                if isinstance(item, Mapping):
+                    collected.append(item)
+    return collected
+
+
+def _normalize_local_buffers(fn: Mapping[str, Any]) -> list[dict[str, Any]]:
+    has_explicit_buffers = isinstance(fn.get("local_buffers"), Sequence) and not isinstance(
+        fn.get("local_buffers"), (str, bytes)
+    )
+    raw_items: Sequence[Any] = (
+        fn["local_buffers"]
+        if has_explicit_buffers
+        else fn.get("locals")
+        if isinstance(fn.get("locals"), Sequence) and not isinstance(fn.get("locals"), (str, bytes))
+        else ()
+    )
+    buffers: list[dict[str, Any]] = []
+    for item in raw_items[:16]:
+        if isinstance(item, str):
+            text_val = item.strip()[:96]
+            if text_val:
+                buffers.append({"name": "", "type": text_val, "byte_size": 0, "is_buffer": True})
+            continue
+        if not isinstance(item, Mapping):
+            continue
+        byte_size = max(
+            0,
+            _safe_int(
+                item.get("byte_size")
+                if item.get("byte_size") is not None
+                else item.get("size")
+                if item.get("size") is not None
+                else item.get("length"),
+                0,
+            ),
+        )
+        raw_type = str(item.get("type") or item.get("element_type") or "").strip()[:96]
+        if not has_explicit_buffers:
+            if "is_buffer" in item:
+                if not bool(item.get("is_buffer")):
+                    continue
+            elif "[" not in raw_type and byte_size < 4 and not bool(item.get("buffer")):
+                continue
+        if byte_size > 1 and "[" not in raw_type and raw_type.lower() in {"", "char", "unsigned char", "uint8_t", "int8_t", "byte"}:
+            buf_type = f"{raw_type or 'char'}[{byte_size}]"
+        elif not raw_type and byte_size > 0:
+            buf_type = f"char[{byte_size}]"
+        else:
+            buf_type = raw_type
+        entry: dict[str, Any] = {
+            "name": str(item.get("name") or "")[:96],
+            "type": buf_type[:96],
+            "byte_size": byte_size,
+            "is_buffer": True,
+        }
+        loc_off = str(
+            item.get("location_or_offset")
+            if item.get("location_or_offset") is not None
+            else item.get("stack_offset")
+            if item.get("stack_offset") is not None
+            else item.get("offset") or ""
+        ).strip()
+        if loc_off:
+            entry["location_or_offset"] = loc_off[:64]
+        if item.get("source"):
+            entry["source"] = str(item.get("source"))[:32]
+        buffers.append(entry)
+    return buffers
+
+
+def extract_indexable_dissected_functions(
+    record: Mapping[str, Any],
+    *,
+    known_source_paths: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    """Extract sanitized, bounded ``binary_function`` entities from ``peelf_binary_dissection``."""
+    if not isinstance(record, Mapping):
+        return []
+    dissection = record.get("peelf_binary_dissection")
+    if not isinstance(dissection, Mapping) or dissection.get("schema") != PEELF_DISSECTION_SCHEMA:
+        return []
+
+    raw_fns = dissection.get("dissected_functions")
+    if not (isinstance(raw_fns, Sequence) and not isinstance(raw_fns, (str, bytes))):
+        raw_fns = dissection.get("functions")
+    if not (isinstance(raw_fns, Sequence) and not isinstance(raw_fns, (str, bytes))):
+        return []
+
+    trace_entries = _collect_trace_entries(record, dissection)
+    normalized_known = _normalize_known_paths(known_source_paths)
+    binary_artifact_id = str(record.get("artifact_id") or "")[:128]
+    binary_sha256 = str(record.get("sha256") or "")[:64]
+    project = str(record.get("project") or "")[:128]
+    shard = str(record.get("shard") or "")[:128]
+
+    extracted: list[dict[str, Any]] = []
+    seen_identities: set[tuple[str, str]] = set()
+
+    for fn in raw_fns[:_MAX_INDEXED_DISSECT_FUNCTIONS]:
+        if not isinstance(fn, Mapping):
+            continue
+        fn_va = _format_va(
+            fn.get("va")
+            if fn.get("va") is not None
+            else fn.get("virtual_address")
+            if fn.get("virtual_address") is not None
+            else fn.get("address")
+        )
+        fn_va_norm = _norm_va(fn_va)
+        fn_name = str(
+            fn.get("function")
+            or fn.get("name")
+            or fn.get("symbol")
+            or fn.get("demangled_name")
+            or fn.get("demangled_symbol")
+            or fn.get("query")
+            or (f"sub_{fn_va}" if fn_va else "")
+        ).strip()[:256]
+        if not fn_name:
+            continue
+        dedup_key = (fn_va, fn_name)
+        if dedup_key in seen_identities:
+            continue
+        seen_identities.add(dedup_key)
+
+        demangled_raw = str(
+            fn.get("demangled_name")
+            or fn.get("demangled_symbol")
+            or ""
+        ).strip()[:256]
+        demangled_name: str | None = demangled_raw if demangled_raw else None
+        raw_sym = str(fn.get("symbol") or fn.get("raw_symbol") or fn_name).strip()[:256]
+
+        candidate_names: set[str] = set()
+        for sym_cand in (fn_name, raw_sym, demangled_raw):
+            if sym_cand:
+                candidate_names.add(sym_cand)
+                stripped_sym = _strip_sym_suffix(sym_cand)
+                if stripped_sym:
+                    candidate_names.add(stripped_sym)
+                if "(" in stripped_sym:
+                    bare_sym = stripped_sym.split("(", 1)[0].strip()
+                    if bare_sym:
+                        candidate_names.add(bare_sym)
+
+        def _matches_fn(sym_val: Any, va_val: Any = None) -> bool:
+            if fn_va_norm and va_val is not None and _norm_va(va_val) == fn_va_norm:
+                return True
+            s_val = str(sym_val or "").strip()
+            if not s_val:
+                return False
+            return s_val in candidate_names or _strip_sym_suffix(s_val) in candidate_names
+
+        posture = fn.get("posture") if isinstance(fn.get("posture"), Mapping) else {}
+        fn_size = max(0, _safe_int(fn.get("size"), 0))
+        stack_frame_bytes = max(
+            0,
+            _safe_int(
+                fn.get("stack_frame_bytes")
+                if fn.get("stack_frame_bytes") is not None
+                else posture.get("stack_frame_bytes"),
+                0,
+            ),
+        )
+        has_stack_canary = bool(
+            fn["has_stack_canary"]
+            if "has_stack_canary" in fn and fn["has_stack_canary"] is not None
+            else posture.get("has_stack_canary", False)
+        )
+        has_ibt_endbr = bool(
+            fn["has_ibt_endbr"]
+            if "has_ibt_endbr" in fn and fn["has_ibt_endbr"] is not None
+            else fn["has_indirect_branch_tracking"]
+            if "has_indirect_branch_tracking" in fn and fn["has_indirect_branch_tracking"] is not None
+            else posture["has_ibt_endbr"]
+            if "has_ibt_endbr" in posture and posture["has_ibt_endbr"] is not None
+            else posture.get("has_indirect_branch_tracking", False)
+        )
+
+        raw_params = fn.get("parameters") if fn.get("parameters") is not None else fn.get("params")
+        parameters: list[Any] = []
+        if isinstance(raw_params, Sequence) and not isinstance(raw_params, (str, bytes)):
+            for p_item in raw_params[:16]:
+                san_p = _sanitize_dissection_value(p_item, depth=1)
+                if san_p is not None:
+                    parameters.append(san_p)
+
+        local_buffers = _normalize_local_buffers(fn)
+
+        raw_cfg = fn.get("cfg_summary") if isinstance(fn.get("cfg_summary"), Mapping) else {}
+        cfg_summary: dict[str, Any] = {}
+        if raw_cfg:
+            cfg_summary = {
+                "block_count": max(0, _safe_int(raw_cfg.get("block_count"), 0)),
+                "edge_count": max(0, _safe_int(raw_cfg.get("edge_count"), 0)),
+                "cyclomatic_complexity": max(0, _safe_int(raw_cfg.get("cyclomatic_complexity"), 0)),
+                "loop_header_count": (
+                    max(0, _safe_int(raw_cfg.get("loop_header_count"), 0))
+                    if raw_cfg.get("loop_header_count") is not None
+                    else len(raw_cfg.get("loop_headers") or ())
+                    if isinstance(raw_cfg.get("loop_headers"), Sequence)
+                    else 0
+                ),
+            }
+
+        dominating_guards: list[dict[str, Any]] = []
+        seen_guards: set[tuple[str, str, str]] = set()
+
+        def _add_guard(raw_g: Any) -> None:
+            if len(dominating_guards) >= _MAX_INDEXED_GUARDS_PER_FUNCTION or not isinstance(raw_g, Mapping):
+                return
+            comp_g = _compact_guard(raw_g) if ("comparison" in raw_g or "branch" in raw_g or "address" in raw_g) else _sanitize_dissection_value(raw_g, depth=1)
+            if not isinstance(comp_g, dict) or not comp_g:
+                return
+            g_key = (
+                str(comp_g.get("address") or ""),
+                str(comp_g.get("comparison") or ""),
+                str(comp_g.get("branch") or ""),
+            )
+            if g_key not in seen_guards:
+                seen_guards.add(g_key)
+                dominating_guards.append(comp_g)
+
+        for own_g in (fn.get("dominating_guards") or ()):
+            _add_guard(own_g)
+        for cfg_g in (raw_cfg.get("guard_branches") or ()):
+            _add_guard(cfg_g)
+
+        fn_sink_traces: list[dict[str, Any]] = []
+        seen_traces: set[tuple[str, str, tuple[str, ...], str]] = set()
+
+        for tr in trace_entries:
+            sink_sym = str(tr.get("sink_symbol") or tr.get("sink") or tr.get("sink_query") or "").strip()[:128]
+            direct_count = max(0, _safe_int(tr.get("direct_caller_count"), 0))
+            raw_paths = tr.get("paths")
+            path_items: Sequence[Mapping[str, Any]] = (
+                [p for p in raw_paths if isinstance(p, Mapping)]
+                if isinstance(raw_paths, Sequence) and not isinstance(raw_paths, (str, bytes)) and raw_paths
+                else [tr]
+            )
+            for path_obj in path_items:
+                entry_sym = str(path_obj.get("entry_symbol") or path_obj.get("entry") or tr.get("entry_symbol") or tr.get("entry") or "").strip()[:128]
+                raw_hops = path_obj.get("hops")
+                hops = (
+                    [h for h in raw_hops if isinstance(h, Mapping)]
+                    if isinstance(raw_hops, Sequence) and not isinstance(raw_hops, (str, bytes))
+                    else []
+                )
+                matched_trace = False
+                matched_call_site = ""
+                chain: list[str] = []
+                if hops:
+                    for h_idx, hop in enumerate(hops):
+                        caller_s = str(hop.get("caller") or hop.get("function") or "").strip()[:128]
+                        callee_s = str(hop.get("callee") or "").strip()[:128]
+                        if h_idx == 0 and caller_s:
+                            chain.append(caller_s)
+                        if callee_s:
+                            chain.append(callee_s)
+                        caller_match = _matches_fn(
+                            caller_s,
+                            hop.get("caller_va") if hop.get("caller_va") is not None else hop.get("function_va") if hop.get("function_va") is not None else hop.get("va"),
+                        )
+                        callee_match = _matches_fn(callee_s, hop.get("callee_va"))
+                        if caller_match:
+                            matched_trace = True
+                            if not matched_call_site and hop.get("call_site_va"):
+                                matched_call_site = _format_va(hop.get("call_site_va"))
+                            for h_guard in (hop.get("dominating_guards") or ()):
+                                _add_guard(h_guard)
+                        elif callee_match:
+                            matched_trace = True
+                else:
+                    top_caller = path_obj.get("caller") or path_obj.get("function") or tr.get("function") or tr.get("caller")
+                    top_callee = path_obj.get("callee") or tr.get("callee")
+                    top_va = path_obj.get("va") or path_obj.get("caller_va") or tr.get("va") or tr.get("function_va")
+                    if _matches_fn(top_caller, top_va) or _matches_fn(top_callee):
+                        matched_trace = True
+                        if path_obj.get("call_site_va") or tr.get("call_site_va"):
+                            matched_call_site = _format_va(path_obj.get("call_site_va") or tr.get("call_site_va"))
+                        for t_guard in (path_obj.get("dominating_guards") or tr.get("dominating_guards") or ()):
+                            _add_guard(t_guard)
+                        for sym_part in (entry_sym, str(top_caller or "").strip()[:128], sink_sym or str(top_callee or "").strip()[:128]):
+                            if sym_part and (not chain or chain[-1] != sym_part):
+                                chain.append(sym_part)
+
+                if not matched_trace and (_matches_fn(entry_sym) or _matches_fn(sink_sym)):
+                    matched_trace = True
+
+                if matched_trace and len(fn_sink_traces) < _MAX_INDEXED_SINK_TRACES_PER_FUNCTION:
+                    eff_sink = sink_sym or (chain[-1] if chain else "")
+                    eff_entry = entry_sym or (chain[0] if chain else fn_name)
+                    t_key = (eff_sink, eff_entry, tuple(chain[:12]), matched_call_site)
+                    if t_key not in seen_traces:
+                        seen_traces.add(t_key)
+                        trace_rec: dict[str, Any] = {
+                            "sink_symbol": eff_sink,
+                            "entry_symbol": eff_entry,
+                            "call_chain": chain[:12],
+                        }
+                        if matched_call_site:
+                            trace_rec["call_site_va"] = matched_call_site
+                        if direct_count > 0:
+                            trace_rec["direct_caller_count"] = direct_count
+                        fn_sink_traces.append(trace_rec)
+
+        raw_pseudo = fn.get("decompiled_pseudo_c") if fn.get("decompiled_pseudo_c") is not None else fn.get("pseudo_c")
+        decompiled_pseudo_c = raw_pseudo[:_MAX_PSEUDO_C_CHARS] if isinstance(raw_pseudo, str) and raw_pseudo.strip() else None
+
+        source_file, source_line = _extract_source_file_and_line(fn)
+        matched_source_path, matched_line, mapping_method = _resolve_source_against_known(
+            source_file,
+            source_line,
+            normalized_known,
+        )
+
+        summary_parts = [fn_name]
+        if demangled_name and demangled_name != fn_name:
+            summary_parts.append(f"({demangled_name})")
+        if fn_va:
+            summary_parts.append(f"va={fn_va}")
+        summary_parts.append(f"frame={stack_frame_bytes}B")
+        summary_parts.append(f"canary={has_stack_canary}")
+        if local_buffers:
+            buf_labels = [
+                f"{b['name']}:{b['type']}" if b.get("name") and b.get("type") else (b.get("type") or b.get("name") or "")
+                for b in local_buffers[:6]
+            ]
+            buf_labels = [lbl for lbl in buf_labels if lbl]
+            if buf_labels:
+                summary_parts.append("buffers=" + ",".join(buf_labels))
+        if source_file:
+            summary_parts.append(f"{source_file}:{source_line}" if source_line else source_file)
+        summary_text = " ".join(summary_parts)
+
+        raw_payload: dict[str, Any] = {
+            "function": fn_name,
+            "demangled_name": demangled_name,
+            "va": fn_va,
+            "size": fn_size,
+            "stack_frame_bytes": stack_frame_bytes,
+            "has_stack_canary": has_stack_canary,
+            "has_ibt_endbr": has_ibt_endbr,
+            "parameters": parameters,
+            "local_buffers": local_buffers,
+            "cfg_summary": cfg_summary,
+            "dominating_guards": dominating_guards[:_MAX_INDEXED_GUARDS_PER_FUNCTION],
+            "sink_traces": fn_sink_traces[:_MAX_INDEXED_SINK_TRACES_PER_FUNCTION],
+            "decompiled_pseudo_c": decompiled_pseudo_c,
+            "source_file": source_file,
+            "source_line": source_line,
+            "binary_artifact_id": binary_artifact_id,
+            "binary_sha256": binary_sha256,
+            "project": project,
+            "shard": shard,
+            "producer": f"{TOOL_ID}:{PEELF_DISSECTION_SCHEMA}",
+        }
+        sanitized_payload = _sanitize_dissection_value(raw_payload, depth=0)
+
+        extracted.append({
+            "function": fn_name,
+            "name": fn_name,
+            "demangled_name": demangled_name,
+            "va": fn_va,
+            "size": fn_size,
+            "stack_frame_bytes": stack_frame_bytes,
+            "has_stack_canary": has_stack_canary,
+            "has_ibt_endbr": has_ibt_endbr,
+            "parameters": parameters,
+            "local_buffers": local_buffers,
+            "cfg_summary": cfg_summary,
+            "dominating_guards": dominating_guards[:_MAX_INDEXED_GUARDS_PER_FUNCTION],
+            "sink_traces": fn_sink_traces[:_MAX_INDEXED_SINK_TRACES_PER_FUNCTION],
+            "decompiled_pseudo_c": decompiled_pseudo_c,
+            "source_file": source_file,
+            "source_line": source_line,
+            "matched_source_path": matched_source_path,
+            "matched_line": matched_line,
+            "mapping_method": mapping_method,
+            "summary": summary_text,
+            "payload": sanitized_payload,
+        })
+
+    return extracted
 
 
 def summarize_case_peelf_dissection(records: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:

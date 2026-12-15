@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace as _dc_replace
 import difflib
 import json
+import re
 from typing import Any, Mapping
 
 from .request import ModelRequest, ReviewModelRequest
@@ -18,6 +19,8 @@ _OWASP_TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 _OWASP_STAGE_SCHEMA = "appsec-review/owasp-review-stage/1"
 _LEAD_TRIAGE_SCHEMA = "appsec-review/lead-triage-result/1"
 _WORKER_TURN_SCHEMA = "appsec-review/worker-turn/1"
+_POST_BUILD_PROPOSAL_SCHEMA = "appsec-review/build-security-inference-proposal/1"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _strip_card_hashes(card: Any) -> Any:
@@ -61,6 +64,9 @@ class WireCodec:
         # Remediation tables
         self.alias_to_evrel: dict[str, str] = {}
         self.rem_writer_sources: dict[str, Mapping[str, Any]] = {}
+        # Post-build tables (1-to-1 bijection over 64-hex IDs)
+        self.id_to_alias: dict[str, str] = {}
+        self.alias_to_id: dict[str, str] = {}
 
     def reconstitute(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
         if not isinstance(proposal, Mapping):
@@ -73,6 +79,8 @@ class WireCodec:
             return self._reconstitute_remediation_reviewer(proposal)
         if self.kind == "remediation_writer":
             return self._reconstitute_remediation_writer(proposal)
+        if self.kind == "post_build":
+            return self._reconstitute_post_build(proposal)
         return proposal
 
     def _resolve_row_id(self, raw_rid: Any) -> str:
@@ -251,6 +259,27 @@ class WireCodec:
                     mapped.append(canon)
             res["evidence_ids"] = mapped
         return {**proposal, "result": res}
+
+    def _reconstitute_post_build(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        raw_obs = proposal.get("observations")
+        if not isinstance(raw_obs, list):
+            return proposal
+        rebuilt_obs: list[Any] = []
+        for obs in raw_obs:
+            if not isinstance(obs, Mapping):
+                rebuilt_obs.append(obs)
+                continue
+            item = dict(obs)
+            if isinstance(item.get("scope"), str):
+                raw_scope = item["scope"].strip()
+                item["scope"] = self.alias_to_id.get(raw_scope, item["scope"])
+            if isinstance(item.get("evidence_ids"), list):
+                item["evidence_ids"] = [
+                    self.alias_to_id.get(ev.strip(), ev) if isinstance(ev, str) else ev
+                    for ev in item["evidence_ids"]
+                ]
+            rebuilt_obs.append(item)
+        return {**proposal, "observations": rebuilt_obs}
 
 
 def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -608,13 +637,137 @@ def _encode_remediation_reviewer_prompt(prompt: dict[str, Any], codec: WireCodec
     return prompt
 
 
+def _encode_post_build_summary(summary: Mapping[str, Any], codec: WireCodec) -> dict[str, Any]:
+    codec.kind = "post_build"
+    counts: dict[str, int] = {"A": 0, "CU": 0, "B": 0, "S": 0}
+
+    def _register(raw_val: Any, prefix: str) -> Any:
+        if isinstance(raw_val, str):
+            stripped = raw_val.strip()
+            if _HEX64_RE.fullmatch(stripped):
+                alias = codec.id_to_alias.get(stripped)
+                if alias is None:
+                    counts[prefix] += 1
+                    alias = f"{prefix}{counts[prefix]}"
+                    codec.id_to_alias[stripped] = alias
+                    codec.alias_to_id[alias] = stripped
+                return alias
+        return raw_val
+
+    raw_actions = summary.get("actions")
+    if isinstance(raw_actions, list):
+        for act in raw_actions:
+            if isinstance(act, Mapping):
+                _register(act.get("build_action_id"), "A")
+                _register(act.get("compile_unit_id"), "CU")
+
+    raw_artifacts = summary.get("artifacts")
+    if isinstance(raw_artifacts, list):
+        for art in raw_artifacts:
+            if isinstance(art, Mapping):
+                _register(art.get("artifact_id"), "B")
+                _register(art.get("sha256"), "S")
+
+    out: dict[str, Any] = {
+        k: v
+        for k, v in summary.items()
+        if k not in {"guidance_bundle_sha256", "artifact_admission"}
+    }
+
+    if isinstance(raw_actions, list):
+        compact_actions: list[Any] = []
+        for act in raw_actions:
+            if not isinstance(act, Mapping):
+                compact_actions.append(act)
+                continue
+            acopy = {k: v for k, v in act.items() if k != "output_hashes"}
+            if "build_action_id" in acopy and acopy["build_action_id"] is not None:
+                acopy["build_action_id"] = _register(acopy["build_action_id"], "A")
+            if "compile_unit_id" in acopy and acopy["compile_unit_id"] is not None:
+                acopy["compile_unit_id"] = _register(acopy["compile_unit_id"], "CU")
+            if isinstance(acopy.get("linked_artifact_ids"), (list, tuple)):
+                acopy["linked_artifact_ids"] = [
+                    _register(aid, "B") for aid in acopy["linked_artifact_ids"]
+                ]
+            if isinstance(acopy.get("input_artifact_ids"), (list, tuple)):
+                acopy["input_artifact_ids"] = [
+                    _register(aid, "B") for aid in acopy["input_artifact_ids"]
+                ]
+            if isinstance(acopy.get("discovered_inputs"), list):
+                acopy["discovered_inputs"] = [
+                    {dk: dv for dk, dv in di.items() if dk != "sha256"}
+                    if isinstance(di, Mapping) else di
+                    for di in acopy["discovered_inputs"]
+                ]
+            compact_actions.append(acopy)
+        out["actions"] = compact_actions
+
+    if isinstance(raw_artifacts, list):
+        compact_artifacts: list[Any] = []
+        for art in raw_artifacts:
+            if not isinstance(art, Mapping):
+                compact_artifacts.append(art)
+                continue
+            rcopy = dict(art)
+            if "artifact_id" in rcopy and rcopy["artifact_id"] is not None:
+                rcopy["artifact_id"] = _register(rcopy["artifact_id"], "B")
+            if "sha256" in rcopy and rcopy["sha256"] is not None:
+                rcopy["sha256"] = _register(rcopy["sha256"], "S")
+            compact_artifacts.append(rcopy)
+        out["artifacts"] = compact_artifacts
+
+    raw_checks = summary.get("deterministic_results")
+    if isinstance(raw_checks, list):
+        compact_checks: list[Any] = []
+        for chk in raw_checks:
+            if not isinstance(chk, Mapping):
+                compact_checks.append(chk)
+                continue
+            ccopy = dict(chk)
+            if "scope" in ccopy and ccopy["scope"] is not None:
+                ccopy["scope"] = _register(ccopy["scope"], "S")
+            if isinstance(ccopy.get("evidence"), (list, tuple)):
+                ccopy["evidence"] = [_register(ev, "S") for ev in ccopy["evidence"]]
+            compact_checks.append(ccopy)
+        out["deterministic_results"] = compact_checks
+
+    raw_dissection = out.get("peelf_binary_dissection")
+    if isinstance(raw_dissection, Mapping) and isinstance(raw_dissection.get("binaries"), list):
+        out["peelf_binary_dissection"] = {
+            **raw_dissection,
+            "binaries": [
+                {
+                    **bitem,
+                    **({"artifact_id": _register(bitem["artifact_id"], "B")} if bitem.get("artifact_id") is not None else {}),
+                    **({"sha256": _register(bitem["sha256"], "S")} if bitem.get("sha256") is not None else {}),
+                }
+                if isinstance(bitem, Mapping) else bitem
+                for bitem in raw_dissection["binaries"]
+            ],
+        }
+
+    out["wire_id_note"] = (
+        "IDs in actions, artifacts, and deterministic_results use compact wire aliases "
+        "(A* = build_action_id, CU* = compile_unit_id, B* = artifact_id, S* = sha256). "
+        "Cite these exact A*/CU*/B*/S* aliases in observations[*].scope and observations[*].evidence_ids; "
+        "Python reconstitutes canonical 64-hex IDs automatically."
+    )
+    return out
+
+
 def encode_request_for_wire(
     request: ModelRequest | ReviewModelRequest,
 ) -> tuple[ModelRequest | ReviewModelRequest, WireCodec]:
     """Return a wire-compacted request (preserving sealed cards & prefix order) + Python reconstitution codec."""
-    if not isinstance(request, ReviewModelRequest):
+    if isinstance(request, ModelRequest):
         codec = WireCodec(request.schema, request.role)
         summary = request.summary
+        if isinstance(summary, Mapping) and (
+            request.role == "build_security_assessor"
+            or request.schema == _POST_BUILD_PROPOSAL_SCHEMA
+        ):
+            new_summary = _encode_post_build_summary(summary, codec)
+            return _dc_replace(request, summary=new_summary), codec
         if isinstance(summary, Mapping) and isinstance(summary.get("evidence_inventory"), list):
             if any(isinstance(item, Mapping) and "sha256" in item for item in summary["evidence_inventory"]):
                 new_summary = {

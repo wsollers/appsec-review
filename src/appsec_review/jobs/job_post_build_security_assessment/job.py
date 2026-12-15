@@ -56,7 +56,7 @@ from appsec_review.jobs.job_project_build.enforcement import gap_text
 from appsec_review.inference import Infer, ModelRequest
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
-    RelationRecord, index_fingerprint, write_manifest,
+    RelationRecord, SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -73,6 +73,7 @@ from .assessment import (
 )
 from .peelf_dissection import (
     ExecutorFactory as DissectionExecutorFactory,
+    extract_indexable_dissected_functions,
     harvest_peelf_binary_dissection,
     summarize_case_peelf_dissection,
 )
@@ -1690,6 +1691,10 @@ def build_job(
                 if document != {key: item for key, item in value.items() if key not in {"artifact", "terminal_status"}}:
                     raise ValueError(f"{stage} stage content differs from its immutable artifact")
                 stage_hashes[stage] = value["artifact"]["sha256"]
+            has_peelf_dissection = any(
+                isinstance(r.get("peelf_binary_dissection"), Mapping)
+                for r in inspection_value.get("records", ())
+            )
             fingerprint = shard_fingerprint(command_artifacts=[item.get("protected_argv_artifact", {})
                 for item in provenance_value.get("actions", ())],
                 binary_hashes=[item["sha256"] for item in inspection_value.get("records", ())],
@@ -1706,6 +1711,7 @@ def build_job(
                     "family": _case_catalog(unit, case_id).get("family") or
                               _case_catalog(unit, case_id).get("mapping", {}).get("family") or "native",
                     "model_settings": dict(unit.job.config.settings["model"]),
+                    **({"peelf_fn_index_v": 1} if has_peelf_dissection else {}),
                 })
             shard_id = f"build-security-{case_id}"
             shard_suffix = hashlib.sha256(shard_id.encode()).hexdigest()[:16]
@@ -1718,6 +1724,7 @@ def build_job(
                 action_ids: dict[str, str] = {}
                 compile_ids: dict[str, str] = {}
                 source_ids: dict[str, str] = {}
+                source_meta: dict[str, Mapping[str, Any]] = {}
                 for action in provenance_value.get("actions", ()):
                     identity = LogicalIdentity.derive(EntityKind.BUILD_ACTION, unit.job.source_fingerprint,
                         {"case": case_id, "action": action["build_action_id"], "fingerprint": action["command_fingerprint"]})
@@ -1793,6 +1800,7 @@ def build_job(
                                         source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
                                             {"path": input_path, "compile_unit": action.get("compile_unit_id")})
                                         source_ids[str(input_path)] = source_id.value
+                                        source_meta[str(input_path)] = item
                                         builder.add_entity(EntityRecord(source_id, str(input_path), input_name,
                                             "compiled source", {"path": input_path, "project": action["project"],
                                             "build_root": action["build_root"], "configuration": action["configuration"],
@@ -1804,6 +1812,100 @@ def build_job(
                                 if input_id is not None and input_id != output_id:
                                     builder.add_relation(RelationRecord(RelationKind.LINKS_INTO,
                                         input_id, output_id, True, 1.0))
+                if has_peelf_dissection:
+                    case_dir = _case_root(unit, case_id)
+                    for record in inspection_value.get("records", ()):
+                        art_id = record.get("artifact_id")
+                        if art_id not in binary_ids:
+                            continue
+                        for fn_item in extract_indexable_dissected_functions(
+                            record,
+                            known_source_paths=source_ids.keys(),
+                        ):
+                            fn_name = fn_item["function"]
+                            fn_va = fn_item["va"]
+                            fn_identity = LogicalIdentity.derive(
+                                EntityKind.BINARY_FUNCTION,
+                                unit.job.source_fingerprint,
+                                {
+                                    "case": case_id,
+                                    "artifact": record["artifact_id"],
+                                    "sha256": record["sha256"],
+                                    "va": fn_va,
+                                    "name": fn_name,
+                                },
+                            )
+                            matched_source_path = fn_item.get("matched_source_path")
+                            matched_line = fn_item.get("matched_line")
+                            location: SourceLocation | None = None
+                            if (
+                                isinstance(matched_source_path, str)
+                                and matched_source_path
+                                and isinstance(matched_line, int)
+                                and matched_line >= 1
+                            ):
+                                meta_entry = source_meta.get(matched_source_path, {})
+                                src_sha = str(meta_entry.get("sha256") or "")
+                                src_size = int(meta_entry.get("size_bytes") or 0)
+                                if len(src_sha) != 64:
+                                    cand_file = case_dir / matched_source_path
+                                    if cand_file.is_file() and not cand_file.is_symlink():
+                                        src_sha = file_sha256(cand_file)
+                                        src_size = cand_file.stat().st_size
+                                if len(src_sha) == 64:
+                                    mapping_method = str(fn_item.get("mapping_method") or "peelf-dwarf")
+                                    location = SourceLocation(
+                                        target_snapshot=unit.job.source_fingerprint,
+                                        path=matched_source_path,
+                                        file_sha256=src_sha,
+                                        start_byte=0,
+                                        end_byte=max(0, src_size),
+                                        start_line=matched_line,
+                                        end_line=matched_line,
+                                        start_column=1,
+                                        end_column=1,
+                                        producer_location={
+                                            "source_file": str(fn_item.get("source_file") or matched_source_path),
+                                            "line": matched_line,
+                                        },
+                                        mapping_method=mapping_method,
+                                        confidence=1.0 if mapping_method == "peelf-dwarf-exact" else 0.95,
+                                        ambiguous=False,
+                                    )
+                            fn_payload = {
+                                **fn_item["payload"],
+                                "project": case_id,
+                                "shard": shard_id,
+                            }
+                            builder.add_entity(
+                                EntityRecord(
+                                    fn_identity,
+                                    f"{record['artifact_id']}:{fn_va or fn_name}",
+                                    fn_name,
+                                    fn_item["summary"],
+                                    fn_payload,
+                                    location=location,
+                                )
+                            )
+                            builder.add_relation(
+                                RelationRecord(
+                                    RelationKind.CONTAINS,
+                                    binary_ids[record["artifact_id"]],
+                                    fn_identity.value,
+                                    True,
+                                    1.0,
+                                )
+                            )
+                            if matched_source_path in source_ids:
+                                builder.add_relation(
+                                    RelationRecord(
+                                        RelationKind.COMPILES_TO,
+                                        source_ids[matched_source_path],
+                                        fn_identity.value,
+                                        True,
+                                        1.0,
+                                    )
+                                )
                 evidence_entities = {**action_ids, **compile_ids, **binary_ids}
                 hash_entities: dict[str, set[str]] = {}
                 for record in inspection_value.get("records", ()):
