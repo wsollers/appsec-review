@@ -46,8 +46,65 @@ if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, 
 RESPONSE_SCHEMA = "appsec-review/retrieval-response/1"
 _RUN_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}$")
 _WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
+_LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
+_EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
 _CALLER: ContextVar[Mapping[str, Any]] = ContextVar("appsec_retrieval_caller", default={})
+
+_KIND_PREFERRED_INDEXES: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "source_file": ("source", "build_security", "analysis", "inventory"),
+    **dict.fromkeys(
+        (
+            "symbol",
+            "sink_site",
+            "entry_point",
+            "dataflow_path",
+            "call_site",
+            "guard_fact",
+            "range_fact",
+            "flow_summary",
+        ),
+        ("graph", "compiled", "source", "analysis"),
+    ),
+    "ast_node": ("analysis", "graph"),
+    "ir_entity": ("compiled", "analysis", "graph"),
+    **dict.fromkeys(
+        ("component", "build_unit", "dependency"),
+        ("source", "inventory", "artifacts"),
+    ),
+    **dict.fromkeys(
+        ("build_action", "compile_unit"),
+        ("build_security", "compiled", "artifacts"),
+    ),
+    **dict.fromkeys(
+        ("executable", "library", "object_file", "build_artifact", "evidence_artifact"),
+        ("build_security", "artifacts", "compiled"),
+    ),
+    **dict.fromkeys(
+        ("binary_function", "binary_call_site", "binary_import", "binary_string"),
+        ("binary", "build_security"),
+    ),
+    "precomputed_fact": ("precomputed",),
+    "tag_assignment": ("precomputed", "observations", "analysis"),
+    "tool_observation": ("observations", "build_security", "evidence"),
+    **dict.fromkeys(("document", "document_section"), ("documents", "source")),
+})
+
+
+def _preferred_indexes_for_kind(kind: str) -> tuple[str, ...]:
+    if not isinstance(kind, str):
+        return ()
+    return _KIND_PREFERRED_INDEXES.get(kind, ())
+
+
+def preferred_indexes_for_identity(identity: str) -> tuple[str, ...]:
+    """Return preferred index families for a canonical ``asr:<kind>:<64hex>`` identity."""
+    if not isinstance(identity, str):
+        return ()
+    match = _LOGICAL_IDENTITY_RE.fullmatch(identity)
+    if match is None:
+        return ()
+    return _preferred_indexes_for_kind(match.group(1))
 
 
 @contextmanager
@@ -543,6 +600,24 @@ def _shard_key(shard: Mapping[str, Any]) -> tuple[str, str, str]:
     return shard["name"], shard.get("shard_id", "default"), shard["sha256"]
 
 
+def _shard_entity_count(facts: _ShardSnapshot) -> int | None:
+    if facts.kind_counts is not None:
+        return sum(count for _, count in facts.kind_counts)
+    for key, value in facts.metadata:
+        if key == "entity_kind_counts":
+            try:
+                counts = json.loads(value)
+            except ValueError:
+                return None
+            if isinstance(counts, Mapping) and all(
+                isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                for v in counts.values()
+            ):
+                return sum(counts.values())
+            return None
+    return None
+
+
 def _file_stamp(path: Path) -> tuple[int, ...]:
     with phase("file_checks"):
         stat = path.stat()
@@ -908,8 +983,8 @@ class RetrievalCore:
                         before = _file_stamp(path)
                     except OSError as exc:
                         raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
-                if before != fast_snapshot.stamp:
-                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
+                    if before != fast_snapshot.stamp:
+                        raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
                 database = None
                 if self.selection is not None:
                     if read_rows:
@@ -1402,36 +1477,124 @@ class RetrievalCore:
         return self._execute("search", parameters, operation)
 
     def _exact_rows(self, identities: frozenset[str], names: tuple[str, ...], deadline: float, *,
-                    kind=None, name=None, path=None):
-        matches = {eid: [] for eid in identities}
-        gaps = [] if names else ["accepted index set is empty"]
+                    kind=None, name=None, path=None, auto_scope: bool = False, offset: int = 0):
+        matches: dict[str, list[dict[str, Any]]] = {eid: [] for eid in identities}
+        if not names:
+            self._check_deadline(deadline)
+            return matches, ["accepted index set is empty"]
         conditions, filters = [], []
         for column, value in (("e.kind", kind), ("e.name", name), ("l.path", path)):
             if value is not None:
                 conditions.append(f" AND {column}=?")
                 filters.append(value)
-        for index in names:  # names and shards are sorted: first match agrees with find's tie-break.
+        if not auto_scope or not identities:
+            gaps: list[str] = []
+            for index in names:  # names and shards are sorted: first match agrees with find's tie-break.
+                self._check_deadline(deadline)
+                if index not in self.indexes:
+                    gaps.append(f"{index} index is unavailable")
+                    continue
+                self._index_exact_rows(index, identities, deadline, matches, gaps, conditions, filters)
+            self._check_deadline(deadline)
+            return matches, gaps
+
+        gaps_by_index: dict[str, list[str]] = {index: [] for index in names}
+        available = {index for index in names if index in self.indexes}
+        probed: set[str] = set()
+        while True:
+            unresolved = frozenset(eid for eid in identities if len(matches[eid]) <= offset)
+            if not unresolved:
+                break
+            next_index = next(
+                (
+                    idx
+                    for eid in sorted(unresolved)
+                    for idx in preferred_indexes_for_identity(eid)
+                    if idx in available and idx not in probed
+                ),
+                None,
+            )
+            if next_index is None:
+                break
+            probed.add(next_index)
+            self._check_deadline(deadline)
+            self._index_exact_rows(
+                next_index, unresolved, deadline, matches, gaps_by_index[next_index], conditions, filters
+            )
+
+        for index in names:
+            if index in probed:
+                continue
             self._check_deadline(deadline)
             if index not in self.indexes:
-                gaps.append(f"{index} index is unavailable")
+                gaps_by_index[index].append(f"{index} index is unavailable")
                 continue
-            self._index_exact_rows(index, identities, deadline, matches, gaps, conditions, filters)
+            unresolved = frozenset(eid for eid in identities if len(matches[eid]) <= offset)
+            if unresolved:
+                self._index_exact_rows(
+                    index, unresolved, deadline, matches, gaps_by_index[index], conditions, filters
+                )
+            else:
+                self._collect_index_gaps(index, deadline, gaps_by_index[index])
+
         self._check_deadline(deadline)
-        return matches, gaps
+        return matches, [gap for index in names for gap in gaps_by_index[index]]
+
+    def _collect_index_gaps(self, index: str, deadline: float, gaps: list[str]) -> None:
+        for shard in self.indexes[index]:
+            key = _shard_key(shard)
+            with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                gaps.extend(f"{index}/{key[1]}: {gap}" for gap in facts.gaps(shard, incomplete_only=True))
+
+    def _can_skip_route_build_unlocked(self, index: str, identity_count: int) -> bool:
+        total = 0
+        for shard in self.indexes[index]:
+            cache = self._shard_cache.get(_shard_key(shard))
+            if cache is None or cache.snapshot is None:
+                return False
+            count = _shard_entity_count(cache.snapshot)
+            if count is None:
+                return False
+            total += count
+        return total > _EAGER_ROUTE_CACHE_MAX_ROWS and identity_count * 4 < total
 
     def _index_exact_rows(self, index, identities, deadline, matches, gaps, conditions, filters):
         cache = self._routes[index]
+        work = _QUERY.get()
+        routes = cache.by_identity
+        if routes is None and self._can_skip_route_build_unlocked(index, len(identities)):
+            if work is not None:
+                work.route(False)
+            sorted_ids = sorted(identities)
+            for shard in self.indexes[index]:
+                key = _shard_key(shard)
+                with self._routed_read(shard, deadline, read_rows=bool(sorted_ids)) as (facts, db):
+                    gaps.extend(f"{index}/{key[1]}: {gap}" for gap in facts.gaps(shard, incomplete_only=True))
+                    for start in range(0, len(sorted_ids), 500):
+                        self._check_deadline(deadline)
+                        batch = sorted_ids[start:start + 500]
+                        slots = ",".join("?" for _ in batch)
+                        sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                               f"WHERE e.identity IN ({slots})" + "".join(conditions) + " ORDER BY e.identity")
+                        assert db is not None
+                        for row in db.execute(sql, [*batch, *filters]):
+                            item = self._entity(row, index)
+                            item["shard_id"] = key[1]
+                            matches[item["identity"]].append(item)
+            return
+
         with ExitStack() as stack:
-            routes = cache.by_identity
             if routes is None:
                 if not cache.lock.acquire(timeout=max(0, deadline - self.clock())):
                     raise sqlite3.OperationalError("interrupted")
                 stack.callback(cache.lock.release)
                 routes = cache.by_identity
-            work = _QUERY.get()
             if work is not None:
                 work.route(routes is not None)
-            building, routed = {}, {}
+            building: dict[str, list[tuple[str, str, str]]] | None = {} if routes is None else None
+            total_entities = 0
+            sorted_ids = sorted(identities)
+            routed: dict[tuple[str, str, str], list[str]] = {}
             if routes is not None:
                 for eid in identities:
                     for key in routes.get(eid, ()):
@@ -1445,11 +1608,26 @@ class RetrievalCore:
                     gaps.extend(f"{index}/{key[1]}: {gap}" for gap in facts.gaps(shard, incomplete_only=True))
                     if routes is None:
                         assert db is not None
-                        for eid, in db.execute("SELECT identity FROM entities"):
-                            building.setdefault(eid, []).append(key)
-                            if eid in identities:
-                                candidates.append(eid)
-                    candidates.sort()
+                        if building is not None:
+                            shard_entities = _shard_entity_count(facts)
+                            if shard_entities is None:
+                                probe_cap = max(1, _EAGER_ROUTE_CACHE_MAX_ROWS - total_entities + 1)
+                                shard_entities = int(db.execute(
+                                    "SELECT count(*) FROM (SELECT 1 FROM entities LIMIT ?)", (probe_cap,)
+                                ).fetchone()[0])
+                            total_entities += shard_entities
+                            if total_entities > _EAGER_ROUTE_CACHE_MAX_ROWS and len(identities) * 4 < total_entities:
+                                building = None
+                        if building is not None:
+                            for eid, in db.execute("SELECT identity FROM entities"):
+                                building.setdefault(eid, []).append(key)
+                                if eid in identities:
+                                    candidates.append(eid)
+                            candidates.sort()
+                        else:
+                            candidates = sorted_ids
+                    else:
+                        candidates.sort()
                     for start in range(0, len(candidates), 500):
                         self._check_deadline(deadline)
                         batch = candidates[start:start + 500]
@@ -1461,7 +1639,7 @@ class RetrievalCore:
                             item = self._entity(row, index)
                             item["shard_id"] = key[1]
                             matches[item["identity"]].append(item)
-            if routes is None:
+            if routes is None and building is not None:
                 complete = MappingProxyType({eid: tuple(keys) for eid, keys in building.items()})
                 self._check_deadline(deadline)
                 cache.by_identity = complete
@@ -1476,7 +1654,7 @@ class RetrievalCore:
         filters = {"identity_count": len(ids), "indexes": names}
         with self._query_scope("resolve_identities", {"identities": ids, "indexes": names}, filters=filters,
                                indexes=names if ids else ()) as batch:
-            responses = self._batch_responses(batch, ids, names) if ids else {}
+            responses = self._batch_responses(batch, ids, names, auto_scope=indexes is None) if ids else {}
             # Count physical work only on the batch. Per-ID finds are logical views of that one read.
             batch.complete({
                 "status": "timeout" if any(r["status"] == "timeout" for r in responses.values()) else "ok",
@@ -1486,13 +1664,16 @@ class RetrievalCore:
             }, result_count=sum(len(r["results"]) for r in responses.values()))
             return responses
 
-    def _batch_responses(self, batch: _QueryWork, ids: tuple[str, ...], names: tuple[str, ...]
-                         ) -> dict[str, dict[str, Any]]:
+    def _batch_responses(self, batch: _QueryWork, ids: tuple[str, ...], names: tuple[str, ...], *,
+                         auto_scope: bool = False) -> dict[str, dict[str, Any]]:
         from appsec_review.storage.validation import validation_scope
 
         try:
             with validation_scope(self.run_root, snapshot=self._validation_snapshot):
-                matches, gaps = self._exact_rows(frozenset(ids), names, batch.started + self.limits.timeout_ms / 1000)
+                matches, gaps = self._exact_rows(
+                    frozenset(ids), names, batch.started + self.limits.timeout_ms / 1000,
+                    auto_scope=auto_scope,
+                )
             timed_out = False
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc).lower():
@@ -1613,7 +1794,12 @@ class RetrievalCore:
 
         def operation(deadline: float):
             if identity is not None:
-                matches, gaps = self._exact_rows(frozenset((identity,)), names, deadline, kind=kind, name=name, path=path)
+                matches, gaps = self._exact_rows(
+                    frozenset((identity,)), names, deadline,
+                    kind=kind, name=name, path=path,
+                    auto_scope=indexes is None,
+                    offset=offset,
+                )
                 rows = matches[identity]
                 return rows[offset:offset + limit], gaps, len(rows) > offset + limit, offset
             found, gaps = [], ["accepted index set is empty"] if not names else []
