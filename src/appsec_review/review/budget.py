@@ -175,6 +175,7 @@ class JobBudget:
         self._new_timing_mode = _new_timing_mode
         self._run_root = Path(_run_root).resolve() if _run_root is not None else None
         self._thread_lock = threading.Lock()
+        self._read_cache: tuple[tuple[int, int, int, int], dict[str, Any], tuple[dict[str, int], ...]] | None = None
         self._transact(lambda state, now: None)
 
     @classmethod
@@ -464,6 +465,9 @@ class JobBudget:
             self._validate(state)
             if json.dumps(state, sort_keys=True) != before:
                 atomic_json(self.state_path, state)
+            stat_key = self._state_stat_key()
+            if stat_key is not None:
+                self._read_cache = (stat_key, state, self._totals(state))
             return result, state, now
 
     def _totals(self, state: dict[str, Any]) -> tuple[dict[str, int], ...]:
@@ -561,6 +565,108 @@ class JobBudget:
     def cell_launch_allowed(self) -> bool:
         """Whether a new cell inside a launched team may start; checked before every cell launch."""
         return self.usage_exhausted() is None
+
+    def _state_stat_key(self) -> tuple[int, int, int, int] | None:
+        try:
+            stat = self.state_path.stat()
+        except OSError:
+            return None
+        return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+    def _read_for_admission(self) -> tuple[dict[str, Any], tuple[dict[str, int], ...], float]:
+        with self._thread_lock:
+            now = self.clock()
+            if not _number(now):
+                raise ExecutionContractError("invalid budget clock")
+            stat_key = self._state_stat_key()
+            cached = self._read_cache
+            if stat_key is not None and cached is not None and cached[0] == stat_key:
+                state, totals = cached[1], cached[2]
+            else:
+                with bounded_file_lock(self.lock_path, self.lock_timeout_seconds), ExitStack() as locks:
+                    if not self.state_path.exists():
+                        raise ExecutionContractError("missing job budget state")
+                    try:
+                        state = json.loads(self.state_path.read_text(encoding="utf-8"),
+                                           object_pairs_hook=_unique_object)
+                    except (ValueError, UnicodeError) as exc:
+                        raise ExecutionContractError("invalid job budget JSON") from exc
+                    self._validate_base(state)
+                    if state["schema"] == BUDGET_SCHEMA_V1 and "accounting_version" not in state:
+                        if set(state) != _LEGACY_FIELDS:
+                            raise ExecutionContractError("malformed legacy job budget")
+                        self._initialize_accounting(state, legacy=True)
+                    self._validate(state)
+                    now = self._clamp_system_clock(
+                        now, max(state["started_at"], state["timing"]["last_observed_at"])
+                    )
+                    now = self._import_attempts(state, now, fresh=False, locks=locks)
+                    self._validate(state)
+                    totals = self._totals(state)
+                    refreshed_key = self._state_stat_key()
+                    if refreshed_key is not None:
+                        self._read_cache = (refreshed_key, state, totals)
+            now = self._clamp_system_clock(
+                now, max(state["started_at"], state["timing"]["last_observed_at"])
+            )
+            if now < state["timing"]["last_observed_at"]:
+                raise ExecutionContractError("budget clock regressed")
+            return state, totals, now
+
+    def exhaustion_reason_for(self, *, input_tokens: int = 0, output_tokens: int = 0,
+                              replay: bool = False, include_team_packages: bool = False) -> str | None:
+        """Read-only check returning the first ceiling blocking one call reservation, or ``None``."""
+        if (token_count(input_tokens) is None or token_count(output_tokens) is None
+                or type(replay) is not bool or type(include_team_packages) is not bool):
+            raise ExecutionContractError("invalid call reservation")
+        state, totals, now = self._read_for_admission()
+        known, _, reserved, liability, _, _ = totals
+        requested = {
+            "model_turns": 1,
+            "input_tokens": 0 if replay else input_tokens,
+            "output_tokens": 0 if replay else output_tokens,
+            "retrieval_queries": 0,
+        }
+        for counter, ceiling in _CEILINGS:
+            limit = getattr(self.limits, ceiling)
+            if known[counter] >= limit or (
+                known[counter] + reserved.get(counter, 0) + liability.get(counter, 0) + requested[counter] > limit
+            ):
+                return ceiling
+            if not replay and counter in _TOKENS[:2] and state["direct_unknown"][counter]:
+                return ceiling
+        if include_team_packages and (
+            self.limits.budget_team_packages != "all"
+            and sum(state["team_packages"].values()) >= self.limits.budget_team_packages
+        ):
+            return "budget_team_packages"
+        if self._elapsed(state, now) >= self.limits.timeout_seconds:
+            return "timeout_seconds"
+        if include_team_packages and state["exhausted"] is not None:
+            return str(state["exhausted"])
+        if not include_team_packages and state["exhausted"] is not None and state["exhausted"] != "budget_team_packages":
+            return str(state["exhausted"])
+        return None
+
+    def can_reserve_call(self, *, input_tokens: int = 0, output_tokens: int = 0,
+                         replay: bool = False, include_team_packages: bool = False) -> bool:
+        """Non-mutating check whether ``reserve_call`` can admit a turn with the given token bounds."""
+        return self.exhaustion_reason_for(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            replay=replay,
+            include_team_packages=include_team_packages,
+        ) is None
+
+    def can_afford_turn(self, *, max_input_tokens: int = 0, max_output_tokens: int = 0,
+                        replay: bool = False, include_team_packages: bool = False) -> bool:
+        """Non-mutating check whether ``reserve_call`` can afford a profile's turn bounds."""
+        return self.can_reserve_call(
+            input_tokens=max_input_tokens,
+            output_tokens=max_output_tokens,
+            replay=replay,
+            include_team_packages=include_team_packages,
+        )
 
     def charge(self, *, model_turns: int = 0, input_tokens: int | None = None, output_tokens: int | None = None,
                retrieval_queries: int = 0) -> str | None:
