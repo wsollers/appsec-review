@@ -41,20 +41,34 @@ NO_ARGUMENT = -1
 # Clang Static Analyzer checker names. clang-tidy reports an analyzer checker as ``clang-analyzer-<checker>``;
 # the prefix is removed before the lookup. Alpha checkers are deliberately absent.
 CHECK_SINK_CLASS: Mapping[str, SinkClass] = {
-    # Unbounded or unchecked buffer writes.
+    # Unbounded or unchecked buffer writes and reads.
     "security.insecureAPI.strcpy": SinkClass.MEMORY_WRITE,
     "security.insecureAPI.gets": SinkClass.MEMORY_WRITE,
     "security.insecureAPI.DeprecatedOrUnsafeBufferHandling": SinkClass.MEMORY_WRITE,
+    "security.insecureAPI.bcopy": SinkClass.MEMORY_WRITE,
+    "security.insecureAPI.bzero": SinkClass.MEMORY_WRITE,
+    "security.insecureAPI.bcmp": SinkClass.MEMORY_READ,
+    "security.ArrayBound": SinkClass.MEMORY_READ,
     "unix.cstring.BufferOverlap": SinkClass.MEMORY_WRITE,
     "unix.cstring.OutOfBounds": SinkClass.MEMORY_WRITE,
     "unix.cstring.UninitializedRead": SinkClass.MEMORY_READ,
     "core.uninitialized.ArraySubscript": SinkClass.MEMORY_READ,
     "bugprone-not-null-terminated-result": SinkClass.MEMORY_WRITE,
+    "bugprone-suspicious-memset-usage": SinkClass.MEMORY_WRITE,
+    "cert-str31-c": SinkClass.MEMORY_WRITE,
+    "cert-str32-c": SinkClass.MEMORY_READ,
     # Allocation sizes.
     "unix.MallocSizeof": SinkClass.ALLOCATION_SIZE,
     "optin.taint.TaintedAlloc": SinkClass.ALLOCATION_SIZE,
+    "bugprone-suspicious-realloc-usage": SinkClass.ALLOCATION_SIZE,
+    "cert-mem35-c": SinkClass.ALLOCATION_SIZE,
+    # Format strings.
+    "optin.taint.TaintedFormatString": SinkClass.FORMAT_STRING,
+    "cert-fio30-c": SinkClass.FORMAT_STRING,
+    "clang-diagnostic-format-security": SinkClass.FORMAT_STRING,
     # Commands and paths.
     "cert-env33-c": SinkClass.COMMAND_EXECUTION,
+    "security.insecureAPI.vfork": SinkClass.COMMAND_EXECUTION,
     "security.insecureAPI.mktemp": SinkClass.PATH_ACCESS,
     "security.insecureAPI.mkstemp": SinkClass.PATH_ACCESS,
     # Integer conversion.
@@ -63,10 +77,19 @@ CHECK_SINK_CLASS: Mapping[str, SinkClass] = {
     "bugprone-narrowing-conversions": SinkClass.INTEGER_CONVERSION,
     "cppcoreguidelines-narrowing-conversions": SinkClass.INTEGER_CONVERSION,
     "bugprone-signed-char-misuse": SinkClass.INTEGER_CONVERSION,
+    "bugprone-too-small-loop-variable": SinkClass.INTEGER_CONVERSION,
+    "optin.core.EnumCastOutOfRange": SinkClass.INTEGER_CONVERSION,
     "cert-err34-c": SinkClass.INTEGER_CONVERSION,
+    "cert-int31-c": SinkClass.INTEGER_CONVERSION,
+    "cert-int32-c": SinkClass.INTEGER_CONVERSION,
+    "cert-str34-c": SinkClass.INTEGER_CONVERSION,
     # Randomness and key material.
     "security.insecureAPI.rand": SinkClass.CRYPTO_MISUSE,
     "security.insecureAPI.random": SinkClass.CRYPTO_MISUSE,
+    "cert-msc30-c": SinkClass.CRYPTO_MISUSE,
+    "cert-msc32-c": SinkClass.CRYPTO_MISUSE,
+    "cert-msc50-cpp": SinkClass.CRYPTO_MISUSE,
+    "cert-msc51-cpp": SinkClass.CRYPTO_MISUSE,
 }
 CLANG_ANALYZER_PREFIX = "clang-analyzer-"
 

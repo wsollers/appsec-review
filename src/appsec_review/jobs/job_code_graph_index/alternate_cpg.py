@@ -38,7 +38,12 @@ from typing import Any
 import zlib
 
 from appsec_review.indexing.store import ShardSet, accepted_handoff, gap_reason_text, open_shard
-from appsec_review.graph.correlate import _flow_groups
+from appsec_review.graph.correlate import (
+    _flow_groups,
+    _sarif_start_line,
+    is_external_sarif_location,
+    normalize_sarif_path,
+)
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import IntegrityError
@@ -420,7 +425,15 @@ def _cfg_location(record: Mapping[str, Any], snapshot: str) -> dict[str, Any] | 
 def _safe_rel_path(raw: Any) -> str:
     if not isinstance(raw, str) or not raw.strip():
         return "unknown"
-    cleaned = raw.strip().replace("\\", "/").lstrip("/")
+    text = raw.strip()
+    if text.startswith(("file:", "/workspace/", "workspace/", "/scratch/workspace/", "scratch/workspace/",
+                        "/opt/app/target/", "/target/source/", "/scratch/source/", "./")):
+        norm_uri = normalize_sarif_path(text)
+        if norm_uri is not None:
+            return norm_uri
+        if text.startswith("file:"):
+            return "unknown"
+    cleaned = text.replace("\\", "/").lstrip("/")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     try:
@@ -1010,6 +1023,7 @@ def synthesize_alternate_cpg(
 
     ts_cfg_node_map: dict[str, str] = {}
     pending_ts_calls: list[dict[str, Any]] = []
+    route_lines_by_path: dict[str, set[int]] = defaultdict(set)
     for ts_file in _consume_seq(tree_sitter_files):
         if hasattr(ts_file, "functions") and hasattr(ts_file, "path") and not isinstance(ts_file, Mapping):
             ts_file = {
@@ -1060,6 +1074,8 @@ def synthesize_alternate_cpg(
             for rc in ts_file.get("route_candidates", ())
             if isinstance(rc, Mapping) and isinstance(rc.get("start_line"), int)
         }
+        if route_lines:
+            route_lines_by_path[fpath].update(route_lines)
         for fn in ts_file.get("functions", ()):
             if not isinstance(fn, Mapping):
                 continue
@@ -1301,26 +1317,98 @@ def synthesize_alternate_cpg(
             evidence=_evidence(sym),
         )
 
+    def _strip_anon_ns(qname: str) -> str:
+        cleaned = qname.strip()
+        for token in ("(unnamed namespace)::", "<unnamed>::", "(anonymous namespace)::"):
+            cleaned = cleaned.replace(token, "")
+        return cleaned
+
+    def _same_function_projections(fids: Sequence[str]) -> bool:
+        if len(fids) <= 1:
+            return True
+        nodes = [nodes_by_id[fid] for fid in fids]
+        names = {str(n["name"]) for n in nodes}
+        if len(names) != 1:
+            return False
+        simple = next(iter(names))
+        qualifiers = {
+            q for n in nodes
+            if (q := _strip_anon_ns(str(n.get("qualified_name") or ""))) and q != simple
+        }
+        if len(qualifiers) > 1:
+            return False
+        shas = {
+            str(n["location"]["file_sha256"])
+            for n in nodes
+            if isinstance(n.get("location"), Mapping) and n["location"].get("file_sha256")
+        }
+        if len(shas) > 1:
+            return False
+        for key in ("translation_unit", "translation_unit_id", "signature"):
+            vals = {
+                ev[key]
+                for n in nodes
+                for ev in (n.get("evidence") or ())
+                if isinstance(ev, Mapping) and ev.get(key) is not None
+            }
+            if len(vals) > 1:
+                return False
+        return True
+
     def _enclosing_fn_and_guards(path: str, line: int) -> tuple[str | None, list[dict[str, Any]], str | None]:
         norm_p = _safe_rel_path(path)
-        best_fn: str | None = None
-        best_span = 10**9
-        tied_functions = False
-        for fid in fns_by_path.get(norm_p, ()):
-            node = nodes_by_id[fid]
-            if node["start_line"] <= line <= node["end_line"]:
-                span = node["end_line"] - node["start_line"]
-                if span < best_span:
-                    best_span = span
-                    best_fn = fid
-                    tied_functions = False
-                elif span == best_span:
-                    tied_functions = True
-        if best_fn is None:
+        containing = [
+            fid for fid in fns_by_path.get(norm_p, ())
+            if nodes_by_id[fid]["start_line"] <= line <= nodes_by_id[fid]["end_line"]
+        ]
+        if not containing and line in route_lines_by_path.get(norm_p, ()):
+            containing = [
+                fid for fid in fns_by_path.get(norm_p, ())
+                if nodes_by_id[fid]["start_line"] - 3 <= line < nodes_by_id[fid]["start_line"]
+            ]
+        if not containing:
             return None, [], None
-        if tied_functions:
-            gaps.append(f"ambiguous_enclosing_function: {norm_p}:{line}")
-            return None, [], None
+        body_starts = {
+            (nodes_by_id[fid]["start_line"], nodes_by_id[fid]["name"])
+            for fid in containing
+            if nodes_by_id[fid]["end_line"] > nodes_by_id[fid]["start_line"]
+        }
+        anon_body_starts = {
+            nodes_by_id[fid]["start_line"]
+            for fid in containing
+            if nodes_by_id[fid]["end_line"] > nodes_by_id[fid]["start_line"]
+            and str(nodes_by_id[fid]["name"]).startswith("<anonymous")
+        }
+        filtered = [
+            fid for fid in containing
+            if not (
+                nodes_by_id[fid]["start_line"] == nodes_by_id[fid]["end_line"]
+                and (
+                    (nodes_by_id[fid]["start_line"], nodes_by_id[fid]["name"]) in body_starts
+                    or nodes_by_id[fid]["start_line"] in anon_body_starts
+                )
+            )
+        ] or containing
+        min_span = min(nodes_by_id[fid]["end_line"] - nodes_by_id[fid]["start_line"] for fid in filtered)
+        min_fids = [
+            fid for fid in filtered
+            if (nodes_by_id[fid]["end_line"] - nodes_by_id[fid]["start_line"]) == min_span
+        ]
+        if len(min_fids) > 1:
+            if not _same_function_projections(min_fids):
+                gaps.append(f"ambiguous_enclosing_function: {norm_p}:{line}")
+                return None, [], None
+            best_fn = min(
+                min_fids,
+                key=lambda fid: (
+                    fid not in fn_blocks,
+                    _TIER_RANK.get(nodes_by_id[fid]["resolution_tier"], 99),
+                    -len(str(nodes_by_id[fid].get("qualified_name") or "")),
+                    fid,
+                ),
+            )
+        else:
+            best_fn = min_fids[0]
         best_blk: dict[str, Any] | None = None
         best_blk_span = 10**9
         tied_blocks = False
@@ -1489,6 +1577,36 @@ def synthesize_alternate_cpg(
                 node_kind=skind,
             )
 
+    # Widen point-span semantic function symbols from proven same-file CodeQL member facts
+    # (call_site caller.symbol, entry_point/sink_site enclosing_function.symbol) when AST body spans are absent.
+    for fact in codeql_facts:
+        if not isinstance(fact, Mapping):
+            continue
+        fkind = str(fact.get("kind") or fact.get("family") or "")
+        if fkind not in {"call_site", "entry_point", "sink_site"}:
+            continue
+        payload = fact.get("payload") if isinstance(fact.get("payload"), Mapping) else fact
+        result_blk = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+        loc = fact.get("location") if isinstance(fact.get("location"), Mapping) else (
+            payload.get("location") if isinstance(payload.get("location"), Mapping) else payload
+        )
+        fpath = _safe_rel_path(loc.get("path") or fact.get("path"))
+        if fpath == "unknown":
+            continue
+        owner_blk = (
+            result_blk.get("caller")
+            if fkind == "call_site"
+            else result_blk.get("enclosing_function")
+        )
+        owner_sym = str(owner_blk.get("symbol") or "") if isinstance(owner_blk, Mapping) else ""
+        owner_fn = external_id_to_fn.get(owner_sym) if owner_sym else None
+        if owner_fn and owner_fn in nodes_by_id:
+            fn_node = nodes_by_id[owner_fn]
+            if fn_node.get("node_kind") == "function" and fn_node.get("path") == fpath:
+                end_ln = int(loc.get("end_line") or loc.get("start_line") or fact.get("start_line") or 0)
+                if end_ln > int(fn_node["end_line"]) and end_ln >= int(fn_node["start_line"]):
+                    fn_node["end_line"] = end_ln
+
     semantic_sink_locs: dict[tuple[str, str], set[int]] = defaultdict(set)
     handled_calls: set[str] = set()
     for fact in codeql_facts:
@@ -1515,7 +1633,10 @@ def synthesize_alternate_cpg(
         if kind == "entry_point" and fpath != "unknown":
             if not _first_party(fpath):
                 continue
-            enc_fn, _, _ = _enclosing_fn_and_guards(fpath, sline)
+            ep_owner = result_blk.get("enclosing_function") if isinstance(result_blk.get("enclosing_function"), Mapping) else {}
+            enc_fn = external_id_to_fn.get(str(ep_owner.get("symbol") or ""))
+            if enc_fn is None:
+                enc_fn, _, _ = _enclosing_fn_and_guards(fpath, sline)
             if enc_fn is None and (fact.get("name") or result_blk.get("handler")):
                 enc_fn = _register_function(
                     name=str(result_blk.get("handler") or fact.get("name") or "entrypoint"),
@@ -1577,6 +1698,9 @@ def synthesize_alternate_cpg(
                     continue
                 _materialize_boundary(path=fpath, line=sline)
             enc_fn, doms, blk_id = _enclosing_fn_and_guards(fpath, sline)
+            if enc_fn is None:
+                sk_owner = result_blk.get("enclosing_function") if isinstance(result_blk.get("enclosing_function"), Mapping) else {}
+                enc_fn = external_id_to_fn.get(str(sk_owner.get("symbol") or ""))
             sclass = str(result_blk.get("sink_class") or payload.get("sink_class") or "generic_sink")
             sname = str(fact.get("name") or result_blk.get("callee") or sclass)
             sink_id = _cpg_digest("cpg:sink", {"path": fpath, "line": sline, "class": sclass, "name": sname})
@@ -1868,43 +1992,64 @@ def synthesize_alternate_cpg(
     handled_calls.clear()
     semantic_call_pairs.clear()
 
+    known_cpg_paths = set(fns_by_path) | set(boundary_by_path)
+    seen_sarif_obs_ids: set[str] = set()
     for obs in _consume_seq(sarif_observations):
         if not isinstance(obs, Mapping):
             continue
+        obs_id = obs.get("identity")
+        if isinstance(obs_id, str) and obs_id:
+            if obs_id in seen_sarif_obs_ids:
+                continue
+            seen_sarif_obs_ids.add(obs_id)
         payload = obs.get("payload") if isinstance(obs.get("payload"), Mapping) else obs
         groups, unindexed = _flow_groups(payload)
         if unindexed:
-            gaps.append(f"sarif_unindexed_steps: {obs.get('identity')}: {unindexed}")
+            gaps.append(f"sarif_unindexed_steps: {obs_id}: {unindexed}")
         flows = [{"steps": steps} for _, steps in sorted(groups.items())]
-        if not payload.get("flows"):
-            flows = list(payload.get("code_flows") or ())
         for flow_index, flow in enumerate(flows):
             steps = (
                 flow.get("steps")
                 if isinstance(flow, Mapping)
                 else (flow if isinstance(flow, Sequence) and not isinstance(flow, (str, bytes)) else ())
             )
-            mapped_step_paths = [
-                _safe_rel_path((s.get("location") if isinstance(s.get("location"), Mapping) else s).get("path"))
-                for s in (steps or ()) if isinstance(s, Mapping)
-            ]
-            mapped_step_paths = [p for p in mapped_step_paths if p != "unknown"]
+            step_records: list[tuple[Mapping[str, Any], str, int, bool]] = []
+            for s_item in steps or ():
+                if not isinstance(s_item, Mapping):
+                    continue
+                sloc = s_item.get("location") if isinstance(s_item.get("location"), Mapping) else s_item
+                norm_p = normalize_sarif_path(sloc, known_cpg_paths)
+                spath = _safe_rel_path(norm_p if norm_p is not None else sloc.get("path"))
+                sline = _sarif_start_line(sloc) or int(sloc.get("start_line") or sloc.get("line") or 0)
+                ext = spath == "unknown" and is_external_sarif_location(sloc)
+                step_records.append((s_item, spath, sline, ext))
+            mapped_step_paths = [spath for _, spath, _, _ in step_records if spath != "unknown"]
             if mapped_step_paths and not any(_first_party(p) for p in mapped_step_paths):
                 continue
+            has_first_party_step = any(_first_party(p) for p in mapped_step_paths)
             prev_fn: str | None = None
-            for step in steps or ():
-                if not isinstance(step, Mapping):
-                    continue
+            mapped_any_fn = False
+            deferred_external_unmapped = False
+            for step, spath, sline, is_ext in step_records:
                 sloc = step.get("location") if isinstance(step.get("location"), Mapping) else step
-                spath = _safe_rel_path(sloc.get("path"))
-                sline = int(sloc.get("start_line") or sloc.get("line") or 0)
                 if spath == "unknown" or sline < 1:
-                    gaps.append(f"sarif_unmapped_step: {obs.get('identity')}:{flow_index}")
+                    if is_ext and has_first_party_step:
+                        deferred_external_unmapped = True
+                        continue
+                    gaps.append(f"sarif_unmapped_step: {obs_id}:{flow_index}")
                     prev_fn = None
                     continue
                 if not _first_party(spath):
                     _materialize_boundary(path=spath, line=sline)
                 step_fn, doms, _ = _enclosing_fn_and_guards(spath, sline)
+                if step_fn is None and not _first_party(spath) and has_first_party_step:
+                    deferred_external_unmapped = True
+                    continue
+                edge_loc = dict(sloc) if isinstance(sloc, Mapping) else {}
+                if edge_loc.get("path") != spath:
+                    edge_loc["path"] = spath
+                if not edge_loc.get("start_line"):
+                    edge_loc["start_line"] = sline
                 if prev_fn and step_fn and prev_fn != step_fn:
                     _add_edge(
                         edge_kind="TAINT_STEP",
@@ -1916,16 +2061,19 @@ def synthesize_alternate_cpg(
                         path=spath,
                         line=sline,
                         guard_dominators=doms,
-                        location=sloc,
-                        occurrence=f"{obs.get('identity')}:{flow_index}:{step.get('ordinal')}",
-                        evidence={"identity": obs.get("identity"), "producer": "codeql-sarif",
+                        location=edge_loc,
+                        occurrence=f"{obs_id}:{flow_index}:{step.get('ordinal')}",
+                        evidence={"identity": obs_id, "producer": "codeql-sarif",
                                   "exact": False},
                     )
                 if step_fn:
+                    mapped_any_fn = True
                     prev_fn = step_fn
                 else:
-                    gaps.append(f"sarif_unmapped_step: {obs.get('identity')}:{flow_index}:{sline}")
+                    gaps.append(f"sarif_unmapped_step: {obs_id}:{flow_index}:{sline}")
                     prev_fn = None
+            if deferred_external_unmapped and not mapped_any_fn:
+                gaps.append(f"sarif_unmapped_step: {obs_id}:{flow_index}")
 
     for route in _consume_seq(route_entrypoints):
         if not isinstance(route, Mapping) or not _is_entrypoint_route_signal(route):
@@ -3315,7 +3463,14 @@ def build_run_alternate_cpg(
 
         if obs_shards:
             ob_set = ShardSet(run_root, obs_shards)
-            sarif_obs.extend(_located_entities(ob_set, kinds=("tool_observation",)))
+            seen_obs: set[str] = set()
+            for obs_row in _located_entities(ob_set, kinds=("tool_observation",)):
+                oid = str(obs_row.get("identity") or "")
+                if oid and oid in seen_obs:
+                    continue
+                if oid:
+                    seen_obs.add(oid)
+                sarif_obs.append(obs_row)
 
         if prio_shards:
             pr_set = ShardSet(run_root, prio_shards)
@@ -3333,8 +3488,9 @@ def build_run_alternate_cpg(
     for rows in (clangd_syms, cql_facts, symbol_decls, routes, sarif_obs):
         for row in rows:
             loc = row.get("location") or {}
-            path, sha = loc.get("path"), loc.get("file_sha256")
-            if path and sha:
+            raw_p, sha = loc.get("path"), loc.get("file_sha256")
+            path = _safe_rel_path(raw_p) if raw_p else None
+            if path and path != "unknown" and sha:
                 if path in file_shas and file_shas[path] != sha:
                     raise IntegrityError(f"alternate CPG conflicting accepted source identity: {path}")
                 file_shas[path] = sha

@@ -1,4 +1,4 @@
-"""SARIF code-flow ↔ ``dataflow_path`` correlation (rule ``graph-sarif-correlation/1``).
+"""SARIF code-flow ? ``dataflow_path`` correlation (rule ``graph-sarif-correlation/1``).
 
 docs/architecture/code-graph-precomputation.md, section 4.8. Pure functions over one scope's graph
 facts and accepted CodeQL ``tool_observation`` rows (``observations`` shards, payload ``flows`` from
@@ -7,12 +7,13 @@ facts and accepted CodeQL ``tool_observation`` rows (``observations`` shards, pa
 
 For each path-problem observation and each ``(code_flow, thread_flow)``:
 
-* the sink step must match a ``sink_site`` (its own span or its exact ``result.operand`` span) and the
-  source step an ``entry_point`` by exact byte span
+* the sink step must match a ``sink_site`` (its own span or its exact ``result.operand`` span, with
+  contained/point/line fallback recorded as ``partial``) and the source step an ``entry_point``
   (SARIF line/column mapped to bytes through the accepted source, end column exclusive);
-* candidate paths are the ``dataflow_path`` facts joining a matched entry point to a matched sink;
+* candidate paths are the ``dataflow_path`` facts joining a matched entry point to a matched sink
+  (or continuing through a wrapper call whose interior argument step matches the SARIF final step);
 * each intermediate step matches a path step by exact byte span, else by start line (ambiguous), else
-  it is unmatched. All exact → ``bridged``; otherwise ``partial``; no candidate path → ``broken``.
+  it is unmatched. All exact ? ``bridged``; otherwise ``partial``; no candidate path ? ``broken``.
 
 The best candidate per code flow is ``(state, unmatched, ambiguous, hop_count, identity)``-minimal. One
 ``DERIVED_FROM`` relation per (path, observation) carries every correlated code flow in order. A
@@ -23,10 +24,12 @@ not evidence by itself.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from appsec_review.graph.contract import Family, GraphFact
 from appsec_review.graph.crosscheck import SourceFile
@@ -35,6 +38,23 @@ from appsec_review.retrieval.model import EntityKind, RelationKind, RelationReco
 CORRELATION_RULE = "graph-sarif-correlation/1"
 METHOD_SPAN = "sarif-step-byte-span"
 METHOD_LINE = "sarif-step-line-only"
+
+_SYSTEM_URI_PREFIXES = (
+    "/usr/include/",
+    "/usr/local/include/",
+    "/usr/lib/",
+    "/lib/",
+    "/lib64/",
+)
+_WORKSPACE_PREFIXES = (
+    "/scratch/workspace/",
+    "scratch/workspace/",
+    "/workspace/",
+    "workspace/",
+    "/opt/app/target/",
+    "/target/source/",
+    "/scratch/source/",
+)
 
 
 class CorrelationState(StrEnum):
@@ -85,27 +105,185 @@ class _Span:
     start_byte: int | None
     end_byte: int | None
     start_line: int
+    start_column: int = 1
+    has_span: bool = True
 
 
-def _sarif_span(location: Mapping[str, Any], sources: Mapping[str, SourceFile]) -> _Span | None:
-    path = location.get("path")
-    if not path:
+def _decode_uri_or_path(raw: str) -> str | None:
+    text = raw.strip()
+    if not text:
         return None
+    if text.startswith("file:"):
+        try:
+            parsed = urlparse(text)
+        except ValueError:
+            return None
+        if parsed.scheme != "file" or (parsed.netloc and parsed.netloc != "localhost"):
+            return None
+        if parsed.query or parsed.fragment:
+            return None
+        decoded = unquote(parsed.path).replace("\\", "/")
+    else:
+        if "://" in text:
+            return None
+        decoded = text.replace("\\", "/")
+    if decoded.startswith("//"):
+        return None
+    parts = PurePosixPath(decoded).parts
+    if ".." in parts:
+        return None
+    return decoded
+
+
+def is_external_sarif_location(location: Mapping[str, Any] | None) -> bool:
+    """Return True when a SARIF location points to an external system header or synthetic ``file:///`` node."""
+    if not isinstance(location, Mapping) or location.get("path"):
+        return False
+    for holder in (
+        location.get("physicalLocation") if isinstance(location.get("physicalLocation"), Mapping) else None,
+        location.get("producer_location") if isinstance(location.get("producer_location"), Mapping) else None,
+        location,
+    ):
+        if not isinstance(holder, Mapping):
+            continue
+        artifact = holder.get("artifactLocation")
+        uri = artifact.get("uri") if isinstance(artifact, Mapping) else holder.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+            continue
+        decoded = _decode_uri_or_path(uri)
+        if decoded is None:
+            continue
+        norm = PurePosixPath(decoded).as_posix()
+        if norm == "/" or any(norm.startswith(prefix) for prefix in _SYSTEM_URI_PREFIXES):
+            return True
+    return False
+
+
+def normalize_sarif_path(
+    location: Mapping[str, Any] | str | None,
+    known_paths: Collection[str] = (),
+) -> str | None:
+    """Normalize a SARIF location or URI into a target-relative POSIX path, or ``None`` if unmappable."""
+    known = set(known_paths) if known_paths and not isinstance(known_paths, (set, frozenset, Mapping)) else known_paths
+    explicit_path_present = False
+    raw_candidates: list[tuple[str, bool]] = []
+    if isinstance(location, str):
+        raw_candidates.append((location, True))
+    elif isinstance(location, Mapping):
+        raw_path = location.get("path")
+        if isinstance(raw_path, str) and raw_path.strip():
+            explicit_path_present = True
+            raw_candidates.append((raw_path, True))
+        phys = location.get("physicalLocation") if isinstance(location.get("physicalLocation"), Mapping) else None
+        if phys is not None:
+            art = phys.get("artifactLocation") if isinstance(phys.get("artifactLocation"), Mapping) else {}
+            if isinstance(art.get("uri"), str) and art["uri"].strip():
+                raw_candidates.append((art["uri"], False))
+        art_top = location.get("artifactLocation") if isinstance(location.get("artifactLocation"), Mapping) else {}
+        if isinstance(art_top.get("uri"), str) and art_top["uri"].strip():
+            raw_candidates.append((art_top["uri"], False))
+        prod = location.get("producer_location") if isinstance(location.get("producer_location"), Mapping) else {}
+        prod_art = prod.get("artifactLocation") if isinstance(prod.get("artifactLocation"), Mapping) else {}
+        if isinstance(prod_art.get("uri"), str) and prod_art["uri"].strip():
+            raw_candidates.append((prod_art["uri"], False))
+        if isinstance(location.get("uri"), str) and str(location["uri"]).strip():
+            raw_candidates.append((str(location["uri"]), False))
+
+    for raw, was_explicit in raw_candidates:
+        decoded = _decode_uri_or_path(raw)
+        if decoded is None:
+            continue
+        while decoded.startswith("./"):
+            decoded = decoded[2:]
+        if not decoded or decoded == "/":
+            continue
+        norm_abs = PurePosixPath(decoded).as_posix()
+        if any(norm_abs.startswith(prefix) for prefix in _SYSTEM_URI_PREFIXES):
+            continue
+        if known and decoded in known:
+            return decoded
+        stripped = decoded
+        for prefix in _WORKSPACE_PREFIXES:
+            if stripped.startswith(prefix):
+                stripped = stripped[len(prefix):]
+                break
+        while stripped.startswith("./"):
+            stripped = stripped[2:]
+        if not stripped or stripped in {".", "/"}:
+            continue
+        if PurePosixPath(stripped).is_absolute():
+            candidate_rel = stripped.lstrip("/")
+            if known and candidate_rel in known:
+                return candidate_rel
+            continue
+        rel = PurePosixPath(stripped).as_posix()
+        if not rel or rel == "." or ".." in PurePosixPath(rel).parts:
+            continue
+        if known:
+            if rel in known:
+                return rel
+            if not was_explicit or not explicit_path_present:
+                suffix_hits = [p for p in known if p.endswith("/" + rel)]
+                if len(suffix_hits) == 1:
+                    return suffix_hits[0]
+        return rel
+    return None
+
+
+def _sarif_region_numbers(location: Mapping[str, Any]) -> tuple[int, int, int, int, bool] | None:
+    phys = location.get("physicalLocation") if isinstance(location.get("physicalLocation"), Mapping) else {}
+    prod = location.get("producer_location") if isinstance(location.get("producer_location"), Mapping) else {}
+    region = (
+        location.get("region") if isinstance(location.get("region"), Mapping)
+        else phys.get("region") if isinstance(phys.get("region"), Mapping)
+        else prod.get("region") if isinstance(prod.get("region"), Mapping)
+        else {}
+    )
     try:
-        start_line = int(location.get("start_line") or 0)
-        end_line = int(location.get("end_line") or start_line)
-        start_column = int(location.get("start_column") or 0)
-        end_column = int(location.get("end_column") or start_column)
+        start_line = int(location.get("start_line") or location.get("line") or region.get("startLine") or 0)
+        end_line = int(location.get("end_line") or region.get("endLine") or start_line)
+        raw_sc = location.get("start_column") or location.get("column") or region.get("startColumn")
+        raw_ec = location.get("end_column") or region.get("endColumn")
+        start_column = int(raw_sc) if raw_sc is not None else 1
+        end_column = int(raw_ec) if raw_ec is not None else start_column
     except (TypeError, ValueError):
         return None
     if start_line < 1:
         return None
-    source = sources.get(str(path))
+    start_column = max(1, start_column)
+    end_line = max(start_line, end_line)
+    if end_line == start_line:
+        end_column = max(start_column, end_column)
+    has_span = (end_line > start_line) or (end_column > start_column)
+    return start_line, end_line, start_column, end_column, has_span
+
+
+def _sarif_start_line(location: Mapping[str, Any]) -> int:
+    parsed = _sarif_region_numbers(location)
+    return parsed[0] if parsed is not None else 0
+
+
+def _sarif_span(location: Mapping[str, Any], sources: Mapping[str, SourceFile]) -> _Span | None:
+    path = normalize_sarif_path(location, sources)
+    if not path:
+        return None
+    parsed = _sarif_region_numbers(location)
+    if parsed is None:
+        return None
+    start_line, end_line, start_column, end_column, has_span = parsed
+    source = sources.get(path)
     sha = location.get("file_sha256")
     if source is None or (sha and sha != source.sha256):
-        return _Span(str(path), sha, None, None, start_line)
-    return _Span(str(path), source.sha256, source.offset(start_line, start_column), source.offset(end_line, end_column),
-                 start_line)
+        return _Span(path, sha, None, None, start_line, start_column, has_span)
+    return _Span(
+        path,
+        source.sha256,
+        source.offset(start_line, start_column),
+        source.offset(end_line, end_column),
+        start_line,
+        start_column,
+        has_span,
+    )
 
 
 def _fact_span(location: Mapping[str, Any] | Any) -> _Span | None:
@@ -114,43 +292,205 @@ def _fact_span(location: Mapping[str, Any] | Any) -> _Span | None:
     get = location.get if isinstance(location, Mapping) else (lambda name, default=None: getattr(location, name, default))
     if not get("path"):
         return None
-    return _Span(str(get("path")), get("file_sha256"), get("start_byte"), get("end_byte"), int(get("start_line") or 0))
+    sb, eb = get("start_byte"), get("end_byte")
+    has_span = sb is not None and eb is not None and int(eb) > int(sb)
+    return _Span(
+        str(get("path")),
+        get("file_sha256"),
+        sb,
+        eb,
+        int(get("start_line") or 0),
+        int(get("start_column") or 1),
+        has_span,
+    )
 
 
-def _sink_spans(fact: GraphFact) -> tuple[_Span | None, ...]:
+def _sink_spans(fact: GraphFact) -> tuple[_Span | None, _Span | None]:
     result = fact.payload.get("result") if isinstance(fact.payload.get("result"), Mapping) else {}
     operand = result.get("operand") if isinstance(result.get("operand"), Mapping) else {}
-    spans = [_fact_span(fact.location)]
-    if operand.get("exact") is True and isinstance(operand.get("location"), Mapping):
-        spans.append(_fact_span(operand["location"]))
-    return tuple(spans)
+    own = _fact_span(fact.location)
+    exact_op = _fact_span(operand["location"]) if operand.get("exact") is True and isinstance(operand.get("location"), Mapping) else None
+    return own, exact_op
+
+
+def _same_file(step: _Span | None, candidate: _Span | None) -> bool:
+    if step is None or candidate is None or step.path != candidate.path:
+        return False
+    if step.sha256 and candidate.sha256 and step.sha256 != candidate.sha256:
+        return False
+    return True
 
 
 def _match(step: _Span | None, candidate: _Span | None) -> str | None:
-    if step is None or candidate is None or step.path != candidate.path:
+    if not _same_file(step, candidate):
         return None
-    if step.sha256 and candidate.sha256 and step.sha256 != candidate.sha256:
-        return None
-    if (step.start_byte is not None and step.end_byte is not None
+    assert step is not None and candidate is not None
+    if (step.has_span and step.start_byte is not None and step.end_byte is not None
             and (step.start_byte, step.end_byte) == (candidate.start_byte, candidate.end_byte)):
         return "span"
     return "line" if step.start_line == candidate.start_line else None
 
 
+def _endpoint_sink_match(final: _Span | None, own: _Span | None, exact_operand: _Span | None) -> str | None:
+    if _match(final, own) == "span" or _match(final, exact_operand) == "span":
+        return "span"
+    if final is None or final.start_byte is None:
+        return None
+    if (
+        exact_operand is not None
+        and _same_file(final, exact_operand)
+        and final.end_byte is not None
+        and exact_operand.start_byte is not None
+        and exact_operand.end_byte is not None
+        and exact_operand.start_byte <= final.start_byte <= final.end_byte <= exact_operand.end_byte
+    ):
+        return "contained"
+    if not final.has_span:
+        for cand in (exact_operand, own):
+            if cand is None or not _same_file(final, cand):
+                continue
+            if (
+                final.start_column > 1
+                and cand.start_byte is not None
+                and cand.end_byte is not None
+                and cand.start_byte <= final.start_byte <= cand.end_byte
+            ):
+                return "point"
+            if cand.start_line == final.start_line:
+                return "line"
+    return None
+
+
+def _endpoint_entry_match(first: _Span | None, entry: _Span | None) -> str | None:
+    if _match(first, entry) == "span":
+        return "span"
+    if first is None or first.start_byte is None or entry is None or not _same_file(first, entry):
+        return None
+    if (
+        first.has_span
+        and first.end_byte is not None
+        and entry.start_byte is not None
+        and entry.end_byte is not None
+        and (
+            (entry.start_byte <= first.start_byte <= first.end_byte <= entry.end_byte)
+            or (first.start_byte <= entry.start_byte <= entry.end_byte <= first.end_byte)
+        )
+    ):
+        return "contained"
+    if not first.has_span:
+        if (
+            first.start_column > 1
+            and entry.start_byte is not None
+            and entry.end_byte is not None
+            and entry.start_byte <= first.start_byte <= entry.end_byte
+        ):
+            return "point"
+        if entry.start_line == first.start_line:
+            return "line"
+    return None
+
+
 def _flow_groups(payload: Mapping[str, Any]) -> tuple[dict[tuple[int, int], list[Mapping[str, Any]]], int]:
     groups: dict[tuple[int, int], list[Mapping[str, Any]]] = {}
     unindexed = 0
-    for step in payload.get("flows", ()) if isinstance(payload.get("flows"), list) else ():
-        if not isinstance(step, Mapping):
-            continue
-        code_flow, thread_flow = step.get("code_flow"), step.get("thread_flow", 0)
-        if not isinstance(code_flow, int) or not isinstance(thread_flow, int):
-            unindexed += 1
-            continue
-        groups.setdefault((code_flow, thread_flow), []).append(step)
-    for key in groups:
-        groups[key].sort(key=lambda item: int(item.get("ordinal", 0) or 0))
+    raw_flows = payload.get("flows")
+    if isinstance(raw_flows, list) and raw_flows:
+        for step in raw_flows:
+            if not isinstance(step, Mapping):
+                continue
+            code_flow, thread_flow = step.get("code_flow"), step.get("thread_flow", 0)
+            if not isinstance(code_flow, int) or not isinstance(thread_flow, int):
+                unindexed += 1
+                continue
+            groups.setdefault((code_flow, thread_flow), []).append(step)
+        for key in groups:
+            groups[key].sort(key=lambda item: int(item.get("ordinal", 0) or 0))
+        return groups, unindexed
+
+    code_flows = payload.get("code_flows")
+    if isinstance(code_flows, Sequence) and not isinstance(code_flows, (str, bytes)) and code_flows:
+        for cf_index, flow in enumerate(code_flows):
+            steps = (
+                flow.get("steps")
+                if isinstance(flow, Mapping)
+                else (flow if isinstance(flow, Sequence) and not isinstance(flow, (str, bytes)) else ())
+            )
+            bucket: list[Mapping[str, Any]] = []
+            for ordinal, step in enumerate(steps or (), start=1):
+                if not isinstance(step, Mapping):
+                    continue
+                loc = step.get("location") if isinstance(step.get("location"), Mapping) else step
+                bucket.append({
+                    "code_flow": cf_index,
+                    "thread_flow": int(step.get("thread_flow", 0) or 0),
+                    "ordinal": int(step.get("ordinal", ordinal) or ordinal),
+                    "location": loc,
+                    "message": step.get("message", ""),
+                })
+            if bucket:
+                bucket.sort(key=lambda item: int(item.get("ordinal", 0) or 0))
+                groups[(cf_index, 0)] = bucket
+        return groups, 0
+
+    sarif_cfs = payload.get("codeFlows")
+    if isinstance(sarif_cfs, Sequence) and not isinstance(sarif_cfs, (str, bytes)) and sarif_cfs:
+        for cf_index, cf in enumerate(sarif_cfs):
+            if not isinstance(cf, Mapping):
+                continue
+            tfs = cf.get("threadFlows")
+            if not isinstance(tfs, Sequence) or isinstance(tfs, (str, bytes)):
+                continue
+            for tf_index, tf in enumerate(tfs):
+                if not isinstance(tf, Mapping):
+                    continue
+                locs = tf.get("locations")
+                if not isinstance(locs, Sequence) or isinstance(locs, (str, bytes)):
+                    continue
+                bucket = []
+                for ordinal, tfl in enumerate(locs, start=1):
+                    if not isinstance(tfl, Mapping):
+                        continue
+                    loc_obj = tfl.get("location") if isinstance(tfl.get("location"), Mapping) else tfl
+                    phys = loc_obj.get("physicalLocation") if isinstance(loc_obj.get("physicalLocation"), Mapping) else loc_obj
+                    msg_obj = loc_obj.get("message")
+                    msg = msg_obj.get("text", "") if isinstance(msg_obj, Mapping) else str(msg_obj or "")
+                    bucket.append({
+                        "code_flow": cf_index,
+                        "thread_flow": tf_index,
+                        "ordinal": ordinal,
+                        "location": phys,
+                        "message": msg,
+                    })
+                if bucket:
+                    groups[(cf_index, tf_index)] = bucket
+        return groups, 0
+
     return groups, unindexed
+
+
+def has_sarif_flows(row: Mapping[str, Any]) -> bool:
+    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else row
+    groups, unindexed = _flow_groups(payload)
+    return bool(groups or unindexed)
+
+
+def observation_paths(row: Mapping[str, Any], known_paths: Collection[str] = ()) -> set[str]:
+    """All normalized target-relative paths referenced by a ``tool_observation`` and its code flows."""
+    paths: set[str] = set()
+    loc = row.get("location")
+    if isinstance(loc, Mapping):
+        norm = normalize_sarif_path(loc, known_paths)
+        if norm:
+            paths.add(norm)
+    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else row
+    groups, _ = _flow_groups(payload)
+    for steps in groups.values():
+        for step in steps:
+            sloc = step.get("location") if isinstance(step.get("location"), Mapping) else step
+            norm = normalize_sarif_path(sloc, known_paths)
+            if norm:
+                paths.add(norm)
+    return paths
 
 
 def _ordered_match(step: _Span | None, path_steps: Sequence[tuple[int, _Span | None]], previous: int) -> tuple[
@@ -163,11 +503,19 @@ def _ordered_match(step: _Span | None, path_steps: Sequence[tuple[int, _Span | N
     return ("line", lines) if lines else (None, [])
 
 
-def _correlate_flow(steps: Sequence[Mapping[str, Any]], path: GraphFact,
-                    sources: Mapping[str, SourceFile]) -> tuple[CorrelationState, list, list, list, list]:
+def _correlate_flow(
+    steps: Sequence[Mapping[str, Any]],
+    path: GraphFact,
+    sources: Mapping[str, SourceFile],
+    *,
+    exact_source: bool = True,
+    exact_sink: bool = True,
+    sink_step_index: int | None = None,
+) -> tuple[CorrelationState, list, list, list, list]:
     result = path.payload.get("result") or {}
-    path_steps = [(int(item.get("n", index)), _fact_span(item.get("location")))
-                  for index, item in enumerate(result.get("steps", ())) if isinstance(item, Mapping)]
+    all_path_steps = [(int(item.get("n", index)), _fact_span(item.get("location")))
+                      for index, item in enumerate(result.get("steps", ())) if isinstance(item, Mapping)]
+    path_steps = all_path_steps if sink_step_index is None else all_path_steps[:sink_step_index + 1]
     matched: list[dict[str, Any]] = []
     ambiguous: list[dict[str, Any]] = []
     unmatched: list[int] = []
@@ -176,19 +524,27 @@ def _correlate_flow(steps: Sequence[Mapping[str, Any]], path: GraphFact,
     previous = -1
     for index, step in enumerate(steps):
         ordinal = int(step.get("ordinal", index) or index)
-        location = step.get("location") if isinstance(step.get("location"), Mapping) else {}
+        location = step.get("location") if isinstance(step.get("location"), Mapping) else step
         span = _sarif_span(location, sources)
         if index in (0, last):
-            # Endpoints already matched the entry point / sink by exact span; bind them to the path ends.
             n = path_steps[0][0] if index == 0 and path_steps else path_steps[-1][0] if path_steps else index
             if n <= previous:
                 unmatched.append(ordinal)
                 per_step.append((None, []))
                 continue
             previous = n
-            matched.append({"ordinal": ordinal, "path_step": n, "method": METHOD_SPAN,
-                            "role": "source" if index == 0 else "sink"})
-            per_step.append(("span", [n]))
+            is_exact = (
+                exact_source and (exact_sink and sink_step_index is None if last == 0 else True)
+                if index == 0
+                else (exact_sink and sink_step_index is None)
+            )
+            role = "source" if index == 0 else "sink"
+            if is_exact:
+                matched.append({"ordinal": ordinal, "path_step": n, "method": METHOD_SPAN, "role": role})
+                per_step.append(("span", [n]))
+            else:
+                ambiguous.append({"ordinal": ordinal, "path_steps": [n], "method": METHOD_LINE, "role": role})
+                per_step.append(("line", [n]))
             continue
         method, found = _ordered_match(span, path_steps, previous)
         per_step.append((method, found))
@@ -210,45 +566,100 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
     """Apply ``graph-sarif-correlation/1`` to one CodeQL scope.
 
     ``facts``: the scope's graph facts (``sink_site``, ``entry_point`` and ``dataflow_path`` are read).
-    ``observations``: accepted CodeQL ``tool_observation`` rows (``ShardSet.entities`` shape) of that
-    scope; rows without ``flows`` are not path problems and are skipped. ``sources``: accepted source
-    bytes by target-relative path. ``priority``: accepted ``review_signal`` and ``review_flow_step``
-    rows, or ``None`` when the prioritization shard is not accepted (then no ``SAME_AS`` is emitted).
+    ``observations``: accepted SARIF ``tool_observation`` rows (``ShardSet.entities`` shape); rows
+    without ``flows`` / ``code_flows`` / ``codeFlows`` are not path problems and are skipped, and rows
+    whose normalized target paths lie wholly outside a non-empty ``sources`` mapping belong to another
+    scope and are skipped without emitting false ``endpoint_unmapped`` gaps.
     """
-    # A path-problem flow usually ends at the sink's argument, not the whole sink expression, so a
-    # sink matches on its own span or on its exact operand span (``result.operand``).
-    sinks = sorted(((fact.identity.value, _sink_spans(fact)) for fact in facts
+    sinks = sorted(((fact.identity.value, *_sink_spans(fact)) for fact in facts
                     if fact.family is Family.SINK_SITE), key=lambda item: item[0])
     entries = sorted(((fact.identity.value, _fact_span(fact.location)) for fact in facts
                       if fact.family is Family.ENTRY_POINT), key=lambda item: item[0])
     paths = sorted((fact for fact in facts if fact.family is Family.DATAFLOW_PATH), key=lambda item: item.identity.value)
     by_endpoints: dict[tuple[str, str], list[GraphFact]] = {}
+    by_entry: dict[str, list[GraphFact]] = {}
     for path in paths:
         result = path.payload.get("result") or {}
         source = result.get("source") if isinstance(result.get("source"), Mapping) else {}
         sink = result.get("sink") if isinstance(result.get("sink"), Mapping) else {}
-        by_endpoints.setdefault((str(source.get("entry_point")), str(sink.get("sink_site"))), []).append(path)
+        ep_id, sink_id = str(source.get("entry_point")), str(sink.get("sink_site"))
+        by_endpoints.setdefault((ep_id, sink_id), []).append(path)
+        by_entry.setdefault(ep_id, []).append(path)
     path_by_id = {path.identity.value: path for path in paths}
+    scope_paths = set(sources)
 
     correlations: list[FlowCorrelation] = []
     step_maps: dict[tuple[str, int, int], tuple[str, list[Mapping[str, Any]], list]] = {}
     gaps: list[str] = []
+    seen_observations: set[str] = set()
     for row in sorted(observations, key=lambda item: str(item.get("identity"))):
         if row.get("kind", EntityKind.TOOL_OBSERVATION.value) != EntityKind.TOOL_OBSERVATION.value:
             continue
-        payload = row.get("payload") or {}
-        if payload.get("producer", "codeql") != "codeql":
-            continue
         observation = str(row["identity"])
+        if observation in seen_observations:
+            continue
+        seen_observations.add(observation)
+        payload = row.get("payload") or {}
+        if payload.get("producer") not in (None, "codeql") and not (
+            payload.get("flows") or payload.get("code_flows") or payload.get("codeFlows")
+        ):
+            continue
+        if scope_paths:
+            obs_paths = observation_paths(row, scope_paths)
+            if obs_paths and not (obs_paths & scope_paths):
+                continue
         groups, unindexed = _flow_groups(payload)
         if unindexed:
             gaps.append(f"{observation}: {unindexed} flow steps lack code_flow indices and were not correlated")
         for (code_flow, thread_flow), steps in sorted(groups.items()):
-            first = _sarif_span(steps[0].get("location") or {}, sources)
-            final = _sarif_span(steps[-1].get("location") or {}, sources)
-            matched_sinks = tuple(identity for identity, spans in sinks
-                                  if any(_match(final, span) == "span" for span in spans))
-            matched_entries = tuple(identity for identity, span in entries if _match(first, span) == "span")
+            first_loc = steps[0].get("location") if isinstance(steps[0].get("location"), Mapping) else steps[0]
+            final_loc = steps[-1].get("location") if isinstance(steps[-1].get("location"), Mapping) else steps[-1]
+            first = _sarif_span(first_loc or {}, sources)
+            final = _sarif_span(final_loc or {}, sources)
+
+            exact_sinks = {identity for identity, own, op in sinks
+                           if _endpoint_sink_match(final, own, op) == "span"}
+            fallback_sinks = (
+                set()
+                if exact_sinks
+                else {identity for identity, own, op in sinks
+                      if _endpoint_sink_match(final, own, op) is not None}
+            )
+            matched_sinks = tuple(sorted(exact_sinks or fallback_sinks))
+
+            exact_entries = {identity for identity, span in entries if _endpoint_entry_match(first, span) == "span"}
+            fallback_entries = (
+                set()
+                if exact_entries
+                else {identity for identity, span in entries if _endpoint_entry_match(first, span) is not None}
+            )
+            matched_entries = tuple(sorted(exact_entries or fallback_entries))
+
+            candidate_specs: list[tuple[GraphFact, bool, bool, int | None]] = [
+                (path, entry in exact_entries, sink in exact_sinks, None)
+                for entry in matched_entries
+                for sink in matched_sinks
+                for path in by_endpoints.get((entry, sink), ())
+            ]
+
+            # Wrapper-call fallback: when a SARIF flow stops at a call-site argument that is an exact
+            # interior step on a dataflow_path from the matched entry_point to an inner sink_site.
+            if not matched_sinks and matched_entries and final is not None and final.start_byte is not None:
+                wrapper_sinks: set[str] = set()
+                for entry in matched_entries:
+                    for path in by_entry.get(entry, ()):
+                        res_blk = path.payload.get("result") or {}
+                        raw_psteps = [item for item in res_blk.get("steps", ()) if isinstance(item, Mapping)]
+                        for p_idx in range(1, max(1, len(raw_psteps) - 1)):
+                            if _match(final, _fact_span(raw_psteps[p_idx].get("location"))) == "span":
+                                candidate_specs.append((path, entry in exact_entries, False, p_idx))
+                                sink_ref = str((res_blk.get("sink") or {}).get("sink_site") or "")
+                                if sink_ref:
+                                    wrapper_sinks.add(sink_ref)
+                                break
+                if wrapper_sinks:
+                    matched_sinks = tuple(sorted(wrapper_sinks))
+
             reason = None
             if final is None or final.start_byte is None or first is None or first.start_byte is None:
                 reason = "endpoint_unmapped"
@@ -256,9 +667,7 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
                 reason = "sink_unmatched"
             elif not matched_entries:
                 reason = "source_unmatched"
-            candidates = [path for entry in matched_entries for sink in matched_sinks
-                          for path in by_endpoints.get((entry, sink), ())]
-            if reason is None and not candidates:
+            elif not candidate_specs:
                 reason = "no_path"
             if reason is not None:
                 correlations.append(FlowCorrelation(
@@ -267,8 +676,10 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
                     reason=reason))
                 continue
             scored = []
-            for path in candidates:
-                state, matched, ambiguous, unmatched, per_step = _correlate_flow(steps, path, sources)
+            for path, ex_src, ex_snk, snk_idx in candidate_specs:
+                state, matched, ambiguous, unmatched, per_step = _correlate_flow(
+                    steps, path, sources, exact_source=ex_src, exact_sink=ex_snk, sink_step_index=snk_idx
+                )
                 result = path.payload.get("result") or {}
                 scored.append(((_RANK[state], len(unmatched), len(ambiguous), int(result.get("hop_count") or 0),
                                 path.identity.value), state, path, matched, ambiguous, unmatched, per_step))
@@ -323,10 +734,15 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
             ordinal = payload.get("ordinal")
             if not isinstance(ordinal, int) or not 0 <= ordinal < len(steps):
                 continue
-            sarif_location = steps[ordinal].get("location") or {}
+            sarif_location = steps[ordinal].get("location") if isinstance(steps[ordinal].get("location"), Mapping) else steps[ordinal]
             location = row.get("location") or {}
-            if (location.get("path"), location.get("start_line")) != (sarif_location.get("path"),
-                                                                      sarif_location.get("start_line")):
+            if (
+                normalize_sarif_path(location, sources),
+                _sarif_start_line(location),
+            ) != (
+                normalize_sarif_path(sarif_location or {}, sources),
+                _sarif_start_line(sarif_location or {}),
+            ):
                 continue
             method, found = per_step[ordinal]
             if method is None:

@@ -24,7 +24,12 @@ from appsec_review.graph.contract import (
     ADMISSIBILITY_RULE, CROSS_CHECK_RULE, GRAPH_INDEX, NORMALIZE_RULE, Coverage, Family, GraphFact, GraphSettings,
     Producer,
 )
-from appsec_review.graph.correlate import CORRELATION_RULE
+from appsec_review.graph.correlate import (
+    CORRELATION_RULE,
+    _flow_groups,
+    has_sarif_flows,
+    observation_paths,
+)
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import COLUMNS_PATH, CoverageRow
 from appsec_review.indexing.store import ShardSet, accepted_handoff, open_shard, shard_key
@@ -576,6 +581,230 @@ def assign_analyzers(shards: Iterable[Mapping[str, Any]],
 def observation_shards(shard_set: ShardSet, scope: Mapping[str, Any]) -> list[dict[str, Any]]:
     prefix = f"codeql-{scope['language']}-{scope['scope_id']}-"
     return [dict(shard) for shard in shard_set.select(index="observations", job=CODEQL_JOB, prefix=prefix)]
+
+
+def _explicit_observation_scope(shard: Mapping[str, Any], scopes: Sequence[Mapping[str, Any]]) -> str | None:
+    pmeta = shard.get("producer") if isinstance(shard.get("producer"), Mapping) else {}
+    explicit = str(pmeta.get("scope_id") or "")
+    scope_ids = {str(sc["scope_id"]) for sc in scopes}
+    if explicit and explicit in scope_ids:
+        return explicit
+    sid = str(shard.get("shard_id", ""))
+    for sc in scopes:
+        sc_id = str(sc["scope_id"])
+        if sid.startswith(f"codeql-{sc['language']}-{sc_id}-"):
+            return sc_id
+    return None
+
+
+def assign_observations(
+    shard_set: ShardSet,
+    scopes: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Assign accepted CodeQL observation shards to owning scopes without broadcasting unrelated files."""
+    assigned: dict[str, list[dict[str, Any]]] = {str(sc["scope_id"]): [] for sc in scopes}
+    seen_per_scope: dict[str, set[tuple[str, str, str]]] = {str(sc["scope_id"]): set() for sc in scopes}
+    unclaimed_shards: list[dict[str, Any]] = []
+    seen_unclaimed: set[tuple[str, str, str]] = set()
+    if not scopes:
+        return assigned, unclaimed_shards
+
+    files_by_scope = {
+        str(sc["scope_id"]): {str(item["path"]) for item in (sc.get("files") or ())}
+        for sc in scopes
+    }
+    succeeded_ids = {str(sc["scope_id"]) for sc in scopes if sc.get("export_status") == SUCCEEDED}
+    all_files = set().union(*files_by_scope.values()) if files_by_scope else set()
+    all_succeeded_files = (
+        set().union(*(files_by_scope[sid] for sid in succeeded_ids)) if succeeded_ids else set()
+    )
+
+    def _add(target_scope_id: str, shard: Mapping[str, Any]) -> None:
+        key = shard_key(shard)
+        if key not in seen_per_scope[target_scope_id]:
+            seen_per_scope[target_scope_id].add(key)
+            assigned[target_scope_id].append(dict(shard))
+
+    def _add_unclaimed(shard: Mapping[str, Any]) -> None:
+        key = shard_key(shard)
+        if key not in seen_unclaimed:
+            seen_unclaimed.add(key)
+            unclaimed_shards.append(dict(shard))
+
+    for shard in sorted(shard_set.select(index="observations", job=CODEQL_JOB), key=shard_key):
+        explicit_owner = _explicit_observation_scope(shard, scopes)
+        if explicit_owner is not None:
+            _add(explicit_owner, shard)
+        sub_set = ShardSet(shard_set.run_root, [shard])
+        rows = list(sub_set.entities([shard], kinds=(EntityKind.TOOL_OBSERVATION.value,)))
+        has_unclaimed_flow = False
+        for row in rows:
+            if not has_sarif_flows(row):
+                continue
+            obs_scope = str((row.get("payload") or {}).get("scope_id") or row.get("_shard_scope_id") or "")
+            obs_paths = observation_paths(row, all_files)
+            if explicit_owner is not None:
+                if obs_paths and (obs_paths & files_by_scope[explicit_owner]):
+                    if explicit_owner not in succeeded_ids and not (obs_paths & all_succeeded_files):
+                        has_unclaimed_flow = True
+                    continue
+                if not obs_paths and (obs_scope == explicit_owner or not obs_scope):
+                    if explicit_owner not in succeeded_ids:
+                        has_unclaimed_flow = True
+                    continue
+            matched_succeeded = False
+            for sid in sorted(succeeded_ids):
+                if obs_scope == sid or (obs_paths and (obs_paths & files_by_scope[sid])):
+                    _add(sid, shard)
+                    matched_succeeded = True
+            if not matched_succeeded:
+                has_unclaimed_flow = True
+        if has_unclaimed_flow or (explicit_owner is None and not any(
+            shard_key(shard) in seen_per_scope[sid] for sid in assigned
+        )):
+            _add_unclaimed(shard)
+    return assigned, unclaimed_shards
+
+
+def load_scope_observations(
+    run_root: Path,
+    *,
+    scope: Mapping[str, Any],
+    scopes: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Read and filter observations for ``scope`` from its assigned shards."""
+    shards = (scope.get("inputs") or {}).get("observations") or ()
+    if not shards:
+        return []
+    rows_with_owner: list[dict[str, Any]] = []
+    for shard in shards:
+        owner = _explicit_observation_scope(shard, scopes)
+        sub_set = ShardSet(run_root, [shard])
+        for row in sub_set.entities([shard], kinds=(EntityKind.TOOL_OBSERVATION.value,)):
+            if owner and not (row.get("payload") or {}).get("scope_id"):
+                rows_with_owner.append({**row, "_shard_scope_id": owner})
+            else:
+                rows_with_owner.append(dict(row))
+    return select_scope_observations(rows_with_owner, scope=scope, scopes=scopes)
+
+
+def select_scope_observations(
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    scope: Mapping[str, Any],
+    scopes: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Filter candidate observations down to those owned by ``scope`` so unrelated scopes emit no false gaps."""
+    scope_id = str(scope["scope_id"])
+    scope_files = {str(item["path"]) for item in (scope.get("files") or ())}
+    succeeded_files = {
+        str(sc["scope_id"]): {str(item["path"]) for item in (sc.get("files") or ())}
+        for sc in scopes
+        if sc.get("export_status") == SUCCEEDED
+    }
+    all_known = set().union(*succeeded_files.values(), scope_files) if succeeded_files else set(scope_files)
+    selected: list[Mapping[str, Any]] = []
+    seen_ids: set[str] = set()
+    for row in observations:
+        obs_id = str(row.get("identity") or "")
+        if obs_id in seen_ids:
+            continue
+        if not has_sarif_flows(row):
+            continue
+        obs_scope = str((row.get("payload") or {}).get("scope_id") or "")
+        obs_paths = observation_paths(row, all_known)
+        if obs_paths:
+            if not (obs_paths & scope_files):
+                continue
+            if obs_scope == scope_id:
+                seen_ids.add(obs_id)
+                selected.append({k: v for k, v in row.items() if k != '_shard_scope_id'})
+                continue
+            if obs_scope in succeeded_files and (obs_paths & succeeded_files[obs_scope]):
+                continue
+            candidates = [
+                (-len(obs_paths & sfiles), len(sfiles), sid)
+                for sid, sfiles in succeeded_files.items()
+                if obs_paths & sfiles
+            ]
+            if candidates and min(candidates)[2] == scope_id:
+                seen_ids.add(obs_id)
+                selected.append({k: v for k, v in row.items() if k != '_shard_scope_id'})
+        else:
+            if obs_scope == scope_id:
+                seen_ids.add(obs_id)
+                selected.append({k: v for k, v in row.items() if k != '_shard_scope_id'})
+    return selected
+
+
+def unclaimed_observation_gaps(
+    run_root: Path,
+    scopes: Sequence[Mapping[str, Any]],
+    extra_shards: Sequence[Mapping[str, Any]] = (),
+) -> list[str]:
+    """Emit one honest named gap per path-problem observation not claimed by any succeeded scope."""
+    shard_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for sc in scopes:
+        for sh in (sc.get("inputs") or {}).get("observations", ()):
+            shard_map.setdefault(shard_key(sh), dict(sh))
+    for sh in extra_shards:
+        shard_map.setdefault(shard_key(sh), dict(sh))
+    if not shard_map:
+        return []
+
+    succeeded_files = {
+        str(sc["scope_id"]): {str(item["path"]) for item in (sc.get("files") or ())}
+        for sc in scopes
+        if sc.get("export_status") == SUCCEEDED
+    }
+    all_succeeded_files = set().union(*succeeded_files.values()) if succeeded_files else set()
+    all_files = {str(item["path"]) for sc in scopes for item in (sc.get("files") or ())} | all_succeeded_files
+
+    ordered_shards = [shard_map[key] for key in sorted(shard_map)]
+    all_rows: list[tuple[str, dict[str, Any]]] = []
+    for shard in ordered_shards:
+        owner = _explicit_observation_scope(shard, scopes) or ""
+        sub_set = ShardSet(run_root, [shard])
+        for row in sub_set.entities([shard], kinds=(EntityKind.TOOL_OBSERVATION.value,)):
+            all_rows.append((owner, row))
+    seen_ids: set[str] = set()
+    claimed_empty_path_ids: set[str] = {
+        str(row.get("identity") or "")
+        for owner, row in all_rows
+        if (str((row.get("payload") or {}).get("scope_id") or owner) in succeeded_files)
+    }
+    broken: list[tuple[str, int, int]] = []
+    unindexed_gaps: list[str] = []
+    for owner, row in sorted(all_rows, key=lambda pair: str(pair[1].get("identity") or "")):
+        obs_id = str(row.get("identity") or "")
+        if not obs_id or obs_id in seen_ids:
+            continue
+        seen_ids.add(obs_id)
+        if not has_sarif_flows(row):
+            continue
+        payload = row.get("payload") or {}
+        obs_scope = str(payload.get("scope_id") or owner)
+        obs_paths = observation_paths(row, all_files)
+        if obs_paths and (obs_paths & all_succeeded_files):
+            continue
+        if not obs_paths and (obs_scope in succeeded_files or obs_id in claimed_empty_path_ids):
+            continue
+        groups, unindexed = _flow_groups(payload)
+        if unindexed:
+            unindexed_gaps.append(f"{obs_id}: {unindexed} flow steps lack code_flow indices and were not correlated")
+        for cf, tf in sorted(groups):
+            broken.append((obs_id, cf, tf))
+
+    gaps = list(dict.fromkeys(unindexed_gaps))
+    gaps.extend(
+        f"sarif_correlation_broken: observation {obs_id} code_flow {cf}.{tf}: endpoint_unmapped"
+        for obs_id, cf, tf in broken[:MAX_BROKEN_GAPS]
+    )
+    if len(broken) > MAX_BROKEN_GAPS:
+        gaps.append(
+            f"sarif_correlation_broken: {len(broken) - MAX_BROKEN_GAPS} further broken code flows are not listed"
+        )
+    return gaps
 
 
 def priority_shards(shard_set: ShardSet) -> list[dict[str, Any]]:
