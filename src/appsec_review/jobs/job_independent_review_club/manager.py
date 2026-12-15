@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 import json
 import math
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import threading
 import time
@@ -115,7 +116,15 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .coordination import AssignmentLease, ClubCoordinationStore, ExecutionToken, TeamRegistration
 from .dissection_scope import (
+    EVALUATOR_ROOTS,
+    MAX_AREA_SYMBOLS,
+    TARGET_GUIDANCE_RE,
     DissectionBoardScope,
+    _CALLABLE_AST_NODE_TYPES,
+    _classify_symbol_tier,
+    _is_excluded_target_path,
+    _normalize_rel_path,
+    _select_area_symbols_round_robin,
     issue_area_capability,
     resolve_followup_anchor,
 )
@@ -256,6 +265,7 @@ _FILE_OR_INDIRECT_CONSTRUCT_KINDS: frozenset[str] = frozenset({
 
 _CONSTRUCT_ANCHOR_KINDS: frozenset[str] = frozenset({
     "symbol",
+    "entry_point",
     "source_span",
     "ast_node",
     "sink_site",
@@ -288,6 +298,10 @@ def _extract_meta_from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(nm, str) and nm.strip() and not nm.startswith(TOOL_OBSERVATION_PREFIX):
         meta["name"] = nm.strip()[:96]
     payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+    if row.get("kind") == "symbol":
+        raw_sk = payload.get("symbol_kind") or payload.get("kind")
+        if isinstance(raw_sk, str) and raw_sk.strip() and not raw_sk.startswith(TOOL_OBSERVATION_PREFIX):
+            meta["symbol_kind"] = raw_sk.strip()[:32]
     adm = payload.get("admissibility") if isinstance(payload.get("admissibility"), Mapping) else {}
     if "direct_eligible" in adm:
         meta["direct_eligible"] = bool(adm.get("direct_eligible"))
@@ -485,6 +499,372 @@ def build_inline_dfd_threat_context(
             ]
             _collect(filtered)
     return items
+
+
+_API_ROUTE_TOKEN_RE = re.compile(
+    r"""(?:https?://[^\s"'`/]+|(?<![A-Za-z0-9_.-]))(?P<route>/(?:api|v[1-9][0-9]*)/[A-Za-z0-9_./<>:{}-]+)"""
+)
+_ROUTE_SOURCE_EXT_SUFFIXES: tuple[str, ...] = (
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".go", ".java", ".cs", ".ts", ".tsx", ".jsx",
+)
+_PEER_ROUTE_CONSTRUCT_KINDS: tuple[str, ...] = ("entry_point", "symbol", "sink_site", "ast_node")
+_MAX_CLUB_PEER_ROUTE_TOKENS = 4
+_MAX_CLUB_PEER_SOURCE_FILES = 4
+_MAX_CLUB_PEER_CONSTRUCTS = 12
+_MAX_CLUB_PEER_EXCERPT_CHARS = 4_800
+_CALLABLE_AST_SET: frozenset[str] = frozenset(_CALLABLE_AST_NODE_TYPES)
+
+
+def _extract_api_route_tokens(
+    neutral_predicate: str,
+    excerpts: Sequence[Mapping[str, Any]],
+) -> tuple[str, ...]:
+    sources: list[str] = [str(neutral_predicate or "")]
+    for ex in excerpts:
+        if isinstance(ex, Mapping):
+            raw_text = ex.get("excerpt") or ex.get("text") or ex.get("content")
+            if isinstance(raw_text, str) and raw_text:
+                sources.append(raw_text)
+    tokens: list[str] = []
+    for src_text in sources:
+        for match in _API_ROUTE_TOKEN_RE.finditer(src_text):
+            cleaned = match.group("route").strip().rstrip(".:/-")
+            if not cleaned.startswith("/"):
+                continue
+            static_segments: list[str] = []
+            for seg in (part for part in cleaned.split("/") if part):
+                if seg.startswith((":", "{", "<")) or any(ch in seg for ch in "{}<>"):
+                    break
+                if seg.lower().endswith(_ROUTE_SOURCE_EXT_SUFFIXES):
+                    static_segments = []
+                    break
+                static_segments.append(seg)
+                if len(static_segments) >= 3:
+                    break
+            if len(static_segments) < 2:
+                continue
+            prefix = "/" + "/".join(static_segments)
+            if prefix not in tokens:
+                tokens.append(prefix)
+                if len(tokens) >= _MAX_CLUB_PEER_ROUTE_TOKENS:
+                    return tuple(tokens)
+    return tuple(tokens)
+
+
+def _clip_route_excerpt(raw_ex: str, budget: int, matched_routes: Sequence[str]) -> tuple[str, bool]:
+    if len(raw_ex) <= budget:
+        return raw_ex, False
+    anchor_pos = -1
+    for route in matched_routes:
+        pos = raw_ex.find(route)
+        if pos >= 0:
+            anchor_pos = pos
+            break
+    if anchor_pos < budget // 2:
+        return raw_ex[:budget], True
+    half = budget // 2
+    start = max(0, anchor_pos - half)
+    nl = raw_ex.find("\n", start)
+    if 0 <= nl < anchor_pos:
+        start = nl + 1
+    end = min(len(raw_ex), start + budget)
+    if end - start < budget and start > 0:
+        start = max(0, end - budget)
+    return raw_ex[start:end], True
+
+
+def lookup_sast_blind_dfd_peer_entities(
+    raw_core: Any,
+    area_paths: Sequence[str],
+    excerpts: Sequence[Mapping[str, Any]],
+    neutral_predicate: str = "",
+    *,
+    scope: DissectionBoardScope | None = None,
+    max_excerpt_chars: int = _MAX_CLUB_PEER_EXCERPT_CHARS,
+) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
+    """Discover cross-component SAST-blind peer `/api/...` route constructs and summaries."""
+    if raw_core is None:
+        return (), []
+    route_tokens = _extract_api_route_tokens(neutral_predicate, excerpts)
+    if not route_tokens:
+        return (), []
+
+    area_path_set = {
+        norm_p
+        for raw_p in area_paths
+        for norm_p in (_normalize_rel_path(raw_p),)
+        if norm_p is not None
+    }
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 24)
+    max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 24
+    search_limit = min(8, max_limit)
+    find_limit = min(24, max_limit)
+
+    blind_indexes = getattr(blind, "indexes", None)
+    search_indexes = tuple(
+        idx for idx in ("source", "graph")
+        if not isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) or idx in blind_indexes
+    )
+    if not search_indexes:
+        return (), []
+    construct_indexes = tuple(
+        idx for idx in ("graph", "analysis")
+        if not isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) or idx in blind_indexes
+    )
+
+    peer_paths: list[str] = []
+    routes_by_path: dict[str, list[str]] = {}
+    source_id_by_path: dict[str, str] = {}
+    direct_constructs: list[tuple[str, str, int, str, str]] = []
+    seen_construct_ids: set[str] = set()
+    kind_rank = {kind: idx for idx, kind in enumerate(_PEER_ROUTE_CONSTRUCT_KINDS)}
+
+    def _row_peer_path(row: Mapping[str, Any]) -> str | None:
+        loc = row.get("location")
+        raw_p = loc.get("path") if isinstance(loc, Mapping) else None
+        if not raw_p and isinstance(row.get("payload"), Mapping):
+            raw_p = row["payload"].get("path") or row["payload"].get("source_file")
+        if not raw_p and row.get("kind") == "source_file":
+            raw_p = row.get("name")
+        norm_p = _normalize_rel_path(raw_p)
+        if (
+            norm_p is None
+            or norm_p in area_path_set
+            or _is_excluded_target_path(norm_p)
+            or TARGET_GUIDANCE_RE.search(norm_p)
+            or any(part.lower() in EVALUATOR_ROOTS for part in norm_p.split("/"))
+        ):
+            return None
+        return norm_p
+
+    for route_tok in route_tokens:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
+                resp = blind.search(query=route_tok, indexes=search_indexes, limit=search_limit)
+            rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                eid = str(row.get("identity") or "")
+                kind = str(row.get("kind") or "")
+                if (
+                    not LOGICAL_ID_RE.fullmatch(eid)
+                    or eid.startswith(TOOL_OBSERVATION_PREFIX)
+                    or kind == "tool_observation"
+                    or row.get("index") == "observations"
+                ):
+                    continue
+                peer_p = _row_peer_path(row)
+                if peer_p is None:
+                    continue
+                if peer_p not in routes_by_path:
+                    if len(peer_paths) >= _MAX_CLUB_PEER_SOURCE_FILES:
+                        continue
+                    peer_paths.append(peer_p)
+                    routes_by_path[peer_p] = []
+                if route_tok not in routes_by_path[peer_p]:
+                    routes_by_path[peer_p].append(route_tok)
+                if kind == "source_file":
+                    source_id_by_path.setdefault(peer_p, eid)
+                elif kind in kind_rank and eid not in seen_construct_ids:
+                    seen_construct_ids.add(eid)
+                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                    r_start = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) else 0
+                    nm = str(row.get("name") or "").strip()[:96]
+                    direct_constructs.append((peer_p, kind, r_start, eid, nm))
+
+    if not peer_paths:
+        return (), []
+
+    peer_source_files: list[tuple[str, str]] = []
+    for peer_p in peer_paths[:_MAX_CLUB_PEER_SOURCE_FILES]:
+        src_eid = source_id_by_path.get(peer_p)
+        if src_eid is None and "source" in search_indexes:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
+                    f_resp = blind.find(kind="source_file", path=peer_p, indexes=("source",), limit=min(2, max_limit))
+                for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
+                    if isinstance(f_row, Mapping):
+                        cand_id = str(f_row.get("identity") or "")
+                        if LOGICAL_ID_RE.fullmatch(cand_id) and not cand_id.startswith(TOOL_OBSERVATION_PREFIX):
+                            src_eid = cand_id
+                            break
+        if src_eid is not None:
+            peer_source_files.append((src_eid, peer_p))
+
+    route_keywords = tuple(dict.fromkeys(
+        seg.lower()
+        for tok in route_tokens
+        for seg in tok.strip("/").split("/")
+        if seg and seg.lower() != "api" and not re.fullmatch(r"v[1-9][0-9]*", seg.lower())
+    ))
+
+    scored_constructs: list[tuple[int, int, int, str, str, str]] = [
+        (0, kind_rank[kind], line_no, eid, peer_p, nm)
+        for peer_p, kind, line_no, eid, nm in direct_constructs
+    ]
+    if construct_indexes:
+        for peer_p in peer_paths[:_MAX_CLUB_PEER_SOURCE_FILES]:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
+                    c_resp = blind.find(path=peer_p, indexes=construct_indexes, limit=find_limit)
+                for c_row in (c_resp.get("results") or ()) if isinstance(c_resp, Mapping) else ():
+                    if not isinstance(c_row, Mapping):
+                        continue
+                    cid = str(c_row.get("identity") or "")
+                    ckind = str(c_row.get("kind") or "")
+                    if (
+                        ckind not in kind_rank
+                        or cid in seen_construct_ids
+                        or not LOGICAL_ID_RE.fullmatch(cid)
+                        or cid.startswith(TOOL_OBSERVATION_PREFIX)
+                        or c_row.get("index") == "observations"
+                    ):
+                        continue
+                    if _row_peer_path(c_row) != peer_p:
+                        continue
+                    seen_construct_ids.add(cid)
+                    nm = str(c_row.get("name") or "").strip()[:96]
+                    hay = f"{nm} {json.dumps(c_row.get('payload') or {}, sort_keys=True)}".lower()
+                    kw_prio = 0 if (route_keywords and any(kw in hay for kw in route_keywords)) else 1
+                    cloc = c_row.get("location") if isinstance(c_row.get("location"), Mapping) else {}
+                    c_start = int(cloc["start_line"]) if isinstance(cloc.get("start_line"), int) else 0
+                    scored_constructs.append((kw_prio, kind_rank[ckind], c_start, cid, peer_p, nm))
+
+    scored_constructs.sort()
+    chosen_constructs = scored_constructs[:_MAX_CLUB_PEER_CONSTRUCTS]
+    chosen_construct_ids = [eid for _, _, _, eid, _, _ in chosen_constructs]
+    peer_symbols_by_path: dict[str, list[str]] = {}
+    for _, _, line_no, _, peer_p, nm in chosen_constructs:
+        if nm and not nm.startswith(TOOL_OBSERVATION_PREFIX):
+            desc = f"{nm}:{line_no}" if line_no > 0 else nm
+            lst = peer_symbols_by_path.setdefault(peer_p, [])
+            if desc not in lst and len(lst) < 6:
+                lst.append(desc)
+
+    peer_summaries: list[dict[str, Any]] = []
+    total_chars = 0
+    file_count = max(1, len(peer_source_files))
+    per_file_cap = max_excerpt_chars if file_count == 1 else max(1_200, max_excerpt_chars // file_count)
+    for src_eid, peer_p in peer_source_files:
+        if total_chars >= max_excerpt_chars:
+            break
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
+                ex_resp = blind.read_excerpt(identity=src_eid, context_lines=0)
+            ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
+            if ex_rows and isinstance(ex_rows[0], Mapping):
+                raw_ex = str(ex_rows[0].get("excerpt") or "")
+                if raw_ex:
+                    budget = min(per_file_cap, max_excerpt_chars - total_chars)
+                    clipped, clipped_trunc = _clip_route_excerpt(raw_ex, budget, routes_by_path.get(peer_p, ()))
+                    total_chars += len(clipped)
+                    peer_area = resolve_followup_anchor(scope, peer_p) if scope is not None else None
+                    summary: dict[str, Any] = {
+                        "path": peer_p,
+                        "matched_routes": list(routes_by_path.get(peer_p, ())),
+                        "truncated": clipped_trunc or bool(ex_rows[0].get("excerpt_truncated")),
+                        "excerpt": clipped,
+                    }
+                    if peer_area is not None:
+                        summary["peer_area_id"] = peer_area.area_id
+                    if peer_symbols_by_path.get(peer_p):
+                        summary["peer_symbols"] = list(peer_symbols_by_path[peer_p])
+                    peer_summaries.append(summary)
+
+    peer_entity_ids = tuple(dict.fromkeys([
+        *(src_eid for src_eid, _ in peer_source_files),
+        *chosen_construct_ids,
+    ]))
+    return peer_entity_ids, peer_summaries
+
+
+def lookup_sast_blind_area_constructs(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    *,
+    max_symbols: int = MAX_AREA_SYMBOLS,
+) -> tuple[str, ...]:
+    """Discover SAST-blind callable symbol/ast_node/entry_point/sink_site constructs across all area files."""
+    if raw_core is None or not source_paths:
+        return ()
+    raw_indexes = getattr(raw_core, "indexes", None)
+    if isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)):
+        avail = {idx for idx in ("analysis", "graph") if idx in raw_indexes}
+        if not avail:
+            return ()
+    else:
+        avail = {"analysis", "graph"}
+
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 25)
+    page_limit = min(100, int(raw_max)) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 25
+
+    sym_by_file: dict[str, list[tuple[int, int, str]]] = {}
+    ast_by_file: dict[str, list[tuple[int, str]]] = {}
+    direct_ids: list[str] = []
+    seen_ids: set[str] = set()
+
+    def _paged_find(kind_name: str, rel_p: str, idx_tuple: tuple[str, ...], max_pages: int = 4) -> list[Mapping[str, Any]]:
+        collected: list[Mapping[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(max_pages):
+            resp: Any = None
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_constructs", if_unset=True):
+                    resp = blind.find(kind=kind_name, path=rel_p, indexes=idx_tuple, limit=page_limit, cursor=cursor)
+            if not isinstance(resp, Mapping):
+                break
+            rows = resp.get("results", ()) or ()
+            collected.extend(r for r in rows if isinstance(r, Mapping))
+            nxt = resp.get("next_cursor")
+            if not resp.get("has_more") or not isinstance(nxt, str) or not nxt:
+                break
+            cursor = nxt
+        return collected
+
+    idx_tuple = tuple(sorted(avail))
+    for raw_sp in dict.fromkeys(source_paths):
+        norm_sp = _normalize_rel_path(raw_sp)
+        if norm_sp is None or _is_excluded_target_path(norm_sp):
+            continue
+        for sym_row in _paged_find("symbol", norm_sp, idx_tuple, max_pages=4):
+            sid = str(sym_row.get("identity") or "")
+            if not LOGICAL_ID_RE.fullmatch(sid) or sid.startswith(TOOL_OBSERVATION_PREFIX) or sid in seen_ids:
+                continue
+            seen_ids.add(sid)
+            loc = sym_row.get("location") if isinstance(sym_row.get("location"), Mapping) else {}
+            s_line = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) else 0
+            payload = sym_row.get("payload") if isinstance(sym_row.get("payload"), Mapping) else None
+            tier = _classify_symbol_tier(sym_row.get("name"), sym_row.get("text") or sym_row.get("summary"), payload)
+            sym_by_file.setdefault(norm_sp, []).append((tier, s_line, sid))
+
+        for dkind in ("entry_point", "sink_site"):
+            for d_row in _paged_find(dkind, norm_sp, idx_tuple, max_pages=1):
+                did = str(d_row.get("identity") or "")
+                if LOGICAL_ID_RE.fullmatch(did) and not did.startswith(TOOL_OBSERVATION_PREFIX) and did not in seen_ids:
+                    seen_ids.add(did)
+                    if len(direct_ids) < 32:
+                        direct_ids.append(did)
+
+        if "analysis" in avail:
+            for a_row in _paged_find("ast_node", norm_sp, ("analysis",), max_pages=2):
+                aid = str(a_row.get("identity") or "")
+                aname = str(a_row.get("name") or "")
+                if (
+                    aname in _CALLABLE_AST_SET
+                    and LOGICAL_ID_RE.fullmatch(aid)
+                    and not aid.startswith(TOOL_OBSERVATION_PREFIX)
+                    and aid not in seen_ids
+                ):
+                    seen_ids.add(aid)
+                    loc = a_row.get("location") if isinstance(a_row.get("location"), Mapping) else {}
+                    a_line = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) else 0
+                    ast_by_file.setdefault(norm_sp, []).append((a_line, aid))
+
+    selected_syms = _select_area_symbols_round_robin(sym_by_file, ast_by_file, max_symbols=max_symbols)
+    return tuple(dict.fromkeys([*selected_syms, *direct_ids]))
 
 
 _PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
@@ -1342,6 +1722,92 @@ def _is_retryable_assignment_failure(exc: BaseException | None, fail_layer: Fail
     return fail_layer in {FailureLayer.CLI, FailureLayer.MODEL, FailureLayer.WRAPPER}
 
 
+def _norm_area_path_variants(raw_path: Any) -> tuple[str, ...]:
+    norm = _normalize_rel_path(raw_path)
+    if norm is None:
+        return ()
+    if norm.startswith("source/"):
+        stripped = _normalize_rel_path(norm.removeprefix("source/"))
+        return (norm, stripped) if stripped else (norm,)
+    return (norm, f"source/{norm}")
+
+
+def _verify_area_sast_blind_identities(
+    raw_core: Any,
+    candidate_ids: Iterable[str],
+    area_source_paths: Iterable[str],
+    area_graph_scopes: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Verify candidate logical identities belong to ``area_source_paths`` or ``area_graph_scopes`` (SAST-blind)."""
+    if raw_core is None:
+        return ()
+    owned_paths: set[str] = set()
+    for p in area_source_paths:
+        owned_paths.update(_norm_area_path_variants(p))
+    owned_scopes = frozenset(str(s) for s in area_graph_scopes if isinstance(s, str) and s)
+    if not owned_paths and not owned_scopes:
+        return ()
+    clean_cands = tuple(dict.fromkeys(
+        str(cid).strip()
+        for cid in candidate_ids
+        if isinstance(cid, str)
+        and LOGICAL_ID_RE.fullmatch(cid.strip())
+        and not cid.strip().startswith(TOOL_OBSERVATION_PREFIX)
+    ))
+    if not clean_cands:
+        return ()
+
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    verified: list[str] = []
+
+    def _row_matches_area(row: Mapping[str, Any]) -> bool:
+        if row.get("index") == "observations" or row.get("kind") == "tool_observation":
+            return False
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+        subj = payload.get("subject") if isinstance(payload.get("subject"), Mapping) else {}
+        for cand_p in (
+            loc.get("path"),
+            payload.get("path"),
+            payload.get("source_file"),
+            payload.get("file"),
+            subj.get("path"),
+            row.get("name") if row.get("kind") == "source_file" else None,
+        ):
+            for vp in _norm_area_path_variants(cand_p):
+                if vp in owned_paths:
+                    return True
+        sc = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
+        scope_id = sc.get("scope_id") or payload.get("scope_id")
+        return bool(isinstance(scope_id, str) and scope_id in owned_scopes)
+
+    resolved_batch: Any = None
+    with contextlib.suppress(Exception):
+        with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_cite_verify", if_unset=True):
+            resolved_batch = blind.resolve_identities(clean_cands)
+
+    unresolved_after_batch: list[str] = []
+    for cid in clean_cands:
+        matched = False
+        if isinstance(resolved_batch, Mapping):
+            env = resolved_batch.get(cid)
+            rows = env.get("results", ()) if isinstance(env, Mapping) else ()
+            if any(isinstance(r, Mapping) and _row_matches_area(r) for r in rows):
+                verified.append(cid)
+                matched = True
+        if not matched:
+            unresolved_after_batch.append(cid)
+
+    for cid in unresolved_after_batch:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_cite_verify", if_unset=True):
+                f_rows = blind.find(identity=cid, limit=1).get("results", ()) or ()
+            if any(isinstance(r, Mapping) and _row_matches_area(r) for r in f_rows):
+                verified.append(cid)
+
+    return tuple(dict.fromkeys(verified))
+
+
 def _resolve_club_citations(
     raw_tokens: Sequence[Any],
     labels: LabelTable,
@@ -1349,9 +1815,27 @@ def _resolve_club_citations(
     field_name: str,
     *,
     require_non_empty: bool,
+    raw_core: Any = None,
+    area_source_paths: Sequence[str] = (),
+    area_graph_scopes: Sequence[str] = (),
 ) -> list[str]:
     if any(isinstance(tok, str) and tok.startswith(TOOL_OBSERVATION_PREFIX) for tok in raw_tokens):
         exp.errors.append(f"{field_name} contains forbidden SAST tool_observation identity")
+    if raw_core is not None and (area_source_paths or area_graph_scopes):
+        unseen_raw = [
+            tok.strip()
+            for tok in raw_tokens
+            if isinstance(tok, str)
+            and LOGICAL_ID_RE.fullmatch(tok.strip())
+            and not tok.strip().startswith(TOOL_OBSERVATION_PREFIX)
+            and labels.resolve(tok.strip()) is None
+        ]
+        if unseen_raw:
+            admitted_raw = _verify_area_sast_blind_identities(
+                raw_core, unseen_raw, area_source_paths, area_graph_scopes
+            )
+            if admitted_raw:
+                labels.know(admitted_raw)
     resolved, dropped = labels.resolve_all(raw_tokens)
     if any(c.startswith(TOOL_OBSERVATION_PREFIX) for c in resolved):
         exp.errors.append(f"{field_name} contains forbidden SAST tool_observation identity")
@@ -1371,6 +1855,10 @@ def _resolve_club_citations(
 def _make_observation_expander(
     schemas: ClubSchemaSet,
     expected_direction: ReadingDirection,
+    *,
+    raw_core: Any = None,
+    area_source_paths: Sequence[str] = (),
+    area_graph_scopes: Sequence[str] = (),
 ) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
     def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
         exp = Expansion()
@@ -1413,10 +1901,24 @@ def _make_observation_expander(
             )
             return exp
         cites = _resolve_club_citations(
-            candidate["citations"], labels, exp, "citations", require_non_empty=True
+            candidate["citations"],
+            labels,
+            exp,
+            "citations",
+            require_non_empty=True,
+            raw_core=raw_core,
+            area_source_paths=area_source_paths,
+            area_graph_scopes=area_graph_scopes,
         )
         counter_cites = _resolve_club_citations(
-            candidate["counterevidence_citations"], labels, exp, "counterevidence_citations", require_non_empty=False
+            candidate["counterevidence_citations"],
+            labels,
+            exp,
+            "counterevidence_citations",
+            require_non_empty=False,
+            raw_core=raw_core,
+            area_source_paths=area_source_paths,
+            area_graph_scopes=area_graph_scopes,
         )
         if exp.errors:
             return exp
@@ -1439,13 +1941,210 @@ def _make_observation_expander(
     return _expand
 
 
-def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+_IDENT_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _enrich_proposition_construct_entities(
+    *,
+    aff: list[str],
+    cites: list[str],
+    prop_texts: Sequence[str],
+    labels: LabelTable,
+    raw_core: Any = None,
+    area_source_paths: Sequence[str] = (),
+    reader_observations: Sequence[Mapping[str, Any]] = (),
+    entity_meta_cache: dict[str, dict[str, Any]] | None = None,
+    meta_lock: threading.RLock | threading.Lock | None = None,
+) -> tuple[list[str], list[str], bool]:
+    """Enrich file-only or misbound non-callable propositions with grounded SAST-blind function constructs."""
+    only_file_or_indirect = bool(aff) and all(
+        eid.split(":", 2)[1] in _FILE_OR_INDIRECT_CONSTRUCT_KINDS for eid in aff if ":" in eid
+    )
+    if only_file_or_indirect:
+        promoted = [
+            eid for eid in cites
+            if ":" in eid and eid.split(":", 2)[1] in _CONSTRUCT_ANCHOR_KINDS
+        ]
+        if promoted:
+            return list(dict.fromkeys([*promoted[:4], *aff])), cites, True
+
+    known_eids: list[str] = list(dict.fromkeys([
+        *aff,
+        *cites,
+        *labels.labels.values(),
+        *(
+            str(oc)
+            for obs in reader_observations
+            if isinstance(obs, Mapping)
+            for oc in (*(obs.get("citations") or ()), *(obs.get("counterevidence_citations") or ()))
+            if isinstance(oc, str) and LOGICAL_ID_RE.fullmatch(oc) and not oc.startswith(TOOL_OBSERVATION_PREFIX)
+        ),
+    ]))
+    if raw_core is not None and area_source_paths:
+        for extra_cid in lookup_sast_blind_area_constructs(raw_core, area_source_paths):
+            if extra_cid not in known_eids:
+                known_eids.append(extra_cid)
+
+    meta_map = (
+        lookup_sast_blind_entity_meta(raw_core, known_eids, cache=entity_meta_cache, lock=meta_lock)
+        if raw_core is not None
+        else dict(entity_meta_cache or {})
+    )
+
+    cited_file_paths: set[str] = set()
+    for eid in (*aff, *cites):
+        m = meta_map.get(eid) or {}
+        if isinstance(m.get("path"), str):
+            cited_file_paths.update(_norm_area_path_variants(m["path"]))
+    if not cited_file_paths:
+        for p in area_source_paths:
+            cited_file_paths.update(_norm_area_path_variants(p))
+    if not cited_file_paths:
+        return aff, cites, False
+
+    combined_text = " \n ".join(t for t in prop_texts if isinstance(t, str) and t.strip())
+
+    # Check if current aff is non-file yet consists purely of non-callable/destructor symbols unmentioned in text.
+    can_replace_misbound_non_callable = False
+    if not only_file_or_indirect and aff and combined_text:
+        all_misbound = True
+        for eid in aff:
+            ekind = eid.split(":", 2)[1] if ":" in eid else ""
+            if ekind != "symbol":
+                all_misbound = False
+                break
+            em = meta_map.get(eid) or {}
+            ename = str(em.get("name") or "").strip()
+            eunqual = ename.rsplit("::", 1)[-1].rsplit(".", 1)[-1].strip()
+            etier = _classify_symbol_tier(
+                ename, "", {"symbol_kind": em["symbol_kind"]} if "symbol_kind" in em else None
+            )
+            if etier <= 1 or not eunqual:
+                all_misbound = False
+                break
+            clean_unqual = eunqual.lstrip("~")
+            if clean_unqual and re.search(rf"(?<![A-Za-z0-9_]){re.escape(clean_unqual)}(?![A-Za-z0-9_])", combined_text):
+                all_misbound = False
+                break
+        can_replace_misbound_non_callable = all_misbound
+
+    if not only_file_or_indirect and not can_replace_misbound_non_callable:
+        return aff, cites, False
+
+    # Collect SAST-blind callable constructs belonging to the cited file(s).
+    callable_candidates: list[tuple[int, int, str, str, str]] = []
+    construct_in_file: set[str] = set()
+    kind_order = {"symbol": 0, "entry_point": 1, "sink_site": 2, "binary_function": 3, "ast_node": 4}
+    for cid in known_eids:
+        if ":" not in cid or cid.startswith(TOOL_OBSERVATION_PREFIX):
+            continue
+        ckind = cid.split(":", 2)[1]
+        if ckind not in _CONSTRUCT_ANCHOR_KINDS:
+            continue
+        cm = meta_map.get(cid) or {}
+        cpath = cm.get("path")
+        if not isinstance(cpath, str) or not (set(_norm_area_path_variants(cpath)) & cited_file_paths):
+            continue
+        construct_in_file.add(cid)
+        if ckind not in kind_order:
+            continue
+        raw_nm = str(cm.get("name") or "").strip()
+        unqual = raw_nm.rsplit("::", 1)[-1].rsplit(".", 1)[-1].strip()
+        sym_k = str(cm.get("symbol_kind") or "").strip()
+        tier = (
+            _classify_symbol_tier(raw_nm, "", {"symbol_kind": sym_k} if sym_k else None)
+            if ckind == "symbol"
+            else 0
+        )
+        if tier <= 1 and unqual and _IDENT_WORD_RE.fullmatch(unqual):
+            callable_candidates.append((tier, kind_order[ckind], unqual, raw_nm, cid))
+
+    obs_cite_lists: list[set[str]] = []
+    obs_union: list[str] = []
+    for obs in reader_observations:
+        if not isinstance(obs, Mapping):
+            continue
+        oset: set[str] = set()
+        for oc in (obs.get("citations") or ()):
+            ocs = str(oc).strip()
+            if ocs in construct_in_file:
+                oset.add(ocs)
+                if ocs not in obs_union:
+                    obs_union.append(ocs)
+        if oset:
+            obs_cite_lists.append(oset)
+
+    chosen: list[str] = []
+    if combined_text and callable_candidates:
+        by_unqual: dict[str, list[tuple[int, int, str]]] = {}
+        for tier, k_ord, unqual, raw_nm, cid in callable_candidates:
+            if len(unqual) < 2:
+                continue
+            matched_text = bool(
+                (raw_nm and raw_nm != unqual and raw_nm in combined_text)
+                or re.search(rf"(?<![A-Za-z0-9_~]){re.escape(unqual)}(?![A-Za-z0-9_])", combined_text)
+            )
+            if matched_text:
+                by_unqual.setdefault(unqual, []).append((tier, k_ord, cid))
+        if len(by_unqual) == 1:
+            only_matches = sorted(next(iter(by_unqual.values())))
+            chosen = [only_matches[0][2]]
+        elif len(by_unqual) > 1 and obs_union:
+            obs_set = set(obs_union)
+            corroborated = {
+                uq: [item for item in items if item[2] in obs_set]
+                for uq, items in by_unqual.items()
+            }
+            corroborated = {uq: items for uq, items in corroborated.items() if items}
+            if len(corroborated) == 1:
+                only_matches = sorted(next(iter(corroborated.values())))
+                chosen = [only_matches[0][2]]
+
+    if not chosen and only_file_or_indirect and obs_union:
+        callable_id_set = {cid for _, _, _, _, cid in callable_candidates}
+        if len(obs_cite_lists) >= 2:
+            shared_obs = obs_cite_lists[0].intersection(*obs_cite_lists[1:])
+            shared_callables = [cid for cid in obs_union if cid in shared_obs and cid in callable_id_set]
+            if len(shared_callables) == 1:
+                chosen = shared_callables
+            elif not shared_callables and len(shared_obs) == 1:
+                chosen = [next(iter(shared_obs))]
+        if not chosen:
+            obs_callables = [cid for cid in obs_union if cid in callable_id_set]
+            if len(obs_callables) == 1:
+                chosen = obs_callables
+            elif not obs_callables and len(obs_union) == 1:
+                chosen = list(obs_union)
+
+    if not chosen:
+        return aff, cites, False
+
+    labels.know(chosen)
+    if can_replace_misbound_non_callable:
+        new_cites = list(dict.fromkeys([*cites, *aff, *chosen]))
+        return list(dict.fromkeys(chosen)), new_cites, True
+    new_aff = list(dict.fromkeys([*chosen[:4], *aff]))
+    new_cites = list(dict.fromkeys([*cites, *chosen[:4]]))
+    return new_aff, new_cites, True
+
+
+def _make_reconciliation_expander(
+    schemas: ClubSchemaSet,
+    *,
+    raw_core: Any = None,
+    area_source_paths: Sequence[str] = (),
+    area_graph_scopes: Sequence[str] = (),
+    reader_observations: Sequence[Mapping[str, Any]] = (),
+    entity_meta_cache: dict[str, dict[str, Any]] | None = None,
+    meta_lock: threading.RLock | threading.Lock | None = None,
+) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
     def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
         exp = Expansion()
         if not isinstance(raw, Mapping):
             exp.errors.append("lead reconciliation must be a JSON object")
             return exp
         candidate = dict(raw)
+        extra_prop_texts: dict[int, list[str]] = {}
         if isinstance(candidate.get("reconciliation_summary"), str) and len(candidate["reconciliation_summary"]) > 4000:
             candidate["reconciliation_summary"] = candidate["reconciliation_summary"][:4000].rstrip()
             exp.note("reconciliation_summary clamped to 4000 chars")
@@ -1453,9 +2152,17 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
             if len(candidate["propositions"]) > 16:
                 exp.note(f"propositions truncated from {len(candidate['propositions'])} to schema cap 16")
             norm_p_list: list[Any] = []
-            for p_item in candidate["propositions"][:16]:
+            for p_idx, p_item in enumerate(candidate["propositions"][:16]):
                 if isinstance(p_item, Mapping):
                     p_copy = dict(p_item)
+                    side_texts: list[str] = []
+                    for extra_k in ("statement", "rationale"):
+                        if extra_k in p_copy:
+                            ev = p_copy.pop(extra_k)
+                            if isinstance(ev, str) and ev.strip():
+                                side_texts.append(ev.strip()[:2000])
+                    if side_texts:
+                        extra_prop_texts[p_idx] = side_texts
                     if isinstance(p_copy.get("neutral_predicate"), str) and len(p_copy["neutral_predicate"]) > 2000:
                         p_copy["neutral_predicate"] = p_copy["neutral_predicate"][:2000].rstrip()
                     if isinstance(p_copy.get("affected_entities"), list):
@@ -1536,26 +2243,46 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
                     exp.errors.append(f"propositions[{idx}].cwe_id {raw_cwe!r} is malformed")
                     continue
             aff = _resolve_club_citations(
-                prop["affected_entities"], labels, exp, f"propositions[{idx}].affected_entities", require_non_empty=True
+                prop["affected_entities"],
+                labels,
+                exp,
+                f"propositions[{idx}].affected_entities",
+                require_non_empty=True,
+                raw_core=raw_core,
+                area_source_paths=area_source_paths,
+                area_graph_scopes=area_graph_scopes,
             )
             cites = _resolve_club_citations(
-                prop["citations"], labels, exp, f"propositions[{idx}].citations", require_non_empty=True
+                prop["citations"],
+                labels,
+                exp,
+                f"propositions[{idx}].citations",
+                require_non_empty=True,
+                raw_core=raw_core,
+                area_source_paths=area_source_paths,
+                area_graph_scopes=area_graph_scopes,
             )
+            if aff:
+                aff, cites, did_enrich = _enrich_proposition_construct_entities(
+                    aff=aff,
+                    cites=cites,
+                    prop_texts=(str(prop["neutral_predicate"]), *extra_prop_texts.get(idx, ())),
+                    labels=labels,
+                    raw_core=raw_core,
+                    area_source_paths=area_source_paths,
+                    reader_observations=reader_observations,
+                    entity_meta_cache=entity_meta_cache,
+                    meta_lock=meta_lock,
+                )
+                if did_enrich:
+                    exp.note(f"propositions[{idx}].affected_entities enriched with grounded construct entity")
             if aff and all(eid.split(":", 2)[1] in _FILE_OR_INDIRECT_CONSTRUCT_KINDS for eid in aff if ":" in eid):
-                promoted = [
-                    eid for eid in cites
-                    if ":" in eid and eid.split(":", 2)[1] in _CONSTRUCT_ANCHOR_KINDS
-                ]
-                if promoted:
-                    aff = list(dict.fromkeys([*promoted[:4], *aff]))
-                    exp.note(f"propositions[{idx}].affected_entities enriched with construct citations")
-                else:
-                    exp.errors.append(
-                        f"propositions[{idx}].affected_entities cites only file-level/indirect labels; "
-                        "retrieve and cite at least one construct-level label (symbol, sink_site, ast_node, "
-                        "source_span, call_site, build_action, or compile_unit)"
-                    )
-                    continue
+                exp.errors.append(
+                    f"propositions[{idx}].affected_entities cites only file-level/indirect labels; "
+                    "retrieve and cite at least one construct-level label (symbol, sink_site, ast_node, "
+                    "source_span, call_site, build_action, or compile_unit)"
+                )
+                continue
             clean_props.append({
                 "neutral_predicate": str(prop["neutral_predicate"]).strip(),
                 "security_predicate": sec_pred,
@@ -1568,7 +2295,14 @@ def _make_reconciliation_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[s
         clean_questions: list[dict[str, Any]] = []
         for idx, q in enumerate(candidate["cross_team_questions"]):
             qcites = _resolve_club_citations(
-                q["citations"], labels, exp, f"cross_team_questions[{idx}].citations", require_non_empty=False
+                q["citations"],
+                labels,
+                exp,
+                f"cross_team_questions[{idx}].citations",
+                require_non_empty=False,
+                raw_core=raw_core,
+                area_source_paths=area_source_paths,
+                area_graph_scopes=area_graph_scopes,
             )
             clean_questions.append({
                 "target_area_id": str(q["target_area_id"]).strip(),
@@ -1851,8 +2585,10 @@ class ClubManager:
         self._symbol_cache: dict[str, str | None] = {}
         self._entity_meta_cache: dict[str, dict[str, Any]] = {}
         self._bin_dissection_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
+        self._area_constructs_cache: dict[tuple[str, ...], tuple[str, ...]] = {}
         self._excerpts_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
+        self._dfd_route_peers_cache: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         self._selecting_areas: set[str] = set()
         self._answering_message_ids: set[str] = set()
 
@@ -1957,6 +2693,39 @@ class ClubManager:
         with self._lock:
             self._dfd_context_cache[key] = computed
         return list(computed)
+
+    def _cached_area_constructs(self, all_paths: tuple[str, ...]) -> tuple[str, ...]:
+        if not all_paths:
+            return ()
+        with self._lock:
+            hit = self._area_constructs_cache.get(all_paths)
+        if hit is not None:
+            return hit
+        computed = lookup_sast_blind_area_constructs(self._core, all_paths)
+        with self._lock:
+            self._area_constructs_cache[all_paths] = computed
+        return computed
+
+    def _cached_dfd_route_peers(
+        self,
+        all_paths: tuple[str, ...],
+        excerpts: Sequence[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not excerpts:
+            return []
+        with self._lock:
+            hit = self._dfd_route_peers_cache.get(all_paths)
+        if hit is not None:
+            return list(hit)
+        _peer_ids, summaries = lookup_sast_blind_dfd_peer_entities(
+            self._core,
+            all_paths,
+            excerpts,
+            scope=self._scope,
+        )
+        with self._lock:
+            self._dfd_route_peers_cache[all_paths] = summaries
+        return list(summaries)
 
     @property
     def store(self) -> ClubCoordinationStore:
@@ -2102,8 +2871,19 @@ class ClubManager:
                     loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
                     path, line = loc.get("path"), loc.get("start_line")
                     if isinstance(path, str) and isinstance(line, int):
-                        with retrieval_caller(job_id=JOB_ID, caller_kind="club_symbol_fold", if_unset=True):
-                            srows = blind.find(kind=EntityKind.SYMBOL.value, path=path, limit=50).get("results", ())
+                        raw_max = getattr(getattr(self._core, "limits", None), "max_results", 25)
+                        sym_lim = min(50, int(raw_max)) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 25
+                        srows_list: list[Any] = []
+                        cur_tok: str | None = None
+                        for _ in range(4):
+                            with retrieval_caller(job_id=JOB_ID, caller_kind="club_symbol_fold", if_unset=True):
+                                sresp = blind.find(kind=EntityKind.SYMBOL.value, path=path, limit=sym_lim, cursor=cur_tok)
+                            srows_list.extend(sresp.get("results", ()) or ())
+                            nxt_tok = sresp.get("next_cursor")
+                            if not sresp.get("has_more") or not isinstance(nxt_tok, str) or not nxt_tok:
+                                break
+                            cur_tok = nxt_tok
+                        srows = srows_list
                         best: tuple[int, str] | None = None
                         for srow in srows:
                             sloc = srow.get("location") if isinstance(srow.get("location"), Mapping) else {}
@@ -2277,14 +3057,19 @@ class ClubManager:
             assert lease.attempt_id is not None
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
+            area_construct_ids = (
+                self._cached_area_constructs(all_paths)
+                if phase_name != "select_and_frame_area"
+                else ()
+            )
             raw_bin_dissection, bin_entity_ids = (
                 self._cached_bin_dissection(all_paths)
                 if task in {TASK_INSIDE_OUT, TASK_BLUE_CHALLENGE, TASK_RECONCILE}
                 else ([], ())
             )
             eff_extra_entities = (
-                tuple(sorted({*extra_entities, *bin_entity_ids}))
-                if bin_entity_ids
+                tuple(sorted({*extra_entities, *area_construct_ids, *bin_entity_ids}))
+                if (area_construct_ids or bin_entity_ids)
                 else extra_entities
             )
             eff_max_turns_override = (
@@ -2365,6 +3150,11 @@ class ClubManager:
                 if phase_name != "select_and_frame_area"
                 else []
             )
+            dfd_route_peers = (
+                self._cached_dfd_route_peers(all_paths, inline_excerpts)
+                if phase_name != "select_and_frame_area" and inline_excerpts
+                else []
+            )
             asvs_crosswalk = (
                 build_inline_asvs_mitre_crosswalk(
                     self._repository_root,
@@ -2389,6 +3179,7 @@ class ClubManager:
                 "area_entities": model_facing_area_entities(labelled_entities),
                 "locator_paths": list(all_paths[:64]),
                 **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
+                **({"module_dfd_route_peers": dfd_route_peers} if dfd_route_peers else {}),
                 **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
                 **({"module_binary_dissection": bin_dissection} if bin_dissection else {}),
                 **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
@@ -2898,33 +3689,25 @@ class ClubManager:
     ) -> tuple[str, ...]:
         """Return SAST-blind candidate citations verified in accepted shards to belong to ``target_area``."""
         owned_eids = set(target_area.entity_ids)
-        owned_paths = frozenset(target_area.source_paths)
-        owned_scopes = frozenset(target_area.graph_scopes)
-        blind = bind_cell_core(self._core, scanner_blind=True)
         verified: list[str] = []
+        remaining: list[str] = []
         for raw_cid in candidate_citations:
             cid = str(raw_cid or "").strip()
             if not LOGICAL_ID_RE.fullmatch(cid) or cid.startswith(TOOL_OBSERVATION_PREFIX):
                 continue
             if cid in owned_eids:
                 verified.append(cid)
-                continue
-            with contextlib.suppress(Exception):
-                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inbox_scope_check", if_unset=True):
-                    rows = blind.find(identity=cid, limit=1).get("results", ()) or ()
-                for row in rows:
-                    if not isinstance(row, Mapping):
-                        continue
-                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
-                    lpath = loc.get("path")
-                    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
-                    sc = payload.get("scope") if isinstance(payload.get("scope"), Mapping) else {}
-                    scope_id = sc.get("scope_id")
-                    if (isinstance(lpath, str) and lpath in owned_paths) or (
-                        isinstance(scope_id, str) and scope_id in owned_scopes
-                    ):
-                        verified.append(cid)
-                        break
+            else:
+                remaining.append(cid)
+        if remaining:
+            verified.extend(
+                _verify_area_sast_blind_identities(
+                    self._core,
+                    remaining,
+                    target_area.source_paths,
+                    target_area.graph_scopes,
+                )
+            )
         return tuple(sorted(set(verified)))
 
     def _resolve_board_target_area(
@@ -3394,6 +4177,22 @@ class ClubManager:
         lead_outcomes: list[_AssignmentOutcome],
         auto_finalize_lifecycle: AssignmentLifecycle | None = None,
     ) -> _AssignmentOutcome:
+        rec_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
+        rec_reader_obs = tuple(
+            obs
+            for obs_k in ("outside_in_observation", "inside_out_observation")
+            for obs in (task_input.get(obs_k),)
+            if isinstance(obs, Mapping)
+        )
+        rec_expander = _make_reconciliation_expander(
+            self._schemas,
+            raw_core=self._core,
+            area_source_paths=rec_paths,
+            area_graph_scopes=area.graph_scopes,
+            reader_observations=rec_reader_obs,
+            entity_meta_cache=self._entity_meta_cache,
+            meta_lock=self._lock,
+        )
         primary_cfg = self._model_for_assignment(role=Role.CLUB_TEAM_LEAD, task=TASK_RECONCILE)
         primary_outcome = self._execute_assignment(
             token=team.lead,
@@ -3407,7 +4206,7 @@ class ClubManager:
             round_num=round_num,
             task_input=task_input,
             output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-            expander=_make_reconciliation_expander(self._schemas),
+            expander=rec_expander,
             extra_entities=extra_entities,
             extra_source_paths=extra_source_paths,
             auto_finalize_lifecycle=auto_finalize_lifecycle,
@@ -3440,7 +4239,7 @@ class ClubManager:
             round_num=round_num,
             task_input=task_input,
             output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-            expander=_make_reconciliation_expander(self._schemas),
+            expander=rec_expander,
             extra_entities=extra_entities,
             extra_source_paths=extra_source_paths,
             package_id=rescue_pkg_id,
@@ -3485,7 +4284,13 @@ class ClubManager:
                         "direction": ReadingDirection.OUTSIDE_IN.value,
                     },
                     output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
-                    expander=_make_observation_expander(self._schemas, ReadingDirection.OUTSIDE_IN),
+                    expander=_make_observation_expander(
+                        self._schemas,
+                        ReadingDirection.OUTSIDE_IN,
+                        raw_core=self._core,
+                        area_source_paths=area.source_paths,
+                        area_graph_scopes=area.graph_scopes,
+                    ),
                     max_turns_override=1,
                     max_queries_override=0,
                     on_lease_acquired=outside_lease_ready.set,
@@ -3511,7 +4316,13 @@ class ClubManager:
                     "direction": ReadingDirection.INSIDE_OUT.value,
                 },
                 output_schema=REVIEWER_OBSERVATION_OUTPUT_SCHEMA,
-                expander=_make_observation_expander(self._schemas, ReadingDirection.INSIDE_OUT),
+                expander=_make_observation_expander(
+                    self._schemas,
+                    ReadingDirection.INSIDE_OUT,
+                    raw_core=self._core,
+                    area_source_paths=area.source_paths,
+                    area_graph_scopes=area.graph_scopes,
+                ),
                 max_turns_override=1,
                 max_queries_override=0,
             )
@@ -5113,6 +5924,20 @@ class ClubManager:
                     "area_id": target_area.area_id,
                     "messages": batch_ids,
                 })
+                ans_reader_obs = (
+                    (sealed_pair[0].to_dict(), sealed_pair[1].to_dict())
+                    if sealed_pair is not None
+                    else ()
+                )
+                ans_expander = _make_reconciliation_expander(
+                    self._schemas,
+                    raw_core=self._core,
+                    area_source_paths=target_area.source_paths,
+                    area_graph_scopes=target_area.graph_scopes,
+                    reader_observations=ans_reader_obs,
+                    entity_meta_cache=self._entity_meta_cache,
+                    meta_lock=self._lock,
+                )
                 ans_outcome = self._execute_assignment(
                     token=responder_team.lead,
                     team_id=responder_team.team_id,
@@ -5125,7 +5950,7 @@ class ClubManager:
                     round_num=1,
                     task_input=ans_task_input,
                     output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-                    expander=_make_reconciliation_expander(self._schemas),
+                    expander=ans_expander,
                     extra_entities=ans_extra_entities,
                     package_id=ans_pkg_id,
                     package_sha256=ans_pkg_sha,
@@ -5164,7 +5989,7 @@ class ClubManager:
                         round_num=1,
                         task_input=ans_task_input,
                         output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-                        expander=_make_reconciliation_expander(self._schemas),
+                        expander=ans_expander,
                         extra_entities=ans_extra_entities,
                         package_id=f"{ans_pkg_id}:rescue"[:256],
                         package_sha256=rescue_pkg_sha,
@@ -5413,4 +6238,6 @@ __all__ = [
     "ClubRunResult",
     "ClubSchemaSet",
     "build_inline_binary_dissection_context",
+    "lookup_sast_blind_area_constructs",
+    "lookup_sast_blind_dfd_peer_entities",
 ]

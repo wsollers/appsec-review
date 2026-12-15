@@ -38,6 +38,10 @@ from . import cppcheck
 from .collection import publication_prefix
 
 
+class ConfigError(ValueError):
+    """Fail-closed runtime configuration validation error."""
+
+
 class ProcessingMode(str, Enum):
     """Policy for build capture and compiler-artifact collection."""
 
@@ -1182,6 +1186,86 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 base_table((*review, "roles", name)).update(values)
         if "budgets" in settings:
             base_table((*review, "budgets")).update(settings["budgets"])
+    _validate_runtime_job_guards(document)
+
+
+def _validate_runtime_job_guards(document: Mapping[str, Any]) -> None:
+    """Fail closed when cumulative job budgets or hybrid club inflight limits starve single-turn execution."""
+    jobs = document.get("jobs")
+    if not isinstance(jobs, Mapping):
+        return
+    for job_id in sorted(jobs):
+        job_doc = jobs[job_id]
+        if not isinstance(job_doc, Mapping):
+            continue
+        settings = job_doc.get("settings")
+        if not isinstance(settings, Mapping):
+            continue
+
+        job_models: list[Mapping[str, Any]] = []
+        models_tbl = settings.get("models")
+        if isinstance(models_tbl, Mapping):
+            for entry in models_tbl.values():
+                if isinstance(entry, Mapping) and entry.get("enabled") is not False:
+                    job_models.append(entry)
+        single_model = settings.get("model")
+        if isinstance(single_model, Mapping) and single_model.get("enabled") is not False:
+            job_models.append(single_model)
+
+        budgets = settings.get("budgets")
+        if isinstance(budgets, Mapping) and job_models:
+            out_caps = [
+                int(m["max_output_tokens"])
+                for m in job_models
+                if type(m.get("max_output_tokens")) is int and int(m["max_output_tokens"]) > 0
+            ]
+            if out_caps and type(budgets.get("max_output_tokens")) is int:
+                max_call_out = max(out_caps)
+                budget_out = int(budgets["max_output_tokens"])
+                if budget_out < 4 * max_call_out:
+                    raise ConfigError(
+                        f"jobs.{job_id}: cumulative budgets.max_output_tokens={budget_out} must be >= "
+                        f"4 * max_call_out ({4 * max_call_out}; max_call_out={max_call_out})"
+                    )
+            in_caps = [
+                int(m["max_input_tokens"])
+                for m in job_models
+                if type(m.get("max_input_tokens")) is int and int(m["max_input_tokens"]) > 0
+            ]
+            if in_caps and type(budgets.get("max_input_tokens")) is int:
+                max_call_in = max(in_caps)
+                budget_in = int(budgets["max_input_tokens"])
+                if budget_in < 4 * max_call_in:
+                    raise ConfigError(
+                        f"jobs.{job_id}: cumulative budgets.max_input_tokens={budget_in} must be >= "
+                        f"4 * max_call_in ({4 * max_call_in}; max_call_in={max_call_in})"
+                    )
+
+        if job_id == "job_independent_review_club" and settings.get("enabled", True) is not False:
+            teams = settings.get("teams")
+            distinct_models = {
+                (str(m.get("provider") or "").strip(), str(m.get("model") or "").strip())
+                for m in (models_tbl.values() if isinstance(models_tbl, Mapping) else ())
+                if isinstance(m, Mapping)
+                and m.get("enabled") is not False
+                and isinstance(m.get("model"), str)
+                and m["model"].strip()
+            }
+            conc_tbl = settings.get("concurrency")
+            inflight = conc_tbl.get("max_concurrent_inflight_calls") if isinstance(conc_tbl, Mapping) else None
+            if (
+                type(teams) is int
+                and teams >= 4
+                and len(distinct_models) >= 2
+                and type(inflight) is int
+                and inflight < 2 * teams
+            ):
+                raise ConfigError(
+                    f"jobs.job_independent_review_club: hybrid profile with teams={teams} parallel reader pairs "
+                    f"({len(distinct_models)} distinct models) requires "
+                    f"concurrency.max_concurrent_inflight_calls >= {2 * teams} (2 * teams, got {inflight}) "
+                    "to prevent Turn-1 reader deadlock/starvation"
+                )
 
 
 def overlay_capacity_keys(document: object) -> tuple[str, ...]:
@@ -1445,6 +1529,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         _apply_overlay(document, overlay_document)
         overlay_record = {"layer": OVERLAY_LAYER, "path": str(overlay_source), "sha256": overlay_sha256,
                           "keys": list(overlay_keys), "document": overlay_document}
+    _validate_runtime_job_guards(document)
     if _snapshot is None:
         pins = host_pins if isinstance(host_pins, HostPins) else load_host_pins(repository_root, host_pins)
     else:
