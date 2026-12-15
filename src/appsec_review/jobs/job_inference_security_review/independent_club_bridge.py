@@ -18,6 +18,7 @@ import contextlib
 from dataclasses import asdict, dataclass, field, replace
 import json
 from pathlib import Path
+import re
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -28,7 +29,11 @@ from appsec_review.inference.execution import CallContext
 from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DISSECTION_ENTITY_PREFIXES,
     DISSECTION_INDEXES,
+    EVALUATOR_ROOTS,
     SAST_PRODUCER_JOBS,
+    TARGET_GUIDANCE_RE,
+    _is_excluded_target_path,
+    _normalize_rel_path,
 )
 from appsec_review.jobs.job_independent_review_club.manager import (
     CLUB_SCHEMA_DIRECTORY,
@@ -43,7 +48,7 @@ from appsec_review.jobs.job_independent_review_club.manager import (
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
-from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
+from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retrieval_caller
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.capability import (
@@ -149,17 +154,690 @@ _NUMERIC_GUARD_PREDICATES: frozenset[SecurityPredicate] = frozenset({
     SecurityPredicate.OUT_OF_BOUNDS_READ,
     SecurityPredicate.INTEGER_ERROR,
 })
+_BROAD_PILLAR_NUMERIC_FALLBACK_CWES: frozenset[str] = frozenset({"CWE-20", "CWE-664"})
+_ZERO_GUARD_CONSTRUCT_KINDS: frozenset[str] = frozenset({
+    "sink_site",
+    "ast_node",
+    "symbol",
+    "binary_function",
+    "call_site",
+})
+_LOCATOR_SPAN_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
+
+
+def _pos_int(val: Any) -> int | None:
+    return val if isinstance(val, int) and not isinstance(val, bool) and val >= 1 else None
+
+
+def _parse_locator_span(locator: str | None) -> tuple[str | None, int | None, int | None]:
+    head = str(locator or "").split("#", 1)[0].strip()
+    if not head or head.startswith("binary:") or "://" in head:
+        return None, None, None
+    match = _LOCATOR_SPAN_RE.fullmatch(head)
+    if match is None:
+        norm_only = _normalize_rel_path(head) if "/" in head and ":" not in head else None
+        return norm_only, None, None
+    norm_path = _normalize_rel_path(match.group("path"))
+    if norm_path is None:
+        return None, None, None
+    start = int(match.group("start"))
+    end = int(match.group("end")) if match.group("end") is not None else start
+    if start < 1:
+        return norm_path, None, None
+    return norm_path, start, max(start, end)
+
+
+def _row_line_span(row: Mapping[str, Any]) -> tuple[int | None, int | None]:
+    loc = row.get("location")
+    if not isinstance(loc, Mapping):
+        return None, None
+    s = _pos_int(loc.get("start_line") if loc.get("start_line") is not None else loc.get("line"))
+    e = _pos_int(loc.get("end_line"))
+    return (None, None) if s is None else (s, max(s, e if e is not None else s))
+
+
+def _spans_overlap(a_start: int | None, a_end: int | None, b_start: int | None, b_end: int | None) -> bool:
+    if a_start is None or b_start is None:
+        return False
+    ae = max(a_start, a_end if a_end is not None else a_start)
+    be = max(b_start, b_end if b_end is not None else b_start)
+    return a_start <= be and b_start <= ae
+
+
+def _record_function_links(
+    row: Mapping[str, Any],
+    symbols_out: set[str],
+    names_out: set[str],
+    sinks_out: set[str],
+) -> None:
+    eid = str(row.get("identity") or "")
+    kind = str(row.get("kind") or "")
+    if kind == "symbol" and LOGICAL_ID_RE.fullmatch(eid):
+        symbols_out.add(eid)
+        rname = str(row.get("name") or "").strip()
+        if rname:
+            names_out.add(rname)
+    elif kind == "sink_site" and LOGICAL_ID_RE.fullmatch(eid):
+        sinks_out.add(eid)
+    payload = row.get("payload")
+    if not isinstance(payload, Mapping):
+        return
+    qname = payload.get("qualified_name")
+    if isinstance(qname, str) and qname.strip():
+        names_out.add(qname.strip())
+    res = payload.get("result")
+    if not isinstance(res, Mapping):
+        return
+    fn_direct = res.get("function")
+    if isinstance(fn_direct, str) and fn_direct.strip():
+        names_out.add(fn_direct.strip())
+    enc = res.get("enclosing_function")
+    if isinstance(enc, Mapping):
+        enc_sym = enc.get("symbol")
+        if isinstance(enc_sym, str) and LOGICAL_ID_RE.fullmatch(enc_sym):
+            symbols_out.add(enc_sym)
+        enc_disp = enc.get("display")
+        if isinstance(enc_disp, str) and enc_disp.strip():
+            names_out.add(enc_disp.strip())
+    sink_block = res.get("sink")
+    if isinstance(sink_block, Mapping):
+        sink_id = sink_block.get("sink_site")
+        if isinstance(sink_id, str) and LOGICAL_ID_RE.fullmatch(sink_id):
+            sinks_out.add(sink_id)
+
+
+def _fact_in_enclosing_function(
+    row: Mapping[str, Any],
+    fn_start: int | None,
+    fn_end: int | None,
+    enclosing_symbols: set[str],
+    enclosing_fn_names: set[str],
+    enclosing_sinks: set[str],
+) -> bool:
+    r_start, r_end = _row_line_span(row)
+    if fn_start is None or _spans_overlap(fn_start, fn_end, r_start, r_end):
+        return True
+    payload = row.get("payload")
+    res = payload.get("result") if isinstance(payload, Mapping) else None
+    if not isinstance(res, Mapping):
+        return False
+    sink_block = res.get("sink")
+    if isinstance(sink_block, Mapping) and sink_block.get("sink_site") in enclosing_sinks:
+        return True
+    fn_direct = res.get("function")
+    if isinstance(fn_direct, str) and fn_direct.strip() in enclosing_fn_names:
+        return True
+    enc = res.get("enclosing_function")
+    if isinstance(enc, Mapping):
+        if isinstance(enc.get("symbol"), str) and enc["symbol"] in enclosing_symbols:
+            return True
+        if isinstance(enc.get("display"), str) and enc["display"].strip() in enclosing_fn_names:
+            return True
+    cond = res.get("condition")
+    if isinstance(cond, Mapping) and isinstance(cond.get("location"), Mapping):
+        c_loc = cond["location"]
+        c_start = _pos_int(c_loc.get("start_line") if c_loc.get("start_line") is not None else c_loc.get("line"))
+        c_end = _pos_int(c_loc.get("end_line"))
+        if _spans_overlap(fn_start, fn_end, c_start, c_end):
+            return True
+    return False
+
+
+def _is_active_guard_fact(row: Mapping[str, Any]) -> bool:
+    payload = row.get("payload")
+    res = payload.get("result") if isinstance(payload, Mapping) else None
+    if isinstance(res, Mapping) and res.get("guard_state") == "none" and res.get("condition") in (None, ""):
+        return False
+    return True
+
+
+def _is_active_range_fact(row: Mapping[str, Any]) -> bool:
+    payload = row.get("payload")
+    res = payload.get("result") if isinstance(payload, Mapping) else None
+    if not isinstance(res, Mapping):
+        return True
+    if res.get("applicability") == "not_applicable":
+        return False
+    interval = res.get("interval")
+    if (
+        isinstance(interval, Mapping)
+        and interval.get("lower") == "unknown"
+        and interval.get("upper") == "unknown"
+        and not res.get("conversions")
+        and not res.get("sign_change")
+    ):
+        return False
+    return True
+
+
+def _tool_confirms_zero_bounds_guard(
+    blind_raw_core: Any,
+    rel: EvidenceRelation,
+    claim: Claim,
+) -> bool:
+    """Return True iff deterministic SAST-blind tool artifacts cover the enclosing function and record zero guards."""
+    if blind_raw_core is None or not rel.complete or rel.entity_id.startswith(TOOL_OBSERVATION_PREFIX):
+        return False
+
+    blind = bind_cell_core(blind_raw_core, scanner_blind=True)
+    raw_max = getattr(getattr(blind_raw_core, "limits", None), "max_results", 64)
+    q_limit = max(1, min(64, int(raw_max))) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
+
+    path, start_line, end_line = _parse_locator_span(rel.locator)
+    cited_row: Mapping[str, Any] | None = None
+    with contextlib.suppress(Exception):
+        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+            found = blind.find(identity=rel.entity_id, limit=1)
+        rows = found.get("results", ()) if isinstance(found, Mapping) else ()
+        if rows and isinstance(rows[0], Mapping):
+            cited_row = rows[0]
+
+    cited_payload = (
+        cited_row.get("payload")
+        if isinstance(cited_row, Mapping) and isinstance(cited_row.get("payload"), Mapping)
+        else {}
+    )
+    binary_zero_guards = False
+    if rel.entity_kind == "binary_function":
+        dom_guards = cited_payload.get("dominating_guards")
+        if isinstance(dom_guards, Sequence) and not isinstance(dom_guards, (str, bytes, bytearray)):
+            if len(dom_guards) > 0:
+                return False
+            binary_zero_guards = True
+
+    if cited_row is not None:
+        c_loc = cited_row.get("location")
+        if isinstance(c_loc, Mapping):
+            raw_c_path = str(c_loc.get("path") or "")
+            if raw_c_path and not raw_c_path.startswith("binary:") and "://" not in raw_c_path:
+                norm_c_path = _normalize_rel_path(raw_c_path)
+                if norm_c_path is not None and path is None:
+                    path = norm_c_path
+                r_start, r_end = _row_line_span(cited_row)
+                if start_line is None and r_start is not None:
+                    start_line, end_line = r_start, r_end
+        if path is None and isinstance(cited_payload.get("source_file"), str):
+            sf = _normalize_rel_path(cited_payload.get("source_file"))
+            if sf is not None:
+                path = sf
+                sl = _pos_int(cited_payload.get("source_line"))
+                if start_line is None and sl is not None:
+                    start_line = end_line = sl
+
+    if path is None:
+        return binary_zero_guards
+    if _is_excluded_target_path(path):
+        return False
+
+    fn_start = start_line
+    fn_end = max(start_line, end_line if end_line is not None else start_line) if start_line is not None else None
+    enclosing_symbols: set[str] = set()
+    enclosing_fn_names: set[str] = set()
+    enclosing_sinks: set[str] = set()
+
+    if rel.entity_kind == "symbol":
+        enclosing_symbols.add(rel.entity_id)
+    elif rel.entity_kind == "sink_site":
+        enclosing_sinks.add(rel.entity_id)
+    if cited_row is not None:
+        _record_function_links(cited_row, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
+    for aff_eid in claim.affected_entities:
+        if isinstance(aff_eid, str) and not aff_eid.startswith(TOOL_OBSERVATION_PREFIX):
+            if aff_eid.startswith("asr:symbol:"):
+                enclosing_symbols.add(aff_eid)
+            elif aff_eid.startswith("asr:sink_site:"):
+                enclosing_sinks.add(aff_eid)
+
+    blind_indexes = getattr(blind, "indexes", None)
+    has_analysis_idx = not isinstance(blind_indexes, Mapping) or "analysis" in blind_indexes
+    has_graph_idx = not isinstance(blind_indexes, Mapping) or "graph" in blind_indexes
+
+    has_cfg_coverage = False
+    if has_analysis_idx:
+        cfg_rows: Sequence[Any] = ()
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+                cfg_resp = blind.query_cfg_function(path=path, limit=q_limit)
+            if isinstance(cfg_resp, Mapping):
+                cfg_rows = cfg_resp.get("results") or ()
+
+        matched_cfgs: list[tuple[int, int, Mapping[str, Any]]] = []
+        for cfg_rec in cfg_rows:
+            if not isinstance(cfg_rec, Mapping):
+                continue
+            c_start = _pos_int(cfg_rec.get("start_line"))
+            c_end = _pos_int(cfg_rec.get("end_line"))
+            if c_start is None:
+                continue
+            c_end_val = max(c_start, c_end if c_end is not None else c_start)
+            fn_name = str(cfg_rec.get("function_name") or "").strip()
+            q_name = str(cfg_rec.get("qualified_name") or "").strip()
+            if (
+                (start_line is not None and _spans_overlap(start_line, end_line, c_start, c_end_val))
+                or (fn_name and fn_name in enclosing_fn_names)
+                or (q_name and q_name in enclosing_fn_names)
+            ):
+                matched_cfgs.append((c_end_val - c_start, c_start, cfg_rec))
+
+        if matched_cfgs:
+            has_cfg_coverage = True
+            matched_cfgs.sort(key=lambda item: (item[0], item[1]))
+            best_cfg = matched_cfgs[0][2]
+            b_start = _pos_int(best_cfg.get("start_line"))
+            b_end = _pos_int(best_cfg.get("end_line"))
+            if b_start is not None:
+                b_end_val = max(b_start, b_end if b_end is not None else b_start)
+                fn_start = b_start if fn_start is None else min(fn_start, b_start)
+                fn_end = b_end_val if fn_end is None else max(fn_end, b_end_val)
+            for _, _, cfg_rec in matched_cfgs:
+                for key in ("function_name", "qualified_name"):
+                    val = cfg_rec.get(key)
+                    if isinstance(val, str) and val.strip():
+                        enclosing_fn_names.add(val.strip())
+                if int(cfg_rec.get("guard_count") or 0) > 0:
+                    return False
+                for node in cfg_rec.get("nodes") or ():
+                    if isinstance(node, Mapping) and (node.get("guard_dominators") or node.get("guard_expression")):
+                        return False
+
+        if start_line is not None:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+                    dom_resp = blind.query_guard_dominators(path=path, line=start_line, limit=min(20, q_limit))
+                if isinstance(dom_resp, Mapping) and dom_resp.get("results"):
+                    return False
+
+    has_graph_coverage = False
+    if has_graph_idx:
+        guard_rows: Sequence[Any] = ()
+        range_rows: Sequence[Any] = ()
+        graph_rows: Sequence[Any] = ()
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+                guard_resp = blind.find(kind="guard_fact", path=path, indexes=("graph",), limit=q_limit)
+                range_resp = blind.find(kind="range_fact", path=path, indexes=("graph",), limit=q_limit)
+                graph_resp = blind.find(path=path, indexes=("graph",), limit=q_limit)
+            if isinstance(guard_resp, Mapping):
+                if guard_resp.get("truncated"):
+                    return False
+                guard_rows = guard_resp.get("results") or ()
+            if isinstance(range_resp, Mapping):
+                if range_resp.get("truncated"):
+                    return False
+                range_rows = range_resp.get("results") or ()
+            if isinstance(graph_resp, Mapping):
+                graph_rows = graph_resp.get("results") or ()
+
+        sym_spans: dict[str, tuple[int, int, str]] = {}
+        for grow in graph_rows:
+            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") != "symbol":
+                continue
+            sid = str(grow.get("identity") or "")
+            gs, ge = _row_line_span(grow)
+            if LOGICAL_ID_RE.fullmatch(sid) and gs is not None and ge is not None:
+                sym_spans[sid] = (gs, ge, str(grow.get("name") or "").strip())
+
+        for grow in graph_rows:
+            if not isinstance(grow, Mapping):
+                continue
+            gs, ge = _row_line_span(grow)
+            if gs is None or ge is None:
+                continue
+            g_syms: set[str] = set()
+            g_names: set[str] = set()
+            _record_function_links(grow, g_syms, g_names, set())
+            for sid in list(sym_spans):
+                s_min, s_max, s_name = sym_spans[sid]
+                if sid in g_syms or (s_name and s_name in g_names):
+                    sym_spans[sid] = (min(s_min, gs), max(s_max, ge), s_name)
+
+        for sid, (s_min, s_max, s_name) in sym_spans.items():
+            if (
+                sid in enclosing_symbols
+                or (s_name and s_name in enclosing_fn_names)
+                or _spans_overlap(fn_start, fn_end, s_min, s_max)
+            ):
+                enclosing_symbols.add(sid)
+                if s_name:
+                    enclosing_fn_names.add(s_name)
+                fn_start = s_min if fn_start is None else min(fn_start, s_min)
+                fn_end = s_max if fn_end is None else max(fn_end, s_max)
+
+        coverage_kinds = {"symbol", "sink_site", "call_site", "entry_point", "dataflow_path"}
+        if cited_row is not None and cited_row.get("index") == "graph" and str(cited_row.get("kind") or "") in coverage_kinds:
+            has_graph_coverage = True
+
+        for grow in graph_rows:
+            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") not in coverage_kinds:
+                continue
+            if _fact_in_enclosing_function(grow, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks):
+                has_graph_coverage = True
+                _record_function_links(grow, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
+                gs, ge = _row_line_span(grow)
+                if gs is not None and ge is not None:
+                    fn_start = gs if fn_start is None else min(fn_start, gs)
+                    fn_end = ge if fn_end is None else max(fn_end, ge)
+
+        for gf in guard_rows:
+            if isinstance(gf, Mapping) and _fact_in_enclosing_function(
+                gf, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks
+            ):
+                if _is_active_guard_fact(gf):
+                    return False
+                has_graph_coverage = True
+
+        for rf in range_rows:
+            if (
+                isinstance(rf, Mapping)
+                and _fact_in_enclosing_function(rf, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
+                and _is_active_range_fact(rf)
+            ):
+                return False
+
+    return bool(binary_zero_guards or has_cfg_coverage or has_graph_coverage)
+
+
+_API_ROUTE_TOKEN_RE = re.compile(
+    r"""(?:https?://[^\s"'`/]+|(?<![A-Za-z0-9_.-]))(?P<route>/(?:api|v[1-9][0-9]*)/[A-Za-z0-9_./<>:{}-]+)"""
+)
+_SOURCE_EXT_SUFFIXES: tuple[str, ...] = (
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".go", ".java", ".cs", ".ts", ".tsx", ".jsx",
+)
+_PEER_CONSTRUCT_KINDS: tuple[str, ...] = ("entry_point", "symbol", "sink_site", "ast_node")
+_MAX_PEER_ROUTE_TOKENS = 4
+_MAX_PEER_SOURCE_FILES = 4
+_MAX_PEER_CONSTRUCTS = 12
+_MAX_PEER_EXCERPT_CHARS = 8_000
+_SCOPE_TOKEN_RE = re.compile(r"^[!-~]{1,256}$")
+
+
+def _extract_api_route_tokens(
+    neutral_predicate: str,
+    excerpts: Sequence[Mapping[str, Any]],
+) -> tuple[str, ...]:
+    sources: list[str] = [str(neutral_predicate or "")]
+    for ex in excerpts:
+        if isinstance(ex, Mapping):
+            raw_text = ex.get("excerpt") or ex.get("text") or ex.get("content")
+            if isinstance(raw_text, str) and raw_text:
+                sources.append(raw_text)
+
+    tokens: list[str] = []
+    for text in sources:
+        for match in _API_ROUTE_TOKEN_RE.finditer(text):
+            cleaned = match.group("route").strip().rstrip(".:/-")
+            if not cleaned.startswith("/"):
+                continue
+            static_segments: list[str] = []
+            for seg in (part for part in cleaned.split("/") if part):
+                if seg.startswith((":", "{", "<")) or any(ch in seg for ch in "{}<>"):
+                    break
+                if seg.lower().endswith(_SOURCE_EXT_SUFFIXES):
+                    static_segments = []
+                    break
+                static_segments.append(seg)
+                if len(static_segments) >= 3:
+                    break
+            if len(static_segments) < 2:
+                continue
+            prefix = "/" + "/".join(static_segments)
+            if prefix not in tokens:
+                tokens.append(prefix)
+                if len(tokens) >= _MAX_PEER_ROUTE_TOKENS:
+                    return tuple(tokens)
+    return tuple(tokens)
+
+
+def _clip_route_excerpt(raw_ex: str, budget: int, matched_routes: Sequence[str]) -> tuple[str, bool]:
+    if len(raw_ex) <= budget:
+        return raw_ex, False
+    anchor_pos = -1
+    for route in matched_routes:
+        pos = raw_ex.find(route)
+        if pos >= 0:
+            anchor_pos = pos
+            break
+    if anchor_pos < budget // 2:
+        return raw_ex[:budget], True
+    half = budget // 2
+    start = max(0, anchor_pos - half)
+    nl = raw_ex.find("\n", start)
+    if 0 <= nl < anchor_pos:
+        start = nl + 1
+    end = min(len(raw_ex), start + budget)
+    if end - start < budget and start > 0:
+        start = max(0, end - budget)
+    return raw_ex[start:end], True
+
+
+def lookup_sast_blind_dfd_peer_entities(
+    blind_raw_core: Any,
+    area_paths: Sequence[str],
+    excerpts: Sequence[Mapping[str, Any]],
+    neutral_predicate: str,
+) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
+    """Discover cross-component peer route source_file + construct entities and inline excerpts (SAST-blind)."""
+    if blind_raw_core is None:
+        return (), []
+
+    route_tokens = _extract_api_route_tokens(neutral_predicate, excerpts)
+    if not route_tokens:
+        return (), []
+
+    area_path_set = {
+        norm_p
+        for raw_p in area_paths
+        for norm_p in (_normalize_rel_path(raw_p),)
+        if norm_p is not None
+    }
+    blind = bind_cell_core(blind_raw_core, scanner_blind=True)
+    raw_max = getattr(getattr(blind_raw_core, "limits", None), "max_results", 24)
+    max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 24
+    search_limit = min(8, max_limit)
+    find_limit = min(24, max_limit)
+
+    blind_indexes = getattr(blind, "indexes", None)
+    construct_indexes = tuple(
+        idx
+        for idx in ("graph", "analysis")
+        if not isinstance(blind_indexes, Mapping) or idx in blind_indexes
+    )
+
+    peer_paths: list[str] = []
+    routes_by_path: dict[str, list[str]] = {}
+    source_id_by_path: dict[str, str] = {}
+    direct_constructs: list[tuple[str, str, int, str]] = []
+    seen_construct_ids: set[str] = set()
+    kind_rank = {kind: idx for idx, kind in enumerate(_PEER_CONSTRUCT_KINDS)}
+
+    def _row_peer_path(row: Mapping[str, Any]) -> str | None:
+        loc = row.get("location")
+        raw_p = loc.get("path") if isinstance(loc, Mapping) else None
+        if not raw_p and isinstance(row.get("payload"), Mapping):
+            raw_p = row["payload"].get("path")
+        if not raw_p and row.get("kind") == "source_file":
+            raw_p = row.get("name")
+        norm_p = _normalize_rel_path(raw_p)
+        if (
+            norm_p is None
+            or norm_p in area_path_set
+            or _is_excluded_target_path(norm_p)
+            or TARGET_GUIDANCE_RE.search(norm_p)
+            or any(part.lower() in EVALUATOR_ROOTS for part in norm_p.split("/"))
+        ):
+            return None
+        return norm_p
+
+    for route_tok in route_tokens:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
+                resp = blind.search(query=route_tok, indexes=("source", "graph"), limit=search_limit)
+            rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                eid = str(row.get("identity") or "")
+                kind = str(row.get("kind") or "")
+                if (
+                    not LOGICAL_ID_RE.fullmatch(eid)
+                    or eid.startswith(TOOL_OBSERVATION_PREFIX)
+                    or kind == "tool_observation"
+                    or row.get("index") == "observations"
+                ):
+                    continue
+                peer_p = _row_peer_path(row)
+                if peer_p is None:
+                    continue
+                if peer_p not in routes_by_path:
+                    if len(peer_paths) >= _MAX_PEER_SOURCE_FILES:
+                        continue
+                    peer_paths.append(peer_p)
+                    routes_by_path[peer_p] = []
+                if route_tok not in routes_by_path[peer_p]:
+                    routes_by_path[peer_p].append(route_tok)
+                if kind == "source_file":
+                    source_id_by_path.setdefault(peer_p, eid)
+                elif kind in kind_rank and eid not in seen_construct_ids:
+                    seen_construct_ids.add(eid)
+                    r_start, _ = _row_line_span(row)
+                    direct_constructs.append((peer_p, kind, r_start or 0, eid))
+
+    if not peer_paths:
+        return (), []
+
+    peer_source_files: list[tuple[str, str]] = []
+    for peer_p in peer_paths[:_MAX_PEER_SOURCE_FILES]:
+        src_eid = source_id_by_path.get(peer_p)
+        if src_eid is None:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
+                    f_resp = blind.find(kind="source_file", path=peer_p, indexes=("source",), limit=min(2, max_limit))
+                for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
+                    if isinstance(f_row, Mapping):
+                        cand_id = str(f_row.get("identity") or "")
+                        if LOGICAL_ID_RE.fullmatch(cand_id) and not cand_id.startswith(TOOL_OBSERVATION_PREFIX):
+                            src_eid = cand_id
+                            break
+        if src_eid is not None:
+            peer_source_files.append((src_eid, peer_p))
+
+    route_keywords = tuple(dict.fromkeys(
+        seg.lower()
+        for tok in route_tokens
+        for seg in tok.strip("/").split("/")
+        if seg and seg.lower() != "api" and not re.fullmatch(r"v[1-9][0-9]*", seg.lower())
+    ))
+
+    scored_constructs: list[tuple[int, int, int, str]] = [
+        (0, kind_rank[kind], line_no, eid)
+        for _p, kind, line_no, eid in direct_constructs
+    ]
+    if construct_indexes:
+        for peer_p in peer_paths[:_MAX_PEER_SOURCE_FILES]:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
+                    c_resp = blind.find(path=peer_p, indexes=construct_indexes, limit=find_limit)
+                for c_row in (c_resp.get("results") or ()) if isinstance(c_resp, Mapping) else ():
+                    if not isinstance(c_row, Mapping):
+                        continue
+                    cid = str(c_row.get("identity") or "")
+                    ckind = str(c_row.get("kind") or "")
+                    if (
+                        ckind not in kind_rank
+                        or cid in seen_construct_ids
+                        or not LOGICAL_ID_RE.fullmatch(cid)
+                        or cid.startswith(TOOL_OBSERVATION_PREFIX)
+                        or c_row.get("index") == "observations"
+                    ):
+                        continue
+                    if _row_peer_path(c_row) != peer_p:
+                        continue
+                    seen_construct_ids.add(cid)
+                    hay = f"{c_row.get('name') or ''} {json.dumps(c_row.get('payload') or {}, sort_keys=True)}".lower()
+                    kw_priority = 0 if (route_keywords and any(kw in hay for kw in route_keywords)) else 1
+                    c_start, _ = _row_line_span(c_row)
+                    scored_constructs.append((kw_priority, kind_rank[ckind], c_start or 0, cid))
+
+    scored_constructs.sort()
+    chosen_construct_ids = [eid for _, _, _, eid in scored_constructs[:_MAX_PEER_CONSTRUCTS]]
+
+    peer_excerpts: list[dict[str, Any]] = []
+    total_chars = 0
+    file_count = max(1, len(peer_source_files))
+    per_file_cap = _MAX_PEER_EXCERPT_CHARS if file_count == 1 else max(2_000, _MAX_PEER_EXCERPT_CHARS // file_count)
+    for src_eid, peer_p in peer_source_files:
+        if total_chars >= _MAX_PEER_EXCERPT_CHARS:
+            break
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
+                ex_resp = blind.read_excerpt(identity=src_eid, context_lines=0)
+            ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
+            if ex_rows and isinstance(ex_rows[0], Mapping):
+                raw_ex = str(ex_rows[0].get("excerpt") or "")
+                if raw_ex:
+                    budget = min(per_file_cap, _MAX_PEER_EXCERPT_CHARS - total_chars)
+                    clipped, clipped_trunc = _clip_route_excerpt(raw_ex, budget, routes_by_path.get(peer_p, ()))
+                    total_chars += len(clipped)
+                    peer_excerpts.append({
+                        "label": src_eid,
+                        "path": peer_p,
+                        "matched_routes": list(routes_by_path.get(peer_p, ())),
+                        "truncated": clipped_trunc or bool(ex_rows[0].get("excerpt_truncated")),
+                        "excerpt": clipped,
+                    })
+
+    peer_entity_ids = tuple(dict.fromkeys([
+        *(src_eid for src_eid, _ in peer_source_files),
+        *chosen_construct_ids,
+    ]))
+    return peer_entity_ids, peer_excerpts
+
+
+def _lookup_peer_graph_scopes(
+    blind_raw_core: Any,
+    peer_ids: Sequence[str],
+    area_by_id: Mapping[str, Mapping[str, Any]],
+    peer_paths: Sequence[str],
+) -> tuple[str, ...]:
+    scopes: set[str] = set()
+    peer_path_set = set(peer_paths)
+    for item in area_by_id.values():
+        item_paths = {str(p) for p in item.get("source_paths", ())}
+        if item_paths & peer_path_set:
+            for gs in item.get("graph_scopes", ()):
+                if isinstance(gs, str) and _SCOPE_TOKEN_RE.fullmatch(gs):
+                    scopes.add(gs)
+    blind = bind_cell_core(blind_raw_core, scanner_blind=True)
+    graph_peer_ids = [
+        eid for eid in peer_ids
+        if not eid.startswith(("asr:source_file:", "asr:ast_node:", TOOL_OBSERVATION_PREFIX))
+    ]
+    if graph_peer_ids:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_dfd_peers", if_unset=True):
+                resolved = blind.resolve_identities(graph_peer_ids, indexes=("graph",))
+            if isinstance(resolved, Mapping):
+                for env in resolved.values():
+                    for row in (env.get("results") or ()) if isinstance(env, Mapping) else ():
+                        payload = row.get("payload") if isinstance(row, Mapping) else None
+                        sc_obj = payload.get("scope") if isinstance(payload, Mapping) else None
+                        sc_id = sc_obj.get("scope_id") if isinstance(sc_obj, Mapping) else None
+                        if isinstance(sc_id, str) and _SCOPE_TOKEN_RE.fullmatch(sc_id):
+                            scopes.add(sc_id)
+    return tuple(sorted(scopes))
 
 
 def _qualify_sast_blind_verifier_relation(
     rel: EvidenceRelation,
     claim: Claim,
     requested_kind: RelationKind,
+    *,
+    blind_raw_core: Any = None,
 ) -> EvidenceRelation:
     """Apply SAST-blind independent_verifier construct admissibility while preserving numeric-reasoning-guardrail/1."""
     from dataclasses import replace as _dc_replace
     from appsec_review.review.models import Admissibility
-    from appsec_review.review.numeric_reasoning import is_numeric_weakness
+    from appsec_review.review.numeric_reasoning import is_numeric_weakness, normalize_cwe
 
     if not rel.complete or rel.entity_kind not in _VERIFIER_CONSTRUCT_KINDS:
         return rel
@@ -181,8 +859,18 @@ def _qualify_sast_blind_verifier_relation(
 
     # Affirmative construct verification: strictly preserve numeric-reasoning-guardrail/1 on numeric guards!
     if requested_kind is RelationKind.SUPPORTS and rel.kind is RelationKind.SUPPORTS:
-        is_num = is_numeric_weakness(claim.weakness_cwe) or claim.security_predicate in _NUMERIC_GUARD_PREDICATES
+        norm_cwe = normalize_cwe(claim.weakness_cwe)
+        if norm_cwe is None or norm_cwe in _BROAD_PILLAR_NUMERIC_FALLBACK_CWES:
+            is_num = claim.security_predicate in _NUMERIC_GUARD_PREDICATES
+        else:
+            is_num = is_numeric_weakness(norm_cwe)
         if rel.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and is_num:
+            if (
+                rel.entity_kind in _ZERO_GUARD_CONSTRUCT_KINDS
+                and blind_raw_core is not None
+                and _tool_confirms_zero_bounds_guard(blind_raw_core, rel, claim)
+            ):
+                return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
             return rel
         return _dc_replace(rel, admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
 
@@ -1365,7 +2053,7 @@ def verify_independent_club_propositions(
             if LOGICAL_ID_RE.fullmatch(str(e)) and not str(e).startswith(TOOL_OBSERVATION_PREFIX)
         )
         caller_ids, caller_edges = lookup_sast_blind_caller_entities(blind_raw_core, prop.affected_entities)
-        granted_entities = tuple(sorted({
+        base_granted_entities = tuple(sorted({
             *prop.affected_entities,
             *prop.admitted_evidence_ids,
             *area_entities,
@@ -1373,11 +2061,57 @@ def verify_independent_club_propositions(
         }))
         v_meta = lookup_sast_blind_entity_meta(
             blind_raw_core,
-            granted_entities,
+            base_granted_entities,
             cache=entity_meta_cache,
             lock=entity_meta_lock,
         )
-        slice_view, labelled_entities = _build_area_view(granted_entities, area_paths, entity_meta=v_meta)
+        slice_view, labelled_entities = _build_area_view(base_granted_entities, area_paths, entity_meta=v_meta)
+        ver_excerpts = build_inline_module_excerpts(blind_raw_core, labelled_entities)
+        peer_ids, peer_excerpts = lookup_sast_blind_dfd_peer_entities(
+            blind_raw_core,
+            area_paths,
+            ver_excerpts,
+            clean_view["neutral_predicate"],
+        )
+        effective_paths = area_paths
+        effective_graph_scopes = prop.graph_scopes
+        if peer_ids:
+            granted_entities = tuple(sorted({*base_granted_entities, *peer_ids}))
+            v_meta = lookup_sast_blind_entity_meta(
+                blind_raw_core,
+                granted_entities,
+                cache=entity_meta_cache,
+                lock=entity_meta_lock,
+            )
+            peer_paths = tuple(
+                str(ex["path"])
+                for ex in peer_excerpts
+                if isinstance(ex.get("path"), str) and ex["path"]
+            )
+            effective_paths = tuple(dict.fromkeys((*area_paths, *peer_paths)))
+            slice_view, labelled_entities = _build_area_view(
+                granted_entities,
+                effective_paths,
+                entity_meta=v_meta,
+            )
+            label_by_path = {
+                str(ent.get("path")): str(ent["label"])
+                for ent in labelled_entities
+                if ent.get("kind") == "source_file" and isinstance(ent.get("path"), str)
+            }
+            ver_excerpts = [
+                {
+                    **ex,
+                    "label": label_by_path.get(str(ex.get("path") or ""), str(ex["label"])),
+                }
+                for ex in ver_excerpts
+            ]
+            if "graph" in admitted_indexes and prop.graph_scopes:
+                peer_scopes = _lookup_peer_graph_scopes(blind_raw_core, peer_ids, area_by_id, peer_paths)
+                if peer_scopes:
+                    effective_graph_scopes = tuple(sorted({*prop.graph_scopes, *peer_scopes}))
+        else:
+            granted_entities = base_granted_entities
         label_by_entity = {entry["entity_id"]: entry["label"] for entry in labelled_entities}
 
         # Build the model-facing verifier input strictly from clean_view (verifier_view()) + cell labels!
@@ -1404,13 +2138,17 @@ def verify_independent_club_propositions(
                 for eid in clean_view["affected_entities"]
             ],
         }
-        ver_excerpts = build_inline_module_excerpts(blind_raw_core, labelled_entities)
         task_input = {
             "claim": relabel_for_model(blinded_claim_input, label_by_entity),
             "area_entities": model_facing_area_entities(labelled_entities),
-            "locator_paths": list(area_paths[:64]),
+            "locator_paths": list(effective_paths[:64]),
             **({"caller_call_paths": relabel_for_model(caller_edges, label_by_entity)} if caller_edges else {}),
             **({"module_source_excerpts": ver_excerpts} if ver_excerpts else {}),
+            **(
+                {"cross_component_route_excerpts": relabel_for_model(peer_excerpts, label_by_entity)}
+                if peer_excerpts
+                else {}
+            ),
         }
 
         pkg_id = f"independent_club:{prop.proposition_id}"
@@ -1426,7 +2164,7 @@ def verify_independent_club_propositions(
             indexes=admitted_indexes,
             entities=granted_entities,
             entity_prefixes=DISSECTION_ENTITY_PREFIXES,
-            graph_scopes=prop.graph_scopes,
+            graph_scopes=effective_graph_scopes,
             max_queries=verifier_profile.max_queries,
             max_turns=verifier_profile.max_turns,
             page_size=min(100, settings.packages.max_page_size),
@@ -1603,7 +2341,7 @@ def verify_independent_club_propositions(
                         if isinstance(resolved, Gap):
                             rel_gaps.append(resolved)
                         else:
-                            relations.append(_qualify_sast_blind_verifier_relation(resolved, claim, r_kind))
+                            relations.append(_qualify_sast_blind_verifier_relation(resolved, claim, r_kind, blind_raw_core=blind_raw_core))
 
                 all_markers = sorted({*prop.forbidden_markers, *(act.actor_id for act in origin_actors)})
                 markers_sha = sha256_hex(all_markers)
@@ -1997,6 +2735,7 @@ __all__ = [
     "PromotedClubFindings",
     "SynthesizedPromotedClubFinding",
     "load_promoted_club_findings",
+    "lookup_sast_blind_dfd_peer_entities",
     "synthesize_promoted_club_finding",
     "verify_independent_club_propositions",
 ]
