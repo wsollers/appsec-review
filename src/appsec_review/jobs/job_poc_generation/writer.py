@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
+import re
 from pathlib import Path, PurePosixPath
 import subprocess
 from typing import Any, Protocol
@@ -390,11 +391,17 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             if not isinstance(result.get("decline"), Mapping) and len(canonical_json(result)) > eff_harness_bytes:
                 errors.append(f"harness answer exceeds {eff_harness_bytes} bytes")
             if not errors:
+                brief_lang = ((brief.document.get("build_facts") or {}).get("language")
+                              if isinstance(brief.document.get("build_facts"), Mapping) else None)
+                sink_obj = brief.document.get("sink") if isinstance(brief.document.get("sink"), Mapping) else {}
+                t_syms = (str(sink_obj["name"]),) if sink_obj.get("name") else ()
                 errors = prebuild_answer_errors(
                     result,
                     active_settings,
                     claim_id=claim_id,
                     package_id=package_id,
+                    language=str(brief_lang) if brief_lang else None,
+                    target_symbols=t_syms,
                 )
             if errors:
                 attempt.status, attempt.reason = "invalid", "final_result_rejected"
@@ -557,3 +564,58 @@ class WorkspaceReader:
 __all__ = ["ANSWER_NAME", "Guidance", "MAX_HARNESS_BYTES", "Reader", "ReaderCapabilities",
            "READER_CAPABILITIES", "WorkspaceReader", "WriterOutcome", "load_guidance",
            "run_writer", "tool_catalog"]
+
+
+class NonNativeWorkspaceReader:
+    """Read-only workspace reader for Python, Java, JS, Go, Rust, C#, Ruby, and PHP PoC generation."""
+
+    capabilities = READER_CAPABILITIES
+
+    def __init__(self, workspace: Path, manifest: Mapping[str, str], *, byte_limit: int = 262_144) -> None:
+        self.workspace = Path(workspace)
+        self.manifest = dict(manifest)
+        self.byte_limit = byte_limit
+
+    def read_source(self, path: str, start_line: int, end_line: int) -> dict[str, Any] | None:
+        rel = PurePosixPath(path).as_posix()
+        if rel not in self.manifest:
+            return None
+        data = workspace_bytes(self.workspace, self.manifest, rel, byte_limit=self.byte_limit)
+        if data is None:
+            return None
+        lines = data.decode("utf-8", "replace").splitlines()
+        clamped_end = min(len(lines), end_line)
+        if start_line > len(lines):
+            return {"path": rel, "start_line": start_line, "end_line": start_line, "lines": []}
+        return {
+            "path": rel,
+            "start_line": start_line,
+            "end_line": clamped_end,
+            "lines": [f"{ln}| {lines[ln - 1][:240]}" for ln in range(start_line, clamped_end + 1)],
+        }
+
+    def find_declaration(self, name: str) -> list[dict[str, Any]]:
+        bare = name.rsplit(".", 1)[-1].rsplit("::", 1)[-1].strip()
+        if not bare:
+            return []
+        pat = re.compile(rf"\b(?:def|class|function|func|fn)\s+{re.escape(bare)}\b")
+        import re as _re  # noqa: F401
+        rows: list[dict[str, Any]] = []
+        for rel in sorted(self.manifest):
+            if PurePosixPath(rel).suffix.lower() not in {".py", ".js", ".ts", ".java", ".go", ".rs", ".cs", ".rb", ".php"}:
+                continue
+            data = workspace_bytes(self.workspace, self.manifest, rel, byte_limit=self.byte_limit)
+            if data is None:
+                continue
+            lines = data.decode("utf-8", "replace").splitlines()
+            for idx, ln in enumerate(lines):
+                if pat.search(ln):
+                    end = min(len(lines), idx + 20)
+                    rows.append({
+                        "path": rel,
+                        "lines": f"{idx + 1}-{end}",
+                        "text": [f"{n}| {lines[n - 1][:200]}" for n in range(idx + 1, end + 1)],
+                    })
+                    if len(rows) >= MAX_DECLARATION_ROWS:
+                        return rows
+        return rows

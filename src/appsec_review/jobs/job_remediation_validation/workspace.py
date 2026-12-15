@@ -39,9 +39,11 @@ def admit_source_context(files: Any, builds: AcceptedBuilds, bounds: Remediation
         if len(expected) > limit:
             raise WorkspaceLimit("source_byte_bound_reached")
         located = builds.locate(name)
-        if located.unit is None or located.unit.identity() != source.get("build"):
+        build: Any = located.unit
+        if build is None and hasattr(builds, "locate_workspace_file"):
+            build = builds.locate_workspace_file(name)
+        if build is None or build.identity() != source.get("build"):
             raise IntegrityError("proposal source build identity changed")
-        build = located.unit
         if run_root.resolve() not in build.workspace.resolve().parents:
             raise IntegrityError("accepted remediation source workspace is not run-owned")
         if build.workspace_manifest.get(name) != source.get("sha256"):

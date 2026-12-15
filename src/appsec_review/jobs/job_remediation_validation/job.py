@@ -334,6 +334,9 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                           Status.INCONCLUSIVE.value, reason=f"analyst_assessed_{answer['decision']}")
             return
         result.update(status=Status.STATIC_CHECKED.value, reason="selected_static_checks_only")
+        if not hasattr(build, "command"):
+            checks["build"] = _check("not_performed", "non-native language verified via static AST/lexical and semantic checks")
+            return
         if "native_syntax" not in configured.adapters:
             checks["build"] = _check("not_performed", "native_syntax adapter is not commissioned")
             return

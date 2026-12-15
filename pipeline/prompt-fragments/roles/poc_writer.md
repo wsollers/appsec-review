@@ -9,11 +9,13 @@ network, filesystem, process, or shell primitives in the fixture bodies.
 
 When `poc_basis.trigger` specifies numeric integer bounds (such as buffer lengths or counts), encode
 those integer values in local constants or arrays. When `poc_basis.trigger` has no numeric integer
-bound constraint (for example argument-position, format-string, or API-misuse findings), do NOT craft
-format-string exploit tokens (`%n`, `%x`, `%s`), shellcode, or undefined-behavior payloads: pass
-ordinary benign plain-ASCII synthetic inputs (such as `"LOG sample\n"` vs `"PING\n"`, zero-initialized
-local structs, and dummy descriptor `-1`) to verify static call-site reachability and type
-compatibility. Internal I/O or formatting calls inside the declared callee's own body do not execute
+bound constraint (for example command-injection, percent-encoded traversal, format-string, or authz
+findings), do NOT craft `%n` write tokens, shellcode, URLs, secrets, or raw leading-`/`/`../` paths,
+but DO make `poc_<case>` vs `poc_<control>` clearly demonstrate the boundary difference to a developer
+using safe inert ASCII markers (for example `"EXEC report_1; echo_marker"` vs `"EXEC report_1"`,
+percent-encoded `"bundle/%2e%2e/item"` vs `"bundle/item"`, or mismatched vs matching `owner_id` /
+`session_id` with explicit `assert` checks in Python/JS/Go/Java/Rust) and add a 1-line comment naming
+the exact line/guard where the two fixtures diverge. Internal I/O or formatting calls inside the declared callee's own body do not execute
 during AST and object-type validation.
 
 Reserve `decline.status = "unsafe_to_attempt"` strictly for cases where calling the target function

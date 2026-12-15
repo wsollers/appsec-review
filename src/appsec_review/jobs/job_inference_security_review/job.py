@@ -1085,7 +1085,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         lanes_docs = lane_documents(unit)
         briefs = [entry for document in lanes_docs if document.get("poc_basis")
                   for entry in _read(unit.job.run_root, document["poc_basis"])["briefs"]]
-        candidates = stages.poc_candidates(findings, briefs, settings.poc_candidates)
+        candidates = stages.poc_candidates(findings, briefs, settings.poc_candidates, projection=projection)
         scope = _scope(unit)
         lead_unit_out = unit.output("packages.assemble_lead_packages")
         excluded_doc = (

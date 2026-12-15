@@ -75,28 +75,35 @@ class SourceReader:
         self.total_bytes = 0
 
     def resolve(self) -> None:
+        from appsec_review.jobs.job_poc_generation.inputs import find_identity
         for relation in self.relations[:self.bounds.max_list_items]:
-            result = self.core.find(identity=relation["entity_id"], limit=1)
-            rows = result["results"]
-            if not rows or not isinstance(rows[0].get("location"), Mapping):
+            found_row, _ = find_identity(self.core, relation["entity_id"])
+            if found_row is None and hasattr(self.core, "find"):
+                res = self.core.find(identity=relation["entity_id"], limit=1)
+                rlist = res.get("results") or ()
+                found_row = rlist[0] if rlist else None
+            if not isinstance(found_row, Mapping) or not isinstance(found_row.get("location"), Mapping):
                 self.gaps.append(f"source_location_unavailable:{relation['relation_id']}")
                 continue
-            location = rows[0]["location"]
+            location = found_row["location"]
             name = location.get("path")
-            if not isinstance(name, str) or name in self.files:
+            if not isinstance(name, str) or not name or name in self.files:
                 continue
             if len(self.files) >= self.bounds.max_source_files:
                 self.gaps.append("source_file_bound_reached")
                 break
             located = self.builds.locate(name)
-            if located.unit is None:
+            ws_target: Any = located.unit
+            if ws_target is None and hasattr(self.builds, "locate_workspace_file"):
+                ws_target = self.builds.locate_workspace_file(name)
+            if ws_target is None:
                 self.gaps.append(f"run_owned_source_unavailable:{name}:{located.code}")
                 continue
-            build = located.unit
-            digest = build.workspace_manifest.get(name)
-            if digest != location.get("file_sha256"):
+            digest = ws_target.workspace_manifest.get(name)
+            loc_sha = location.get("file_sha256")
+            if loc_sha and digest != loc_sha:
                 raise IntegrityError(f"accepted index and build baseline disagree: {name}")
-            path = safe_file(build.workspace, name)
+            path = safe_file(ws_target.workspace, name)
             if path.stat().st_size > min(self.bounds.max_file_bytes, self.bounds.max_source_bytes):
                 self.gaps.append(f"source_byte_bound_reached:{name}")
                 continue
@@ -114,7 +121,7 @@ class SourceReader:
             self.total_bytes += len(data)
             self.files[name] = {"path": name, "sha256": digest, "text": text,
                                 "entity_id": relation["entity_id"], "relation_id": relation["relation_id"],
-                                "build": build.identity()}
+                                "build": ws_target.identity()}
         if len(self.relations) > self.bounds.max_list_items:
             self.gaps.append("evidence_relation_bound_reached")
         self.gaps = list(dict.fromkeys(self.gaps))

@@ -81,7 +81,7 @@ class RemediationBounds:
     max_candidates: int = 16
     max_packages: int = 10_000
     max_source_files: int = 32
-    max_source_bytes: int = 64_000
+    max_source_bytes: int = 262_144
     max_patch_files: int = 4
     max_patch_bytes: int = 64_000
     max_file_bytes: int = 262_144

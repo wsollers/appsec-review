@@ -328,3 +328,74 @@ def evidence_summary(candidate: PocCandidate, limit: int = 32) -> Sequence[str]:
 
 __all__ = ["REVIEW_JOB", "VerifiedInputs", "core_find", "evidence_summary", "find_identity",
            "indexes_for_identity", "load_package", "retrieval_core", "sink_of", "verify_inputs"]
+
+
+def sink_from_evidence(candidate: PocCandidate, projection: Any, core: Any,
+                       diagnostics: list[str] | None = None) -> Mapping[str, Any] | None:
+    """Resolve the enclosing sink function directly from candidate.poc_basis and direct_evidence."""
+    if core is None or not hasattr(core, "find"):
+        return None
+    for eid in (*reversed(candidate.poc_basis.path), *candidate.poc_basis.entry):
+        item, timed_out = find_identity(core, eid)
+        if timed_out and diagnostics is not None:
+            diagnostics.append(f"retrieval_timeout: {eid}")
+        if item is None:
+            continue
+        loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+        ipath = str(loc.get("path") or item.get("path") or "")
+        iline = int(loc.get("start_line") or loc.get("line") or 0)
+        if item.get("kind") == "symbol" and item.get("name") and ipath:
+            return {"name": str(item["name"]), "path": ipath, "line": iline, "symbol": item.get("identity")}
+        payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+        inner = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+        encl = (inner.get("enclosing_function") or inner.get("function")
+                or payload.get("enclosing_function") or payload.get("function")
+                or item.get("enclosing_function"))
+        if isinstance(encl, str) and encl:
+            if encl.startswith("asr:"):
+                sym_item, _ = find_identity(core, encl)
+                if sym_item is not None and sym_item.get("name"):
+                    sloc = sym_item.get("location") if isinstance(sym_item.get("location"), Mapping) else {}
+                    spath = str(sloc.get("path") or ipath)
+                    sline = int(sloc.get("start_line") or iline or 0)
+                    if spath:
+                        return {"name": str(sym_item["name"]), "path": spath, "line": sline, "symbol": encl}
+            elif ipath:
+                return {"name": encl, "path": ipath, "line": iline, "symbol": None}
+        # Fallback: find enclosing symbol in same file covering iline
+        if ipath and iline > 0:
+            found_syms = core_find(core, indexes=("source", "graph"), kind="symbol", path=ipath, limit=64)
+            best: tuple[int, Mapping[str, Any]] | None = None
+            for srow in found_syms.get("results") or ():
+                if not isinstance(srow, Mapping) or not srow.get("name"):
+                    continue
+                sl = srow.get("location") if isinstance(srow.get("location"), Mapping) else {}
+                st = int(sl.get("start_line") or 0)
+                en = int(sl.get("end_line") or st)
+                if st and st <= iline <= max(en, st + 120):
+                    span = max(1, en - st)
+                    if best is None or span < best[0]:
+                        best = (span, srow)
+            if best is not None:
+                srow = best[1]
+                sl = srow.get("location") if isinstance(srow.get("location"), Mapping) else {}
+                return {"name": str(srow["name"]), "path": ipath,
+                        "line": int(sl.get("start_line") or iline), "symbol": srow.get("identity")}
+    return None
+
+
+def synthesize_minimal_package_for_claim(candidate: PocCandidate, finding: Mapping[str, Any],
+                                         projection: Any, core: Any) -> dict[str, Any] | None:
+    """Synthesize a minimal package dictionary when a confirmed finding originated from Independent Club."""
+    sink = sink_from_evidence(candidate, projection, core)
+    if sink is None:
+        return None
+    return {
+        "schema": "appsec-review/review-package/7",
+        "package_id": candidate.package_id,
+        "lane": finding.get("lane", "hunt"),
+        "scope": {"operation": {"path": sink["path"], "line": sink["line"],
+                                "anchor_ids": list(candidate.poc_basis.path[:8])}},
+        "neighborhood": {"function": dict(sink), "sinks": [], "entries": list(candidate.poc_basis.entry),
+                         "call_paths": [], "dataflow_paths": [], "guards": []},
+    }

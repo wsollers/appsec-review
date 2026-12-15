@@ -164,9 +164,9 @@ provider = "copilot-sdk"
 model = "gemini-4-carbon"
 reasoning = "high"
 max_input_tokens = 200000
-max_output_tokens = 256000
-max_queries = 8
-max_turns = 6
+max_output_tokens = 32768
+max_queries = 4
+max_turns = 4
 timeout_seconds = 1200
 
 [jobs.job_remediation_planning.settings.writer]
@@ -174,9 +174,9 @@ provider = "copilot-sdk"
 model = "gemini-4-carbon"
 reasoning = "high"
 max_input_tokens = 200000
-max_output_tokens = 256000
-max_queries = 4
-max_turns = 6
+max_output_tokens = 32768
+max_queries = 2
+max_turns = 2
 timeout_seconds = 1200
 
 [jobs.job_remediation_validation.settings.reviewer]

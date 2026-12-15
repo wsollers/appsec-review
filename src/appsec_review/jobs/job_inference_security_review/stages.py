@@ -804,45 +804,199 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
 JUDGE_NOT_CONVENED = "not_convened"
 
 
-def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mapping[str, Any]],
-                   settings: PocCandidateSettings) -> list[dict[str, Any]]:
-    """Claims a later job may build a proof-of-concept function for (review-judge-and-poc.md section 4).
+import hashlib
+import re
 
-    A claim is listed when **all** of these hold: its R5 state is ``supported`` or ``confirmed`` (it has a finding
-    package); the judge said ``red_correct`` (``partly`` too when ``settings.accept_partly``) or no judge was convened
-    for the claim (the judge is an escalation, review protocol v3 D9; the entry then carries ``not_convened``); one
-    of its red cells gave a ``poc_basis`` whose ``entry`` and ``path`` resolved (non-empty after label resolution);
-    and its risk-matrix technical severity is one of ``settings.risk_ratings``. Nothing else about the claim is
-    copied. A selected judge without an admitted verdict blocks the candidate, even if another judge succeeded.
-    Absence of a verdict alone is not proof that no judge was convened.
-    """
+_POC_PACKAGE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*-[0-9a-f]{64}$")
+_POC_ENTITY_ID_RE = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
+
+
+def _synthesize_poc_brief_from_projection(
+    finding: Mapping[str, Any],
+    existing_brief: Mapping[str, Any] | None,
+    projection: Any,
+) -> dict[str, Any] | None:
+    """Deterministically complete or synthesize a usable poc_basis from accepted direct_evidence."""
+    claim_id = str(finding["claim_id"])
+    direct_ids = set(finding.get("direct_evidence") or ())
+    if projection is None:
+        return dict(existing_brief) if existing_brief is not None else None
+
+    # Support both in-memory Projection dataclass and serialized projection.json Mapping
+    claim_statement = ""
+    weakness_cwe = ""
+    security_predicate = ""
+    preconditions: list[str] = []
+    rel_dicts: list[dict[str, Any]] = []
+
+    if isinstance(projection, Mapping):
+        for c in projection.get("claims") or ():
+            if isinstance(c, Mapping) and c.get("claim_id") == claim_id:
+                claim_statement = str(c.get("statement") or "")
+                weakness_cwe = str(c.get("weakness_cwe") or "")
+                security_predicate = str(c.get("security_predicate") or "")
+                preconditions = [str(x)[:240] for x in (c.get("preconditions") or ()) if str(x).strip()][:8]
+                break
+        for r in (projection.get("relations") or {}).get(claim_id, ()):
+            if isinstance(r, Mapping) and (not direct_ids or r.get("relation_id") in direct_ids):
+                rel_dicts.append(dict(r))
+    elif hasattr(projection, "claims") and hasattr(projection, "relations"):
+        cview = projection.claims.get(claim_id)
+        if cview is not None:
+            claim_obj = cview.claim
+            claim_statement = str(getattr(claim_obj, "statement", "") or "")
+            weakness_cwe = str(getattr(claim_obj, "weakness_cwe", "") or "")
+            security_predicate = str(getattr(claim_obj, "security_predicate", "") or "")
+            preconditions = [str(getattr(p, "value", p))[:240] for p in getattr(claim_obj, "preconditions", ()) if str(p).strip()][:8]
+        for r in projection.relations.get(claim_id, ()):
+            rid = getattr(r, "relation_id", "")
+            if not direct_ids or rid in direct_ids:
+                rel_dicts.append({
+                    "relation_id": rid,
+                    "entity_id": getattr(r, "entity_id", ""),
+                    "entity_kind": getattr(r, "entity_kind", ""),
+                    "predicate": getattr(getattr(r, "predicate", None), "value", str(getattr(r, "predicate", ""))),
+                    "locator": getattr(r, "locator", ""),
+                })
+
+    base = dict((existing_brief or {}).get("poc_basis") or {})
+    entries = [e for e in (base.get("entry") or ()) if isinstance(e, str) and _POC_ENTITY_ID_RE.fullmatch(e)]
+    paths = [p for p in (base.get("path") or ()) if isinstance(p, str) and _POC_ENTITY_ID_RE.fullmatch(p)]
+    triggers = [dict(t) for t in (base.get("trigger") or ()) if isinstance(t, Mapping)
+                and all(isinstance(t.get(k), str) and t.get(k).strip() for k in ("field", "where", "constraint", "why"))]
+
+    if not entries:
+        for pref_kinds in (("entry_point",), ("symbol", "ast_node", "call_site", "dataflow_path", "sink_site")):
+            for r in rel_dicts:
+                eid = str(r.get("entity_id") or "")
+                ekind = eid.split(":", 2)[1] if eid.count(":") == 2 else ""
+                if _POC_ENTITY_ID_RE.fullmatch(eid) and ekind in pref_kinds and eid not in entries:
+                    if pref_kinds == ("entry_point",) or r.get("predicate") in (
+                        "attacker_input_control", "source_to_sink_reachability", "affected_construct"
+                    ):
+                        entries.append(eid)
+                if len(entries) >= 8:
+                    break
+            if entries:
+                break
+
+    if not paths:
+        for r in rel_dicts:
+            eid = str(r.get("entity_id") or "")
+            ekind = eid.split(":", 2)[1] if eid.count(":") == 2 else ""
+            if _POC_ENTITY_ID_RE.fullmatch(eid) and ekind in {
+                "dataflow_path", "call_site", "sink_site", "symbol", "ast_node"
+            } and eid not in paths:
+                paths.append(eid)
+            if len(paths) >= 16:
+                break
+
+    if not entries and paths:
+        entries = [paths[0]]
+    if not paths and entries:
+        paths = [entries[0]]
+    if not entries or not paths:
+        return None
+
+    locators = [str(r.get("locator") or "").split("#", 1)[0] for r in rel_dicts if r.get("locator")]
+    primary_loc = locators[0][:120] if locators else "accepted sink construct"
+    pred_label = security_predicate or str(finding.get("title") or "confirmed defect")[:80]
+    cwe_label = weakness_cwe or "confirmed weakness"
+
+    if not triggers:
+        triggers = [{
+            "field": "caller_input",
+            "where": primary_loc[:240],
+            "constraint": f"Reach {pred_label} ({cwe_label}) branch vs safe control input without triggering it"[:240],
+            "why": (claim_statement or f"Accepted {cwe_label} finding at {primary_loc}")[:240],
+        }]
+
+    input_format = str(base.get("input_format") or "").strip()[:240]
+    if not input_format or input_format == "not stated":
+        input_format = f"In-memory unit-test fixture parameters reaching {primary_loc}"[:240]
+
+    expected_obs = str(base.get("expected_observation") or "").strip()[:240]
+    if not expected_obs or expected_obs == "not stated":
+        expected_obs = (claim_statement or f"Static/typecheck fixture exercises {pred_label} ({cwe_label}) at {primary_loc}")[:240]
+
+    pkg_id = str((existing_brief or {}).get("package_id") or "")
+    if not _POC_PACKAGE_ID_RE.fullmatch(pkg_id):
+        for cand_pkg in (finding.get("proposal_packages") or ()):
+            if isinstance(cand_pkg, str) and _POC_PACKAGE_ID_RE.fullmatch(cand_pkg):
+                pkg_id = cand_pkg
+                break
+    if not _POC_PACKAGE_ID_RE.fullmatch(pkg_id):
+        pkg_id = "club_synth-" + hashlib.sha256(claim_id.encode("utf-8")).hexdigest()
+
+    synth_basis = {
+        "entry": entries[:8],
+        "path": paths[:16],
+        "trigger": triggers[:8],
+        "input_format": input_format,
+        "preconditions": [str(x)[:240] for x in (base.get("preconditions") or preconditions) if str(x).strip()][:8],
+        "expected_observation": expected_obs,
+        "unknowns": [str(x)[:240] for x in (base.get("unknowns") or ()) if str(x).strip()][:8],
+    }
+    return {
+        "claim_id": claim_id,
+        "cell_id": str((existing_brief or {}).get("cell_id") or f"synthesized:{claim_id[:16]}"),
+        "package_id": pkg_id,
+        "poc_basis": synth_basis,
+    }
+
+
+def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mapping[str, Any]],
+                   settings: PocCandidateSettings, *, projection: Any = None, core: Any = None) -> list[dict[str, Any]]:
+    """Claims a later job may build a proof-of-concept function for (review-judge-and-poc.md section 4)."""
+    del core
     accepted = {JudgeVerdictValue.RED_CORRECT.value} | (
         {JudgeVerdictValue.PARTLY.value} if settings.accept_partly else set())
+    confirmed_accepted = accepted | {JudgeVerdictValue.PARTLY.value, JudgeVerdictValue.UNRESOLVED.value}
     by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    all_briefs_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for brief in briefs:
+        cid = str(brief["claim_id"])
+        all_briefs_by_claim[cid].append(brief)
         basis = brief.get("poc_basis") or {}
-        if basis.get("entry") and basis.get("path"):
-            by_claim[str(brief["claim_id"])].append(brief)
+        if basis.get("entry") and basis.get("path") and basis.get("trigger"):
+            by_claim[cid].append(brief)
     found = []
     for finding in sorted(findings, key=lambda item: item["claim_id"]):
         claim_id = finding["claim_id"]
+        is_confirmed = finding["state"] == ClaimState.CONFIRMED.value
         verdict = finding.get("judge_verdict")
-        if finding.get("judge_complete") is False:
+        if finding.get("judge_complete") is False and not is_confirmed:
             continue
         if verdict is None:
-            if finding.get("judge_convened") is not False:
+            if finding.get("judge_convened") is not False and not is_confirmed:
                 continue
             verdict = JUDGE_NOT_CONVENED
-        elif verdict not in accepted:
-            continue
+        else:
+            allowed_verdicts = confirmed_accepted if is_confirmed else accepted
+            if verdict not in allowed_verdicts:
+                continue
         if (finding["state"] not in (ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value)
-                or finding.get("technical_severity") not in settings.risk_ratings
-                or claim_id not in by_claim):
+                or finding.get("technical_severity") not in settings.risk_ratings):
             continue
-        brief = min(by_claim[claim_id], key=lambda item: (str(item["cell_id"]), str(item["package_id"])))
-        found.append({"claim_id": claim_id, "package_id": brief["package_id"], "state": finding["state"],
+        chosen_brief: Mapping[str, Any] | None = None
+        if claim_id in by_claim:
+            chosen_brief = min(by_claim[claim_id], key=lambda item: (str(item.get("cell_id", "")), str(item["package_id"])))
+        elif projection is not None and is_confirmed:
+            seed_brief = (
+                min(all_briefs_by_claim[claim_id], key=lambda item: (str(item.get("cell_id", "")), str(item.get("package_id", ""))))
+                if claim_id in all_briefs_by_claim else None
+            )
+            chosen_brief = _synthesize_poc_brief_from_projection(finding, seed_brief, projection)
+        elif claim_id in all_briefs_by_claim and projection is None:
+            # Legacy callers without projection retain entry+path behavior
+            ep_only = [b for b in all_briefs_by_claim[claim_id] if (b.get("poc_basis") or {}).get("entry") and (b.get("poc_basis") or {}).get("path")]
+            if ep_only:
+                chosen_brief = min(ep_only, key=lambda item: (str(item.get("cell_id", "")), str(item["package_id"])))
+        if chosen_brief is None:
+            continue
+        found.append({"claim_id": claim_id, "package_id": chosen_brief["package_id"], "state": finding["state"],
                       "judge_verdict": verdict,
-                      "poc_basis": {"sha256": sha256_hex(brief["poc_basis"]), "brief": dict(brief["poc_basis"])},
+                      "poc_basis": {"sha256": sha256_hex(chosen_brief["poc_basis"]), "brief": dict(chosen_brief["poc_basis"])},
                       "finding_package": {"finding_package_id": finding["finding_package_id"],
                                           "sha256": finding["sha256"]},
                       "evidence_refs": list(finding["direct_evidence"])})

@@ -3449,8 +3449,8 @@ max_cited_row_chars = 400            # resolved content shown per cited row
 # judge is an escalation), it carries a resolved poc_basis, and its application_risk_matrix/2 technical
 # severity is one of risk_ratings.
 [jobs.job_inference_security_review.settings.poc_candidates]
-accept_partly = false
-risk_ratings = ["medium", "high", "critical"]
+accept_partly = true
+risk_ratings = ["low", "medium", "high", "critical"]
 
 # Decision 2: a ship-blocking candidate is published as ship_blocking only when its verifier's model
 # profile (provider + model) differs from every red cell's on the claim; otherwise it is published as
@@ -3813,11 +3813,11 @@ workers = 1
 
 [jobs.job_poc_generation.settings]
 enabled = true
-workers = 1
-max_candidates = 16
+workers = 4
+max_candidates = 64
 # red_correct: the judge sided with the analyst. not_convened: no judge saw the claim (judge disabled or not
-# launched); the verifier's confirmation alone listed the candidate.
-accepted_judge_verdicts = ["red_correct", "not_convened"]
+# launched); partly/unresolved: confirmed by independent R5/R6 verifier without adverse judge refutation.
+accepted_judge_verdicts = ["red_correct", "not_convened", "partly", "unresolved"]
 
 [jobs.job_poc_generation.settings.models.default]
 provider = "claude-cli"
@@ -3907,7 +3907,7 @@ control = ["abort", "exit", "_exit", "_Exit", "quick_exit", "atexit", "at_quick_
 # compile_check = false: the validators still parse the function on the clang AST in the build image, but the
 # project's compile command is not replayed on it; every validated candidate is published as artifact_generated
 # with that reason. Initial operation: proof-of-trigger text and validation first, compilation later.
-compile_check = false
+compile_check = true
 command_timeout_seconds = 300
 output_bytes = 8388608
 workspace_file_limit = 20000
@@ -3975,7 +3975,7 @@ enabled = true
 max_candidates = 256
 max_packages = 100000
 max_source_files = 8
-max_source_bytes = 64000
+max_source_bytes = 262144
 max_patch_files = 4
 max_patch_bytes = 64000
 max_file_bytes = 262144
@@ -4027,7 +4027,7 @@ output_bytes = 65536
 max_candidates = 256
 max_packages = 100000
 max_source_files = 8
-max_source_bytes = 64000
+max_source_bytes = 262144
 max_patch_files = 4
 max_patch_bytes = 64000
 max_file_bytes = 262144

@@ -154,12 +154,15 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                         text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
                                                       job_id=unit.job.config.job_id)
                     task = writer_task(finding, relations, reader)
+                    from .contracts import build_model_facing_writer_task, canonicalize_writer_answer_patch
+                    model_task, ev_alias_map = build_model_facing_writer_task(task)
                     if len(relations) > len(task["accepted_evidence"]) and "evidence_relation_bound_reached" not in gap_ids:
                         gap_ids.append("evidence_relation_bound_reached")
                     evidence_ids = {item["relation_id"] for item in task["accepted_evidence"]}
                     def _parse_writer_answer(value: Any) -> PlanAnswer:
                         from dataclasses import replace as _replace
                         from .contracts import LIST_FIELDS, texts as _texts
+                        value = canonicalize_writer_answer_patch(value, reader.files, ev_alias_map)
                         if (isinstance(value, Mapping) and isinstance(value.get("evidence_ids"), list)
                                 and len(value["evidence_ids"]) > configured.bounds.max_id_items):
                             raise ValueError("evidence_ids requires a bounded nonempty list")
@@ -177,7 +180,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                     answer, receipt = run_model(
                         infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
                         cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
-                        guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
+                        guidance_sha256=guidance_sha, task=model_task, retrieve=reader.retrieve,
                         bounds=configured.bounds, unit=unit,
                         validate=lambda value: _parse_writer_answer(value).document)
                     receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt, root=proposals_dir)

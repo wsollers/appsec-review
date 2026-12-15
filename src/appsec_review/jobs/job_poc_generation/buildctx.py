@@ -92,6 +92,30 @@ class BuildUnit:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkspaceSourceFile:
+    """One hash-verified source file in an accepted run-owned language-build workspace."""
+
+    build_unit_id: str
+    receipt_fingerprint: str
+    workspace: Path
+    workspace_manifest: Mapping[str, str]
+    manifest_sha256: str
+    path: str
+    sha256: str
+    language: str
+
+    def identity(self) -> dict[str, Any]:
+        return {
+            "build_unit_id": self.build_unit_id,
+            "receipt_fingerprint": self.receipt_fingerprint,
+            "workspace_manifest_sha256": self.manifest_sha256,
+            "image_id": "",
+            "command_sha256": "",
+            "source": self.path,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Located:
     """The outcome of looking for the build of one source file."""
 
@@ -292,6 +316,46 @@ class AcceptedBuilds:
             return Located(None, f"no captured compiler invocation with a recorded workspace working directory "
                            f"covers {wanted}", "no_compile_command")
         return Located(None, f"no accepted native build contains {wanted}", "no_native_build")
+
+    def locate_workspace_file(self, source_path: str) -> WorkspaceSourceFile | None:
+        """Locate any hash-verified source file in an accepted run-owned build workspace (Python, JS, Go, Java, etc.)."""
+        from appsec_review.jobs.job_poc_generation.static_compile_check import detect_poc_language
+        try:
+            accepted = self.accepted
+        except MissingBuild:
+            return None
+        wanted = PurePosixPath(source_path).as_posix()
+        if not wanted or wanted.startswith("/") or ".." in PurePosixPath(wanted).parts:
+            return None
+        receipts = sorted(
+            (item for item in accepted.get("receipts", ())
+             if isinstance(item, Mapping) and not uses_windows_container(item) and _has_build_products(item)),
+            key=lambda item: (item.get("family") == "native", str(item.get("build_unit_id", ""))),
+        )
+        for receipt in receipts:
+            wm_ref = receipt.get("workspace_manifest")
+            ws_rel = receipt.get("workspace")
+            if not isinstance(wm_ref, Mapping) or not isinstance(ws_rel, str) or not ws_rel:
+                continue
+            manifest_path = self._bound(wm_ref, "workspace manifest")
+            files = json.loads(manifest_path.read_text(encoding="utf-8")).get("files") or {}
+            if wanted not in files:
+                continue
+            workspace = _owned_path(self.run_root, ws_rel, "accepted build workspace")
+            if not workspace.is_dir():
+                continue
+            lang = detect_poc_language(wanted) or "other"
+            return WorkspaceSourceFile(
+                build_unit_id=str(receipt["build_unit_id"]),
+                receipt_fingerprint=str(receipt.get("fingerprint", "")),
+                workspace=workspace,
+                workspace_manifest=dict(files),
+                manifest_sha256=file_sha256(manifest_path),
+                path=wanted,
+                sha256=str(files[wanted]),
+                language=lang,
+            )
+        return None
 
     def _command(self, receipt: Mapping[str, Any], wanted: str, language: str) -> CompileCommand | None:
         rows = [row for row in self._compile_rows(receipt) if row.get("tool_kind") == "compiler"

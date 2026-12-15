@@ -13,8 +13,13 @@ supplied length (such as rejecting embedded NUL bytes across that length), and r
 caller framing assumptions in `residual_risks` and `scope_limitations`.
 
 If accepted run-owned source supports a local correction in the target language, propose a minimal
-dominating-guard or sink-hardening exact-edit patch using UTF-8 byte offsets, original text and
-original hashes while preserving surrounding functions and balanced syntax. Any numeric check cites
+dominating-guard or sink-hardening patch in `patch.files[*].edits[*]` by copying the exact verbatim
+contiguous baseline lines (without line-number prefixes) into `old` and the replacement lines into
+`new` while preserving surrounding functions and balanced syntax. Do NOT waste reasoning counting
+UTF-8 byte offsets or copying SHA-256 hashes: the application computes exact `start`/`end` UTF-8
+byte offsets and `before_sha256` deterministically from your unique verbatim `old` snippet. Cite the
+supplied `E1..En` labels in `evidence_ids`, and keep each list field concise (1-3 concrete,
+developer-actionable items). Any numeric check cites
 a graph fact, guard fact, range fact, CodeQL result, or sanitizer observation. A new file needs an
 explicit absence proof.
 If the correction requires architecture or unavailable context, return manual_design_required or

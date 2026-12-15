@@ -37,9 +37,16 @@ STATUS_TEXT = {
 }
 
 
+_EXT_BY_LANG = {
+    "c": ".c", "cxx": ".cpp", "cpp": ".cpp",
+    "python": ".py", "java": ".java", "javascript": ".js", "ruby": ".rb",
+    "go": ".go", "csharp": ".cs", "rust": ".rs", "php": ".php",
+}
+
+
 def source_file_name(answer: WriterAnswer, language: str) -> str:
     name = answer.test_name if NAME.fullmatch(answer.test_name) else "poc_refused"
-    return f"{name}{'.c' if language == 'c' else '.cpp'}"
+    return f"{name}{_EXT_BY_LANG.get(language, '.cpp')}"
 
 
 def describe(status: str, answer: WriterAnswer | None, reason: str) -> str:

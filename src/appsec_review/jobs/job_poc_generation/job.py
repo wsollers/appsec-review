@@ -57,19 +57,19 @@ from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, canonical_json
 
 from . import buildcheck, inputs as review_inputs
-from .brief import Brief, BriefTooLarge, build_brief
+from .brief import Brief, BriefTooLarge, build_brief, build_non_native_brief
 from .buildctx import AcceptedBuilds, BuildUnit, Headers, MissingBuild, declarations
 from .candidates import PocCandidate, parse_candidates
 from .package import describe, source_file_name, write_candidate
 from .policy import check_ast
 from .settings import PocGenerationSettings
-from .source import WriterAnswer, assemble, check_answer, decline_of, file_violations, normalize_includes
+from .source import WriterAnswer, assemble, assemble_for_language, check_answer, check_non_native_answer, decline_of, file_violations, normalize_includes
 from .static_compile_check import validate_static_poc_harness
 from .statuses import (
     ARTIFACT_GENERATED, COMPILE_FAILED, COMPILE_VERIFIED, GAP_CANDIDATE_BOUND,
     INSUFFICIENT_EVIDENCE, NOT_APPLICABLE, POLICY_DENIED, SOURCE_STATUSES, STATUSES,
 )
-from .writer import WorkspaceReader, load_guidance, run_writer
+from .writer import NonNativeWorkspaceReader, WorkspaceReader, load_guidance, run_writer
 
 JOB_ID = "job_poc_generation"
 PRODUCES = (
@@ -301,14 +301,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
             entry = planned[claim]
             brief_document = read_bound_json(run_root, entry["brief"])
             located = builds.locate(entry["sink"]["path"])
-            if located.unit is None:
-                return claim, {"outcome": "failed", "reason": located.reason, "result": None, "receipt": None}
-            headers = Headers(located.unit)
-            reader = WorkspaceReader(
-                located.unit.workspace, located.unit.workspace_manifest, headers.search_directories(),
-                lambda name: declarations(located.unit, headers, [name], source_bytes=65536,
-                                          max_files=settings.brief.max_source_files,
-                                          max_lines=settings.brief.declaration_lines))
+            if located.unit is not None:
+                headers = Headers(located.unit)
+                reader: Any = WorkspaceReader(
+                    located.unit.workspace, located.unit.workspace_manifest, headers.search_directories(),
+                    lambda name: declarations(located.unit, headers, [name], source_bytes=65536,
+                                              max_files=settings.brief.max_source_files,
+                                              max_lines=settings.brief.declaration_lines))
+            else:
+                ws_file = builds.locate_workspace_file(entry["sink"]["path"]) if hasattr(builds, "locate_workspace_file") else None
+                if ws_file is None:
+                    return claim, {"outcome": "failed", "reason": located.reason, "result": None, "receipt": None}
+                reader = NonNativeWorkspaceReader(ws_file.workspace, ws_file.workspace_manifest)
             brief = Brief(brief_document, {}, (), ())
             outcome = run_writer(brief, guidance=guidance, settings=settings, infer=infer_callable, reader=reader,
                                  schemas=schemas, claim_id=claim, package_id=str(entry.get("package_id") or ""))
@@ -504,16 +508,20 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
     record = item.get("package")
     package = (read_bound_json(run_root, {"path": record["path"], "sha256": record["sha256"]})
                if record else None)
+    if package is None and candidate.package_id.startswith("club_synth-"):
+        package = review_inputs.synthesize_minimal_package_for_claim(candidate, item["finding"], None, core_getter())
     if package is None:
         entry["terminal"] = _terminal(INSUFFICIENT_EVIDENCE, "the review package of the claim is not in the run")
         return entry
-    if isinstance(package.get("unit_context"), Mapping):
+    if record and isinstance(package.get("unit_context"), Mapping):
         # A hunt body references its unit context once (review-package/7); the view reads the merged document.
         package = merge_unit_context(package, load_unit_context(
             Path(run_root) / Path(record["path"]).parent.parent, package["unit_context"]))
     sink_diagnostics: list[str] = []
     sink = (review_inputs.sink_of(package, core=core_getter(), diagnostics=sink_diagnostics)
             if services.sink_resolver is review_inputs.sink_of else services.sink_resolver(package))
+    if sink is None and services.sink_resolver is review_inputs.sink_of:
+        sink = review_inputs.sink_from_evidence(candidate, None, core_getter(), diagnostics=sink_diagnostics)
     if sink is None:
         reason = (sink_diagnostics[0] if sink_diagnostics
                   else "the review package names no function that holds the sink")
@@ -523,15 +531,21 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
         return entry
     entry["sink"] = sink
     located = builds.locate(sink["path"])
-    if located.unit is None:
+    ws_file = (builds.locate_workspace_file(sink["path"])
+               if located.unit is None and hasattr(builds, "locate_workspace_file") else None)
+    if located.unit is None and ws_file is None:
         entry["terminal"] = _terminal(NOT_APPLICABLE, located.reason)
         return entry
-    entry["build"] = located.unit.identity()
+    entry["build"] = located.unit.identity() if located.unit is not None else ws_file.identity()
     view = (services.view_factory or build_view)(package, core_getter(), limits)
-    headers = Headers(located.unit)
     try:
-        brief = build_brief(candidate, finding=item["finding"], package=package, view=view, sink=sink,
-                            unit=located.unit, headers=headers, settings=settings, core=core_getter())
+        if located.unit is not None:
+            headers = Headers(located.unit)
+            brief = build_brief(candidate, finding=item["finding"], package=package, view=view, sink=sink,
+                                unit=located.unit, headers=headers, settings=settings, core=core_getter())
+        else:
+            brief = build_non_native_brief(candidate, finding=item["finding"], package=package, view=view, sink=sink,
+                                           ws_file=ws_file, settings=settings, core=core_getter())
     except BriefTooLarge as exc:
         entry["terminal"] = _terminal(INSUFFICIENT_EVIDENCE, str(exc))
         entry["brief_gaps"] = [str(exc)]
@@ -550,7 +564,7 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
     entry["expectation"] = {"sink_names": list(brief.sink_names), **dict(brief.expectation_inputs)}
     entry["synthesized_header"] = brief.synthesized_header
     entry["package_id"] = candidate.package_id
-    entry["package_sha256"] = record["sha256"]
+    entry["package_sha256"] = record["sha256"] if record else None
     return entry
 
 
@@ -560,7 +574,35 @@ def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, serv
     answer = WriterAnswer.from_result(write_entry["result"])
     located = builds.locate(plan_entry["sink"]["path"])
     if located.unit is None:
-        return {"terminal": _terminal(NOT_APPLICABLE, located.reason)}
+        ws_file = builds.locate_workspace_file(plan_entry["sink"]["path"]) if hasattr(builds, "locate_workspace_file") else None
+        if ws_file is None:
+            return {"terminal": _terminal(NOT_APPLICABLE, located.reason)}
+        lang = ws_file.language
+        text_nn = assemble_for_language(answer, settings, language=lang, claim_id=candidate.claim_id, package_id=candidate.package_id)
+        source_ref = _write_json(unit, f"sources/{candidate.claim_id}.json",
+                                 {"claim_id": candidate.claim_id, "language": lang,
+                                  "source_name": source_file_name(answer, lang), "text": text_nn})
+        viols_nn = [*check_non_native_answer(answer, settings, language=lang), *file_violations(text_nn, settings)]
+        base_nn = {"terminal": None, "answer": answer.record(), "source": source_ref, "violations": [], "ast": None,
+                   "policy_verdict": "not_evaluated", "source_sha256": hashlib.sha256(text_nn.encode()).hexdigest(),
+                   "build": ws_file.identity(), "non_native": True}
+        if viols_nn:
+            recs = [v.record() for v in viols_nn]
+            return {**base_nn, "terminal": _terminal(POLICY_DENIED, "validators refused the answer before parsing: "
+                                                     + "; ".join(v.rule for v in viols_nn[:6])),
+                    "violations": recs, "policy_verdict": "denied"}
+        sc_nn = validate_static_poc_harness(text_nn, language=lang, claim_id=candidate.claim_id,
+                                            target_symbols=plan_entry["expectation"]["sink_names"])
+        sc_rec = sc_nn.record()
+        SchemaSet(services.repo(unit) / SCHEMA_ROOT).validate("poc-compile-check", sc_rec)
+        base_nn["static_check"] = sc_rec
+        if not sc_nn.ok:
+            recs = [{"rule": it["rule"], "message": it["detail"][:240], "line": None, "function": None} for it in sc_nn.violations]
+            return {**base_nn, "terminal": _terminal(POLICY_DENIED, "bounded static checks refused the source: "
+                                                     + "; ".join(it["rule"] for it in recs[:6])),
+                    "violations": recs, "policy_verdict": "denied"}
+        return {**base_nn, "violations": [], "policy_verdict": "passed",
+                "terminal": _terminal(ARTIFACT_GENERATED, f"static {lang} AST/lexical harness checks passed; non-native target is never executed")}
     build = located.unit
     headers = Headers(build)
     answer = normalize_includes(answer, settings, headers)

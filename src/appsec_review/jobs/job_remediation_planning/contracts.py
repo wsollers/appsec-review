@@ -64,6 +64,199 @@ class PlanAnswer:
         return cls(body, patch)
 
 
+_ALLOWED_NEW_FILE_SUFFIXES = frozenset({
+    ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx",
+    ".py", ".java", ".js", ".ts", ".go", ".rs", ".cs", ".rb", ".php",
+})
+
+
+def build_model_facing_writer_task(task: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Compact model-facing task: relabels 64-hex evrel IDs to E1..En and adds line-numbered windows."""
+    ev_map: dict[str, str] = {}
+    compact_ev: list[dict[str, Any]] = []
+    cited_lines_by_path: dict[str, set[int]] = {}
+    import re as _re
+    for idx, rel in enumerate(task.get("accepted_evidence") or (), start=1):
+        alias = f"E{idx}"
+        rid = str(rel["relation_id"])
+        ev_map[alias] = rid
+        loc = str(rel.get("locator") or "")
+        path_part = loc.split(":", 1)[0] if ":" in loc else ""
+        m = _re.search(r":(\d+)(?:-(\d+))?", loc)
+        if path_part and m:
+            s_ln = int(m.group(1))
+            e_ln = int(m.group(2) or s_ln)
+            cited_lines_by_path.setdefault(path_part, set()).update(range(max(1, s_ln - 35), e_ln + 36))
+        compact_ev.append({
+            "id": alias,
+            "predicate": rel.get("predicate"),
+            "kind": rel.get("kind"),
+            "entity_kind": rel.get("entity_kind"),
+            "locator": loc.split("@", 1)[0],
+        })
+
+    compact_files: list[dict[str, Any]] = []
+    for f in task.get("source_files") or ():
+        fpath = str(f["path"])
+        ftext = str(f.get("text") or "")
+        flines = ftext.splitlines(keepends=True)
+        wanted_lines = cited_lines_by_path.get(fpath)
+        if not wanted_lines or len(flines) <= 450:
+            numbered = "".join(f"{i:4d}| {ln}" for i, ln in enumerate(flines, start=1))
+        else:
+            chunks: list[str] = []
+            prev = 0
+            for i in sorted(ln_no for ln_no in wanted_lines if 1 <= ln_no <= len(flines)):
+                if prev and i > prev + 1:
+                    chunks.append(" ...|\n")
+                chunks.append(f"{i:4d}| {flines[i - 1]}")
+                prev = i
+            numbered = "".join(chunks)
+        compact_files.append({
+            "path": fpath,
+            "total_lines": len(flines),
+            "numbered_lines": numbered,
+        })
+
+    model_task = {
+        "kind": task["kind"],
+        "finding": {"claim_id": task["finding"]["claim_id"][:22]},
+        "title": task["title"],
+        "accepted_evidence": compact_ev,
+        "source_files": compact_files,
+        "source_gaps": task.get("source_gaps", []),
+        "bounds": task["bounds"],
+        "answer_fields": task["answer_fields"],
+        "answer_shape": {
+            **task["answer_shape"],
+            "evidence_ids": ["<1..8 E1..En labels from accepted_evidence>"],
+            "patch": (
+                "For proposal_generated: {\"schema\": \"appsec-review/remediation-exact-patch/1\", \"files\": "
+                "[{\"path\": \"<admitted path>\", \"edits\": [{\"old\": \"<exact verbatim contiguous lines from "
+                "source_files (without line-number prefix)>\", \"new\": \"<replacement lines>\"}]}]} — DO NOT "
+                "manually count UTF-8 byte offsets; the application computes exact start/end bytes and before_sha256 "
+                "deterministically from your exact `old` substring! Use null for non-proposal outcomes."
+            ),
+        },
+        "regression_spec_fields": task["regression_spec_fields"],
+    }
+    return model_task, ev_map
+
+
+def canonicalize_writer_answer_patch(
+    raw_value: Any,
+    source_files: Mapping[str, Mapping[str, Any]],
+    ev_map: Mapping[str, str] | None = None,
+) -> Any:
+    """Expand E1..En labels and compute exact UTF-8 [start, end) byte offsets + before_sha256 from unique `old`."""
+    if not isinstance(raw_value, Mapping):
+        return raw_value
+    out = dict(raw_value)
+    if ev_map and isinstance(out.get("evidence_ids"), list):
+        mapped_ids: list[str] = []
+        for item in out["evidence_ids"]:
+            s = str(item).strip()
+            resolved = ev_map.get(s, s)
+            if resolved not in mapped_ids:
+                mapped_ids.append(resolved)
+        out["evidence_ids"] = mapped_ids
+
+    patch = out.get("patch")
+    if not isinstance(patch, Mapping) or not isinstance(patch.get("files"), list):
+        return out
+
+    canon_files: list[dict[str, Any]] = []
+    for frow in patch["files"]:
+        if not isinstance(frow, Mapping):
+            canon_files.append(frow)
+            continue
+        fcopy = dict(frow)
+        fpath = str(fcopy.get("path") or "")
+        src_entry = source_files.get(fpath)
+        is_new = bool(fcopy.get("absence_proof") is True and fpath not in source_files)
+        if is_new:
+            fcopy["before_sha256"] = None
+            fcopy["absence_proof"] = True
+            if isinstance(fcopy.get("edits"), list) and len(fcopy["edits"]) == 1 and isinstance(fcopy["edits"][0], Mapping):
+                ed0 = dict(fcopy["edits"][0])
+                ed0.setdefault("start", 0)
+                ed0.setdefault("end", 0)
+                ed0.setdefault("old", "")
+                fcopy["edits"] = [ed0]
+            canon_files.append(fcopy)
+            continue
+
+        if src_entry is not None:
+            fcopy["before_sha256"] = src_entry["sha256"]
+            fcopy["absence_proof"] = False
+            data = str(src_entry["text"]).encode("utf-8")
+            raw_edits = fcopy.get("edits")
+            if isinstance(raw_edits, list):
+                resolved_edits: list[dict[str, Any]] = []
+                cursor_hint = 0
+                for ed in raw_edits:
+                    if not isinstance(ed, Mapping) or not isinstance(ed.get("old"), str) or not isinstance(ed.get("new"), str):
+                        resolved_edits.append(ed)
+                        continue
+                    ecopy = {"old": ed["old"], "new": ed["new"]}
+                    old_b = ed["old"].encode("utf-8")
+                    st_raw, en_raw = ed.get("start"), ed.get("end")
+                    if (type(st_raw) is int and type(en_raw) is int and 0 <= st_raw <= en_raw <= len(data)
+                            and data[st_raw:en_raw] == old_b and old_b):
+                        ecopy["start"], ecopy["end"] = st_raw, en_raw
+                        cursor_hint = en_raw
+                    elif old_b:
+                        positions: list[int] = []
+                        pos = data.find(old_b)
+                        while pos != -1:
+                            positions.append(pos)
+                            pos = data.find(old_b, pos + 1)
+                        if len(positions) == 1:
+                            ecopy["start"] = positions[0]
+                            ecopy["end"] = positions[0] + len(old_b)
+                            cursor_hint = ecopy["end"]
+                        elif len(positions) > 1:
+                            anchor = st_raw if type(st_raw) is int and st_raw >= 0 else cursor_hint
+                            after = [p for p in positions if p >= cursor_hint]
+                            chosen = min(after or positions, key=lambda p: abs(p - anchor))
+                            ecopy["start"] = chosen
+                            ecopy["end"] = chosen + len(old_b)
+                            cursor_hint = ecopy["end"]
+                        else:
+                            # Strip accidental trailing whitespace differences per line if exact match missed
+                            norm_lines = [ln.rstrip(" \t") for ln in ed["old"].splitlines()]
+                            src_lines = str(src_entry["text"]).splitlines(keepends=True)
+                            matched_span: tuple[int, int, str] | None = None
+                            win = len(norm_lines)
+                            if win > 0:
+                                for i in range(len(src_lines) - win + 1):
+                                    cand_slice = src_lines[i:i + win]
+                                    if [ln.rstrip("\r\n").rstrip(" \t") for ln in cand_slice] == norm_lines:
+                                        exact_old = "".join(cand_slice)
+                                        if not ed["old"].endswith("\n") and exact_old.endswith("\n"):
+                                            exact_old = exact_old[:-1]
+                                        b_start = len("".join(src_lines[:i]).encode("utf-8"))
+                                        b_end = b_start + len(exact_old.encode("utf-8"))
+                                        matched_span = (b_start, b_end, exact_old)
+                                        break
+                            if matched_span is not None:
+                                ecopy["start"], ecopy["end"], ecopy["old"] = matched_span
+                                cursor_hint = matched_span[1]
+                            else:
+                                ecopy["start"] = st_raw if type(st_raw) is int else -1
+                                ecopy["end"] = en_raw if type(en_raw) is int else -1
+                    else:
+                        ecopy["start"] = st_raw if type(st_raw) is int else 0
+                        ecopy["end"] = en_raw if type(en_raw) is int else 0
+                    resolved_edits.append(ecopy)
+                if all(isinstance(x, Mapping) and type(x.get("start")) is int for x in resolved_edits):
+                    resolved_edits.sort(key=lambda x: int(x["start"]))
+                fcopy["edits"] = resolved_edits
+        canon_files.append(fcopy)
+    out["patch"] = {"schema": patch.get("schema", "appsec-review/remediation-exact-patch/1"), "files": canon_files}
+    return out
+
+
 def verify_patch_scope(patch: ExactPatch, source_files: Mapping[str, Mapping[str, Any]], builds: Any,
                        bounds: RemediationBounds) -> None:
     for row in patch.document["files"]:
@@ -74,15 +267,17 @@ def verify_patch_scope(patch: ExactPatch, source_files: Mapping[str, Mapping[str
             source = source_files[name]
         else:
             parents = {PurePosixPath(key).parent: value for key, value in source_files.items()}
-            if PurePosixPath(name).parent not in parents or PurePosixPath(name).suffix not in {
-                    ".h", ".hpp", ".c", ".cc", ".cpp", ".cxx"}:
+            if PurePosixPath(name).parent not in parents or PurePosixPath(name).suffix not in _ALLOWED_NEW_FILE_SUFFIXES:
                 raise PatchError("new file is outside the evidence-related source directory")
             source = parents[PurePosixPath(name).parent]
         located = builds.locate(source["path"])
-        if located.unit is None or located.unit.identity() != source["build"]:
+        ws_unit: Any = located.unit
+        if ws_unit is None and hasattr(builds, "locate_workspace_file"):
+            ws_unit = builds.locate_workspace_file(source["path"])
+        if ws_unit is None or ws_unit.identity() != source["build"]:
             raise IntegrityError("proposal source build identity changed")
         patched_bytes(ExactPatch({"schema": patch.document["schema"], "files": [row]}),
-                      located.unit.workspace, located.unit.workspace_manifest, bounds)
+                      ws_unit.workspace, ws_unit.workspace_manifest, bounds)
 
 
 def verify_plan(run_root: Path, reference: Mapping[str, Any], *, review_handoff: Mapping[str, Any],

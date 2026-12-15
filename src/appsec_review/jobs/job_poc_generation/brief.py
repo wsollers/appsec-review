@@ -302,4 +302,73 @@ def limits(settings: PocGenerationSettings) -> dict[str, Any]:
                               if settings.policy.project_calls == "sink_and_path" else "any project function")}
 
 
-__all__ = ["ANSWER_SCHEMA", "BRIEF_SCHEMA", "Brief", "build_brief", "limits", "rows_by_label"]
+def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package: Mapping[str, Any],
+                           view: Any, sink: Mapping[str, Any] | None, ws_file: Any,
+                           settings: PocGenerationSettings, core: Any = None) -> Brief:
+    """Assemble a language-aware PoC brief for Python, Java, JS, Go, Rust, C#, Ruby, or PHP."""
+    from .buildctx import workspace_bytes
+    gaps: list[str] = []
+    labels = rows_by_label(view.document) if view is not None else {}
+    identities = {row["ref"]: row for row in labels.values() if isinstance(row.get("ref"), str)}
+    basis = candidate.poc_basis
+    resolved: dict[str, Any] = {}
+    core_path_calls: dict[str, list[str]] = {}
+    symbol_cache: dict[str, str | None] = {}
+    for identity in (*basis.entry, *basis.path):
+        row = identities.get(identity)
+        if row is None and core is not None and hasattr(core, "find"):
+            found_item, _ = find_identity(core, identity)
+            if found_item is not None:
+                core_row, extra_calls = _core_row_and_calls(identity, found_item, core=core, symbol_cache=symbol_cache)
+                resolved[identity] = core_row
+                core_path_calls[identity] = extra_calls
+                continue
+        if row is not None:
+            resolved[identity] = {k: v for k, v in row.items()
+                                  if k in {"label", "ref", "summary", "text", "path", "lines", "role", "tag"}}
+    path_calls = {call for calls in core_path_calls.values() for call in calls}
+    sink_names = (str(sink["name"]),) if sink else ()
+    decl_rows: list[dict[str, Any]] = []
+    data = workspace_bytes(ws_file.workspace, ws_file.workspace_manifest, ws_file.path, byte_limit=65536)
+    if data is not None:
+        lines = data.decode("utf-8", "replace").splitlines()
+        sink_line = int((sink or {}).get("line") or 1)
+        start = max(1, sink_line - 30)
+        end = min(len(lines), sink_line + 50)
+        decl_rows.append({
+            "path": ws_file.path,
+            "lines": f"{start}-{end}",
+            "text": [f"{ln}| {lines[ln - 1][:200]}" for ln in range(start, end + 1)],
+        })
+    lang = str(ws_file.language)
+    document: dict[str, Any] = {
+        "schema": BRIEF_SCHEMA,
+        "answer_schema": ANSWER_SCHEMA,
+        "claim": {"label": finding.get("label"), "state": candidate.state, "judge_verdict": candidate.judge_verdict,
+                  "title": finding.get("title"), "lane": finding.get("lane"),
+                  "missing_predicates": list(finding.get("missing_predicates", ()))},
+        "poc_basis": basis.record(),
+        "poc_basis_labels": resolved,
+        "sink": dict(sink) if sink else None,
+        "declarations": decl_rows,
+        "build_facts": {"language": lang, "source": ws_file.path, "compiler": f"{lang}-static-ast"},
+        "package_view": view.document if view is not None else None,
+        "limits": {
+            **limits(settings),
+            "target_language": lang,
+            "language_instructions": (
+                f"Write BOTH unit-test fixtures in {lang} (`def poc_<case>():` and `def poc_<control>():` for python) "
+                f"with at least one `assert` statement contrasting the vulnerable behavior vs the negative control, "
+                f"referencing `{sink_names[0].rsplit('.', 1)[-1] if sink_names else ''}`, and listing module imports "
+                f"(such as `{ws_file.path.removesuffix('.py').replace('/', '.')}`) in `test_function.includes`. "
+                f"Zero subprocess, socket, network, or destructive filesystem calls."
+            ),
+        },
+        "gaps": gaps,
+    }
+    check_brief_size(document, settings.brief.max_brief_bytes)
+    return Brief(document, {"triggers": [dict(r) for r in basis.trigger], "path_calls": sorted(path_calls)},
+                 sink_names, tuple(gaps))
+
+
+__all__ = ["ANSWER_SCHEMA", "BRIEF_SCHEMA", "Brief", "build_brief", "build_non_native_brief", "limits", "rows_by_label"]
