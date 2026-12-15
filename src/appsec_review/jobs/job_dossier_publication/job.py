@@ -47,6 +47,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .inputs import bound_json, exact_patch, finding_binding, load_inputs, verify_snapshot
 from .settings import DossierPublicationSettings
 
@@ -182,8 +183,11 @@ def _excerpts(core: Any, relations: list[Mapping[str, Any]], finding: Mapping[st
 
 
 def build_job(*, repository_root: Path | None = None, review_loader: Callable[..., Any] | None = None,
-              core_factory: Callable[..., Any] | None = None, renderer: Callable[..., Any] | None = None) -> Job:
+              core_factory: Callable[..., Any] | None = None, renderer: Callable[..., Any] | None = None,
+              max_workers: int = 4) -> Job:
     """Factories are pure; Docker/retrieval run only inside commissioned execution units."""
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
     review_loader = review_loader or _accepted_review
     core_factory = core_factory or _core
     renderer = renderer or render_dossier
@@ -259,7 +263,8 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         core = core_factory(root, document["source_manifest"]) if selected else None
         limits = DossierLimits(settings.max_text_chars, settings.max_code_lines, settings.max_code_chars,
                                settings.max_evidence_rows, settings.max_source_excerpts)
-        items = []
+        repo_root = repo(unit)
+        prepared_dossiers: list[tuple[str, str, str, Mapping[str, Any], int]] = []
         for kind, key in selected:
             finding = findings[key]
             relations = document["projection"]["relations"].get(finding["claim_id"], [])
@@ -303,25 +308,52 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                             "attack_chain_manifest": document["attack_chain_manifest"]})
             # Compact path segments keep full finding identities out of Windows directory names.
             name = hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()[:16]
-            unit.job.events.write("DOSSIER_RENDER_STARTED", dossier_id=model["dossier_id"], kind=kind,
-                                  finding_package_id=key, pdf_requested=settings.render_pdf)
+            prepared_dossiers.append((kind, key, name, model, len(sources)))
+
+        def _render_entry(
+            entry: tuple[str, str, str, Mapping[str, Any], int],
+        ) -> tuple[Mapping[str, Any] | None, BaseException | None, int]:
+            item_kind, item_key, item_name, item_model, _src_count = entry
+            unit.job.events.write("DOSSIER_RENDER_STARTED", dossier_id=item_model["dossier_id"], kind=item_kind,
+                                  finding_package_id=item_key, pdf_requested=settings.render_pdf)
             render_started = time.monotonic()
             try:
-                item = renderer(root, dossier_dir / "items" / name, model, settings=settings,
-                                repository_root=repo(unit))
+                rendered_item = renderer(
+                    root,
+                    dossier_dir / "items" / item_name,
+                    item_model,
+                    settings=settings,
+                    repository_root=repo_root,
+                )
             except (OSError, RuntimeError, ValueError) as exc:
+                return None, exc, max(0, round((time.monotonic() - render_started) * 1000))
+            return rendered_item, None, max(0, round((time.monotonic() - render_started) * 1000))
+
+        items = []
+        if len(prepared_dossiers) <= 1 or max_workers == 1:
+            outcomes = (_render_entry(entry) for entry in prepared_dossiers)
+        else:
+            worker_count = min(max_workers, len(prepared_dossiers))
+            with PublicationThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="dossier-render") as pool:
+                futures = [pool.submit(_render_entry, entry) for entry in prepared_dossiers]
+                outcomes = [future.result() for future in futures]
+        for (kind, key, _name, model, source_count), (item, error, duration_ms) in zip(
+            prepared_dossiers, outcomes, strict=True
+        ):
+            if error is not None:
                 unit.job.events.write("DOSSIER_RENDER_FAILED", dossier_id=model["dossier_id"], kind=kind,
-                                      finding_package_id=key, error_type=type(exc).__name__,
-                                      duration_ms=max(0, round((time.monotonic() - render_started) * 1000)))
-                raise
+                                      finding_package_id=key, error_type=type(error).__name__,
+                                      duration_ms=duration_ms)
+                raise error
+            assert item is not None
             items.append(item)
-            sizes = {key + "_bytes": 0 if reference is None else resolve_bound(root, reference).stat().st_size
-                     for key, reference in item["files"].items()}
+            sizes = {file_key + "_bytes": 0 if reference is None else resolve_bound(root, reference).stat().st_size
+                     for file_key, reference in item["files"].items()}
             unit.job.events.write(
                 "DOSSIER_RENDER_COMPLETED", dossier_id=model["dossier_id"], kind=kind,
                 finding_package_id=key, status=item["status"], render_failed=item["status"] == "render_failed",
-                duration_ms=max(0, round((time.monotonic() - render_started) * 1000)),
-                source_excerpts=len(sources), gap_count=len(item["gap_ids"]), **sizes,
+                duration_ms=duration_ms,
+                source_excerpts=source_count, gap_count=len(item["gap_ids"]), **sizes,
                 receipt_sha256=item["files"]["receipt"]["sha256"], image_id=settings.image_id)
         omitted = [{"kind": kind, "finding": {name: findings[key][name] for name in (
             "claim_id", "finding_package_id", "sha256")}, "reason": "max_dossiers"} for kind, key in capped]

@@ -54,7 +54,7 @@ def test_topology_propagates_symbols_to_downstream_inventory_and_review() -> Non
     assert dependencies is not None
     assert dependencies[JOB_ID] == ("job_artifact_indexing",)
     assert JOB_ID in upstream_closure("job_review_data_indexing", dependencies, registered)
-    assert JOB_ID in upstream_closure("job_codeql_analysis", dependencies, registered)
+    assert JOB_ID not in upstream_closure("job_codeql_analysis", dependencies, registered)
     without_symbols = wave1_dependencies(registered - {JOB_ID})
     assert without_symbols is not None
     assert JOB_ID not in without_symbols

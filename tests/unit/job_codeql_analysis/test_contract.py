@@ -96,7 +96,8 @@ def test_contract_and_dataset_declarations() -> None:
     upstream_jobs = {a.job for a in CONSUMES}
     assert "job_target_catalog" in upstream_jobs
     assert "job_language_build" in upstream_jobs
-    assert "job_change_context_analysis" in upstream_jobs
+    assert "job_evidence_collection" in upstream_jobs
+    assert "job_change_context_analysis" not in upstream_jobs
 
     names = [a.name for a in PRODUCES]
     assert names == [

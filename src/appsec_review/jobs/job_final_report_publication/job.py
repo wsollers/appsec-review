@@ -52,6 +52,7 @@ from appsec_review.runtime.artifacts import Artifact
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .contracts import FINAL_REPORT_SCHEMA_SHA256
 from .pdf import (
@@ -130,9 +131,15 @@ def pdf_record(receipt: Mapping[str, Any], files: Mapping[str, Any]) -> dict[str
 
 
 def build_job(*, repository_root: Path | None = None,
-              executor_factory: ExecutorFactory = ContainerExecutor) -> Job:
+              executor_factory: ExecutorFactory = ContainerExecutor,
+              max_workers: int | None = None) -> Job:
     """``repository_root`` is injectable for acceptance tests whose configuration lives elsewhere;
     ``executor_factory`` lets unit tests stand in for the container runtime of the PDF renderer."""
+    if max_workers is not None and (isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1):
+        raise ValueError("max_workers must be a positive integer")
+    effective_pdf_workers = (
+        max_workers if max_workers is not None else (4 if executor_factory is ContainerExecutor else 1)
+    )
 
     def _root(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root).resolve()
@@ -282,17 +289,19 @@ def build_job(*, repository_root: Path | None = None,
         gate = read_bound_json(run_root, loaded["gate_document"])
         report = read_bound_json(run_root, assembled["artifact"])
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
-        result = render_executive_pdf(run_root, pub_dir, report, dossiers, report_ref=assembled["artifact"],
-                                      settings=settings, repository_root=repo_root, executor_factory=executor_factory)
-        _check(schemas, PDF_RECEIPT, read_bound_json(run_root, result["files"]["receipt"]))
-        unit.job.events.write("FINAL_REPORT_PDF_RENDERED", status=result["status"], findings=len(report["findings"]),
-                              dossiers_certified=len(dossiers), dossiers_read=sum(1 for row in dossiers if row.document),
-                              gap_count=len(result["gaps"]), render_pdf=settings.render_pdf,
-                              duration_ms=max(0, round((time.monotonic() - started) * 1000)))
-        candidate_pdfs: dict[str, dict[str, Any]] = {}
-        for cid in CANDIDATE_IDS:
-            cand_tex = render_executive_candidate_latex_bytes(cid, report, dossiers, tpl_dir)
-            cand_res = render_executive_pdf(
+        cand_tex_by_id = {
+            cid: render_executive_candidate_latex_bytes(cid, report, dossiers, tpl_dir)
+            for cid in CANDIDATE_IDS
+        }
+
+        def _render_primary() -> dict[str, Any]:
+            return render_executive_pdf(
+                run_root, pub_dir, report, dossiers, report_ref=assembled["artifact"],
+                settings=settings, repository_root=repo_root, executor_factory=executor_factory,
+            )
+
+        def _render_candidate(cid: str) -> dict[str, Any]:
+            return render_executive_pdf(
                 run_root,
                 pub_dir,
                 report,
@@ -304,12 +313,38 @@ def build_job(*, repository_root: Path | None = None,
                 stem=f"executive-report-candidate-{cid}",
                 receipt_name=f"receipt-candidate-{cid}.json",
                 artifact_prefix=f"candidate-{cid}-",
-                latex_bytes=cand_tex,
+                latex_bytes=cand_tex_by_id[cid],
                 template_identity_fn=dossier_template_identity,
                 gap_prefix=f"executive_candidate_{cid}_pdf",
             )
-            _check(schemas, PDF_RECEIPT, read_bound_json(run_root, cand_res["files"]["receipt"]))
-            candidate_pdfs[cid] = cand_res
+
+        candidate_pdfs: dict[str, dict[str, Any]] = {}
+        if effective_pdf_workers <= 1 or not settings.render_pdf or not CANDIDATE_IDS:
+            result = _render_primary()
+            _check(schemas, PDF_RECEIPT, read_bound_json(run_root, result["files"]["receipt"]))
+            unit.job.events.write("FINAL_REPORT_PDF_RENDERED", status=result["status"], findings=len(report["findings"]),
+                                  dossiers_certified=len(dossiers), dossiers_read=sum(1 for row in dossiers if row.document),
+                                  gap_count=len(result["gaps"]), render_pdf=settings.render_pdf,
+                                  duration_ms=max(0, round((time.monotonic() - started) * 1000)))
+            for cid in CANDIDATE_IDS:
+                cand_res = _render_candidate(cid)
+                _check(schemas, PDF_RECEIPT, read_bound_json(run_root, cand_res["files"]["receipt"]))
+                candidate_pdfs[cid] = cand_res
+        else:
+            worker_count = min(effective_pdf_workers, 1 + len(CANDIDATE_IDS))
+            with PublicationThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="final-report-pdf") as pool:
+                primary_future = pool.submit(_render_primary)
+                cand_futures = [(cid, pool.submit(_render_candidate, cid)) for cid in CANDIDATE_IDS]
+                result = primary_future.result()
+                rendered_candidates = [(cid, fut.result()) for cid, fut in cand_futures]
+            _check(schemas, PDF_RECEIPT, read_bound_json(run_root, result["files"]["receipt"]))
+            unit.job.events.write("FINAL_REPORT_PDF_RENDERED", status=result["status"], findings=len(report["findings"]),
+                                  dossiers_certified=len(dossiers), dossiers_read=sum(1 for row in dossiers if row.document),
+                                  gap_count=len(result["gaps"]), render_pdf=settings.render_pdf,
+                                  duration_ms=max(0, round((time.monotonic() - started) * 1000)))
+            for cid, cand_res in rendered_candidates:
+                _check(schemas, PDF_RECEIPT, read_bound_json(run_root, cand_res["files"]["receipt"]))
+                candidate_pdfs[cid] = cand_res
         pdf_gaps = [
             producer_gap(GapCode.PRODUCER_REPORTED_GAP, gap, scope_id="executive_pdf")
             for gap in result["gaps"]

@@ -131,6 +131,46 @@ def _write(unit: UnitContext, path: Path, payload: bytes) -> SizedArtifactRef:
     return reference
 
 
+def _stage_unit_json(unit: UnitContext, name: str, document: Mapping[str, Any]) -> dict[str, str]:
+    from uuid import uuid4
+
+    settings = _settings(unit)
+    root = unit.job.run_root.resolve()
+    target = (unit.unit_root / name).absolute()
+    relative = Path(os.path.normpath(target)).relative_to(root).as_posix()
+    payload = canonical_bytes(document)
+    reference = SizedArtifactRef(relative, hashlib.sha256(payload).hexdigest(), len(payload))
+    reader = BoundedInputReader(root, settings, phase=ExportPhase.LOAD)
+    try:
+        reader.path(relative)
+    except ExportError as exc:
+        if exc.reason != Reason.INPUT_MISSING:
+            raise
+    else:
+        if read_output(root, reference, settings, max_bytes=len(payload)) != payload:
+            raise ExportError("immutable output conflicts with existing bytes", reason=Reason.IDENTITY_CONFLICT,
+                              phase=ExportPhase.LOAD)
+        target.chmod(0o600)
+        return reference.reference.to_json()
+    target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    reader.path(target.parent.relative_to(root).as_posix())
+    target.parent.chmod(0o700)
+    tmp_path = target.parent / f".tmp-{uuid4().hex}.json"
+    descriptor = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        tmp_path.chmod(0o600)
+        os.replace(tmp_path, target)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+    read_output(root, reference, settings, max_bytes=len(payload))
+    return reference.reference.to_json()
+
+
 def build_job(*, repository_root: Path | None = None) -> Job:
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root)
@@ -191,9 +231,17 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         )
         verified_out = unit.job.output_dir(OPENVEX_VERIFIED_INPUTS) / VERIFIED_INPUTS_NAME
         reference = _write(unit, verified_out, canonical_bytes(verified.to_json()))
-        dependency_result, _ = dependencies.dependency_projection(
+        dependency_result, dependency_payload = dependencies.dependency_projection(
             unit.job.run_root, verified, _settings(unit), repo(unit), _release(unit),
             already_reproved=True)
+        staged_dependency = _stage_unit_json(
+            unit,
+            "dependency-projection.json",
+            {
+                "result": dependency_result,
+                "document_utf8": None if dependency_payload is None else dependency_payload.decode("utf-8"),
+            },
+        )
         unit.job.events.write("OPENVEX_INPUTS_VERIFIED", invocation_id=unit.job.attempt_id,
                               package_count=len(verified.findings), binding_count=len(verified.input_inventory),
                               input_bytes=verified.total_input_bytes,
@@ -201,6 +249,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
                               gate_handoff_sha256=verified.provenance.gate_handoff.sha256)
         return {"artifact": reference.reference.to_json(),
                 "dependency_source": None if dependency_result is None else dependency_result["source"],
+                "dependency_projection": staged_dependency,
                 "schema_artifacts": [ref.to_json() for ref in verified.input_inventory
                                      if "/steps/load/tasks/verify_inputs/schemas/" in ref.path],
                 "gaps": [], "terminal_status": "SUCCEEDED"}
@@ -208,7 +257,6 @@ def build_job(*, repository_root: Path | None = None) -> Job:
     def assemble(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
         verified = loaded(unit)
-        reprove(unit, verified)
         output_prefix = unit.job.output_dir(OPENVEX_DOCUMENTS).relative_to(unit.job.run_root).as_posix()
         bundle = assemble_export(verified, settings, _release(unit), output_prefix=output_prefix)
         with operation_span(unit.job.events, "openvex.validate", unit_id=unit.unit_id):
@@ -264,9 +312,22 @@ def build_job(*, repository_root: Path | None = None) -> Job:
 
     def dependency_files(unit: UnitContext, verified: VerifiedInputs, *, create: bool) -> dict[str, Any] | None:
         settings = _settings(unit)
-        result, payload = dependencies.dependency_projection(
-            unit.job.run_root, verified, settings, repo(unit), _release(unit),
-            already_reproved=True)
+        load_output = unit.output("load.verify_inputs")
+        if create and isinstance(load_output.get("dependency_projection"), Mapping):
+            proj_ref = ArtifactRef.from_mapping(load_output["dependency_projection"])
+            max_cached = settings.max_document_bytes + MAX_RESULT_BYTES
+            staged = parse_json_bytes(
+                read_output(unit.job.run_root, proj_ref, settings, max_bytes=max_cached),
+                max_bytes=max_cached,
+            )
+            raw_res = staged.get("result")
+            result = None if raw_res is None else dict(raw_res)
+            raw_doc = staged.get("document_utf8")
+            payload = None if raw_doc is None else str(raw_doc).encode("utf-8")
+        else:
+            result, payload = dependencies.dependency_projection(
+                unit.job.run_root, verified, settings, repo(unit), _release(unit),
+                already_reproved=True)
         source = None if result is None else result["source"]
         if source != unit.output("load.verify_inputs").get("dependency_source"):
             raise ExportError("admitted dependency input changed", reason=Reason.INPUT_STALE, phase=ExportPhase.ACCEPT)

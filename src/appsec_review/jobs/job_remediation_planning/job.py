@@ -335,7 +335,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         UnitExecutor(units).execute,
         produces=PRODUCES,
         consumes=CONSUMES,
-        schedule_after=("job_inference_security_review", "job_poc_generation"),
+        schedule_after=("job_inference_security_review",),
         dispatch=DispatchClass.REVIEW_GRAPH,
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate,),
