@@ -106,6 +106,7 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import current as current_shared_owner, publish_named
 
 from .schemas import SchemaSet
+from .teams import has_binary_or_dissection_evidence
 
 if TYPE_CHECKING:
     from appsec_review.jobs.job_poc_generation.candidates import PocCandidate
@@ -1232,7 +1233,7 @@ def verify_independent_club_propositions(
     )
     verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
     verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
-    binary_present = bool(board_doc.get("binary_evidence_present", False))
+    binary_present = bool(board_doc.get("binary_evidence_present", False)) or has_binary_or_dissection_evidence(blind_raw_core)
     warrants_enabled = bool(getattr(getattr(settings, "warrant_policy", None), "enabled", False))
 
     pinned_bundles: set[str] = set()

@@ -56,6 +56,8 @@ from appsec_review.retrieval.model import EntityKind
 from appsec_review.retrieval.observations import SEVERITY_ORDER
 
 BINARY_INDEX = "binary"
+BUILD_SECURITY_INDEX = "build_security"
+PEELF_ENTITY_PREFIXES = (f"asr:{EntityKind.BINARY_FUNCTION.value}:",)
 BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
     EntityKind.BINARY_FUNCTION, EntityKind.BINARY_CALL_SITE, EntityKind.BINARY_IMPORT, EntityKind.BINARY_STRING))
 from appsec_review.review.budget import JobBudget
@@ -166,6 +168,127 @@ MIN_MARKER_CHARACTERS = 16
 MAX_RESULT_BYTES: int | None = None
 
 
+def _has_configured_binary_index(indexes: Any) -> bool:
+    if not isinstance(indexes, (Mapping, set, frozenset, list, tuple)) or BINARY_INDEX not in indexes:
+        return False
+    if isinstance(indexes, Mapping):
+        shards = indexes.get(BINARY_INDEX)
+        if (
+            isinstance(shards, (tuple, list))
+            and shards
+            and all(
+                isinstance(s, Mapping)
+                and isinstance(s.get("producer"), Mapping)
+                and s["producer"].get("coverage_only") is True
+                and not s["producer"].get("binary_id")
+                for s in shards
+            )
+        ):
+            return False
+    return True
+
+
+def has_peelf_dissection_evidence(core: Any) -> bool:
+    """Return True iff ``core`` exposes ``build_security`` with at least one ``binary_function`` entity."""
+    indexes = getattr(core, "indexes", None)
+    if (
+        core is None
+        or not isinstance(indexes, (Mapping, set, frozenset, list, tuple))
+        or BUILD_SECURITY_INDEX not in indexes
+        or not hasattr(core, "find")
+    ):
+        return False
+    with retrieval_caller(
+        job_id="job_inference_security_review",
+        caller_kind="admission_population",
+        if_unset=True,
+    ):
+        try:
+            response = core.find(
+                kind=EntityKind.BINARY_FUNCTION.value,
+                indexes=(BUILD_SECURITY_INDEX,),
+                limit=1,
+            )
+        except RetrievalIntegrityError as exc:
+            raise IntegrityError("accepted shard failed verification during dissection lookup") from exc
+        except TypeError:
+            try:
+                response = core.find(kind=EntityKind.BINARY_FUNCTION.value, limit=1)
+            except RetrievalIntegrityError as exc:
+                raise IntegrityError("accepted shard failed verification during dissection lookup") from exc
+            except Exception:
+                return False
+            results = response.get("results") if isinstance(response, Mapping) else ()
+            return any(
+                isinstance(item, Mapping)
+                and item.get("index") in (None, BUILD_SECURITY_INDEX)
+                and item.get("kind") in (None, EntityKind.BINARY_FUNCTION.value)
+                for item in (results or ())
+            )
+        except Exception:
+            return False
+    results = response.get("results") if isinstance(response, Mapping) else ()
+    return bool(results)
+
+
+def has_binary_or_dissection_evidence(core: Any) -> bool:
+    """Return True when ``core`` holds third-party ``binary`` shards or ``peelf_dissection`` ``binary_function`` rows."""
+    if core is None:
+        return False
+    if _has_configured_binary_index(getattr(core, "indexes", None)):
+        return True
+    return has_peelf_dissection_evidence(core)
+
+
+def _ctx_has_peelf_dissection(ctx: Any) -> bool:
+    cached = getattr(ctx, "_peelf_dissection_present", None)
+    if isinstance(cached, bool):
+        return cached
+    lock = getattr(ctx, "_lock", None)
+    if lock is not None:
+        with lock:
+            cached = getattr(ctx, "_peelf_dissection_present", None)
+            if isinstance(cached, bool):
+                return cached
+    present = has_peelf_dissection_evidence(getattr(ctx, "core", None))
+    if lock is not None:
+        with lock:
+            try:
+                ctx._peelf_dissection_present = present
+            except AttributeError:
+                pass
+    else:
+        try:
+            ctx._peelf_dissection_present = present
+        except AttributeError:
+            pass
+    return present
+
+
+def _ctx_has_binary_or_dissection(ctx: Any) -> bool:
+    cached = getattr(ctx, "_binary_or_dissection_present", None)
+    if isinstance(cached, bool):
+        return cached
+    core = getattr(ctx, "core", None)
+    present = (
+        _has_configured_binary_index(getattr(core, "indexes", None))
+        or _ctx_has_peelf_dissection(ctx)
+    )
+    lock = getattr(ctx, "_lock", None)
+    if lock is not None:
+        with lock:
+            try:
+                ctx._binary_or_dissection_present = present
+            except AttributeError:
+                pass
+    else:
+        try:
+            ctx._binary_or_dissection_present = present
+        except AttributeError:
+            pass
+    return present
+
+
 # ------------------------------------------------------------------------------------------------
 # Context and package records
 
@@ -250,6 +373,8 @@ class ReviewContext:
     _names: dict[str, str | None] = field(default_factory=dict)
     _locations: dict[str, Mapping[str, Any] | None] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _peelf_dissection_present: bool | None = None
+    _binary_or_dissection_present: bool | None = None
 
     def profile(self, role: Role) -> ModelProfileSettings:
         return self.settings.profile_for(role)
@@ -313,7 +438,14 @@ class ReviewContext:
                    "max_turns": capability.max_turns, "page_size": capability.page_size}
         if population is None:
             population = ReviewContext._population(self, capability.indexes)
-        binary = BINARY_INDEX in capability.indexes and population["binary"]["known_row_count"] > 0
+        binary = (
+            (BINARY_INDEX in capability.indexes and population.get("binary", {}).get("known_row_count", 0) > 0)
+            or (
+                BUILD_SECURITY_INDEX in capability.indexes
+                and _ctx_has_peelf_dissection(self)
+                and _ctx_has_binary_or_dissection(self)
+            )
+        )
         query_sources = review_query_sources(capability.tools, population)
         receipt["query_sources"] = list(query_sources)
         selected = (select_querying_attachment(load_registry(self.repository_root), role.value, query_sources)
@@ -685,9 +817,15 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
             compact, labels, claim_id=claim.claim_id, schema_errors=schema_errors)
     profile = ctx.profile(role)
     blind = bool(work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
+    has_peelf = _ctx_has_peelf_dissection(ctx)
+    raw_index_names = set(ctx.index_names)
+    if has_peelf and BUILD_SECURITY_INDEX in (getattr(ctx.core, "indexes", None) or {}):
+        raw_index_names.add(BUILD_SECURITY_INDEX)
     indexes = tuple(
-        name for name in ctx.index_names
-        if name in INDEX_NAMES and (not blind or name not in SCANNER_BLIND_FORBIDDEN_INDEXES)
+        sorted(
+            name for name in raw_index_names
+            if name in INDEX_NAMES and (not blind or name not in SCANNER_BLIND_FORBIDDEN_INDEXES)
+        )
     )
     candidates, tools, population = ctx.review_grant(role, indexes, expand=True)
     if blind:
@@ -705,8 +843,14 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
                           or (work.lane == Lane.LEAD and role in RED_ROLES)
                           else None),
         entities=granted_entities,
-        # Configured binaries are review inputs as a whole, so their decompiled entities are granted by kind.
-        entity_prefixes=BINARY_ENTITY_PREFIXES if BINARY_INDEX in indexes else (),
+        # Configured binaries and first-party peelf_dissection functions are review inputs granted by kind.
+        entity_prefixes=(
+            BINARY_ENTITY_PREFIXES
+            if BINARY_INDEX in indexes
+            else PEELF_ENTITY_PREFIXES
+            if has_peelf and BUILD_SECURITY_INDEX in indexes
+            else ()
+        ),
         graph_scopes=tuple((work.document.get("retrieval") or {}).get("graph_scopes", ())),
         max_queries=profile.max_queries, max_turns=profile.max_turns,
         page_size=min(100, ctx.max_page_size), max_depth=min(8, ctx.max_depth),

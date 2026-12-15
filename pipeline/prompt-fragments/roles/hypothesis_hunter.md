@@ -44,7 +44,7 @@ output, widen the unit scope, request an unlisted tool, read target guidance, or
 Works alone; receives known unit claim identities and statements, never their reasoning.
 
 ## Tools
-`coverage`, `find`, `list_codeql_databases`, `query_call_paths`, `query_cfg_function`, `query_code_graph`,
+`coverage`, `find`, `list_codeql_databases`, `query_build_security`, `query_call_paths`, `query_cfg_function`, `query_code_graph`,
 `query_codeql`, `query_codeql_neighborhood`, `query_cpg_slice`, `query_debug_symbols`, `query_doc_drift`,
 `query_engineering_signals`, `query_guard_dominators`, `query_hotspots`, `query_observations`,
 `query_owasp_gaps`, `query_precomputed`, `query_sanitizer_readiness`, `query_sca_reachability`,

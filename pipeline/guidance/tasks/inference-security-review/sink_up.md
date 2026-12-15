@@ -2,13 +2,17 @@
 id: sink_up
 version: 2
 roles: ["hypothesis_hunter"]
-requests_tools: ["find", "query_call_paths", "query_cfg_function", "query_code_graph", "query_codeql", "query_cpg_slice", "query_guard_dominators", "query_observations", "read_excerpt", "trace"]
+requests_tools: ["find", "query_build_security", "query_call_paths", "query_cfg_function", "query_code_graph", "query_codeql", "query_cpg_slice", "query_guard_dominators", "query_observations", "read_excerpt", "trace"]
 max_tokens: 400
 ---
 ## Question
 Which dangerous sinks in this unit take caller-controlled data, and what guards them? Start from
 the accepted source and sink facts or symbol links listed in the task input and work upward to the
 callers.
+When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
+`find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
+`stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks
+(catching `-O2` UB-elided checks or verifying surviving bounds guards).
 
 ## Expected result
 Zero or more hypotheses in the role's result schema. Each names the sink, the controlled input,

@@ -2,7 +2,7 @@
 id: control_gap
 version: 3
 roles: ["hypothesis_hunter"]
-requests_tools: ["find", "query_code_graph", "query_doc_drift", "query_guard_dominators", "query_owasp_gaps", "query_threat_boundaries", "read_excerpt", "trace"]
+requests_tools: ["find", "query_build_security", "query_code_graph", "query_doc_drift", "query_guard_dominators", "query_owasp_gaps", "query_threat_boundaries", "read_excerpt", "trace"]
 max_tokens: 400
 ---
 ## Question
@@ -11,6 +11,10 @@ missing in this unit. What can an attacker do here because of that gap, and thro
 concrete code path?
 Use the accepted assessment supplied in the package; a live workbench query is not available
 to this in-process review cell. Missing assessment detail remains an evidence request.
+When `M*` (`peelf_dissection`) rows appear in the package view or via `query_build_security` /
+`find` on `binary_function`, cross-check C/C++/native stack buffer capacities (`local_buffers`),
+`stack_frame_bytes`, `has_stack_canary`, and compiled `dominating_guards` against source checks
+(catching `-O2` UB-elided checks or verifying surviving bounds guards).
 
 ## Expected result
 Zero or more hypotheses in the role's result schema with per-predicate evidence that names
