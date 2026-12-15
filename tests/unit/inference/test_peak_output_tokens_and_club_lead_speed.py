@@ -762,8 +762,8 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
     assert sel_req.task_input["capability"]["max_queries"] == 0
 
     assert rec_req.model == "gemini-4-carbon"
-    assert rec_req.task_input["capability"]["max_turns"] == 3
-    assert rec_req.task_input["capability"]["max_queries"] == 8
+    assert rec_req.task_input["capability"]["max_turns"] == 1
+    assert rec_req.task_input["capability"]["max_queries"] == 0
     rec_excerpts = rec_req.task_input["input"]["module_source_excerpts"]
     rec_total_chars = sum(len(item["excerpt"]) for item in rec_excerpts)
     assert rec_total_chars == 18_000
