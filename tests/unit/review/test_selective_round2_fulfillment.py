@@ -595,7 +595,7 @@ def test_select_packages_for_followup_round_gates_ranks_and_caps(
     claim_contra = _make_claim("contradicted", (ent,), package_id="pkg-03-contradicted")
     rel_contra = _make_relation(
         claim_contra,
-        predicate=Predicate.SOURCE_TO_SINK_REACHABILITY,
+        predicate=Predicate.MISSING_OR_INEFFECTIVE_GUARD,
         kind=RelationKind.CONTRADICTS,
         entity_id=ent,
         tag="contra",
@@ -604,7 +604,7 @@ def test_select_packages_for_followup_round_gates_ranks_and_caps(
     assert adj_contra.deciding_row is DecidingRow.DIRECT_CONTRADICTION
     obs_contra, _ = _build_pending(
         claim_contra,
-        [("Reachable?", (ent,), "symbol", Predicate.SOURCE_TO_SINK_REACHABILITY)],
+        [("Guarded?", (ent,), "symbol", Predicate.MISSING_OR_INEFFECTIVE_GUARD)],
     )
 
     # Package 4: Multi-gap (>= 2 missing required predicates) unfulfilled package -> skipped.
