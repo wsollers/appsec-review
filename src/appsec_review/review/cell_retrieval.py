@@ -1,10 +1,12 @@
 """Pure helpers and scanner-blind enforcement for a cell's retrieval turns (review-protocol-v2.md section 5).
 
 * :func:`adapt_graph_request` makes ``query_code_graph`` forgiving only where the application can decide
-  deterministically: a ``depth`` or class filter that the mode ignores is dropped, and a subject of a kind the
-  mode does not take is replaced by the one identity it unambiguously stands for (a call site by the symbol it
-  calls or is in, a guard or range by its sink, a sink or entry point by its enclosing function, a tool
-  observation by the single sink at its location). The response says what was changed.
+  deterministically: a ``depth`` or class filter that the mode ignores is dropped, a cell label on ``subject`` is
+  resolved from the cell's label table, and a subject of a kind the mode does not take is replaced by the one
+  identity it unambiguously stands for (a call site by the symbol it calls or is in, a guard or range by its sink,
+  a sink or entry point by its enclosing function, an AST node or source span by its single enclosing symbol or
+  sink, a single-sink symbol or call site by that sink, a single-symbol or single-sink source file by that entity,
+  or a non-blind tool observation by the single sink at its location). The response says what was changed.
 * :func:`corrected_shape` is the one-line answer to a denied request: a well-formed request for the same intent.
 * :func:`expand_plan` lists the typed requests ``expand`` runs for one identity. ``expand`` has no query logic of
   its own: every request goes through ``CellCapability.authorize`` and ``RetrievalCore`` like a model request.
@@ -15,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import re
 from typing import Any
 
 from appsec_review.graph.contract import (
@@ -27,7 +30,9 @@ from appsec_review.graph.contract import (
     SOURCE_CLASS_MODES,
     Mode,
 )
+from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
+from appsec_review.review.models import IntegrityError
 from appsec_review.review.capability import (
     EVIDENCE_BEARING_PREFIXES,
     _LOGICAL_ID,
@@ -651,11 +656,56 @@ def corrected_shape(
                 if not (blind and kind is EntityKind.TOOL_OBSERVATION)
             ]
             shape["parameters"]["subject"] = "<one of: " + ", ".join(sorted(allowed_kinds)) + ">"
-            shape["note"] = ("depth applies only to callers and callees" if mode not in DEPTH_MODES else
-                             "depth is 1 to the cell depth cap")
+            raw_subj = parameters.get("subject")
+            if (
+                isinstance(raw_subj, str)
+                and raw_subj.startswith("asr:source_file:")
+                and EntityKind.SOURCE_FILE not in MODE_SUBJECT_KINDS[mode]
+            ):
+                if EntityKind.SINK_SITE in MODE_SUBJECT_KINDS[mode]:
+                    shape["note"] = (
+                        f"mode {mode.value} requires a single sink_site subject; "
+                        "run query_code_graph with mode='sinks' on this source_file first"
+                    )
+                else:
+                    shape["note"] = (
+                        f"mode {mode.value} requires a single symbol subject; "
+                        "use find (kind='symbol', locator=...) or mode='sinks'/'paths' on this source_file first"
+                    )
+            else:
+                shape["note"] = ("depth applies only to callers and callees" if mode not in DEPTH_MODES else
+                                 "depth is 1 to the cell depth cap")
     if code in {"page_cap_exceeded", "depth_cap_exceeded"}:
         shape["note"] = "lower limit or depth; the cell caps are in capability"
     return shape
+
+
+_LABEL_RE = re.compile(r"^[A-Z][0-9]{1,4}$")
+_FUNCTION_AST_NAMES_BY_LANG: Mapping[str, tuple[str, ...]] = {
+    "c": ("function_definition",),
+    "cpp": ("function_definition", "lambda_expression"),
+    "c++": ("function_definition", "lambda_expression"),
+    "c/c++": ("function_definition", "lambda_expression"),
+    "python": ("function_definition",),
+    "py": ("function_definition",),
+    "java": ("method_declaration", "constructor_declaration"),
+    "csharp": ("method_declaration", "constructor_declaration", "local_function_statement"),
+    "c#": ("method_declaration", "constructor_declaration", "local_function_statement"),
+    "javascript": ("function_declaration", "method_definition", "arrow_function", "function_expression"),
+    "typescript": ("function_declaration", "method_definition", "arrow_function", "function_expression"),
+    "tsx": ("function_declaration", "method_definition", "arrow_function", "function_expression"),
+    "go": ("function_declaration", "method_declaration", "func_literal"),
+    "rust": ("function_item",),
+    "ruby": ("method", "singleton_method"),
+    "php": ("function_definition", "method_declaration"),
+}
+_DEFAULT_FUNCTION_AST_NAMES: tuple[str, ...] = (
+    "function_definition",
+    "method_declaration",
+    "function_declaration",
+    "method_definition",
+    "function_item",
+)
 
 
 def _mode(value: Any) -> Mode | None:
@@ -665,15 +715,379 @@ def _mode(value: Any) -> Mode | None:
         return None
 
 
+def _pos_int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 1 else None
+
+
+def _entity_span(
+    entity: Mapping[str, Any],
+    *,
+    kind: EntityKind | None = None,
+) -> tuple[str | None, int | None, int | None]:
+    location = entity.get("location") if isinstance(entity.get("location"), Mapping) else {}
+    raw_path = location.get("path")
+    path = raw_path if isinstance(raw_path, str) and raw_path else None
+    if path is None and kind is EntityKind.SOURCE_FILE:
+        name = entity.get("name")
+        if isinstance(name, str) and name and not name.startswith("/") and ".." not in name:
+            path = name
+    start = _pos_int(location.get("start_line") if location.get("start_line") is not None else location.get("line"))
+    end = _pos_int(location.get("end_line"))
+    if start is None:
+        return path, None, None
+    return path, start, max(start, end if end is not None else start)
+
+
+def _find_limit(core: Any) -> int:
+    raw = _unwrap_core(core)
+    max_results = getattr(getattr(raw, "limits", None), "max_results", 100)
+    if type(max_results) is int and max_results >= 1:
+        return min(100, max_results)
+    return 100
+
+
+def _core_has_index(core: Any, index_name: str, capability: CellCapability | None) -> bool:
+    if capability is not None and index_name not in capability.indexes:
+        return False
+    raw_indexes = getattr(_unwrap_core(core), "indexes", None)
+    return isinstance(raw_indexes, Mapping) and index_name in raw_indexes
+
+
+def _safe_find_response(
+    core: Any,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+    **kwargs: Any,
+) -> Mapping[str, Any] | None:
+    call_kwargs = dict(kwargs)
+    if (
+        scanner_blind
+        and "indexes" not in call_kwargs
+        and not getattr(core, "scanner_blind", False)
+        and isinstance(getattr(core, "indexes", None), Mapping)
+    ):
+        allowed = [idx for idx in core.indexes if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES]
+        if not allowed:
+            return None
+        call_kwargs["indexes"] = allowed
+    try:
+        resp = core.find(**call_kwargs)
+    except (IntegrityError, RetrievalIntegrityError):
+        raise
+    except (RetrievalGap, ValueError, LookupError, PermissionError):
+        return None
+    return resp if isinstance(resp, Mapping) else None
+
+
+def _filter_candidate_rows(
+    rows: Iterable[Any],
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+) -> list[Mapping[str, Any]]:
+    kept: list[Mapping[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, Mapping):
+            continue
+        if scanner_blind and is_scanner_observation_row(item):
+            continue
+        identity = _identity(item.get("identity"))
+        if identity is None or (scanner_blind and identity.startswith(TOOL_OBSERVATION_PREFIX)):
+            continue
+        if (
+            capability is not None
+            and capability.graph_scopes
+            and item.get("index") == GRAPH_INDEX
+            and not (capability.graph_row_in_scope(item) or capability.entity_in_scope(identity))
+        ):
+            continue
+        kept.append(item)
+    return kept
+
+
+def _find_rows_untruncated(
+    core: Any,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+    **kwargs: Any,
+) -> list[Mapping[str, Any]]:
+    resp = _safe_find_response(
+        core,
+        scanner_blind=scanner_blind,
+        capability=capability,
+        limit=_find_limit(core),
+        **kwargs,
+    )
+    if resp is None or resp.get("truncated"):
+        return []
+    raw_results = resp.get("results")
+    if not isinstance(raw_results, (list, tuple)):
+        return []
+    return _filter_candidate_rows(raw_results, scanner_blind=scanner_blind, capability=capability)
+
+
+def _is_codeql_export_symbol(row: Mapping[str, Any]) -> bool:
+    payload = row.get("payload")
+    if not isinstance(payload, Mapping):
+        return False
+    producer = payload.get("producer")
+    return producer == "codeql-export" or (
+        isinstance(producer, Mapping) and producer.get("name") == "codeql-export"
+    )
+
+
+def _canonical_symbols(rows: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    codeql_rows = [row for row in rows if _is_codeql_export_symbol(row)]
+    if codeql_rows:
+        return codeql_rows
+    graph_rows = [row for row in rows if row.get("index") == GRAPH_INDEX]
+    if graph_rows:
+        primary = [
+            row for row in graph_rows
+            if not (isinstance(row.get("payload"), Mapping) and row["payload"].get("fact") == "symbols")
+        ]
+        return primary if primary else graph_rows
+    return rows
+
+
+def _find_symbol_rows(
+    core: Any,
+    path: str,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+) -> list[Mapping[str, Any]]:
+    if _core_has_index(core, GRAPH_INDEX, capability):
+        graph_syms = _find_rows_untruncated(
+            core,
+            scanner_blind=scanner_blind,
+            capability=capability,
+            kind="symbol",
+            path=path,
+            indexes=(GRAPH_INDEX,),
+        )
+        if graph_syms:
+            return _canonical_symbols(graph_syms)
+    all_syms = _find_rows_untruncated(
+        core,
+        scanner_blind=scanner_blind,
+        capability=capability,
+        kind="symbol",
+        path=path,
+    )
+    return _canonical_symbols(all_syms)
+
+
+def _find_sink_rows(
+    core: Any,
+    path: str,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+) -> list[Mapping[str, Any]]:
+    extra: dict[str, Any] = (
+        {"indexes": (GRAPH_INDEX,)} if _core_has_index(core, GRAPH_INDEX, capability) else {}
+    )
+    return _find_rows_untruncated(
+        core,
+        scanner_blind=scanner_blind,
+        capability=capability,
+        kind="sink_site",
+        path=path,
+        **extra,
+    )
+
+
+
+def _enclosing_ast_function_start(
+    core: Any,
+    entity: Mapping[str, Any],
+    path: str,
+    start_line: int,
+    end_line: int,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+) -> int | None:
+    payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else {}
+    lang_raw = str(payload.get("language") or "").strip().lower()
+    fn_names = _FUNCTION_AST_NAMES_BY_LANG.get(lang_raw, _DEFAULT_FUNCTION_AST_NAMES)
+    block_id = payload.get("cfg_block_id")
+    want_cfg_fn = (
+        block_id.rsplit(":", 1)[0]
+        if isinstance(block_id, str) and block_id.startswith("cfgfn:") and block_id.count(":") >= 2
+        else None
+    )
+    extra: dict[str, Any] = (
+        {"indexes": ("analysis",)} if _core_has_index(core, "analysis", capability) else {}
+    )
+    candidates: list[tuple[int, int]] = []
+    exact_cfg_starts: set[int] = set()
+    for fn_name in fn_names:
+        rows = _find_rows_untruncated(
+            core,
+            scanner_blind=scanner_blind,
+            capability=capability,
+            kind="ast_node",
+            name=fn_name,
+            path=path,
+            **extra,
+        )
+        for row in rows:
+            _p, s, e = _entity_span(row)
+            if s is None or e is None:
+                continue
+            row_payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+            cfg_meta = row_payload.get("cfg") if isinstance(row_payload.get("cfg"), Mapping) else {}
+            if want_cfg_fn is not None and cfg_meta.get("function_id") == want_cfg_fn:
+                exact_cfg_starts.add(s)
+            if s <= start_line and end_line <= e:
+                candidates.append((e - s, s))
+    if len(exact_cfg_starts) == 1:
+        return next(iter(exact_cfg_starts))
+    if not candidates:
+        return None
+    min_width = min(w for w, _s in candidates)
+    starts = {s for w, s in candidates if w == min_width}
+    return next(iter(starts)) if len(starts) == 1 else None
+
+
+def _resolve_enclosing_symbol(
+    core: Any,
+    entity: Mapping[str, Any],
+    path: str,
+    start_line: int,
+    end_line: int,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+) -> str | None:
+    symbols = _find_symbol_rows(core, path, scanner_blind=scanner_blind, capability=capability)
+    if not symbols:
+        return None
+    sym_spans: list[tuple[str, int, int]] = []
+    for item in symbols:
+        sid = _identity(item.get("identity"))
+        _p, s, e = _entity_span(item)
+        if sid is not None and s is not None and e is not None:
+            sym_spans.append((sid, s, e))
+    if not sym_spans:
+        return None
+    known_ids = {sid for sid, _s, _e in sym_spans}
+    exact_span = sorted({sid for sid, s, e in sym_spans if (s, e) == (start_line, end_line)})
+    if exact_span:
+        return exact_span[0] if len(exact_span) == 1 else None
+    exact_start = sorted({sid for sid, s, _e in sym_spans if s == start_line})
+    if exact_start:
+        return exact_start[0] if len(exact_start) == 1 else None
+    enclosing = [(e - s, sid) for sid, s, e in sym_spans if s <= start_line and end_line <= e]
+    if enclosing:
+        min_width = min(w for w, _sid in enclosing)
+        innermost = sorted({sid for w, sid in enclosing if w == min_width})
+        return innermost[0] if len(innermost) == 1 else None
+    fact_symbols: set[str] = set()
+    for srow in _find_sink_rows(core, path, scanner_blind=scanner_blind, capability=capability):
+        _p, s, e = _entity_span(srow)
+        if s is not None and e is not None and start_line <= s and e <= end_line:
+            enc_sym = _identity((_result(srow).get("enclosing_function") or {}).get("symbol"))
+            if enc_sym in known_ids:
+                fact_symbols.add(enc_sym)
+    if len(fact_symbols) == 1:
+        return next(iter(fact_symbols))
+    if len(fact_symbols) > 1:
+        return None
+    fn_start = _enclosing_ast_function_start(
+        core,
+        entity,
+        path,
+        start_line,
+        end_line,
+        scanner_blind=scanner_blind,
+        capability=capability,
+    )
+    if fn_start is not None:
+        by_fn_start = sorted({sid for sid, s, _e in sym_spans if s == fn_start})
+        if len(by_fn_start) == 1:
+            return by_fn_start[0]
+    return None
+
+
+def _resolve_single_sink(
+    core: Any,
+    subject: str,
+    kind: EntityKind,
+    path: str,
+    start_line: int | None,
+    end_line: int | None,
+    *,
+    scanner_blind: bool,
+    capability: CellCapability | None,
+) -> str | None:
+    sinks = _find_sink_rows(core, path, scanner_blind=scanner_blind, capability=capability)
+    if not sinks:
+        return None
+    if kind is EntityKind.SOURCE_FILE:
+        unique_file_sinks = sorted(
+            {sid for item in sinks if (sid := _identity(item.get("identity"))) is not None}
+        )
+        return unique_file_sinks[0] if len(unique_file_sinks) == 1 else None
+    if kind is EntityKind.SYMBOL:
+        alias_symbols = {subject}
+        if start_line is not None and start_line == end_line:
+            co_syms = _find_symbol_rows(core, path, scanner_blind=scanner_blind, capability=capability)
+            same_line_syms = {
+                sid
+                for item in co_syms
+                if (sid := _identity(item.get("identity"))) is not None
+                and _entity_span(item)[1] == start_line
+            }
+            if len(same_line_syms) == 1:
+                alias_symbols |= same_line_syms
+        by_enclosing = sorted({
+            sid
+            for item in sinks
+            if (sid := _identity(item.get("identity"))) is not None
+            and _identity((_result(item).get("enclosing_function") or {}).get("symbol")) in alias_symbols
+        })
+        if by_enclosing:
+            return by_enclosing[0] if len(by_enclosing) == 1 else None
+    if start_line is None or end_line is None:
+        return None
+    sink_spans: list[tuple[str, int, int]] = []
+    for item in sinks:
+        sid = _identity(item.get("identity"))
+        _p, s, e = _entity_span(item)
+        if sid is not None and s is not None and e is not None:
+            sink_spans.append((sid, s, e))
+    if not sink_spans:
+        return None
+    exact_span = sorted({sid for sid, s, e in sink_spans if (s, e) == (start_line, end_line)})
+    if exact_span:
+        return exact_span[0] if len(exact_span) == 1 else None
+    contained = sorted({sid for sid, s, e in sink_spans if start_line <= s and e <= end_line})
+    if contained:
+        return contained[0] if len(contained) == 1 else None
+    if start_line == end_line:
+        same_start = sorted({sid for sid, s, _e in sink_spans if s == start_line})
+        if len(same_start) == 1:
+            return same_start[0]
+    return None
+
+
 def adapt_graph_request(
     core: Any,
     request: Any,
     *,
     scanner_blind: bool = False,
     capability: CellCapability | None = None,
+    labels: Mapping[str, str] | None = None,
+    seen: set[str] | frozenset[str] | None = None,
 ) -> tuple[Any, list[str]]:
     """``(request, notes)``: the request with deterministic mode/subject repairs applied, and what changed."""
-    blind = _is_blind(scanner_blind, capability, core)
+    eff_cap = _resolve_capability(core, capability)
+    blind = _is_blind(scanner_blind, eff_cap, core)
     normalized = normalize_request(request)
     if not isinstance(normalized, Mapping) or normalized.get("tool") != QUERY_CODE_GRAPH:
         return request, []
@@ -682,7 +1096,24 @@ def adapt_graph_request(
         return request, []
     params, notes = dict(parameters), []
     mode = _mode(params.get("mode"))
-    subject = _identity(params.get("subject"))
+    raw_subject = params.get("subject")
+    subject = _identity(raw_subject)
+    if (
+        subject is None
+        and isinstance(raw_subject, str)
+        and labels is not None
+        and _LABEL_RE.fullmatch(raw_subject)
+    ):
+        resolved_label = _identity(labels.get(raw_subject))
+        if resolved_label is not None:
+            if blind and (
+                resolved_label.startswith(TOOL_OBSERVATION_PREFIX)
+                or LogicalIdentity.parse(resolved_label).kind is EntityKind.TOOL_OBSERVATION
+            ):
+                return request, []
+            subject = resolved_label
+            params["subject"] = subject
+            notes.append(f"subject label {raw_subject} resolved to {subject[-12:]}")
     if mode is None or subject is None:
         return request, []
     if blind and subject.startswith(TOOL_OBSERVATION_PREFIX):
@@ -691,7 +1122,7 @@ def adapt_graph_request(
         params.pop("depth")
         notes.append("depth applies only to callers and callees; it was dropped")
     elif mode in DEPTH_MODES and "depth" in params:
-        clamped = _clamp_graph_depth_value(params.get("depth"), core=core, capability=capability)
+        clamped = _clamp_graph_depth_value(params.get("depth"), core=core, capability=eff_cap)
         if clamped is not None:
             params["depth"] = clamped[0]
             notes.append(clamped[1])
@@ -702,8 +1133,15 @@ def adapt_graph_request(
     kind = LogicalIdentity.parse(subject).kind
     if blind and kind is EntityKind.TOOL_OBSERVATION:
         return ({"tool": QUERY_CODE_GRAPH, "parameters": params}, notes) if notes else (request, [])
+    if (
+        eff_cap is not None
+        and eff_cap.read_view_sha256 is None
+        and seen is not None
+        and not (eff_cap.entity_in_scope(subject) or subject in seen)
+    ):
+        return ({"tool": QUERY_CODE_GRAPH, "parameters": params}, notes) if notes else (request, [])
     if kind not in MODE_SUBJECT_KINDS[mode]:
-        mapped = _map_subject(core, mode, subject, kind, scanner_blind=blind)
+        mapped = _map_subject(core, mode, subject, kind, scanner_blind=blind, capability=eff_cap)
         if mapped is not None:
             params["subject"] = mapped[0]
             notes.append(mapped[1])
@@ -717,20 +1155,26 @@ def _map_subject(
     kind: EntityKind,
     *,
     scanner_blind: bool = False,
+    capability: CellCapability | None = None,
 ) -> tuple[str, str] | None:
     if scanner_blind and (kind is EntityKind.TOOL_OBSERVATION or subject.startswith(TOOL_OBSERVATION_PREFIX)):
         return None
-    try:
-        found = core.find(identity=subject, limit=1)["results"]
-    except (ValueError, LookupError, PermissionError):
-        return None
-    if not found:
+    resp = _safe_find_response(
+        core,
+        scanner_blind=scanner_blind,
+        capability=capability,
+        identity=subject,
+        limit=1,
+    )
+    found = resp.get("results") if resp is not None else None
+    if not isinstance(found, (list, tuple)) or not found or not isinstance(found[0], Mapping):
         return None
     entity = found[0]
     if scanner_blind and is_scanner_observation_row(entity):
         return None
     result = _result(entity)
     accepted = MODE_SUBJECT_KINDS[mode]
+    path, start_line, end_line = _entity_span(entity, kind=kind)
     target: str | None = None
     if kind is EntityKind.CALL_SITE and mode in {Mode.CALLERS, Mode.CALLEES}:
         side = "callee" if mode is Mode.CALLERS else "caller"
@@ -739,15 +1183,54 @@ def _map_subject(
         target = _identity((result.get("enclosing_function") or {}).get("symbol"))
     elif kind in {EntityKind.GUARD_FACT, EntityKind.RANGE_FACT, EntityKind.DATAFLOW_PATH} and EntityKind.SINK_SITE in accepted:
         target = _identity((result.get("sink") or {}).get("sink_site"))
-    elif not scanner_blind and kind is EntityKind.TOOL_OBSERVATION and EntityKind.SINK_SITE in accepted:
-        location = entity.get("location") or {}
-        if location.get("path") and location.get("start_line"):
-            try:
-                sinks = core.find(kind="sink_site", path=location["path"], limit=100)["results"]
-            except (ValueError, LookupError, PermissionError):
-                sinks = []
-            same = sorted({item["identity"] for item in sinks
-                           if (item.get("location") or {}).get("start_line") == location["start_line"]})
+    if target is None and EntityKind.SYMBOL in accepted and kind in {
+        EntityKind.AST_NODE,
+        EntityKind.SOURCE_SPAN,
+        EntityKind.SOURCE_FILE,
+    }:
+        if kind is EntityKind.SOURCE_FILE and path:
+            file_syms = _find_symbol_rows(core, path, scanner_blind=scanner_blind, capability=capability)
+            unique_syms = sorted(
+                {sid for item in file_syms if (sid := _identity(item.get("identity"))) is not None}
+            )
+            target = unique_syms[0] if len(unique_syms) == 1 else None
+        elif path and start_line is not None and end_line is not None:
+            target = _resolve_enclosing_symbol(
+                core,
+                entity,
+                path,
+                start_line,
+                end_line,
+                scanner_blind=scanner_blind,
+                capability=capability,
+            )
+    if target is None and EntityKind.SINK_SITE in accepted and kind in {
+        EntityKind.CALL_SITE,
+        EntityKind.AST_NODE,
+        EntityKind.SOURCE_SPAN,
+        EntityKind.SYMBOL,
+        EntityKind.SOURCE_FILE,
+    }:
+        if path:
+            target = _resolve_single_sink(
+                core,
+                subject,
+                kind,
+                path,
+                start_line,
+                end_line,
+                scanner_blind=scanner_blind,
+                capability=capability,
+            )
+    if target is None and not scanner_blind and kind is EntityKind.TOOL_OBSERVATION and EntityKind.SINK_SITE in accepted:
+        if path and start_line is not None:
+            sinks = _find_sink_rows(core, path, scanner_blind=False, capability=capability)
+            same = sorted({
+                sid
+                for item in sinks
+                if (sid := _identity(item.get("identity"))) is not None
+                and _entity_span(item)[1] == start_line
+            })
             target = same[0] if len(same) == 1 else None
     if (
         target is None
@@ -757,7 +1240,6 @@ def _map_subject(
         return None
     return target, (f"mode {mode.value} does not take a {kind.value} subject; the {LogicalIdentity.parse(target).kind.value} "
                     f"it names was used instead ({target[-12:]})")
-
 
 __all__ = [
     "EXPAND_DEPTH",
