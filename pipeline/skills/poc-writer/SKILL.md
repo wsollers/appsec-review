@@ -57,6 +57,12 @@ rather than guess: a declined candidate is reported honestly; a function that do
   recursion, or inline assembly.
 - Bounded everything: loops count a local integer to a constant, arrays have constant sizes, no allocation sized by
   input. No URLs, addresses, paths or secrets in string literals.
+- Compiled dissection (`compiled_functions`): when `compiled_functions` is in `input`, size positive-trigger vs
+  negative-control inputs from exact `exe_viewer` `local_buffers` capacities (e.g. `char[640]`) and
+  `stack_frame_bytes` without guessing struct padding or macro sizes.
+- Non-native unit tests (Python, JS/TS, Go, Rust, Java, C#): when the brief specifies a non-native `language` and
+  `target_module`, return pure in-memory functions (`poc_<case>` and `poc_<control>`) exercising the target symbol
+  with deterministic positive vs negative inputs (static AST/syntax checked; no network, subprocesses, or writes).
 
 ## Examples
 

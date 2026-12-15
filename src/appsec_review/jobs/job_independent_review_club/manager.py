@@ -472,6 +472,200 @@ def build_inline_dfd_threat_context(
     return items
 
 
+_PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
+_BINARY_FUNCTION_PREFIX = "asr:binary_function:"
+_NATIVE_DISSECTION_SUFFIXES: frozenset[str] = frozenset({
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".h",
+    ".hpp",
+    ".rs",
+    ".go",
+})
+_MAX_INLINE_DISSECTION_CHARS = 6_000
+_MAX_INLINE_PSEUDO_C_CHARS = 800
+
+
+def build_inline_binary_dissection_context(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    label_by_entity: Mapping[str, str] | None = None,
+    *,
+    max_functions: int = 8,
+) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """Fetch SAST-blind ``peelf_dissection`` binary_function facts from ``build_security``."""
+    if raw_core is None or max_functions <= 0:
+        return [], ()
+    raw_indexes = getattr(raw_core, "indexes", {})
+    if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) or "build_security" not in raw_indexes:
+        return [], ()
+    native_paths = [
+        str(sp)
+        for sp in dict.fromkeys(source_paths)
+        if isinstance(sp, str) and sp and PurePosixPath(sp).suffix.lower() in _NATIVE_DISSECTION_SUFFIXES
+    ]
+    if not native_paths:
+        return [], ()
+
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    max_res = getattr(getattr(raw_core, "limits", None), "max_results", None)
+    eff_limit = min(8, max_res) if isinstance(max_res, int) and max_res > 0 else 8
+    candidates: list[tuple[tuple[str, int, str, str], str, dict[str, Any]]] = []
+    seen_eids: set[str] = set()
+
+    for sp in native_paths:
+        probe_paths = (
+            (sp, sp.removeprefix("source/"))
+            if sp.startswith("source/")
+            else (sp, f"source/{sp}")
+        )
+        rows: Sequence[Any] = ()
+        for candidate_path in probe_paths:
+            resp: Any = {}
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_binary_dissection", if_unset=True):
+                    resp = blind.find(
+                        kind="binary_function",
+                        path=candidate_path,
+                        indexes=("build_security",),
+                        limit=eff_limit,
+                    )
+            rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
+            if rows:
+                break
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            eid = row.get("identity")
+            if (
+                not isinstance(eid, str)
+                or eid.startswith(TOOL_OBSERVATION_PREFIX)
+                or not eid.startswith(_BINARY_FUNCTION_PREFIX)
+                or not LOGICAL_ID_RE.fullmatch(eid)
+                or eid in seen_eids
+            ):
+                continue
+            if row.get("kind") not in (None, "binary_function"):
+                continue
+            payload = row.get("payload")
+            if not isinstance(payload, Mapping) or payload.get("producer") != _PEELF_DISSECTION_PRODUCER:
+                continue
+            seen_eids.add(eid)
+
+            loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+            src_file = str(loc.get("path") or payload.get("source_file") or sp).strip()[:240]
+            raw_line = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
+            src_line = (
+                int(raw_line)
+                if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0
+                else None
+            )
+            fn_name = str(
+                payload.get("demangled_name") or payload.get("function") or row.get("name") or "unknown"
+            ).strip()[:160] or "unknown"
+
+            raw_frame = payload.get("stack_frame_bytes")
+            frame_bytes = int(raw_frame) if isinstance(raw_frame, int) and not isinstance(raw_frame, bool) else None
+            raw_canary = payload.get("has_stack_canary")
+            has_canary = raw_canary if isinstance(raw_canary, bool) else None
+            raw_ibt = payload.get("has_ibt_endbr")
+            has_ibt = raw_ibt if isinstance(raw_ibt, bool) else None
+
+            local_buffers: list[dict[str, Any]] = []
+            raw_bufs = payload.get("local_buffers")
+            if isinstance(raw_bufs, Sequence) and not isinstance(raw_bufs, (str, bytes, bytearray)):
+                for buf in raw_bufs[:6]:
+                    if isinstance(buf, Mapping):
+                        b_entry: dict[str, Any] = {}
+                        if isinstance(buf.get("name"), str) and buf["name"].strip():
+                            b_entry["name"] = buf["name"].strip()[:80]
+                        if isinstance(buf.get("type"), str) and buf["type"].strip():
+                            b_entry["type"] = buf["type"].strip()[:80]
+                        sz_val = buf.get("size_bytes") if buf.get("size_bytes") is not None else buf.get("byte_size")
+                        if isinstance(sz_val, int) and not isinstance(sz_val, bool):
+                            b_entry["size_bytes"] = int(sz_val)
+                        foff_val = buf.get("frame_offset")
+                        if isinstance(foff_val, int) and not isinstance(foff_val, bool):
+                            b_entry["frame_offset"] = int(foff_val)
+                        if b_entry:
+                            local_buffers.append(b_entry)
+                    elif isinstance(buf, str) and buf.strip():
+                        local_buffers.append({"name": buf.strip()[:120]})
+
+            dominating_guards: list[Any] = []
+            raw_guards = payload.get("dominating_guards")
+            if isinstance(raw_guards, Sequence) and not isinstance(raw_guards, (str, bytes, bytearray)):
+                for grd in raw_guards[:6]:
+                    if isinstance(grd, str) and grd.strip():
+                        dominating_guards.append(grd.strip()[:160])
+                    elif isinstance(grd, Mapping):
+                        g_entry = {
+                            gk: str(grd[gk]).strip()[:120]
+                            for gk in ("address", "comparison", "branch", "instruction", "condition")
+                            if isinstance(grd.get(gk), str) and str(grd.get(gk)).strip()
+                        }
+                        if g_entry:
+                            dominating_guards.append(g_entry)
+
+            raw_pseudo = (
+                payload.get("decompiled_pseudo_c")
+                if payload.get("decompiled_pseudo_c") is not None
+                else payload.get("pseudo_c")
+            )
+            pseudo_c = (
+                raw_pseudo.strip()[:_MAX_INLINE_PSEUDO_C_CHARS]
+                if isinstance(raw_pseudo, str) and raw_pseudo.strip()
+                else None
+            )
+
+            rec: dict[str, Any] = {
+                "label": "",
+                "function": fn_name,
+                "source_file": src_file,
+                "source_line": src_line,
+                "stack_frame_bytes": frame_bytes,
+                "has_stack_canary": has_canary,
+                "has_ibt_endbr": has_ibt,
+                "local_buffers": local_buffers,
+                "dominating_guards": dominating_guards,
+                "decompiled_pseudo_c": pseudo_c,
+            }
+            sort_key = (src_file, src_line or 0, fn_name, eid)
+            candidates.append((sort_key, eid, rec))
+
+    if not candidates:
+        return [], ()
+
+    candidates.sort(key=lambda item: item[0])
+    out_records: list[dict[str, Any]] = []
+    out_eids: list[str] = []
+
+    for idx, (_skey, eid, rec) in enumerate(candidates[:max_functions], start=1):
+        mapped_lbl = label_by_entity.get(eid) if label_by_entity is not None else None
+        if isinstance(mapped_lbl, str) and mapped_lbl and not mapped_lbl.startswith("asr:"):
+            lbl = mapped_lbl
+        else:
+            lbl = f"A{idx}"
+        cand_rec = {**rec, "label": lbl}
+        trial = [*out_records, cand_rec]
+        if len(json.dumps(trial, sort_keys=True, separators=(",", ":"))) <= _MAX_INLINE_DISSECTION_CHARS:
+            out_records.append(cand_rec)
+            out_eids.append(eid)
+        elif cand_rec.get("decompiled_pseudo_c"):
+            trimmed_rec = {**cand_rec, "decompiled_pseudo_c": None}
+            if len(json.dumps([*out_records, trimmed_rec], sort_keys=True, separators=(",", ":"))) <= _MAX_INLINE_DISSECTION_CHARS:
+                out_records.append(trimmed_rec)
+                out_eids.append(eid)
+            else:
+                break
+        else:
+            break
+
+    return out_records, tuple(out_eids)
+
+
 @functools.lru_cache(maxsize=4)
 def _cached_owasp_mitre_rows(repo_root_str: str) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
     """Build CWE-keyed and ASVS-chapter-keyed ASVS 5.0 -> FM-* -> CWE -> CAPEC -> ATT&CK lookups."""
@@ -1744,12 +1938,23 @@ class ClubManager:
             assert lease.attempt_id is not None
             model_cfg = self._settings.model_for_role(model_role_override or role)
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
+            all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
+            raw_bin_dissection, bin_entity_ids = (
+                build_inline_binary_dissection_context(self._core, all_paths)
+                if task in {TASK_INSIDE_OUT, TASK_BLUE_CHALLENGE, TASK_RECONCILE}
+                else ([], ())
+            )
+            eff_extra_entities = (
+                tuple(sorted({*extra_entities, *bin_entity_ids}))
+                if bin_entity_ids
+                else extra_entities
+            )
             capability = self._issue_capability(
                 area,
                 role=role,
                 round_num=round_num,
                 model_cfg=model_cfg,
-                extra_entities=extra_entities,
+                extra_entities=eff_extra_entities,
                 package_id=package_id,
                 package_sha256=package_sha256,
                 max_turns_override=max_turns_override,
@@ -1778,10 +1983,9 @@ class ClubManager:
             )
 
             all_entities = tuple(sorted({
-                eid for eid in (*area.entity_ids, *extra_entities)
+                eid for eid in (*area.entity_ids, *eff_extra_entities)
                 if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
             }))
-            all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
             meta_map = lookup_sast_blind_entity_meta(
                 self._core,
                 all_entities,
@@ -1817,6 +2021,10 @@ class ClubManager:
                 else []
             )
             label_by_eid = {str(ent["entity_id"]): str(ent["label"]) for ent in labelled_entities if "entity_id" in ent}
+            bin_dissection = [
+                {**rec, "label": label_by_eid.get(eid, rec["label"])}
+                for eid, rec in zip(bin_entity_ids, raw_bin_dissection, strict=True)
+            ]
             relabeled_task_input = (
                 relabel_for_model(dict(task_input), label_by_eid)
                 if phase_name != "select_and_frame_area"
@@ -1829,6 +2037,7 @@ class ClubManager:
                 "locator_paths": list(all_paths[:64]),
                 **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
                 **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
+                **({"module_binary_dissection": bin_dissection} if bin_dissection else {}),
                 **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
             }
             spec = CellSpec(
@@ -3562,4 +3771,5 @@ __all__ = [
     "ClubManager",
     "ClubRunResult",
     "ClubSchemaSet",
+    "build_inline_binary_dissection_context",
 ]
