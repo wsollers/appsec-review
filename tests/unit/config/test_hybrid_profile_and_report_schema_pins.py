@@ -123,7 +123,8 @@ def test_copilot_prod_hybrid_adjudication_judge_distinct_from_blue_and_supports_
     loaded = config.job("job_inference_security_review").typed_settings
     assert isinstance(loaded, InferenceSecurityReviewSettings)
     assert loaded.judge is not None
-    assert loaded.judge.when in ("all", "disagreement")
+    assert loaded.judge.when == "conflict"
+    assert loaded.judge.r3_tiebreak_enabled is True
 
     raw_resolved = json.loads(config.resolved_json)["jobs"]["job_inference_security_review"]["settings"]
     disagreement_raw = copy.deepcopy(raw_resolved)

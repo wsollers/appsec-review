@@ -1056,8 +1056,18 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         if "roles" in settings:
             roles = table(settings["roles"], f"{field}.settings.roles")
             for name in sorted(roles):
-                role = table(roles[name], f"{field}.settings.roles.{name}", {"model_profile"})
-                keys += typed(role, f"{field}.settings.roles.{name}", {"model_profile": str})
+                allowed_role_keys = (
+                    {"model_profile", "when", "r3_tiebreak_enabled"}
+                    if name == "adjudication_judge"
+                    else {"model_profile"}
+                )
+                role = table(roles[name], f"{field}.settings.roles.{name}", allowed_role_keys)
+                role_types = (
+                    {"model_profile": str, "when": str, "r3_tiebreak_enabled": bool}
+                    if name == "adjudication_judge"
+                    else {"model_profile": str}
+                )
+                keys += typed(role, f"{field}.settings.roles.{name}", role_types)
         if "budgets" in settings:
             budget_field = f"{field}.settings.budgets"
             budgets = table(settings["budgets"], budget_field, set(PROFILE_BUDGET_KEYS))

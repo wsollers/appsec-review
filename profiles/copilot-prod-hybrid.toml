@@ -151,6 +151,8 @@ model_profile = "verifier"
 
 [jobs.job_inference_security_review.settings.roles.adjudication_judge]
 model_profile = "strong"
+when = "conflict"
+r3_tiebreak_enabled = true
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = "all"
