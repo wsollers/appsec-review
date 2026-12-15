@@ -28,7 +28,7 @@ import copy
 from collections import defaultdict
 from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import json
 import os
 from itertools import zip_longest
@@ -133,6 +133,17 @@ from appsec_review.review.package_view import (
 )
 from appsec_review.review import red_discovery
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
+from appsec_review.review.streaming_pipeline import (
+    AtomicMaildirSpool,
+    CooperatingStagePipeline,
+    PipelineHandle,
+    ReanalysisTicket,
+    ReanalysisTriggerReason,
+    StageTransitionEvent,
+    compute_claim_evidence_digest,
+    evaluate_reanalysis_eligibility,
+    sanitize_reanalysis_questions,
+)
 from appsec_review.review.teams import FairShareScheduler, QueuedPackage, ReviewTeamSemaphore, TeamUnavailable
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, WarrantScope, warrant_json
 from appsec_review.storage import atomic_json, file_sha256
@@ -385,6 +396,13 @@ class ReviewContext:
     _binary_or_dissection_present: bool | None = None
     _attempted_package_ids: set[str] = field(default_factory=set)
     _had_prior_receipts: bool | None = None
+    _last_stage_transitions: tuple[StageTransitionEvent, ...] = field(
+        default_factory=tuple, repr=False, compare=False
+    )
+    _last_spool_root: Path | None = field(default=None, repr=False, compare=False)
+    _on_transition: Callable[[StageTransitionEvent], None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self._had_prior_receipts is None:
@@ -470,18 +488,20 @@ class ReviewContext:
         with self._lock:
             cached = self._bundles.get(key)
         if cached is None:
-            cached = compose_bundle(self.repository_root, role=role.value, persona=persona, stack=stack, task=task,
-                                    task_input={"lane": lane.value}, capability=receipt,
-                                    vocabulary=self.vocabulary, crosswalk=self.crosswalk, binary_evidence=binary)
+            composed = compose_bundle(self.repository_root, role=role.value, persona=persona, stack=stack, task=task,
+                                      task_input={"lane": lane.value}, capability=receipt,
+                                      vocabulary=self.vocabulary, crosswalk=self.crosswalk, binary_evidence=binary)
             if selected:
-                cached = attach_querying_skill_to_bundle(self.repository_root, cached, role=role, task=task)
-            cached = {"bundle": cached, "text": render_prompt(cached)}
+                composed = attach_querying_skill_to_bundle(self.repository_root, composed, role=role, task=task)
+            built = {"bundle": composed, "text": render_prompt(composed)}
             with self._lock:
-                self._bundles[key] = cached
+                cached = self._bundles.setdefault(key, built)
         identity = cached["bundle"]["sha256"]
         with self._lock:
-            if identity not in self._pinned:
-                pin_bundle(self.run_root, cached["bundle"])
+            already_pinned = identity in self._pinned
+        if not already_pinned:
+            pin_bundle(self.run_root, cached["bundle"])
+            with self._lock:
                 self._pinned.add(identity)
         return cached
 
@@ -716,6 +736,7 @@ class TeamResult:
     cutoff_obligation_ids: set[str] = field(default_factory=set)
     obligations: tuple[EvidenceObligation, ...] = ()
     launched: bool = False
+    stage_transitions: tuple[StageTransitionEvent, ...] = ()
     counts: dict[str, int] = field(default_factory=lambda: {"cells_run": 0, "cells_reused": 0,
                                                             "cells_memo_reused": 0, "cells_not_launched": 0,
                                                             "memo_cache_unavailable": 0,
@@ -1935,6 +1956,20 @@ def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, An
     return routing
 
 
+def _profile_for(ctx: Any, role: Role) -> ModelProfileSettings:
+    profile_fn = getattr(ctx, "profile", None)
+    if callable(profile_fn):
+        return profile_fn(role)
+    return ctx.settings.profile_for(role)
+
+
+def _without_new_calls(ctx: Any) -> Any:
+    if is_dataclass(ctx):
+        return replace(ctx, allow_new_calls=False)
+    from types import SimpleNamespace
+    return SimpleNamespace(**{**vars(ctx), "allow_new_calls": False})
+
+
 def _unlaunched_red_cell(
     ctx: ReviewContext,
     work: PackageWork,
@@ -1945,7 +1980,7 @@ def _unlaunched_red_cell(
     task: str,
     strategy: str | None = None,
 ) -> _Cell:
-    profile = ctx.profile(role)
+    profile = _profile_for(ctx, role)
     blind = bool(work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
     granted_entities = tuple(
         sorted({
@@ -1969,8 +2004,9 @@ def _unlaunched_red_cell(
     )
     retrieval_doc = work.document.get("retrieval") if isinstance(work.document, Mapping) else None
     graph_scopes = tuple(retrieval_doc.get("graph_scopes", ())) if isinstance(retrieval_doc, Mapping) else ()
+    run_id = str(getattr(ctx, "run_id", None) or "0000-00-00-0000")
     capability = CellCapability.issue(
-        run_id=ctx.run_id,
+        run_id=run_id,
         manifest_sha256=manifest_sha256,
         package_id=work.package_id,
         package_sha256=work.sha256,
@@ -2091,7 +2127,7 @@ def _fast_drain_exhaustion(ctx: ReviewContext, work: PackageWork) -> str | None:
     if work.round_index != 0:
         return None
     red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
-    red_profile = ctx.profile(red_role)
+    red_profile = _profile_for(ctx, red_role)
     if not getattr(red_profile, "enabled", True):
         return None
     if _may_have_reusable_red_cells(ctx, work.package_id):
@@ -2153,6 +2189,8 @@ def run_team(ctx: ReviewContext, work: PackageWork, *, launch: bool, not_launche
     else:
         scope_cm = nullcontext()
     with scope_cm:
+        if _use_streaming_pipeline(ctx):
+            return _run_team_streaming(ctx, work, launch=launch, not_launched_reason=not_launched_reason)
         return _run_team_scoped(ctx, work, launch=launch, not_launched_reason=not_launched_reason)
 
 
@@ -2191,7 +2229,7 @@ def _run_team_scoped(ctx: ReviewContext, work: PackageWork, *, launch: bool,
         reds = _red_cells(ctx, work, routing)
         admitted = ctx.budget.reserve(work.lane)
         if not admitted:
-            ctx = replace(ctx, allow_new_calls=False)
+            ctx = _without_new_calls(ctx)
             result.gaps.append(make_gap(GapClass.BUDGET_GAP, work.package_id,
                                         f"new team work not admitted: job budget exhausted ({ctx.budget.snapshot().exhausted})"))
         with ctx.semaphore.acquire(work.lane):
@@ -2357,8 +2395,11 @@ def _run_rounds(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any
         if _is_aborted(ctx):
             stop = "lane_aborted"
             break
+        if reds and all(cell.record is not None and cell.record.status is not CellStatus.SUCCEEDED for cell in reds):
+            stop = "red_cells_failed"
+            break
         red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
-        red_profile = ctx.profile(red_role)
+        red_profile = _profile_for(ctx, red_role)
         round_exhausted = (
             _call_budget_exhaustion(
                 ctx.budget,
@@ -3099,13 +3140,23 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
                for index, work in enumerate(ordered)]
     if lane is Lane.HUNT and getattr(ctx, "cross_lane_seeds", None) is not None:
         ordered = [seeded_work(work, ctx.cross_lane_seeds) for work in ordered]
-    with ThreadPoolExecutor(max_workers=max(1, ctx.settings.teams.review_teams), thread_name_prefix=lane.value) as pool:
-        futures = []
-        for index, work in enumerate(ordered):
-            limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
-            futures.append(pool.submit(run_team, ctx, work, launch=index < launches,
-                                       not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})"))
-        teams = _await_ordered(futures, ctx=ctx)
+    if _use_streaming_pipeline(ctx):
+        teams = _run_packages_streaming(
+            ctx,
+            lane,
+            ordered,
+            launches=launches,
+            package_allocation_lane=package_allocation[lane],
+            spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
+        )
+    else:
+        with ThreadPoolExecutor(max_workers=max(1, ctx.settings.teams.review_teams), thread_name_prefix=lane.value) as pool:
+            futures = []
+            for index, work in enumerate(ordered):
+                limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
+                futures.append(pool.submit(run_team, ctx, work, launch=index < launches,
+                                           not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})"))
+            teams = _await_ordered(futures, ctx=ctx)
     _signal(signal_dir, lane, ordered, allocation, queue_empty=True)
     return _seal(ctx, lane, teams, allocation, ledger_path, stream)
 
@@ -3484,3 +3535,2873 @@ def _merge_lists(items: Iterable[Mapping[str, list[Any]]]) -> dict[str, list[Any
         for key, values in item.items():
             merged[key].extend(values)
     return {key: merged[key] for key in sorted(merged)}
+
+
+# ------------------------------------------------------------------------------------------------
+# Cooperating streaming discovery <-> verify/refute/judge + bounded re-analysis
+
+_ROLE_SORT_ORDER: Mapping[Role, int] = {
+    Role.RED_TEAM_ANALYST: 0,
+    Role.HYPOTHESIS_HUNTER: 0,
+    Role.BLUE_TEAM_REFUTER: 1,
+    Role.INDEPENDENT_VERIFIER: 2,
+    Role.ADJUDICATION_JUDGE: 3,
+}
+
+_PREDICATE_SYNTHETIC_KIND: Mapping[Predicate, str] = {
+    Predicate.AFFECTED_CONSTRUCT: "source_line",
+    Predicate.ATTACKER_INPUT_CONTROL: "source_line",
+    Predicate.SOURCE_TO_SINK_REACHABILITY: "dataflow",
+    Predicate.MISSING_OR_INEFFECTIVE_GUARD: "guard_fact",
+    Predicate.CONFIGURATION_ENABLES: "configuration",
+    Predicate.SECURITY_IMPACT: "source_line",
+}
+
+
+def _use_streaming_pipeline(ctx: Any) -> bool:
+    rounds = getattr(getattr(ctx, "settings", None), "rounds", None)
+    if rounds is None or getattr(rounds, "max_rounds", 1) != 1:
+        return False
+    if (
+        run_team is not _DEFAULT_RUN_TEAM
+        or _run_rounds is not _DEFAULT_RUN_ROUNDS
+        or _normalize is not _DEFAULT_NORMALIZE
+    ):
+        return False
+    return True
+
+
+@dataclass
+class _StreamingClaimState:
+    claim: Claim
+    persona: str
+    origin_red_cell: _Cell
+    pass0_red_entries: list[tuple[int, _Cell]] = field(default_factory=list)
+    bounce_red_cells: list[tuple[int, _Cell]] = field(default_factory=list)
+    pass0_red_items: list[tuple[int, _Cell, Mapping[str, Any], Mapping[str, Any], set[str]]] = field(
+        default_factory=list
+    )
+    bounce_red_items: list[tuple[int, _Cell, Mapping[str, Any], Mapping[str, Any], set[str]]] = field(
+        default_factory=list
+    )
+    round_narratives: list[tuple[int, str]] = field(default_factory=list)
+    norm_gaps: dict[str, Gap] = field(default_factory=dict)
+    red_relations: dict[str, EvidenceRelation] = field(default_factory=dict)
+    red_warrants: dict[str, PredicateWarrant] = field(default_factory=dict)
+    red_relation_gaps: list[Gap] = field(default_factory=list)
+    red_requests: list[dict[str, Any]] = field(default_factory=list)
+    support: int = 0
+    admitted: bool = False
+    rejected: bool = False
+    over_cap: bool = False
+    over_cap_reason: str | None = None
+    dispatched_bounce: int = -1
+    dispatched_preconditions: tuple[str, ...] = ()
+    blue_runs: list[tuple[int, tuple[_Cell, ...]]] = field(default_factory=list)
+    verifier_runs: list[tuple[int, tuple[_Cell, ...], _Cell, list[EvidenceRelation], bool]] = field(
+        default_factory=list
+    )
+    judge_runs: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = field(default_factory=list)
+    unselected_judging: dict[str, Any] | None = None
+    provisional_verdicts: list[JudgeVerdict] = field(default_factory=list)
+    all_relations: dict[str, EvidenceRelation] = field(default_factory=dict)
+    all_warrants: dict[str, PredicateWarrant] = field(default_factory=dict)
+    all_requests: dict[str, dict[str, Any]] = field(default_factory=dict)
+    prior_digests: set[str] = field(default_factory=set)
+    entities_by_bounce: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    extra_widened_by_bounce: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    frontier_entities: tuple[str, ...] = ()
+    active_cap_gap: Gap | None = None
+    package_cap_gap: Gap | None = None
+    unresolvable_gap: Gap | None = None
+    settled: bool = False
+    inflight_token_held: bool = False
+
+    def canonical_red_cells_up_to(self, max_round: int) -> list[_Cell]:
+        ordered_pass0 = [cell for _, cell in sorted(self.pass0_red_entries, key=lambda pair: pair[0])]
+        ordered_bounces = [
+            cell for r_idx, cell in sorted(self.bounce_red_cells, key=lambda pair: (pair[0], pair[1].cell_id))
+            if r_idx <= max_round
+        ]
+        seen_ids: set[str] = set()
+        out: list[_Cell] = []
+        for cell in (*ordered_pass0, *ordered_bounces):
+            if cell.cell_id not in seen_ids:
+                seen_ids.add(cell.cell_id)
+                out.append(cell)
+        return out
+
+    def canonical_red_items_up_to(
+        self, max_round: int
+    ) -> list[tuple[_Cell, Mapping[str, Any], Mapping[str, Any], set[str]]]:
+        pass0 = [
+            (cell, prop, red_doc, seen)
+            for _, cell, prop, red_doc, seen in sorted(self.pass0_red_items, key=lambda row: row[0])
+        ]
+        bounces = [
+            (cell, prop, red_doc, seen)
+            for r_idx, cell, prop, red_doc, seen in sorted(
+                self.bounce_red_items, key=lambda row: (row[0], row[1].cell_id)
+            )
+            if r_idx <= max_round
+        ]
+        return [*pass0, *bounces]
+
+    def blue_cells_up_to(self, max_round: int) -> list[_Cell]:
+        out: list[_Cell] = []
+        seen_ids: set[str] = set()
+        for r_idx, cells in sorted(self.blue_runs, key=lambda pair: pair[0]):
+            if r_idx <= max_round:
+                for cell in cells:
+                    if cell.cell_id not in seen_ids:
+                        seen_ids.add(cell.cell_id)
+                        out.append(cell)
+        return out
+
+    def prior_verifiers_before(self, round_index: int) -> list[_Cell]:
+        out: list[_Cell] = []
+        seen_ids: set[str] = set()
+        for r_idx, _blues, ver_cell, _rels, _ind in sorted(self.verifier_runs, key=lambda row: row[0]):
+            if r_idx < round_index and ver_cell.cell_id not in seen_ids:
+                seen_ids.add(ver_cell.cell_id)
+                out.append(ver_cell)
+        return out
+
+    def narratives_up_to(self, max_round: int) -> list[str]:
+        return [text for r_idx, text in self.round_narratives if r_idx <= max_round]
+
+
+@dataclass
+class _StreamingPackageState:
+    index: int
+    initial_work: PackageWork
+    work: PackageWork
+    launch: bool
+    not_launched_reason: str
+    ctx: Any
+    result: TeamResult
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    routing: dict[str, Any] = field(default_factory=dict)
+    warrant_scope: WarrantScope | None = None
+    reds: list[_Cell] = field(default_factory=list)
+    red_cells_total: int = 0
+    red_cells_finished: int = 0
+    cap: int = 1
+    active_limit: int = 1
+    claims_by_id: dict[str, _StreamingClaimState] = field(default_factory=dict)
+    admitted_claim_ids: set[str] = field(default_factory=set)
+    proposed_claim_ids: set[str] = field(default_factory=set)
+    buffered_claim_ids: set[str] = field(default_factory=set)
+    extra_widened_entities: tuple[str, ...] = ()
+    last_bounce_added_entities: tuple[str, ...] = ()
+    entities_by_round: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    bounce_fulfillment_counts: dict[int, tuple[int, int]] = field(default_factory=dict)
+    selective_bounced_once: bool = False
+    max_executed_bounce: int = 0
+    entered_team_body: bool = False
+    failed_early: bool = False
+
+
+class _StreamingCoordinator:
+    """Lane- or team-scoped cooperating coordinator tracking near-ceiling budget pressure."""
+
+    def __init__(self, ctx: Any, lane: Lane, spool: AtomicMaildirSpool | None) -> None:
+        self.ctx = ctx
+        self.lane = lane
+        self.spool = spool
+        self._cond = threading.Condition(threading.Lock())
+        self._inflight_claims = 0
+        self._queued_reanalysis = 0
+
+    def emit_transition(
+        self,
+        handle: PipelineHandle,
+        stage: str,
+        subject_id: str,
+        *,
+        package_id: str = "",
+        bounce_index: int = 0,
+        detail: str = "",
+    ) -> None:
+        handle.record_transition(
+            stage,
+            subject_id,
+            package_id=package_id,
+            bounce_index=bounce_index,
+            detail=detail,
+        )
+        cb = getattr(self.ctx, "_on_transition", None)
+        if callable(cb):
+            snap = handle._pipeline.transitions()
+            if snap:
+                cb(snap[-1])
+
+    def inc_inflight_claim(self) -> None:
+        with self._cond:
+            self._inflight_claims += 1
+
+    def dec_inflight_claim(self) -> None:
+        with self._cond:
+            self._inflight_claims = max(0, self._inflight_claims - 1)
+            if self._inflight_claims == 0:
+                self._cond.notify_all()
+
+    def inc_reanalysis(self) -> None:
+        with self._cond:
+            self._queued_reanalysis += 1
+            self._cond.notify_all()
+
+    def dec_reanalysis(self) -> None:
+        with self._cond:
+            self._queued_reanalysis = max(0, self._queued_reanalysis - 1)
+
+    def _near_budget_ceiling(self, work: PackageWork) -> bool:
+        if _is_aborted(self.ctx):
+            return False
+        budget = getattr(self.ctx, "budget", None)
+        snap_fn = getattr(budget, "snapshot", None)
+        limits = getattr(budget, "limits", None)
+        if not callable(snap_fn) or limits is None:
+            return False
+        try:
+            snap = snap_fn()
+        except Exception:
+            return False
+        if _fast_drain_exhaustion(self.ctx, work) is not None and getattr(snap, "live_reservations", 0) > 0:
+            return True
+        red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
+        red_prof = _profile_for(self.ctx, red_role)
+        ver_prof = _profile_for(self.ctx, Role.INDEPENDENT_VERIFIER)
+        if (
+            snap.output_tokens + snap.reserved_output_tokens
+            + red_prof.max_output_tokens + ver_prof.max_output_tokens
+            > limits.max_output_tokens
+        ):
+            return True
+        if (
+            snap.input_tokens + snap.reserved_input_tokens
+            + red_prof.max_input_tokens + ver_prof.max_input_tokens
+            > limits.max_input_tokens
+        ):
+            return True
+        if snap.model_turns + snap.reserved_model_turns + 2 > limits.max_model_turns:
+            return True
+        return False
+
+    def wait_if_near_ceiling_or_yield(self, pkg_state: _StreamingPackageState, handle: PipelineHandle) -> bool:
+        """Return True if ``pkg_state`` was re-queued so a priority-0 reanalysis item can run first."""
+        if pkg_state.index == 0:
+            return False
+        while True:
+            with self._cond:
+                inflight = self._inflight_claims
+                reanalysis_waiting = self._queued_reanalysis
+            if inflight == 0 or _is_aborted(self.ctx):
+                return False
+            if reanalysis_waiting > 0:
+                handle.submit_discovery(
+                    pkg_state,
+                    spool_payload={
+                        "kind": "discovery",
+                        "package_id": pkg_state.work.package_id,
+                        "lane": pkg_state.work.lane.value,
+                    } if self.spool is not None else None,
+                )
+                return True
+            if not self._near_budget_ceiling(pkg_state.work):
+                return False
+            with self._cond:
+                if self._inflight_claims > 0 and self._queued_reanalysis == 0 and not _is_aborted(self.ctx):
+                    self._cond.wait(timeout=0.005)
+
+
+def _new_streaming_package_state(
+    ctx: Any,
+    index: int,
+    work: PackageWork,
+    *,
+    launch: bool,
+    not_launched_reason: str,
+) -> _StreamingPackageState:
+    lanes = ctx.settings.lanes
+    cap = lanes.hunt_max_claims_per_package if work.lane is Lane.HUNT else lanes.lead_max_claims_per_package
+    active_limit = (
+        ctx.settings.rounds.max_active_claims
+        if work.active_claim_limit is None
+        else work.active_claim_limit
+    )
+    result = TeamResult(
+        work.package_id,
+        work.lane,
+        work.unit_key,
+        leads=_lead_ids(work),
+        package_entities=frozenset(work.entities),
+        warrant_scope=_warrant_scope(work),
+    )
+    ps = _StreamingPackageState(
+        index=index,
+        initial_work=work,
+        work=work,
+        launch=launch,
+        not_launched_reason=not_launched_reason,
+        ctx=ctx,
+        result=result,
+        warrant_scope=_warrant_scope(work) if _warrants_enabled(ctx) else None,
+        cap=cap,
+        active_limit=active_limit,
+    )
+    ps.entities_by_round[0] = work.entities
+    return ps
+
+
+def _fast_resolve_unlaunched_package(pkg_state: _StreamingPackageState) -> bool:
+    """Handle unlaunched, aborted, or pre-exhausted packages with 0 SQLite queries."""
+    ctx = pkg_state.ctx
+    work = pkg_state.work
+    result = pkg_state.result
+    if not pkg_state.launch:
+        routing = _route_without_sqlite(ctx, work)
+        result.routing = {k: v for k, v in routing.items() if k != "gaps"}
+        result.gaps.extend(routing["gaps"])
+        reds = _unlaunched_red_cells(ctx, work, routing)
+        _skip(result, work, reds, pkg_state.not_launched_reason or "not launched", GapClass.BUDGET_GAP)
+        return True
+    if _is_aborted(ctx):
+        routing = _route_without_sqlite(ctx, work)
+        result.routing = {k: v for k, v in routing.items() if k != "gaps"}
+        result.gaps.extend(routing["gaps"])
+        reds = _unlaunched_red_cells(ctx, work, routing)
+        _skip(result, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
+        return True
+    exhausted = _fast_drain_exhaustion(ctx, work)
+    if exhausted is not None:
+        routing = _route_without_sqlite(ctx, work)
+        result.routing = {k: v for k, v in routing.items() if k != "gaps"}
+        result.gaps.extend(routing["gaps"])
+        reds = _unlaunched_red_cells(ctx, work, routing)
+        _record_budget_drained_team(result, work, reds, exhausted)
+        return True
+    return False
+
+
+def _record_streaming_team_failure(pkg_state: _StreamingPackageState, exc: BaseException) -> None:
+    from appsec_review.runtime import execution_safety as safety
+
+    work = pkg_state.work
+    safety.retain_failure("review.team", exc, package_id=work.package_id)
+    safety.fail(f"review team failed: {type(exc).__name__}", action="review.team")
+    with pkg_state.lock:
+        pkg_state.failed_early = True
+        reds = list(pkg_state.reds)
+        recorded = {item.cell_id for item in pkg_state.result.cells}
+    pkg_gap = make_gap(
+        GapClass.WORKER_GAP,
+        work.package_id,
+        f"team failure: {type(exc).__name__}",
+        round=max((cell.spec.round for cell in reds), default=work.round_index),
+    )
+    missing_cells: list[_Cell] = []
+    for cell in reds:
+        if cell.cell_id in recorded:
+            continue
+        if cell.record is None:
+            gap = make_gap(
+                GapClass.WORKER_GAP,
+                cell.cell_id,
+                f"team failure: {type(exc).__name__}",
+                round=cell.spec.round,
+            )
+            cell.record = CellRecord(
+                cell_id=cell.cell_id,
+                lane=work.lane,
+                package_id=work.package_id,
+                role=cell.spec.role,
+                persona=cell.spec.persona,
+                stack_profile=cell.spec.stack_profile,
+                task=cell.spec.task,
+                claim_id=None,
+                status=CellStatus.FAILED,
+                attempts=0,
+                gap_ids=(gap.gap_id,),
+            )
+            cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
+        missing_cells.append(cell)
+    with pkg_state.lock:
+        failed = pkg_state.result
+        already_recorded = {item.cell_id for item in failed.cells}
+        failed.gaps.append(pkg_gap)
+        for cell in missing_cells:
+            if cell.cell_id in already_recorded:
+                continue
+            _record(failed, cell)
+            if work.lane is Lane.HUNT:
+                failed.coverage.append(_coverage_row(work, cell))
+
+
+def _settle_streaming_claim(
+    coord: _StreamingCoordinator,
+    pkg_state: _StreamingPackageState,
+    claim_id: str,
+    handle: PipelineHandle,
+    *,
+    bounce_index: int,
+    stop_reason: str,
+) -> None:
+    should_dec = False
+    with pkg_state.lock:
+        cs = pkg_state.claims_by_id.get(claim_id)
+        if cs is not None:
+            cs.settled = True
+            if cs.inflight_token_held:
+                cs.inflight_token_held = False
+                should_dec = True
+    if should_dec:
+        coord.dec_inflight_claim()
+    coord.emit_transition(
+        handle,
+        "claim_settled",
+        claim_id,
+        package_id=pkg_state.work.package_id,
+        bounce_index=bounce_index,
+        detail=stop_reason,
+    )
+    if coord.spool is not None:
+        sref = coord.spool.publish(
+            "settled",
+            {
+                "kind": "settled",
+                "package_id": pkg_state.work.package_id,
+                "claim_id": claim_id,
+                "bounce_index": bounce_index,
+                "stop_reason": stop_reason,
+            },
+            priority=0,
+        )
+        sclaimed = coord.spool.claim_by_ref(sref)
+        if sclaimed is not None:
+            coord.spool.complete(sclaimed)
+
+
+def _extract_red_cell_outputs(
+    pkg_state: _StreamingPackageState,
+    cell: _Cell,
+    *,
+    round_index: int,
+) -> dict[str, Any]:
+    """Pure outside-lock extraction & resolution of one completed Red cell's proposals and gaps."""
+    ctx = pkg_state.ctx
+    work = pkg_state.work
+    red = cell.outcome.result
+    assert red is not None
+    seen = _seen(cell)
+    lead_entries = [
+        (cell.cell_id, lead, outcome)
+        for lead, outcome in sorted(red_discovery.lead_outcomes(red).items())
+    ]
+    named_gaps = [_worker_gap(cell, item) for item in red_discovery.named_gaps(red)]
+    rejected_rows: list[tuple[Gap, dict[str, Any], dict[str, Any]]] = []
+    parsed_proposals: list[dict[str, Any]] = []
+    local_claims: dict[str, str] = {}
+
+    for proposal in red["proposals"]:
+        reference = str(proposal["local_id"])
+        weakness = proposal["weakness"]
+        try:
+            normalized = normalize_claim(
+                lane=work.lane,
+                package_id=work.package_id,
+                affected_entities=proposal["affected_entities"],
+                weakness_cwe=weakness["id"] if weakness else None,
+                security_predicate=proposal["security_predicate"],
+                preconditions=proposal["attacker_entry"]["preconditions"],
+                statement=proposal["statement"],
+                accepted_cwe_ids=ctx.accepted_cwe_ids,
+                enclosing_symbol=ctx.enclosing_symbol,
+                origin_cell_ids=(cell.cell_id,),
+                round=round_index,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            gap = make_gap(
+                GapClass.EVIDENCE_GAP,
+                f"hypothesis:{cell.cell_id}:{reference}",
+                f"gate:closed_vocabulary: {exc}",
+            )
+            triage_row = {
+                "cell_id": cell.cell_id,
+                "claim_ref": reference,
+                "claim_id": None,
+                "decision": "rejected",
+                "reason": "closed_vocabulary",
+            }
+            audit_row = {
+                "package_id": work.package_id,
+                "cell_id": cell.cell_id,
+                "round": round_index,
+                "proposal_ref": proposal["local_id"],
+                "claim_id": None,
+                "decision": "rejected",
+                "reason": "closed_vocabulary",
+                "receipt_sha256": cell.record.receipt_sha256 if cell.record else None,
+            }
+            rejected_rows.append((gap, triage_row, audit_row))
+            continue
+
+        claim = normalized.claim
+        local_claims[reference] = claim.claim_id
+        cand_warrants: dict[str, PredicateWarrant] = {}
+        found_rels, rel_gaps = _red_relations(
+            ctx,
+            cell,
+            claim.claim_id,
+            red,
+            proposal,
+            seen,
+            claim=claim,
+            scope=pkg_state.warrant_scope,
+            warrants=cand_warrants if _warrants_enabled(ctx) else None,
+        )
+        reqs = _requests(cell, claim.claim_id, red_discovery.proposal_requests(red, proposal["local_id"]))
+        narrs = _markers(red_discovery.narratives(proposal))
+        unresolved = (
+            sorted(
+                identity
+                for identity in red_discovery.cited_entities(red, proposal)
+                if not ctx.resolves(identity)
+            )
+            if work.lane is Lane.HUNT
+            else []
+        )
+        poc_entry = (
+            {
+                "claim_id": claim.claim_id,
+                "package_id": work.package_id,
+                "lane": work.lane.value,
+                "cell_id": cell.cell_id,
+                "poc_basis": dict(proposal["poc_basis"]),
+            }
+            if proposal.get("poc_basis") is not None
+            else None
+        )
+        parsed_proposals.append({
+            "claim": claim,
+            "norm_gaps": normalized.gaps,
+            "proposal": proposal,
+            "red": red,
+            "seen": seen,
+            "relations": found_rels,
+            "warrants": cand_warrants,
+            "relation_gaps": rel_gaps,
+            "requests": reqs,
+            "narratives": narrs,
+            "unresolved": unresolved,
+            "poc_entry": poc_entry,
+            "active_cap_gap": make_gap(GapClass.BUDGET_GAP, claim.claim_id, "max_active_claims", round=round_index),
+            "package_cap_gap": make_gap(
+                GapClass.BUDGET_GAP,
+                claim.claim_id,
+                f"triage: over the {work.lane.value} cap of {pkg_state.cap} claims per package",
+            ),
+            "unresolvable_gap": (
+                make_gap(
+                    GapClass.EVIDENCE_GAP,
+                    claim.claim_id,
+                    f"gate:unresolvable_citation ({len(unresolved)} identities)",
+                )
+                if unresolved
+                else None
+            ),
+        })
+
+    chain_seeds: list[dict[str, Any]] = []
+    for seed in red_discovery.chain_seeds(red):
+        steps = sorted({str(step["proposal_id"]) for step in seed["steps"] if step["proposal_id"]})
+        chain_seeds.append({
+            "package_id": work.package_id,
+            "lane": work.lane.value,
+            "cell_id": cell.cell_id,
+            "seed_local_id": seed["local_id"],
+            "proposal_claims": {local: local_claims.get(local) for local in steps},
+            "seed": dict(seed),
+        })
+
+    return {
+        "lead_entries": lead_entries,
+        "named_gaps": named_gaps,
+        "rejected_rows": rejected_rows,
+        "parsed_proposals": parsed_proposals,
+        "chain_seeds": chain_seeds,
+    }
+
+
+def _recompute_claim_support(relations: Mapping[str, EvidenceRelation]) -> int:
+    return len({
+        rel.predicate
+        for rel in relations.values()
+        if rel.kind is RelationKind.SUPPORTS and satisfies(rel)
+    })
+
+
+def _admit_claim_under_lock(
+    pkg_state: _StreamingPackageState,
+    cs: _StreamingClaimState,
+    *,
+    round_index: int,
+) -> tuple[str, int, dict[str, Any]]:
+    """Mutate in-memory state under ``pkg_state.lock`` to admit ``cs`` and return dispatch tuple."""
+    claim_id = cs.claim.claim_id
+    result = pkg_state.result
+    if claim_id not in pkg_state.proposed_claim_ids:
+        pkg_state.proposed_claim_ids.add(claim_id)
+        result.claims.append(cs.claim)
+    else:
+        for idx_c, existing in enumerate(result.claims):
+            if existing.claim_id == claim_id:
+                result.claims[idx_c] = cs.claim
+                break
+    pkg_state.buffered_claim_ids.discard(claim_id)
+    pkg_state.admitted_claim_ids.add(claim_id)
+    cs.admitted = True
+    cs.dispatched_bounce = round_index
+    cs.dispatched_preconditions = cs.claim.preconditions
+    cs.inflight_token_held = True
+    result.withdrawn_claims.pop(claim_id, None)
+    result.gaps.extend(cs.norm_gaps.values())
+    result.gaps.extend(cs.red_relation_gaps)
+    if not any(row.get("claim_id") == claim_id and row.get("decision") == "admitted" for row in result.triage):
+        result.triage.append({
+            "claim_id": claim_id,
+            "decision": "admitted",
+            "reason": None,
+            "support": cs.support,
+        })
+    for rel_id, rel in cs.red_relations.items():
+        cs.all_relations[rel_id] = rel
+        result.relations.append(rel)
+    cs.all_warrants.update(cs.red_warrants)
+    result.warrants.update(cs.red_warrants)
+    for req in cs.red_requests:
+        cs.all_requests[req["request_id"]] = req
+        result.requests.append(req)
+    recorded_audit_keys = {(a["cell_id"], a["proposal_ref"]) for a in result.audit_proposals}
+    for _ridx, c_cell, prop, _rdoc, _seen in cs.pass0_red_items:
+        key = (c_cell.cell_id, prop["local_id"])
+        if key not in recorded_audit_keys:
+            recorded_audit_keys.add(key)
+            result.audit_proposals.append({
+                "package_id": pkg_state.work.package_id,
+                "cell_id": c_cell.cell_id,
+                "round": round_index,
+                "proposal_ref": prop["local_id"],
+                "claim_id": claim_id,
+                "decision": "admitted",
+                "reason": None,
+                "receipt_sha256": c_cell.record.receipt_sha256 if c_cell.record else None,
+            })
+    return (
+        claim_id,
+        round_index,
+        {
+            "kind": "verify_refute",
+            "package_id": pkg_state.work.package_id,
+            "claim_id": claim_id,
+            "bounce_index": round_index,
+        },
+    )
+
+
+def _flush_buffered_candidates_under_lock(
+    pkg_state: _StreamingPackageState,
+) -> list[tuple[str, int, dict[str, Any]]]:
+    """Triage remaining buffered candidates in ``(-support, claim_id)`` order under ``pkg_state.lock``."""
+    to_dispatch: list[tuple[str, int, dict[str, Any]]] = []
+    if not pkg_state.buffered_claim_ids:
+        return to_dispatch
+    result = pkg_state.result
+    work = pkg_state.work
+    buffered = [pkg_state.claims_by_id[cid] for cid in pkg_state.buffered_claim_ids]
+    pkg_state.buffered_claim_ids.clear()
+    buffered.sort(key=lambda item: (-item.support, item.claim.claim_id))
+
+    for cs in buffered:
+        if cs.admitted or cs.rejected or cs.over_cap:
+            continue
+        claim = cs.claim
+        claim_id = claim.claim_id
+        if claim_id not in pkg_state.proposed_claim_ids:
+            if len(pkg_state.proposed_claim_ids) >= pkg_state.active_limit:
+                cs.over_cap = True
+                cs.over_cap_reason = "max_active_claims"
+                if cs.active_cap_gap is not None:
+                    result.gaps.append(cs.active_cap_gap)
+                result.triage.append({
+                    "claim_id": claim_id,
+                    "decision": "over_cap",
+                    "reason": "max_active_claims",
+                    "support": cs.support,
+                })
+                for _ridx, c_cell, prop, _rdoc, _seen in cs.pass0_red_items:
+                    result.audit_proposals.append({
+                        "package_id": work.package_id,
+                        "cell_id": c_cell.cell_id,
+                        "round": work.round_index,
+                        "proposal_ref": prop["local_id"],
+                        "claim_id": None,
+                        "decision": "over_cap",
+                        "reason": "max_active_claims",
+                        "receipt_sha256": c_cell.record.receipt_sha256 if c_cell.record else None,
+                    })
+                continue
+            pkg_state.proposed_claim_ids.add(claim_id)
+            result.claims.append(claim)
+
+        if len(pkg_state.admitted_claim_ids) < pkg_state.cap:
+            to_dispatch.append(_admit_claim_under_lock(pkg_state, cs, round_index=0))
+        else:
+            cs.over_cap = True
+            cs.over_cap_reason = "claims_per_package_cap"
+            result.gaps.extend(cs.norm_gaps.values())
+            result.gaps.extend(cs.red_relation_gaps)
+            if cs.package_cap_gap is not None:
+                result.gaps.append(cs.package_cap_gap)
+            result.triage.append({
+                "claim_id": claim_id,
+                "decision": "over_cap",
+                "reason": "claims_per_package_cap",
+                "support": cs.support,
+            })
+            for req in cs.red_requests:
+                cs.all_requests[req["request_id"]] = req
+                result.requests.append(req)
+            result.withdrawn_claims[claim_id] = BudgetDisposition.CLAIMS_PER_PACKAGE_CAP
+            for _ridx, c_cell, prop, _rdoc, _seen in cs.pass0_red_items:
+                result.audit_proposals.append({
+                    "package_id": work.package_id,
+                    "cell_id": c_cell.cell_id,
+                    "round": work.round_index,
+                    "proposal_ref": prop["local_id"],
+                    "claim_id": claim_id,
+                    "decision": "over_cap",
+                    "reason": "claims_per_package_cap",
+                    "receipt_sha256": c_cell.record.receipt_sha256 if c_cell.record else None,
+                })
+    return to_dispatch
+
+
+def _ingest_completed_red_cell(
+    coord: _StreamingCoordinator,
+    pkg_state: _StreamingPackageState,
+    red_idx: int,
+    cell: _Cell,
+    handle: PipelineHandle,
+) -> None:
+    """Record one completed pass-0 Red cell and stream eligible claims immediately."""
+    work = pkg_state.work
+    succeeded = (
+        cell.record is not None
+        and cell.record.status is CellStatus.SUCCEEDED
+        and cell.outcome is not None
+        and cell.outcome.result is not None
+    )
+    extracted = _extract_red_cell_outputs(pkg_state, cell, round_index=0) if succeeded else None
+
+    to_dispatch: list[tuple[str, int, dict[str, Any]]] = []
+    with pkg_state.lock:
+        if pkg_state.failed_early:
+            return
+        _record(pkg_state.result, cell)
+        if work.lane is Lane.HUNT:
+            pkg_state.result.coverage.append(_coverage_row(work, cell))
+        pkg_state.red_cells_finished += 1
+        all_done = pkg_state.red_cells_finished >= pkg_state.red_cells_total
+
+        if extracted is not None:
+            result = pkg_state.result
+            result.lead_entries.extend(extracted["lead_entries"])
+            result.gaps.extend(extracted["named_gaps"])
+            result.chain_seeds.extend(extracted["chain_seeds"])
+            for rej_gap, triage_row, audit_row in extracted["rejected_rows"]:
+                result.gaps.append(rej_gap)
+                result.triage.append(triage_row)
+                result.audit_proposals.append(audit_row)
+
+            for item in extracted["parsed_proposals"]:
+                claim: Claim = item["claim"]
+                claim_id = claim.claim_id
+                if item["poc_entry"] is not None:
+                    result.poc_basis.append(item["poc_entry"])
+
+                cs = pkg_state.claims_by_id.get(claim_id)
+                primary_red = pkg_state.reds[0] if pkg_state.reds else cell
+                routed_persona = str(pkg_state.routing.get("persona") or cell.spec.persona)
+                if cs is None:
+                    cs = _StreamingClaimState(
+                        claim=claim,
+                        persona=routed_persona,
+                        origin_red_cell=primary_red,
+                        active_cap_gap=item["active_cap_gap"],
+                        package_cap_gap=item["package_cap_gap"],
+                        unresolvable_gap=item["unresolvable_gap"],
+                    )
+                    cs.entities_by_bounce[0] = pkg_state.initial_work.entities
+                    cs.extra_widened_by_bounce[0] = ()
+                    pkg_state.claims_by_id[claim_id] = cs
+                else:
+                    if cs.unresolvable_gap is None and item["unresolvable_gap"] is not None:
+                        cs.unresolvable_gap = item["unresolvable_gap"]
+                    merged_origins = tuple(sorted({*cs.claim.origin_cell_ids, *claim.origin_cell_ids}))
+                    merged_pre = (
+                        merge_preconditions(cs.claim, claim)
+                        if cs.claim.preconditions != claim.preconditions
+                        else cs.claim.preconditions
+                    )
+                    all_items = sorted(
+                        [*cs.pass0_red_items, (red_idx, cell, item["proposal"], item["red"], item["seen"])],
+                        key=lambda row: row[0],
+                    )
+                    cs.origin_red_cell = primary_red
+                    cs.persona = routed_persona
+                    cs.claim = replace(
+                        cs.claim,
+                        statement=all_items[0][2]["statement"],
+                        preconditions=merged_pre,
+                        origin_cell_ids=merged_origins,
+                    )
+
+                cs.pass0_red_entries.append((red_idx, cell))
+                cs.pass0_red_items.append((red_idx, cell, item["proposal"], item["red"], item["seen"]))
+                for gap in item["norm_gaps"]:
+                    cs.norm_gaps.setdefault(gap.gap_id, gap)
+                for rel in item["relations"]:
+                    cs.red_relations[rel.relation_id] = rel
+                cs.red_warrants.update(item["warrants"])
+                cs.red_relation_gaps.extend(item["relation_gaps"])
+                cs.red_requests.extend(item["requests"])
+                for narr in item["narratives"]:
+                    cs.round_narratives.append((0, narr))
+                cs.support = _recompute_claim_support(cs.red_relations)
+
+                if cs.admitted:
+                    for idx_c, existing in enumerate(result.claims):
+                        if existing.claim_id == claim_id:
+                            result.claims[idx_c] = cs.claim
+                            break
+                    for rel in item["relations"]:
+                        cs.all_relations[rel.relation_id] = rel
+                        result.relations.append(rel)
+                    cs.all_warrants.update(item["warrants"])
+                    result.warrants.update(item["warrants"])
+                    result.gaps.extend(item["norm_gaps"])
+                    result.gaps.extend(item["relation_gaps"])
+                    for req in item["requests"]:
+                        cs.all_requests[req["request_id"]] = req
+                        result.requests.append(req)
+                    for row in result.triage:
+                        if row.get("claim_id") == claim_id and row.get("decision") == "admitted":
+                            row["support"] = cs.support
+                    result.audit_proposals.append({
+                        "package_id": work.package_id,
+                        "cell_id": cell.cell_id,
+                        "round": 0,
+                        "proposal_ref": item["proposal"]["local_id"],
+                        "claim_id": claim_id,
+                        "decision": "admitted",
+                        "reason": None,
+                        "receipt_sha256": cell.record.receipt_sha256 if cell.record else None,
+                    })
+                    continue
+
+                if cs.rejected or cs.over_cap:
+                    for idx_c, existing in enumerate(result.claims):
+                        if existing.claim_id == claim_id:
+                            result.claims[idx_c] = cs.claim
+                            break
+                    if cs.over_cap_reason != "max_active_claims":
+                        for req in item["requests"]:
+                            cs.all_requests[req["request_id"]] = req
+                            result.requests.append(req)
+                    result.audit_proposals.append({
+                        "package_id": work.package_id,
+                        "cell_id": cell.cell_id,
+                        "round": 0,
+                        "proposal_ref": item["proposal"]["local_id"],
+                        "claim_id": None if cs.over_cap_reason == "max_active_claims" else claim_id,
+                        "decision": "rejected" if cs.rejected else "over_cap",
+                        "reason": "unresolvable_citation" if cs.rejected else cs.over_cap_reason,
+                        "receipt_sha256": cell.record.receipt_sha256 if cell.record else None,
+                    })
+                    continue
+
+                if item["unresolved"]:
+                    if claim_id not in pkg_state.proposed_claim_ids:
+                        if len(pkg_state.proposed_claim_ids) >= pkg_state.active_limit:
+                            cs.over_cap = True
+                            cs.over_cap_reason = "max_active_claims"
+                            pkg_state.buffered_claim_ids.discard(claim_id)
+                            result.gaps.append(item["active_cap_gap"])
+                            result.triage.append({
+                                "claim_id": claim_id,
+                                "decision": "over_cap",
+                                "reason": "max_active_claims",
+                                "support": cs.support,
+                            })
+                            result.audit_proposals.append({
+                                "package_id": work.package_id,
+                                "cell_id": cell.cell_id,
+                                "round": 0,
+                                "proposal_ref": item["proposal"]["local_id"],
+                                "claim_id": None,
+                                "decision": "over_cap",
+                                "reason": "max_active_claims",
+                                "receipt_sha256": cell.record.receipt_sha256 if cell.record else None,
+                            })
+                            continue
+                        pkg_state.proposed_claim_ids.add(claim_id)
+                        result.claims.append(cs.claim)
+                    cs.rejected = True
+                    pkg_state.buffered_claim_ids.discard(claim_id)
+                    result.gaps.extend(cs.norm_gaps.values())
+                    result.gaps.extend(cs.red_relation_gaps)
+                    if item["unresolvable_gap"] is not None:
+                        result.gaps.append(item["unresolvable_gap"])
+                    result.triage.append({
+                        "claim_id": claim_id,
+                        "decision": "rejected",
+                        "reason": "unresolvable_citation",
+                        "support": cs.support,
+                    })
+                    for req in cs.red_requests:
+                        cs.all_requests[req["request_id"]] = req
+                        result.requests.append(req)
+                    result.withdrawn_claims.setdefault(claim_id, BudgetDisposition.WITHIN_BUDGET)
+                    for _ridx, c_cell, prop, _rdoc, _seen in cs.pass0_red_items:
+                        result.audit_proposals.append({
+                            "package_id": work.package_id,
+                            "cell_id": c_cell.cell_id,
+                            "round": 0,
+                            "proposal_ref": prop["local_id"],
+                            "claim_id": claim_id,
+                            "decision": "rejected",
+                            "reason": "unresolvable_citation",
+                            "receipt_sha256": c_cell.record.receipt_sha256 if c_cell.record else None,
+                        })
+                    continue
+
+                can_admit_immediately = (
+                    len(pkg_state.admitted_claim_ids) < pkg_state.cap
+                    and (
+                        claim_id in pkg_state.proposed_claim_ids
+                        or len(pkg_state.proposed_claim_ids) < pkg_state.active_limit
+                    )
+                    and (pkg_state.red_cells_total == 1 or cs.support >= 1)
+                )
+                if can_admit_immediately:
+                    to_dispatch.append(_admit_claim_under_lock(pkg_state, cs, round_index=0))
+                else:
+                    pkg_state.buffered_claim_ids.add(claim_id)
+
+        if all_done and pkg_state.buffered_claim_ids:
+            to_dispatch.extend(_flush_buffered_candidates_under_lock(pkg_state))
+
+    for claim_id, b_idx, spool_doc in to_dispatch:
+        coord.inc_inflight_claim()
+        handle.record_transition(
+            "claim_admitted",
+            claim_id,
+            package_id=work.package_id,
+            bounce_index=b_idx,
+        )
+        handle.submit_verify_refute(
+            (pkg_state, claim_id, b_idx),
+            bounce_index=b_idx,
+            spool_payload=spool_doc if coord.spool is not None else None,
+        )
+
+
+def _on_streaming_discovery(
+    coord: _StreamingCoordinator,
+    pkg_state: _StreamingPackageState,
+    handle: PipelineHandle,
+) -> None:
+    if coord.wait_if_near_ceiling_or_yield(pkg_state, handle):
+        return
+    try:
+        if _fast_resolve_unlaunched_package(pkg_state):
+            return
+        ctx = pkg_state.ctx
+        work = pkg_state.work
+        _mark_package_attempted(ctx, work.package_id)
+        routing = route(ctx, work)
+        reds = _red_cells(ctx, work, routing)
+        admitted = ctx.budget.reserve(work.lane)
+        unadmitted_gap: Gap | None = None
+        if not admitted:
+            ctx = _without_new_calls(ctx)
+            pkg_state.ctx = ctx
+            unadmitted_gap = make_gap(
+                GapClass.BUDGET_GAP,
+                work.package_id,
+                f"new team work not admitted: job budget exhausted ({ctx.budget.snapshot().exhausted})",
+            )
+        with pkg_state.lock:
+            if unadmitted_gap is not None:
+                pkg_state.result.gaps.append(unadmitted_gap)
+            pkg_state.routing = routing
+            pkg_state.result.routing = {k: v for k, v in routing.items() if k != "gaps"}
+            pkg_state.result.gaps.extend(routing["gaps"])
+            pkg_state.reds = list(reds)
+            pkg_state.red_cells_total = len(reds)
+
+        with ctx.semaphore.acquire(work.lane):
+            if _is_aborted(ctx):
+                temp_res = TeamResult(work.package_id, work.lane, work.unit_key)
+                _skip(temp_res, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
+                with pkg_state.lock:
+                    pkg_state.result.gaps.extend(temp_res.gaps)
+                    pkg_state.result.cells.extend(temp_res.cells)
+                    pkg_state.result.capabilities.extend(temp_res.capabilities)
+                    pkg_state.result.coverage.extend(temp_res.coverage)
+                    for ck, cv in temp_res.counts.items():
+                        pkg_state.result.counts[ck] += cv
+                return
+            with pkg_state.lock:
+                pkg_state.result.launched = admitted
+                pkg_state.entered_team_body = True
+            handle.record_transition(
+                "discovery_started",
+                work.package_id,
+                package_id=work.package_id,
+                bounce_index=0,
+            )
+            if reds:
+                with ThreadPoolExecutor(
+                    max_workers=max(1, ctx.settings.teams.red_per_team),
+                    thread_name_prefix="red",
+                ) as pool:
+                    future_map = {
+                        pool.submit(
+                            _run,
+                            ctx,
+                            cell,
+                            _validator(ctx, cell.spec.role, invocation=cell.invocation),
+                        ): (idx, cell)
+                        for idx, cell in enumerate(reds)
+                    }
+                    for done in as_completed(future_map):
+                        idx, cell = future_map[done]
+                        if done.exception() is not None:
+                            _mark_aborted(ctx)
+                            for pending in future_map:
+                                pending.cancel()
+                            done.result()
+                        handle.record_transition(
+                            "red_cell_completed",
+                            cell.cell_id,
+                            package_id=work.package_id,
+                            bounce_index=0,
+                            detail=cell.spec.task,
+                        )
+                        _ingest_completed_red_cell(coord, pkg_state, idx, cell, handle)
+
+        if work.lane is Lane.HUNT:
+            with pkg_state.lock:
+                for persona in routing.get("missing_personas", ()):
+                    pkg_state.result.coverage.append({
+                        "unit_key": work.unit_key,
+                        "package_id": work.package_id,
+                        "round": 0,
+                        "strategy": None,
+                        "persona": persona,
+                        "status": "gap",
+                        "cell_id": None,
+                        "reason": "expected_specialist_not_scheduled",
+                    })
+                for item in routing.get("strategy_gaps", ()):
+                    pkg_state.result.coverage.append({
+                        "unit_key": work.unit_key,
+                        "package_id": work.package_id,
+                        "round": 0,
+                        "strategy": item["strategy"],
+                        "persona": None,
+                        "status": "gap",
+                        "cell_id": None,
+                        "reason": item["reason"],
+                    })
+        handle.record_transition(
+            "discovery_semaphore_released",
+            work.package_id,
+            package_id=work.package_id,
+            bounce_index=0,
+        )
+    except TeamUnavailable:
+        with pkg_state.lock:
+            reds_snap = list(pkg_state.reds)
+        temp_res = TeamResult(pkg_state.work.package_id, pkg_state.work.lane, pkg_state.work.unit_key)
+        _skip(
+            temp_res,
+            pkg_state.work,
+            reds_snap,
+            "no review team became free within the wait bound",
+            GapClass.WORKER_GAP,
+        )
+        with pkg_state.lock:
+            pkg_state.result.gaps.extend(temp_res.gaps)
+            pkg_state.result.cells.extend(temp_res.cells)
+            pkg_state.result.capabilities.extend(temp_res.capabilities)
+            pkg_state.result.coverage.extend(temp_res.coverage)
+            for ck, cv in temp_res.counts.items():
+                pkg_state.result.counts[ck] += cv
+    except IntegrityError:
+        _mark_aborted(pkg_state.ctx)
+        raise
+    except Exception as exc:
+        _record_streaming_team_failure(pkg_state, exc)
+
+
+def _claim_view_for_bounce(
+    ctx: ReviewContext,
+    pkg_state: _StreamingPackageState,
+    claim: Claim,
+    *,
+    bounce_index: int,
+    widened_extra: tuple[str, ...],
+) -> tuple[PackageView, dict[str, str]]:
+    blind = bool(pkg_state.work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
+    extra_affected = (
+        tuple(e for e in claim.affected_entities if not str(e).startswith(TOOL_OBSERVATION_PREFIX))
+        if blind
+        else claim.affected_entities
+    )
+    base_view = ctx.package_view(pkg_state.initial_work)
+    if bounce_index == 0 or not widened_extra:
+        return base_view.with_extra(extra_affected)
+    clean_widened = tuple(
+        e for e in widened_extra if not (blind and str(e).startswith(TOOL_OBSERVATION_PREFIX))
+    )
+    combined_refs = tuple(dict.fromkeys([*clean_widened, *extra_affected]))
+    widened_view, added = base_view.with_extra(combined_refs)
+    scope_additions = [
+        {"label": added[eid], "ref": eid, "name": ctx.entity_name(eid)}
+        for eid in clean_widened
+    ]
+    if scope_additions:
+        widened_view = replace(
+            widened_view,
+            document={**widened_view.document, "scope_additions": scope_additions},
+        )
+    return widened_view, added
+
+
+def _provisional_verifier_bytes(ctx: ReviewContext, verifier: _Cell) -> bytes | None:
+    if verifier.requests:
+        return b"\n".join(verifier.requests)
+    if verifier.record is None:
+        return None
+    sidecar = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+    try:
+        check = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(check, dict)
+        and check.get("schema") == "appsec-review/verifier-request-check/1"
+        and check.get("cell_id") == verifier.cell_id
+        and check.get("attempt") == verifier.record.attempts
+        and check.get("contains_forbidden_marker") is False
+        and isinstance(check.get("request_sha256s"), list)
+        and bool(check.get("request_sha256s"))
+    ):
+        return b""
+    return None
+
+
+def _on_streaming_verify_refute(
+    coord: _StreamingCoordinator,
+    payload: tuple[_StreamingPackageState, str, int],
+    handle: PipelineHandle,
+) -> None:
+    pkg_state, claim_id, bounce_index = payload
+    ctx = pkg_state.ctx
+    try:
+        with pkg_state.lock:
+            if pkg_state.failed_early or _is_aborted(ctx):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="aborted"
+                )
+                return
+            cs = pkg_state.claims_by_id[claim_id]
+            claim = cs.claim
+            persona = cs.persona
+            routing = dict(pkg_state.routing)
+            claim_ents = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
+            cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
+            widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
+
+        teams_cfg = ctx.settings.teams
+        claim_view, added = _claim_view_for_bounce(
+            ctx, pkg_state, claim, bounce_index=bounce_index, widened_extra=widened_extra
+        )
+        document = _routed(claim_view, routing, persona)
+        blue_input = {
+            "claim": _claim_view(claim, statement=True, labels=added, names=ctx.entity_name),
+            "package": document,
+        }
+        # Strict R6 invariant: blind verifier receives ONLY claim identity fields (no statement) + package view.
+        verifier_input = {
+            "claim": _claim_view(claim, statement=False, labels=added, names=ctx.entity_name),
+            "package": document,
+        }
+        blues: tuple[_Cell, ...] = ()
+        if teams_cfg.blue_per_team > 0:
+            blues = (
+                _cell(
+                    ctx,
+                    cur_work,
+                    routing,
+                    role=Role.BLUE_TEAM_REFUTER,
+                    persona=persona,
+                    task=BlueTask.CONTROL.value,
+                    kind="blue",
+                    claim=claim,
+                    view=claim_view,
+                    task_input={**blue_input, "task": BlueTask.CONTROL.value},
+                ),
+                _cell(
+                    ctx,
+                    cur_work,
+                    routing,
+                    role=Role.BLUE_TEAM_REFUTER,
+                    persona=persona,
+                    task=BlueTask.REACHABILITY.value,
+                    kind="blue",
+                    claim=claim,
+                    view=claim_view,
+                    task_input={**blue_input, "task": BlueTask.REACHABILITY.value},
+                ),
+            )
+        verifier = _cell(
+            ctx,
+            cur_work,
+            routing,
+            role=Role.INDEPENDENT_VERIFIER,
+            persona=persona,
+            task=VERIFIER_TASK,
+            kind="verifier",
+            claim=claim,
+            view=claim_view,
+            task_input=verifier_input,
+        )
+
+        workers = max(1, teams_cfg.blue_per_team + teams_cfg.verifier_per_team)
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
+            futures = []
+            for blue in blues:
+                futures.append(
+                    pool.submit(
+                        _run,
+                        ctx,
+                        blue,
+                        _validator(ctx, Role.BLUE_TEAM_REFUTER, claim_id=claim_id, task=blue.spec.task),
+                    )
+                )
+            futures.append(
+                pool.submit(
+                    _run,
+                    ctx,
+                    verifier,
+                    _validator(ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id),
+                    capture=True,
+                )
+            )
+            _await_ordered(futures, ctx=ctx)
+
+        blue_found_all: list[EvidenceRelation] = []
+        blue_failed_all: list[Gap] = []
+        blue_warrants: dict[str, PredicateWarrant] = {}
+        blue_reqs: list[dict[str, Any]] = []
+        blue_narrs: list[str] = []
+        for blue in blues:
+            if blue.record is not None and blue.record.status is CellStatus.SUCCEEDED and blue.outcome and blue.outcome.result is not None:
+                b_found, b_failed = _relations(
+                    ctx,
+                    blue,
+                    claim_id,
+                    blue.outcome.result.get("proposed_relations", ()),
+                    _seen(blue),
+                    claim=claim,
+                    scope=pkg_state.warrant_scope,
+                    warrants=blue_warrants if _warrants_enabled(ctx) else None,
+                )
+                blue_found_all.extend(b_found)
+                blue_failed_all.extend(b_failed)
+                blue_reqs.extend(_requests(blue, claim_id, blue.outcome.result.get("evidence_requests", ())))
+                blue_narrs.extend(_narratives(blue.outcome.result))
+
+        ver_found: list[EvidenceRelation] = []
+        ver_failed: list[Gap] = []
+        ver_warrants: dict[str, PredicateWarrant] = {}
+        ver_reqs: list[dict[str, Any]] = []
+        ver_succeeded = (
+            verifier.record is not None
+            and verifier.record.status is CellStatus.SUCCEEDED
+            and verifier.outcome is not None
+            and verifier.outcome.result is not None
+        )
+        if ver_succeeded:
+            ver_found, ver_failed = _relations(
+                ctx,
+                verifier,
+                claim_id,
+                verifier.outcome.result.get("proposed_relations", ()),
+                _seen(verifier),
+                claim=claim,
+                scope=pkg_state.warrant_scope,
+                warrants=ver_warrants if _warrants_enabled(ctx) else None,
+            )
+            ver_reqs = _requests(verifier, claim_id, verifier.outcome.result.get("evidence_requests", ()))
+
+        with pkg_state.lock:
+            cs = pkg_state.claims_by_id[claim_id]
+            reds_snapshot = cs.canonical_red_cells_up_to(bounce_index)
+            prior_blues_snapshot = cs.blue_cells_up_to(bounce_index)
+            prior_vers_snapshot = cs.prior_verifiers_before(bounce_index)
+            narrs_snapshot = [*cs.narratives_up_to(bounce_index), *blue_narrs]
+
+        provisional_indep = False
+        if ver_succeeded:
+            all_blues_now = [*prior_blues_snapshot, *(b for b in blues if b not in prior_blues_snapshot)]
+            others = [_actor(c) for c in (*reds_snapshot, *all_blues_now, *prior_vers_snapshot)]
+            markers = [*narrs_snapshot, *(o.actor_id for o in others)]
+            req_bytes = _provisional_verifier_bytes(ctx, verifier)
+            provisional_indep, _ = verify_independence(
+                _actor(verifier),
+                others,
+                req_bytes,
+                markers,
+                ver_found,
+                required_predicates_for(claim),
+                {verifier.record.receipt_sha256} if verifier.record and verifier.record.receipt_sha256 else set(),
+                claim_id=claim_id,
+                round=bounce_index,
+            )
+
+        with pkg_state.lock:
+            result = pkg_state.result
+            for cell in (*blues, verifier):
+                _record(result, cell)
+            cs = pkg_state.claims_by_id[claim_id]
+            cs.blue_runs.append((bounce_index, blues))
+            for narr in blue_narrs:
+                cs.round_narratives.append((bounce_index, narr))
+            for rel in (*blue_found_all, *ver_found):
+                cs.all_relations[rel.relation_id] = rel
+                result.relations.append(rel)
+            cs.all_warrants.update(blue_warrants)
+            cs.all_warrants.update(ver_warrants)
+            result.warrants.update(blue_warrants)
+            result.warrants.update(ver_warrants)
+            result.gaps.extend(blue_failed_all)
+            result.gaps.extend(ver_failed)
+            for req in (*blue_reqs, *ver_reqs):
+                cs.all_requests[req["request_id"]] = req
+                result.requests.append(req)
+            cs.verifier_runs.append((bounce_index, blues, verifier, ver_found, provisional_indep))
+
+        handle.record_transition(
+            "verify_refute_completed",
+            claim_id,
+            package_id=pkg_state.work.package_id,
+            bounce_index=bounce_index,
+        )
+        handle.submit_judge_settle(
+            (pkg_state, claim_id, bounce_index),
+            bounce_index=bounce_index,
+            spool_payload={
+                "kind": "judge_settle",
+                "package_id": pkg_state.work.package_id,
+                "claim_id": claim_id,
+                "bounce_index": bounce_index,
+            } if coord.spool is not None else None,
+        )
+    except IntegrityError:
+        _mark_aborted(ctx)
+        raise
+    except Exception as exc:
+        _record_streaming_team_failure(pkg_state, exc)
+        _settle_streaming_claim(
+            coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="team_failure"
+        )
+
+
+def _provisional_judge_blind(plan: _JudgePlan) -> bool:
+    cell = plan.cell
+    if cell.requests:
+        joined = b"\n".join(cell.requests)
+        return not any(marker.encode("utf-8") in joined for marker in plan.markers)
+    sidecar = (
+        Path(cell.outcome.receipt_paths[-1]).with_name(f"judge-request-check-{cell.record.attempts}.json")
+        if cell.outcome and cell.outcome.receipt_paths and cell.record
+        else None
+    )
+    try:
+        check = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar is not None else None
+    except (OSError, ValueError):
+        return False
+    return bool(check and not check.get("contains_forbidden_marker"))
+
+
+def _synthesize_missing_predicate_requests(
+    claim: Claim,
+    missing_predicates: Sequence[Predicate],
+    existing_pending: Sequence[Mapping[str, Any]],
+    *,
+    current_entities: Sequence[str],
+    frontier_entities: Sequence[str],
+    bounce_index: int,
+    origin_cell_id: str,
+    max_requests: int,
+) -> list[dict[str, Any]]:
+    covered = {str(req.get("predicate", "")) for req in existing_pending}
+    synthesized: list[dict[str, Any]] = []
+    allowed_set = set(current_entities)
+    preferred_anchors = [
+        eid for eid in (*frontier_entities, *claim.affected_entities)
+        if eid in allowed_set and not eid.startswith("asr:source_file:")
+    ]
+    if not preferred_anchors:
+        preferred_anchors = [eid for eid in (*frontier_entities, *claim.affected_entities) if eid in allowed_set]
+    if not preferred_anchors:
+        return synthesized
+
+    for pred in missing_predicates:
+        if pred.value in covered:
+            continue
+        if len(existing_pending) + len(synthesized) >= max_requests:
+            break
+        anchor = preferred_anchors[0]
+        req_kind = _PREDICATE_SYNTHETIC_KIND.get(pred, "source_line")
+        question = f"Resolve cross-file {req_kind} evidence for {pred.value}"
+        body = {
+            "claim_id": claim.claim_id,
+            "predicate": pred.value,
+            "requested_kind": req_kind,
+            "anchors": [anchor],
+            "origin_cell_id": origin_cell_id,
+            "round": bounce_index,
+            "question": question,
+        }
+        req_id = make_id("evidence_request", 1, body)
+        ob_id = f"obligation-{sha256_hex({'claim_id': claim.claim_id, 'predicate': pred.value, 'anchor': anchor})}"
+        synthesized.append({
+            **body,
+            "request_id": req_id,
+            "obligation_id": ob_id,
+        })
+    return synthesized
+
+
+def _on_streaming_judge_settle(
+    coord: _StreamingCoordinator,
+    payload: tuple[_StreamingPackageState, str, int],
+    handle: PipelineHandle,
+) -> None:
+    pkg_state, claim_id, bounce_index = payload
+    ctx = pkg_state.ctx
+    try:
+        with pkg_state.lock:
+            if pkg_state.failed_early or _is_aborted(ctx):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="aborted"
+                )
+                return
+            cs = pkg_state.claims_by_id[claim_id]
+            claim = cs.claim
+            reds_snapshot = cs.canonical_red_cells_up_to(bounce_index)
+            red_items_snapshot = cs.canonical_red_items_up_to(bounce_index)
+            latest_blues = cs.verifier_runs[-1][1] if cs.verifier_runs else ()
+            routing = dict(pkg_state.routing)
+            claim_ents = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
+            cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
+            widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
+
+        judge_settings = ctx.settings.judge
+        plans: list[_JudgePlan] = []
+        unselected_entry: dict[str, Any] | None = None
+        disabled_gap: Gap | None = None
+
+        if judge_settings is not None:
+            judge_profile = _profile_for(ctx, Role.ADJUDICATION_JUDGE)
+            if not judge_profile.enabled:
+                unselected_entry = {"selected": False, "reason": "model_profile_disabled"}
+                disabled_gap = make_gap(
+                    GapClass.COVERAGE_GAP, claim_id, "judge_not_convened:model_profile_disabled"
+                )
+            else:
+                red_pos = red_side((prop, rdoc) for _c, prop, rdoc, _s in red_items_snapshot)
+                blue_pos, dispositions = blue_side(
+                    cell.outcome.result
+                    if cell.record is not None and cell.record.status is CellStatus.SUCCEEDED and cell.outcome
+                    else None
+                    for cell in latest_blues
+                )
+                if not selected(
+                    judge_settings.when,
+                    red_affirmed=red_affirms(red_pos),
+                    blue_dispositions=dispositions,
+                ):
+                    unselected_entry = {
+                        "selected": False,
+                        "reason": "red_not_affirmed"
+                        if not red_affirms(red_pos)
+                        else ("no_conflict" if judge_settings.when == "conflict" else "no_disagreement"),
+                    }
+                else:
+                    claim_view, added = _claim_view_for_bounce(
+                        ctx, pkg_state, claim, bounce_index=bounce_index, widened_extra=widened_extra
+                    )
+                    actors = (*reds_snapshot, *latest_blues)
+                    markers = _blindness_markers(ctx, actors, judge_profile)
+                    group_stub = {"claim": claim, "cells": reds_snapshot, "items": red_items_snapshot}
+                    for index in range(judge_settings.judges_per_claim):
+                        assignment = side_assignment(ctx.core.manifest_sha256, claim_id, index)
+                        shown = present(
+                            {"red": red_pos, "blue": blue_pos},
+                            assignment,
+                            claim_view,
+                            max_why=judge_settings.max_why_chars,
+                            max_rows=judge_settings.max_cited_rows_per_side,
+                            markers=markers,
+                            describe=lambda ref: ctx.describe(ref, judge_settings.max_cited_row_chars),
+                        )
+                        task_input = {
+                            "task": JUDGE_TASK,
+                            "claim": _claim_view(claim, statement=True, labels=added, names=ctx.entity_name),
+                            "package": _routed(shown.view, routing, JUDGE_PERSONA),
+                            "sides": shown.sides,
+                            "cited_rows": shown.cited_rows,
+                        }
+                        j_cell = _cell(
+                            ctx,
+                            cur_work,
+                            routing,
+                            role=Role.ADJUDICATION_JUDGE,
+                            persona=JUDGE_PERSONA,
+                            task=JUDGE_TASK,
+                            kind="judge",
+                            claim=claim,
+                            strategy=f"judge-{index + 1}",
+                            view=shown.view,
+                            task_input=task_input,
+                            side_map=assignment,
+                            extra_entities=shown.rows,
+                        )
+                        plans.append(_JudgePlan(group_stub, j_cell, assignment, latest_blues, markers, index))
+
+        if plans:
+            _run_judges(ctx, plans)
+
+        executed_judges: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = []
+        new_prov_verdicts: list[JudgeVerdict] = []
+        for plan in plans:
+            j_found: list[EvidenceRelation] = []
+            j_failed: list[Gap] = []
+            cell = plan.cell
+            if (
+                cell.record is not None
+                and cell.record.status is CellStatus.SUCCEEDED
+                and cell.outcome is not None
+                and cell.outcome.result is not None
+                and _provisional_judge_blind(plan)
+            ):
+                doc = cell.outcome.result
+                j_found, j_failed = _judge_relations(
+                    ctx, cell, claim_id, doc["per_predicate"], _seen(cell)
+                )
+                named = {role.value for role in (judge_settings.require_distinct_from_roles if judge_settings else ())}
+                compared = [_actor(other) for other in (*reds_snapshot, *plan.blues) if other.spec.role.value in named]
+                distinct = model_distinct(_actor(cell), compared)
+                new_prov_verdicts.append(
+                    JudgeVerdict(
+                        verdict_id=make_id("judge_verdict", 1, {"claim_id": claim_id, "cell_id": cell.cell_id}),
+                        claim_id=claim_id,
+                        verdict=JudgeVerdictValue(doc["verdict"]),
+                        per_predicate=tuple(
+                            JudgePredicateVerdict(
+                                Predicate(name),
+                                JudgeVerdictValue(item["verdict"]),
+                                tuple(sorted(item["cites"])),
+                            )
+                            for name, item in sorted(doc["per_predicate"].items())
+                        ),
+                        reason=str(doc["reason"]),
+                        cell_id=cell.cell_id,
+                        judge_model_distinct=distinct,
+                    )
+                )
+            executed_judges.append((bounce_index, plan, j_found, j_failed))
+
+        with pkg_state.lock:
+            result = pkg_state.result
+            cs = pkg_state.claims_by_id[claim_id]
+            if disabled_gap is not None:
+                result.gaps.append(disabled_gap)
+            if unselected_entry is not None and not cs.judge_runs:
+                cs.unselected_judging = unselected_entry
+            for item in executed_judges:
+                _record(result, item[1].cell)
+                cs.judge_runs.append(item)
+            cs.provisional_verdicts.extend(new_prov_verdicts)
+
+            claim = cs.claim
+            claim_relations = list(cs.all_relations.values())
+            claim_warrants = dict(cs.all_warrants)
+            independent = any(v_ind for _b, _bl, _vc, _vf, v_ind in cs.verifier_runs)
+            verifier_cell_ids = {
+                vc.cell_id
+                for _b, _bl, vc, _vf, _vind in cs.verifier_runs
+                if vc.record is not None and vc.record.status is CellStatus.SUCCEEDED
+            }
+            claim_judge_verdicts = list(cs.provisional_verdicts)
+            prior_digests = set(cs.prior_digests)
+            claim_requests = list(cs.all_requests.values())
+            current_entities = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
+            frontier_entities = cs.frontier_entities
+            all_cells_snapshot = list(result.cells)
+            all_gaps_snapshot = list(result.gaps)
+            cutoff_ids_snapshot = set(result.cutoff_obligation_ids)
+            withdrawn_snapshot = dict(result.withdrawn_claims)
+            origin_cell_id = cs.origin_red_cell.cell_id
+
+        handle.record_transition(
+            "judge_completed",
+            claim_id,
+            package_id=pkg_state.work.package_id,
+            bounce_index=bounce_index,
+        )
+
+        # Evaluate R5 adjudication and bounded re-analysis eligibility outside all locks.
+        max_bounces = int(getattr(ctx.settings.rounds, "max_reanalysis_bounces", 0))
+        selective_followup = bool(getattr(ctx.settings.rounds, "selective_followup_enabled", False))
+        effective_max_bounces = max_bounces if max_bounces > 0 else (1 if selective_followup else 0)
+
+        warrants_enabled = _warrants_enabled(ctx)
+        tiebreak_enabled = _r3_tiebreak_enabled(ctx)
+        warrant_list = (
+            [claim_warrants[r.relation_id] for r in claim_relations if r.relation_id in claim_warrants]
+            if warrants_enabled
+            else None
+        )
+        decision = adjudicate(
+            claim,
+            claim_relations,
+            independent,
+            current_entities,
+            (),
+            round=bounce_index,
+            warrants=warrant_list,
+            warrant_policy_enabled=warrants_enabled,
+            verifier_cell_ids=verifier_cell_ids,
+            judge_verdicts=claim_judge_verdicts,
+            r3_tiebreak_enabled=tiebreak_enabled,
+        )
+
+        outside_anchor_gaps: list[Gap] = []
+        existing_gap_ids = {g.gap_id for g in all_gaps_snapshot}
+        for req in claim_requests:
+            if claim_id in withdrawn_snapshot:
+                continue
+            if not set(req["anchors"]).issubset(current_entities):
+                ogap = make_gap(
+                    GapClass.EVIDENCE_GAP,
+                    req["request_id"],
+                    "follow_up_request_anchor_outside_package",
+                )
+                if ogap.gap_id not in existing_gap_ids:
+                    existing_gap_ids.add(ogap.gap_id)
+                    outside_anchor_gaps.append(ogap)
+
+        claim_obligations: tuple[EvidenceObligation, ...] = ()
+        claim_pending: tuple[Mapping[str, Any], ...] = ()
+        new_cutoff_ids: tuple[str, ...] = ()
+        if claim_requests:
+            dedup_reqs = [r for _, r in sorted({item["request_id"]: item for item in claim_requests}.items())]
+            coalesced = coalesce_obligations(
+                [submission_from_request(r) for r in dedup_reqs],
+                claims_by_id={claim_id: claim},
+                core=getattr(ctx, "core", None),
+                scope=pkg_state.result.warrant_scope,
+                scope_ceiling=pkg_state.work.package_id,
+                admissible_producer_ids=getattr(ctx, "available_sources", ()),
+            )
+            claim_obligations = reconcile_obligations(
+                coalesced,
+                claims_by_id={claim_id: claim},
+                relations=claim_relations,
+                warrants_by_relation_id=claim_warrants,
+                core=getattr(ctx, "core", None),
+                scope=pkg_state.result.warrant_scope,
+                package_entities=frozenset(current_entities),
+                cell_roles={c.cell_id: c.role.value for c in all_cells_snapshot},
+                cells=all_cells_snapshot,
+                gaps=[*all_gaps_snapshot, *outside_anchor_gaps],
+                cutoff_obligation_ids=cutoff_ids_snapshot,
+                withdrawn_claims=withdrawn_snapshot,
+                round_stop_reason=None,
+                evaluated_round=bounce_index,
+                terminal=False,
+            )
+            claim_pending, new_cutoff_ids = pending_followup_requests(
+                claim_obligations,
+                max_requests=ctx.settings.red_output.max_evidence_requests,
+            )
+
+        if outside_anchor_gaps or new_cutoff_ids:
+            cutoff_gap = (
+                make_gap(
+                    GapClass.COVERAGE_GAP,
+                    pkg_state.work.package_id,
+                    "follow_up_evidence_request_cutoff",
+                    round=bounce_index,
+                )
+                if new_cutoff_ids
+                else None
+            )
+            with pkg_state.lock:
+                pkg_state.result.gaps.extend(outside_anchor_gaps)
+                if new_cutoff_ids and cutoff_gap is not None:
+                    pkg_state.result.cutoff_obligation_ids.update(new_cutoff_ids)
+                    pkg_state.result.gaps.append(cutoff_gap)
+
+        blue_disps = [
+            cell.outcome.result.get("disposition")
+            if (cell.record is not None and cell.record.status is CellStatus.SUCCEEDED and cell.outcome and cell.outcome.result)
+            else None
+            for cell in latest_blues
+        ]
+
+        red_role = Role.RED_TEAM_ANALYST if pkg_state.work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
+        red_prof = _profile_for(ctx, red_role)
+        ver_prof = _profile_for(ctx, Role.INDEPENDENT_VERIFIER)
+        replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
+        has_reusable = _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
+            getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None
+        )
+        budget_allows = (
+            not _is_aborted(ctx)
+            and (bool(getattr(ctx, "allow_new_calls", True)) or has_reusable)
+            and (
+                has_reusable
+                or (
+                    (
+                        not getattr(red_prof, "enabled", True)
+                        or _can_afford_cell_turn(
+                            ctx.budget,
+                            input_tokens=red_prof.max_input_tokens,
+                            output_tokens=red_prof.max_output_tokens,
+                            replay=replay,
+                        )
+                    )
+                    and (
+                        not getattr(ver_prof, "enabled", True)
+                        or _can_afford_cell_turn(
+                            ctx.budget,
+                            input_tokens=ver_prof.max_input_tokens,
+                            output_tokens=ver_prof.max_output_tokens,
+                            replay=replay,
+                        )
+                    )
+                )
+            )
+        )
+
+        elig = evaluate_reanalysis_eligibility(
+            claim,
+            decision,
+            claim_relations,
+            bounce_index=bounce_index,
+            max_reanalysis_bounces=effective_max_bounces,
+            prior_digests=prior_digests,
+            open_requests=claim_pending,
+            blue_dispositions=blue_disps,
+            budget_allows=budget_allows,
+        )
+        with pkg_state.lock:
+            pkg_state.claims_by_id[claim_id].prior_digests.add(elig.evidence_digest)
+
+        if not elig.eligible:
+            _settle_streaming_claim(
+                coord,
+                pkg_state,
+                claim_id,
+                handle,
+                bounce_index=bounce_index,
+                stop_reason=elig.stop_reason or "settled",
+            )
+            return
+
+        # Legacy selective_followup_enabled compatibility (max_reanalysis_bounces == 0).
+        if max_bounces == 0 and selective_followup:
+            if not claim_pending:
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="no_pending_requests"
+                )
+                return
+            with pkg_state.lock:
+                if pkg_state.selective_bounced_once:
+                    already_selective = True
+                else:
+                    already_selective = False
+            if already_selective:
+                _settle_streaming_claim(
+                    coord,
+                    pkg_state,
+                    claim_id,
+                    handle,
+                    bounce_index=bounce_index,
+                    stop_reason="selective_followup_already_used",
+                )
+                return
+
+        max_req_limit = ctx.settings.red_output.max_evidence_requests
+        requests_to_fulfill = [dict(r) for r in claim_pending]
+        if max_bounces > 0 and elig.missing_predicates:
+            requests_to_fulfill.extend(
+                _synthesize_missing_predicate_requests(
+                    claim,
+                    elig.missing_predicates,
+                    requests_to_fulfill,
+                    current_entities=current_entities,
+                    frontier_entities=frontier_entities,
+                    bounce_index=bounce_index,
+                    origin_cell_id=origin_cell_id,
+                    max_requests=max_req_limit,
+                )
+            )
+
+        outside_unfulfilled = sum(
+            1
+            for req in claim_requests
+            if claim_id not in withdrawn_snapshot and not set(req["anchors"]).issubset(current_entities)
+        )
+        admitted_scope = getattr(ctx, "admitted_scope_entities", None)
+        fulfillment = fulfill_evidence_requests(
+            ctx.core,
+            current_entities,
+            requests_to_fulfill,
+            unfulfilled_prior=len(new_cutoff_ids) + outside_unfulfilled,
+            max_requests=max_req_limit,
+            admitted_scope_entities=admitted_scope,
+            enable_one_hop_expansion=True,
+        )
+
+        blind = bool(pkg_state.work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
+        clean_extra = tuple(
+            e for e in fulfillment.extra_entities if not (blind and str(e).startswith(TOOL_OBSERVATION_PREFIX))
+        )
+        clean_fulfilled_items = tuple(
+            {
+                **dict(item),
+                "resolved_citations": [
+                    dict(cit)
+                    for cit in item.get("resolved_citations", ())
+                    if not (blind and str(cit.get("entity_id", "")).startswith(TOOL_OBSERVATION_PREFIX))
+                ],
+            }
+            for item in fulfillment.fulfilled_items
+        )
+
+        with pkg_state.lock:
+            pkg_state.result.counts["evidence_requests_fulfilled"] += fulfillment.fulfilled_count
+            pkg_state.result.counts["evidence_requests_unfulfilled"] += fulfillment.unfulfilled_count
+            prev_f, prev_u = pkg_state.bounce_fulfillment_counts.get(bounce_index, (0, 0))
+            pkg_state.bounce_fulfillment_counts[bounce_index] = (
+                prev_f + fulfillment.fulfilled_count,
+                prev_u + fulfillment.unfulfilled_count,
+            )
+
+        if max_bounces == 0 and selective_followup:
+            pkg_input = FollowupPackageInput(
+                package_id=pkg_state.work.package_id,
+                obligations=claim_obligations,
+                fulfilled_items=clean_fulfilled_items,
+                claim_adjudications=[decision],
+            )
+            decisions = select_packages_for_followup_round([pkg_input], max_followup_packages=1)
+            if not decisions or not decisions[0].selected:
+                _settle_streaming_claim(
+                    coord,
+                    pkg_state,
+                    claim_id,
+                    handle,
+                    bounce_index=bounce_index,
+                    stop_reason="selective_followup_not_selected",
+                )
+                return
+            with pkg_state.lock:
+                if pkg_state.selective_bounced_once:
+                    _settle_streaming_claim(
+                        coord,
+                        pkg_state,
+                        claim_id,
+                        handle,
+                        bounce_index=bounce_index,
+                        stop_reason="selective_followup_already_used",
+                    )
+                    return
+                pkg_state.selective_bounced_once = True
+
+        raw_questions: list[str] = [
+            str(r["question"]) for r in requests_to_fulfill if r.get("question")
+        ]
+        for b_cell in latest_blues:
+            if (
+                b_cell.record is not None
+                and b_cell.record.status is CellStatus.SUCCEEDED
+                and b_cell.outcome is not None
+                and b_cell.outcome.result is not None
+                and b_cell.outcome.result.get("disposition") in {"qualifies", "narrows", "unresolved"}
+            ):
+                rat = str(b_cell.outcome.result.get("rationale", "")).strip()
+                if rat:
+                    raw_questions.append(rat)
+        for mpred in elig.missing_predicates:
+            raw_questions.append(f"Establish direct evidence for {mpred.value}")
+
+        extra_scrub_markers: set[str] = set()
+        for c_item in (*reds_snapshot, *latest_blues):
+            extra_scrub_markers.add(c_item.cell_id)
+            extra_scrub_markers.add(_actor(c_item).actor_id)
+            for attr_val in (c_item.spec.persona, c_item.spec.task, c_item.spec.strategy, c_item.spec.model):
+                if attr_val and "_" in str(attr_val):
+                    extra_scrub_markers.add(str(attr_val))
+
+        sanitized_qs = sanitize_reanalysis_questions(
+            raw_questions,
+            scanner_blind=blind,
+            extra_markers=extra_scrub_markers,
+        )
+        next_b = bounce_index + 1
+        target_ents = tuple(dict.fromkeys([*claim.affected_entities, *clean_extra]))
+        ticket = ReanalysisTicket.build(
+            package_id=pkg_state.work.package_id,
+            claim_id=claim_id,
+            bounce_index=next_b,
+            trigger_reasons=elig.trigger_reasons,
+            missing_predicates=elig.missing_predicates,
+            target_entities=target_ents,
+            prior_evidence_digest=elig.evidence_digest,
+            sanitized_questions=sanitized_qs,
+            pending_requests=requests_to_fulfill,
+            fulfilled_evidence=clean_fulfilled_items,
+            scanner_blind=blind,
+        )
+        coord.inc_reanalysis()
+        handle.record_transition(
+            "reanalysis_bounced",
+            claim_id,
+            package_id=pkg_state.work.package_id,
+            bounce_index=next_b,
+            detail=",".join(r.value for r in ticket.trigger_reasons),
+        )
+        handle.submit_reanalysis(
+            (pkg_state, claim_id, ticket, clean_extra),
+            bounce_index=next_b,
+            spool_payload=ticket.to_json() if coord.spool is not None else None,
+        )
+    except IntegrityError:
+        _mark_aborted(ctx)
+        raise
+    except Exception as exc:
+        _record_streaming_team_failure(pkg_state, exc)
+        _settle_streaming_claim(
+            coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="team_failure"
+        )
+
+
+def _on_streaming_reanalysis(
+    coord: _StreamingCoordinator,
+    payload: tuple[_StreamingPackageState, str, ReanalysisTicket, tuple[str, ...]],
+    handle: PipelineHandle,
+) -> None:
+    coord.dec_reanalysis()
+    pkg_state, claim_id, ticket, clean_extra = payload
+    next_b = ticket.bounce_index
+    ctx = pkg_state.ctx
+    try:
+        with pkg_state.lock:
+            if pkg_state.failed_early or _is_aborted(ctx):
+                _settle_streaming_claim(
+                    coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="aborted"
+                )
+                return
+            cs = pkg_state.claims_by_id[claim_id]
+            prev_claim_ents = set(cs.entities_by_bounce.get(next_b - 1, pkg_state.initial_work.entities))
+            claim_widened_entities = tuple(sorted(prev_claim_ents | set(clean_extra)))
+            newly_added_entities = tuple(sorted(set(claim_widened_entities) - prev_claim_ents))
+            prev_claim_extra = set(cs.extra_widened_by_bounce.get(next_b - 1, ()))
+            claim_extra_widened = tuple(sorted(prev_claim_extra | set(clean_extra)))
+            cs.entities_by_bounce[next_b] = claim_widened_entities
+            cs.extra_widened_by_bounce[next_b] = claim_extra_widened
+            cs.frontier_entities = newly_added_entities
+
+            pkg_widened = tuple(sorted(set(pkg_state.work.entities) | set(clean_extra)))
+            pkg_state.work = replace(pkg_state.work, entities=pkg_widened)
+            pkg_state.result.package_entities = frozenset(pkg_widened)
+            pkg_state.extra_widened_entities = tuple(
+                sorted(set(pkg_state.extra_widened_entities) | set(clean_extra))
+            )
+            pkg_state.last_bounce_added_entities = newly_added_entities
+            pkg_state.max_executed_bounce = max(pkg_state.max_executed_bounce, next_b)
+            existing_round_ents = set(pkg_state.entities_by_round.get(next_b, pkg_state.initial_work.entities))
+            pkg_state.entities_by_round[next_b] = tuple(sorted(existing_round_ents | set(claim_widened_entities)))
+
+            widened_entities = claim_widened_entities
+            claim = cs.claim
+            origin_cell = cs.origin_red_cell
+            max_bounces_cfg = int(getattr(ctx.settings.rounds, "max_reanalysis_bounces", 0))
+            prior_claim_ids = (
+                tuple(sorted({*pkg_state.initial_work.prior_claim_ids, claim_id}))
+                if max_bounces_cfg > 0
+                else tuple(sorted(pkg_state.proposed_claim_ids))
+            )
+            claim_relations = list(cs.all_relations.values())
+            claim_warrants = dict(cs.all_warrants)
+            independent = any(v_ind for _b, _bl, _vc, _vf, v_ind in cs.verifier_runs)
+            verifier_cell_ids = {
+                vc.cell_id
+                for _b, _bl, vc, _vf, _vind in cs.verifier_runs
+                if vc.record is not None and vc.record.status is CellStatus.SUCCEEDED
+            }
+            claim_judge_verdicts = list(cs.provisional_verdicts)
+
+        warrants_enabled = _warrants_enabled(ctx)
+        tiebreak_enabled = _r3_tiebreak_enabled(ctx)
+        warrant_list = (
+            [claim_warrants[r.relation_id] for r in claim_relations if r.relation_id in claim_warrants]
+            if warrants_enabled
+            else None
+        )
+        prev_decision = adjudicate(
+            claim,
+            claim_relations,
+            independent,
+            widened_entities,
+            (),
+            round=next_b - 1,
+            warrants=warrant_list,
+            warrant_policy_enabled=warrants_enabled,
+            verifier_cell_ids=verifier_cell_ids,
+            judge_verdicts=claim_judge_verdicts,
+            r3_tiebreak_enabled=tiebreak_enabled,
+        )
+        known_seeds: list[dict[str, Any]] = []
+        if prev_decision.state in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
+            counted = [r for r in claim_relations if r.relation_id in prev_decision.counted_relation_ids]
+            seed_ents = sorted({*claim.affected_entities, *(r.entity_id for r in counted)})
+            if set(seed_ents).issubset(widened_entities) and all(ctx.resolves(eid) for eid in seed_ents):
+                known_seeds.append({
+                    "claim_id": claim_id,
+                    "state": prev_decision.state.value,
+                    "security_predicate": str(claim.security_predicate),
+                    "weakness_cwe": claim.weakness_cwe,
+                    "preconditions": list(claim.preconditions),
+                    "affected_entities": list(claim.affected_entities),
+                    "evidence_entities": seed_ents,
+                    "evidence_relations": sorted(prev_decision.counted_relation_ids),
+                    "adjudication_id": prev_decision.adjudication_id,
+                    "policy_sha256": prev_decision.policy_sha256,
+                })
+
+        reanalysis_work = replace(
+            pkg_state.initial_work,
+            round_index=next_b,
+            entities=widened_entities,
+            known_claims=tuple(known_seeds),
+            prior_claim_ids=prior_claim_ids,
+            pending_requests=ticket.pending_requests,
+            fulfilled_evidence=ticket.fulfilled_evidence,
+        )
+        bounce_routing = route(ctx, reanalysis_work)
+        blind = bool(reanalysis_work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
+
+        fulfilled_ents = {
+            str(cit["entity_id"])
+            for item in reanalysis_work.fulfilled_evidence
+            for cit in item.get("resolved_citations", ())
+            if cit.get("entity_id") and not (blind and str(cit["entity_id"]).startswith(TOOL_OBSERVATION_PREFIX))
+        }
+        view_extra_ents = sorted(
+            {eid for seed in reanalysis_work.known_claims for eid in seed["evidence_entities"]}
+            | {str(a) for req in reanalysis_work.pending_requests for a in req.get("anchors", ())}
+            | fulfilled_ents
+            | {e for e in claim_extra_widened if not (blind and e.startswith(TOOL_OBSERVATION_PREFIX))}
+        )
+        base_view = ctx.package_view(pkg_state.initial_work)
+        widened_view, labels = base_view.with_extra(view_extra_ents)
+        scope_additions = [
+            {"label": labels[eid], "ref": eid, "name": ctx.entity_name(eid)}
+            for eid in view_extra_ents
+            if eid not in base_view.packaged_refs
+        ]
+        if scope_additions:
+            widened_view = replace(
+                widened_view,
+                document={**widened_view.document, "scope_additions": scope_additions},
+            )
+
+        known_labelled = [
+            {k: v for k, v in seed.items() if k not in {"evidence_entities", "affected_entities"}}
+            | {
+                "affected_labels": [labels.get(eid, "?") for eid in seed["affected_entities"]],
+                "evidence_labels": [labels.get(eid, "?") for eid in seed["evidence_entities"]],
+            }
+            for seed in reanalysis_work.known_claims
+        ]
+        reqs_labelled = [
+            {k: v for k, v in item.items() if k != "anchors"}
+            | {"anchors": [labels.get(str(eid), "?") for eid in item.get("anchors", ())]}
+            for item in reanalysis_work.pending_requests
+        ]
+        fulfilled_labelled = [
+            {
+                **dict(item),
+                "resolved_citations": [
+                    {**dict(cit), "label": labels.get(str(cit["entity_id"]), "?")}
+                    for cit in item.get("resolved_citations", ())
+                ],
+            }
+            for item in reanalysis_work.fulfilled_evidence
+        ]
+        ticket_view = {
+            "bounce_index": ticket.bounce_index,
+            "claim_id": claim_id,
+            "missing_predicates": [p.value for p in ticket.missing_predicates],
+            "trigger_reasons": [r.value for r in ticket.trigger_reasons],
+            "questions": list(ticket.sanitized_questions),
+        }
+        extra_input: dict[str, Any] = {"reanalysis_ticket": ticket_view}
+        if fulfilled_labelled:
+            extra_input["fulfilled_evidence"] = fulfilled_labelled
+
+        red_role = origin_cell.spec.role
+        red_persona = origin_cell.spec.persona
+        red_task = origin_cell.spec.task
+        red_strategy = origin_cell.strategy
+        routed_doc = _routed(widened_view, bounce_routing, red_persona)
+        if reanalysis_work.lane is Lane.LEAD:
+            red_task_input: dict[str, Any] = {
+                "package": routed_doc,
+                "lens": red_task,
+                "round": next_b,
+                "known_claims": known_labelled,
+                "evidence_requests": reqs_labelled,
+                "prior_claim_ids": list(reanalysis_work.prior_claim_ids),
+                **extra_input,
+            }
+        else:
+            red_task_input = {
+                "package": routed_doc,
+                "strategy": red_strategy or red_task,
+                "round": next_b,
+                "known_claims": known_labelled,
+                "evidence_requests": reqs_labelled,
+                "prior_claim_ids": list(reanalysis_work.prior_claim_ids),
+                "variant_seeds": [
+                    dict(seed) for seed in known_labelled if seed["state"] == ClaimState.CONFIRMED.value
+                ],
+                **extra_input,
+            }
+
+        red_reanalysis_cell = _cell(
+            ctx,
+            reanalysis_work,
+            bounce_routing,
+            role=red_role,
+            persona=red_persona,
+            task=red_task,
+            kind="red",
+            strategy=red_strategy,
+            view=widened_view,
+            extra_entities=tuple(sorted(fulfilled_ents)),
+            task_input=red_task_input,
+        )
+
+        with ctx.semaphore.acquire(reanalysis_work.lane):
+            if _is_aborted(ctx):
+                cell_rec, skip_gap = _not_launched(
+                    red_reanalysis_cell, "lane aborted after contract failure", GapClass.BUDGET_GAP
+                )
+                red_reanalysis_cell.record = cell_rec
+                red_reanalysis_cell.outcome = CellOutcome(cell_rec, None, (skip_gap,), (), (), False, {})
+            else:
+                _run(
+                    ctx,
+                    red_reanalysis_cell,
+                    _validator(ctx, red_reanalysis_cell.spec.role, invocation=red_reanalysis_cell.invocation),
+                )
+
+        handle.record_transition(
+            "reanalysis_red_completed",
+            claim_id,
+            package_id=reanalysis_work.package_id,
+            bounce_index=next_b,
+            detail=red_reanalysis_cell.cell_id,
+        )
+
+        red_ok = (
+            red_reanalysis_cell.record is not None
+            and red_reanalysis_cell.record.status is CellStatus.SUCCEEDED
+            and red_reanalysis_cell.outcome is not None
+            and red_reanalysis_cell.outcome.result is not None
+        )
+        extracted = (
+            _extract_red_cell_outputs(pkg_state, red_reanalysis_cell, round_index=next_b)
+            if red_ok
+            else None
+        )
+
+        with pkg_state.lock:
+            result = pkg_state.result
+            result.gaps.extend(bounce_routing["gaps"])
+            _record(result, red_reanalysis_cell)
+            if reanalysis_work.lane is Lane.HUNT:
+                result.coverage.append(_coverage_row(reanalysis_work, red_reanalysis_cell))
+            cs = pkg_state.claims_by_id[claim_id]
+            cs.bounce_red_cells.append((next_b, red_reanalysis_cell))
+
+            if extracted is not None:
+                result.lead_entries.extend(extracted["lead_entries"])
+                result.gaps.extend(extracted["named_gaps"])
+                result.chain_seeds.extend(extracted["chain_seeds"])
+                for rej_gap, triage_row, audit_row in extracted["rejected_rows"]:
+                    result.gaps.append(rej_gap)
+                    result.triage.append(triage_row)
+                    result.audit_proposals.append(audit_row)
+
+                for item in extracted["parsed_proposals"]:
+                    prop_claim: Claim = item["claim"]
+                    if prop_claim.claim_id != claim_id:
+                        continue
+                    merged_origins = tuple(sorted({*cs.claim.origin_cell_ids, red_reanalysis_cell.cell_id}))
+                    merged_pre = (
+                        merge_preconditions(cs.claim, prop_claim)
+                        if cs.claim.preconditions != prop_claim.preconditions
+                        else cs.claim.preconditions
+                    )
+                    cs.claim = replace(
+                        cs.claim,
+                        preconditions=merged_pre,
+                        origin_cell_ids=merged_origins,
+                    )
+                    for idx_c, existing in enumerate(result.claims):
+                        if existing.claim_id == claim_id:
+                            result.claims[idx_c] = cs.claim
+                            break
+                    cs.bounce_red_items.append(
+                        (next_b, red_reanalysis_cell, item["proposal"], item["red"], item["seen"])
+                    )
+                    for narr in item["narratives"]:
+                        cs.round_narratives.append((next_b, narr))
+                    for rel in item["relations"]:
+                        cs.red_relations[rel.relation_id] = rel
+                        cs.all_relations[rel.relation_id] = rel
+                        result.relations.append(rel)
+                    cs.red_warrants.update(item["warrants"])
+                    cs.all_warrants.update(item["warrants"])
+                    result.warrants.update(item["warrants"])
+                    result.gaps.extend(item["norm_gaps"])
+                    result.gaps.extend(item["relation_gaps"])
+                    for req in item["requests"]:
+                        cs.all_requests[req["request_id"]] = req
+                        result.requests.append(req)
+                    if item["poc_entry"] is not None:
+                        result.poc_basis.append(item["poc_entry"])
+                    result.audit_proposals.append({
+                        "package_id": reanalysis_work.package_id,
+                        "cell_id": red_reanalysis_cell.cell_id,
+                        "round": next_b,
+                        "proposal_ref": item["proposal"]["local_id"],
+                        "claim_id": claim_id,
+                        "decision": "admitted",
+                        "reason": None,
+                        "receipt_sha256": (
+                            red_reanalysis_cell.record.receipt_sha256 if red_reanalysis_cell.record else None
+                        ),
+                    })
+
+            updated_claim = cs.claim
+            updated_rels = list(cs.all_relations.values())
+            prior_digests = set(cs.prior_digests)
+
+        if not red_ok:
+            _settle_streaming_claim(
+                coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="reanalysis_red_failed"
+            )
+            return
+
+        new_digest = compute_claim_evidence_digest(updated_claim, updated_rels)
+        max_bounces = int(getattr(ctx.settings.rounds, "max_reanalysis_bounces", 0))
+        if max_bounces > 0 and new_digest in prior_digests and not newly_added_entities:
+            _settle_streaming_claim(
+                coord,
+                pkg_state,
+                claim_id,
+                handle,
+                bounce_index=next_b,
+                stop_reason="unchanged_evidence_digest",
+            )
+            return
+
+        handle.submit_verify_refute(
+            (pkg_state, claim_id, next_b),
+            bounce_index=next_b,
+            spool_payload={
+                "kind": "verify_refute",
+                "package_id": reanalysis_work.package_id,
+                "claim_id": claim_id,
+                "bounce_index": next_b,
+            } if coord.spool is not None else None,
+        )
+    except TeamUnavailable:
+        unavail_gap = make_gap(
+            GapClass.WORKER_GAP,
+            pkg_state.work.package_id,
+            "no review team became free within the wait bound",
+            round=next_b,
+        )
+        with pkg_state.lock:
+            pkg_state.result.gaps.append(unavail_gap)
+        _settle_streaming_claim(
+            coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="team_unavailable"
+        )
+    except IntegrityError:
+        _mark_aborted(ctx)
+        raise
+    except Exception as exc:
+        _record_streaming_team_failure(pkg_state, exc)
+        _settle_streaming_claim(
+            coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="team_failure"
+        )
+
+
+def _finalize_streaming_package(
+    pkg_state: _StreamingPackageState,
+    transitions: tuple[StageTransitionEvent, ...],
+) -> None:
+    """Seal sidecars once with canonical actor/marker sets, build round records, and sort canonically."""
+    result = pkg_state.result
+    pkg_transitions = tuple(
+        ev for ev in transitions if ev.package_id == pkg_state.work.package_id or not ev.package_id
+    )
+    result.stage_transitions = pkg_transitions
+    if not pkg_state.entered_team_body or pkg_state.failed_early:
+        _canonicalize_team_result(pkg_state)
+        return
+
+    ctx = pkg_state.ctx
+    judge_settings = ctx.settings.judge
+    judge_profile = _profile_for(ctx, Role.ADJUDICATION_JUDGE) if judge_settings is not None else None
+
+    # Finalize R6 independence sidecars and Judge blindness sidecars in canonical claim order.
+    ordered_claim_states = sorted(
+        pkg_state.claims_by_id.values(),
+        key=lambda item: (-item.support, item.claim.claim_id),
+    )
+    for cs in ordered_claim_states:
+        if not cs.admitted:
+            continue
+        claim = cs.claim
+        claim_id = claim.claim_id
+
+        for b_idx, blues, verifier, ver_found, _prov in sorted(cs.verifier_runs, key=lambda row: row[0]):
+            reds_up_to_b = cs.canonical_red_cells_up_to(b_idx)
+            blues_up_to_b = cs.blue_cells_up_to(b_idx)
+            prior_vers = cs.prior_verifiers_before(b_idx)
+            narrs_up_to_b = cs.narratives_up_to(b_idx)
+            verifier_model_distinct = model_distinct(
+                _actor(verifier), [_actor(c) for c in reds_up_to_b]
+            )
+            if (
+                verifier.record is None
+                or verifier.record.status is not CellStatus.SUCCEEDED
+                or verifier.outcome is None
+                or verifier.outcome.result is None
+            ):
+                terminal = [
+                    gap
+                    for gap in (verifier.outcome.gaps if verifier.outcome else ())
+                    if gap.gap_class is not GapClass.AUTHORITY_ERROR
+                ]
+                result.verifier_gaps[claim_id] = [gap_json(gap) for gap in terminal]
+                result.independence.setdefault(claim_id, []).append({
+                    "verifier_cell_id": verifier.cell_id,
+                    "independent": False,
+                    "provider_distinct": False,
+                    "verifier_model_distinct": verifier_model_distinct,
+                    "review_id": None,
+                    "gap_ids": sorted(gap.gap_id for gap in terminal),
+                    "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
+                })
+                continue
+
+            others = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
+            markers = [*narrs_up_to_b, *(o.actor_id for o in others)]
+            marker_digest = sha256_hex(sorted(set(markers)))
+            request_bytes = _verifier_request_bytes(ctx, verifier, markers, marker_digest)
+            independent, indep_gaps = verify_independence(
+                _actor(verifier),
+                others,
+                request_bytes,
+                markers,
+                ver_found,
+                required_predicates_for(claim),
+                {verifier.record.receipt_sha256} if verifier.record.receipt_sha256 else set(),
+                claim_id=claim_id,
+                round=b_idx,
+            )
+            result.gaps.extend(indep_gaps)
+            actor = _actor(verifier)
+            check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+            result.independence.setdefault(claim_id, []).append({
+                "verifier_cell_id": verifier.cell_id,
+                "independent": independent,
+                "provider_distinct": provider_distinct(actor, others),
+                "verifier_model_distinct": verifier_model_distinct,
+                "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
+                "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
+                "status": verifier.record.status.value,
+                "audit": {
+                    "schema": "appsec-review/verifier-structure-capture/1",
+                    "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
+                    "conversation_fresh": bool(actor.conversation_id)
+                    and all(actor.conversation_id != other.conversation_id for other in others),
+                    "prior_response_absent": actor.prior_response_sha256 is None,
+                    "shared_actor_cache_absent": actor.cache_key is None
+                    or all(actor.cache_key != other.cache_key for other in others),
+                    "request_check": (
+                        {
+                            "path": check_path.relative_to(ctx.run_root).as_posix(),
+                            "sha256": file_sha256(check_path),
+                        }
+                        if request_bytes is not None and check_path.is_file()
+                        else None
+                    ),
+                    "request_markers_absent": (
+                        not any(
+                            marker.encode("utf-8") in request_bytes
+                            for marker in [*markers, *(other.actor_id for other in others)]
+                        )
+                        if verifier.requests and request_bytes is not None
+                        else None
+                    ),
+                },
+            })
+
+        if cs.judge_runs and judge_profile is not None:
+            j_cells: list[str] = []
+            j_results: list[dict[str, Any]] = []
+            for b_idx, plan, j_found, j_failed in sorted(
+                cs.judge_runs, key=lambda row: (row[0], row[1].index)
+            ):
+                reds_up_to_b = cs.canonical_red_cells_up_to(b_idx)
+                plan.markers = _blindness_markers(ctx, (*reds_up_to_b, *plan.blues), judge_profile)
+                j_cell = plan.cell
+                j_cells.append(j_cell.cell_id)
+                entry: dict[str, Any] = {
+                    "cell_id": j_cell.cell_id,
+                    "status": j_cell.record.status.value if j_cell.record else CellStatus.NOT_LAUNCHED.value,
+                    "verdict": None,
+                    "judge_model_distinct": None,
+                }
+                j_results.append(entry)
+                if (
+                    j_cell.record is None
+                    or j_cell.record.status is not CellStatus.SUCCEEDED
+                    or j_cell.outcome is None
+                    or j_cell.outcome.result is None
+                ):
+                    continue
+                blind_ok, why = _judge_request_blind(plan)
+                if not blind_ok:
+                    result.gaps.append(make_gap(GapClass.AUTHORITY_ERROR, claim_id, why))
+                    continue
+                doc = j_cell.outcome.result
+                named = {
+                    role.value
+                    for role in (judge_settings.require_distinct_from_roles if judge_settings else ())
+                }
+                compared = [
+                    _actor(other)
+                    for other in (*reds_up_to_b, *plan.blues)
+                    if other.spec.role.value in named
+                ]
+                distinct = model_distinct(_actor(j_cell), compared)
+                verdict = JudgeVerdict(
+                    verdict_id=make_id("judge_verdict", 1, {"claim_id": claim_id, "cell_id": j_cell.cell_id}),
+                    claim_id=claim_id,
+                    verdict=JudgeVerdictValue(doc["verdict"]),
+                    per_predicate=tuple(
+                        JudgePredicateVerdict(
+                            Predicate(name),
+                            JudgeVerdictValue(item["verdict"]),
+                            tuple(sorted(item["cites"])),
+                        )
+                        for name, item in sorted(doc["per_predicate"].items())
+                    ),
+                    reason=str(doc["reason"]),
+                    cell_id=j_cell.cell_id,
+                    judge_model_distinct=distinct,
+                )
+                result.judge_verdicts.append(verdict)
+                result.relations.extend(j_found)
+                result.gaps.extend(j_failed)
+                entry.update(
+                    verdict=verdict.verdict.value,
+                    judge_model_distinct=distinct,
+                    verdict_id=verdict.verdict_id,
+                )
+            result.judging[claim_id] = {"selected": True, "cells": j_cells, "results": j_results}
+        elif cs.unselected_judging is not None:
+            result.judging[claim_id] = dict(cs.unselected_judging)
+
+    _canonicalize_team_result(pkg_state)
+
+    # Reconstruct deterministic per-round summaries & terminal cutoff/supply gaps.
+    cell_rounds = {cap["cell_id"]: int(cap["round"]) for cap in result.capabilities}
+    max_r = pkg_state.max_executed_bounce
+    previous_fp: str | None = None
+    stable = 0
+    last_known: list[dict[str, Any]] = []
+
+    for r_idx in range(max_r + 1):
+        ents_at_r = pkg_state.entities_by_round.get(r_idx, pkg_state.work.entities)
+        work_at_r = replace(pkg_state.work, round_index=r_idx, entities=ents_at_r)
+        allowed_cells = {cid for cid, cr in cell_rounds.items() if cr <= r_idx}
+        snap_team = TeamResult(
+            package_id=result.package_id,
+            lane=result.lane,
+            unit_key=result.unit_key,
+            cells=[c for c in result.cells if c.cell_id in allowed_cells],
+            claims=list(result.claims),
+            relations=[rel for rel in result.relations if rel.producing_cell_id in allowed_cells],
+            warrants=dict(result.warrants),
+            gaps=list(result.gaps),
+            requests=[req for req in result.requests if int(req.get("round", 0)) <= r_idx],
+            independence={
+                cid: [row for row in rows if row["verifier_cell_id"] in allowed_cells]
+                for cid, rows in result.independence.items()
+            },
+            judge_verdicts=[jv for jv in result.judge_verdicts if jv.cell_id in allowed_cells],
+            package_entities=frozenset(ents_at_r),
+            warrant_scope=result.warrant_scope,
+            withdrawn_claims=dict(result.withdrawn_claims),
+            cutoff_obligation_ids=set(result.cutoff_obligation_ids),
+        )
+        known, fp = _round_state(ctx, work_at_r, snap_team)
+        for g in snap_team.gaps:
+            result.gaps.append(g)
+        result.obligations = snap_team.obligations
+        last_known = known
+        stable = stable + 1 if fp == previous_fp else 0
+        previous_fp = fp
+        round_doc: dict[str, Any] = {
+            "round": r_idx,
+            "state_sha256": fp,
+            "stable_rounds": stable,
+            "accepted_claim_ids": [item["claim_id"] for item in known],
+            "variant_seed_ids": [
+                item["claim_id"] for item in known if item["state"] == ClaimState.CONFIRMED.value
+            ],
+            "seed_sha256": sha256_hex(known),
+        }
+        if r_idx in pkg_state.bounce_fulfillment_counts:
+            f_cnt, u_cnt = pkg_state.bounce_fulfillment_counts[r_idx]
+            round_doc["evidence_requests_fulfilled"] = f_cnt
+            round_doc["evidence_requests_unfulfilled"] = u_cnt
+        result.rounds.append(round_doc)
+
+    result.seeds = [dict(item) for item in last_known]
+    red_role = Role.RED_TEAM_ANALYST if pkg_state.work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
+    red_prof = _profile_for(ctx, red_role)
+    round_exhausted = (
+        _call_budget_exhaustion(
+            ctx.budget,
+            input_tokens=red_prof.max_input_tokens,
+            output_tokens=red_prof.max_output_tokens,
+            replay=os.environ.get(MODE_ENVIRONMENT) == "replay",
+        )
+        if getattr(red_prof, "enabled", True)
+        and not getattr(ctx, "_had_prior_receipts", False)
+        and getattr(ctx, "cell_cache", None) is None
+        else (
+            getattr(ctx.budget, "usage_exhausted", lambda: None)()
+            if callable(getattr(ctx.budget, "cell_launch_allowed", None))
+            and not ctx.budget.cell_launch_allowed()
+            else None
+        )
+    )
+    if _is_aborted(ctx):
+        stop = "lane_aborted"
+    elif stable >= ctx.settings.rounds.stable_rounds_required:
+        stop = "stable"
+    elif max_r == 0 and round_exhausted is not None:
+        stop = str(round_exhausted)
+    else:
+        stop = "max_rounds"
+
+    result.rounds[-1]["stop_reason"] = stop
+    if stop != "stable":
+        result.gaps.append(
+            make_gap(GapClass.COVERAGE_GAP, pkg_state.work.package_id, f"follow_up_cutoff:{stop}", round=max_r)
+        )
+    if pkg_state.work.lane is Lane.HUNT and getattr(ctx, "cross_lane_seeds", None) is None:
+        result.gaps.append(
+            make_gap(
+                GapClass.COVERAGE_GAP,
+                pkg_state.work.package_id,
+                "cross_package_and_cross_lane_variant_seeds_unavailable",
+            )
+        )
+    _canonicalize_team_result(pkg_state)
+
+
+def _canonicalize_team_result(pkg_state: _StreamingPackageState) -> None:
+    """Sort all ``TeamResult`` collections deterministically independent of worker completion timing."""
+    result = pkg_state.result
+    cap_by_id: dict[str, dict[str, Any]] = {}
+    for cap in result.capabilities:
+        cap_by_id[str(cap["cell_id"])] = cap
+    result.capabilities = sorted(
+        cap_by_id.values(),
+        key=lambda c: (int(c["round"]), _ROLE_SORT_ORDER.get(Role(c["role"]), 9), str(c["cell_id"])),
+    )
+    cell_rounds = {str(c["cell_id"]): int(c["round"]) for c in result.capabilities}
+
+    cells_by_id: dict[str, CellRecord] = {}
+    for rec in result.cells:
+        cells_by_id[rec.cell_id] = rec
+    result.cells = sorted(
+        cells_by_id.values(),
+        key=lambda rec: (
+            cell_rounds.get(rec.cell_id, 0),
+            _ROLE_SORT_ORDER.get(rec.role, 9),
+            rec.task or "",
+            rec.cell_id,
+        ),
+    )
+
+    support_by_cid = {cid: cs.support for cid, cs in pkg_state.claims_by_id.items()}
+    claims_by_id: dict[str, Claim] = {}
+    for claim in result.claims:
+        cs = pkg_state.claims_by_id.get(claim.claim_id)
+        claims_by_id[claim.claim_id] = cs.claim if cs is not None else claim
+    result.claims = sorted(
+        claims_by_id.values(),
+        key=lambda cl: (-support_by_cid.get(cl.claim_id, 0), cl.claim_id),
+    )
+
+    rejected_vocab = sorted(
+        (row for row in result.triage if row.get("claim_id") is None),
+        key=lambda row: (str(row.get("cell_id", "")), str(row.get("claim_ref", ""))),
+    )
+    claim_triage_by_id: dict[str, dict[str, Any]] = {}
+    for row in result.triage:
+        cid = row.get("claim_id")
+        if cid is not None:
+            updated = dict(row)
+            if cid in support_by_cid:
+                updated["support"] = support_by_cid[cid]
+            claim_triage_by_id[str(cid)] = updated
+    ordered_claim_triage = sorted(
+        claim_triage_by_id.values(),
+        key=lambda row: (-int(row.get("support", 0)), str(row["claim_id"])),
+    )
+    result.triage = [*rejected_vocab, *ordered_claim_triage]
+
+    rels_by_id = {rel.relation_id: rel for rel in result.relations}
+    result.relations = [rels_by_id[rid] for rid in sorted(rels_by_id)]
+
+    verdicts_by_id = {jv.verdict_id: jv for jv in result.judge_verdicts}
+    result.judge_verdicts = [verdicts_by_id[vid] for vid in sorted(verdicts_by_id)]
+
+    result.judging = {cid: result.judging[cid] for cid in sorted(result.judging)}
+    result.independence = {
+        cid: sorted(
+            rows,
+            key=lambda item: (
+                cell_rounds.get(str(item["verifier_cell_id"]), 0),
+                str(item["verifier_cell_id"]),
+            ),
+        )
+        for cid, rows in sorted(result.independence.items())
+    }
+    result.verifier_gaps = {
+        cid: sorted(rows, key=lambda item: str(item.get("gap_id", "")))
+        for cid, rows in sorted(result.verifier_gaps.items())
+    }
+
+    reqs_by_id = {str(req["request_id"]): req for req in result.requests}
+    result.requests = [reqs_by_id[rid] for rid in sorted(reqs_by_id)]
+
+    gaps_by_id = {gap.gap_id: gap for gap in result.gaps}
+    result.gaps = [gaps_by_id[gid] for gid in sorted(gaps_by_id)]
+
+    result.lead_entries = sorted(set(result.lead_entries))
+    audit_dedup: dict[tuple[int, str, str], dict[str, Any]] = {}
+    for row in result.audit_proposals:
+        audit_dedup[(int(row["round"]), str(row["cell_id"]), str(row["proposal_ref"]))] = row
+    result.audit_proposals = [audit_dedup[k] for k in sorted(audit_dedup)]
+
+    seeds_dedup: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for seed in result.chain_seeds:
+        seeds_dedup[(str(seed["package_id"]), str(seed["cell_id"]), str(seed["seed_local_id"]))] = seed
+    result.chain_seeds = [seeds_dedup[k] for k in sorted(seeds_dedup)]
+
+    poc_dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    for entry in result.poc_basis:
+        poc_dedup[(str(entry["claim_id"]), str(entry["cell_id"]))] = entry
+    result.poc_basis = [poc_dedup[k] for k in sorted(poc_dedup)]
+
+    cov_dedup: dict[tuple[int, str, int, str, str, str, str], dict[str, Any]] = {}
+    for row in result.coverage:
+        key = (
+            int(row["round"]),
+            str(row["package_id"]),
+            0 if row.get("cell_id") is not None else 1,
+            str(row.get("strategy") or ""),
+            str(row.get("persona") or ""),
+            str(row.get("cell_id") or ""),
+            str(row.get("reason") or ""),
+        )
+        cov_dedup[key] = row
+    result.coverage = [cov_dedup[k] for k in sorted(cov_dedup)]
+
+    if result.hunter_assignments:
+        result.hunter_assignments = {
+            cid: result.hunter_assignments[cid] for cid in sorted(result.hunter_assignments)
+        }
+    if result.rounds:
+        result.rounds = sorted(result.rounds, key=lambda r: int(r["round"]))
+
+
+def _run_packages_streaming(
+    ctx: ReviewContext,
+    lane: Lane,
+    ordered: Sequence[PackageWork],
+    *,
+    launches: int,
+    package_allocation_lane: int,
+    spool_root: Path | None,
+) -> list[TeamResult]:
+    pkg_states: list[_StreamingPackageState] = []
+    to_seed: list[_StreamingPackageState] = []
+    for index, work in enumerate(ordered):
+        limit = "max_active_claims" if index < package_allocation_lane else "budget_team_packages"
+        ps = _new_streaming_package_state(
+            ctx,
+            index,
+            work,
+            launch=index < launches,
+            not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})",
+        )
+        pkg_states.append(ps)
+        if not ps.launch or _is_aborted(ctx) or (not to_seed and _fast_drain_exhaustion(ctx, work) is not None):
+            _fast_resolve_unlaunched_package(ps)
+            _canonicalize_team_result(ps)
+        else:
+            to_seed.append(ps)
+
+    transitions: tuple[StageTransitionEvent, ...] = ()
+    spool: AtomicMaildirSpool | None = None
+    if to_seed:
+        if spool_root is not None:
+            spool = AtomicMaildirSpool(spool_root, fsync=False)
+        coord = _StreamingCoordinator(ctx, lane, spool)
+        teams_cfg = ctx.settings.teams
+        analysis_workers = max(1, int(teams_cfg.review_teams))
+        judging_workers = max(
+            2,
+            int(teams_cfg.review_teams) * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
+        )
+        pipeline = CooperatingStagePipeline(
+            analysis_workers=analysis_workers,
+            judging_workers=judging_workers,
+            on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
+            on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
+            on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
+            on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+            spool=spool,
+            name_prefix=f"{lane.value}-coop",
+        )
+        transitions = pipeline.run(
+            to_seed,
+            spool_serializer=(
+                (lambda ps: {"kind": "discovery", "package_id": ps.work.package_id, "lane": lane.value})
+                if spool is not None
+                else None
+            ),
+        )
+        for ps in to_seed:
+            _finalize_streaming_package(ps, transitions)
+
+    try:
+        ctx._last_stage_transitions = transitions
+        ctx._last_spool_root = spool_root if spool is not None else None
+    except AttributeError:
+        pass
+    return [ps.result for ps in pkg_states]
+
+
+def _run_team_streaming(
+    ctx: ReviewContext,
+    work: PackageWork,
+    *,
+    launch: bool,
+    not_launched_reason: str = "",
+) -> TeamResult:
+    ps = _new_streaming_package_state(
+        ctx, 0, work, launch=launch, not_launched_reason=not_launched_reason
+    )
+    if _fast_resolve_unlaunched_package(ps):
+        _canonicalize_team_result(ps)
+        return ps.result
+
+    receipts_root = getattr(ctx, "receipts_root", None)
+    spool_root = (
+        receipts_root.parent / "handoff-spool" / f"{work.package_id}-{uuid4().hex[:8]}"
+        if isinstance(receipts_root, Path)
+        else None
+    )
+    spool = AtomicMaildirSpool(spool_root, fsync=False) if spool_root is not None else None
+    coord = _StreamingCoordinator(ctx, work.lane, spool)
+    teams_cfg = ctx.settings.teams
+    judging_workers = max(2, max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)))
+    pipeline = CooperatingStagePipeline(
+        analysis_workers=1,
+        judging_workers=judging_workers,
+        on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
+        on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
+        on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
+        on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+        spool=spool,
+        name_prefix=f"{work.lane.value}-team-coop",
+    )
+    transitions = pipeline.run(
+        [ps],
+        spool_serializer=(
+            (lambda item: {"kind": "discovery", "package_id": item.work.package_id, "lane": work.lane.value})
+            if spool is not None
+            else None
+        ),
+    )
+    _finalize_streaming_package(ps, transitions)
+    try:
+        ctx._last_stage_transitions = transitions
+        ctx._last_spool_root = spool_root
+    except AttributeError:
+        pass
+    return ps.result
+
+
+_DEFAULT_RUN_TEAM = run_team
+_DEFAULT_RUN_ROUNDS = _run_rounds
+_DEFAULT_NORMALIZE = _normalize
