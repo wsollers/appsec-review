@@ -2,17 +2,21 @@ from __future__ import annotations
 
 from appsec_review.interchange import bounded_gap_messages
 
-from collections.abc import Mapping
-from dataclasses import asdict, replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, replace
 import bisect
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import shlex
 import shutil
-from typing import Any
+import stat
+from typing import Any, Iterator
 from appsec_review import seeding
 from appsec_review.container_runtime import (
     BuildContainerExecutor, BuildProfile, ContainerExecutor, ExecutionRequest,
@@ -63,7 +67,14 @@ from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import TargetAccess
-from appsec_review.storage import atomic_json, canonical_json, file_sha256, protected_json, tool_input_json
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json, tool_input_json
+from appsec_review.storage.validation import (
+    current_validation,
+    observed_digest,
+    remember_digest,
+    validation_scope,
+    verified_digest,
+)
 from appsec_review.jobs.job_cpp_compiled_analysis import seeded
 
 PRODUCES = (
@@ -189,22 +200,254 @@ def _case_root(unit: UnitContext, case_id: str) -> Path:
     return _job_output_dir(unit.job, CPP_CASE_MATERIAL) / case_id
 
 
+_DEFAULT_FILE_SHA256 = file_sha256
+_HEX64_CHARS = frozenset("0123456789abcdef")
+_CPP_SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm"})
+_BINARY_ARTIFACT_SUFFIXES = frozenset({".o", ".obj", ".a", ".so", ".dylib", ".dll", ".exe"})
+_REPLAY_OUTPUT_SUFFIX = {"ir": ".ll", "cfg": ".cfg.txt", "ast": ".json"}
+
+
+def _is_hex64(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX64_CHARS
+
+
+def _run_validation_scope(root: Path):
+    resolved = Path(root)
+    return validation_scope(resolved) if resolved.is_dir() else nullcontext()
+
+
+def _is_within_validation_root(validation: Any, path: Path) -> bool:
+    real = os.path.realpath(path)
+    return real != validation._run_root_real and real.startswith(validation._run_root_prefix)
+
+
+def _evict_validation_path(validation: Any, path: Path, alias: tuple[int, int, int, int, int]) -> None:
+    validation.aliases.pop(alias, None)
+    real_path = Path(os.path.realpath(path))
+    for hkey in [k for k in validation.hashes if k[0] == real_path]:
+        validation.hashes.pop(hkey, None)
+    ino_tag = f"{alias[0]}:{alias[1]}"
+    for rkey in [
+        k for k in validation.records
+        if isinstance(k, tuple) and k and (
+            k[0] in {"shard", "manifest"}
+            or (k[0] == "cpp-ext-digest" and len(k) >= 2 and k[1] == ino_tag)
+        )
+    ]:
+        validation.records.pop(rkey, None)
+
+
+def _invalidate_mode_changed_paths(run_root: Path, paths: Iterable[Path]) -> None:
+    validation = current_validation(run_root)
+    if validation is None:
+        return
+    with validation.lock:
+        for path in paths:
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            mode_key = ("cpp-compiled-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+            mode_val = stat.S_IMODE(st.st_mode)
+            prev_mode = validation.records.get(mode_key)
+            if prev_mode is not None and prev_mode != mode_val:
+                _evict_validation_path(validation, path, alias)
+                validation.records[mode_key] = mode_val
+
+
+def _observed_file_digest(
+    run_root: Path,
+    path: Path,
+    *,
+    sha_fn: Callable[[Path], str] | None = None,
+) -> str:
+    fn = sha_fn or file_sha256
+    if path.is_symlink() or not path.is_file():
+        return fn(path)
+    validation = current_validation(run_root)
+    if validation is None:
+        return fn(path)
+    st = path.stat()
+    alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    ino_tag = f"{st.st_dev}:{st.st_ino}"
+    mode_key = ("cpp-compiled-mode", ino_tag, str(st.st_size))
+    mode_val = stat.S_IMODE(st.st_mode)
+    with validation.lock:
+        prev_mode = validation.records.get(mode_key)
+        if prev_mode is not None and prev_mode != mode_val:
+            _evict_validation_path(validation, path, alias)
+        if _is_within_validation_root(validation, path):
+            if fn is _DEFAULT_FILE_SHA256:
+                try:
+                    digest = observed_digest(run_root, path)
+                except ValueError:
+                    digest = fn(path)
+            else:
+                cached = validation.aliases.get(alias)
+                if cached is not None:
+                    digest = cached
+                else:
+                    digest = fn(path)
+                    cur = path.stat()
+                    if (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns) == alias:
+                        try:
+                            remember_digest(run_root, path, digest)
+                        except ValueError:
+                            pass
+        else:
+            ext_key = ("cpp-ext-digest", ino_tag, alias, mode_val)
+            cached_ext = validation.records.get(ext_key)
+            if isinstance(cached_ext, str):
+                digest = cached_ext
+            else:
+                for stale in [
+                    k for k in validation.records
+                    if isinstance(k, tuple) and len(k) >= 2 and k[0] == "cpp-ext-digest" and k[1] == ino_tag
+                ]:
+                    validation.records.pop(stale, None)
+                digest = fn(path)
+                cur = path.stat()
+                if (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns) == alias:
+                    validation.records[ext_key] = digest
+        validation.records[mode_key] = mode_val
+        return digest
+
+
+def _verified_file_digest(
+    run_root: Path,
+    path: Path,
+    expected: str,
+    *,
+    error_message: str = "target evidence integrity mismatch",
+    sha_fn: Callable[[Path], str] | None = None,
+) -> str:
+    if not _is_hex64(expected):
+        raise ValueError(error_message)
+    fn = sha_fn or file_sha256
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(error_message)
+    validation = current_validation(run_root)
+    if validation is None:
+        actual = fn(path)
+        if actual != expected:
+            raise ValueError(error_message)
+        return actual
+    st = path.stat()
+    alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    mode_key = ("cpp-compiled-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+    mode_val = stat.S_IMODE(st.st_mode)
+    with validation.lock:
+        prev_mode = validation.records.get(mode_key)
+        if prev_mode is not None and prev_mode != mode_val:
+            _evict_validation_path(validation, path, alias)
+        if _is_within_validation_root(validation, path) and fn is _DEFAULT_FILE_SHA256:
+            try:
+                digest = verified_digest(run_root, path, expected)
+            except ValueError as exc:
+                raise ValueError(error_message) from exc
+        else:
+            digest = _observed_file_digest(run_root, path, sha_fn=fn)
+            if digest != expected:
+                raise ValueError(error_message)
+        validation.records[mode_key] = mode_val
+        return digest
+
+
+def _remember_file_digest(
+    run_root: Path,
+    path: Path,
+    digest: str,
+    *,
+    expected_size: int | None = None,
+) -> None:
+    if not _is_hex64(digest):
+        return
+    validation = current_validation(run_root)
+    if validation is None or path.is_symlink() or not path.is_file():
+        return
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    if expected_size is not None and st.st_size != expected_size:
+        return
+    if not _is_within_validation_root(validation, path):
+        return
+    try:
+        remember_digest(run_root, path, digest)
+    except (OSError, ValueError):
+        return
+    mode_key = ("cpp-compiled-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+    with validation.lock:
+        validation.records[mode_key] = stat.S_IMODE(st.st_mode)
+
+
+def _link_or_copy_file(source: Path, destination: Path) -> bool:
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"cannot stage missing or symbolic file: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists() or destination.is_symlink():
+        destination.unlink()
+    try:
+        os.link(source, destination)
+        return True
+    except OSError:
+        shutil.copyfile(source, destination)
+        return False
+
+
+def _link_or_copy_tree(source_dir: Path, destination_dir: Path) -> None:
+    shutil.rmtree(destination_dir, ignore_errors=True)
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        destination_dir.chmod(0o755)
+    except OSError:
+        pass
+    for root_str, dirs, files in os.walk(source_dir, followlinks=False):
+        root_path = Path(root_str)
+        rel = root_path.relative_to(source_dir)
+        dst_root = destination_dir / rel if rel.parts else destination_dir
+        dirs[:] = sorted(d for d in dirs if not (root_path / d).is_symlink())
+        for dname in dirs:
+            sub = dst_root / dname
+            sub.mkdir(parents=True, exist_ok=True)
+            try:
+                sub.chmod(0o755)
+            except OSError:
+                pass
+        for fname in sorted(files):
+            src_file = root_path / fname
+            if src_file.is_symlink() or not src_file.is_file():
+                continue
+            dst_file = dst_root / fname
+            if not _link_or_copy_file(src_file, dst_file):
+                try:
+                    dst_file.chmod(0o644)
+                except OSError:
+                    pass
+
+
 def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
-    return {"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path),
+    return {"path": path.relative_to(run_root).as_posix(), "sha256": _observed_file_digest(run_root, path),
             "size_bytes": path.stat().st_size}
 
 
 def _json_artifact(unit: UnitContext, path: Path, value: Any, *, immutable: bool = False) -> dict[str, Any]:
+    payload = canonical_json(value)
+    digest = hashlib.sha256(payload).hexdigest()
     if immutable:
-        digest = hashlib.sha256(canonical_json(value)).hexdigest()
         path = path.with_name(f"{path.stem}-{digest}{path.suffix}")
         if path.exists():
-            if path.is_symlink() or file_sha256(path) != digest:
-                raise ValueError("immutable C++ artifact changed")
+            _verified_file_digest(unit.job.run_root, path, digest, error_message="immutable C++ artifact changed")
         else:
             protected_json(path, value)
+            _remember_file_digest(unit.job.run_root, path, digest, expected_size=len(payload))
     else:
-        atomic_json(path, value)
+        atomic_bytes(path, payload)
+        _remember_file_digest(unit.job.run_root, path, digest, expected_size=len(payload))
     return _artifact(unit.job.run_root, path)
 
 
@@ -267,7 +510,11 @@ def _load_checkpoint(unit: UnitContext, case_id: str, stage: str, identity: str)
             if isinstance(value.get("path"), str) and isinstance(value.get("sha256"), str):
                 artifact = unit.job.run_root / value["path"]
                 if (artifact.is_symlink() or unit.job.run_root.resolve() not in artifact.resolve().parents
-                        or not artifact.is_file() or file_sha256(artifact) != value["sha256"]):
+                        or not artifact.is_file()):
+                    return False
+                try:
+                    _verified_file_digest(unit.job.run_root, artifact, str(value["sha256"]))
+                except ValueError:
                     return False
             return True
         return all(intact(item) for item in value) if isinstance(value, list) else True
@@ -691,31 +938,518 @@ def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_f
         target_root=unit.job.target_root or unit.job.repository_root, scratch_root=root,
     ))
     receipt = root / "execution.json"
-    retained = unit.unit_root / f"{case_id}-{label or argv[0]}-{file_sha256(receipt)}-execution.json"
+    receipt_digest = _observed_file_digest(unit.job.run_root, receipt)
+    retained = unit.unit_root / f"{case_id}-{label or argv[0]}-{receipt_digest}-execution.json"
     retained.parent.mkdir(parents=True, exist_ok=True)
     if retained.exists():
-        if retained.is_symlink() or file_sha256(retained) != file_sha256(receipt):
+        if retained.is_symlink() or _observed_file_digest(unit.job.run_root, retained) != receipt_digest:
             raise ValueError("retained compiler execution changed")
     else:
         shutil.copyfile(receipt, retained)
-    evidence = [_artifact(unit.job.run_root, retained)]
+        _remember_file_digest(unit.job.run_root, retained, receipt_digest)
+    retained_artifact = _artifact(unit.job.run_root, retained)
+    evidence = [retained_artifact]
+    stream_artifacts: list[dict[str, Any]] = []
     for stream in ("stdout", "stderr"):
         source = unit.job.run_root / getattr(result, f"{stream}_path")
-        digest = file_sha256(source)
+        digest = _observed_file_digest(unit.job.run_root, source)
         destination = root / "evidence" / "execution" / f"{digest}-{stream}.bin"
         destination.parent.mkdir(parents=True, exist_ok=True)
         if not destination.exists():
-            shutil.copyfile(source, destination)
-        elif destination.is_symlink() or file_sha256(destination) != digest:
+            _link_or_copy_file(source, destination)
+            _remember_file_digest(unit.job.run_root, destination, digest)
+        elif destination.is_symlink() or _observed_file_digest(unit.job.run_root, destination) != digest:
             raise ValueError("retained compiler stream changed")
-        evidence.append({**_artifact(unit.job.run_root, destination),
-                         "original_path": source.relative_to(unit.job.run_root).as_posix()})
+        stream_entry = {**_artifact(unit.job.run_root, destination),
+                        "original_path": source.relative_to(unit.job.run_root).as_posix()}
+        evidence.append(stream_entry)
+        stream_artifacts.append(stream_entry)
     mode = "binary" if argv[0] == "symbols" else argv[0]
-    atomic_json(root / "analysis" / mode / "execution-evidence.json", {"artifacts": evidence})
-    return {"execution": _artifact(unit.job.run_root, retained), "exit_code": result.exit_code,
+    exec_ev_path = root / "analysis" / mode / "execution-evidence.json"
+    exec_ev_payload = canonical_json({"artifacts": evidence})
+    atomic_bytes(exec_ev_path, exec_ev_payload)
+    _remember_file_digest(
+        unit.job.run_root,
+        exec_ev_path,
+        hashlib.sha256(exec_ev_payload).hexdigest(),
+        expected_size=len(exec_ev_payload),
+    )
+    return {"execution": retained_artifact, "stream_evidence": stream_artifacts,
+            "exit_code": result.exit_code,
             "timed_out": result.timed_out, "oom_killed": result.oom_killed,
             "image_id": result.image_id, "image_digest": result.image_digest,
             "argv_identity": result.argv_identity}
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedTuReplay:
+    output_path: Path
+    output_sha256: str
+    stderr: str
+    execution: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedInferRun:
+    report_path: Path
+    report_sha256: str
+    log_path: Path | None
+    log_sha256: str | None
+    stats_path: Path | None
+    stats_sha256: str | None
+    execution: Mapping[str, Any]
+
+
+@dataclass
+class _CompilationDedupState:
+    run_root: Path
+    replays: dict[str, _CachedTuReplay] = field(default_factory=dict)
+    infer_runs: dict[str, _CachedInferRun] = field(default_factory=dict)
+    binaries: dict[tuple[str, str, str], tuple[dict[str, Any], Mapping[str, Any]]] = field(default_factory=dict)
+
+
+_ACTIVE_DEDUP: ContextVar[_CompilationDedupState | None] = ContextVar("cpp_compilation_dedup", default=None)
+
+
+@contextmanager
+def compilation_dedup_scope(run_root: Path) -> Iterator[_CompilationDedupState]:
+    resolved = Path(run_root).resolve()
+    existing = _ACTIVE_DEDUP.get()
+    if existing is not None and existing.run_root == resolved:
+        yield existing
+        return
+    state = _CompilationDedupState(run_root=resolved)
+    token = _ACTIVE_DEDUP.set(state)
+    try:
+        yield state
+    finally:
+        _ACTIVE_DEDUP.reset(token)
+
+
+def _current_dedup(run_root: Path) -> _CompilationDedupState | None:
+    state = _ACTIVE_DEDUP.get()
+    if state is None:
+        return None
+    return state if state.run_root == Path(run_root).resolve() else None
+
+
+_NON_HEADER_BUILD_NAMES = frozenset({
+    "CMakeLists.txt", "CMakeCache.txt", "Makefile", "GNUmakefile", "meson.build", "configure", "configure.ac",
+    "compile_commands.json", "link-commands.json",
+})
+_NON_HEADER_BUILD_SUFFIXES = frozenset({
+    ".cmake", ".ninja", ".mk", ".md", ".json", ".toml", ".yaml", ".yml", ".log", ".stamp", ".d",
+})
+
+
+def _is_candidate_include_path(scratch_path: str, excluded_suffixes: frozenset[str]) -> bool:
+    posix = PurePosixPath(scratch_path)
+    if posix.name in _NON_HEADER_BUILD_NAMES:
+        return False
+    suffix = posix.suffix.lower()
+    return suffix not in excluded_suffixes and suffix not in _NON_HEADER_BUILD_SUFFIXES
+
+
+def _case_headers_fingerprint(mapping: Mapping[str, Any]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    headers = sorted(
+        (str(item["scratch_path"]), str(item["sha256"]))
+        for item in mapping.get("files", ())
+        if isinstance(item, Mapping)
+        and isinstance(item.get("scratch_path"), str)
+        and isinstance(item.get("sha256"), str)
+        and _is_candidate_include_path(str(item["scratch_path"]), _CPP_SOURCE_SUFFIXES)
+    )
+    build_headers = sorted(
+        (str(item["scratch_path"]), str(item["sha256"]))
+        for item in mapping.get("build_files", ())
+        if isinstance(item, Mapping)
+        and isinstance(item.get("scratch_path"), str)
+        and isinstance(item.get("sha256"), str)
+        and _is_candidate_include_path(str(item["scratch_path"]), _BINARY_ARTIFACT_SUFFIXES)
+    )
+    return headers, build_headers
+
+
+def _executor_cache_identity(cataloged: Mapping[str, Any], executor_factory: Any, default_tool: str) -> str:
+    if executor_factory is not None:
+        return f"factory:{id(executor_factory)}"
+    image = _receipt_build_image(cataloged.get("build_receipt"))
+    if default_tool == "tool-native-cpp" and isinstance(image, Mapping) and image.get("image_id"):
+        return f"image:{image['image_id']}"
+    return f"tool:{default_tool}"
+
+
+def _tu_replay_cache_key(
+    unit: UnitContext,
+    case_root: Path,
+    row: Mapping[str, Any],
+    mode: str,
+    *,
+    headers_fp: tuple[list[tuple[str, str]], list[tuple[str, str]]],
+    sysroot_fp: str,
+    image_fp: str,
+) -> str | None:
+    raw_file = row.get("file")
+    source_sha = row.get("source_sha256")
+    if not isinstance(raw_file, str) or not _is_hex64(source_sha):
+        return None
+    rel_scratch = raw_file.removeprefix("/scratch/")
+    staged_src = case_root / Path(*PurePosixPath(rel_scratch).parts)
+    if staged_src.is_symlink() or not staged_src.is_file():
+        return None
+    try:
+        if _observed_file_digest(unit.job.run_root, staged_src) != source_sha:
+            return None
+    except (OSError, ValueError):
+        return None
+    cmd_sha = row.get("command_sha256")
+    if not _is_hex64(cmd_sha):
+        cmd_sha = hashlib.sha256(canonical_json({
+            "arguments": list(row.get("arguments", ())),
+            "directory": str(row.get("directory", "")),
+        })).hexdigest()
+    uses_build_inc = (
+        row.get("directory") == "/scratch/build"
+        or any("/scratch/build" in str(arg) for arg in row.get("arguments", ()))
+    )
+    extra: dict[str, Any] = {}
+    if mode == "ast":
+        extra["ast_filters"] = sorted({str(x) for x in (row.get("ast_filters") or ()) if str(x)})
+        extra["ast_linkages"] = sorted({str(x) for x in (row.get("ast_linkages") or ()) if str(x)})
+    return hashlib.sha256(canonical_json({
+        "schema": "appsec-review/cpp-tu-replay-key/1",
+        "mode": mode,
+        "command_sha256": cmd_sha,
+        "source_sha256": source_sha,
+        "file": raw_file,
+        "headers": headers_fp[0],
+        "build_headers": headers_fp[1] if uses_build_inc else [],
+        "sysroot": sysroot_fp,
+        "image": image_fp,
+        **extra,
+    })).hexdigest()
+
+
+def _is_valid_replay_output_for_cache(mode: str, path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    size = path.stat().st_size
+    if mode == "ast":
+        if size == 0 or size > 512 * 1024 * 1024:
+            return False
+        try:
+            _load_ast_document(path)
+        except Exception:
+            return False
+        return True
+    if mode == "ir":
+        return 0 < size <= seeded.MAX_IR_BYTES
+    if mode == "cfg":
+        return size <= seeded.MAX_CFG_BYTES
+    return False
+
+
+def _stage_reused_execution_evidence(
+    unit: UnitContext,
+    case_id: str,
+    root: Path,
+    mode: str,
+    source_execution: Mapping[str, Any],
+    *,
+    label: str = "",
+) -> Mapping[str, Any]:
+    run_root = unit.job.run_root
+    src_exec_meta = source_execution["execution"]
+    src_exec_path = run_root / str(src_exec_meta["path"])
+    exec_sha = _verified_file_digest(run_root, src_exec_path, str(src_exec_meta["sha256"]))
+    retained = unit.unit_root / f"{case_id}-{label or mode}-{exec_sha}-execution.json"
+    retained.parent.mkdir(parents=True, exist_ok=True)
+    if retained.exists():
+        if retained.is_symlink() or _observed_file_digest(run_root, retained) != exec_sha:
+            raise ValueError("retained compiler execution changed")
+    else:
+        shutil.copyfile(src_exec_path, retained)
+        _remember_file_digest(run_root, retained, exec_sha)
+    retained_art = _artifact(run_root, retained)
+    evidence: list[dict[str, Any]] = [retained_art]
+    staged_streams: list[dict[str, Any]] = []
+    for stream_item in source_execution.get("stream_evidence", ()):
+        if not isinstance(stream_item, Mapping):
+            continue
+        src_stream = run_root / str(stream_item["path"])
+        stream_sha = _verified_file_digest(run_root, src_stream, str(stream_item["sha256"]))
+        dst_stream = root / "evidence" / "execution" / Path(str(stream_item["path"])).name
+        if not dst_stream.exists():
+            _link_or_copy_file(src_stream, dst_stream)
+            _remember_file_digest(run_root, dst_stream, stream_sha)
+        elif dst_stream.is_symlink() or _observed_file_digest(run_root, dst_stream) != stream_sha:
+            raise ValueError("retained compiler stream changed")
+        entry = {
+            **_artifact(run_root, dst_stream),
+            "original_path": str(stream_item.get("original_path") or stream_item["path"]),
+        }
+        evidence.append(entry)
+        staged_streams.append(entry)
+    exec_ev_path = root / "analysis" / mode / "execution-evidence.json"
+    exec_ev_payload = canonical_json({"artifacts": evidence})
+    atomic_bytes(exec_ev_path, exec_ev_payload)
+    _remember_file_digest(
+        run_root,
+        exec_ev_path,
+        hashlib.sha256(exec_ev_payload).hexdigest(),
+        expected_size=len(exec_ev_payload),
+    )
+    return {
+        **source_execution,
+        "execution": retained_art,
+        "stream_evidence": staged_streams,
+    }
+
+
+def _write_replay_json_artifact(unit: UnitContext, root: Path, mode: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    replay_path = root / seeded.REPLAY[mode]
+    normalized_rows = [dict(row) for row in rows]
+    payload = canonical_json(normalized_rows)
+    tool_input_json(replay_path, normalized_rows)
+    _remember_file_digest(
+        unit.job.run_root,
+        replay_path,
+        hashlib.sha256(payload).hexdigest(),
+        expected_size=len(payload),
+    )
+    return _artifact(unit.job.run_root, replay_path)
+
+
+def _run_replay_with_dedup(
+    unit: UnitContext,
+    case_id: str,
+    cataloged: Mapping[str, Any],
+    subset: Sequence[Mapping[str, Any]],
+    mode: str,
+    executor_factory: Any = None,
+    *,
+    write_subset_file: bool,
+    label: str = "",
+) -> tuple[dict[str, Any] | None, Mapping[str, Any]]:
+    root = _case_root(unit, case_id)
+    run_root = unit.job.run_root
+    suffix = _REPLAY_OUTPUT_SUFFIX[mode]
+    destination = root / "analysis" / mode
+    state = _current_dedup(run_root)
+    cache = state.replays if state is not None else {}
+    headers_fp = _case_headers_fingerprint(cataloged["mapping"])
+    sysroot_fp = _sysroot_digest(root) or ""
+    image_fp = _executor_cache_identity(cataloged, executor_factory, "tool-native-cpp")
+
+    keys_by_pos: list[str | None] = []
+    cached_by_pos: dict[int, _CachedTuReplay] = {}
+    to_execute_positions: list[int] = []
+    first_exec_idx_for_key: dict[str, int] = {}
+    intra_dup_of_exec_idx: dict[int, int] = {}
+
+    for pos, row in enumerate(subset):
+        key = _tu_replay_cache_key(
+            unit, root, row, mode,
+            headers_fp=headers_fp, sysroot_fp=sysroot_fp, image_fp=image_fp,
+        )
+        keys_by_pos.append(key)
+        if key is not None:
+            hit = cache.get(key)
+            if hit is not None:
+                try:
+                    _verified_file_digest(run_root, hit.output_path, hit.output_sha256)
+                    cached_by_pos[pos] = hit
+                    continue
+                except ValueError:
+                    cache.pop(key, None)
+            if key in first_exec_idx_for_key:
+                intra_dup_of_exec_idx[pos] = first_exec_idx_for_key[key]
+                continue
+            first_exec_idx_for_key[key] = len(to_execute_positions)
+        to_execute_positions.append(pos)
+
+    if len(to_execute_positions) == len(subset):
+        replay_artifact = _write_replay_json_artifact(unit, root, mode, subset) if write_subset_file else None
+        execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+        if not execution["timed_out"] and not execution["oom_killed"] and execution["exit_code"] in (0, 2):
+            receipt_path = destination / "receipt.json"
+            if receipt_path.is_file() and not receipt_path.is_symlink():
+                try:
+                    records = json.loads(receipt_path.read_text(encoding="utf-8"))
+                except Exception:
+                    records = None
+                if isinstance(records, list) and len(records) == len(subset):
+                    for pos, rec in enumerate(records):
+                        key = keys_by_pos[pos]
+                        if (
+                            key is not None
+                            and isinstance(rec, Mapping)
+                            and rec.get("index") == pos
+                            and rec.get("exit_code") == 0
+                            and not rec.get("timeout")
+                            and not rec.get("output_truncated")
+                        ):
+                            out_path = destination / f"tu-{pos:04d}{suffix}"
+                            if _is_valid_replay_output_for_cache(mode, out_path):
+                                out_sha = _observed_file_digest(run_root, out_path)
+                                cache[key] = _CachedTuReplay(
+                                    output_path=out_path,
+                                    output_sha256=out_sha,
+                                    stderr=str(rec.get("stderr", "")),
+                                    execution=execution,
+                                )
+        return replay_artifact, execution
+
+    if not to_execute_positions and subset:
+        shutil.rmtree(destination, ignore_errors=True)
+        destination.mkdir(parents=True, exist_ok=True)
+        receipt_items: list[dict[str, Any]] = []
+        for pos, row in enumerate(subset):
+            hit = cached_by_pos[pos]
+            out_path = destination / f"tu-{pos:04d}{suffix}"
+            _link_or_copy_file(hit.output_path, out_path)
+            _remember_file_digest(run_root, out_path, hit.output_sha256)
+            receipt_items.append({
+                "index": pos,
+                "source": row["file"],
+                "exit_code": 0,
+                "output": out_path.relative_to(root).as_posix(),
+                "output_truncated": False,
+                "stderr": hit.stderr,
+            })
+        receipt_payload = canonical_json(receipt_items)
+        atomic_bytes(destination / "receipt.json", receipt_payload)
+        _remember_file_digest(
+            run_root,
+            destination / "receipt.json",
+            hashlib.sha256(receipt_payload).hexdigest(),
+            expected_size=len(receipt_payload),
+        )
+        replay_artifact = _write_replay_json_artifact(unit, root, mode, subset) if write_subset_file else None
+        execution = _stage_reused_execution_evidence(
+            unit, case_id, root, mode, cached_by_pos[0].execution, label=label,
+        )
+        events = getattr(unit.job, "events", None)
+        if events is not None:
+            events.write(
+                "CPP_REPLAY_DEDUPLICATED",
+                project_key=case_id,
+                mode=mode,
+                reused_units=len(subset),
+                executed_units=0,
+            )
+        return replay_artifact, execution
+
+    exec_subset = [subset[pos] for pos in to_execute_positions]
+    _write_replay_json_artifact(unit, root, mode, exec_subset)
+    execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+    receipt_path = destination / "receipt.json"
+    assembled_ok = False
+    if (
+        not execution["timed_out"]
+        and not execution["oom_killed"]
+        and execution["exit_code"] in (0, 2)
+        and receipt_path.is_file()
+        and not receipt_path.is_symlink()
+    ):
+        try:
+            sub_records = json.loads(receipt_path.read_text(encoding="utf-8"))
+        except Exception:
+            sub_records = None
+        if isinstance(sub_records, list) and len(sub_records) == len(exec_subset):
+            staging_dir = destination / ".assembled"
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            sub_outputs: dict[int, Path] = {}
+            for sub_idx in range(len(sub_records)):
+                src_out = destination / f"tu-{sub_idx:04d}{suffix}"
+                if src_out.is_file() and not src_out.is_symlink():
+                    staged_tmp = staging_dir / f"sub-{sub_idx:04d}{suffix}"
+                    os.replace(src_out, staged_tmp)
+                    sub_outputs[sub_idx] = staged_tmp
+            full_receipt: list[dict[str, Any]] = []
+            exec_pos_to_sub_idx = {orig_pos: idx for idx, orig_pos in enumerate(to_execute_positions)}
+            for pos, row in enumerate(subset):
+                out_path = destination / f"tu-{pos:04d}{suffix}"
+                if out_path.exists() or out_path.is_symlink():
+                    out_path.unlink()
+                if pos in cached_by_pos:
+                    hit = cached_by_pos[pos]
+                    _link_or_copy_file(hit.output_path, out_path)
+                    _remember_file_digest(run_root, out_path, hit.output_sha256)
+                    full_receipt.append({
+                        "index": pos,
+                        "source": row["file"],
+                        "exit_code": 0,
+                        "output": out_path.relative_to(root).as_posix(),
+                        "output_truncated": False,
+                        "stderr": hit.stderr,
+                    })
+                else:
+                    sub_idx = (
+                        exec_pos_to_sub_idx[pos]
+                        if pos in exec_pos_to_sub_idx
+                        else intra_dup_of_exec_idx[pos]
+                    )
+                    sub_rec = sub_records[sub_idx]
+                    if sub_idx in sub_outputs:
+                        _link_or_copy_file(sub_outputs[sub_idx], out_path)
+                        if (
+                            sub_rec.get("exit_code") == 0
+                            and not sub_rec.get("timeout")
+                            and not sub_rec.get("output_truncated")
+                            and _is_valid_replay_output_for_cache(mode, out_path)
+                        ):
+                            out_sha = _observed_file_digest(run_root, out_path)
+                            key = keys_by_pos[pos]
+                            if key is not None and key not in cache:
+                                cache[key] = _CachedTuReplay(
+                                    output_path=out_path,
+                                    output_sha256=out_sha,
+                                    stderr=str(sub_rec.get("stderr", "")),
+                                    execution=execution,
+                                )
+                    full_receipt.append({
+                        **dict(sub_rec),
+                        "index": pos,
+                        "source": row["file"],
+                        "output": out_path.relative_to(root).as_posix(),
+                    })
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            receipt_payload = canonical_json(full_receipt)
+            atomic_bytes(receipt_path, receipt_payload)
+            _remember_file_digest(
+                run_root,
+                receipt_path,
+                hashlib.sha256(receipt_payload).hexdigest(),
+                expected_size=len(receipt_payload),
+            )
+            any_failed = any(item.get("exit_code") != 0 or item.get("output_truncated") for item in full_receipt)
+            execution = {**execution, "exit_code": 2 if any_failed else 0}
+            assembled_ok = True
+    if not assembled_ok:
+        if write_subset_file:
+            replay_artifact = _write_replay_json_artifact(unit, root, mode, subset)
+        else:
+            (root / seeded.REPLAY[mode]).unlink(missing_ok=True)
+            replay_artifact = None
+        return replay_artifact, _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+
+    if write_subset_file:
+        replay_artifact = _write_replay_json_artifact(unit, root, mode, subset)
+    else:
+        (root / seeded.REPLAY[mode]).unlink(missing_ok=True)
+        replay_artifact = None
+    events = getattr(unit.job, "events", None)
+    if events is not None:
+        events.write(
+            "CPP_REPLAY_DEDUPLICATED",
+            project_key=case_id,
+            mode=mode,
+            reused_units=len(subset) - len(to_execute_positions),
+            executed_units=len(to_execute_positions),
+        )
+    return replay_artifact, execution
 
 
 def _infer_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -742,7 +1476,18 @@ def _infer_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
                     continue
             rewritten.append(token)
         row["arguments"] = rewritten
-    return rows
+    deduped: list[dict[str, Any]] = []
+    seen_rows: set[tuple[str, str, tuple[str, ...]]] = set()
+    for row in rows:
+        sig = (
+            str(row.get("directory", "")),
+            str(row.get("file", "")),
+            tuple(str(x) for x in row.get("arguments", ())),
+        )
+        if sig not in seen_rows:
+            seen_rows.add(sig)
+            deduped.append(row)
+    return deduped
 
 
 _INFER_SUBPROCESS_SIGNAL_RE = re.compile(
@@ -993,6 +1738,242 @@ def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     return value
 
 
+def _infer_cache_key(
+    unit: UnitContext,
+    case_root: Path,
+    catalog: Mapping[str, Any],
+    infer_rows: Sequence[Mapping[str, Any]],
+    executor_factory: Any,
+) -> str | None:
+    mapping = catalog["mapping"]
+    for item in mapping.get("files", ()):
+        if not isinstance(item, Mapping):
+            return None
+        scratch_rel = str(item.get("scratch_path", ""))
+        sha = item.get("sha256")
+        if not scratch_rel or not _is_hex64(sha):
+            return None
+        staged = case_root / Path(*PurePosixPath(scratch_rel).parts)
+        if staged.is_symlink() or not staged.is_file():
+            return None
+        try:
+            if _observed_file_digest(unit.job.run_root, staged) != sha:
+                return None
+        except (OSError, ValueError):
+            return None
+    headers_fp = _case_headers_fingerprint(mapping)
+    sysroot_fp = _sysroot_digest(case_root) or ""
+    image_fp = _executor_cache_identity(catalog, executor_factory, "tool-infer")
+    compiled_sources = sorted(
+        (str(cmd.get("file", "")), str(cmd.get("source_sha256", "")))
+        for cmd in catalog.get("compile_commands", ())
+        if isinstance(cmd, Mapping)
+    )
+    return hashlib.sha256(canonical_json({
+        "schema": "appsec-review/cpp-infer-cache-key/1",
+        "infer_rows": list(infer_rows),
+        "compiled_sources": compiled_sources,
+        "headers": headers_fp[0],
+        "build_headers": headers_fp[1],
+        "sysroot": sysroot_fp,
+        "image": image_fp,
+    })).hexdigest()
+
+
+def _run_infer_with_dedup(
+    unit: UnitContext,
+    case_id: str,
+    catalog: Mapping[str, Any],
+    executor_factory: Any = None,
+) -> Mapping[str, Any]:
+    state = _current_dedup(unit.job.run_root)
+    if state is None:
+        return _run_infer(unit, case_id, catalog, executor_factory)
+    cache = state.infer_runs
+    case_root = _case_root(unit, case_id)
+    run_root = unit.job.run_root
+    infer_rows = _infer_compile_database(catalog)
+    key = _infer_cache_key(unit, case_root, catalog, infer_rows, executor_factory)
+    hit = cache.get(key) if key is not None else None
+    if hit is not None:
+        try:
+            _verified_file_digest(run_root, hit.report_path, hit.report_sha256)
+            if hit.log_path is not None and hit.log_sha256 is not None:
+                _verified_file_digest(run_root, hit.log_path, hit.log_sha256)
+            if hit.stats_path is not None and hit.stats_sha256 is not None:
+                _verified_file_digest(run_root, hit.stats_path, hit.stats_sha256)
+            src_exec = run_root / str(hit.execution["execution"]["path"])
+            exec_sha = _verified_file_digest(run_root, src_exec, str(hit.execution["execution"]["sha256"]))
+        except ValueError:
+            if key is not None:
+                cache.pop(key, None)
+            hit = None
+        else:
+            scratch = case_root / "analysis" / "infer-run"
+            shutil.rmtree(scratch, ignore_errors=True)
+            infer_out = scratch / "infer-out"
+            infer_out.mkdir(parents=True, exist_ok=True)
+            compile_db = scratch / "compile_commands.json"
+            db_payload = canonical_json(infer_rows)
+            tool_input_json(compile_db, infer_rows)
+            _remember_file_digest(run_root, compile_db, hashlib.sha256(db_payload).hexdigest(), expected_size=len(db_payload))
+            dst_report = infer_out / "report.json"
+            _link_or_copy_file(hit.report_path, dst_report)
+            _remember_file_digest(run_root, dst_report, hit.report_sha256)
+            if hit.log_path is not None and hit.log_sha256 is not None:
+                dst_log = infer_out / "logs"
+                _link_or_copy_file(hit.log_path, dst_log)
+                _remember_file_digest(run_root, dst_log, hit.log_sha256)
+            if hit.stats_path is not None and hit.stats_sha256 is not None:
+                dst_stats = infer_out / "stats" / "stats.jsonl"
+                _link_or_copy_file(hit.stats_path, dst_stats)
+                _remember_file_digest(run_root, dst_stats, hit.stats_sha256)
+            retained = unit.unit_root / f"{case_id}-infer-execution.json"
+            retained.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_exec, retained)
+            _remember_file_digest(run_root, retained, exec_sha)
+            shutil.copyfile(src_exec, scratch / "execution.json")
+            _remember_file_digest(run_root, scratch / "execution.json", exec_sha)
+            events = getattr(unit.job, "events", None)
+            if events is not None:
+                events.write("CPP_INFER_DEDUPLICATED", project_key=case_id)
+            return {
+                **hit.execution,
+                "execution": _artifact(run_root, retained),
+                "compile_database": _artifact(run_root, compile_db),
+                "report": _artifact(run_root, dst_report),
+            }
+
+    execution = _run_infer(unit, case_id, catalog, executor_factory)
+    if (
+        key is not None
+        and execution.get("exit_code") == 0
+        and not execution.get("timed_out")
+        and not execution.get("oom_killed")
+        and execution.get("subprocess_signal") is None
+        and not execution.get("report_recovered")
+    ):
+        infer_out = case_root / "analysis" / "infer-run" / "infer-out"
+        report_file = infer_out / "report.json"
+        if report_file.is_file() and not report_file.is_symlink():
+            try:
+                _bounded_infer_report(report_file)
+                rep_sha = _observed_file_digest(run_root, report_file)
+                log_file = infer_out / "logs"
+                log_sha = _observed_file_digest(run_root, log_file) if log_file.is_file() and not log_file.is_symlink() else None
+                stats_file = infer_out / "stats" / "stats.jsonl"
+                stats_sha = (
+                    _observed_file_digest(run_root, stats_file)
+                    if stats_file.is_file() and not stats_file.is_symlink() and stats_file.stat().st_size > 0
+                    else None
+                )
+                cache[key] = _CachedInferRun(
+                    report_path=report_file,
+                    report_sha256=rep_sha,
+                    log_path=log_file if log_sha is not None else None,
+                    log_sha256=log_sha,
+                    stats_path=stats_file if stats_sha is not None else None,
+                    stats_sha256=stats_sha,
+                    execution=execution,
+                )
+            except Exception:
+                pass
+    return execution
+
+
+def _run_binary_with_dedup(
+    unit: UnitContext,
+    case_id: str,
+    catalog: Mapping[str, Any],
+    executor_factory: Any = None,
+) -> Mapping[str, Any]:
+    root = _case_root(unit, case_id)
+    run_root = unit.job.run_root
+    state = _current_dedup(run_root)
+    binary_cache = state.binaries if state is not None else None
+    image_fp = _executor_cache_identity(catalog, executor_factory, "tool-native-cpp")
+    outputs = list(catalog.get("outputs", ()))
+    if binary_cache is not None and outputs:
+        reusable_records: list[dict[str, Any]] = []
+        first_exec: Mapping[str, Any] | None = None
+        can_reuse = True
+        for item in outputs:
+            rel_path = str(item.get("path", ""))
+            kind = str(item.get("kind", ""))
+            sha = str(item.get("sha256", ""))
+            bin_file = root / Path(*PurePosixPath(rel_path).parts)
+            cached_entry = binary_cache.get((image_fp, kind, sha))
+            if cached_entry is None:
+                can_reuse = False
+                break
+            try:
+                _verified_file_digest(run_root, bin_file, sha)
+            except ValueError:
+                can_reuse = False
+                break
+            rec_template, src_exec = cached_entry
+            if first_exec is None:
+                first_exec = src_exec
+            reusable_records.append({**dict(rec_template), "path": rel_path})
+        if can_reuse and first_exec is not None:
+            try:
+                dest = root / "analysis" / "binary"
+                shutil.rmtree(dest, ignore_errors=True)
+                dest.mkdir(parents=True, exist_ok=True)
+                reusable_records.sort(key=lambda r: str(r.get("path", "")))
+                rec_payload = canonical_json(reusable_records)
+                atomic_bytes(dest / "records.json", rec_payload)
+                _remember_file_digest(
+                    run_root,
+                    dest / "records.json",
+                    hashlib.sha256(rec_payload).hexdigest(),
+                    expected_size=len(rec_payload),
+                )
+                staged_exec = _stage_reused_execution_evidence(unit, case_id, root, "binary", first_exec, label="symbols")
+                events = getattr(unit.job, "events", None)
+                if events is not None:
+                    events.write("CPP_BINARY_DEDUPLICATED", project_key=case_id, artifact_count=len(outputs))
+                return staged_exec
+            except ValueError:
+                pass
+
+    shutil.rmtree(root / "analysis" / "binary", ignore_errors=True)
+    execution = _run_tool(unit, case_id, ("symbols",), executor_factory)
+    if (
+        binary_cache is not None
+        and execution.get("exit_code") == 0
+        and not execution.get("timed_out")
+        and not execution.get("oom_killed")
+    ):
+        rec_path = root / "analysis" / "binary" / "records.json"
+        if rec_path.is_file() and not rec_path.is_symlink() and rec_path.stat().st_size <= BINARY_RECORDS_MAX_BYTES:
+            try:
+                parsed = json.loads(rec_path.read_text(encoding="utf-8"))
+            except Exception:
+                parsed = None
+            if isinstance(parsed, list):
+                for rec in parsed:
+                    if not isinstance(rec, Mapping):
+                        continue
+                    tools = rec.get("tools")
+                    if (
+                        isinstance(rec.get("kind"), str)
+                        and _is_hex64(rec.get("sha256"))
+                        and isinstance(rec.get("symbols"), list)
+                        and isinstance(rec.get("metadata"), str)
+                        and isinstance(tools, Mapping)
+                        and all(
+                            isinstance(tools.get(t), Mapping)
+                            and tools[t].get("exit_code") == 0
+                            and not tools[t].get("timeout")
+                            and not tools[t].get("output_truncated")
+                            for t in ("nm", "readelf")
+                        )
+                    ):
+                        binary_cache[(image_fp, str(rec["kind"]), str(rec["sha256"]))] = (dict(rec), execution)
+    return execution
+
+
 def _source_files(root: Path) -> list[Path]:
     return [path for path in sorted(root.rglob("*")) if path.is_file() and not path.is_symlink()]
 
@@ -1172,9 +2153,9 @@ def _accepted_links(unit: UnitContext, receipt: Mapping[str, Any]) -> tuple[list
     if not isinstance(identity, Mapping):
         return [], ["accepted link database is unavailable"]
     path = unit.job.run_root / str(identity.get("path", ""))
-    if (path.is_symlink() or unit.job.run_root.resolve() not in path.resolve().parents or not path.is_file()
-            or file_sha256(path) != identity.get("sha256")):
+    if path.is_symlink() or unit.job.run_root.resolve() not in path.resolve().parents or not path.is_file():
         raise ValueError("accepted link database identity changed")
+    _verified_file_digest(unit.job.run_root, path, str(identity.get("sha256")), error_message="accepted link database identity changed")
     if path.stat().st_size > 256 * 1024 * 1024:
         raise ValueError("accepted link database exceeds bound")
     rows = json.loads(path.read_text(encoding="utf-8"))
@@ -1279,10 +2260,13 @@ def _restore_replay_commands(unit: UnitContext, case_id: str, catalog: Mapping[s
     if (path.is_symlink() or unit.job.run_root.resolve() not in path.resolve().parents
             or not path.is_file() or path.stat().st_size > 512 * 1024 * 1024):
         raise ValueError("accepted compile database is unavailable or unsafe")
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != identity.get("sha256"):
-        raise ValueError("accepted compile database identity changed")
-    commands = json.loads(data)
+    _verified_file_digest(
+        unit.job.run_root,
+        path,
+        str(identity.get("sha256")),
+        error_message="accepted compile database identity changed",
+    )
+    commands = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(commands, list) or len(commands) > 250_000 or commands != catalog["compile_commands"]:
         raise ValueError("accepted compile database command context changed")
     destination = _case_root(unit, case_id) / "normalized-compile-commands.json"
@@ -1398,12 +2382,13 @@ def _new_builder(unit: UnitContext, name: str, case_id: str, branch: str,
         for source in paths:
             if not source.is_file() or source.is_symlink() or source.stat().st_size > 256 * 1024 * 1024:
                 continue
-            digest = file_sha256(source)
+            digest = _observed_file_digest(unit.job.run_root, source)
             retained = root / "evidence" / mode / f"{digest}-{source.name}"
             retained.parent.mkdir(parents=True, exist_ok=True)
             if not retained.exists():
-                shutil.copyfile(source, retained)
-            elif file_sha256(retained) != digest:
+                _link_or_copy_file(source, retained)
+                _remember_file_digest(unit.job.run_root, retained, digest)
+            elif retained.is_symlink() or _observed_file_digest(unit.job.run_root, retained) != digest:
                 raise ValueError("retained compiler evidence changed")
             evidence.append(_artifact(unit.job.run_root, retained))
             if source.name == "execution-evidence.json":
@@ -1439,6 +2424,7 @@ def _finish_index(unit: UnitContext, builder: IndexBuilder, path: Path, fingerpr
     path = path.with_name(f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite")
     builder.path, builder.fingerprint = path, fingerprint
     sha, reused = builder.build_or_reuse()
+    _remember_file_digest(unit.job.run_root, path, sha)
     producer: dict[str, Any] = {"job": "job_cpp_compiled_analysis", "unit": unit.unit_id, "branch": branch}
     if seeded is not None:
         producer["seeded"] = dict(seeded)
@@ -2240,7 +3226,7 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
             source_sha256 = str(build_source["sha256"])
             if target_path not in verified_targets:
                 gen_file = case_root / Path(*PurePosixPath(scratch_rel).parts)
-                if not gen_file.is_file() or gen_file.is_symlink() or file_sha256(gen_file) != source_sha256:
+                if not gen_file.is_file() or gen_file.is_symlink() or _observed_file_digest(unit.job.run_root, gen_file) != source_sha256:
                     raise ValueError(f"Infer observation source changed after accepted mapping: {scratch_rel}")
                 verified_targets[target_path] = (source_sha256, 0)
             obs_location = None
@@ -2563,7 +3549,7 @@ def _unbuilt_project(unit: UnitContext, action: Mapping[str, Any]) -> dict[str, 
             continue
         relative_file = path.relative_to(target_source).as_posix()
         files.append({"target_path": project_prefix(str(action["root"])) + relative_file,
-                      "scratch_path": None, "sha256": file_sha256(path)})
+                      "scratch_path": None, "sha256": _observed_file_digest(unit.job.run_root, path)})
     mapping = {"schema": "appsec-review/cpp-source-mapping/3", "project_key": str(action["project_key"]),
                "project_id": action["project_id"], "display_name": relative.name,
                "build_system": action.get("build_system"), "root": action["root"],
@@ -2589,7 +3575,7 @@ def _implementation_files() -> tuple[Path, ...]:
 
 def build_job(*, executor_factory=None) -> Job:
 
-    def plan(unit: UnitContext) -> Mapping[str, Any]:
+    def _plan_inner(unit: UnitContext) -> Mapping[str, Any]:
         accepted = load_accepted_language_build(unit.job.run_root)
         if accepted.get("source_fingerprint") != unit.job.source_fingerprint:
             raise ValueError("C++ analysis target snapshot differs from accepted language build")
@@ -2617,9 +3603,14 @@ def build_job(*, executor_factory=None) -> Job:
         artifact = _json_artifact(unit, _job_output_file(unit.job, CPP_PLAN_AND_SUMMARY, "accepted-cpp-plan.json"), document)
         return {"artifact": artifact, "plan": document, "terminal_status": "SUCCEEDED"}
 
-    def prepare(unit: UnitContext) -> Mapping[str, Any]:
+    def plan(unit: UnitContext) -> Mapping[str, Any]:
+        with _run_validation_scope(unit.job.run_root):
+            return _plan_inner(unit)
+
+    def _prepare_inner(unit: UnitContext) -> Mapping[str, Any]:
         actions = unit.output("plan.accepted_cpp_plan")["plan"]["actions"]
         projects = {}
+        staged_sysroots: dict[tuple[str, str, str | None], tuple[Path, str]] = {}
         stage_live_sysroot = (
             executor_factory is None
             and ContainerExecutor is _DEFAULT_CONTAINER_EXECUTOR
@@ -2645,9 +3636,14 @@ def build_job(*, executor_factory=None) -> Job:
             if not isinstance(manifest_identity, Mapping):
                 raise ValueError("accepted native build does not bind its workspace manifest")
             manifest_path = (unit.job.run_root / str(manifest_identity.get("path", ""))).resolve()
-            if (unit.job.run_root.resolve() not in manifest_path.parents or not manifest_path.is_file() or
-                    manifest_path.is_symlink() or file_sha256(manifest_path) != manifest_identity.get("sha256")):
+            if unit.job.run_root.resolve() not in manifest_path.parents or not manifest_path.is_file() or manifest_path.is_symlink():
                 raise ValueError("accepted native build workspace manifest identity changed")
+            _verified_file_digest(
+                unit.job.run_root,
+                manifest_path,
+                str(manifest_identity.get("sha256")),
+                error_message="accepted native build workspace manifest identity changed",
+            )
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             expected_files = manifest.get("files") if manifest.get("schema") == "appsec-review/build-workspace-manifest/1" else None
             if not isinstance(expected_files, Mapping):
@@ -2661,13 +3657,22 @@ def build_job(*, executor_factory=None) -> Job:
                 path = (workspace / Path(*logical.parts)).resolve()
                 if (workspace != path and workspace not in path.parents) or not path.is_file() or path.is_symlink():
                     raise ValueError("accepted native build workspace manifest contains an invalid path")
-                if file_sha256(path) != digest:
-                    raise ValueError("accepted native build workspace content changed")
+                _verified_file_digest(
+                    unit.job.run_root,
+                    path,
+                    str(digest),
+                    error_message="accepted native build workspace content changed",
+                )
             for identity in receipt.get("artifacts", ()):
                 path = (unit.job.run_root / str(identity.get("path", ""))).resolve()
-                if (unit.job.run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink() or
-                        file_sha256(path) != identity.get("sha256")):
+                if unit.job.run_root.resolve() not in path.parents or not path.is_file() or path.is_symlink():
                     raise ValueError("accepted native build artifact identity changed")
+                _verified_file_digest(
+                    unit.job.run_root,
+                    path,
+                    str(identity.get("sha256")),
+                    error_message="accepted native build artifact identity changed",
+                )
             relative = PurePosixPath(str(action["root"]))
             target_source = (unit.job.target_root or Path()).resolve() / Path(*relative.parts)
             source = case_root / "source"
@@ -2694,9 +3699,14 @@ def build_job(*, executor_factory=None) -> Job:
             if action.get("compile_database_origin") == "captured-native-components":
                 identity = receipt["native_compile_database"]
                 database = (unit.job.run_root / str(identity.get("path", ""))).resolve()
-                if (unit.job.run_root.resolve() not in database.parents or not database.is_file() or
-                        database.is_symlink() or file_sha256(database) != identity.get("sha256")):
+                if unit.job.run_root.resolve() not in database.parents or not database.is_file() or database.is_symlink():
                     raise ValueError("accepted native component compile database identity changed")
+                _verified_file_digest(
+                    unit.job.run_root,
+                    database,
+                    str(identity.get("sha256")),
+                    error_message="accepted native component compile database identity changed",
+                )
                 rows = native_component_compile_commands(json.loads(database.read_text(encoding="utf-8")))
                 # The family build's captured compiles are this project's compile database.
                 (build / "compile_commands.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -2706,13 +3716,14 @@ def build_job(*, executor_factory=None) -> Job:
                 original = target_source / Path(*PurePosixPath(relative_file).parts)
                 if not original.is_file() or original.is_symlink():
                     raise ValueError("accepted native source mapping changed")
-                original_digest = file_sha256(original)
-                staged_digest = file_sha256(path)
+                original_digest = _observed_file_digest(unit.job.run_root, original)
+                staged_digest = _observed_file_digest(unit.job.run_root, path)
                 if staged_digest != original_digest:
                     raise ValueError("accepted native source mapping changed")
                 files.append({"target_path": project_prefix(str(action["root"])) + relative_file,
                               "scratch_path": f"source/{relative_file}", "sha256": staged_digest})
-            build_files = [{"scratch_path": path.relative_to(case_root).as_posix(), "sha256": file_sha256(path)}
+            build_files = [{"scratch_path": path.relative_to(case_root).as_posix(),
+                            "sha256": _observed_file_digest(unit.job.run_root, path)}
                            for path in _source_files(build)]
             context = {"source_dir": str(action["root"]), "build_dir": build_relative.as_posix()}
             mapping = {"schema": "appsec-review/cpp-source-mapping/4", "project_key": project_key,
@@ -2726,17 +3737,34 @@ def build_job(*, executor_factory=None) -> Job:
                        "family": action.get("family", "native"),
                        "native_components": list(action.get("native_components", ())),
                        "compile_database_origin": action.get("compile_database_origin", "build-system")}
-            sysroot_sha256 = (
-                stage_build_sysroot(
-                    case_root,
-                    receipt,
-                    repository_root=unit.job.repository_root,
-                    metadata_root=getattr(unit.job, "metadata_root", None),
-                    run_root=unit.job.run_root,
-                    language_build_handoff_sha256=action.get("language_build_handoff_sha256"),
+            sysroot_sha256 = None
+            if stage_live_sysroot:
+                img_info = _receipt_build_image(receipt)
+                sysroot_key = (
+                    (
+                        str(img_info.get("family") or "native"),
+                        str(img_info["image_id"]),
+                        derived_base_image_id(img_info),
+                    )
+                    if isinstance(img_info, Mapping) and img_info.get("image_id")
+                    else None
                 )
-                if stage_live_sysroot else None
-            )
+                if sysroot_key is not None and sysroot_key in staged_sysroots:
+                    src_sysroot, cached_sysroot_sha = staged_sysroots[sysroot_key]
+                    if src_sysroot.is_dir() and not src_sysroot.is_symlink():
+                        _link_or_copy_tree(src_sysroot, case_root / "sysroot")
+                        sysroot_sha256 = cached_sysroot_sha
+                if sysroot_sha256 is None:
+                    sysroot_sha256 = stage_build_sysroot(
+                        case_root,
+                        receipt,
+                        repository_root=unit.job.repository_root,
+                        metadata_root=getattr(unit.job, "metadata_root", None),
+                        run_root=unit.job.run_root,
+                        language_build_handoff_sha256=action.get("language_build_handoff_sha256"),
+                    )
+                    if sysroot_sha256 is not None and sysroot_key is not None:
+                        staged_sysroots[sysroot_key] = (case_root / "sysroot", sysroot_sha256)
             artifact = _json_artifact(unit, _case_root(unit, project_key) / "source-mapping.json", mapping,
                                       immutable=True)
             projects[project_key] = {"mapping": mapping, "artifact": artifact,
@@ -2752,7 +3780,11 @@ def build_job(*, executor_factory=None) -> Job:
         return {"projects": projects, "project_count": len(projects), "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED" if projects else "NOT_APPLICABLE"}
 
-    def catalog(unit: UnitContext) -> Mapping[str, Any]:
+    def prepare(unit: UnitContext) -> Mapping[str, Any]:
+        with _run_validation_scope(unit.job.run_root):
+            return _prepare_inner(unit)
+
+    def _catalog_inner(unit: UnitContext) -> Mapping[str, Any]:
         projects = {}
         prepared = unit.output("prepare.projects")["projects"]
         for case_id, compiled in prepared.items():
@@ -2817,7 +3849,8 @@ def build_job(*, executor_factory=None) -> Job:
                     kind = "executable" if magic == b"\x7fELF" else None
                 if kind:
                     outputs.append({"path": path.relative_to(root).as_posix(), "kind": kind,
-                                    "sha256": file_sha256(path), "size_bytes": path.stat().st_size})
+                                    "sha256": _observed_file_digest(unit.job.run_root, path),
+                                    "size_bytes": path.stat().st_size})
             link_commands = normalize_link_commands(candidate_links, outputs)
             if len(link_commands) != len(candidate_links):
                 link_gaps.append("accepted link relationships could not all resolve to retained build artifacts")
@@ -2848,8 +3881,12 @@ def build_job(*, executor_factory=None) -> Job:
         return {"projects": projects, "project_count": len(projects), "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else ("SUCCEEDED" if projects else "NOT_APPLICABLE")}
 
+    def catalog(unit: UnitContext) -> Mapping[str, Any]:
+        with _run_validation_scope(unit.job.run_root):
+            return _catalog_inner(unit)
+
     def branch(name: str):
-        def handler(unit: UnitContext) -> Mapping[str, Any]:
+        def _branch_inner(unit: UnitContext) -> Mapping[str, Any]:
             projects = {}
             all_projects = unit.output("catalog.projects")["projects"]
             seeded_settings = seeded.settings_of(unit) if name in {"ir", "ast"} else None
@@ -2904,7 +3941,7 @@ def build_job(*, executor_factory=None) -> Job:
                 elif name == "compiled":
                     result = _build_entities(unit, case_id, cataloged)
                 elif name == "infer":
-                    execution = _run_infer(unit, case_id, cataloged, executor_factory)
+                    execution = _run_infer_with_dedup(unit, case_id, cataloged, executor_factory)
                     from appsec_review.runtime import execution_safety as safety
                     safety.failed_result(execution["timed_out"] or execution["oom_killed"]
                                          or execution.get("subprocess_signal") is not None
@@ -2912,10 +3949,14 @@ def build_job(*, executor_factory=None) -> Job:
                                          f"{case_id} infer execution failed", action="cpp.infer")
                     result = _infer_index(unit, case_id, cataloged, execution)
                 else:
-                    tool_mode = "symbols" if name == "binary" else name
                     if name in {"ast", "ir"}:
                         seeded.clear_replay(unit, case_id, name)   # a stale seeded subset must never be replayed
-                    execution = _run_tool(unit, case_id, (tool_mode,), executor_factory)
+                        _, execution = _run_replay_with_dedup(
+                            unit, case_id, cataloged, cataloged["compile_commands"], name, executor_factory,
+                            write_subset_file=False,
+                        )
+                    else:
+                        execution = _run_binary_with_dedup(unit, case_id, cataloged, executor_factory)
                     from appsec_review.runtime import execution_safety as safety
                     safety.failed_result(execution["timed_out"] or execution["oom_killed"]
                                          or execution["exit_code"] != 0,
@@ -2979,9 +4020,19 @@ def build_job(*, executor_factory=None) -> Job:
             gaps = [gap for result in projects.values() for gap in result.get("gaps", ())]
             return {"projects": projects, "project_count": len(projects), "branch": name, "gaps": gaps,
                     "terminal_status": "COMPLETED_WITH_GAPS" if gaps else ("SUCCEEDED" if projects else "NOT_APPLICABLE")}
+
+        def handler(unit: UnitContext) -> Mapping[str, Any]:
+            dedup_cm = (
+                compilation_dedup_scope(unit.job.run_root)
+                if Path(unit.job.run_root).is_dir()
+                else nullcontext()
+            )
+            with _run_validation_scope(unit.job.run_root), dedup_cm:
+                return _branch_inner(unit)
+
         return handler
 
-    def publish(unit: UnitContext) -> Mapping[str, Any]:
+    def _publish_inner(unit: UnitContext) -> Mapping[str, Any]:
         manifest_path, manifest_sha = resolve_context_manifest(unit.job)
         upstream, _ = load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
         prior_identities = [IndexIdentity(**{**value, "gaps": tuple(value.get("gaps", ()))})
@@ -3010,7 +4061,8 @@ def build_job(*, executor_factory=None) -> Job:
                        target_root=getattr(unit.job, "target_root", None) or Path(), indexes=identities,
                        upstream_manifests=({"path": manifest_path.relative_to(unit.job.run_root).as_posix(),
                                             "sha256": manifest_sha},))
-        load_verified_manifest(unit.job.run_root, destination, file_sha256(destination))
+        dest_sha = _observed_file_digest(unit.job.run_root, destination)
+        load_verified_manifest(unit.job.run_root, destination, dest_sha)
         unique_gaps = list(dict.fromkeys(gaps))
         for gap in unique_gaps:
             _job_record_gap(unit.job, {"code": "cpp_compiled_gap", "message": str(gap)}, unit_id=unit.unit_id)
@@ -3038,6 +4090,10 @@ def build_job(*, executor_factory=None) -> Job:
                 "item_count": len(identities), "gaps": [],
                 "branch_dispositions": handoff_dispositions,
                 "terminal_status": "NOT_APPLICABLE" if project_count == 0 else "SUCCEEDED"}
+
+    def publish(unit: UnitContext) -> Mapping[str, Any]:
+        with _run_validation_scope(unit.job.run_root):
+            return _publish_inner(unit)
 
     units: list[Unit] = [Unit("plan.accepted_cpp_plan", plan)]
     units.append(Unit("prepare.projects", prepare, ("plan.accepted_cpp_plan",)))
