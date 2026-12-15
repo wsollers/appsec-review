@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_artifact_security_analysis", "job_ci_configuration_analysis", "job_code_graph_index", "job_cpg_analysis", "job_dependency_intelligence", "job_document_issue_analysis", "job_inference_security_review", "job_profile_data", "job_review_package_assembly", "job_svf_alias_analysis", "job_test_coverage"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Review package and finding-lead contract
 

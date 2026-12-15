@@ -39,20 +39,27 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 ### Key Capabilities at a Glance
 
 - **Non-executing PoC & validated exact-patch remediation:** [`job_poc_generation`](docs/operations/poc-generation.md)
-  authors in-memory unit-test fixtures paired with safe negative controls, verified by deterministic
-  textual and Clang AST policy checks (never linked or executed).
+  authors in-memory unit-test fixtures paired with safe negative controls across nine languages
+  (`cpp`, `java`, `javascript`, `python`, `ruby`, `go`, `csharp`, `rust`, `php`), verified by
+  deterministic lexical/Python-AST/Clang-AST policy checks and default-enabled offline C/C++ object
+  and sanitizer compile replay (`build.compile_check = true`, enriched with `peelf_dissection/1`
+  `compiled_functions`; never linked or executed).
   [`job_remediation_planning`](docs/operations/remediation.md) and `job_remediation_validation`
-  produce inert byte-offset patches (`appsec-review/remediation-exact-patch/1`), blinded semantic
-  reviews, and offline `-fsyntax-only` baseline-versus-patched compiler checks.
+  use `WireCodec` canonicalization and `compiled_binary_facts` to produce inert byte-offset patches
+  (`appsec-review/remediation-exact-patch/1`), blinded unified-diff semantic reviews, multi-language
+  static checks, and offline `-fsyntax-only` baseline-versus-patched compiler checks.
 - **Executive reports, code-flow slices, dossiers & OpenVEX:** Behind one deterministic
   [`job_final_publication_gate`](docs/operations/final-report.md), `job_final_report_publication`
-  renders report `/4` with radar `/2` (`null` → **N/A**, never fake zero), visual `Candidate A`,
-  `Candidate B`, and `Candidate C` executive reports, and SARIF 2.1.0;
+  renders high-density engineering-spec report `/4` (ranked by severity, ship-block status, chain
+  membership, verified PoC tier, and validated fix tier, with SAST-blind Club statistics) alongside
+  radar `/2` (`null` → **N/A**, never fake zero), visual `Candidate A`, `Candidate B`, and
+  `Candidate C` executive reports, and SARIF 2.1.0;
   [`job_detailed_finding_report`](docs/operations/job_detailed_finding_report.md) pairs each
-  confirmed defect with `3a` (taint/invariant), `3b` (call-fanout), and `3c` (function CFG)
-  diagrams; [`job_dossier_publication`](docs/operations/dossier-publication.md) builds protected
-  developer dossiers (up to `128 MiB`); and [`job_openvex_export`](docs/operations/openvex-export.md)
-  emits standalone affected-only OpenVEX statements.
+  confirmed defect with `3a` (taint/invariant), `3b` (call-fanout from `alternate_cpg` or headless
+  `tool-exe-viewer` `peelf_viewer` v1.1.0), and `3c` (function CFG) diagrams;
+  [`job_dossier_publication`](docs/operations/dossier-publication.md) builds protected developer
+  dossiers (up to `128 MiB`); and [`job_openvex_export`](docs/operations/openvex-export.md) emits
+  standalone affected-only OpenVEX statements.
 - **Seeded formal & multi-platform build lanes:** [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
   ([operations](docs/operations/job_cbmc_analysis.md)) explores accepted C/C++ scanner seeds as
   conditional review context. Build discovery separates recipe-independent whole-bundle **graph/2**
@@ -770,9 +777,10 @@ review and pre-gate completion evidence, and the report reads only that certifie
 write `final-report.json` and a deterministic `final-report.md`; see
 [`docs/operations/final-report.md`](docs/operations/final-report.md).
 Enabled PoC generation, remediation planning/validation and dossier publication run **before**
-the single final gate by default for new reviews. PoC generation performs nonexecuting policy/
-syntax validation; project compile replay is optional and defaults off. Remediation validation
-distinguishes lexical, AST and compiler assurance instead of claiming every language was compiled.
+the single final gate by default for new reviews. PoC generation performs nonexecuting multi-language
+policy/AST validation and default-enabled native object/sanitizer compile replay
+(`build.compile_check = true`). Remediation validation distinguishes lexical, AST and compiler
+assurance instead of claiming every language was compiled.
 Produced functions are never run, and checks establish neither runtime reproduction nor a verified
 fix. New-run defaults do not change frozen historical configurations; manual
 disabled PoC output requires explicit gate admission. See
@@ -813,7 +821,7 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 | `dev` (default) | [Central configuration](appsec-review.toml) | Development sizing (`claude-cli`: Haiku 5.5 primary, Sonnet 5.5 planner/verifier); not a production environment |
 | `wsollers1-dev` | [WSOLLERS1 dev profile](profiles/wsollers1-dev.toml) | Inherits `dev` models with raised `64k`/`8k` 8-turn OWASP budgets (`-dev` override eligible) |
 | `prod` | [Production profile](profiles/prod.toml) | Claude CLI production profile (`claude-fable-5-2` across all slots) |
-| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | **Recommended Copilot production profile:** `gemini-4-carbon` (`high`, `<=200K` tier) for discovery, `inside_out`, reconciliation, verification, OWASP assessment, PoC & remediation writing + `gpt-6.3-astra` (`high`, `<=256K` tier) for planning, build, post-build, SCA, triage, `outside_in`, cross-family Blue falsification & blinded review |
+| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | **Recommended Copilot production profile:** `gemini-4-carbon` (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns = 4`, `high -> medium` timeout retry step-down) for discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled = true`), OWASP `direct` assessment, PoC & remediation writing + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s` on review/verifier/blue/triage/outside-in/reviewer roles) for planning, build, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, cross-family Blue falsification, blinded review, and distinct-model `independent_verifier` (`ship_blocking` eligible) |
 | `copilot-prod` | [Copilot Sonnet/Opus profile](profiles/copilot-prod.toml) | Copilot `claude-sonnet-5.5` primary + `claude-opus-5.5` `strong` verifier/judge (retains inherited Claude CLI `planner`/`verifier` per [T-5270](docs/TODO.md)) |
 | `copilot-carbon-prod` | [Copilot Gemini 4 Carbon prod](profiles/copilot-carbon-prod.toml) | Uniform `gemini-4-carbon` (`high`, `800k`/`256k`) across all model-calling jobs |
 | `copilot-prod-astra-6.2` | [Copilot GPT 6.2 Astra prod](profiles/copilot-prod-astra-6.2.toml) | Uniform `gpt-6.2-astra` (`high`, `800k`/`256k`) across all model-calling jobs |
@@ -828,11 +836,14 @@ For Copilot installation, separate-account login, catalog verification and deplo
 and [Section 4 of the User Guide](docs/user-guide.md#4-runtime-model-profiles-and-selection-guide).
 `dev`, `wsollers1-dev`, and `prod` use `claude-cli`. `copilot-prod-hybrid`, `copilot-carbon-prod`,
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison
-profiles resolve 100% of active model slots through `copilot-sdk` (`10B` input / `1B` output
-aggregate budgets, `7` review teams, `4` Independent Review Club teams, `86,400s` run timeout);
+profiles resolve 100% of active model slots through `copilot-sdk` (`10B` input token ceiling, `7`
+review teams, `6` Independent Review Club teams in `copilot-prod-hybrid` and `4` in the other
+`copilot-*` profiles, `86,400s` run timeout);
 the two older `copilot-dev` and `copilot-prod` overlays still inherit Claude CLI `planner`/`verifier`
-bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. Uniform-model and
-same-Red/Verifier profiles retain `ship_blocking_pending_distinct_verification` labels under
+bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. `copilot-prod-hybrid`
+pairs `gpt-6.3-astra` (`independent_verifier`) against `gemini-4-carbon` discovery (`model_distinct == True`,
+unlocking `ship_blocking`), whereas uniform-model profiles retain
+`ship_blocking_pending_distinct_verification` labels under
 `require_distinct_model_for_ship_blocking = true`.
 
 ```bash

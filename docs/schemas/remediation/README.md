@@ -4,7 +4,7 @@ kind: "schema"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_planning", "job_remediation_validation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Remediation artifact contracts
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_post_build_security_assessment"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 
 # post_build_security_assessment
@@ -30,13 +30,13 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `deterministic` | `deterministic.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1047) |
-| `index` | `index.native_units` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1047) |
-| `inference` | `inference.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1047) |
-| `inspection` | `inspection.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1047) |
-| `load` | `load.accepted_cpp_build` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1002) |
-| `provenance` | `provenance.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1047) |
-| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1877) |
+| `deterministic` | `deterministic.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1048) |
+| `index` | `index.native_units` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1048) |
+| `inference` | `inference.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1048) |
+| `inspection` | `inspection.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1048) |
+| `load` | `load.accepted_cpp_build` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1003) |
+| `provenance` | `provenance.native_units` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1048) |
+| `publication` | `publication.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1979) |
 
 ### Accepted input declarations
 
@@ -328,7 +328,11 @@ The job reads binaries as bytes; it does not execute them or launch a new native
 2. Join bounded retained native nm/readelf records by binary hash where available; do not invoke
    those tools again here. Missing pinned ELF observation remains a gap.
 3. Publish `binary-inspections.json` with inspected counts, raw binary hashes, parser identity,
-   extracted facts and reasons. A retained file is not proof every binary property was decoded.
+   extracted facts and reasons, and run [`peelf_dissection.py`](../../src/appsec_review/jobs/job_post_build_security_assessment/peelf_dissection.py)
+   (`tool-exe-viewer` `peelf_viewer` v1.1.0 in `--headless` mode under `--network none`) over
+   first-party binaries to capture `--clr`, `--rtti`, `--trace-to` (`peelf_trace/1`), and
+   `--dissect` (`peelf_dissection/1` stack frame bytes, stack canaries, local buffer frame offsets,
+   and CFG guard summaries). A retained file is not proof every binary property was decoded.
 
 ### `deterministic`
 
@@ -350,9 +354,11 @@ The job reads binaries as bytes; it does not execute them or launch a new native
 ### `inference`
 
 1. Assemble registered guidance and compact the structured request via `_compact_inference_request`
-   over normalized actions, inspected artifacts, deterministic checks and admitted evidence IDs,
-   recording raw versus submitted topology counts and routing structured compaction omissions into
-   unit/case gaps while keeping target/raw command text outside the worker's authority.
+   and Python-local `WireCodec` (`A*` = `build_action_id`, `CU*` = `compile_unit_id`,
+   `B*` = `artifact_id`, `S*` = `sha256`, reconstituted before validation) over normalized actions,
+   inspected/dissected artifacts, deterministic checks and admitted evidence IDs, recording raw
+   versus submitted topology counts and routing structured compaction omissions into unit/case gaps
+   while keeping target/raw command text outside the worker's authority.
 2. For a not-applicable case, publish zero-call results. For no actions/artifacts, an over-budget
    request, disabled model or absent injected client, publish zero-call results with reasons.
 3. Otherwise run bounded inference/retries. Supply and enforce the closed response shape with
@@ -372,8 +378,9 @@ The job reads binaries as bytes; it does not execute them or launch a new native
    family selection, model settings/guidance and target/upstream identities into the shard fingerprint.
 2. Write `BUILD_SECURITY` (`appsec-review/retrieval-index/2`) SQLite shards into
    `jobs/job_post_build_security_assessment/<instance>/attempt_<NNNN>/out/build_security/` with
-   actions, compile units, artifacts, archive members, loader dependencies, deterministic checks
-   and validated model observations.
+   actions, compile units, artifacts, archive members, loader dependencies, first-party
+   `peelf_dissection/1` `BINARY_FUNCTION` (`asr:binary_function:<sha256>`) entities, deterministic
+   checks and validated model observations.
 3. Add source/compile/link/dependency and observed-at relationships only where this producer resolves
    endpoints. Preserve per-case coverage reasons. Loader dependency names are not verified resolved
    package versions, and model observation counts are not finding counts.
@@ -394,14 +401,14 @@ flowchart LR
   cpp["job_cpp_compiled_analysis / compiled catalogs + shards"] --> job["job_post_build_security_assessment"]
   family["job_language_build / BUILD_WORKSPACES + LANGUAGE_BUILD_RECEIPTS"] --> job
   job --> provenance["provenance.native_units: protected + sanitized commands"]
-  provenance --> inspect["inspection.native_units: hash-verified bounded binary facts"]
+  provenance --> inspect["inspection.native_units: bounded binary facts + headless tool-exe-viewer peelf_dissection/1"]
   inspect --> checks["deterministic.native_units"]
   provenance --> checks
-  provenance --> compact["inference._compact_inference_request: bounded payload + raw/submitted topology counts"]
+  provenance --> compact["inference._compact_inference_request + WireCodec (A*/CU*/B*/S*)"]
   inspect --> compact
   checks --> compact
   compact --> model["inference.native_units: optional bounded proposals"]
-  model --> index["index.native_units: out/build_security/*.sqlite"]
+  model --> index["index.native_units: out/build_security/*.sqlite (+ BINARY_FUNCTION)"]
   provenance --> index
   inspect --> index
   checks --> index

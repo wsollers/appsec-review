@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_openvex_export", "job_poc_generation", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Reporting and metrics
 
@@ -32,13 +32,18 @@ class is unavailable. `gap`, `not_run` and `notice` limitations remain distinct.
 publication with limitations is not a clean-target or ship-approval verdict.
 
 The [terminal report](../../src/appsec_review/jobs/job_final_report_publication/report.py) projects
-only that certified gate into JSON, deterministic Markdown/HTML, the configured executive PDF,
+only that certified gate into JSON, deterministic engineering-spec Markdown/HTML, the configured
+executive PDF (ordering confirmed findings by severity, ship-block status, attack-chain
+participation, verified PoC tier, and validated remediation tier via
+[`reporting/executive_report.py`](../../src/appsec_review/reporting/executive_report.py) and
+[`reporting/findings_summary.py`](../../src/appsec_review/reporting/findings_summary.py), while
+surfacing SAST-blind Independent Review Club summary statistics),
 and three streamlined visual executive formats (`Candidate A`, `Candidate B`, and `Candidate C`
 in [`reporting/executive_candidates.py`](../../src/appsec_review/reporting/executive_candidates.py))
 that replace raw evidence dumps with severity/funnel/domain visuals and concise risk summaries.
 In parallel after the same gate, [`job_detailed_finding_report`](../operations/job_detailed_finding_report.md)
 publishes per-defect `3a` (source taint flow), `3b` (call-fanout slice from accepted `alternate_cpg`
-or `exe_viewer --graph fanout`), and `3c` (intra-procedural CFG) diagrams via
+or headless `tool-exe-viewer` `peelf_viewer --graph fanout,cfg`), and `3c` (intra-procedural CFG) diagrams via
 [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py) and
 [`reporting/detailed_finding_report.py`](../../src/appsec_review/reporting/detailed_finding_report.py). SARIF is assembled inside the existing report task, not a new pipeline stage. Before
 acceptance, the producer revalidates gate bindings and reassembles the report and SARIF, checking

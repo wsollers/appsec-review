@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpg_analysis", "job_image_pin_verification", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Task plan T-168: Retire Joern and SVF active paths and standardize universal Tree-sitter CFG extraction
 

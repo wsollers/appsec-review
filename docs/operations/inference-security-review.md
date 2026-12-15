@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_model_connectivity", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Inference security review operations
 
@@ -192,9 +192,17 @@ but was verified on the red cells' model is published as
 `ship_blocking_pending_distinct_verification` instead. Confirmation itself does not change: a
 same-model verifier can still confirm a claim.
 
-The checked-in configuration puts every role on the `default` profile (`claude-haiku-5-5`), so a
-run with it publishes every ship-blocking finding as pending. The handoff's `verification` record
-then carries a `warning`, and the job writes an `INFERENCE_REVIEW_VERIFIER_NOT_DISTINCT` event.
+The checked-in `dev` configuration binds `independent_verifier` to `verifier` (`claude-sonnet-5-5`)
+against `default` (`claude-haiku-5-5`), and `copilot-prod-hybrid` binds `independent_verifier` to
+`verifier` (`gpt-6.3-astra`) against `default` (`gemini-4-carbon`), so both profiles satisfy
+distinct-model `ship_blocking`. In uniform profiles (`prod`, `copilot-carbon-prod`,
+`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-*`) where Red and `independent_verifier`
+share one model, every otherwise ship-blocking finding is published as
+`ship_blocking_pending_distinct_verification`, the handoff's `verification` record carries a
+`warning`, and the job writes an `INFERENCE_REVIEW_VERIFIER_NOT_DISTINCT` event. Profiles can also
+set `rounds.selective_followup_enabled = true` (1-hop cross-file Round-2 fulfillment on packages
+with open obligations) and dual-gated conflict tie-breaking on `roles.adjudication_judge`
+(`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
 To verify on a second model, add a profile and point the verifier role at it:
 
 ```toml

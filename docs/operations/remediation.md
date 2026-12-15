@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_planning", "job_remediation_validation"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Remediation planning and bounded validation
 
@@ -42,11 +42,15 @@ item count, gaps and terminal status. Empty scope is `SKIPPED_NA`; accounted gap
 `COMPLETED_WITH_GAPS`. Invalid hashes, cross-review bindings, mutated accepted source and failed
 scratch cleanup fail integrity validation rather than returning an empty successful result.
 
-Source resolution joins indexed evidence to hash-verified run-owned native build workspaces.
+Source resolution joins indexed evidence to hash-verified run-owned build and source workspaces
+(including multi-language workspaces) and attaches `compiled_binary_facts` from `peelf_dissection/1`
+when available, while Python-local `WireCodec` compacts `E*` evidence-relation aliases, canonicalizes
+writer edits into UTF-8 byte-offset `remediation-exact-patch/1`, and presents bounded unified diffs
+plus line-numbered context to `remediation_reviewer`.
 It never falls back to the user target. Although graph ordering can place planning after PoC,
 this slice consumes no PoC context and records `poc_handoff: null`. Missing native custody is
-an explicit gap; non-native/architectural work must retain a manual-design or insufficient-evidence
-outcome rather than invent a validated native patch.
+an explicit gap; architectural work beyond static/syntax verification retains a manual-design or
+insufficient-evidence outcome rather than inventing a validated native patch.
 
 ## Exact patches and assurance
 
@@ -126,7 +130,7 @@ as worker guidance. These are provenance records, not dossier raw-prompt payload
 | Settings | Current defaults |
 | --- | --- |
 | Both `.settings.enabled` | `true` for new configurations; never retroactively changes frozen runs. |
-| Shared `.bounds` | 16 candidates, 10000 packages, 8 source files / 64000 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
+| Shared `.bounds` | 256 candidates, 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
 | Planning `.writer` | 64000 input / 32000 output tokens, 6 turns, 4 queries, 600 seconds. |
 | Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, 600 seconds. |
 | Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), 120 seconds/command, 65536 retained diagnostic bytes. |
@@ -168,16 +172,16 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
-| `settings.bounds.max_candidates` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_candidates` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_edits` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_patch_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_patch_files` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
-| `settings.bounds.max_source_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_source_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_source_files` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_window_lines` | `240` | coverage | 10..2000; exact parser/cross-field bounds† |
@@ -218,12 +222,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
-| `settings.bounds.max_candidates` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_candidates` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
-| `settings.bounds.max_source_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_source_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_source_files` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_window_lines` | `240` | coverage | 10..2000; exact parser/cross-field bounds† |

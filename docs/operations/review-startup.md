@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_codeql_analysis", "job_cpg_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Starting an appsec review: features and flags
 
@@ -175,7 +175,7 @@ their frozen configuration.
 | Full assessment branches | Both drivers include enabled CI configuration analysis, post-build security assessment, OWASP control assessment and security tagging. | Choose the direct or Dagster route for its execution/operations boundary, not different semantic job membership. |
 | ASan/UBSan rebuild evidence | `jobs.job_sanitizer_build.settings.enabled = true` | No opt-in needed. Rebuilds accepted native units; does **not** execute produced binaries. See [sanitizer builds](sanitizer-build.md). |
 | SVF points-to cross-checks | `jobs.job_svf_alias_analysis.settings.enabled = false` | Set `true` and provision the pinned SVF image and accepted C/C++ inputs. See [SVF analysis](svf-alias-analysis.md). |
-| PoC unit-test generation | `jobs.job_poc_generation.settings.enabled = true`; `settings.build.compile_check = false` | Automatic pre-gate inclusion; historical disabled runs remain disabled. Validators parse generated functions with Clang AST, but the shipped setting does not replay the project's compile command. No linking or execution. See [PoC generation](poc-generation.md). |
+| PoC unit-test generation | `jobs.job_poc_generation.settings.enabled = true`; `settings.build.compile_check = true` | Automatic pre-gate inclusion; historical disabled runs remain disabled. Multi-language static/Python-AST checks plus Clang AST policy checks and offline C/C++ object/sanitizer compile replay run without linking or execution. See [PoC generation](poc-generation.md). |
 | Remediation and dossiers | Planning, nonexecuting validation and dossier publication are enabled for new runs. | They precede the final gate; validation requires planning. Frozen historical configurations are unchanged. See [remediation](remediation.md) and [dossiers](dossier-publication.md). |
 | OpenVEX export | `jobs.job_openvex_export.settings.enabled = true` for new runs | Independent model-free post-gate export; not a report prerequisite or authorization to disclose findings. See [OpenVEX operations](openvex-export.md). |
 | Medium/low scanner-lead exploration | Base/dev: `jobs.job_inference_security_review.settings.lanes.exploration_enabled = false`, reserve 1; all production profiles: enabled, reserve 20 | Select the intended profile before freezing the run; the bounded alternating sample is not exhaustive coverage. Does not admit informational leads or change unknown-severity handling. See [exploration admission](inference-security-review.md#opt-in-mediumlow-exploration). |

@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: []
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # OWASP control-assessment workbench
 
@@ -200,7 +200,7 @@ Unsupported languages, unrecognized constructs and other controls stay named
 
 T-146 selects complete original Python subjects rather than the first 120 lines of each file.
 Supported sources precede unsupported files; accepted syntax/graph locations prioritize bounded
-discovery. `max_discovery_files = 512` and `max_discovery_bytes = 8388608` bound discovery per
+discovery. `max_discovery_files = 100000` and `max_discovery_bytes = 8388608` bound discovery per
 component. The existing source-line, evidence and subject limits still bound dispatched work.
 Omitted files, subjects and outside lines remain explicit coverage limits, separate from a
 clipped or redacted subject that cannot establish an obligation.
@@ -212,7 +212,12 @@ above the former hard-coded 100-reference cut. The binding and acceptance identi
 `owasp-evidence-binding/5` and `owasp-assessment-acceptance/5` (subject selection
 `owasp-complete-source-subjects/2` carries the subject `language`); no runtime adapter is implied. See the [design and unit record](../tasks/2026-11-13-behavior-oriented-review.md).
 
-The staged validator binds both citation arrays to the role's assessed records for the
+At the transport seam, Python-local `WireCodec` (`src/appsec_review/inference/wire_codec.py`)
+strips `retrieval_manifest` and component routing bloat, exposes obligation eligibility metadata,
+compacts rows (`R*`), obligations (`O*`), shared/transcript evidence (`E*`), and expansion
+identities (`X*`) across both `staged` and `direct` (`copilot-prod-hybrid`) flows, and
+reconstitutes canonical IDs and typed citation envelopes before validator checks. The staged
+validator binds both citation arrays to the role's assessed records for the
 specific obligation before persisting a conclusion. It replaces only transport metadata,
 not content, source scope or locator custody. The result rule is part of the reuse key:
 receipts from the previous validator do not satisfy the new contract.

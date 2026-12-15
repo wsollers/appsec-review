@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Dossier publication operations
 
@@ -69,12 +69,11 @@ checkout, determines an older run's configuration.
 | Setting | Default / meaning |
 | --- | --- |
 | `enabled`, `render_pdf` | Both `true` for new configurations. Disabling PDF retains JSON/Markdown/HTML/LaTeX with `latex_only` and a policy gap. |
-| `max_packages`, `max_dossiers` | 10000 verified packages / 20000 dossier candidates. Overflow remains in `omitted` with exact finding binding and `max_dossiers` reason. |
-| `max_artifact_bytes` | 16777216 bytes per bounded input or rendered artifact. |
+| `max_packages`, `max_dossiers` | 100000 verified packages / 200000 dossier candidates. Overflow remains in `omitted` with exact finding binding and `max_dossiers` reason. |
+| `max_artifact_bytes` | 134217728 bytes (128 MiB) per bounded input or rendered artifact. |
 | `max_source_excerpts`, `max_evidence_rows` | 4 excerpts / 24 citation rows. Cited accepted identities only; source retrieval uses two context lines. |
 | `max_text_chars`, `max_code_lines`, `max_code_chars` | 1800 text characters / 40 lines and 4000 characters per code block; truncation records preserve omitted counts/hashes. |
-| `image_tag` | `appsec-review/tool-report-latex:1.0.0` |
-| `image_id` | `sha256:1dd77c969bba00168bc3128e5ee8290328dd06c09ecd4d845618c3c6336530e4` |
+| `image_tag` | `appsec-review/tool-report-latex:1.0.0` (`image_id` resolved from host-local `deploy/dagster/host-pins.toml`) |
 | `render_timeout_seconds` | 600 seconds. A configured pin mismatch is an integrity failure, not successful degraded rendering. |
 
 ## Required retained evidence
@@ -305,12 +304,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifact_bytes` | `16777216` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_artifact_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_code_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_code_lines` | `40` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_dossiers` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_dossiers` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_evidence_rows` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_source_excerpts` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_text_chars` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.render_timeout_seconds` | `600` | execution | 1..600 seconds |

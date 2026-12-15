@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_cpg_analysis", "job_document_issue_analysis", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_tree_sitter_ast"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Near-terminal inference security review
 
@@ -89,11 +89,16 @@ granting Blue a veto, and publishes neutral predicate propositions
 `job_inference_security_review` consumes `verifier_handoffs` through
 `NeutralVerifierProposition.verifier_view()`, which strips all club narratives, peer-exchange
 summaries, `disputed_by_embedded_blue`, `blue_disposition`, `lead_position`, and club participant
-identities (enforced against `forbidden_markers` and `origin_actor_records`). Each proposition is
-verified in a fresh blinded session by the existing `independent_verifier`
-(`review/independence.py::verify_independence()`) and decided by deterministic
-`review/adjudication.py`, merging into the single claim ledger while preserving
-`independent_review_club` origin attribution into `job_final_publication_gate`. See
+identities (enforced against `forbidden_markers` and `origin_actor_records`). Propositions are
+verified in parallel fresh blinded sessions by `independent_verifier`
+(`independent-club-verifier-bridge/1`, `review/independence.py::verify_independence()`) and
+decided by deterministic `review/adjudication.py` (with opt-in conflict-gated
+`r3-verifier-judge-tiebreak/1` when configured). Novel `confirmed`/`supported` Club findings that
+do not duplicate Lane A/B claims synthesize hash-bound downstream packages
+(`appsec-review/independent-club-promoted-downstream/1` and
+`appsec-review/independent-club-promoted-relations/1`) so they merge into the single claim ledger,
+`remediation_intake` / `verification_backlog`, `poc_candidates`, dossiers, and
+`job_final_publication_gate` while preserving `independent_review_club` origin attribution. See
 [`independent-review-club.md`](independent-review-club.md) and
 [operations](../operations/independent-review-club.md).
 
@@ -221,7 +226,7 @@ flowchart TD
   W --> P[completeness.audit]
   P --> R[publication.publish_claim_ledger]
   R --> S[publish accepted handoff]
-  S --> PC[Separate job_poc_generation: policy/AST checks, optional compile replay; never execution]
+  S --> PC[Separate job_poc_generation: 9-lang policy/AST checks + compile_check=true replay; never execution]
 ```
 
 Lanes A and B run fully in parallel and share one pool of review teams (see
@@ -1418,8 +1423,9 @@ workers = 1
 > [`../operations/poc-generation.md`](../operations/poc-generation.md). The sections below describe the wider design (an
 > isolated executor, attempts and results); none of that is built.
 
-The current producer retains the nonexecution boundary but makes project-command compilation
-optional: `build.compile_check = false` still performs source/AST policy validation and publishes
+The current producer retains the nonexecution boundary and enables offline project-command
+compilation by default (`build.compile_check = true` in `appsec-review.toml`); setting
+`build.compile_check = false` still performs source/AST policy validation and publishes
 validated text as `artifact_generated`, not `compile_verified`.
 
 Only adjudicated findings that satisfy a configured High/Critical eligibility predicate enter this

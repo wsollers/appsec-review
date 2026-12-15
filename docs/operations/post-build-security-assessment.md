@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_cpp_compiled_analysis", "job_language_build", "job_post_build_security_assessment"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Post-build security assessment
 
@@ -39,7 +39,19 @@ counts only.
 ## Deterministic and inferential assessment
 
 Produced ELF, PE/COFF, Mach-O, archive, object, LLVM bitcode, debug, and link-map candidates are
-read as data; target binaries are never loaded or executed. The built-in bounded parsers extract
+read as data; target binaries are never loaded or executed. Alongside the built-in header parsers,
+[`peelf_dissection.py`](../../src/appsec_review/jobs/job_post_build_security_assessment/peelf_dissection.py)
+invokes the pinned [`tool-exe-viewer`](../../containers/tools/exe-viewer/README.md) (`peelf_viewer`
+v1.1.0) image in `--headless` mode (`--network none`, read-only `/target`) over first-party binary
+outputs to harvest `--clr` (.NET ECMA-335 metadata and P/Invoke native import bindings), `--rtti`
+(MSVC and Itanium C++ classes and vtables), `--trace-to` (`peelf_trace/1` shortest entry-to-sink
+call chains with dominating branch guards), and `--dissect` (`peelf_dissection/1` per-function
+stack frame bytes, stack canary presence, local buffer frame offsets, and CFG guard summaries,
+skipping compiler/STL boilerplate). Dissected functions are indexed into `build_security` shards as
+`BINARY_FUNCTION` (`asr:binary_function:<sha256>`) entities and surfaced downstream as `M*` rows in
+`PackageView`, `module_binary_dissection` in Independent Review Club Turn-1 context,
+`compiled_functions` in `PocBrief`, `compiled_binary_facts` in remediation planning, and automatic
+`binary-evidence` skill attachment. The built-in bounded parsers extract
 the facts they can prove and name gaps for facts that require unavailable pinned tooling. Rules are
 selected by compiler, platform, artifact kind, configuration, and observed capability. Unknown or
 irrelevant properties are respectively `UNKNOWN` or `NOT_APPLICABLE`, never `PASS`.
@@ -52,9 +64,13 @@ artifacts or compile actions. PE32 high-entropy VA is not applicable; Mach-O mag
 over an `.o` suffix; incomplete ELF tables retain partial facts and explicit unknowns. If truncated
 ELF headers prevent linked-image classification, PIE/RELRO/NOW remain `UNKNOWN`, not inapplicable.
 
-Inference is disabled by default. When a model client is centrally configured and injected,
+Inference is disabled by default in `dev` and enabled in production profiles such as
+`copilot-prod-hybrid` (`gpt-6.3-astra`). When a model client is centrally configured and injected,
 `_compact_inference_request` bounds the structured normalized flags, topology, deterministic
-results, and inspected facts to fit the configured input budget, recording raw versus submitted
+results, and inspected/dissected facts to fit the configured input budget, while Python-local
+`WireCodec` (`src/appsec_review/inference/wire_codec.py`) compacts 64-hex `build_action_id` (`A*`),
+`compile_unit_id` (`CU*`), `artifact_id` (`B*`), and `sha256` (`S*`) identifiers over the wire and
+reconstitutes canonical IDs before validation—recording raw versus submitted
 action/artifact/check/gap counts and emitting structured compaction gaps for any omitted items
 rather than failing the unit or silently dropping evidence.
 Every proposed observation must cite the selected deterministic check's complete resolving evidence

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Independent Review Club operations
 
@@ -26,20 +26,20 @@ explicit configuration fields, never inferred from model names.
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | `true` / `false` | `true` | `true` | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
-| `teams` | `int` (teams) | `1..16` | `2` (`9` logical participants) | `4` (`17` logical participants) | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
-| `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team |
+| `teams` | `int` (teams) | `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-hybrid`; `4` (`17` participants) in the other eight `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
+| `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team (Turn-0 `select_and_frame_area` routes to `models.astra` when configured) |
 | `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
 | `team_composition.managers_per_club` | `int` | `1..1` | `1` | `1` | Deterministic Python `ClubManager` (zero LLM calls) |
 | `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `28800` | Monotonic whole-attempt club wall-clock ceiling (`30m` base, `8h` Copilot) |
-| `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..3600` (`<= club_deadline_seconds`) | `900` | `900` (`1800` in `copilot-prod-hybrid`) | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
+| `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..3600` (`<= club_deadline_seconds`) | `900` | `900` (`1200` in `copilot-prod-hybrid`) | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
 | `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | configured capacity bound | configured capacity bound | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
 | `coordination.max_areas_per_run` | `int` (areas) | `1..1024` | explicit area cap | explicit area cap | Maximum `ComponentBoardItem` areas claimable across the club |
 | `coordination.max_peer_exchanges_per_area` | `int` (rounds) | `0..4` | post-seal peer cap | post-seal peer cap | Bounded `team_inbox` exchanges per area after both readings seal |
 | `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded `cross_team_inbox` boundary questions per team |
 | `coordination.max_autonomous_followups_per_team` | `int` (follow-ups) | `0..4` | depth-1 quota | depth-1 quota | Maximum autonomous cross-scope follow-up reads per team |
 | `coordination.max_followup_depth` | `int` (hops) | `0..1` | `1` | `1` | Hard depth-1 ceiling; parser rejects values `> 1` |
-| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..3600`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output on single-family prod; `160000`/`128000` `gemini-4-carbon` `default` + `256000`/`128000` `gpt-6.3-astra` `astra` in `copilot-prod-hybrid`) | Named profiles inherit omitted fields from `models.default` |
+| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..3600`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output on single-family prod; `160000`/`32768` `600s` `gemini-4-carbon` `default` + `256000`/`128000` `300s` `gpt-6.3-astra` `astra` in `copilot-prod-hybrid`) | Named profiles inherit omitted fields from `models.default` |
 | `roles.<role>.model_profile` | `str` | `<role>` in `club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger` | `"default"` | `"default"` (or named profile) | Must reference a defined entry in `models` |
 | `budgets.max_model_turns` | `int` (turns) | `1..1000000` | job turn ceiling | Copilot high ceiling | Whole-job model turn cap across all teams |
 | `budgets.max_input_tokens` | `int` (tokens) | `1024..1000000000000` | job input ceiling | Copilot high ceiling | Whole-job input token ceiling |
@@ -63,11 +63,12 @@ in-flight execution concurrency without changing the semantic contract.
 
 ## Profile overrides and benchmark parity guidance
 
-All nine Copilot profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
-`copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
-`copilot-prod-opus-5.5`, and `copilot-prod-hybrid`) set `teams = 4` (`17` logical
-participants), whereas `dev` (`appsec-review.toml`), `prod` (`profiles/prod.toml`), and
-`wsollers1-dev` (`profiles/wsollers1-dev.toml`) set `teams = 2` (`9` logical participants).
+`copilot-prod-hybrid` sets `teams = 6` (`25` logical participants), the other eight Copilot
+profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5`,
+`copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, and `copilot-prod-opus-5.5`) set
+`teams = 4` (`17` logical participants), and `dev` (`appsec-review.toml`), `prod`
+(`profiles/prod.toml`), and `wsollers1-dev` (`profiles/wsollers1-dev.toml`) set `teams = 2` (`9`
+logical participants).
 
 - **Freeze initial benchmark configuration:** pin the target commit, configuration profile,
   `teams`, `deadlines`, `coordination`, and `budgets` before starting a benchmark series.
@@ -93,10 +94,13 @@ delivered evidence to a worker. Always verify
 In both Dagster's `wave1_review` job (`scripts/review-start.sh --profile <profile> --target <name>`)
 and direct `appsec-review start --target <path>`, `job_independent_review_club` runs after
 `job_review_data_indexing`, `job_document_issue_analysis`, and non-SAST producers and before
-`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Turn-1 area packages
-inject SAST-blind `module_dfd_threat_boundaries` and the pinned `asvs-5.0.0-r2` ASVS -> `FM-*` ->
-MITRE CWE/CAPEC/ATT&CK `asvs_mitre_crosswalk`, and deterministically route `club_inside_out_reviewer`
-to the module's specialist security persona from source paths and non-SAST behavior tags.
+`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Turn-0
+`select_and_frame_area` routes to `models.astra` when configured, and Turn-1 area packages inject
+SAST-blind `module_dfd_threat_boundaries`, the pinned `asvs-5.0.0-r2` ASVS -> `FM-*` -> MITRE
+CWE/CAPEC/ATT&CK `asvs_mitre_crosswalk`, and first-party `module_binary_dissection`
+(`peelf_dissection/1`), auto-attach `binary-evidence` when binary artifacts/dissection exist, and
+deterministically route `club_inside_out_reviewer` to the module's specialist security persona from
+source paths and non-SAST behavior tags.
 
 ### 2. Direct single-job dispatch against completed upstream `current` outputs
 
@@ -145,7 +149,7 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | `run_id`, `attempt_id`, `target_snapshot`, `manifest_sha256`, `read_view_sha256` | strings / 64-hex digests | Must match `current/status.json` (`appsec-review/instance-status/1`), `INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`), and the non-SAST `IndexSelection` view identity |
 | `cohort` | `"independent_review_club"` | Attribution cohort key across downstream verification and scorecards |
 | `sast_blind`, `leaked_sast_fields` | `bool`, `list[str]` | Must be `true` and `[]`; any non-empty `leaked_sast_fields` invalidates blind-discovery credit |
-| `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams` (`2` or `4`) and `1 + 4 * teams` logical actors |
+| `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams` (`2`, `4`, or `6`) and `1 + 4 * teams` logical actors |
 | `max_concurrent_inflight_observed` | `int` | Peak simultaneous in-flight model calls observed (`<= max_concurrent_inflight_calls`) |
 | `club_deadline_seconds`, `club_elapsed_ms`, `deadline_expired` | `int`, `int`, `bool` | Compare `club_elapsed_ms / (club_deadline_seconds * 1000)`; `deadline_expired = true` explains `expired_post_deadline_skips` and `areas_uncovered` |
 | `eligible_components_total`, `untagged_first_party_components_total`, `withheld_non_blind_components` | `int`, `int`, `int` | Board intake partition: `untagged_first_party_components_total <= eligible_components_total`; withheld components never enter `areas_available` |
@@ -157,7 +161,7 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | `independent_facts_count`, `collaborative_facts_count` | `int`, `int` | Pre-seal (`independent`) vs post-seal inbox/reconciliation (`collaborative`) cited facts; independent share uses `independent_facts_count + collaborative_facts_count` (`null` when `0`) |
 | `team_inbox_counts`, `cross_team_inbox_counts` | `map[InboxDeliveryState, int]` | Counts by `queued`, `included_in_dispatched_turn`, `answered`, `unanswered_at_cutoff`, `denied_access`; only `included_in_dispatched_turn` / `answered` reached a worker prompt |
 | `recipient_access_denials` | `int` | Inbox messages blocked by `ClubManager` recipient `CellCapability` checks |
-| `propositions_emitted`, `propositions_disputed_by_blue` | `int`, `int` | Dispute rate = `propositions_disputed_by_blue / propositions_emitted` (`null` when `propositions_emitted == 0`) |
+| `propositions_emitted`, `propositions_deduplicated`, `propositions_disputed_by_blue` | `int`, `int`, `int` | Dispute rate = `propositions_disputed_by_blue / propositions_emitted` (`null` when `propositions_emitted == 0`); `propositions_deduplicated` counts cross-team duplicate propositions suppressed after Base/Variant CWE refinement |
 | `blue_dispositions` | `map[BlueChallengeDisposition, int]` | Counts for `contradicts`, `narrows`, `unresolved` |
 | `zero_proposition_blue_skips`, `lead_blue_disagreements_preserved` | `int`, `int` | Areas skipping Embedded Blue because Lead emitted `0` propositions, and propositions forwarded to `verifier_handoffs` despite Blue challenge (`disagrees_proceed`) |
 | `autonomous_followups_by_resolution` | `map[FollowupResolution, int]` | Counts across `dispatched_depth1`, `settled`, `unresolved_missing_evidence`, `denied_depth_limit`, `denied_expired`, `denied_out_of_scope` |

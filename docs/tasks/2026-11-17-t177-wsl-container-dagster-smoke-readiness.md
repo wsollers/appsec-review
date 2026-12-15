@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_codeql_analysis", "job_image_pin_verification", "job_model_connectivity"]
-last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
+last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Task plan T-177: Rebuild and register container images compile CodeQL packs and refresh Dagster pins
 
