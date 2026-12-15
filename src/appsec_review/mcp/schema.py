@@ -17,6 +17,7 @@ from appsec_review.retrieval.syntax import QUERY_SYNTAX, MODES, MAX_NAME_BYTES
 
 IDENTITY = {"type": "string", "pattern": "^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$"}
 INDEX = {"type": "string", "enum": list(INDEX_NAMES)}
+_SARIF_PATH_NOTE = "; sarif_path accepts asr:tool_observation:... when non-blind"
 
 TOOLS: tuple[dict[str, Any], ...] = (
     {"name": QUERY_TOOL,
@@ -38,7 +39,10 @@ TOOLS: tuple[dict[str, Any], ...] = (
          "kinds": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
          "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": {"type": "string", "maxLength": 4096},
      }}},
-    {"name": "find", "description": "Find entities using exact structured filters.",
+    {"name": "find",
+     "description": "Find entities using exact structured filters. At least one filter "
+                    "(identity, kind, name, or path; or locator in review cells) is required; "
+                    "calling find with empty parameters or only indexes, limit, or cursor fails.",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
          "identity": IDENTITY, "kind": {"type": "string"}, "name": {"type": "string", "maxLength": 4096},
          "path": {"type": "string", "maxLength": 4096}, "indexes": {"type": "array", "items": INDEX, "uniqueItems": True},
@@ -167,7 +171,18 @@ TOOLS: tuple[dict[str, Any], ...] = (
          "limit": {"type": "integer", "minimum": 1, "maximum": 100},
          "cursor": {"type": "string", "maxLength": 4096},
      }}},
-    {"name": QUERY_CODE_GRAPH, "description": "Query accepted, hash-verified code-graph facts (calls, sinks, entry points, paths, guards, ranges, summaries) by mode and exact subject identity; no analysis runs during retrieval and every bound reached is a gap.",
+    {"name": QUERY_CODE_GRAPH,
+     "description": "Query accepted, hash-verified code-graph facts (calls, sinks, entry points, paths, guards, "
+                    "ranges, summaries) by mode and exact subject identity; no analysis runs during retrieval and "
+                    "every bound reached is a gap. "
+                    "Subject kinds by mode: callers, callees, and summary require asr:symbol:...; "
+                    'guards and ranges require asr:sink_site:... (call mode="sinks" on a symbol or source_file '
+                    "first to list its sink_site IDs); paths accepts sink_site, entry_point, symbol, or source_file; "
+                    "sinks and entry_points accept symbol, source_file, component, or review_unit"
+                    f"{_SARIF_PATH_NOTE}. "
+                    f"depth (1..max_depth, max {MAX_TOOL_DEPTH}) applies only to callers and callees "
+                    "(omit depth on all other modes); sink_class applies only to sinks and paths; "
+                    "source_class applies only to entry_points and paths.",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["mode", "subject"], "properties": {
          "mode": {"type": "string", "enum": [mode.value for mode in Mode]},
          "subject": IDENTITY,

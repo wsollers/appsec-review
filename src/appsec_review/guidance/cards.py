@@ -23,6 +23,13 @@ REPORTED_ISSUE_TASKS = frozenset({("blue_team_refuter", "blue_control"), ("indep
 # Application-enforced alternatives not expressed by ordinary required properties.
 REVIEW_SELECTORS = {
     "expand": "exactly one of label, ref, files; offset pages files",
+    "find": "at least one of identity, kind, name, locator; indexes, limit and cursor are not filters",
+    "query_code_graph": (
+        'callers/callees/summary require asr:symbol; guards/ranges require asr:sink_site '
+        '(call mode="sinks" on symbol/source_file first); paths takes sink_site/entry_point/symbol/source_file; '
+        "sinks/entry_points take symbol/source_file/component/review_unit; depth only on callers/callees; "
+        "sink_class only on sinks/paths; source_class only on entry_points/paths"
+    ),
     "query_codeql_neighborhood": "database plus exactly one of seed, symbol, observation",
     "query_debug_symbols": "exact subject or artifact_identity; coverage and address require artifact_identity",
     "query_cfg_function": "subject, function_name or locator",
@@ -143,14 +150,25 @@ def _bounded_card(card: dict[str, Any]) -> dict[str, Any]:
 
 
 def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = None,
-                        capability: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
-    from appsec_review.mcp.schema import TOOLS
-    from appsec_review.review.capability import EXPAND_SCHEMA, EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS
+                        capability: Mapping[str, Any] | None = None,
+                        scanner_blind: bool | None = None) -> list[dict[str, Any]]:
+    from appsec_review.mcp.schema import TOOLS, _SARIF_PATH_NOTE
+    from appsec_review.review.capability import (
+        EXPAND_SCHEMA, EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, SCANNER_BLIND_FORBIDDEN_TOOLS,
+    )
+    if scanner_blind is not None and type(scanner_blind) is not bool:
+        raise GuidanceError("invalid scanner_blind flag")
+    cap_blind = bool(capability and capability.get("scanner_blind"))
+    if scanner_blind is False and cap_blind:
+        raise GuidanceError("scanner-blind capability requires scanner-blind tool catalog")
+    blind = bool(scanner_blind) or cap_blind
     by_name = {tool["name"]: tool for tool in TOOLS}
     locator = {"type": "object", "required": ["path", "line"],
                "properties": {"path": {"type": "string"}, "line": {"type": "integer", "minimum": 1}}}
     catalog = []
     for name in sorted(tools):
+        if blind and name in SCANNER_BLIND_FORBIDDEN_TOOLS:
+            continue
         if name == EXPAND_TOOL:
             catalog.append({"name": name, "parameters": EXPAND_SCHEMA, "description": (
                 "More about one item you can already see: the labelled rows that bear on a label (a sink, guard, "
@@ -159,6 +177,21 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
         elif name in by_name:
             schema = by_name[name]["inputSchema"]
             description = by_name[name].get("description", "")
+            if blind:
+                if name == "query_code_graph":
+                    description = description.replace(_SARIF_PATH_NOTE, "")
+                    mode_prop = schema["properties"]["mode"]
+                    schema = {**schema, "properties": {
+                        **schema["properties"],
+                        "mode": {**mode_prop, "enum": [m for m in mode_prop["enum"] if m != "sarif_path"]},
+                    }}
+                elif name == "query_codeql_neighborhood":
+                    description = description.replace("seed, symbol or observation", "seed or symbol")
+                    schema = {**schema, "properties": {
+                        k: v for k, v in schema["properties"].items() if k != "observation"
+                    }}
+                elif name == "resolve_evidence":
+                    description = description.replace("observation, evidence artifact,", "evidence artifact")
             if name in LOCATOR_TOOLS:
                 schema = {**schema, "properties": {**schema["properties"], "locator": locator}}
                 description += (" Instead of a path, give locator {path, line} naming a file and line shown in the "
@@ -183,6 +216,8 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
                 fields["mode"] = {**fields["mode"], "enum": [m for m in fields["mode"]["enum"] if m != "graph_links"]}
             op["parameters"] = {**schema, "properties": fields}
             if selectors := REVIEW_SELECTORS.get(op["name"]):
+                if blind and op["name"] == "query_codeql_neighborhood":
+                    selectors = "database plus exactly one of seed, symbol"
                 op["selectors"] = selectors
     return catalog
 
