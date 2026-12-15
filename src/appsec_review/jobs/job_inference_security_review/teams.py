@@ -955,6 +955,12 @@ def _warrants_enabled(ctx: Any) -> bool:
     return bool(getattr(policy, "enabled", False))
 
 
+def _r3_tiebreak_enabled(ctx: Any) -> bool:
+    settings = getattr(ctx, "settings", None)
+    judge = getattr(settings, "judge", None)
+    return bool(getattr(judge, "r3_tiebreak_enabled", False))
+
+
 def _warrant_scope(work: PackageWork) -> WarrantScope:
     scope = work.document.get("scope") if isinstance(work.document, Mapping) else {}
     if not isinstance(scope, Mapping):
@@ -1397,13 +1403,23 @@ def _round_state(ctx: ReviewContext, work: PackageWork, result: TeamResult) -> t
     known = []
     states = []
     warrants_enabled = _warrants_enabled(ctx)
+    tiebreak_enabled = _r3_tiebreak_enabled(ctx)
     for claim in sorted(result.claims, key=lambda item: item.claim_id):
         relations = [item for item in result.relations if item.claim_id == claim.claim_id]
         independent = any(item["independent"] for item in result.independence.get(claim.claim_id, ()))
+        verifier_cell_ids = {
+            cell.cell_id for cell in result.cells
+            if cell.role is Role.INDEPENDENT_VERIFIER
+            and cell.claim_id == claim.claim_id
+            and cell.status is CellStatus.SUCCEEDED
+        }
+        claim_judge_verdicts = [item for item in result.judge_verdicts if item.claim_id == claim.claim_id]
         claim_warrants = ([result.warrants[item.relation_id] for item in relations if item.relation_id in result.warrants]
                           if warrants_enabled else None)
         decision = adjudicate(claim, relations, independent, work.entities, (), round=work.round_index,
-                              warrants=claim_warrants, warrant_policy_enabled=warrants_enabled)
+                              warrants=claim_warrants, warrant_policy_enabled=warrants_enabled,
+                              verifier_cell_ids=verifier_cell_ids, judge_verdicts=claim_judge_verdicts,
+                              r3_tiebreak_enabled=tiebreak_enabled)
         states.append({"claim_id": claim.claim_id, "state": decision.state.value,
                        "predicates": [(item.predicate.value, item.outcome.value) for item in decision.predicates]})
         if decision.state not in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
@@ -1657,7 +1673,8 @@ def _plan_judges(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, An
         if not selected(settings.when, red_affirmed=red_affirms(red), blue_dispositions=dispositions):
             result.judging[claim.claim_id] = {
                 "selected": False,
-                "reason": "red_not_affirmed" if not red_affirms(red) else "no_disagreement"}
+                "reason": "red_not_affirmed" if not red_affirms(red) else (
+                    "no_conflict" if settings.when == "conflict" else "no_disagreement")}
             continue
         extra_affected = (
             tuple(e for e in claim.affected_entities if not str(e).startswith(TOOL_OBSERVATION_PREFIX))

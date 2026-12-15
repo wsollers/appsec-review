@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Sequence
 from appsec_review.review.evidence import satisfies
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
-    CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, Lane, Predicate,
-    RelationKind, Role, make_gap,
+    CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, JudgeVerdict,
+    JudgeVerdictValue, Lane, Predicate, RelationKind, Role, make_gap,
 )
 from appsec_review.review import obligations
 from appsec_review.review.team_contracts import (
@@ -55,25 +55,32 @@ _CONTRADICTION_STATES: tuple[tuple[Predicate, ClaimState], ...] = (
     (Predicate.CONFIGURATION_ENABLES, ClaimState.NOT_EXPLOITABLE_IN_OBSERVED_CONFIGURATION),
 )
 
-POLICY_SHA256 = sha256_hex({
+R3_TIEBREAK_RULE_VERSION = "r3-verifier-judge-tiebreak/1"
+
+_BASE_POLICY_DOCUMENT: dict[str, Any] = {
     "rules": RULES_VERSION, "obligations": obligations.POLICY_SHA256,
     "rows": [row.value for row in DecidingRow],
     "contradiction_states": [[p.value, s.value] for p, s in _CONTRADICTION_STATES],
     "counted_admissibility": ["direct", "direct_for_mapped_predicate"], "requires_complete": True,
-})
+}
+
+POLICY_SHA256 = sha256_hex(_BASE_POLICY_DOCUMENT)
 
 WARRANT_POLICY_SHA256 = sha256_hex({
-    "rules": RULES_VERSION, "obligations": obligations.POLICY_SHA256,
-    "rows": [row.value for row in DecidingRow],
-    "contradiction_states": [[p.value, s.value] for p, s in _CONTRADICTION_STATES],
-    "counted_admissibility": ["direct", "direct_for_mapped_predicate"], "requires_complete": True,
+    **_BASE_POLICY_DOCUMENT,
     "warrant_rule": WARRANT_RULE_VERSION,
 })
 
 
-def policy_sha256(*, warrant_policy_enabled: bool = False) -> str:
-    """Return the active R5 policy hash for the configured warrant regime."""
-    return WARRANT_POLICY_SHA256 if warrant_policy_enabled else POLICY_SHA256
+def policy_sha256(*, warrant_policy_enabled: bool = False, r3_tiebreak_enabled: bool = False) -> str:
+    """Return the active R5 policy hash for the configured warrant and R3 tie-break regime."""
+    if not r3_tiebreak_enabled:
+        return WARRANT_POLICY_SHA256 if warrant_policy_enabled else POLICY_SHA256
+    document = dict(_BASE_POLICY_DOCUMENT)
+    if warrant_policy_enabled:
+        document["warrant_rule"] = WARRANT_RULE_VERSION
+    document["r3_tiebreak_rule"] = R3_TIEBREAK_RULE_VERSION
+    return sha256_hex(document)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,12 +137,31 @@ def _warrant_matches_relation(warrant: PredicateWarrant, relation: EvidenceRelat
     )
 
 
+def _judge_supports_side(verdict: JudgeVerdict, predicate: Predicate, target: JudgeVerdictValue) -> bool:
+    entries = {item.verdict for item in verdict.per_predicate if item.predicate is predicate}
+    if len(entries) > 1:
+        return False
+    pred_verdict = next(iter(entries), None)
+    if verdict.verdict is target:
+        return pred_verdict in (None, target)
+    if verdict.verdict is JudgeVerdictValue.PARTLY:
+        return pred_verdict is target
+    return False
+
+
 def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
                         required: frozenset[Predicate], *,
-                        warrants: Mapping[str, PredicateWarrant] | None = None
+                        warrants: Mapping[str, PredicateWarrant] | None = None,
+                        verifier_independent: bool = False,
+                        verifier_cell_ids: Collection[str] = (),
+                        judge_verdicts: Sequence[JudgeVerdict] = (),
+                        r3_tiebreak_enabled: bool = False,
                         ) -> tuple[tuple[PredicateStatus, ...], tuple[str, ...]]:
     support: dict[Predicate, set[str]] = {item: set() for item in Predicate}
     contra: dict[Predicate, set[str]] = {item: set() for item in Predicate}
+    verifier_ids = frozenset(verifier_cell_ids)
+    verifier_support: set[Predicate] = set()
+    verifier_contra: set[Predicate] = set()
     for relation in relations:
         if relation.claim_id != claim.claim_id:
             raise ValueError("evidence relation belongs to a different claim")
@@ -151,15 +177,37 @@ def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
                 raise ValueError("predicate warrant does not match evidence relation")
             if relation.kind is RelationKind.SUPPORTS and warrant_satisfies_support(warrant):
                 support[relation.predicate].add(relation.relation_id)
+                if relation.producing_cell_id in verifier_ids:
+                    verifier_support.add(relation.predicate)
             elif relation.kind is RelationKind.CONTRADICTS and warrant_satisfies_contradiction(warrant):
                 contra[relation.predicate].add(relation.relation_id)
+                if relation.producing_cell_id in verifier_ids:
+                    verifier_contra.add(relation.predicate)
             continue
         if relation.kind is RelationKind.SUPPORTS:
             support[relation.predicate].add(relation.relation_id)
+            if relation.producing_cell_id in verifier_ids:
+                verifier_support.add(relation.predicate)
         elif relation.kind is RelationKind.CONTRADICTS:
             contra[relation.predicate].add(relation.relation_id)
+            if relation.producing_cell_id in verifier_ids:
+                verifier_contra.add(relation.predicate)
+    claim_verdicts = tuple(item for item in judge_verdicts if item.claim_id == claim.claim_id)
     statuses = []
     for predicate in sorted(Predicate, key=lambda item: item.value):
+        if r3_tiebreak_enabled and support[predicate] and contra[predicate] and claim_verdicts:
+            if (verifier_independent
+                    and predicate in verifier_support
+                    and predicate not in verifier_contra
+                    and all(_judge_supports_side(jv, predicate, JudgeVerdictValue.RED_CORRECT)
+                            for jv in claim_verdicts)):
+                contra[predicate].clear()
+            elif (verifier_ids
+                  and predicate in verifier_contra
+                  and predicate not in verifier_support
+                  and all(_judge_supports_side(jv, predicate, JudgeVerdictValue.BLUE_CORRECT)
+                          for jv in claim_verdicts)):
+                support[predicate].clear()
         has_support, has_contra = bool(support[predicate]), bool(contra[predicate])
         outcome = (PredicateOutcome.CONFLICTED if has_support and has_contra
                    else PredicateOutcome.SATISFIED if has_support
@@ -176,7 +224,9 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
                prior_state: ClaimState = ClaimState.PROPOSED, *, verifier_gap: Gap | None = None,
                round: int = 0, warrants: Iterable[PredicateWarrant] | None = None,
                warrant_policy_enabled: bool = False, rehomed_from: Iterable[str] = (),
-               rehomed_to: str | None = None) -> Adjudication:
+               rehomed_to: str | None = None, verifier_cell_ids: Collection[str] = (),
+               judge_verdicts: Sequence[JudgeVerdict] = (),
+               r3_tiebreak_enabled: bool = False) -> Adjudication:
     """Apply the R5 table to ``claim``; the first matching row wins.
 
     ``existing_claim_ids`` are canonical claims adjudicated earlier in canonical order.
@@ -192,10 +242,17 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     if (rehomed_to is None) != (not rehomed_from):
         raise ValueError("a re-homed claim names both the proposing packages and the owning package")
     use_warrants = bool(warrant_policy_enabled or warrants is not None)
+    use_tiebreak = bool(r3_tiebreak_enabled)
     warrant_map = _warrant_index(claim, warrants or ()) if use_warrants else None
-    active_policy = WARRANT_POLICY_SHA256 if use_warrants else POLICY_SHA256
+    active_policy = policy_sha256(warrant_policy_enabled=use_warrants, r3_tiebreak_enabled=use_tiebreak)
     required = obligations.required_predicates_for(claim)
-    statuses, counted = _predicate_statuses(claim, relations, required, warrants=warrant_map)
+    statuses, counted = _predicate_statuses(
+        claim, relations, required, warrants=warrant_map,
+        verifier_independent=bool(verifier_independent),
+        verifier_cell_ids=verifier_cell_ids,
+        judge_verdicts=judge_verdicts,
+        r3_tiebreak_enabled=use_tiebreak,
+    )
     by_predicate = {status.predicate: status for status in statuses}
     gaps: list[Gap] = []
     duplicate_of: str | None = None
