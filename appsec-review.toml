@@ -109,9 +109,9 @@ validation = "validation-2026-11-11"
 [review_policy.resources]
 # Budget available to review actions AFTER operator-reserved host/service headroom.
 # A capacity overlay may raise these per host (test/acceptance/prod-capacity-overlay.toml sets io_slots = 4).
-cpu = 8
-memory_mb = 10240
-io_slots = 1
+cpu = 12
+memory_mb = 16384
+io_slots = 6
 staging_memory_mb = 512
 
 [build_capture]
@@ -1166,7 +1166,7 @@ workers = 1
 [jobs.job_threat_model_generation.steps.load.tasks.accepted_inputs]
 
 [jobs.job_threat_model_generation.steps.facts]
-workers = 1
+workers = 3
 [jobs.job_threat_model_generation.steps.facts.tasks.structure]
 [jobs.job_threat_model_generation.steps.facts.tasks.interactions]
 [jobs.job_threat_model_generation.steps.facts.tasks.declarations]
@@ -1269,7 +1269,7 @@ workers = 1
 [jobs.job_review_data_indexing.steps.links.tasks.cross_domain]
 
 [jobs.job_review_data_indexing.steps.precompute]
-workers = 1
+workers = 4
 [jobs.job_review_data_indexing.steps.precompute.tasks.build_provenance]
 [jobs.job_review_data_indexing.steps.precompute.tasks.artifact_inventory]
 [jobs.job_review_data_indexing.steps.precompute.tasks.dependency_advisories]

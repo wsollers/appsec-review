@@ -17,7 +17,8 @@ from uuid import uuid4
 
 from appsec_review.config.assurance import ResourceBudget
 from appsec_review.observability.events import EventLog
-from appsec_review.storage import atomic_json, bounded_file_lock
+from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json
+from appsec_review.storage.atomic import timed_fsync
 from appsec_review.runtime import execution_safety as safety
 
 
@@ -38,11 +39,139 @@ class ActiveLease:
     request: "Reservation"
     execution_lock: RLock = field(default_factory=RLock)
     closed: bool = False
+    containers: list[str] = field(default_factory=list)
+    builds: list[dict] = field(default_factory=list)
+    quarantine: str | None = None
 
 
 _ACTIVE: ContextVar[ActiveLease | None] = ContextVar("resource_lease", default=None)
 _OWNER: ContextVar[tuple["ResourceAdmission", EventLog] | None] = ContextVar(
     "review_resource_owner", default=None)
+
+
+def _ensure_leases_dir(leases_dir: Path) -> None:
+    if not leases_dir.is_dir():
+        leases_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        try:
+            leases_dir.chmod(0o700)
+        except OSError:
+            pass
+
+
+def _stage_lease_file(leases_dir: Path, payload: dict) -> Path:
+    """Stage lease JSON + fsync to ``leases/.tmp-<uuid4>.json`` outside ``admission.lock``."""
+    _ensure_leases_dir(leases_dir)
+    staged = leases_dir / f".tmp-{uuid4().hex}.json"
+    encoded = canonical_json(payload)
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            timed_fsync(stream.fileno())
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+    return staged
+
+
+def _write_lease_file_no_fsync(leases_dir: Path, lease_id: str, payload: dict) -> None:
+    _ensure_leases_dir(leases_dir)
+    staged = leases_dir / f".tmp-{uuid4().hex}.json"
+    encoded = canonical_json(payload)
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+        os.replace(staged, leases_dir / f"{lease_id}.json")
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
+def _replace_ledger_no_fsync(path: Path, state: dict) -> None:
+    """Atomically publish ``leases.json`` without holding ``admission.lock`` across ``fsync``."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    staged = path.parent / f".tmp-{uuid4().hex}.json"
+    encoded = canonical_json(state)
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+        os.replace(staged, path)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
+def _scan_lease_dir(leases_dir: Path) -> dict[str, dict]:
+    """Read committed ``leases/<lease_id>.json`` entries, ignoring ``.tmp-*`` staging files."""
+    if not leases_dir.is_dir():
+        return {}
+    active: dict[str, dict] = {}
+    try:
+        entries = list(os.scandir(leases_dir))
+    except FileNotFoundError:
+        return {}
+    for item in entries:
+        name = item.name
+        if name.startswith(".") or not name.endswith(".json"):
+            continue
+        try:
+            if not item.is_file(follow_symlinks=False):
+                continue
+            raw = Path(item.path).read_bytes()
+        except FileNotFoundError:
+            continue
+        loaded = json.loads(raw.decode("utf-8"))
+        if isinstance(loaded, dict):
+            active[name[:-5]] = loaded
+    return active
+
+
+def _effective_leases(
+    state_leases: dict,
+    dir_leases: dict[str, dict],
+    *,
+    leases_dir_exists: bool,
+) -> dict[str, dict]:
+    """Combine persistent/quarantined ledger entries with live per-lease ``leases/*.json`` files."""
+    combined: dict[str, dict] = {}
+    for lease_id, entry in state_leases.items():
+        if not isinstance(entry, dict):
+            continue
+        if (
+            not leases_dir_exists
+            or "persistent" in entry
+            or entry.get("quarantine")
+            or entry.get("owner_finished")
+        ):
+            combined[lease_id] = dict(entry)
+    for lease_id, entry in dir_leases.items():
+        prior = state_leases.get(lease_id)
+        if isinstance(prior, dict):
+            merged = {**prior, **entry}
+            if "native_engine_scope" in prior and "native_engine_scope" not in entry:
+                merged["native_engine_scope"] = prior["native_engine_scope"]
+            combined[lease_id] = merged
+        else:
+            combined[lease_id] = dict(entry)
+    return combined
 
 
 @contextmanager
@@ -180,18 +309,23 @@ def _remove_tracked_container(name: str, runner, *, label: str):
 def track_container(name: str) -> None:
     current = _ACTIVE.get()
     if current is not None:
+        if name not in current.containers:
+            current.containers.append(name)
         current.admission._container(current.lease_id, name, stopped=False)
 
 
 def container_stopped(name: str) -> None:
     current = _ACTIVE.get()
     if current is not None:
+        if name in current.containers:
+            current.containers.remove(name)
         current.admission._container(current.lease_id, name, stopped=True)
 
 
 def quarantine_resources(reason: str) -> None:
     current = _ACTIVE.get()
     if current is not None:
+        current.quarantine = reason
         current.admission._quarantine(current.lease_id, reason)
 
 
@@ -204,12 +338,25 @@ def track_image_build(build: dict, *, max_concurrency: int, timeout_seconds: flo
         safety.check_running()
         with bounded_file_lock(active.admission.root / "admission.lock", 30):
             path = active.admission.root / "leases.json"
-            state = json.loads(path.read_text())
-            builds = [item for lease in state["leases"].values() for item in lease.get("builds", ())]
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                "schema": "appsec-review/resource-leases/1", "leases": {}}
+            dir_leases = _scan_lease_dir(active.admission.leases_dir)
+            leases = _effective_leases(
+                state.get("leases", {}),
+                dir_leases,
+                leases_dir_exists=active.admission.leases_dir.is_dir(),
+            )
+            builds = [item for lease in leases.values() for item in lease.get("builds", ())]
             limit = min([max_concurrency, *(item["max_concurrency"] for item in builds)])
             if len(builds) < limit:
-                state["leases"][active.lease_id].setdefault("builds", []).append(
-                    {**build, "max_concurrency": max_concurrency})
+                entry = {**build, "max_concurrency": max_concurrency}
+                leases[active.lease_id].setdefault("builds", []).append(entry)
+                active.builds = list(leases[active.lease_id]["builds"])
+                state["leases"] = leases
+                if (active.admission.leases_dir / f"{active.lease_id}.json").is_file():
+                    _write_lease_file_no_fsync(
+                        active.admission.leases_dir, active.lease_id, leases[active.lease_id]
+                    )
                 atomic_json(path, state)
                 return active.lease_id
         if time.monotonic() >= deadline:
@@ -223,7 +370,7 @@ def update_image_build(build_id: str, *, worker: dict | None = None, stopped: bo
         raise RuntimeError("image builder lost its resource reservation")
     with bounded_file_lock(active.admission.root / "admission.lock", 30):
         path = active.admission.root / "leases.json"
-        state = json.loads(path.read_text())
+        state = json.loads(path.read_text(encoding="utf-8"))
         builds = state["leases"][active.lease_id]["builds"]
         matches = [item for item in builds if item["build_id"] == build_id]
         if len(matches) != 1:
@@ -232,6 +379,11 @@ def update_image_build(build_id: str, *, worker: dict | None = None, stopped: bo
             builds.remove(matches[0])
         elif worker is not None:
             matches[0]["worker"] = worker
+        active.builds = list(builds)
+        if (active.admission.leases_dir / f"{active.lease_id}.json").is_file():
+            _write_lease_file_no_fsync(
+                active.admission.leases_dir, active.lease_id, state["leases"][active.lease_id]
+            )
         atomic_json(path, state)
 
 
@@ -276,15 +428,22 @@ def budget_conflicts(metadata_root: Path, budget: ResourceBudget) -> list[str]:
     be shrunk by, them. Callers that launch a review refuse while this list is non-empty. Reading is
     lock-free: the ledger is replaced atomically, and the check is advisory at launch time.
     """
-    path = metadata_root.resolve() / "resource-admission" / "leases.json"
-    if not path.exists():
+    root = metadata_root.resolve() / "resource-admission"
+    path = root / "leases.json"
+    leases_dir = root / "leases"
+    state_leases: dict = {}
+    if path.exists():
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if state.get("schema") != "appsec-review/resource-leases/1":
+            raise ValueError("unsupported host resource lease schema")
+        state_leases = state.get("leases", {})
+    dir_leases = _scan_lease_dir(leases_dir)
+    if not state_leases and not dir_leases:
         return []
-    state = json.loads(path.read_text(encoding="utf-8"))
-    if state.get("schema") != "appsec-review/resource-leases/1":
-        raise ValueError("unsupported host resource lease schema")
+    leases = _effective_leases(state_leases, dir_leases, leases_dir_exists=leases_dir.is_dir())
     wanted = {name: getattr(budget, name) for name in LEASE_LIMIT_KEYS}
     conflicts = []
-    for lease_id, entry in sorted(state.get("leases", {}).items()):
+    for lease_id, entry in sorted(leases.items()):
         limits = {name: entry.get("limits", {}).get(name) for name in LEASE_LIMIT_KEYS}
         if limits != wanted:
             kind = ("persistent" if "persistent" in entry else
@@ -302,6 +461,7 @@ class ResourceAdmission:
         if dispatch is not None and (type(dispatch) is not str or not dispatch):
             raise ValueError("lease dispatch identity must be a non-empty string")
         self.root = metadata_root.resolve() / "resource-admission"
+        self.leases_dir = self.root / "leases"
         self.budget = budget
         self.require_container_removal = require_container_removal
         self.dispatch = dispatch
@@ -316,9 +476,10 @@ class ResourceAdmission:
 
     def initialize(self) -> None:
         with bounded_file_lock(self.root / "admission.lock", 30):
+            _ensure_leases_dir(self.leases_dir)
             path = self.root / "leases.json"
             if path.exists():
-                state = json.loads(path.read_text())
+                state = json.loads(path.read_text(encoding="utf-8"))
                 if state.get("schema") != "appsec-review/resource-leases/1":
                     raise ValueError("unsupported host resource lease schema")
             else:
@@ -333,18 +494,23 @@ class ResourceAdmission:
         """
         with bounded_file_lock(self.root / "admission.lock", 30):
             path = self.root / "leases.json"
-            state = json.loads(path.read_text()) if path.exists() else {
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
                 "schema": "appsec-review/resource-leases/1", "leases": {}}
             if state.get("schema") != "appsec-review/resource-leases/1":
                 raise ValueError("unsupported host resource lease schema")
-            if lease_id in state["leases"]:
+            dir_leases = _scan_lease_dir(self.leases_dir)
+            leases = _effective_leases(
+                state["leases"], dir_leases, leases_dir_exists=self.leases_dir.is_dir()
+            )
+            state["leases"] = leases
+            if lease_id in leases:
                 self._check_persistent(state, lease_id, request, binding)
                 return
-            self._check_permanent_feasibility(state["leases"], request)
+            self._check_permanent_feasibility(leases, request)
             limits = {name: getattr(self.budget, name) for name in asdict(request)}
-            used = {name: sum(entry["reservation"][name] for entry in state["leases"].values())
+            used = {name: sum(entry["reservation"][name] for entry in leases.values())
                     for name in limits}
-            effective = {name: min([value, *(entry["limits"][name] for entry in state["leases"].values())])
+            effective = {name: min([value, *(entry["limits"][name] for entry in leases.values())])
                          for name, value in limits.items()}
             if any(used[name] + value > effective[name] for name, value in asdict(request).items()):
                 raise TimeoutError("persistent service reservation exceeds available aggregate capacity")
@@ -378,14 +544,22 @@ class ResourceAdmission:
 
     def verify_persistent(self, lease_id: str, request: Reservation, binding: dict) -> None:
         with bounded_file_lock(self.root / "admission.lock", 30):
-            state = json.loads((self.root / "leases.json").read_text())
+            state = json.loads((self.root / "leases.json").read_text(encoding="utf-8"))
+            dir_leases = _scan_lease_dir(self.leases_dir)
+            if dir_leases:
+                state = {
+                    **state,
+                    "leases": _effective_leases(
+                        state.get("leases", {}), dir_leases, leases_dir_exists=True
+                    ),
+                }
             self._check_persistent(state, lease_id, request, binding)
 
     def _release_persistent(self, lease_id: str, request: Reservation, binding: dict) -> None:
         """Only the operator lifetime adapter calls this after independent shutdown proof."""
         with bounded_file_lock(self.root / "admission.lock", 30):
             path = self.root / "leases.json"
-            state = json.loads(path.read_text())
+            state = json.loads(path.read_text(encoding="utf-8"))
             self._check_persistent(state, lease_id, request, binding)
             del state["leases"][lease_id]
             atomic_json(path, state)
@@ -397,10 +571,11 @@ class ResourceAdmission:
             path = self.root / "leases.json"
             if not path.exists():
                 return None
-            state = json.loads(path.read_text())
+            state = json.loads(path.read_text(encoding="utf-8"))
+            dir_leases = _scan_lease_dir(self.leases_dir)
             leases = state.get("leases")
             if (state.get("schema") != "appsec-review/resource-leases/1" or not isinstance(leases, dict)
-                    or set(leases) != {lease_id}):
+                    or set(leases) | set(dir_leases) != {lease_id}):
                 return None
             receipt = assess(json.loads(json.dumps(leases[lease_id])))
             if receipt is None:
@@ -414,20 +589,36 @@ class ResourceAdmission:
     def _container(self, lease_id: str, name: str, *, stopped: bool) -> None:
         with bounded_file_lock(self.root / "admission.lock", 30):
             path = self.root / "leases.json"
-            state = json.loads(path.read_text())
-            containers = state["leases"][lease_id]["containers"]
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                "schema": "appsec-review/resource-leases/1", "leases": {}}
+            dir_leases = _scan_lease_dir(self.leases_dir)
+            leases = _effective_leases(
+                state.get("leases", {}), dir_leases, leases_dir_exists=self.leases_dir.is_dir()
+            )
+            containers = leases[lease_id]["containers"]
             if stopped:
                 if name in containers:
                     containers.remove(name)
             elif name not in containers:
                 containers.append(name)
-            atomic_json(path, state)
+            state["leases"] = leases
+            if (self.leases_dir / f"{lease_id}.json").is_file():
+                _write_lease_file_no_fsync(self.leases_dir, lease_id, leases[lease_id])
+            _replace_ledger_no_fsync(path, state)
 
     def _quarantine(self, lease_id: str, reason: str) -> None:
         with bounded_file_lock(self.root / "admission.lock", 30):
             path = self.root / "leases.json"
-            state = json.loads(path.read_text())
-            state["leases"][lease_id]["quarantine"] = reason
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                "schema": "appsec-review/resource-leases/1", "leases": {}}
+            dir_leases = _scan_lease_dir(self.leases_dir)
+            leases = _effective_leases(
+                state.get("leases", {}), dir_leases, leases_dir_exists=self.leases_dir.is_dir()
+            )
+            leases[lease_id]["quarantine"] = reason
+            state["leases"] = leases
+            if (self.leases_dir / f"{lease_id}.json").is_file():
+                _write_lease_file_no_fsync(self.leases_dir, lease_id, leases[lease_id])
             atomic_json(path, state)
 
     def reconcile(self, confirmed_stopped, *, confirmed_cleanup=lambda entry: False,
@@ -435,12 +626,17 @@ class ResourceAdmission:
                   confirmed_removed=lambda name: False) -> list[str]:
         """Reclaim dead owners only after recorded containers and builds are independently stopped."""
         path = self.root / "leases.json"
-        if not path.exists():
+        if not path.exists() and not self.leases_dir.is_dir():
             return []
         removed = []
         with bounded_file_lock(self.root / "admission.lock", 30):
-            state = json.loads(path.read_text())
-            for lease_id, entry in list(state["leases"].items()):
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                "schema": "appsec-review/resource-leases/1", "leases": {}}
+            dir_leases = _scan_lease_dir(self.leases_dir)
+            combined = dict(state.get("leases", {}))
+            for lid, entry in dir_leases.items():
+                combined.setdefault(lid, entry)
+            for lease_id, entry in list(combined.items()):
                 if "persistent" in entry:
                     continue
                 if not lease_filter(dict(entry)):
@@ -460,8 +656,10 @@ class ResourceAdmission:
                 if not all(confirmed_build_stopped(dict(build)) for build in entry.get("builds", ())):
                     continue
                 removed.append(lease_id)
-                del state["leases"][lease_id]
-            atomic_json(path, state)
+                state.get("leases", {}).pop(lease_id, None)
+                (self.leases_dir / f"{lease_id}.json").unlink(missing_ok=True)
+            if path.exists() or removed:
+                atomic_json(path, state)
         return removed
 
     @contextmanager
@@ -478,42 +676,65 @@ class ResourceAdmission:
                        "admission_timeout_seconds": timeout_seconds}
         events.write("RESOURCE_ELIGIBLE", **correlation, reservation=asdict(request))
         path = self.root / "leases.json"
-        while True:
-            safety.check_running()
-            with bounded_file_lock(self.root / "admission.lock", 30):
-                state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
-                    "schema": "appsec-review/resource-leases/1", "leases": {}}
-                if state.get("schema") != "appsec-review/resource-leases/1":
-                    raise ValueError("unsupported host resource lease schema")
-                leases = state["leases"]
-                try:
-                    self._check_permanent_feasibility(leases, request)
-                except ResourceCapacityInfeasible as exc:
-                    events.write(
-                        "RESOURCE_INFEASIBLE", **correlation, reason=exc.reason, requirement=exc.requirement,
-                        reservation=exc.request, permanent_reservation=exc.permanent,
-                        required_budget=exc.required_budget, available_budget=exc.available_budget,
-                        blocking_resources=list(exc.blocking_resources),
+        entry_doc: dict = {
+            "pid": os.getpid(),
+            "process_identity": process_identity(os.getpid()),
+            "containers": [],
+            "reservation": asdict(request),
+            "limits": limits,
+            "action": action,
+            "dispatch": self.dispatch,
+        }
+        if self.require_container_removal:
+            entry_doc["container_cleanup"] = "removed"
+
+        # Stage lease JSON + fsync outside admission.lock so lock hold is fast check + os.replace.
+        staged_lease: Path | None = _stage_lease_file(self.leases_dir, entry_doc)
+        lease_file = self.leases_dir / f"{lease_id}.json"
+        try:
+            while True:
+                safety.check_running()
+                with bounded_file_lock(self.root / "admission.lock", 30):
+                    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                        "schema": "appsec-review/resource-leases/1", "leases": {}}
+                    if state.get("schema") != "appsec-review/resource-leases/1":
+                        raise ValueError("unsupported host resource lease schema")
+                    dir_leases = _scan_lease_dir(self.leases_dir)
+                    leases = _effective_leases(
+                        state["leases"], dir_leases, leases_dir_exists=self.leases_dir.is_dir()
                     )
-                    raise
-                effective = {name: min([limit, *(entry["limits"][name] for entry in leases.values())])
-                             for name, limit in limits.items()}
-                used = {name: sum(entry["reservation"][name] for entry in leases.values())
-                        for name in limits}
-                if all(used[name] + value <= effective[name] for name, value in asdict(request).items()):
-                    leases[lease_id] = {"pid": os.getpid(), "process_identity": process_identity(os.getpid()),
-                                        "containers": [], "reservation": asdict(request),
-                                        "limits": limits, "action": action, "dispatch": self.dispatch}
-                    if self.require_container_removal:
-                        leases[lease_id]["container_cleanup"] = "removed"
-                    atomic_json(path, state)
-                    break
-            if time.monotonic() - start >= timeout_seconds:
-                events.write("RESOURCE_TIMED_OUT", **correlation,
-                             queue_delay_ms=int((time.monotonic() - start) * 1000),
-                             reason="admission_timeout_or_unreconciled_lease")
-                raise TimeoutError(f"{action} admission timed out waiting for aggregate capacity")
-            time.sleep(0.05)
+                    try:
+                        self._check_permanent_feasibility(leases, request)
+                    except ResourceCapacityInfeasible as exc:
+                        events.write(
+                            "RESOURCE_INFEASIBLE", **correlation, reason=exc.reason, requirement=exc.requirement,
+                            reservation=exc.request, permanent_reservation=exc.permanent,
+                            required_budget=exc.required_budget, available_budget=exc.available_budget,
+                            blocking_resources=list(exc.blocking_resources),
+                        )
+                        raise
+                    effective = {name: min([limit, *(entry["limits"][name] for entry in leases.values())])
+                                 for name, limit in limits.items()}
+                    used = {name: sum(entry["reservation"][name] for entry in leases.values())
+                            for name in limits}
+                    if all(used[name] + value <= effective[name] for name, value in asdict(request).items()):
+                        assert staged_lease is not None
+                        os.replace(staged_lease, lease_file)
+                        staged_lease = None
+                        leases[lease_id] = dict(entry_doc)
+                        state["leases"] = leases
+                        _replace_ledger_no_fsync(path, state)
+                        break
+                if time.monotonic() - start >= timeout_seconds:
+                    events.write("RESOURCE_TIMED_OUT", **correlation,
+                                 queue_delay_ms=int((time.monotonic() - start) * 1000),
+                                 reason="admission_timeout_or_unreconciled_lease")
+                    raise TimeoutError(f"{action} admission timed out waiting for aggregate capacity")
+                time.sleep(0.02)
+        finally:
+            if staged_lease is not None:
+                staged_lease.unlink(missing_ok=True)
+
         active = ActiveLease(self, lease_id, request)
         token = _ACTIVE.set(active)
         try:
@@ -526,20 +747,46 @@ class ResourceAdmission:
             with active.execution_lock:
                 active.closed = True
             _ACTIVE.reset(token)
-            with bounded_file_lock(self.root / "admission.lock", 30):
-                state = json.loads(path.read_text(encoding="utf-8"))
-                if lease_id not in state["leases"]:
-                    raise ValueError("active resource lease disappeared")
-                lease = state["leases"][lease_id]
-                retained = bool(lease.get("containers") or lease.get("builds") or lease.get("quarantine"))
-                if retained:
-                    reason = ("image_builder_cleanup_unconfirmed"
-                              if lease.get("builds") and not lease.get("containers")
-                              else "container_death_unconfirmed")
-                    lease["quarantine"] = lease.get("quarantine", reason)
-                    lease["owner_finished"] = True
-                else:
-                    del state["leases"][lease_id]
-                atomic_json(path, state)
+            if not active.containers and not active.builds and not active.quarantine:
+                # Direct atomic unlink frees per-lease directory capacity immediately outside admission.lock.
+                lease_file.unlink(missing_ok=True)
+                retained = False
+                if path.exists():
+                    with bounded_file_lock(self.root / "admission.lock", 30):
+                        if path.exists():
+                            state = json.loads(path.read_text(encoding="utf-8"))
+                            if isinstance(state.get("leases"), dict) and lease_id in state["leases"]:
+                                del state["leases"][lease_id]
+                                _replace_ledger_no_fsync(path, state)
+            else:
+                with bounded_file_lock(self.root / "admission.lock", 30):
+                    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                        "schema": "appsec-review/resource-leases/1", "leases": {}}
+                    dir_leases = _scan_lease_dir(self.leases_dir)
+                    leases = _effective_leases(
+                        state.get("leases", {}), dir_leases, leases_dir_exists=True
+                    )
+                    if lease_id not in leases:
+                        lease_file.unlink(missing_ok=True)
+                        raise ValueError("active resource lease disappeared")
+                    lease = leases[lease_id]
+                    lease_file.unlink(missing_ok=True)
+                    retained = bool(lease.get("containers") or lease.get("builds") or lease.get("quarantine"))
+                    if retained:
+                        reason = ("image_builder_cleanup_unconfirmed"
+                                  if lease.get("builds") and not lease.get("containers")
+                                  else "container_death_unconfirmed")
+                        lease["quarantine"] = lease.get("quarantine", reason)
+                        lease["owner_finished"] = True
+                        leases[lease_id] = lease
+                        state["leases"] = leases
+                        atomic_json(path, state)
+                    else:
+                        leases.pop(lease_id, None)
+                        state["leases"] = leases
+                        _replace_ledger_no_fsync(path, state)
             events.write("RESOURCE_QUARANTINED" if retained else "RESOURCE_RELEASED",
                          **correlation)
+
+
+ResourceGovernor = ResourceAdmission
