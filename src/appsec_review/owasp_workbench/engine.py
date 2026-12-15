@@ -477,7 +477,7 @@ def _chunks(values: list[Mapping[str, Any]], size: int) -> Iterable[list[Mapping
 
 def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_batch_size: int = 12,
                    max_components: int = 5) -> dict[str, Any]:
-    if not 1 <= max_batch_size <= 64 or not 1 <= max_components <= 16:
+    if not 1 <= max_batch_size <= 10_000 or not 1 <= max_components <= 512:
         raise ValueError("batch/component limits are outside supported bounds")
     registry = load_registry(repository_root)
     dispatchable = [row for row in rows if row["outcome"] in {"applicable", "conditional"}]
@@ -534,10 +534,11 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                            assessment_mode: str = "qualification",
                            max_subjects: int = 8, max_evidence: int = 200,
                            max_evidence_bytes: int | None = None) -> tuple[dict[str, Any], ...]:
-    if type(max_evidence) is not int or not 1 <= max_evidence <= 200:
-        raise ValueError("package evidence bound must be between 1 and 200")
     if max_evidence_bytes is not None and (type(max_evidence_bytes) is not int or max_evidence_bytes < 1):
         raise ValueError("package evidence byte budget must be a positive integer")
+    evidence_cap = 200 if max_evidence_bytes is None else 1000
+    if type(max_evidence) is not int or not 1 <= max_evidence <= evidence_cap:
+        raise ValueError(f"package evidence bound must be between 1 and {evidence_cap}")
     row_by_id = {row["row_id"]: row for row in rows}
     control_by_id = {control["control_identity"]: control for control in controls}
     component_by_id = {item["component_id"]: item for item in classifications}
@@ -575,11 +576,29 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                                   "severity without independent validation", "runtime state from static evidence"],
         }
         if assessment_mode == "assessment":
+            from .evidence import prerequisite_binding
             from .obligations import instantiate
             package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects)
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
-            observations = sorted((record for record in observations if record.get("evidence_id") in cited),
-                                  key=lambda record: str(record["evidence_id"]))
+            primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
+                                     key=lambda record: str(record["evidence_id"]))
+            prereq_records: list[dict[str, Any]] = []
+            if any(
+                item.get("supported") and (item.get("subject") or {}).get("language") == "c-cpp"
+                for item in package["proof_obligations"]
+            ):
+                for candidate in sorted(
+                    (record for record in observations if record.get("evidence_id") not in cited),
+                    key=lambda record: str(record.get("evidence_id", "")),
+                ):
+                    for primary in primary_records:
+                        try:
+                            prerequisite_binding(primary, candidate)
+                            prereq_records.append(candidate)
+                            break
+                        except (ValueError, KeyError, TypeError):
+                            continue
+            observations = [*primary_records, *prereq_records]
             package["evidence_references"] = observations
             package["limitations"] = [
                 *component.get("limitations", []),

@@ -656,17 +656,19 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                part=part_tag, repair_errors=repair_errors, stage=staged.stage if staged else None)
                 return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
 
+            def _estimate_request(candidate_request: ReviewModelRequest) -> int:
+                if str(profile.get("provider")) == "copilot-sdk":
+                    from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_wire
+                    return estimate_tokens(_enc_wire(candidate_request)[0])
+                return estimate_tokens(candidate_request)
+
             request = build_request(current_view)
-            if str(profile.get("provider")) == "copilot-sdk":
-                from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_wire
-                estimate = estimate_tokens(_enc_wire(request)[0])
-            else:
-                estimate = estimate_tokens(request)
+            estimate = _estimate_request(request)
             if estimate > max_tokens and (transcript or repair_errors):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
-                    estimate=lambda candidate: estimate_tokens(build_request(candidate)),
+                    estimate=lambda candidate: _estimate_request(build_request(candidate)),
                     budget=max_tokens, before=estimate)
                 if trimmed_after <= max_tokens:
                     current_view = trimmed_view

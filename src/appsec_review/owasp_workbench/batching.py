@@ -229,7 +229,21 @@ def _slice_package_obligations(package: Mapping[str, Any],
                                obligations: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     cited = {identity for item in obligations for identity in item.get("evidence_ids", ())}
     all_refs = list(package.get("evidence_references", ()))
-    refs = [record for record in all_refs if record.get("evidence_id") in cited]
+    primary_refs = [record for record in all_refs if record.get("evidence_id") in cited]
+    prereq_refs: list[Mapping[str, Any]] = []
+    if any(item.get("supported") and (item.get("subject") or {}).get("language") == "c-cpp" for item in obligations):
+        from .evidence import prerequisite_binding
+        for candidate in all_refs:
+            if candidate.get("evidence_id") in cited:
+                continue
+            for primary in primary_refs:
+                try:
+                    prerequisite_binding(primary, candidate)
+                    prereq_refs.append(candidate)
+                    break
+                except (ValueError, KeyError, TypeError):
+                    continue
+    refs = [*primary_refs, *prereq_refs]
     expansion = sorted(
         set(package.get("expansion_identities", ()))
         | {record["reference"]["source_identity"] for record in all_refs

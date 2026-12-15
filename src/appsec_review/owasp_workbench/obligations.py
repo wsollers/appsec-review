@@ -376,8 +376,10 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
         return [], [f"{path}: reviewed site recognition supports only Python and C/C++ source"]
     if rule.language != language:
         return [], [f"{path}: procedure {rule.recognizer} does not read {language} source"]
-    if (not isinstance(excerpt, str) or not excerpt or len(excerpt) > 16000
-            or len(excerpt.splitlines()) != span[1] - span[0] + 1):
+    from .subject_selection import max_excerpt_chars
+    span_lines = span[1] - span[0] + 1
+    if (not isinstance(excerpt, str) or not excerpt or len(excerpt) > max_excerpt_chars(span_lines)
+            or len(excerpt.splitlines()) != span_lines):
         return [], [f"{path}: excerpt does not resolve its complete bounded line span"]
     limitations = [str(gap) for gap in evidence.get("limitations", ())]
     omission_prefix = f"source excerpt bounded to lines {span[0]}-{span[1]}; "

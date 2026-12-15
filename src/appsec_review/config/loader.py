@@ -837,6 +837,16 @@ PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
 PROFILE_JOB_MODEL_KEYS: Mapping[str, type] = MappingProxyType({
     "enabled": bool, "provider": str, "model": str, "reasoning": str, "max_input_tokens": int,
     "max_output_tokens": int, "timeout_seconds": int, "retries": int})
+PROFILE_OWASP_LIMIT_KEYS: Mapping[str, type] = MappingProxyType({
+    "max_turns": int,
+    "max_queries": int,
+    "max_source_lines": int,
+    "max_evidence_per_component": int,
+    "max_subjects_per_control": int,
+    "max_batch_size": int,
+    "max_obligations_per_batch": int,
+    "max_obligations_per_part": int,
+})
 PROFILE_REVIEW_MODEL_KEYS: Mapping[str, type] = MappingProxyType({
     "provider": str, "model": str, "reasoning": str, "max_input_tokens": int, "max_output_tokens": int,
     "max_queries": int, "max_turns": int, "timeout_seconds": int, "thinking_min_output_tokens": int})
@@ -945,15 +955,20 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         field = f"jobs.{job_id}"
         job = table(jobs[job_id], field, {"settings"})
         if job_id in PROFILE_MODEL_JOBS:
-            settings = table(job["settings"], f"{field}.settings",
-                             {"model", "models", "max_turns", "review_flow"}
-                             if job_id == "job_owasp_control_assessment" else {"model"})
+            settings = table(
+                job["settings"],
+                f"{field}.settings",
+                {"model", "models", "review_flow", *PROFILE_OWASP_LIMIT_KEYS}
+                if job_id == "job_owasp_control_assessment" else {"model"},
+            )
             if "review_flow" in settings:
                 from .owasp import ReviewFlow
                 ReviewFlow(settings["review_flow"])
                 keys.append(f"{field}.settings.review_flow")
-            if "max_turns" in settings:
-                keys += typed({"max_turns": settings["max_turns"]}, f"{field}.settings", {"max_turns": int})
+            if job_id == "job_owasp_control_assessment":
+                owasp_limits = {key: settings[key] for key in PROFILE_OWASP_LIMIT_KEYS if key in settings}
+                if owasp_limits:
+                    keys += typed(owasp_limits, f"{field}.settings", PROFILE_OWASP_LIMIT_KEYS)
             if "model" in settings:
                 keys += typed(settings["model"], f"{field}.settings.model", PROFILE_JOB_MODEL_KEYS)
                 if settings["model"].get("enabled") is False:
@@ -1098,7 +1113,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
     for job_id, job in profile["jobs"].items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:
-            for key in ("max_turns", "review_flow"):
+            for key in ("review_flow", *PROFILE_OWASP_LIMIT_KEYS):
                 if key in settings:
                     base_table(("jobs", job_id, "settings"))[key] = settings[key]
             if "model" in settings:
