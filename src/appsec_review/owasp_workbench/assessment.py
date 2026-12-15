@@ -1,13 +1,14 @@
 """Application-mediated OWASP worker and blinded independent assessment at the inference seam."""
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, fields
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 import time
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
@@ -60,8 +61,15 @@ def _max_requests_per_turn(settings: OwaspSettings | None = None) -> int:
 
 
 def _clean(value: Any) -> Any:
-    if isinstance(value, str):
+    t = type(value)
+    if t is str:
         return redact(value)[0]
+    if t is dict:
+        return {key: _clean(child) for key, child in value.items()}
+    if t is list or t is tuple:
+        return [_clean(child) for child in value]
+    if t is int or t is bool or t is float or value is None:
+        return value
     if isinstance(value, Mapping):
         return {key: _clean(child) for key, child in value.items()}
     if isinstance(value, (tuple, list)):
@@ -70,6 +78,13 @@ def _clean(value: Any) -> Any:
 
 
 def _semantic(value: Any) -> Any:
+    t = type(value)
+    if t is str or t is int or t is bool or t is float or value is None:
+        return value
+    if t is dict:
+        return {key: _semantic(child) for key, child in value.items() if key not in REBINDABLE_FIELDS}
+    if t is list or t is tuple:
+        return [_semantic(child) for child in value]
     if isinstance(value, Mapping):
         return {key: _semantic(child) for key, child in value.items() if key not in REBINDABLE_FIELDS}
     if isinstance(value, (tuple, list)):
@@ -385,7 +400,8 @@ _CONTRACT = {
 def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, guidance: Mapping[str, str],
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
-             part: int | None, repair_errors: Sequence[str] = (), stage: Stage | None = None) -> ReviewModelRequest:
+             part: int | None, repair_errors: Sequence[str] = (), stage: Stage | None = None,
+             cleaned_body: Mapping[str, Any] | None = None) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
@@ -395,7 +411,8 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
     expected_supported = obligation_scope(view)
     if settings.review_flow is ReviewFlow.STAGED:
         stage = stage or Stage.CONSIDER
-    task = {"mode": "assessment", **_clean(question_view(view) if stage is Stage.CONSIDER else view),
+    body = cleaned_body if cleaned_body is not None else _clean(question_view(view) if stage is Stage.CONSIDER else view)
+    task = {"mode": "assessment", **body,
             "contract": {**_CONTRACT,
                          "expected_supported_obligations": expected_supported,
                          "min_requests_per_turn": min_requests,
@@ -484,11 +501,12 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         # measure the actual wire-encoded request rather than held-in-Python routing/hash metadata.
         from appsec_review.inference.wire_codec import encode_request_for_wire
         stages = (Stage.ELABORATE, Stage.CONCLUDE) if settings.review_flow is ReviewFlow.STAGED else (None,)
+        cleaned = _clean(view)
         vals = []
         for stage in stages:
             req = _request(view, batch=batch, role=role, guidance=guidance, text=text,
                            profile=profile, settings=settings, transcript=(), queries=0,
-                           turn=0, retry=0, part=None, stage=stage)
+                           turn=0, retry=0, part=None, stage=stage, cleaned_body=cleaned)
             if str(profile.get("provider")) == "copilot-sdk":
                 wire_req, _ = encode_request_for_wire(req)
                 vals.append(estimate_tokens(wire_req))
@@ -641,6 +659,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
     )
     current_view = part.view
+    cleaned_current_view = _clean(current_view)
+    cleaned_consider_view = _clean(question_view(current_view)) if staged else None
+    is_copilot_sdk = str(profile.get("provider")) == "copilot-sdk"
     max_tokens = int(profile["max_input_tokens"])
     part_tag = number if parts > 1 else None
     min_requests = _min_requests_per_turn(settings)
@@ -650,30 +671,40 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         repair_errors: tuple[str, ...] = ()
         prior_retry_error: BaseException | None = None
         for retry in range(policy.attempts):
-            def build_request(view: Mapping[str, Any]) -> ReviewModelRequest:
+            active_stage = staged.stage if staged else None
+
+            def build_request(view: Mapping[str, Any], *, precleaned: Mapping[str, Any] | None = None) -> ReviewModelRequest:
                 req = _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
-                               part=part_tag, repair_errors=repair_errors, stage=staged.stage if staged else None)
+                               part=part_tag, repair_errors=repair_errors, stage=active_stage,
+                               cleaned_body=precleaned)
                 return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
 
-            def _estimate_request(candidate_request: ReviewModelRequest) -> int:
-                if str(profile.get("provider")) == "copilot-sdk":
+            def _measure_request(candidate_request: ReviewModelRequest) -> tuple[int, str]:
+                req_map = {f.name: getattr(candidate_request, f.name) for f in fields(candidate_request)}
+                req_sha = digest(req_map)
+                if is_copilot_sdk:
                     from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_wire
-                    return estimate_tokens(_enc_wire(candidate_request)[0])
-                return estimate_tokens(candidate_request)
+                    return estimate_tokens(_enc_wire(candidate_request)[0]), req_sha
+                return estimate_tokens(candidate_request), req_sha
 
-            request = build_request(current_view)
-            estimate = _estimate_request(request)
+            cached_body = cleaned_consider_view if active_stage is Stage.CONSIDER else cleaned_current_view
+            request = build_request(current_view, precleaned=cached_body)
+            estimate, request_sha256 = _measure_request(request)
             if estimate > max_tokens and (transcript or repair_errors):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
-                    estimate=lambda candidate: _estimate_request(build_request(candidate)),
+                    estimate=lambda candidate: _measure_request(build_request(candidate))[0],
                     budget=max_tokens, before=estimate)
                 if trimmed_after <= max_tokens:
                     current_view = trimmed_view
-                    request = build_request(current_view)
-                    estimate = trimmed_after
+                    cleaned_current_view = _clean(current_view)
+                    if staged:
+                        cleaned_consider_view = _clean(question_view(current_view))
+                    cached_body = cleaned_consider_view if active_stage is Stage.CONSIDER else cleaned_current_view
+                    request = build_request(current_view, precleaned=cached_body)
+                    estimate, request_sha256 = _measure_request(request)
             if estimate > max_tokens:
                 terminal = "input_budget"
                 attempt = {
@@ -685,7 +716,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     "input_tokens_reported": None, "output_tokens_reported": None,
                     "cache_tokens_reported": None,
                     "input_tokens_estimated": estimate, "output_tokens_estimated": None,
-                    "turn": turn, "retry": retry, "request_sha256": digest(asdict(request)),
+                    "turn": turn, "retry": retry, "request_sha256": request_sha256,
                     "outcome": "input_budget", "error_class": "input_budget",
                     "error": f"turn {turn} request estimate {estimate} tokens exceeds max_input_tokens {max_tokens} after trimming",
                     "estimated_input_tokens": estimate, "input_tokens": None,
@@ -706,7 +737,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                        "input_tokens_reported": None, "output_tokens_reported": None,
                        "cache_tokens_reported": None,
                        "input_tokens_estimated": estimate, "output_tokens_estimated": None,
-                       "turn": turn, "retry": retry, "request_sha256": digest(asdict(request))}
+                       "turn": turn, "retry": retry, "request_sha256": request_sha256}
             call_started = time.monotonic()
             receipt_count = len(engine.receipts)
             retry_error = None

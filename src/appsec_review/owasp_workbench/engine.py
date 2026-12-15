@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import FIRST_EXCEPTION, wait
 import hashlib
 from pathlib import PurePosixPath
 import re
-from typing import Any, Callable, Iterable, Mapping, Sequence
+import threading
+from typing import Any
 
 from appsec_review.storage import canonical_json
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .guidance import assign, load_registry
 from .standards import StandardCatalog, control_records, digest
@@ -708,14 +712,96 @@ def assess_batch(batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]
                         "cost_usd": None, "duration_ms": 0, "retries": 0}}
 
 
+DEFAULT_MAX_WORKERS = 6
+
+
+def batch_requires_independent_review(batch: Mapping[str, Any]) -> bool:
+    if "worker" in batch:
+        worker = batch["worker"]
+        return (
+            isinstance(worker, Mapping)
+            and worker.get("status") != "not_dispatched"
+            and worker.get("proposal") is not None
+        )
+    if batch.get("terminal_state") in {"failed", "not_dispatched"}:
+        return False
+    return True
+
+
+def review_batches(
+    batch_results: Sequence[Mapping[str, Any]],
+    *,
+    reviewer: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    max_workers: int = DEFAULT_MAX_WORKERS,
+) -> list[dict[str, Any]]:
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
+    items = list(batch_results)
+    if not items:
+        return []
+    eligible_indices = [
+        idx for idx, batch in enumerate(items)
+        if batch_requires_independent_review(batch)
+    ]
+    eligible_set = set(eligible_indices)
+    outcomes: dict[int, dict[str, Any]] = {}
+    for idx, batch in enumerate(items):
+        if idx not in eligible_set:
+            outcomes[idx] = dict(reviewer(batch))
+    worker_count = min(len(eligible_indices), max_workers)
+    if len(eligible_indices) <= 1 or worker_count <= 1:
+        for idx in eligible_indices:
+            outcomes[idx] = dict(reviewer(items[idx]))
+    else:
+        queue: deque[int] = deque(eligible_indices)
+        queue_lock = threading.Lock()
+
+        def _worker_loop() -> dict[int, dict[str, Any]]:
+            local: dict[int, dict[str, Any]] = {}
+            while True:
+                with queue_lock:
+                    if not queue:
+                        return local
+                    idx = queue.popleft()
+                local[idx] = dict(reviewer(items[idx]))
+
+        with PublicationThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="owasp-independent-review",
+        ) as pool:
+            futures = [pool.submit(_worker_loop) for _ in range(worker_count)]
+            pending = set(futures)
+            first_exc: BaseException | None = None
+            while pending:
+                done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                for fut in done:
+                    exc = fut.exception()
+                    if exc is not None and first_exc is None:
+                        first_exc = exc
+                if first_exc is not None:
+                    with queue_lock:
+                        queue.clear()
+                    for fut in pending:
+                        fut.cancel()
+                    break
+            if first_exc is not None:
+                raise first_exc
+            for fut in futures:
+                outcomes.update(fut.result())
+    return [outcomes[idx] for idx in range(len(items))]
+
+
 def verify_results(batch_results: Sequence[Mapping[str, Any]], *,
                    independent_reviews: Mapping[str, Mapping[str, Any]] | None = None,
                    assessment_mode: str = "qualification",
-                   reviewer: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None) -> tuple[dict[str, Any], ...]:
+                   reviewer: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+                   max_workers: int = DEFAULT_MAX_WORKERS) -> tuple[dict[str, Any], ...]:
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
     if assessment_mode == "assessment":
         if reviewer is None:
             raise ValueError("assessment mode requires a wired independent reviewer")
-        reviewed = [dict(reviewer(batch)) for batch in batch_results]
+        reviewed = review_batches(batch_results, reviewer=reviewer, max_workers=max_workers)
         return tuple(sorted((dict(result) for batch in reviewed for result in batch["results"]),
                             key=lambda item: item["row_id"]))
     reviews = independent_reviews or {}
