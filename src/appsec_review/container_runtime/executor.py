@@ -165,14 +165,27 @@ def _cgroup_oom_killed(name: str, *, container_id: str | None = None,
     identifiers = tuple(dict.fromkeys(item for item in (container_id, name) if item))
     if not identifiers or cgroup_root.is_symlink() or not cgroup_root.is_dir():
         return False
-    candidates: list[Path] = []
+    direct_candidates: list[Path] = []
     for ident in identifiers:
-        candidates.extend((
+        direct_candidates.extend((
             cgroup_root / "system.slice" / f"docker-{ident}.scope" / "memory.events",
             cgroup_root / "docker" / ident / "memory.events",
             cgroup_root / f"docker-{ident}.scope" / "memory.events",
             cgroup_root / ident / "memory.events",
         ))
+    seen: set[Path] = set()
+    found_direct = False
+    for candidate in direct_candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        oom_kills = _memory_events_oom_kills(candidate)
+        if oom_kills is not None:
+            if oom_kills > 0:
+                return True
+            found_direct = True
+    if found_direct:
+        return False
     try:
         children = tuple(cgroup_root.iterdir())
     except OSError:
@@ -181,18 +194,16 @@ def _cgroup_oom_killed(name: str, *, container_id: str | None = None,
         if child.is_symlink() or not child.is_dir():
             continue
         for ident in identifiers:
-            candidates.extend((
+            for candidate in (
                 child / f"docker-{ident}.scope" / "memory.events",
                 child / ident / "memory.events",
-            ))
-    seen: set[Path] = set()
-    for candidate in candidates:
-        if candidate in seen:
-            continue
-        seen.add(candidate)
-        oom_kills = _memory_events_oom_kills(candidate)
-        if oom_kills is not None and oom_kills > 0:
-            return True
+            ):
+                if candidate in seen:
+                    continue
+                seen.add(candidate)
+                oom_kills = _memory_events_oom_kills(candidate)
+                if oom_kills is not None and oom_kills > 0:
+                    return True
     return False
 
 
@@ -289,13 +300,20 @@ def _docker_oom_event_recorded(docker_socket: Path, refs: Sequence[str], *,
     return False
 
 
+_OOM_POLL_INITIAL_SECONDS = 0.02
+_OOM_POLL_MAX_SECONDS = 0.20
+
+
 class _ContainerOomMonitor:
     def __init__(self, name: str, *, cgroup_root: Path = _DEFAULT_CGROUP_ROOT,
-                 docker_socket: Path = _DEFAULT_DOCKER_SOCKET, poll_interval: float = 0.05) -> None:
+                 docker_socket: Path = _DEFAULT_DOCKER_SOCKET,
+                 poll_interval: float = _OOM_POLL_INITIAL_SECONDS,
+                 max_poll_interval: float = _OOM_POLL_MAX_SECONDS) -> None:
         self.name = name
         self.cgroup_root = cgroup_root
         self.docker_socket = docker_socket
         self.poll_interval = poll_interval
+        self.max_poll_interval = max(poll_interval, max_poll_interval)
         self._started_at = max(0.0, time.time() - 1.0)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -318,10 +336,14 @@ class _ContainerOomMonitor:
         return False
 
     def _loop(self) -> None:
+        delay = max(0.001, float(self.poll_interval))
+        ceiling = max(delay, float(self.max_poll_interval))
         while not self._stop.is_set():
             if self._sample_once():
                 return
-            self._stop.wait(self.poll_interval)
+            if self._stop.wait(delay):
+                return
+            delay = min(delay * 2.0, ceiling)
 
     def start(self) -> None:
         self._started_at = max(0.0, time.time() - 1.0)
@@ -423,6 +445,8 @@ class ContainerExecutor:
         self._image_verifier = image_verifier
         self.cgroup_root = cgroup_root
         self.docker_socket = docker_socket
+        self._host_mounts_lock = threading.RLock()
+        self._host_mounts_cache: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
 
     def _run_control(self, argv: Sequence[str]) -> CommandOutcome:
         return self.runner(argv, 60)
@@ -493,10 +517,18 @@ class ContainerExecutor:
         hostname = os.environ.get("HOSTNAME")
         if not hostname or not Path("/.dockerenv").exists():
             return path
-        inspected = self._run_control(("docker", "inspect", hostname, "--format", "{{json .Mounts}}"))
-        if inspected.exit_code != 0:
-            raise RuntimeError("could not resolve scanner bind mounts from the code-location container")
-        mounts = json.loads(inspected.stdout.decode("utf-8", "replace"))
+        cache_key = (hostname, id(self.runner))
+        with self._host_mounts_lock:
+            mounts = self._host_mounts_cache.get(cache_key)
+        if mounts is None:
+            inspected = self._run_control(("docker", "inspect", hostname, "--format", "{{json .Mounts}}"))
+            if inspected.exit_code != 0:
+                raise RuntimeError("could not resolve scanner bind mounts from the code-location container")
+            parsed_mounts = json.loads(inspected.stdout.decode("utf-8", "replace"))
+            if not isinstance(parsed_mounts, list):
+                raise RuntimeError("could not resolve scanner bind mounts from the code-location container")
+            with self._host_mounts_lock:
+                mounts = self._host_mounts_cache.setdefault(cache_key, parsed_mounts)
         candidates: list[tuple[int, Path]] = []
         for mount in mounts:
             destination = Path(str(mount.get("Destination", "")))

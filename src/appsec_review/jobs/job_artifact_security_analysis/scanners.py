@@ -11,9 +11,12 @@ from dataclasses import dataclass, replace
 import hashlib
 from itertools import islice
 import json
+import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import sqlite3
+import threading
 import time
 from typing import Any, Mapping
 import uuid
@@ -33,6 +36,7 @@ from appsec_review.osv_offline import (
 )
 from appsec_review.tool_inputs import osv_ecosystem, osv_missing_ecosystem_gap, osv_reported_no_package_sources
 from appsec_review.storage import file_sha256
+from appsec_review.storage.validation import observed_digest, remember_digest
 from appsec_review.provenance import xml_selector
 from appsec_review.runtime import execution_safety as safety
 
@@ -353,6 +357,44 @@ def _stage_cve_bin_tool_database(
     )
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _link_or_copy_readonly(source: Path, destination: Path) -> None:
+    """Hard-link an immutable file into read-only staging; fall back to ``shutil.copyfile`` on ``OSError``."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.unlink(missing_ok=True)
+    try:
+        os.link(source, destination)
+    except OSError:
+        shutil.copyfile(source, destination)
+
+
+def _run_relative_posix(run_root: Path, target: Path) -> str:
+    try:
+        return target.relative_to(run_root).as_posix()
+    except ValueError:
+        return target.resolve().relative_to(run_root.resolve()).as_posix()
+
+
+@dataclass
+class _CachedScannerRun:
+    stdout: bytes
+    stderr: bytes
+    exit_code: int | None
+    timed_out: bool
+    truncated: bool
+    output_file_missing: bool
+    tool_identity: Mapping[str, Any]
+    payload_truncated: bool
+    file_size_limit_reached: bool
+    payload: bytes | None
+    receipt_source: Path
+    receipt_sha256: str
+    native_report_sources: Mapping[str, Path]
+    seen_identities: set[str]
+
+
 class ContainerScannerRunner:
     """Run pinned scanners with one produced artifact mounted read-only as data."""
 
@@ -367,11 +409,48 @@ class ContainerScannerRunner:
         self.parser_input_limit_bytes = min(parser_input_limit_bytes, PARSER_BYTE_LIMIT)
         self.catalog = load_catalog(repository_root)
         self.executor = ContainerExecutor(self.catalog, run_root)
+        self._lock = threading.RLock()
         self._identities: dict[str, Mapping[str, Any]] = {}
         self._feeds: dict[str, Mapping[str, Any]] = {}
         self._osv_ecosystems: Mapping[str, Path] = {}
+        self._staged_cve_mounts: dict[tuple[Path, str], tuple[Mount, ...]] = {}
+        self._dedup_cache: dict[tuple[Any, ...], _CachedScannerRun] = {}
+
+    def _cve_bin_tool_mounts(
+        self,
+        snapshot_directory: Path,
+        token: str,
+        invocation_id: str,
+        *,
+        runtime_user: str,
+    ) -> tuple[Mount, ...]:
+        key = (snapshot_directory.resolve(), runtime_user)
+        with self._lock:
+            cached = self._staged_cve_mounts.get(key)
+            if cached is not None and len(cached) == 2:
+                cve_mount, version_map_mount = cached
+                if (
+                    not cve_mount.source.is_symlink()
+                    and cve_mount.source.is_file()
+                    and not version_map_mount.source.is_symlink()
+                    and version_map_mount.source.is_file()
+                ):
+                    return cached
+            mounts = _stage_cve_bin_tool_database(
+                snapshot_directory,
+                self.scratch_root,
+                token,
+                invocation_id,
+                runtime_user=runtime_user,
+            )
+            self._staged_cve_mounts[key] = mounts
+            return mounts
 
     def identity(self, capability: str, artifact: Mapping[str, Any]) -> Mapping[str, Any]:
+        with self._lock:
+            return self._identity_locked(capability, artifact)
+
+    def _identity_locked(self, capability: str, artifact: Mapping[str, Any]) -> Mapping[str, Any]:
         if capability in self._identities:
             return self._identities[capability]
         adapter = ADAPTERS[capability]
@@ -428,22 +507,100 @@ class ContainerScannerRunner:
             raise RuntimeError(str(identity["unavailable"]))
         tool = self.catalog.tool(adapter.tool_id)
         token = _execution_token(capability, artifact)
+        canonical_identity = str(artifact["canonical_identity"])
         invocation_id = uuid.uuid4().hex
-        scratch = self.scratch_root / "containers" / token / invocation_id
-        scratch.mkdir(parents=True, exist_ok=False)
-        mounts: list[Mount] = []
         input_name, target_root = path.name, path.parent
         presented = scanner_input(artifact, capability)
-        if artifact.get("artifact_origin") == "target-intake":
+        is_target_intake = artifact.get("artifact_origin") == "target-intake"
+        if is_target_intake:
             from appsec_review.retrieval.model import normalize_relative_path
             original = normalize_relative_path(str(artifact["target_relative_path"]))
             input_name = PurePosixPath(original).name
+        elif presented is not None:
+            input_name = str(presented["name"])
+        if capability == "osv":
+            ecosystem = osv_ecosystem(input_name)
+            if ecosystem is not None and ecosystem not in self._osv_ecosystems:
+                # osv-scanner would abort with exit 127; record the data-coverage gap instead.
+                gap = osv_missing_ecosystem_gap((ecosystem,), f"produced lockfile {input_name}")
+                return {"stdout": b"", "stderr": gap.encode(), "exit_code": None, "timed_out": False,
+                        "truncated": False, "precondition_gap": gap, "tool_identity": identity,
+                        "execution_receipt": None}
+        effective_timeout = min(timeout, tool.timeout_seconds)
+        effective_output_bytes = min(limit, tool.output_bytes)
+        parser_limit = min(self.parser_input_limit_bytes, PARSER_BYTE_LIMIT)
+        raw_sha = artifact.get("sha256")
+        dedup_key: tuple[Any, ...] | None = None
+        if isinstance(raw_sha, str) and _SHA256_HEX_RE.fullmatch(raw_sha):
+            dedup_key = (
+                capability,
+                raw_sha,
+                input_name,
+                presented["presentation"] if presented is not None else None,
+                tuple(sorted((presented["environment"] if presented is not None else {}).items())),
+                self.osv_memory if capability == "osv" else None,
+                effective_timeout,
+                effective_output_bytes,
+                parser_limit,
+                str(identity.get("image") or ""),
+                json.dumps(identity.get("rules"), sort_keys=True, separators=(",", ":")),
+                id(self.executor),
+                id(self.executor.runner),
+                id(ContainerExecutor.execute),
+            )
+            with self._lock:
+                cached = self._dedup_cache.get(dedup_key)
+                if (
+                    cached is not None
+                    and canonical_identity not in cached.seen_identities
+                    and not cached.receipt_source.is_symlink()
+                    and cached.receipt_source.is_file()
+                    and all(
+                        not src.is_symlink() and src.is_file()
+                        for src in cached.native_report_sources.values()
+                    )
+                ):
+                    cached.seen_identities.add(canonical_identity)
+                    scratch = self.scratch_root / "containers" / token / invocation_id
+                    scratch.mkdir(parents=True, exist_ok=False)
+                    receipt_dst = scratch / "execution.json"
+                    _link_or_copy_readonly(cached.receipt_source, receipt_dst)
+                    remember_digest(self.run_root, receipt_dst, cached.receipt_sha256)
+                    native_reports: dict[str, str] = {}
+                    for report_name, report_src in cached.native_report_sources.items():
+                        report_dst = scratch / report_name
+                        _link_or_copy_readonly(report_src, report_dst)
+                        native_reports[report_name] = _run_relative_posix(self.run_root, report_dst)
+                    scratch.chmod(0o755)
+                    cached_response: dict[str, Any] = {
+                        "stdout": cached.stdout,
+                        "stderr": cached.stderr,
+                        "exit_code": cached.exit_code,
+                        "timed_out": cached.timed_out,
+                        "truncated": cached.truncated,
+                        "output_file_missing": cached.output_file_missing,
+                        "tool_identity": dict(cached.tool_identity),
+                        "payload_truncated": cached.payload_truncated,
+                        "file_size_limit_reached": cached.file_size_limit_reached,
+                        "native_reports": native_reports,
+                        "execution_receipt": {
+                            "path": _run_relative_posix(self.run_root, receipt_dst),
+                            "sha256": cached.receipt_sha256,
+                        },
+                    }
+                    if cached.payload is not None:
+                        cached_response["payload"] = cached.payload
+                    return cached_response
+
+        scratch = self.scratch_root / "containers" / token / invocation_id
+        scratch.mkdir(parents=True, exist_ok=False)
+        mounts: list[Mount] = []
+        if is_target_intake:
             target_root = self.scratch_root / "target-inputs" / token
             target_root.mkdir(parents=True, exist_ok=True)
             (target_root / input_name).touch(exist_ok=True)
             mounts.append(Mount(path, f"/target/{input_name}", True))
         elif presented is not None:
-            input_name = str(presented["name"])
             target_root = self.scratch_root / "installer-records" / token
             target_root.mkdir(parents=True, exist_ok=True)
             (target_root / input_name).touch(exist_ok=True)
@@ -457,9 +614,8 @@ class ContainerScannerRunner:
         elif capability == "cve_bin_tool":
             snapshot = self._feeds[capability]
             mounts.extend(
-                _stage_cve_bin_tool_database(
+                self._cve_bin_tool_mounts(
                     Path(str(snapshot["directory"])),
-                    self.scratch_root,
                     token,
                     invocation_id,
                     runtime_user=application_runtime_user(tool.user),
@@ -468,23 +624,15 @@ class ContainerScannerRunner:
             environment[CVE_BIN_TOOL_DATABASE_ENVIRONMENT] = CVE_BIN_TOOL_DATABASE_MOUNT
         elif capability == "osv":
             ecosystem = osv_ecosystem(input_name)
-            if ecosystem is not None and ecosystem not in self._osv_ecosystems:
-                # osv-scanner would abort with exit 127; record the data-coverage gap instead.
-                gap = osv_missing_ecosystem_gap((ecosystem,), f"produced lockfile {input_name}")
-                return {"stdout": b"", "stderr": gap.encode(), "exit_code": None, "timed_out": False,
-                        "truncated": False, "precondition_gap": gap, "tool_identity": identity,
-                        "execution_receipt": None}
             # Offline mode loads every mounted database into memory: mount only this lockfile's.
             mounts.extend(offline_database_mounts(
                 self._osv_ecosystems, () if ecosystem is None else (ecosystem,)))
             environment[OSV_DB_ENVIRONMENT] = OSV_DATABASE_ROOT
             memory = self.osv_memory
-        tool = replace(tool, timeout_seconds=min(timeout, tool.timeout_seconds),
-                       output_bytes=min(limit, tool.output_bytes))
+        tool = replace(tool, timeout_seconds=effective_timeout, output_bytes=effective_output_bytes)
         # Invocation-local policy: concurrent scans never mutate the shared catalog or widen it.
         executor = copy(self.executor)
         executor.catalog = replace(self.catalog, tools={**self.catalog.tools, adapter.tool_id: tool})
-        parser_limit = min(self.parser_input_limit_bytes, PARSER_BYTE_LIMIT)
         result = executor.execute(ExecutionRequest(adapter.tool_id,
             adapter.argv(tool.executable, input_name), target_root, scratch,
             extra_mounts=tuple(mounts), environment=environment, memory=memory,
@@ -516,6 +664,13 @@ class ContainerScannerRunner:
         file_limit_reached = bool(getattr(result, "file_size_limit_reached", False))
         if payload is not None:
             payload_truncated |= file_limit_reached
+        native_report_sources: dict[str, Path] = (
+            {"findings.json": scratch / "findings.json"}
+            if capability == "blint" and not payload_truncated and (scratch / "findings.json").is_file()
+            else {}
+        )
+        receipt_source = self.run_root / result.receipt_path
+        receipt_sha256 = observed_digest(self.run_root, receipt_source)
         response: dict[str, Any] = {
             "stdout": stdout,
             "stderr": stderr,
@@ -526,12 +681,54 @@ class ContainerScannerRunner:
             "tool_identity": identity,
             "payload_truncated": payload_truncated,
             "file_size_limit_reached": file_limit_reached,
-            "native_reports": ({"findings.json": (scratch / "findings.json").relative_to(self.run_root).as_posix()}
-                               if capability == "blint" and not payload_truncated
-                               and (scratch / "findings.json").is_file() else {}),
-            "execution_receipt": {"path": result.receipt_path,
-                                  "sha256": file_sha256(self.run_root / result.receipt_path)},
+            "native_reports": {
+                name: _run_relative_posix(self.run_root, src)
+                for name, src in native_report_sources.items()
+            },
+            "execution_receipt": {"path": result.receipt_path, "sha256": receipt_sha256},
         }
         if payload is not None:
             response["payload"] = payload
+        if dedup_key is not None:
+            blint_analyzed_ok = True
+            if capability == "blint" and payload is not None:
+                try:
+                    parsed_blint = json.loads(payload)
+                    blint_analyzed_ok = isinstance(parsed_blint, Mapping) and bool(parsed_blint.get("analyzed"))
+                except (ValueError, UnicodeError):
+                    blint_analyzed_ok = False
+            cacheable = (
+                not result.timed_out
+                and not bool(getattr(result, "oom_killed", False))
+                and not (stdout_truncated or stderr_truncated)
+                and not payload_truncated
+                and not file_limit_reached
+                and not output_file_missing
+                and blint_analyzed_ok
+                and (
+                    result.exit_code in adapter.accepted_exit_codes
+                    or (
+                        capability == "osv"
+                        and osv_reported_no_package_sources(result.exit_code, stdout + b"\n" + stderr)
+                    )
+                )
+            )
+            if cacheable:
+                with self._lock:
+                    self._dedup_cache[dedup_key] = _CachedScannerRun(
+                        stdout=stdout,
+                        stderr=stderr,
+                        exit_code=result.exit_code,
+                        timed_out=result.timed_out,
+                        truncated=stdout_truncated or stderr_truncated,
+                        output_file_missing=output_file_missing,
+                        tool_identity=dict(identity),
+                        payload_truncated=payload_truncated,
+                        file_size_limit_reached=file_limit_reached,
+                        payload=payload,
+                        receipt_source=receipt_source,
+                        receipt_sha256=receipt_sha256,
+                        native_report_sources=dict(native_report_sources),
+                        seen_identities={canonical_identity},
+                    )
         return response

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, replace
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+import copy
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import time
 import uuid
 from typing import Any
@@ -40,6 +44,12 @@ from appsec_review.provenance import (
     consume_native_references, retain_native_output, validate_observation_provenance,
 )
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.storage.validation import (
+    _alias_key,
+    observed_digest,
+    remember_digest,
+    validation_scope,
+)
 from appsec_review.tool_inputs import (
     InputDecision, bounded_diagnostic, not_applicable_summary, osv_missing_ecosystem_gap,
     osv_missing_ecosystems, osv_reported_no_package_sources, partition_artifacts,
@@ -101,8 +111,57 @@ class FrameworkIntegrityError(ValueError):
     """An accepted identity or immutable run-owned artifact changed."""
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+@dataclass
+class _JobExecutionMemo:
+    classifications: dict[tuple[Any, ...], Mapping[str, Any]]
+    builtin_observations: dict[tuple[Any, ...], tuple[dict[str, Any], list[str]]]
+    parsed_payloads: dict[tuple[Any, ...], Mapping[str, Any]]
+
+
+_EXECUTION_MEMO: ContextVar[_JobExecutionMemo | None] = ContextVar("artifact_security_memo", default=None)
+
+
+@contextmanager
+def _execution_memo_scope(run_root: Path):
+    val_cm = validation_scope(run_root, use_run_snapshot=False) if run_root.exists() else nullcontext()
+    existing = _EXECUTION_MEMO.get()
+    token = _EXECUTION_MEMO.set(_JobExecutionMemo({}, {}, {})) if existing is None else None
+    try:
+        with val_cm:
+            yield
+    finally:
+        if token is not None:
+            _EXECUTION_MEMO.reset(token)
+
+
+def _classified_artifact(path: Path, artifact: Mapping[str, Any]) -> Mapping[str, Any]:
+    name = _artifact_name(artifact)
+    memo = _EXECUTION_MEMO.get()
+    if memo is None:
+        return classify(path, artifact, name=name)
+    try:
+        key = (
+            id(classify),
+            _alias_key(path),
+            str(artifact.get("artifact_id") or ""),
+            name,
+            str(artifact.get("kind") or ""),
+        )
+    except OSError:
+        return classify(path, artifact, name=name)
+    cached = memo.classifications.get(key)
+    if cached is not None:
+        return dict(cached)
+    computed = classify(path, artifact, name=name)
+    memo.classifications[key] = dict(computed)
+    return computed
+
+
 def _identity(run_root: Path, path: Path) -> dict[str, Any]:
-    return {"path": path.relative_to(run_root).as_posix(), "sha256": file_sha256(path),
+    return {"path": path.relative_to(run_root).as_posix(), "sha256": observed_digest(run_root, path),
             "size_bytes": path.stat().st_size}
 
 
@@ -112,10 +171,14 @@ def _safe_file(run_root: Path, identity: Mapping[str, Any]) -> Path:
         path = safe_path(run_root, str(identity.get("path", "")))
     except ValueError as exc:
         raise FrameworkIntegrityError("accepted produced artifact path is invalid") from exc
-    if run_root.resolve() not in path.resolve().parents or not path.is_file() or path.is_symlink():
+    resolved_root = run_root.resolve()
+    resolved_path = path.resolve()
+    if resolved_root not in resolved_path.parents or not path.is_file() or path.is_symlink():
         raise FrameworkIntegrityError("accepted produced artifact path is invalid")
-    if file_sha256(path) != identity.get("sha256") or (
-            identity.get("size_bytes") is not None and path.stat().st_size != identity.get("size_bytes")):
+    expected_size = identity.get("size_bytes")
+    if expected_size is not None and path.stat().st_size != expected_size:
+        raise FrameworkIntegrityError("accepted produced artifact identity changed")
+    if observed_digest(run_root, path) != identity.get("sha256"):
         raise FrameworkIntegrityError("accepted produced artifact identity changed")
     return path
 
@@ -350,25 +413,40 @@ def _applicable(capability: str, classification: Mapping[str, Any], name: str = 
 def _stream(unit: UnitContext, root: Path, name: str, data: bytes, limit: int, tail: int) -> dict[str, Any]:
     truncated = len(data) > limit
     captured = data[:limit]
+    captured_sha = hashlib.sha256(captured).hexdigest()
     path = root / name
     atomic_bytes(path, captured)
     try:
         path.chmod(0o600)
     except OSError:
         pass
+    remember_digest(unit.job.run_root, path, captured_sha)
     tail_data = data[-tail:] if tail and len(data) > len(captured) else b""
     tail_identity = None
     if tail_data:
+        tail_sha = hashlib.sha256(tail_data).hexdigest()
         tail_path = root / (name + ".tail")
         atomic_bytes(tail_path, tail_data)
         try:
             tail_path.chmod(0o600)
         except OSError:
             pass
-        tail_identity = _identity(unit.job.run_root, tail_path)
-    return {**_identity(unit.job.run_root, path), "byte_count": len(data),
-            "captured_bytes": len(captured), "limit_bytes": limit, "truncated": truncated,
-            "tail": tail_identity}
+        remember_digest(unit.job.run_root, tail_path, tail_sha)
+        tail_identity = {
+            "path": tail_path.relative_to(unit.job.run_root).as_posix(),
+            "sha256": tail_sha,
+            "size_bytes": len(tail_data),
+        }
+    return {
+        "path": path.relative_to(unit.job.run_root).as_posix(),
+        "sha256": captured_sha,
+        "size_bytes": len(captured),
+        "byte_count": len(data),
+        "captured_bytes": len(captured),
+        "limit_bytes": limit,
+        "truncated": truncated,
+        "tail": tail_identity,
+    }
 
 
 def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
@@ -386,7 +464,7 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
                            int(settings["archive_member_bytes"]), int(settings["archive_ratio_limit"]),
                            int(settings["archive_depth_limit"]))
     path = _safe_file(unit.job.run_root, artifact)
-    classification = classify(path, artifact, name=_artifact_name(artifact))
+    classification = _classified_artifact(path, artifact)
     scanner_identity = (str(settings.get("scanner_identities", {}).get(capability, "unavailable")) +
                         (":" + ADAPTERS[capability].identity if capability in ADAPTERS else "")
                         if capability not in {"inventory", "native", "jvm", "packages", "wasm"}
@@ -442,7 +520,21 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
         safety.latch(reason, action=action, expected=expected)
     try:
         if capability in {"inventory", "native", "jvm", "packages", "wasm"}:
-            observation, gaps = builtin_observation(path, classification, capability, limits)
+            memo = _EXECUTION_MEMO.get()
+            raw_sha = artifact.get("sha256")
+            builtin_key = (
+                (id(builtin_observation), capability, raw_sha, path.name, canonical_json(classification), limits)
+                if memo is not None and isinstance(raw_sha, str) and _SHA256_HEX_RE.fullmatch(raw_sha)
+                else None
+            )
+            cached_builtin = memo.builtin_observations.get(builtin_key) if (memo is not None and builtin_key is not None) else None
+            if cached_builtin is not None:
+                observation = copy.deepcopy(cached_builtin[0])
+                gaps = list(cached_builtin[1])
+            else:
+                observation, gaps = builtin_observation(path, classification, capability, limits)
+                if memo is not None and builtin_key is not None:
+                    memo.builtin_observations[builtin_key] = (copy.deepcopy(dict(observation)), list(gaps))
             stdout = canonical_json(observation)
             parser_payload = stdout
         elif runner is None:
@@ -479,7 +571,19 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
             elif (parser_payload is not None and not timed_out
                     and exit_code in adapter.accepted_exit_codes and parser_complete):
                 try:
-                    observation = adapter.parse(parser_payload)
+                    memo = _EXECUTION_MEMO.get()
+                    parse_key = (
+                        (id(adapter.parse), capability, hashlib.sha256(parser_payload).hexdigest())
+                        if memo is not None
+                        else None
+                    )
+                    cached_obs = memo.parsed_payloads.get(parse_key) if (memo is not None and parse_key is not None) else None
+                    if cached_obs is not None:
+                        observation = copy.deepcopy(cached_obs)
+                    else:
+                        observation = adapter.parse(parser_payload)
+                        if memo is not None and parse_key is not None:
+                            memo.parsed_payloads[parse_key] = copy.deepcopy(dict(observation))
                 except (ValueError, UnicodeError, ET.ParseError) as exc:
                     stop(f"artifact output parse failed: {type(exc).__name__}", action="artifact.parse")
                     gaps.append(f"{capability} scanner output could not be parsed: {type(exc).__name__}: {exc}")
@@ -601,7 +705,12 @@ def _scan_one(unit: UnitContext, artifact: Mapping[str, Any], capability: str,
     payload = canonical_json(result)
     digest = hashlib.sha256(payload).hexdigest()
     result_path = _job_write_bytes(unit.job, ARTIFACT_SECURITY_RESULTS, f"{capability}/{digest}/result.json", payload)
-    result_artifact = _identity(unit.job.run_root, result_path)
+    remember_digest(unit.job.run_root, result_path, digest)
+    result_artifact = {
+        "path": result_path.relative_to(unit.job.run_root).as_posix(),
+        "sha256": digest,
+        "size_bytes": len(payload),
+    }
     return {**result, "result_artifact": result_artifact}
 
 
@@ -743,6 +852,10 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
 
     def analyze(capability: str):
         def handler(unit: UnitContext) -> Mapping[str, Any]:
+            with _execution_memo_scope(unit.job.run_root):
+                return _analyze_scoped(unit)
+
+        def _analyze_scoped(unit: UnitContext) -> Mapping[str, Any]:
             loaded = unit.output("load.accepted_artifacts")
             gap = None
             if capability == "grype" and unit.job.tools.disable_grype:
@@ -768,8 +881,9 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
             def classified(artifact: Mapping[str, Any]) -> Mapping[str, Any]:
                 artifact_id = str(artifact["artifact_id"])
                 if artifact_id not in classifications:
-                    classifications[artifact_id] = classify(_safe_file(unit.job.run_root, artifact), artifact,
-                                                            name=_artifact_name(artifact))
+                    classifications[artifact_id] = _classified_artifact(
+                        _safe_file(unit.job.run_root, artifact), artifact
+                    )
                 return classifications[artifact_id]
 
             # Installer records this capability scans once in place of the packages they record (D2).
@@ -987,8 +1101,14 @@ def build_job(*, scanner_runner: ScannerRunner | None = None) -> Job:
     units = (Unit("load.accepted_artifacts", load), *analyze_units,
              Unit("index.observations", index, index_dependencies),
              Unit("acceptance.publish_handoff", publish, ("index.observations",)))
+    unit_executor = UnitExecutor(units)
+
+    def execute_job(context):
+        with _execution_memo_scope(context.run_root):
+            return unit_executor.execute(context)
+
     implementation = None
-    return Job("job_artifact_security_analysis", "artifact_security_analysis", UnitExecutor(units).execute,
+    return Job("job_artifact_security_analysis", "artifact_security_analysis", execute_job,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=implementation, units=units,
                produces=PRODUCES,
