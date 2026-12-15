@@ -9,14 +9,20 @@ propositions to the downstream independent verifier and deterministic adjudicato
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 import hashlib
 import json
 import re
 from typing import Any
 
+from appsec_review.review import obligations
+from appsec_review.review.claims import (
+    claim_identity,
+    normalize_cwe,
+    normalize_security_predicate,
+)
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import Predicate, Role, SecurityPredicate
 
@@ -440,6 +446,7 @@ class ClubCohortAccounting:
     autonomous_followups_by_resolution: Mapping[str, int]
     verifier_handoffs_emitted: int
     missing_sources_by_kind: Mapping[str, int]
+    propositions_deduplicated: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -479,6 +486,7 @@ class ClubCohortAccounting:
             "cross_team_inbox_counts": dict(sorted(self.cross_team_inbox_counts.items())),
             "recipient_access_denials": self.recipient_access_denials,
             "propositions_emitted": self.propositions_emitted,
+            "propositions_deduplicated": self.propositions_deduplicated,
             "propositions_disputed_by_blue": self.propositions_disputed_by_blue,
             "blue_dispositions": dict(sorted(self.blue_dispositions.items())),
             "zero_proposition_blue_skips": self.zero_proposition_blue_skips,
@@ -487,3 +495,493 @@ class ClubCohortAccounting:
             "verifier_handoffs_emitted": self.verifier_handoffs_emitted,
             "missing_sources_by_kind": dict(sorted(self.missing_sources_by_kind.items())),
         }
+BROAD_UMBRELLA_CWE_IDS: frozenset[str] = frozenset({
+    "CWE-20",
+    "CWE-74",
+    "CWE-284",
+    "CWE-362",
+    "CWE-664",
+    "CWE-682",
+    "CWE-691",
+    "CWE-707",
+})
+
+_DOUBLE_FREE_RE = re.compile(r"\b(?:double[- ]free|freed\s+twice|multiple\s+releases?)\b")
+_INFINITE_LOOP_RE = re.compile(r"\b(?:infinite\s+loop|unbounded\s+(?:loop|recursion))\b")
+_ALLOC_RESOURCE_RE = re.compile(
+    r"\b(?:alloc\w*|malloc|calloc|realloc|heap|buffer|size|capacity|throttl\w*|memory|fd|descriptor)\b"
+)
+_TYPE_CONFUSION_RE = re.compile(
+    r"\b(?:union|type\s+confusion|incompatible\s+type|(?:mode|type|tag|variant)\s+selector"
+    r"|discriminant|reinterpret_cast)\b"
+)
+_SIGNED_NEG_RE = re.compile(r"\b(?:signed|negative|int(?:8|16|32|64)?_t)\b")
+_UNSIGNED_COPY_RE = re.compile(
+    r"\b(?:unsigned|size_t|uint(?:8|16|32|64)?_t|sign[- ]?exten\w*|sign[- ]?conver\w*"
+    r"|memcpy|memmove|memset|strncpy|bcopy|copy)\b"
+)
+_FORMAT_STRING_RE = re.compile(r"\bformat[- ]string\b")
+_OOB_WRITE_RE = re.compile(
+    r"\b(?:out[- ]of[- ]bounds\s+write|oob\s+write|buffer\s+(?:overflow|overrun|copy|write)"
+    r"|(?:heap|stack)[ -](?:buffer[ -])?overflow|underwrite|writes?\s+(?:past|beyond|outside)"
+    r"|memcpy|memmove|strcpy|strcat|sprintf|vsprintf|gets|overflow\w*)\b"
+)
+_ARG_OPTION_MARKER_RE = re.compile(
+    r"\bleading\s+(?:['\"`]?[-=]['\"`]?|(?:hyphen|dash)\b)"
+    r"|\b(?:option|argument|flag)\s+(?:terminator|delimiter|injection|smuggling|flag)s?\b"
+    r"|\bend[- ]of[- ]options\b"
+    r"|(?:without|missing|lacks?|omits?)\s+(?:an?\s+)?['\"`]?--['\"`]?"
+)
+_CMD_INVOKE_MARKER_RE = re.compile(
+    r"\b(?:gpgv?|exec\w*|spawn\w*|tar|git|ssh|scp|sftp|rsync|curl|wget|find|xargs"
+    r"|sendmail|openssl|unzip|zip|7z|subproces\w*|argv|command|cli)\b"
+)
+_SHELL_INVOKE_MARKER_RE = re.compile(
+    r"\b(?:sh\s+-c|/bin/(?:ba)?sh|cmd\.exe|powershell|system\s*\(|popen\s*\("
+    r"|shell\s+(?:command|metacharacter|execution))\b"
+)
+_TOCTOU_DIRECT_RE = re.compile(r"\b(?:toctou|time[- ]of[- ]check)\b")
+_FS_CHECK_RE = re.compile(
+    r"\b(?:f?l?stat(?:64)?|access|faccessat|exists|is_symlink|is_file|is_dir"
+    r"|readlink|realpath|symlink\s+check|path\s+check)\b"
+)
+_FS_USE_RE = re.compile(
+    r"\b(?:f?open\w*|openat|creat\w*|unlink\w*|remove|removing|rename\w*"
+    r"|chmod|fchmod\w*|chown|lchown|mkdir|rmdir|truncat\w*|symlink)\b"
+)
+
+_PRIMARY_CONSTRUCT_ENTITY_KINDS: frozenset[str] = frozenset({
+    "symbol",
+    "binary_function",
+    "sink_site",
+    "call_site",
+    "ast_node",
+    "source_span",
+    "ir_entity",
+    "binary_call_site",
+    "custom",
+})
+_SECONDARY_CONSTRUCT_ENTITY_KINDS: frozenset[str] = frozenset({
+    "build_action",
+    "compile_unit",
+    "executable",
+    "library",
+    "object_file",
+    "build_artifact",
+    "package",
+    "archive_member",
+    "bytecode_module",
+    "managed_assembly",
+    "wasm_module",
+    "evidence_artifact",
+})
+_COARSE_CONTAINER_KINDS: frozenset[str] = frozenset({
+    "component",
+    "project",
+})
+_COARSE_FILE_OR_FACT_KINDS: frozenset[str] = frozenset({
+    "source_file",
+    "document_record",
+    "precomputed_fact",
+    "tag_assignment",
+    "history_signal",
+    "change_context_signal",
+    "hotspot",
+    "change",
+    "flow_summary",
+    "entry_point",
+    "dataflow_path",
+    "guard_fact",
+    "range_fact",
+})
+_BLUE_DISPOSITION_RANK: Mapping[BlueChallengeDisposition, int] = {
+    BlueChallengeDisposition.UNRESOLVED: 1,
+    BlueChallengeDisposition.NARROWS: 2,
+    BlueChallengeDisposition.CONTRADICTS: 3,
+}
+_IDENTITY_MARKER_RE = re.compile(
+    r"^(?:tm_[0-9a-f]{16}|ptc_[0-9a-f]{24}|asg_[0-9a-f]{24}|att_[0-9a-f]{24}|msg_[0-9a-f]{24}"
+    r"|actor-[0-9a-f]+|cell-[0-9a-f]+|club_(?:team_lead|outside_in_reviewer|inside_out_reviewer|blue_challenger)"
+    r"|disagrees_proceed|agrees_narrowed|unresolved_preserved|disputed_by_embedded_blue)$"
+)
+
+
+def refine_club_proposition_cwe(
+    cwe_id: str | None,
+    security_predicate: SecurityPredicate | str,
+    neutral_predicate: str,
+    *,
+    accepted_cwe_ids: Collection[str] | None = None,
+) -> tuple[str | None, SecurityPredicate]:
+    """Deterministically refine broad MITRE Pillar/umbrella Class CWEs into specific Base/Variant CWEs.
+
+    Already-specific CWEs (anything outside ``BROAD_UMBRELLA_CWE_IDS``) are never overwritten;
+    when ``accepted_cwe_ids`` is supplied, only accepted CWE IDs are returned.
+    """
+    sec_pred, _ = normalize_security_predicate(security_predicate)
+    norm_cwe = normalize_cwe(str(cwe_id)) if cwe_id is not None and str(cwe_id).strip() else None
+    accepted: frozenset[str] | None = None
+    if accepted_cwe_ids is not None:
+        accepted = frozenset(
+            c for c in (normalize_cwe(str(item)) for item in accepted_cwe_ids) if c is not None
+        )
+
+    def _pick(*candidates: str) -> str | None:
+        for candidate in candidates:
+            if accepted is None or candidate in accepted:
+                return candidate
+        return None
+
+    if norm_cwe is None or norm_cwe not in BROAD_UMBRELLA_CWE_IDS:
+        if norm_cwe is not None and accepted is not None and norm_cwe not in accepted:
+            return None, sec_pred
+        return norm_cwe, sec_pred
+
+    text = " ".join(str(neutral_predicate or "").lower().split())
+
+    if sec_pred is SecurityPredicate.USE_AFTER_FREE and norm_cwe in {"CWE-664", "CWE-20", "CWE-691"}:
+        chosen = _pick("CWE-415", "CWE-416") if _DOUBLE_FREE_RE.search(text) else _pick("CWE-416")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if sec_pred is SecurityPredicate.RESOURCE_EXHAUSTION and norm_cwe in {"CWE-664", "CWE-20", "CWE-691", "CWE-682"}:
+        if _INFINITE_LOOP_RE.search(text) and not _ALLOC_RESOURCE_RE.search(text):
+            chosen = _pick("CWE-835", "CWE-400", "CWE-770")
+        else:
+            chosen = _pick("CWE-770", "CWE-789", "CWE-400")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if sec_pred is SecurityPredicate.MEMORY_CORRUPTION and norm_cwe in {"CWE-20", "CWE-664", "CWE-682", "CWE-707"}:
+        if _TYPE_CONFUSION_RE.search(text):
+            chosen = _pick("CWE-843")
+            if chosen is not None:
+                return chosen, sec_pred
+        if _SIGNED_NEG_RE.search(text) and _UNSIGNED_COPY_RE.search(text):
+            chosen = _pick("CWE-195", "CWE-787")
+            if chosen is not None:
+                return chosen, sec_pred
+        if _FORMAT_STRING_RE.search(text):
+            chosen = _pick("CWE-134")
+            if chosen is not None:
+                return chosen, sec_pred
+        if _OOB_WRITE_RE.search(text):
+            chosen = _pick("CWE-787", "CWE-120")
+            if chosen is not None:
+                return chosen, sec_pred
+
+    if sec_pred is SecurityPredicate.OUT_OF_BOUNDS_READ and norm_cwe in {"CWE-20", "CWE-664", "CWE-682", "CWE-707"}:
+        chosen = _pick("CWE-125")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe in {"CWE-74", "CWE-707"} and sec_pred in {
+        SecurityPredicate.COMMAND_INJECTION,
+        SecurityPredicate.INJECTION,
+    }:
+        if _ARG_OPTION_MARKER_RE.search(text) and (
+            sec_pred is SecurityPredicate.COMMAND_INJECTION or _CMD_INVOKE_MARKER_RE.search(text)
+        ):
+            chosen = _pick("CWE-88", "CWE-78")
+            if chosen is not None:
+                return chosen, SecurityPredicate.COMMAND_INJECTION
+        if norm_cwe == "CWE-74" and sec_pred is SecurityPredicate.COMMAND_INJECTION:
+            chosen = _pick("CWE-78", "CWE-88") if _SHELL_INVOKE_MARKER_RE.search(text) else _pick("CWE-88", "CWE-78")
+            if chosen is not None:
+                return chosen, SecurityPredicate.COMMAND_INJECTION
+        if sec_pred is SecurityPredicate.COMMAND_INJECTION:
+            chosen = _pick("CWE-78", "CWE-88")
+            if chosen is not None:
+                return chosen, SecurityPredicate.COMMAND_INJECTION
+
+    if norm_cwe in {"CWE-362", "CWE-691"} and (
+        sec_pred is SecurityPredicate.RACE_CONDITION or norm_cwe == "CWE-362"
+    ):
+        if _TOCTOU_DIRECT_RE.search(text) or (_FS_CHECK_RE.search(text) and _FS_USE_RE.search(text)):
+            chosen = _pick("CWE-367")
+            if chosen is not None:
+                out_pred = SecurityPredicate.RACE_CONDITION if sec_pred is SecurityPredicate.OTHER else sec_pred
+                return chosen, out_pred
+
+    if norm_cwe in {"CWE-20", "CWE-707"} and sec_pred is SecurityPredicate.PATH_TRAVERSAL:
+        chosen = _pick("CWE-22")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe in {"CWE-20", "CWE-74", "CWE-707"} and sec_pred is SecurityPredicate.SQL_INJECTION:
+        chosen = _pick("CWE-89")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe in {"CWE-20", "CWE-74", "CWE-707"} and sec_pred is SecurityPredicate.CODE_INJECTION:
+        chosen = _pick("CWE-94")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe == "CWE-20" and sec_pred is SecurityPredicate.SSRF:
+        chosen = _pick("CWE-918")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe == "CWE-20" and sec_pred is SecurityPredicate.DESERIALIZATION:
+        chosen = _pick("CWE-502")
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe in {"CWE-682", "CWE-20"} and sec_pred is SecurityPredicate.INTEGER_ERROR:
+        if _SIGNED_NEG_RE.search(text) and _UNSIGNED_COPY_RE.search(text):
+            chosen = _pick("CWE-195", "CWE-681")
+        elif re.search(r"\bunderflow\w*\b", text):
+            chosen = _pick("CWE-191", "CWE-190")
+        elif re.search(r"\b(?:divide|division|modulo)[- ]by[- ]zero\b", text):
+            chosen = _pick("CWE-369")
+        elif re.search(r"\b(?:overflow\w*|wrap\w*)\b", text):
+            chosen = _pick("CWE-190")
+        else:
+            chosen = None
+        if chosen is not None:
+            return chosen, sec_pred
+
+    if norm_cwe == "CWE-284":
+        if sec_pred is SecurityPredicate.AUTHN_BYPASS:
+            chosen = _pick("CWE-287")
+            if chosen is not None:
+                return chosen, sec_pred
+        if sec_pred is SecurityPredicate.AUTHZ_BYPASS and re.search(r"\bmissing\b", text):
+            chosen = _pick("CWE-862")
+            if chosen is not None:
+                return chosen, sec_pred
+
+    if accepted is not None and norm_cwe not in accepted:
+        return None, sec_pred
+    return norm_cwe, sec_pred
+
+
+def _entity_kind_token(entity_id: str) -> str:
+    if entity_id.startswith("asr:") and entity_id.count(":") >= 2:
+        return entity_id.split(":", 2)[1]
+    return "custom"
+
+
+def primary_construct_entities(affected_entities: Sequence[str]) -> frozenset[str]:
+    """Extract construct-level identities from ``affected_entities`` for cross-team overlap matching.
+
+    Coarse ``asr:component:`` and ``asr:source_file:`` identities are excluded whenever symbol,
+    sink, call-site, AST, span, IR, or build/artifact constructs are present.
+    """
+    cleaned = [str(eid).strip() for eid in affected_entities if str(eid).strip()]
+    if not cleaned:
+        return frozenset()
+    tier1 = frozenset(eid for eid in cleaned if _entity_kind_token(eid) in _PRIMARY_CONSTRUCT_ENTITY_KINDS)
+    if tier1:
+        return tier1
+    tier2 = frozenset(eid for eid in cleaned if _entity_kind_token(eid) in _SECONDARY_CONSTRUCT_ENTITY_KINDS)
+    if tier2:
+        return tier2
+    tier3 = frozenset(
+        eid
+        for eid in cleaned
+        if _entity_kind_token(eid) not in _COARSE_CONTAINER_KINDS
+        and _entity_kind_token(eid) in _COARSE_FILE_OR_FACT_KINDS
+    )
+    if tier3:
+        return tier3
+    non_coarse = frozenset(eid for eid in cleaned if _entity_kind_token(eid) not in _COARSE_CONTAINER_KINDS)
+    return non_coarse if non_coarse else frozenset(cleaned)
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalizedPropositionItem:
+    prop: NeutralVerifierProposition
+    constructs: frozenset[str]
+    was_refined: bool
+    has_symbol: bool
+
+    def rank_key(self) -> tuple[Any, ...]:
+        return (
+            1 if self.was_refined else 0,
+            0 if self.has_symbol else 1,
+            -len(self.prop.admitted_evidence_ids),
+            -len(self.constructs),
+            self.prop.area_id,
+            self.prop.claim_id,
+            self.prop.proposition_id,
+        )
+
+
+def _merge_proposition_cluster(cluster: Sequence[_CanonicalizedPropositionItem]) -> NeutralVerifierProposition:
+    ordered = sorted(cluster, key=lambda item: item.rank_key())
+    winner = ordered[0].prop
+    if len(ordered) == 1:
+        return winner
+
+    admitted_ev = tuple(
+        sorted(
+            {
+                *(
+                    str(eid)
+                    for item in ordered
+                    for eid in item.prop.admitted_evidence_ids
+                    if str(eid) and not str(eid).startswith("asr:tool_observation:")
+                ),
+                *(
+                    str(eid)
+                    for item in ordered
+                    for eid in item.prop.affected_entities
+                    if LOGICAL_ID_RE.fullmatch(str(eid)) and not str(eid).startswith("asr:tool_observation:")
+                ),
+            }
+        )
+    )
+    graph_scopes = tuple(sorted({str(gs) for item in ordered for gs in item.prop.graph_scopes if str(gs)}))
+    disputed = any(item.prop.disputed_by_embedded_blue for item in ordered)
+    dispositions = [item.prop.blue_disposition for item in ordered if item.prop.blue_disposition is not None]
+    blue_disp = max(dispositions, key=lambda d: _BLUE_DISPOSITION_RANK[d]) if dispositions else None
+    req_preds = tuple(
+        sorted(
+            {pred for item in ordered for pred in item.prop.required_predicates},
+            key=lambda pred: pred.value,
+        )
+    )
+
+    actors_by_digest: dict[str, dict[str, Any]] = {}
+    for item in ordered:
+        for raw_rec in item.prop.origin_actor_records:
+            rec_copy = dict(raw_rec)
+            actors_by_digest.setdefault(canonical_digest(rec_copy), rec_copy)
+    merged_actors = tuple(
+        actors_by_digest[dg]
+        for dg in sorted(
+            actors_by_digest,
+            key=lambda d: (
+                str(actors_by_digest[d].get("actor_id") or ""),
+                str(actors_by_digest[d].get("conversation_id") or ""),
+                d,
+            ),
+        )
+    )
+
+    all_raw_markers = {
+        str(marker)
+        for item in ordered
+        for marker in item.prop.forbidden_markers
+        if str(marker)
+    }
+    neutral_text = winner.neutral_predicate
+    for marker in sorted(all_raw_markers):
+        if _IDENTITY_MARKER_RE.fullmatch(marker) and marker in neutral_text:
+            neutral_text = neutral_text.replace(marker, "[redacted]")
+
+    candidate_winner = replace(
+        winner,
+        neutral_predicate=neutral_text,
+        required_predicates=req_preds,
+        admitted_evidence_ids=admitted_ev,
+        graph_scopes=graph_scopes,
+    )
+    winner_view_json = json.dumps(candidate_winner.verifier_view(), sort_keys=True)
+    merged_markers = tuple(
+        sorted(
+            marker
+            for marker in all_raw_markers
+            if _IDENTITY_MARKER_RE.fullmatch(marker) or marker not in winner_view_json
+        )
+    )
+
+    return replace(
+        candidate_winner,
+        disputed_by_embedded_blue=disputed,
+        blue_disposition=blue_disp,
+        forbidden_markers=merged_markers,
+        origin_actor_records=merged_actors,
+    )
+
+
+def deduplicate_verifier_propositions(
+    propositions: Sequence[NeutralVerifierProposition],
+    *,
+    accepted_cwe_ids: Collection[str] | None = None,
+) -> tuple[NeutralVerifierProposition, ...]:
+    """Refine umbrella CWEs and merge cross-team duplicate propositions deterministically."""
+    if not propositions:
+        return ()
+
+    items: list[_CanonicalizedPropositionItem] = []
+    for prop in propositions:
+        canon_cwe, canon_pred = refine_club_proposition_cwe(
+            prop.cwe_id,
+            prop.security_predicate,
+            prop.neutral_predicate,
+            accepted_cwe_ids=accepted_cwe_ids,
+        )
+        was_refined = (canon_cwe != prop.cwe_id) or (canon_pred != prop.security_predicate)
+        if was_refined:
+            recomputed_cid = claim_identity(prop.affected_entities, canon_cwe, canon_pred)
+            recomputed_reqs = tuple(
+                sorted(
+                    obligations.required_predicates(
+                        (),
+                        security_predicate=canon_pred,
+                        weakness_cwe=canon_cwe,
+                        affected_entities=prop.affected_entities,
+                    ),
+                    key=lambda p: p.value,
+                )
+            )
+            prop = replace(
+                prop,
+                claim_id=recomputed_cid,
+                security_predicate=canon_pred,
+                cwe_id=canon_cwe,
+                required_predicates=recomputed_reqs,
+            )
+        constructs = primary_construct_entities(prop.affected_entities)
+        has_sym = any(_entity_kind_token(eid) == "symbol" for eid in prop.affected_entities)
+        items.append(
+            _CanonicalizedPropositionItem(
+                prop=prop,
+                constructs=constructs,
+                was_refined=was_refined,
+                has_symbol=has_sym,
+            )
+        )
+
+    buckets: dict[tuple[str, str], list[_CanonicalizedPropositionItem]] = {}
+    for item in items:
+        bkey = (item.prop.security_predicate.value, item.prop.cwe_id or "")
+        buckets.setdefault(bkey, []).append(item)
+
+    merged_all: list[NeutralVerifierProposition] = []
+    for bkey in sorted(buckets):
+        bucket = sorted(buckets[bkey], key=lambda it: it.rank_key())
+        parent = list(range(len(bucket)))
+
+        def _find(idx: int) -> int:
+            while parent[idx] != idx:
+                parent[idx] = parent[parent[idx]]
+                idx = parent[idx]
+            return idx
+
+        def _union(left: int, right: int) -> None:
+            rl, rr = _find(left), _find(right)
+            if rl != rr:
+                if rl < rr:
+                    parent[rr] = rl
+                else:
+                    parent[rl] = rr
+
+        for i in range(len(bucket)):
+            for j in range(i + 1, len(bucket)):
+                if bucket[i].prop.claim_id == bucket[j].prop.claim_id or (
+                    bucket[i].constructs and bool(bucket[i].constructs & bucket[j].constructs)
+                ):
+                    _union(i, j)
+
+        clusters: dict[int, list[_CanonicalizedPropositionItem]] = {}
+        for idx, item in enumerate(bucket):
+            clusters.setdefault(_find(idx), []).append(item)
+
+        for root_idx in sorted(clusters):
+            merged_all.append(_merge_proposition_cluster(clusters[root_idx]))
+
+    return tuple(sorted(merged_all, key=lambda p: (p.claim_id, p.area_id, p.proposition_id)))

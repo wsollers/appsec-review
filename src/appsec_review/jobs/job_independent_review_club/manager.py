@@ -83,6 +83,8 @@ from appsec_review.review.independent_club import (
     ReadingDirection,
     SealedObservation,
     canonical_digest,
+    deduplicate_verifier_propositions,
+    refine_club_proposition_cwe,
 )
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import (
@@ -1077,6 +1079,7 @@ class ClubBudgetAndMetrics:
         target_snapshot: str,
         manifest_sha256: str,
         settings: IndependentClubSettings,
+        propositions_deduplicated: int = 0,
     ) -> dict[str, Any]:
         with self._lock:
             rows = list(self._call_rows)
@@ -1155,6 +1158,7 @@ class ClubBudgetAndMetrics:
                 "output_tokens": settled_out,
                 "retrieval_queries_allowed": queries_used,
                 "retrieval_queries_denied": queries_denied,
+                "propositions_deduplicated": int(propositions_deduplicated),
                 "area_turnaround_p50_ms": _quantile_ms(area_ms, 0.50),
                 "area_turnaround_p95_ms": _quantile_ms(area_ms, 0.95),
                 "area_turnaround_max_ms": max(area_ms) if area_ms else None,
@@ -1722,12 +1726,42 @@ class ClubManager:
     def _load_accepted_cwe_ids(self) -> frozenset[str] | None:
         try:
             ref = load_cwe_reference(self._run_root)
-            ids = getattr(ref, "cwe_ids", None) or (ref.get("cwe_ids") if isinstance(ref, Mapping) else None)
+            ids = (
+                getattr(ref, "accepted_ids", None)
+                or getattr(ref, "cwe_ids", None)
+                or (
+                    (ref.get("accepted_ids") or ref.get("cwe_ids"))
+                    if isinstance(ref, Mapping)
+                    else None
+                )
+            )
             if ids:
                 return frozenset(str(x) for x in ids)
         except Exception:
             return None
         return None
+
+    def _refine_reconciliation_propositions(
+        self,
+        propositions: Sequence[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        refined_list: list[dict[str, Any]] = []
+        for prop in propositions:
+            raw_cwe = prop.get("cwe_id")
+            canon_cwe, canon_pred = refine_club_proposition_cwe(
+                None if raw_cwe is None else str(raw_cwe),
+                str(prop["security_predicate"]),
+                str(prop["neutral_predicate"]),
+                accepted_cwe_ids=self._accepted_cwe_ids,
+            )
+            refined_list.append(
+                {
+                    **dict(prop),
+                    "security_predicate": canon_pred.value,
+                    "cwe_id": canon_cwe,
+                }
+            )
+        return refined_list
 
     def _reviewer_personas(self, team_index: int, area: ComponentBoardItem | None = None) -> tuple[str, str]:
         if area is None:
@@ -2868,11 +2902,13 @@ class ClubManager:
             narrative_candidates.append(bch.alternative_explanation)
 
         for idx, prop in enumerate(reconciliation.get("propositions", ())):
-            sec_pred, _known = normalize_security_predicate(str(prop["security_predicate"]))
             raw_cwe = prop.get("cwe_id")
-            norm_cwe = normalize_cwe(str(raw_cwe)) if raw_cwe is not None else None
-            if norm_cwe is not None and self._accepted_cwe_ids is not None and norm_cwe not in self._accepted_cwe_ids:
-                norm_cwe = None
+            norm_cwe, sec_pred = refine_club_proposition_cwe(
+                None if raw_cwe is None else str(raw_cwe),
+                str(prop["security_predicate"]),
+                str(prop["neutral_predicate"]),
+                accepted_cwe_ids=self._accepted_cwe_ids,
+            )
             norm_entities = normalize_entities(prop["affected_entities"], self._enclosing_symbol)
             cid = claim_identity(norm_entities, norm_cwe, sec_pred)
             req_preds = tuple(
@@ -3351,6 +3387,10 @@ class ClubManager:
                 retryable=False,
             ))
 
+        if props_list:
+            props_list = self._refine_reconciliation_propositions(props_list)
+            current_rec = {**current_rec, "propositions": props_list}
+
         reconciliation_doc = {
             "schema": RECONCILIATION_SCHEMA,
             "reconciliation_id": _club_id(
@@ -3427,6 +3467,12 @@ class ClubManager:
                     pidx = int(ch["proposition_index"])
                     disp = BlueChallengeDisposition(str(ch["disposition"]))
                     lead_pos = str(props_list[pidx]["lead_position"])
+                    b_cwe, b_sec_pred = refine_club_proposition_cwe(
+                        None if props_list[pidx].get("cwe_id") is None else str(props_list[pidx]["cwe_id"]),
+                        str(props_list[pidx]["security_predicate"]),
+                        str(props_list[pidx]["neutral_predicate"]),
+                        accepted_cwe_ids=self._accepted_cwe_ids,
+                    )
                     prop_id = _club_id(
                         "prp",
                         {
@@ -3436,16 +3482,8 @@ class ClubManager:
                             "area_id": area.area_id,
                             "claim_id": claim_identity(
                                 normalize_entities(props_list[pidx]["affected_entities"], self._enclosing_symbol),
-                                (
-                                    normalize_cwe(str(props_list[pidx]["cwe_id"]))
-                                    if props_list[pidx].get("cwe_id") is not None
-                                    and (
-                                        self._accepted_cwe_ids is None
-                                        or normalize_cwe(str(props_list[pidx]["cwe_id"])) in self._accepted_cwe_ids
-                                    )
-                                    else None
-                                ),
-                                normalize_security_predicate(str(props_list[pidx]["security_predicate"]))[0],
+                                b_cwe,
+                                b_sec_pred,
                             ),
                             "index": pidx,
                         },
@@ -3534,7 +3572,8 @@ class ClubManager:
             ):
                 current_rec = dict(post_blue_outcome.payload)
                 rec_outcome_kind = str(current_rec["outcome"])
-                props_list = list(current_rec.get("propositions", ()))
+                props_list = self._refine_reconciliation_propositions(current_rec.get("propositions", ()))
+                current_rec["propositions"] = props_list
                 final_rec_outcome = post_blue_outcome
                 with self._lock:
                     if self._reconciliations and self._reconciliations[-1]["area_id"] == area.area_id:
@@ -3676,12 +3715,12 @@ class ClubManager:
             final_board_entries = self._store.list_board()
             sealed_obs = tuple(self._store.list_sealed_observations())
 
-            # Deduplicate propositions by claim_id while preserving deterministic order.
-            dedup_props: dict[str, NeutralVerifierProposition] = {}
-            for prop in sorted(self._propositions, key=lambda p: (p.claim_id, p.area_id, p.proposition_id)):
-                if prop.claim_id not in dedup_props:
-                    dedup_props[prop.claim_id] = prop
-            ordered_props = tuple(dedup_props[cid] for cid in sorted(dedup_props))
+            # Refine broad CWEs and deduplicate cross-team propositions while preserving deterministic order.
+            ordered_props = deduplicate_verifier_propositions(
+                self._propositions,
+                accepted_cwe_ids=self._accepted_cwe_ids,
+            )
+            propositions_deduplicated = max(0, len(self._propositions) - len(ordered_props))
 
             followup_counts = {res.value: 0 for res in FollowupResolution}
             for frec in self._followups:
@@ -3740,6 +3779,7 @@ class ClubManager:
                 cross_team_inbox_counts=summary["cross_team_inbox_counts"],
                 recipient_access_denials=int(summary["recipient_access_denials"]),
                 propositions_emitted=self._propositions_emitted,
+                propositions_deduplicated=propositions_deduplicated,
                 propositions_disputed_by_blue=self._propositions_disputed_by_blue,
                 blue_dispositions=blue_counts,
                 zero_proposition_blue_skips=self._zero_proposition_blue_skips,
@@ -3765,6 +3805,7 @@ class ClubManager:
                 target_snapshot=self._scope.target_snapshot,
                 manifest_sha256=self._scope.manifest_sha256,
                 settings=self._settings,
+                propositions_deduplicated=propositions_deduplicated,
             )
             timeline_doc = self._timeline.to_document(
                 self._run_id,
