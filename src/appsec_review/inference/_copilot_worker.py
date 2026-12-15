@@ -661,10 +661,16 @@ class _Worker:
 def worker_scope():
     """Own a lazy synchronous Copilot transport for one worker on this thread; close on exit.
 
-    Standalone send/models calls are one-shot. Scopes never inherit another thread's
-    client or session, including when a caller copies its context into a thread pool.
+    Nested scopes on the same thread reuse the outermost scope's transport and leave teardown
+    to that outer owner. Standalone send/models calls are one-shot. Scopes never inherit
+    another thread's client or session, including when a caller copies its context into a
+    thread pool.
     """
     previous = getattr(_local, "worker", None)
+    if previous is not None:
+        yield
+        return
+    owner_ident = threading.get_ident()
     worker = _local.worker = _Worker()
     try:
         yield
@@ -677,7 +683,8 @@ def worker_scope():
     else:
         worker.close(time.monotonic() + _CLEANUP_SECONDS)
     finally:
-        _local.worker = previous
+        if threading.get_ident() == owner_ident:
+            _local.worker = previous
 
 
 def _run(operation, timeout_seconds: int):
