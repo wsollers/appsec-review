@@ -1,6 +1,8 @@
 """Focused unit tests for parallel Independent Club verifier bridge and CWE-119/CWE-20 refinements."""
 from __future__ import annotations
 
+import contextlib
+
 from dataclasses import replace
 import hashlib
 import json
@@ -578,12 +580,13 @@ def test_parallel_club_bridge_verifiers_match_serial_bytes_and_preserve_canonica
     first_infer_start: float | None = None
     last_infer_end: float = 0.0
     completion_order: list[str] = []
+    prop_2_finished = threading.Event()
+    both_entered = threading.Barrier(2, timeout=2.0)
 
     def parallel_infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         nonlocal in_flight, max_concurrent, first_infer_start, last_infer_end
         assert timeout_seconds > 0
         prop_id = str(req.task_input["input"]["claim"]["proposition_id"])
-        idx = idx_by_prop_id[prop_id]
         now = time.monotonic()
         with state_lock:
             if first_infer_start is None:
@@ -591,20 +594,24 @@ def test_parallel_club_bridge_verifiers_match_serial_bytes_and_preserve_canonica
             in_flight += 1
             if in_flight > max_concurrent:
                 max_concurrent = in_flight
-        try:
-            # 0.15s base delay + reverse completion jitter (idx=3 finishes first, idx=0 last; sum=0.78s > 0.5s)
-            time.sleep(0.15 + 0.03 * (3 - idx))
-            return ModelResult(
-                proposal={"action": "final", "result": _build_compact_answer(req)},
-                input_tokens=80,
-                output_tokens=40,
-            )
-        finally:
-            end_now = time.monotonic()
-            with state_lock:
-                in_flight -= 1
-                last_infer_end = max(last_infer_end, end_now)
-                completion_order.append(prop_id)
+        result_obj = ModelResult(
+            proposal={"action": "final", "result": _build_compact_answer(req)},
+            input_tokens=80,
+            output_tokens=40,
+        )
+        if prop_id in {"prop-0", "prop-2"}:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_entered.wait()
+        if prop_id == "prop-0":
+            prop_2_finished.wait(timeout=2.0)
+        end_now = time.monotonic()
+        with state_lock:
+            in_flight -= 1
+            last_infer_end = max(last_infer_end, end_now)
+            completion_order.append(prop_id)
+        if prop_id == "prop-2":
+            prop_2_finished.set()
+        return result_obj
 
     res_parallel = verify_independent_club_propositions(
         unit=fx_parallel["unit"],
