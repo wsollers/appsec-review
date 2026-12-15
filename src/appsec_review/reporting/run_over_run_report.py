@@ -826,7 +826,7 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
     lines = [
         f"# Run-over-Run Efficacy Report — `{tid}`",
         "",
-        "## 1. KPI Summary",
+        "## 1. Cohort Summary and Stability Metrics",
         "",
         f"- **Target ID:** `{tid}`",
         f"- **Repository:** `{ident.get('repository') or 'n/a'}`",

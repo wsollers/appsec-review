@@ -9,10 +9,16 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 
 # How an appsec-review run works
 
-appsec-review examines a pinned target, which can be a checkout or a composed system of source
-components, and produces an application-security report linked to admitted source or tool-artifact
-evidence. Jobs retain structured decisions, citations, gaps and receipts. These make the result
-auditable; they do not prove every claim is correct or every relevant behavior was checked.
+`appsec-review` examines a pinned target—either a local checkout or a composed multi-repository
+system—and produces an application-security report, developer dossiers, code-flow slices, and VEX
+exports linked to admitted source or tool-artifact evidence. Jobs retain structured predicate
+decisions, citations, named coverage gaps, and execution receipts. These make the result auditable;
+they do not prove every claim is correct or every relevant behavior was checked.
+
+For the comprehensive operator and engineering manual—covering host setup, container provisioning,
+all 51 semantic jobs, analyzer and language support matrices, the 12 runtime model profiles
+(including `copilot-prod-hybrid`), Day-2 monitoring/recovery, and deliverable triage—read the
+[**User guide**](user-guide.md).
 
 ![How an appsec-review run works: a pinned target is acquired or re-verified, then six conceptual stages cover acquisition, build, analysis, indexing, review and reporting, retaining evidence and receipts.](assets/review-pipeline.svg)
 
@@ -21,27 +27,29 @@ auditable; they do not prove every claim is correct or every relevant behavior w
 | Stage | What happens | What you get | Read more |
 |---|---|---|---|
 | 1 Acquire | A configured system's pinned components are acquired or existing components are re-verified. A supplied checkout can also be reviewed without acquisition. Intake records the bounded source snapshot; image readiness verifies declared identities. | Retained source/provenance identities and explicit acquisition limits. | [Target acquisition](operations/job_target_acquisition.md), [Image-pin verification](operations/job_image_pin_verification.md) |
-| 2 Understand and build | The code is catalogued by language, component and build system. An analysis plan selects build/analysis work. Build lanes use their declared host/container and network policies; accepted capture records what was actually observed. | A code map, build/capture receipts and named unavailable or incomplete work; not an unconditional reproducibility guarantee. | [Target analysis planning](operations/job_target_analysis_plan.md), [Acquisition and build architecture](architecture/target-acquisition-and-build.md) |
-| 3 Analyze | Declared producers analyze source, builds, dependencies, history, CI configuration and artifacts. Applicable CodeQL/compiler branches add graph and dataflow facts. | Observations and leads with source or artifact references where available. A scanner lead is not yet a finding. | [CodeQL analysis](operations/job_codeql_analysis.md), [Scanner architecture](architecture/scanners-and-evidence-collection.md), [Dependency intelligence](operations/job_dependency_intelligence.md) |
-| 4 Index the evidence | Supported outputs are normalized and linked through typed, bounded queries. Locations can be absent or ambiguous. Protected raw artifacts are not made public merely by appearing in the inventory. | Accepted searchable evidence with producer and coverage identities, not every retained byte or complete language coverage. | [Review data indexing](operations/job_review_data_indexing.md), [Retrieval and MCP](operations/retrieval-mcp.md), [Code intelligence](architecture/code-intelligence.md) |
-| 5 AI review | Bounded model roles investigate hypotheses against admitted evidence. Predicate-specific verification, scoring and triage preserve missing support and unconfirmed outcomes rather than treating every candidate as proved. | Structured decisions, citations, limitations and receipts. Full raw conversations are not retained by default. | [Inference security review](operations/job_inference_security_review.md), [Review architecture](architecture/review-inference-and-guidance.md) |
-| 6 Report | The final gate binds findings, scoped evidence, available remediation outputs and recorded coverage limitations. Reports render that frozen input rather than discovering later evidence. | A report and dossier with explicit evidence and availability boundaries. | [Final report](operations/job_final_report_publication.md), [Dossier publication](operations/job_dossier_publication.md), [Reporting architecture](architecture/reporting-and-metrics.md) |
+| 2 Understand and build | The code is catalogued by language, component and build system. An analysis plan selects build/analysis work. Isolated build lanes capture compiler invocations, link graphs, sanitizer builds and debug symbols under declared container/host policies. | A code map, build/capture receipts, DWARF/PDB symbols and named unavailable or incomplete work; not an unconditional reproducibility guarantee. | [Target analysis planning](operations/job_target_analysis_plan.md), [Acquisition and build architecture](architecture/target-acquisition-and-build.md) |
+| 3 Analyze | Declared producers analyze source, compiled C/C++ AST/IR, formal CBMC seeds, decompiled binaries, dependencies, history, CI configuration and produced artifacts. Applicable CodeQL and Tree-sitter branches add relational, AST and CFG facts. | Normalized observations, SBOM/reachability context and graph facts with source or artifact references where available. A scanner lead is not yet a finding. | [CodeQL analysis](operations/job_codeql_analysis.md), [Scanner architecture](architecture/scanners-and-evidence-collection.md), [Dependency intelligence](operations/job_dependency_intelligence.md) |
+| 4 Index & posture | Supported outputs are linked into unified code-graph/Alternate-CPG slices, security tags, the OWASP ASVS 5.0.0 control workbench (`FM-*` -> MITRE crosswalk), automated DFD/STRIDE threat models and `RetrievalCore` SQLite/FTS5 shards. | Accepted searchable evidence, threat boundaries and control-gap records with producer and coverage identities, while keeping protected raw artifacts isolated. | [Review data indexing](operations/job_review_data_indexing.md), [OWASP workbench](architecture/owasp-control-workbench.md), [DFD & threat model](architecture/dfd-and-threat-model-generation.md) |
+| 5 AI review | Three discovery cohorts—the SAST-blind Independent Hunt Club (`job_independent_review_club`), SAST/tool-seeded Lane A (`lead_review`), and threat/control-gap Lane B (`hunt_review`)—feed adversarial Blue falsification, R6 blind predicate verification, pure deterministic R5 adjudication (`adjudication-rules/1`) and attack-chain synthesis. | Structured predicate decisions, citations, falsified/unreachable dispositions, coverage limitations and model receipts. | [Independent Review Club](architecture/independent-review-club.md), [Inference security review](operations/job_inference_security_review.md), [Review architecture](architecture/review-inference-and-guidance.md) |
+| 6 Validate & report | Non-executing PoC unit-test generation, exact byte-offset remediation planning/validation and protected developer dossiers precede one deterministic final publication gate, which feeds executive reports, detailed `3a`/`3b`/`3c` finding reports, SARIF and OpenVEX exports. | Certified executive reports, developer dossiers, code-flow visuals, SARIF 2.1.0 and OpenVEX documents with explicit evidence and availability boundaries. | [Final report](operations/job_final_report_publication.md), [Dossier publication](operations/job_dossier_publication.md), [Reporting architecture](architecture/reporting-and-metrics.md) |
 
 ## End-to-end architecture dataflow
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
-every predecessor. Typed contracts and actual read receipts govern consumption. The checked-in
-recipe registers 50 jobs: 48 review-graph declarations, of which 46 are enabled; maintenance
-sync and internal build iteration have separate dispatch boundaries.
+every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
+govern consumption. The checked-in recipe registers **51 jobs**: **49 `review_graph` declarations**,
+of which **47 are enabled** by default (`job_cpg_analysis` and `job_svf_alias_analysis` remain
+disabled by default for manual opt-in); standalone maintenance sync (`job_third_party_data_sync`)
+and internal build iteration (`job_build_iteration`) have separate dispatch boundaries.
 
 ```mermaid
 flowchart TB
   subgraph S12["Stages 1-2: Acquire, Catalog & Build"]
     acq["job_target_acquisition / job_review_intake"] --> cat["job_target_catalog / job_target_analysis_plan"]
-    cat --> bld["job_project_build / job_language_build"]
+    cat --> bld["job_project_build / job_language_build / job_sanitizer_build"]
   end
-  subgraph S3["Stage 3: Static, Graph & Supply-Chain Producers"]
-    cat --> ts["job_tree_sitter_ast: AST + appsec-review/tree-sitter-cfg/1"]
+  subgraph S3["Stage 3: Static, Graph, Formal, Binary & Supply-Chain Producers"]
+    bld --> ts["job_tree_sitter_ast: AST + appsec-review/tree-sitter-cfg/1"]
     cat --> cql["job_codeql_analysis: SARIF + graph exports"]
     bld --> cql
     bld --> cpp["job_cpp_compiled_analysis / job_cpp_symbol_index / job_clang_static_analysis"]
@@ -54,30 +62,35 @@ flowchart TB
     cat --> dep["job_dependency_intelligence: appsec-review/sca-reachability/1"]
     ev --> dep
     ev --> cbmc
-    cat --> ctx["job_ci_configuration_analysis / job_source_history_analysis / job_artifact_security_analysis"]
-    retired["job_cpg_analysis / job_svf_alias_analysis: disabled by default; manual = true"]
+    cat --> ctx["job_ci_configuration_analysis / job_source_history_analysis / job_artifact_security_analysis / job_binary_evidence_indexing"]
+    retired["job_cpg_analysis / job_svf_alias_analysis: disabled by default; manual opt-in"]
   end
-  subgraph S4["Stage 4: Unified Indexing & Prioritization"]
+  subgraph S4["Stage 4: Unified Indexing, Prioritization, OWASP & Threat Model"]
     prio["job_review_prioritization: appsec-review/review-prioritization-signals/1"]
     ev --> prio
     dep --> prio
     ctx --> prio
-    cgi --> idx["job_review_data_indexing: RetrievalCore shards"]
+    cgi --> tag["job_security_tagging"]
+    tag --> owasp["job_owasp_control_assessment: ASVS 5.0.0 + FM-* -> MITRE"]
+    owasp --> tm["job_threat_model_generation: DFD + STRIDE + OTM/TM7/SVG"]
+    tm --> tmr["job_threat_model_report: STRIDE + DFD report"]
+    cgi --> idx["job_review_data_indexing: RetrievalCore shards + validation_snapshot"]
     ev --> idx
     cbmc --> idx
     dep --> idx
     prio --> idx
-    owasp["job_owasp_control_assessment"] --> tm["job_threat_model_generation"]
-    tm --> tmr["job_threat_model_report: STRIDE + DFD report"]
     owasp --> idx
     tm --> idx
     tmr --> idx
   end
-  subgraph S5["Stage 5: Dual-Lane AI Review, Chains & Static Validation"]
+  subgraph S5["Stage 5: Three-Cohort AI Review, Chains & Static Validation"]
     idx --> pkg["job_review_package_assembly"]
-    pkg --> inf["job_inference_security_review: review + hunt lanes; one round by default; bounded follow-ups + chains"]
-    inf --> poc["job_poc_generation: policy/syntax checks; optional compile replay defaults off; no target execution"]
-    inf --> rem["job_remediation_planning / job_remediation_validation: risk-first patches; qualified static/compiler assurance"]
+    pkg --> doc["job_document_issue_analysis: spec/doc drift ledger"]
+    doc --> club["job_independent_review_club: SAST-blind outside-in / inside-out -> seal -> Blue -> verifier handoffs"]
+    doc --> inf["job_inference_security_review: Lane A + Lane B + Club blind R6 verification, R5 adjudication & chains"]
+    club --> inf
+    inf --> poc["job_poc_generation: AST/policy checks; optional compile replay defaults off; no target execution"]
+    inf --> rem["job_remediation_planning / job_remediation_validation: inert exact patches; semantic + offline syntax checks"]
   end
   subgraph S6["Stage 6: Gate, Executive Report, Dossiers & Exports"]
     inf --> dos["job_dossier_publication: appsec-review/dossier/1"]
@@ -87,8 +100,9 @@ flowchart TB
     inf --> gate
     poc --> gate
     rem --> gate
+    club --> gate
     gate --> rep["job_final_report_publication: appsec-review/final-report/4 + Candidate A/B/C + SARIF 2.1.0"]
-    gate --> vex["job_openvex_export: confirmed affected-only export; separate optional dependency companion"]
+    gate --> vex["job_openvex_export: confirmed affected-only export + optional dependency companion"]
     gate --> dfr["job_detailed_finding_report: appsec-review/detailed-finding-report/1 + 3a/3b/3c slices"]
   end
 ```
@@ -98,11 +112,11 @@ visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports from th
 snapshot and gate-bound dossiers, while `job_detailed_finding_report` pairs each confirmed defect
 with deterministic `3a` (source taint flow), `3b` (call-fanout slice), and `3c` (function CFG)
 diagrams and run-completion efficacy archival records target-grouped Run-over-Run and Smoke
-Effectiveness reports. The accepted handoff's `pdf` outcome and renderer
-receipt distinguish rendered, failed and disabled output; the initial JSON's pre-render
-`not_rendered` declaration is not that outcome. Radar `/2` retains unknown measurements as
-`null` with reasons (**N/A** in renderings), not measured zero. Protected dossier PDFs remain
-separate. See [final report publication](operations/final-report.md#the-report).
+Effectiveness reports. The published instance's `pdf` outcome and renderer receipt distinguish
+rendered, failed and disabled output; the initial JSON's pre-render `not_rendered` declaration is
+not that outcome. Radar `/2` (`appsec-review/security-radar-tracker/2`) retains unknown
+measurements as `null` with reasons (**N/A** in renderings), not measured zero. Protected dossier
+PDFs remain separate. See [final report publication](operations/final-report.md#the-report).
 Report-design mockups are proposals, not the output of this implementation or evidence of a
 successful renderer run.
 
@@ -113,15 +127,19 @@ successful renderer run.
   see [images and deployment](architecture/images-and-deployment.md).
 - **Evidence-linked decisions.** Source or tool-artifact citations support bounded predicates.
   Correct byte binding does not replace independent verification of the security claim.
-- **Gaps remain limitations.** Inspect producer coverage and reported gaps together, including
+- **Gaps remain limitations.** Inspect producer coverage (`status.json` and streaming `gaps.jsonl`)
+  and reported gaps together, including
   [known accounting limits](architecture/runtime-interchange.md#named-gaps). Missing coverage is
   not a clean result.
 - **Inputs are data.** Target text does not grant model-worker authority. Approved build adapters
   can execute build commands under their separate policy; this is not an absolute prohibition on
   executing target-owned build code.
-- **Immutable published evidence.** Accepted publications, frozen configuration and guidance are
-  retained under `runs/<run-id>/`. Mutable workspaces, controller state and latest pointers are
-  separate; later attempts do not rewrite previously accepted evidence.
+- **Immutable published evidence.** Under `appsec-review/immutable-directory/1`, sealed attempt
+  outputs (`jobs/<job_id>/<instance>/attempt_<NNNN>/out/`), `status.json`
+  (`appsec-review/instance-status/1`), `gaps.jsonl` (`appsec-review/producer-gap/1`), atomic
+  `current -> attempt_<NNNN>` symlinks, frozen configuration and hash-pinned guidance bundles are
+  retained under `runs/<run-id>/`. Mutable scratch workspaces stay separate; later attempts never
+  overwrite previously sealed evidence.
 
 ## What it does not claim
 
@@ -132,6 +150,7 @@ execution evidence; these do not establish runtime reproduction.
 
 ## Where to go next
 
+- [**User guide**](user-guide.md) for the end-to-end operator and engineering guide.
 - [Architecture index](architecture/README.md) for the design of each subsystem.
 - [Review startup](operations/review-startup.md) to run a review.
 - [Agent navigation](agent-reader.md) for agents working on this repository.

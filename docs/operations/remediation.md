@@ -131,10 +131,10 @@ as worker guidance. These are provenance records, not dossier raw-prompt payload
 | Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, 600 seconds. |
 | Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), 120 seconds/command, 65536 retained diagnostic bytes. |
 
-The registered target-independent `run <job> --run-id <id> --upstream-from-run` surface binds
-accepted upstream job handoffs. Do not treat it as an old-run migration or bypass pending
-consumer acceptance. For final publication, use the implemented gate-certified snapshot,
-not later mutable `latest.json` discovery.
+The registered target-independent `run <job> --run-id <id> --upstream-from-run` surface resolves
+accepted upstream `jobs/<upstream>/*/current/out/` publications (`appsec-review/immutable-directory/1`).
+Do not treat it as an old-run migration or bypass pending consumer acceptance. For final
+publication, use the implemented gate-certified snapshot rather than uncertified post-gate outputs.
 
 Summaries are artifact-only/internal; source contexts, patches, model/semantic/compiler receipts
 are protected/sensitive attempt artifacts. Public reports receive sanitized statuses and bound

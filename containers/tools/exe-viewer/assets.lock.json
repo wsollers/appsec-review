@@ -1,0 +1,30 @@
+{
+  "schema": "appsec-review/assets-lock/1",
+  "image_id": "tool-exe-viewer",
+  "tool_version": "1.1.0",
+  "project": "https://github.com/wsollers/exe_viewer",
+  "license": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
+  "architecture": "linux/amd64",
+  "generated_from": "upstream-release-v1.1.0@2a97d29b11cd51eff1359f30fd89da9ed5ea5ae7",
+  "artifacts": [
+    {
+      "name": "peelf_viewer_1.1.0_linux_amd64.tar.gz",
+      "url": "https://github.com/wsollers/exe_viewer/releases/download/v1.1.0/peelf_viewer_1.1.0_linux_amd64.tar.gz",
+      "path": "downloads/peelf_viewer_1.1.0_linux_amd64.tar.gz",
+      "sha256": "00a8992815d911d31b9940795f20c7a8fcf05b618c54baf481f893b00e6ba54e",
+      "bytes": 5280230,
+      "verification": {
+        "kind": "upstream-release-sha256",
+        "sha256": "00a8992815d911d31b9940795f20c7a8fcf05b618c54baf481f893b00e6ba54e"
+      },
+      "version": "1.1.0",
+      "license": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
+      "license_source": "upstream LICENSE and bundled LLVM 18 libc++/libc++abi/libunwind copyright",
+      "provenance": "GitHub release v1.1.0 built from commit 2a97d29b11cd51eff1359f30fd89da9ed5ea5ae7",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "The deterministic builder enforces the published release asset byte size and SHA-256."
+      }
+    }
+  ]
+}

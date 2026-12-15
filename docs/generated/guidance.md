@@ -403,7 +403,7 @@ Jobs: `job_inference_security_review`.
 
 ```json
 {
-  "lens": "generative",
+  "lens": "skeptical",
   "output_schema": "club-reviewer-observation",
   "outputs": [
     "requests_evidence"

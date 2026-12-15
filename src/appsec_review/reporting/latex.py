@@ -452,13 +452,13 @@ def _legend() -> list[str]:
 
 
 
-FLOW_BOX_W = 142.0
-FLOW_BOX_H = 13.5
-FLOW_GAP_Y = 6.5
-FLOW_LABEL_CHARS = 36
-FLOW_LOC_CHARS = 40
-FLOW_DETAIL_CHARS = 68
-FLOW_EDGE_CHARS = 34
+FLOW_BOX_W = 148.0
+FLOW_BOX_H = 12.0
+FLOW_GAP_Y = 5.0
+FLOW_LABEL_CHARS = 40
+FLOW_LOC_CHARS = 44
+FLOW_DETAIL_CHARS = 74
+FLOW_EDGE_CHARS = 36
 
 
 def _flow_diagram(block: FlowDiagram) -> list[str]:
@@ -483,34 +483,38 @@ def _flow_diagram(block: FlowDiagram) -> list[str]:
         kind_val = role_box_kind(node.role).value
         dash_opt = ",dashed" if node.role == "guard" else ""
         lines.append(
-            rf"\filldraw[fill={kind_val}-fill,draw={kind_val}-accent,line width=0.6pt,rounded corners=2pt{dash_opt}] "
+            rf"\filldraw[fill=white,draw={kind_val}-accent,line width=0.45pt{dash_opt}] "
             rf"{_pt(0, top)} rectangle {_pt(FLOW_BOX_W, bot)};"
         )
         lines.append(
-            rf"\fill[{kind_val}-accent,rounded corners=1.2pt] "
-            rf"{_pt(2.4, top - 1.6)} rectangle {_pt(21.4, top - 5.2)};"
+            rf"\fill[{kind_val}-accent] "
+            rf"{_pt(0, top)} rectangle {_pt(1.1, bot)};"
+        )
+        lines.append(
+            rf"\draw[draw={kind_val}-accent,line width=0.4pt] "
+            rf"{_pt(2.4, top - 1.3)} rectangle {_pt(20.4, top - 4.7)};"
         )
         chip = tex(role_title(node.role))
         lines.append(
-            rf"\node[anchor=center,text=white,font=\sffamily\bfseries\fontsize{{6}}{{7}}\selectfont] "
-            rf"at {_pt(11.9, top - 3.4)} {{{chip}}};"
+            rf"\node[anchor=center,text={kind_val}-accent,font=\ttfamily\bfseries\fontsize{{5.8}}{{6.8}}\selectfont] "
+            rf"at {_pt(11.4, top - 3.0)} {{{chip}}};"
         )
         lbl = tex(_fit(node.label, FLOW_LABEL_CHARS))
         lines.append(
-            rf"\node[anchor=west,text=ink,font=\sffamily\bfseries\fontsize{{7.5}}{{9}}\selectfont] "
-            rf"at {_pt(23.5, top - 3.4)} {{{lbl}}};"
+            rf"\node[anchor=west,text=ink,font=\sffamily\bfseries\fontsize{{7.3}}{{8.6}}\selectfont] "
+            rf"at {_pt(22.2, top - 3.0)} {{{lbl}}};"
         )
         if node.location:
             loc = tex_mono(_fit(node.location, FLOW_LOC_CHARS))
             lines.append(
-                rf"\node[anchor=east,text=muted,font=\ttfamily\fontsize{{6.6}}{{8}}\selectfont] "
-                rf"at {_pt(FLOW_BOX_W - 2.5, top - 3.4)} {{{loc}}};"
+                rf"\node[anchor=east,text=muted,font=\ttfamily\fontsize{{6.4}}{{7.8}}\selectfont] "
+                rf"at {_pt(FLOW_BOX_W - 2.2, top - 3.0)} {{{loc}}};"
             )
         if node.detail:
             det = tex_mono(_fit(node.detail, FLOW_DETAIL_CHARS))
             lines.append(
-                rf"\node[anchor=west,text=ink,font=\ttfamily\fontsize{{6.8}}{{8}}\selectfont] "
-                rf"at {_pt(3.0, top - 9.4)} {{{det}}};"
+                rf"\node[anchor=west,text=ink,font=\ttfamily\fontsize{{6.6}}{{7.8}}\selectfont] "
+                rf"at {_pt(2.6, top - 8.5)} {{{det}}};"
             )
 
     mid_x = FLOW_BOX_W / 2.0
@@ -700,6 +704,53 @@ def _block(block: Block) -> list[str]:
     raise TypeError(f"unknown block {type(block).__name__}")
 
 
+_TECHNICAL_PREAMBLE = r"""%% High-density technical engineering typography overrides
+\linespread{1.05}
+\setlength{\parskip}{3pt plus 0.5pt}
+\titlespacing*{\section}{0pt}{14pt}{4pt}
+\titlespacing*{\subsection}{0pt}{10pt}{2pt}
+\titlespacing*{\subsubsection}{0pt}{8pt}{1.5pt}
+\renewcommand{\chip}[2]{\tcbox[on line,nobeforeafter,size=fbox,arc=0.5pt,boxrule=0.45pt,boxsep=0pt,
+  left=2.6pt,right=2.6pt,top=1.3pt,bottom=1.3pt,colback=white,colframe=#1-accent,colupper=#1-accent,
+  fontupper=\ttfamily\fontsize{6.2}{7}\selectfont\bfseries]{#2}}
+\renewcommand{\badge}[2]{\tcbox[on line,nobeforeafter,size=fbox,arc=0.5pt,boxrule=0.45pt,boxsep=0pt,
+  left=2.8pt,right=2.8pt,top=1.3pt,bottom=1.3pt,colback=white,colframe=verdict-#1,colupper=verdict-#1,
+  fontupper=\ttfamily\fontsize{6.2}{7}\selectfont\bfseries]{#2}}
+\renewcommand{\statcard}[3]{\begin{minipage}[t]{0.238\linewidth}\begin{tcolorbox}[enhanced,colback=white,colframe=rule,
+  boxrule=0.4pt,arc=0pt,outer arc=0pt,left=5pt,right=4pt,top=3.5pt,bottom=3.5pt,before skip=0pt,after skip=0pt,
+  borderline west={1.6pt}{0pt}{#3}]{\ttfamily\fontsize{6.2}{7.5}\selectfont\bfseries\color{muted}\MakeUppercase{#1}}\par\vspace{0.5pt}%
+  {\ttfamily\fontsize{9.2}{11}\selectfont\bfseries\color{ink}#2}\end{tcolorbox}\end{minipage}}
+\RenewDocumentEnvironment{abox}{m m m m m}{\par\needspace{6\baselineskip}\begin{tcolorbox}[enhanced jigsaw,breakable,
+  colback=white,colframe=rule,boxrule=0.4pt,arc=0pt,outer arc=0pt,borderline west={1.8pt}{0pt}{#1-accent},
+  left=7pt,right=6pt,top=4.5pt,bottom=4.5pt,before skip=4.5pt,after skip=4.5pt,fontupper=\small,parskip=1.5pt,
+  before upper={\setlength{\parskip}{1.5pt}\raggedright\boxhead{#1}{#2}{#3}{#4}{#5}}]}{\end{tcolorbox}}
+\RenewDocumentEnvironment{gapbox}{m m m m m}{\par\needspace{6\baselineskip}\begin{tcolorbox}[enhanced jigsaw,breakable,
+  colback=white,colframe=#1-accent,boxrule=0.5pt,frame style={dashed},arc=0pt,outer arc=0pt,
+  borderline west={1.8pt}{0pt}{#1-accent},left=7pt,right=6pt,top=4.5pt,bottom=4.5pt,before skip=4.5pt,after skip=4.5pt,
+  fontupper=\small,parskip=1.5pt,before upper={\setlength{\parskip}{1.5pt}\raggedright\boxhead{#1}{#2}{#3}{#4}{#5}}]}{\end{tcolorbox}}
+\makeatletter
+\renewcommand{\reportcover}{%
+  \thispagestyle{plain}
+  {\ttfamily\scriptsize\bfseries\color{muted}APPSEC-REVIEW TECHNICAL SPECIFICATION}\par
+  \vspace{2pt}
+  {\fontsize{16}{20}\selectfont\bfseries\color{brand}\report@title\par}
+  \ifstrempty{\report@subtitle}{}{\vspace{1.5pt}{\small\color{muted}\report@subtitle\par}}
+  \vspace{6pt}
+  {\color{brand}\rule{\linewidth}{0.8pt}}\par
+  \vspace{4pt}
+  \noindent\begin{tabular}{@{}l@{\hspace{6mm}}l@{}}
+    {\ttfamily\scriptsize\color{muted}RUN} & {\ttfamily\footnotesize \report@run}\\[2pt]
+    {\ttfamily\scriptsize\color{muted}STATUS} & \report@status\\[2pt]
+    {\ttfamily\scriptsize\color{muted}\expandafter\MakeUppercase\csname report@head%
+label\endcsname} & \hex{\report@head}\\[2pt]
+    {\ttfamily\scriptsize\color{muted}RENDERER} & \hex{\report@renderer}
+  \end{tabular}\par
+  \vspace{4pt}
+  {\color{rule}\rule{\linewidth}{0.4pt}}\par
+  \vspace{4pt}}
+\makeatother"""
+
+
 def render_latex(document: Document, template_dir: Path | None = None) -> str:
     directory = Path(template_dir) if template_dir else default_template_dir()
     try:
@@ -720,9 +771,13 @@ def render_latex(document: Document, template_dir: Path | None = None) -> str:
     setup += [
         rf"  renderer={{{tex(document.renderer)}}},",
         rf"  pdftitle={{{pdftitle}}}}}"]
-    preamble = "\n".join(setup)
-    if any(isinstance(block, PngFigure) for block in document.blocks):
-        preamble = "\\usepackage{graphicx}\n\\geometry{landscape,margin=15mm}\n" + preamble
+    has_png = any(isinstance(block, PngFigure) for block in document.blocks)
+    geom_line = (
+        "\\usepackage{graphicx}\n\\geometry{landscape,margin=15mm}"
+        if has_png
+        else "\\geometry{left=18mm,right=18mm,top=19mm,bottom=19mm,headheight=13pt,headsep=6mm,footskip=9mm}"
+    )
+    preamble = "\n".join([geom_line, _TECHNICAL_PREAMBLE, *setup])
     body: list[str] = []
     for block in document.blocks:
         body.extend(_block(block))

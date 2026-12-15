@@ -9,8 +9,8 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 49
-images: 34 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 50
+images: 35 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 

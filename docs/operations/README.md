@@ -38,6 +38,7 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 | [CodeQL images](../../containers/tools/codeql/README.md) | images and deployment | current |
 | [cppcheck tool image](../../containers/tools/cppcheck/README.md) | images and deployment | current |
 | [cve-bin-tool tool image](../../containers/tools/cve-bin-tool/README.md) | images and deployment | current |
+| [exe-viewer tool image](../../containers/tools/exe-viewer/README.md) | images and deployment | current |
 | [tool-ghidra: pinned Ghidra headless decompilation closure](../../containers/tools/ghidra/README.md) | images and deployment | current |
 | [git tool image](../../containers/tools/git/README.md) | images and deployment | current |
 | [gitleaks tool image](../../containers/tools/gitleaks/README.md) | images and deployment | current |
@@ -189,4 +190,5 @@ last reconciled: "992489093b6a0ee78fee4fcf085b62c7c75f017d"
 | [Wave 1 review operations](wave1-review.md) | testing and operations | current |
 | [Build a native Windows x64 project with MSVC](windows-msvc-build.md) | target acquisition and build | current |
 | [Native WSL Docker: migration lessons](wsl-native-docker.md) | images and deployment | current |
+| [User guide](../user-guide.md) | overview | current |
 | [Scripts](../../scripts/README.md) | testing and operations | current |

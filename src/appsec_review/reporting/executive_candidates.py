@@ -1696,8 +1696,7 @@ def render_executive_candidate_markdown(doc: ReportDocument) -> str:
             lines.append("```")
             lines.append("")
         elif isinstance(block, Box):
-            chip = block.chip or block.kind.value.upper()
-            lines.append(f"### [{chip}] {block.title}")
+            lines.append(f"### {block.title}")
             lines.append("")
             for item in block.items:
                 lines.extend(_render_candidate_markdown_item(item))

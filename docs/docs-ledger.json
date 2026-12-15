@@ -220,6 +220,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/exe-viewer/README.md",
+      "reason": "Pinned exe-viewer headless binary dissection and code-flow graph container documentation.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/ghidra/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"
@@ -4135,6 +4143,14 @@
       "path": "docs/tasks/seeded-clang-neighborhoods-prompt.md",
       "reason": "Preserve Implementation prompt: seeded neighborhoods for the Clang, LLVM IR, AST and CPG producers as the task brief or execution record rather than a second current-state reference.",
       "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/user-guide.md",
+      "reason": "Comprehensive operator and engineering user guide covering architecture, pipeline stages, tooling, model profiles, operations, and deliverables.",
+      "subsystem": "overview"
     },
     {
       "decision_record": false,

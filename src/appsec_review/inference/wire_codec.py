@@ -1,0 +1,660 @@
+"""Lossless Python-local wire compaction and reconstitution at the LLM transport seam.
+
+Holds SHA-256 digests, full typed evidence-reference envelopes, routing-only metadata, and 64-hex
+row/obligation/lead/relation IDs in the Python process for the duration of one transport call,
+sending compact human-readable labels (`R1..Rn`, `O1..Om`, `E1..Ek`, `X1..Xp`, `L1..Ln`) and paths
+over the wire, then reconstituting the exact canonical structures before validation.
+"""
+from __future__ import annotations
+
+from dataclasses import replace as _dc_replace
+import difflib
+import json
+from typing import Any, Mapping
+
+from .request import ModelRequest, ReviewModelRequest
+
+_OWASP_TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
+_OWASP_STAGE_SCHEMA = "appsec-review/owasp-review-stage/1"
+_LEAD_TRIAGE_SCHEMA = "appsec-review/lead-triage-result/1"
+_WORKER_TURN_SCHEMA = "appsec-review/worker-turn/1"
+
+
+def _strip_card_hashes(card: Any) -> Any:
+    if not isinstance(card, Mapping):
+        return card
+    out: dict[str, Any] = {}
+    for k, v in card.items():
+        if k in {"seed_receipts", "manifest_sha256", "package_sha256", "seed_receipts_sha256", "catalog_sha256"}:
+            continue
+        if k == "datasets" and isinstance(v, list):
+            out[k] = [
+                {dk: dv for dk, dv in row.items()
+                 if dk not in {"accepted_sha256", "bindings_sha256"} and dv is not None}
+                if isinstance(row, Mapping) else row
+                for row in v
+            ]
+        else:
+            out[k] = v
+    return out
+
+
+class WireCodec:
+    """Per-call Python lookup table reconstituting canonical IDs and typed evidence objects."""
+
+    def __init__(self, schema: str, role: str = "") -> None:
+        self.schema = schema
+        self.role = role
+        self.kind = "generic"
+        # OWASP tables
+        self.row_to_alias: dict[str, str] = {}
+        self.alias_to_row: dict[str, str] = {}
+        self.obl_to_alias: dict[tuple[str, str], str] = {}
+        self.alias_to_obl: dict[tuple[str, str], tuple[str, str]] = {}  # (row_id, alias_or_oid) -> (oid, subject_id)
+        self.ev_to_alias: dict[str, str] = {}
+        self.alias_to_ev_id: dict[str, str] = {}
+        self.alias_to_ev_ref: dict[str, Mapping[str, Any]] = {}
+        self.exp_to_alias: dict[str, str] = {}
+        self.alias_to_exp: dict[str, str] = {}
+        # Lead triage tables
+        self.alias_to_lead: dict[str, str] = {}
+        # Remediation tables
+        self.alias_to_evrel: dict[str, str] = {}
+        self.rem_writer_sources: dict[str, Mapping[str, Any]] = {}
+
+    def reconstitute(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        if not isinstance(proposal, Mapping):
+            return proposal
+        if self.kind == "owasp":
+            return self._reconstitute_owasp(proposal)
+        if self.kind == "lead_triage":
+            return self._reconstitute_lead_triage(proposal)
+        if self.kind == "remediation_reviewer":
+            return self._reconstitute_remediation_reviewer(proposal)
+        if self.kind == "remediation_writer":
+            return self._reconstitute_remediation_writer(proposal)
+        return proposal
+
+    def _resolve_row_id(self, raw_rid: Any) -> str:
+        s = str(raw_rid or "").strip()
+        return self.alias_to_row.get(s, s)
+
+    def _resolve_source_identity(self, raw_sid: Any) -> str:
+        s = str(raw_sid or "").strip()
+        if s in self.alias_to_exp:
+            return self.alias_to_exp[s]
+        if s in self.alias_to_ev_ref:
+            ref = self.alias_to_ev_ref[s]
+            if isinstance(ref.get("source_identity"), str):
+                return str(ref["source_identity"])
+        return s
+
+    def _resolve_citation_list(self, items: Any) -> list[Any]:
+        if not isinstance(items, list):
+            return []
+        resolved: list[Any] = []
+        seen: set[str] = set()
+        for item in items:
+            if isinstance(item, str):
+                key = item.strip()
+                ref = self.alias_to_ev_ref.get(key)
+                if ref is not None:
+                    sig = json.dumps(ref, sort_keys=True)
+                    if sig not in seen:
+                        seen.add(sig)
+                        resolved.append(dict(ref))
+                    continue
+            elif isinstance(item, Mapping):
+                # Support {"id": "E1"} or {"evidence_id": "E1"} or already-full reference dict
+                cand_key = str(item.get("id") or item.get("evidence_id") or "").strip()
+                if cand_key and cand_key in self.alias_to_ev_ref and "locator" not in item:
+                    ref = self.alias_to_ev_ref[cand_key]
+                    sig = json.dumps(ref, sort_keys=True)
+                    if sig not in seen:
+                        seen.add(sig)
+                        resolved.append(dict(ref))
+                    continue
+                resolved.append(item)
+        return resolved
+
+    def _reconstitute_owasp(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        out = dict(proposal)
+        action = out.get("action")
+
+        if action == "retrieve" and isinstance(out.get("requests"), list):
+            reqs = []
+            for req in out["requests"]:
+                if isinstance(req, str):
+                    reqs.append({"source_identity": self._resolve_source_identity(req), "locator": None})
+                elif isinstance(req, Mapping):
+                    rc = dict(req)
+                    rc["source_identity"] = self._resolve_source_identity(rc.get("source_identity"))
+                    rc.setdefault("locator", None)
+                    reqs.append(rc)
+                else:
+                    reqs.append(req)
+            out["requests"] = reqs
+            return out
+
+        if out.get("schema") == _OWASP_STAGE_SCHEMA or action in {"consider", "elaborate", "assess"}:
+            if action in {"consider", "elaborate"}:
+                field = "questions" if action == "consider" else "criteria"
+                if isinstance(out.get(field), Mapping):
+                    out[field] = {self._resolve_row_id(k): v for k, v in out[field].items()}
+                if action == "elaborate" and isinstance(out.get("requests"), list):
+                    reqs = []
+                    for req in out["requests"]:
+                        if isinstance(req, str):
+                            reqs.append({"source_identity": self._resolve_source_identity(req), "locator": None})
+                        elif isinstance(req, Mapping):
+                            rc = dict(req)
+                            rc["source_identity"] = self._resolve_source_identity(rc.get("source_identity"))
+                            rc.setdefault("locator", None)
+                            reqs.append(rc)
+                        else:
+                            reqs.append(req)
+                    out["requests"] = reqs
+                return out
+            if action == "assess" and isinstance(out.get("assessments"), Mapping):
+                new_assess: dict[str, Any] = {}
+                for raw_r, ob_map in out["assessments"].items():
+                    canon_r = self._resolve_row_id(raw_r)
+                    if not isinstance(ob_map, Mapping):
+                        new_assess[canon_r] = ob_map
+                        continue
+                    canon_obs: dict[str, Any] = {}
+                    for raw_o, ob_val in ob_map.items():
+                        oid, _ = self.alias_to_obl.get((canon_r, str(raw_o).strip()), (str(raw_o), ""))
+                        if isinstance(ob_val, Mapping):
+                            ov = dict(ob_val)
+                            if isinstance(ov.get("evidence_ids"), list):
+                                ov["evidence_ids"] = [
+                                    self.alias_to_ev_id.get(str(eid).strip(), str(eid).strip())
+                                    for eid in ov["evidence_ids"]
+                                ]
+                            canon_obs[oid] = ov
+                        else:
+                            canon_obs[oid] = ob_val
+                    new_assess[canon_r] = canon_obs
+                out["assessments"] = new_assess
+                return out
+
+        if action == "final" and isinstance(out.get("results"), list):
+            canon_rows: list[Any] = []
+            for row in out["results"]:
+                if not isinstance(row, Mapping):
+                    canon_rows.append(row)
+                    continue
+                canon_r = self._resolve_row_id(row.get("row_id"))
+                raw_obs = row.get("obligations")
+                if not isinstance(raw_obs, list):
+                    canon_rows.append({**row, "row_id": canon_r})
+                    continue
+                canon_obs_list: list[Any] = []
+                for ob in raw_obs:
+                    if not isinstance(ob, Mapping):
+                        canon_obs_list.append(ob)
+                        continue
+                    raw_oid = str(ob.get("obligation_id") or "").strip()
+                    canon_oid, canon_subj = self.alias_to_obl.get(
+                        (canon_r, raw_oid),
+                        (raw_oid, str(ob.get("subject_id") or "")),
+                    )
+                    rebuilt = {
+                        "obligation_id": canon_oid,
+                        "subject_id": canon_subj or str(ob.get("subject_id") or canon_oid),
+                        "outcome": ob.get("outcome"),
+                        "rationale": ob.get("rationale"),
+                        "supporting": self._resolve_citation_list(ob.get("supporting", [])),
+                        "contradictory": self._resolve_citation_list(ob.get("contradictory", [])),
+                        "assumptions": list(ob.get("assumptions") or []),
+                        "evidence_requests": list(ob.get("evidence_requests") or []),
+                        "hypotheses": list(ob.get("hypotheses") or []),
+                        "limitations": list(ob.get("limitations") or []),
+                    }
+                    canon_obs_list.append(rebuilt)
+                canon_rows.append({"row_id": canon_r, "obligations": canon_obs_list})
+            out["results"] = canon_rows
+        return out
+
+    def _reconstitute_lead_triage(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        if not isinstance(proposal.get("items"), list):
+            return proposal
+        out = dict(proposal)
+        items = []
+        for it in proposal["items"]:
+            if isinstance(it, Mapping) and isinstance(it.get("lead_id"), str):
+                raw_lid = it["lead_id"].strip()
+                items.append({**it, "lead_id": self.alias_to_lead.get(raw_lid, raw_lid)})
+            else:
+                items.append(it)
+        out["items"] = items
+        return out
+
+    def _reconstitute_remediation_writer(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        if proposal.get("action") != "final" or not isinstance(proposal.get("result"), Mapping):
+            return proposal
+        from appsec_review.jobs.job_remediation_planning.contracts import canonicalize_writer_answer_patch
+        rebuilt = canonicalize_writer_answer_patch(proposal["result"], self.rem_writer_sources, self.alias_to_evrel)
+        return {**proposal, "result": rebuilt}
+
+    def _reconstitute_remediation_reviewer(self, proposal: Mapping[str, Any]) -> Mapping[str, Any]:
+        if proposal.get("action") != "final" or not isinstance(proposal.get("result"), Mapping):
+            return proposal
+        res = dict(proposal["result"])
+        if isinstance(res.get("evidence_ids"), list):
+            mapped: list[str] = []
+            for item in res["evidence_ids"]:
+                s = str(item).strip()
+                canon = self.alias_to_evrel.get(s, s)
+                if canon not in mapped:
+                    mapped.append(canon)
+            res["evidence_ids"] = mapped
+        return {**proposal, "result": res}
+
+
+def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
+    ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else record
+    loc = ref.get("locator") if isinstance(ref.get("locator"), Mapping) else {}
+    entry: dict[str, Any] = {"category": record.get("category") or ref.get("category") or loc.get("kind") or "evidence"}
+    if loc.get("path"):
+        entry["path"] = loc["path"]
+    if loc.get("lines"):
+        entry["lines"] = loc["lines"]
+    elif loc.get("pointer"):
+        entry["pointer"] = loc["pointer"]
+    if record.get("subject_name") or record.get("name"):
+        entry["subject"] = record.get("subject_name") or record.get("name")
+    if "excerpt" in record and record["excerpt"]:
+        entry["excerpt"] = record["excerpt"]
+    elif record.get("excerpt_omitted"):
+        entry["excerpt_omitted"] = True
+    return entry
+
+
+def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, Any]:
+    codec.kind = "owasp"
+    ti = dict(prompt.get("task_input") or {})
+
+    # 1. Register & compact shared evidence records -> E1..Ek
+    raw_ev = ti.get("evidence")
+    compact_ev: dict[str, Any] = {}
+    if isinstance(raw_ev, Mapping):
+        for idx, (ev_id, rec) in enumerate(raw_ev.items(), start=1):
+            if not isinstance(rec, Mapping):
+                continue
+            alias = f"E{idx}"
+            ev_id_s = str(ev_id)
+            codec.ev_to_alias[ev_id_s] = alias
+            codec.alias_to_ev_id[alias] = ev_id_s
+            codec.alias_to_ev_id[ev_id_s] = ev_id_s
+            ref = rec.get("reference") if isinstance(rec.get("reference"), Mapping) else rec
+            codec.alias_to_ev_ref[alias] = ref
+            codec.alias_to_ev_ref[ev_id_s] = ref
+            compact_ev[alias] = _compact_owasp_evidence_entry(rec)
+        ti["evidence"] = compact_ev
+
+    # 2. Strip 211KB routing_context / graph_context / limitations / retrieval_manifest bloat!
+    ti.pop("retrieval_manifest", None)
+    if isinstance(ti.get("components"), Mapping):
+        comp_out: dict[str, Any] = {}
+        for cid, cval in ti["components"].items():
+            if not isinstance(cval, Mapping):
+                comp_out[str(cid)] = cval
+                continue
+            tags = sorted({
+                str(r.get("tag") or r.get("name"))
+                for r in (cval.get("routing_context") or ())
+                if isinstance(r, Mapping) and r.get("classifies_component") and (r.get("tag") or r.get("name"))
+            })
+            comp_out[str(cid)] = {
+                "roles": cval.get("roles", []),
+                "classifying_tags": tags[:24],
+            }
+        ti["components"] = comp_out
+
+    # 3. Compact packages / rows -> R1..Rn, obligations -> O1..Om, expansion_identities -> X1..Xp
+    exp_counter = 0
+    if isinstance(ti.get("packages"), list):
+        compact_rows: list[dict[str, Any]] = []
+        for r_idx, row in enumerate(ti["packages"], start=1):
+            if not isinstance(row, Mapping) or "row_id" not in row:
+                continue
+            canon_rid = str(row["row_id"])
+            r_alias = f"R{r_idx}"
+            codec.row_to_alias[canon_rid] = r_alias
+            codec.alias_to_row[r_alias] = canon_rid
+            codec.alias_to_row[canon_rid] = canon_rid
+
+            compact_obs: list[dict[str, Any]] = []
+            supported_o_idx = 0
+            for ob in row.get("proof_obligations") or ():
+                if not isinstance(ob, Mapping):
+                    continue
+                if ob.get("supported") is False:
+                    continue
+                supported_o_idx += 1
+                o_alias = f"O{supported_o_idx}"
+                canon_oid = str(ob["obligation_id"])
+                canon_subj = str(ob.get("subject_id") or "")
+                codec.obl_to_alias[(canon_rid, canon_oid)] = o_alias
+                codec.alias_to_obl[(canon_rid, o_alias)] = (canon_oid, canon_subj)
+                codec.alias_to_obl[(canon_rid, canon_oid)] = (canon_oid, canon_subj)
+                ob_entry: dict[str, Any] = {"obligation_id": o_alias}
+                for keep_k in ("subject_name", "subject_kind", "path", "lines"):
+                    if ob.get(keep_k) is not None:
+                        ob_entry[keep_k] = ob[keep_k]
+                if "subject_name" not in ob_entry:
+                    # Extract short suffix from obligation_id if informative
+                    tail = canon_oid.split(":", 1)[1] if ":" in canon_oid else canon_subj[:24]
+                    ob_entry["subject"] = tail
+                if isinstance(ob.get("evidence_ids"), list):
+                    ob_entry["evidence_ids"] = [codec.ev_to_alias.get(str(x), str(x)) for x in ob["evidence_ids"]]
+                compact_obs.append(ob_entry)
+
+            exp_aliases: list[str] = []
+            for xid in row.get("expansion_identities") or ():
+                xs = str(xid)
+                if xs not in codec.exp_to_alias:
+                    exp_counter += 1
+                    xa = f"X{exp_counter}"
+                    codec.exp_to_alias[xs] = xa
+                    codec.alias_to_exp[xa] = xs
+                    codec.alias_to_exp[xs] = xs
+                exp_aliases.append(codec.exp_to_alias[xs])
+
+            crow: dict[str, Any] = {
+                "row_id": r_alias,
+                "component_id": (row.get("component") or {}).get("component_id") if isinstance(row.get("component"), Mapping) else row.get("component"),
+                "control": row.get("control"),
+                "proof_obligations": compact_obs,
+            }
+            if isinstance(row.get("evidence_ids"), list):
+                crow["evidence_ids"] = [codec.ev_to_alias.get(str(x), str(x)) for x in row["evidence_ids"]]
+            if isinstance(row.get("procedure"), Mapping) and row["procedure"]:
+                proc = row["procedure"]
+                crow["procedure"] = {
+                    pk: proc[pk] for pk in ("invariant", "criteria", "required_categories", "insufficient")
+                    if pk in proc
+                }
+            if exp_aliases:
+                crow["expansion_identities"] = exp_aliases[:24]
+            compact_rows.append(crow)
+        ti["packages"] = compact_rows
+
+    # 4. Compact transcript (gathered evidence & staged products) and register any gathered references!
+    new_transcript: list[Any] = []
+    next_ev_idx = len(codec.ev_to_alias)
+    for turn_item in prompt.get("transcript") or ():
+        if not isinstance(turn_item, Mapping):
+            new_transcript.append(turn_item)
+            continue
+        tcopy = dict(turn_item)
+        if isinstance(tcopy.get("evidence"), list):
+            comp_ev_list = []
+            for resp in tcopy["evidence"]:
+                if isinstance(resp, Mapping) and isinstance(resp.get("reference"), Mapping):
+                    ev_id_s = str(resp.get("evidence_id") or f"gathered_{next_ev_idx + 1}")
+                    if ev_id_s not in codec.ev_to_alias:
+                        next_ev_idx += 1
+                        alias = f"E{next_ev_idx}"
+                        codec.ev_to_alias[ev_id_s] = alias
+                        codec.alias_to_ev_id[alias] = ev_id_s
+                        codec.alias_to_ev_id[ev_id_s] = ev_id_s
+                        codec.alias_to_ev_ref[alias] = resp["reference"]
+                        codec.alias_to_ev_ref[ev_id_s] = resp["reference"]
+                    comp_ev_list.append({"id": codec.ev_to_alias[ev_id_s], **_compact_owasp_evidence_entry(resp)})
+                else:
+                    comp_ev_list.append(resp)
+            tcopy["evidence"] = comp_ev_list
+        if tcopy.get("action") == "gather_evidence" and isinstance(tcopy.get("reads"), list):
+            comp_reads = []
+            for rd in tcopy["reads"]:
+                if isinstance(rd, Mapping) and isinstance(rd.get("reference"), Mapping):
+                    ev_id_s = str(rd.get("evidence_id") or f"gathered_{next_ev_idx + 1}")
+                    if ev_id_s not in codec.ev_to_alias:
+                        next_ev_idx += 1
+                        alias = f"E{next_ev_idx}"
+                        codec.ev_to_alias[ev_id_s] = alias
+                        codec.alias_to_ev_id[alias] = ev_id_s
+                        codec.alias_to_ev_id[ev_id_s] = ev_id_s
+                        codec.alias_to_ev_ref[alias] = rd["reference"]
+                        codec.alias_to_ev_ref[ev_id_s] = rd["reference"]
+                    comp_reads.append({"id": codec.ev_to_alias[ev_id_s], **_compact_owasp_evidence_entry(rd)})
+                else:
+                    comp_reads.append(rd)
+            tcopy["reads"] = comp_reads
+            if isinstance(tcopy.get("evidence_ids"), Mapping):
+                tcopy["evidence_ids"] = {
+                    codec.row_to_alias.get(str(rk), str(rk)): [codec.ev_to_alias.get(str(x), str(x)) for x in rv]
+                    for rk, rv in tcopy["evidence_ids"].items()
+                }
+        for stage_dict_key in ("questions", "criteria", "scope"):
+            if isinstance(tcopy.get(stage_dict_key), Mapping):
+                remapped_s = {}
+                for rk, rv in tcopy[stage_dict_key].items():
+                    r_al = codec.row_to_alias.get(str(rk), str(rk))
+                    if stage_dict_key == "scope" and isinstance(rv, list):
+                        remapped_s[r_al] = [codec.obl_to_alias.get((str(rk), str(ox)), str(ox)) for ox in rv]
+                    else:
+                        remapped_s[r_al] = rv
+                tcopy[stage_dict_key] = remapped_s
+        if isinstance(tcopy.get("assessments"), Mapping):
+            remapped_a = {}
+            for rk, obm in tcopy["assessments"].items():
+                r_al = codec.row_to_alias.get(str(rk), str(rk))
+                if isinstance(obm, Mapping):
+                    remapped_a[r_al] = {
+                        codec.obl_to_alias.get((str(rk), str(ok)), str(ok)): (
+                            {**ov, "evidence_ids": [codec.ev_to_alias.get(str(x), str(x)) for x in ov.get("evidence_ids", ())]}
+                            if isinstance(ov, Mapping) else ov
+                        )
+                        for ok, ov in obm.items()
+                    }
+                else:
+                    remapped_a[r_al] = obm
+            tcopy["assessments"] = remapped_a
+        new_transcript.append(tcopy)
+    prompt["transcript"] = new_transcript
+
+    # 5. Rewrite contract scope & citation instructions to use R1..Rn, O1..Om, E1..Ek!
+    if isinstance(ti.get("contract"), Mapping):
+        contract = dict(ti["contract"])
+        for scope_key in ("expected_supported_obligations", "scope"):
+            if isinstance(contract.get(scope_key), Mapping):
+                contract[scope_key] = {
+                    codec.row_to_alias.get(str(rk), str(rk)): [
+                        codec.obl_to_alias.get((str(rk), str(ox)), str(ox)) for ox in rv
+                    ]
+                    for rk, rv in contract[scope_key].items()
+                }
+        if "citation" in contract:
+            contract["citation"] = (
+                'Cite short evidence labels (for example ["E1", "E2"]) in supporting / contradictory; '
+                "do NOT copy excerpt text or hashes — Python reconstitutes full typed references automatically."
+            )
+        if isinstance(contract.get("final"), Mapping):
+            contract["final"] = {
+                "schema": _OWASP_TURN_SCHEMA,
+                "action": "final",
+                "results": [{
+                    "row_id": "R1",
+                    "obligations": [{
+                        "obligation_id": "O1",
+                        "outcome": "satisfied|not_satisfied|cannot_verify",
+                        "rationale": "concise 1-2 sentence finding grounded in cited E-labels",
+                        "supporting": ["E1"],
+                        "contradictory": [],
+                        "assumptions": [],
+                        "evidence_requests": [],
+                        "hypotheses": [],
+                        "limitations": [],
+                    }],
+                }],
+            }
+        if isinstance(contract.get("retrieve"), Mapping):
+            contract["retrieve"] = {
+                "schema": _OWASP_TURN_SCHEMA,
+                "action": "retrieve",
+                "requests": [{"source_identity": "X1", "locator": None}],
+            }
+        ti["contract"] = contract
+
+    prompt["task_input"] = ti
+    return prompt
+
+
+def _encode_lead_triage_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, Any]:
+    codec.kind = "lead_triage"
+    ti = dict(prompt.get("task_input") or {})
+    findings = ti.get("findings")
+    if isinstance(findings, list):
+        compact_f = []
+        alias_ids = []
+        for idx, item in enumerate(findings, start=1):
+            if not isinstance(item, Mapping) or "lead_id" not in item:
+                compact_f.append(item)
+                continue
+            lid = str(item["lead_id"])
+            al = f"L{idx}"
+            codec.alias_to_lead[al] = lid
+            codec.alias_to_lead[lid] = lid
+            alias_ids.append(al)
+            compact_f.append({
+                k: v for k, v in {**item, "lead_id": al}.items()
+                if k not in {"file_sha256", "rule_sha256", "fingerprint"}
+            })
+        ti["findings"] = compact_f
+        if isinstance(ti.get("answer"), Mapping):
+            ti["answer"] = {**ti["answer"], "lead_ids": alias_ids}
+    prompt["task_input"] = ti
+    return prompt
+
+
+def _encode_remediation_reviewer_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, Any]:
+    codec.kind = "remediation_reviewer"
+    ti = dict(prompt.get("task_input") or {})
+    task = dict(ti.get("task") or {})
+    ev_list = task.get("accepted_evidence")
+    if isinstance(ev_list, list):
+        comp_ev = []
+        alias_list = []
+        for idx, rel in enumerate(ev_list, start=1):
+            if not isinstance(rel, Mapping) or "relation_id" not in rel:
+                comp_ev.append(rel)
+                continue
+            rid = str(rel["relation_id"])
+            al = f"E{idx}"
+            codec.alias_to_evrel[al] = rid
+            codec.alias_to_evrel[rid] = rid
+            alias_list.append(al)
+            comp_ev.append({
+                "id": al,
+                "predicate": rel.get("predicate"),
+                "kind": rel.get("kind"),
+                "locator": str(rel.get("locator") or "").split("@", 1)[0],
+            })
+        task["accepted_evidence"] = comp_ev
+        if isinstance(task.get("accepted_finding"), Mapping):
+            task["accepted_finding"] = {
+                "title": task["accepted_finding"].get("title"),
+                "direct_evidence": alias_list,
+            }
+    # Replace raw byte-offset patch + full un-numbered file dump with clean unified diff!
+    src_map = {
+        str(f["path"]): str(f.get("text") or "")
+        for f in (task.get("source_files") or ())
+        if isinstance(f, Mapping) and "path" in f
+    }
+    patch_doc = task.get("patch")
+    if isinstance(patch_doc, Mapping) and isinstance(patch_doc.get("files"), list) and src_map:
+        diffs: list[str] = []
+        for pf in patch_doc["files"]:
+            if not isinstance(pf, Mapping):
+                continue
+            pname = str(pf.get("path") or "")
+            before = src_map.get(pname, "")
+            data = before.encode("utf-8")
+            ok = True
+            for ed in reversed(pf.get("edits") or ()):
+                if isinstance(ed, Mapping) and type(ed.get("start")) is int and type(ed.get("end")) is int:
+                    st, en = ed["start"], ed["end"]
+                    if 0 <= st <= en <= len(data):
+                        data = data[:st] + str(ed.get("new") or "").encode("utf-8") + data[en:]
+                    else:
+                        ok = False
+            if ok:
+                after = data.decode("utf-8", "replace")
+                diffs.append("".join(difflib.unified_diff(
+                    before.splitlines(keepends=True),
+                    after.splitlines(keepends=True),
+                    fromfile=f"a/{pname}",
+                    tofile=f"b/{pname}",
+                    n=8,
+                )))
+        if diffs:
+            task["unified_diff"] = "\n".join(diffs)
+            task.pop("patch", None)
+            # Keep bounded numbered source files (<=180 lines) without sha256 noise
+            task["source_files"] = [
+                {
+                    "path": p,
+                    "numbered_lines": "".join(f"{i:4d}| {ln}" for i, ln in enumerate(txt.splitlines(keepends=True)[:220], start=1)),
+                }
+                for p, txt in src_map.items()
+            ]
+    ti["task"] = task
+    prompt["task_input"] = ti
+    return prompt
+
+
+def encode_request_for_wire(
+    request: ModelRequest | ReviewModelRequest,
+) -> tuple[ModelRequest | ReviewModelRequest, WireCodec]:
+    """Return a wire-compacted request (preserving sealed cards & prefix order) + Python reconstitution codec."""
+    if not isinstance(request, ReviewModelRequest):
+        codec = WireCodec(request.schema, request.role)
+        summary = request.summary
+        if isinstance(summary, Mapping) and isinstance(summary.get("evidence_inventory"), list):
+            if any(isinstance(item, Mapping) and "sha256" in item for item in summary["evidence_inventory"]):
+                new_summary = {
+                    **summary,
+                    "evidence_inventory": [
+                        {k: v for k, v in item.items() if k != "sha256"} if isinstance(item, Mapping) else item
+                        for item in summary["evidence_inventory"]
+                    ],
+                }
+                return _dc_replace(request, summary=new_summary), codec
+        return request, codec
+
+    codec = WireCodec(request.schema, request.role)
+    holder = {"task_input": dict(request.task_input), "transcript": [dict(t) for t in request.transcript]}
+    if request.schema in {_OWASP_TURN_SCHEMA, _OWASP_STAGE_SCHEMA}:
+        holder = _encode_owasp_prompt(holder, codec)
+    elif request.schema == _LEAD_TRIAGE_SCHEMA:
+        holder = _encode_lead_triage_prompt(holder, codec)
+    elif request.role == "remediation_reviewer":
+        holder = _encode_remediation_reviewer_prompt(holder, codec)
+    elif request.role == "remediation_writer":
+        ti = dict(holder["task_input"])
+        raw_task = ti.get("task")
+        if isinstance(raw_task, Mapping) and raw_task.get("kind") == "remediation_proposal":
+            from appsec_review.jobs.job_remediation_planning.contracts import build_model_facing_writer_task
+            codec.kind = "remediation_writer"
+            codec.rem_writer_sources = {
+                str(f["path"]): f for f in (raw_task.get("source_files") or ())
+                if isinstance(f, Mapping) and "path" in f
+            }
+            compact_task, ev_map = build_model_facing_writer_task(raw_task)
+            codec.alias_to_evrel.update(ev_map)
+            ti["task"] = compact_task
+            holder["task_input"] = ti
+    else:
+        return request, codec
+
+    wire_req = _dc_replace(
+        request,
+        task_input=holder["task_input"],
+        transcript=tuple(holder["transcript"]),
+    )
+    return wire_req, codec

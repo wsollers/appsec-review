@@ -1,62 +1,70 @@
 # appsec-review
 
-Evidence-backed application-security review orchestration. A review runs a deterministic graph of
-semantic jobs (intake, catalog, analysis planning, builds, static and compiled analysis, CodeQL,
-evidence collection) against a local target checkout. Every job writes immutable receipts under
-`runs/<run-id>/`. Missing, skipped, or failed coverage is recorded as a named gap, never as a clean
-result.
+Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
+deterministic graph of **51 registered semantic jobs** (`49` `review_graph` declarations—`47`
+enabled by default and `2` manual opt-in—plus internal build iteration and standalone threat-feed
+synchronization) against a pinned local checkout or composed multi-repository system.
 
-For a one-page view of how a run works, from acquiring a pinned target to the final report, start
-with [`docs/overview.md`](docs/overview.md).
+Instead of noisy scanner dumps or ungrounded LLM chat, `appsec-review` grounds discovery in
+isolated container builds, compiler AST/IR/symbol capture, CodeQL relational exports, universal
+Tree-sitter AST/CFG + Alternate CPG slices, CBMC bounded model checking, Ghidra binary
+decompilation, SPDX 2.3 + vendored native SBOM reachability, OWASP ASVS 5.0.0 control assessment
+(`FM-*` → MITRE CWE/CAPEC/ATT&CK), and automated DFD & STRIDE threat modeling. Three discovery
+cohorts—the **SAST-blind Independent Hunt Club** ([`job_independent_review_club`](docs/architecture/independent-review-club.md)),
+**SAST-seeded Lane A** (`lead_review`), and **threat/control-gap Lane B** (`hunt_review`)—feed
+adversarial Blue falsification (`blue_control`, `blue_reachability`), session-isolated R6 blind
+predicate verification (`independent_verifier`), and pure deterministic R5 adjudication
+([`job_inference_security_review`](docs/architecture/inference-security-review.md)). Every job seals
+immutable outputs under `runs/<run-id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` and flips an
+atomic `current -> attempt_<NNNN>` symlink on completion ([job interchange](docs/architecture/job-interchange.md)).
+Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`, never as a clean result.
 
-For Windows C++ targets, see [building with native MSVC](docs/operations/windows-msvc-build.md).
-The opt-in build lane uses a separately provisioned Windows worker. Installing Visual Studio
-on the review host or selecting the PDB reader does not enable it.
+### Documentation Entrypoints
 
-The repository is mid-rebuild. Repository-agent rules live only in [`AGENTS.md`](AGENTS.md), which
-governs. [`docs/agent-reader.md`](docs/agent-reader.md) is navigation for agents and adds no rules;
-the architecture index is [`docs/architecture/README.md`](docs/architecture/README.md).
+- **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — start here for the complete operator
+  and engineering guide: problem statement, 6-stage pipeline walkthrough, analyzer and language
+  matrices, all 12 model profiles (including `copilot-prod-hybrid`), Day-1 host setup, Day-2
+  operations/monitoring/recovery, and deliverable triage.
+- **[Executive Overview (`docs/overview.md`)](docs/overview.md)** — one-page conceptual walkthrough
+  of how a review run works and what its trust boundaries guarantee.
+- **[Review Startup & Flags (`docs/operations/review-startup.md`)](docs/operations/review-startup.md)**
+  and **[Operator Scripts (`docs/operations/operator-scripts.md`)](docs/operations/operator-scripts.md)**
+  — launch flags, TOML feature gates, and `scripts/` stack/review wrappers.
+- **[Architecture Index (`docs/architecture/README.md`)](docs/architecture/README.md)**,
+  **[Operations Index (`docs/operations/README.md`)](docs/operations/README.md)**, and
+  **[Documentation Portal (`docs/README.md`)](docs/README.md)**.
+- **Repository-agent governance:** rules for agents modifying this repository live solely in
+  [`AGENTS.md`](AGENTS.md); [`docs/agent-reader.md`](docs/agent-reader.md) provides navigation only.
 
-The upgraded job JSON contract, native scanner provenance, migration rules, and offline JSON
-Schema are documented in [job interchange](docs/architecture/job-interchange.md).
-Admission, execution, and coverage are separate; scanner observations are not confirmed findings.
+### Key Capabilities at a Glance
 
-The [final report](docs/operations/final-report.md) publishes report `/4` with radar `/2` plus
-streamlined visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports, while
-[`job_detailed_finding_report`](docs/operations/job_detailed_finding_report.md) pairs each
-confirmed defect with `3a`/`3b`/`3c` code-flow diagrams and post-run efficacy archival emits
-target-grouped Run-over-Run and Known-Smoke Effectiveness reports.
-Unknown exposure, inspection and corroboration remain `null` with reasons (**N/A** in renderings),
-not measured zero. Protected [dossiers](docs/operations/dossier-publication.md) preserve accepted
-evidence and exact-edit patch references without inventing paths, guard conclusions or fix verification.
-
-For a completed smoke benchmark, use the offline [decision-quality report](docs/operations/smoke-scorecard.md#decision-quality)
-to compare location matches with independent judgments. It keeps unsupported conclusions,
-justified abstentions and unassessed cases separate, with team attribution, request outcomes
-and reported usage. [Paired comparisons](docs/operations/smoke-scorecard.md#paired-decision-comparison)
-show gains and losses together, preserve shared answers and distinguish unavailable evidence
-from an adverse decision. The operator supplies the key after publication; no review job sees it.
-
-The [CBMC bounded-analysis job](docs/architecture/cbmc-bounded-analysis.md) uses the reusable,
-host-pinned tooling image to explore accepted C/C++ scanner seeds before review indexing.
-Its counterexample candidates and bounded passes are conditional review context, never automatic
-confirmation or dismissal. [Operations and budgets](docs/operations/job_cbmc_analysis.md).
-
-Build discovery now separates the recipe-independent whole-bundle **graph/2** from immutable,
-recipe-bound selection/refinement receipts. Null recipes remain accepted planning unknowns, not
-execution authority. Windows/Linux x64 intent and project-declared mobile facts do not substitute
-for compiler, selected-member, product-role or effective-input proof. Cached builds and resumed
-work must re-admit those receipts before reuse or reconstruction. See
-[build topology and iterations](docs/architecture/build-topology-and-iterations.md).
-The default-enabled [static environment producer](docs/operations/build-environment-analysis.md)
-now precedes planning in both review composites. Proposal/3 supports bounded additional evidence,
-explicit abstention and complete-only caches; Unity/container declarations use the same source
-compiler without becoming target-selection or image/compiler proof. Graph/1 publications remain
-readable and indexed for audit, not executable or reusable as graph/2. Detached replay binds the
-actual prepared image and exact recipe to immutable compiler evidence before reconstruction or
-executor resolution. This source candidate is not newly accepted: it establishes neither live
-acceptance, acquired compiler metadata, new images nor builder provisioning. Exact-SHA verification
-and remaining gaps belong to the source handoff, not historical test counts.
+- **Non-executing PoC & validated exact-patch remediation:** [`job_poc_generation`](docs/operations/poc-generation.md)
+  authors in-memory unit-test fixtures paired with safe negative controls, verified by deterministic
+  textual and Clang AST policy checks (never linked or executed).
+  [`job_remediation_planning`](docs/operations/remediation.md) and `job_remediation_validation`
+  produce inert byte-offset patches (`appsec-review/remediation-exact-patch/1`), blinded semantic
+  reviews, and offline `-fsyntax-only` baseline-versus-patched compiler checks.
+- **Executive reports, code-flow slices, dossiers & OpenVEX:** Behind one deterministic
+  [`job_final_publication_gate`](docs/operations/final-report.md), `job_final_report_publication`
+  renders report `/4` with radar `/2` (`null` → **N/A**, never fake zero), visual `Candidate A`,
+  `Candidate B`, and `Candidate C` executive reports, and SARIF 2.1.0;
+  [`job_detailed_finding_report`](docs/operations/job_detailed_finding_report.md) pairs each
+  confirmed defect with `3a` (taint/invariant), `3b` (call-fanout), and `3c` (function CFG)
+  diagrams; [`job_dossier_publication`](docs/operations/dossier-publication.md) builds protected
+  developer dossiers (up to `128 MiB`); and [`job_openvex_export`](docs/operations/openvex-export.md)
+  emits standalone affected-only OpenVEX statements.
+- **Seeded formal & multi-platform build lanes:** [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
+  ([operations](docs/operations/job_cbmc_analysis.md)) explores accepted C/C++ scanner seeds as
+  conditional review context. Build discovery separates recipe-independent whole-bundle **graph/2**
+  from immutable selection/refinement receipts ([build topology](docs/architecture/build-topology-and-iterations.md),
+  [static build-environment analysis](docs/operations/build-environment-analysis.md)). Windows C++
+  targets can opt into a separately commissioned [native MSVC worker](docs/operations/windows-msvc-build.md).
+- **Offline benchmark & decision-quality scoring:** Post-run efficacy archival emits target-grouped
+  Run-over-Run and Smoke Scorecards, while the offline
+  [decision-quality report](docs/operations/smoke-scorecard.md#decision-quality) and
+  [paired comparisons](docs/operations/smoke-scorecard.md#paired-decision-comparison) evaluate
+  human-graded [decision labels](docs/operations/decision-grades.md) without exposing answer keys to
+  any review worker.
 
 ## Contents
 
@@ -87,7 +95,7 @@ explicit bounded unit/contract allowlist, never integration, acceptance or live 
 | Git | Clone this repository and the review target. |
 | Python 3.12 | Matches the deployment/quality environment. Package metadata advertises >=3.11, but renderer syntax still has a [known minimum-version gap](docs/TODO.md#t-160-reconcile-the-advertised-python-minimum-with-renderer-syntax). |
 | Docker Engine with the Compose v2 plugin, or Docker Desktop | Tool images, isolated builds, the cve-bin-tool database builder, and the Dagster stack. |
-| Claude Code CLI (`claude`), signed in; or the opt-in Copilot SDK setup | Default model calls use `claude-cli`; `copilot-dev` and `copilot-prod` use a separate Copilot subscription login. An unavailable model blocks intake. |
+| Claude Code CLI (`claude`), signed in; or the GitHub Copilot SDK (`copilot-sdk`, `.[copilot]`) | `dev`, `wsollers1-dev`, and `prod` use `claude-cli`; the nine `copilot-*` profiles (including `copilot-prod-hybrid`) use a dedicated `COPILOT_HOME` login isolated from Git/`gh` tokens. An unavailable model blocks intake. |
 | Disk space | Feed data, tool images and CodeQL databases are large; space depends on the selected inputs and coverage. |
 | `NVD_API_KEY` (optional) | Uses the authenticated NVD rate during metadata sync. |
 
@@ -112,7 +120,7 @@ require additional commissioned capabilities; the tables are not an exhaustive h
 | --- | --- | --- |
 | Declared runtime dependencies installed in the checkout's environment; use Python 3.12 for this setup | The package and its CLI; the advertised >=3.11 minimum has the T-160 renderer limitation above | `pyproject.toml` (`requires-python`, `dependencies`) |
 | Docker with `docker buildx` (`--load`, `--network none`) | Operator tool/build-environment provisioning and container execution; review-time derived images use the bounded builder below | `containers/build.py`, `src/appsec_review/container_runtime/` |
-| Claude Code CLI `claude` on `PATH`, signed in | Model calls; `provider = "claude-cli"` | `appsec-review.toml`, `src/appsec_review/inference/claude_cli.py` |
+| Claude Code CLI `claude` on `PATH` (`provider = "claude-cli"`) or GitHub Copilot SDK (`provider = "copilot-sdk"`, `pip install -e ".[copilot]"`) | Model calls for the selected runtime profile | `appsec-review.toml`, `profiles/*.toml`, `src/appsec_review/inference/` |
 | Tool images (below), provisioned locally | Image references selected by readiness and execution policy; a catalog declaration is not proof that its tool ran | `containers/catalog.toml` |
 
 **Required to test (host virtual environment, `pip install -e ".[test]"`)**
@@ -127,6 +135,7 @@ require additional commissioned capabilities; the tables are not an exhaustive h
 
 | Requirement | Needed for | Where declared |
 | --- | --- | --- |
+| `copilot` extra (`github-copilot-sdk==1.0.25`) | Host-side Copilot SDK runtime, catalog verification (`copilot_sdk.verify()`), and direct CLI runs using `copilot-*` profiles; the Copilot Dagster overlay image installs its own pinned set | `pyproject.toml`, `deploy/dagster/requirements.copilot.txt` |
 | `dagster` extra (`dagster`, `dagster-postgres`, `dagster-webserver`, all pinned) | Dagster tests on the host; otherwise they are skipped. The deployment image installs its own pinned set | `pyproject.toml`, `deploy/dagster/requirements.txt` and `requirements.lock.txt` |
 | `rulepacks` extra (`PyYAML==6.0.3`) | Validating or evaluating `rules/sei-cert/` without the full `test` extra | `pyproject.toml` |
 | Docker Compose v2 plugin | The Dagster stack | `deploy/dagster/compose*.yaml` |
@@ -134,7 +143,7 @@ require additional commissioned capabilities; the tables are not an exhaustive h
 | Host `semgrep` or `opengrep` (or `APPSEC_REVIEW_SEMGREP` / `APPSEC_REVIEW_OPENGREP`) | Rule-pack engine tests (skipped without it; some use the pinned Semgrep image instead) | `src/appsec_review/rulepacks/sei_cert/engines.py`, `tests/test_semgrep_rules.py`, `tests/test_cpp_cert_rules.py` |
 | `bash`, and `pwsh` | The launcher-parity test (skipped without both) | `tests/test_container_builds.py` |
 | `java` and `APPSEC_GRADLE_HOME` | Gradle provenance test | `tests/test_gradle_provenance.py` |
-| `APPSEC_LIVE_SEEDED_CLANG=1`, `clang++-18` for the compiler check, and the built `tool-native-cpp`, `tool-clang-static-analysis` and `tool-joern` images for the container check | `tests/live/test_seeded_clang_live.py` | that file |
+| `APPSEC_LIVE_SEEDED_CLANG=1`, `clang++-18` for the compiler check, and the built `tool-native-cpp`, `tool-clang-static-analysis` and opt-in `tool-joern` images (`job_cpg_analysis` and `job_svf_alias_analysis` are disabled by default in favor of universal Tree-sitter CFG + Alternate CPG) | `tests/live/test_seeded_clang_live.py` | that file |
 | `APPSEC_RUN_LIVE_INFERENCE=1` and a signed-in `claude` | Live model recipe inference in `tests/test_live_build_toolchains.py` | that file |
 | `APPSEC_REVIEW_SIGNING_INTEGRATION=1`, `/usr/bin/openssl`, a Docker daemon with buildx and the local `appsec-review/base-python:3.12-bookworm` image (never pulled) | Real-OpenSSL image and module signing tests: signed image launch through `ContainerExecutor`, module enforcement in a container built like the Dagster runtime stage, the isolated host bootstrap, `--all-pinned --builder-service-config`, the container self-check against real containers and (Windows only) NTFS key custody | `tests/integration/signing/` |
 | `APPSEC_MULTI_VULN_WORKSPACE`, `APPSEC_CPP_ACCEPTANCE_TARGET`, `APPSEC_REVIEW_BUILDENV_PINS=local` | Live code-graph, C++ acceptance and build-image tests | `tests/live/test_code_graph_live.py`, `tests/orchestration/dagster/test_post_build_security.py`, `tests/integration/test_family_project_builds.py` |
@@ -592,9 +601,8 @@ appsec-review run job_third_party_data_sync --trigger manual
 
 The first NVD bootstrap downloads every yearly feed and takes a while. Without `NVD_API_KEY` the
 configured unauthenticated delay applies. A nonzero exit means at least one branch failed; check
-the unit receipts under
-`runs/<run-id>/data/jobs/job_third_party_data_sync/attempts/<attempt-id>/` rather than assuming
-the data is current.
+`runs/<run-id>/jobs/job_third_party_data_sync/default/attempt_<NNNN>/status.json` and `gaps.jsonl`
+rather than assuming the data is current.
 
 When the Dagster stack is running, the same job runs nightly at `00:00 UTC` (configured under
 `jobs.job_third_party_data_sync.schedule` in `appsec-review.toml`). To launch it by hand there, see
@@ -671,28 +679,31 @@ appsec-review logs --run-id <run-id> --follow
 appsec-review logs --run-id <run-id> --job job_target_catalog --level ERROR --raw
 appsec-review plan-tools --run-id <run-id>
 appsec-review metrics --run-id <run-id>
+python scripts/live-run-report.py --run-id <run-id>   # read-only HTTP dashboard on 127.0.0.1:8765
 ```
 
-Explain and then perform a resume (pass `--system <id>` instead of `--target` for a system run).
-`plan-resume` is read-only:
+Explain and then perform a topological resume or targeted job restart (pass `--system <id>`
+instead of `--target` for a system run). `plan-resume` and `plan-repair` are read-only:
 
 ```bash
 appsec-review plan-resume --run-id <run-id> --target targets/appsec-multi-vuln
+appsec-review plan-repair --run-id <run-id> --target targets/appsec-multi-vuln --restart-from-job job_target_catalog
 appsec-review resume --run-id <run-id> --target targets/appsec-multi-vuln
-appsec-review resume --run-id <run-id> --target targets/appsec-multi-vuln --force-from job_target_catalog
+appsec-review resume --run-id <run-id> --target targets/appsec-multi-vuln --restart-from-job job_target_catalog
 ```
 
-An implementation change requires [explicit repair admission](docs/operations/recovery-repair.md),
-not just `--force-from`. Launch-time dependency manifests (`implementation-release.json`) identify
-each job's imported module, validator and script closure; release labels alone cannot admit reuse.
-`plan-repair`, `failure-replay`, and `select-job-tests` explain recovery without executing work.
-Unchanged descendants of a repaired job revalidate against upstream content equivalence at dispatch
-(`REVALIDATE`); every enabled graph job, including post-index consumers, can be forced with
-`--force-from`, which invalidates its actual dependents.
+**Job is the atomic recovery boundary** ([Recovery and repair](docs/operations/recovery-repair.md)).
+Completed upstream jobs with reusable `current/status.json` (`SUCCEEDED`, `COMPLETED_WITH_GAPS`,
+or `NOT_APPLICABLE`) and matching `job_config_sha256` + `source_fingerprint` are preserved
+(`REUSE`), while `--restart-from-job` (alias `--force-from`) unlinks `current` across that job and
+its transitive `Job.consumes` / `schedule_after` descendants so they re-execute cleanly in a new
+`attempt_<NNNN>/` directory (`RUN`) without deleting historical attempts. `plan-repair`,
+`plan-resume`, and `select-job-tests` explain recovery and test selection without executing work;
+`start --collection-only` stops cleanly at `job_review_data_indexing` (`wave1_collection`).
 
-Other options: the global `--config <path-or-file-URI>` (before the subcommand) selects a
-configuration other than `appsec-review.toml`; `logs` also filters by `--step`, `--task`, and
-`--attempt`; `plan-resume` accepts the same `--force-from <job-id>` as `resume`; and
+Other options: the global `--config <path-or-file-URI>` and `--profile <name>` (before the
+subcommand) select configuration and model profile; `logs` also filters by `--step`, `--task`, and
+`--attempt`; `plan-resume` and `plan-repair` accept `--restart-from-job <job-id>`; and
 `appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule]` dispatches one job,
 optionally into an existing run. Four further subcommands run outside a review graph:
 `appsec-review acquire-target [--system <id>] [--verify-only]` (hash-pinned Git, Perforce or
@@ -799,37 +810,41 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 
 | Profile | Authoritative settings | Purpose |
 | --- | --- | --- |
-| `dev` (default) | [Central configuration](appsec-review.toml) | Development sizing; not a production test environment |
-| `prod` | [Production profile](profiles/prod.toml) | Explicit production model, reasoning and budget selections |
-| `copilot-dev` | [Copilot development profile](profiles/copilot-dev.toml) | Existing bindings with 4× aggregate dev AI budgets; inherited Claude planner/verifier remain |
-| `copilot-dev-astra-6.2` | [Copilot Astra comparison](profiles/copilot-dev-astra-6.2.toml) | Every model slot uses `gpt-6.2-astra` / `high`, with 4× aggregate dev AI budgets |
-| `copilot-dev-gemini` | [Copilot Gemini comparison](profiles/copilot-dev-gemini.toml) | Every model slot uses `gemini-4-carbon` / `high`, with 4× aggregate dev AI budgets |
-| `copilot-dev-opus-5.5` | [Copilot Opus 5.5 comparison](profiles/copilot-dev-opus-5.5.toml) | Every model slot uses `claude-opus-5.5` / `high`, with 4× aggregate dev AI budgets |
-| `copilot-prod` | [Copilot production profile](profiles/copilot-prod.toml) | Opt-in production selections through the Copilot provider |
-| `copilot-carbon-prod` | [Copilot Gemini 4 Carbon production profile](profiles/copilot-carbon-prod.toml) | Opt-in production selections targeting `gemini-4-carbon` (`high` reasoning) across all model-calling jobs |
-| `copilot-prod-astra-6.2` | [Copilot GPT 6.2 Astra production profile](profiles/copilot-prod-astra-6.2.toml) | Opt-in production selections targeting `gpt-6.2-astra` (`high` reasoning) across all model-calling jobs |
-| `copilot-prod-opus-5.5` | [Copilot Claude Opus 5.5 production profile](profiles/copilot-prod-opus-5.5.toml) | Opt-in production selections targeting `claude-opus-5.5` (`high` reasoning) across all model-calling jobs |
+| `dev` (default) | [Central configuration](appsec-review.toml) | Development sizing (`claude-cli`: Haiku 5.5 primary, Sonnet 5.5 planner/verifier); not a production environment |
+| `wsollers1-dev` | [WSOLLERS1 dev profile](profiles/wsollers1-dev.toml) | Inherits `dev` models with raised `64k`/`8k` 8-turn OWASP budgets (`-dev` override eligible) |
+| `prod` | [Production profile](profiles/prod.toml) | Claude CLI production profile (`claude-fable-5-2` across all slots) |
+| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | **Recommended Copilot production profile:** `gemini-4-carbon` (`high`, `<=200K` tier) for discovery, `inside_out`, reconciliation, verification, OWASP assessment, PoC & remediation writing + `gpt-6.3-astra` (`high`, `<=256K` tier) for planning, build, post-build, SCA, triage, `outside_in`, cross-family Blue falsification & blinded review |
+| `copilot-prod` | [Copilot Sonnet/Opus profile](profiles/copilot-prod.toml) | Copilot `claude-sonnet-5.5` primary + `claude-opus-5.5` `strong` verifier/judge (retains inherited Claude CLI `planner`/`verifier` per [T-5270](docs/TODO.md)) |
+| `copilot-carbon-prod` | [Copilot Gemini 4 Carbon prod](profiles/copilot-carbon-prod.toml) | Uniform `gemini-4-carbon` (`high`, `800k`/`256k`) across all model-calling jobs |
+| `copilot-prod-astra-6.2` | [Copilot GPT 6.2 Astra prod](profiles/copilot-prod-astra-6.2.toml) | Uniform `gpt-6.2-astra` (`high`, `800k`/`256k`) across all model-calling jobs |
+| `copilot-prod-opus-5.5` | [Copilot Claude Opus 5.5 prod](profiles/copilot-prod-opus-5.5.toml) | Uniform `claude-opus-5.5` (`high`, `800k`/`256k`) across all model-calling jobs |
+| `copilot-dev` | [Copilot Haiku dev profile](profiles/copilot-dev.toml) | Copilot `claude-haiku-5.5` on overridden slots with prod-scale budgets (inherited Claude `planner`/`verifier` per [T-5270](docs/TODO.md)) |
+| `copilot-dev-astra-6.2` | [Copilot Astra 6.2 comparison](profiles/copilot-dev-astra-6.2.toml) | Controlled equal-capacity (`teams = 4`) comparison using `gpt-6.2-astra` / `high` |
+| `copilot-dev-gemini` | [Copilot Gemini comparison](profiles/copilot-dev-gemini.toml) | Controlled equal-capacity (`teams = 4`) comparison using `gemini-4-carbon` / `high` |
+| `copilot-dev-opus-5.5` | [Copilot Opus 5.5 comparison](profiles/copilot-dev-opus-5.5.toml) | Controlled equal-capacity (`teams = 4`) comparison using `claude-opus-5.5` / `high` |
 
 For Copilot installation, separate-account login, catalog verification and deployment commands, see
-[Copilot with a separate GitHub identity](docs/operations/model-profiles.md#copilot-with-a-separate-github-identity).
-The existing `dev` and `prod` profiles use Claude. All three uniform comparison profiles and
-`copilot-carbon-prod`, `copilot-prod-astra-6.2` and `copilot-prod-opus-5.5` override the active
-planner bindings too; the two older Copilot profiles still inherit Claude planner/verifier
-bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. Inspect resolved
-configuration rather than inferring every task's provider from a profile's name. Uniform-model
-comparisons retain pending-distinct-verification warnings; the approved development budget increase
-does not change the 8h deadline, per-call limits, host resources, role assignments or assurance.
+[Copilot with a separate GitHub identity](docs/operations/model-profiles.md#copilot-with-a-separate-github-identity)
+and [Section 4 of the User Guide](docs/user-guide.md#4-runtime-model-profiles-and-selection-guide).
+`dev`, `wsollers1-dev`, and `prod` use `claude-cli`. `copilot-prod-hybrid`, `copilot-carbon-prod`,
+`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison
+profiles resolve 100% of active model slots through `copilot-sdk` (`10B` input / `1B` output
+aggregate budgets, `7` review teams, `4` Independent Review Club teams, `86,400s` run timeout);
+the two older `copilot-dev` and `copilot-prod` overlays still inherit Claude CLI `planner`/`verifier`
+bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. Uniform-model and
+same-Red/Verifier profiles retain `ship_blocking_pending_distinct_verification` labels under
+`require_distinct_model_for_ship_blocking = true`.
 
 ```bash
-scripts/stack-restart.sh --profile prod
-scripts/review-start.sh --profile prod --target appsec-multi-vuln
-APPSEC_REVIEW_PROFILE=prod appsec-review start --target targets/appsec-multi-vuln
+scripts/stack-restart.sh --profile copilot-prod-hybrid
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln
+APPSEC_REVIEW_PROFILE=copilot-prod-hybrid appsec-review start --target targets/appsec-multi-vuln
 ```
 
 ```powershell
-scripts/stack-restart.ps1 -Profile prod
-scripts/review-start.ps1 -Profile prod -Target appsec-multi-vuln
-$env:APPSEC_REVIEW_PROFILE = "prod"; appsec-review start --target targets/appsec-multi-vuln
+scripts/stack-restart.ps1 -Profile copilot-prod-hybrid
+scripts/review-start.ps1 -Profile copilot-prod-hybrid -Target appsec-multi-vuln
+$env:APPSEC_REVIEW_PROFILE = "copilot-prod-hybrid"; appsec-review start --target targets/appsec-multi-vuln
 ```
 
 The exact prod values, the allowlist, the effect on fingerprints and the model contract, and what to
@@ -888,9 +903,10 @@ Python you edit is the Python that runs. `lifecycle.py build` builds that image 
 verifies its ID with the operator key; you need it once, and again only when `requirements*.txt`,
 a provider CLI pin or the signing verifier changes. `start` and `reload` verify the image, record
 its ID in `deploy/dagster/.env`, sign the mounted `appsec_review` sources for that launch and launch
-exactly that image, or refuse with exit code 3. After editing code, `lifecycle.py reload` is the
+exactly that image, or refuse with exit code 3. After editing code (when no Dagster run is `STARTED`), `lifecycle.py reload` is the
 whole deployment step (seconds); the code location measures the new source identity at start, so
-resuming a run that saw the old code goes through `plan-repair` and `admit-repair` as described in
+recovering a failed run that saw old code uses `plan-repair`, targeted `--restart-from-job`, or
+`scripts/review-recover.sh` as described in
 [Recovery and repair](docs/operations/recovery-repair.md). While iterating on a development host
 you may set `APPSEC_UNSIGNED_MODULES=1` in `deploy/dagster/.env` to skip per-launch module signing
 (the image is still verified; a warning is printed). Create the key and trust anchor first; see
@@ -932,7 +948,8 @@ application run id; replace `DAGSTER_UUID` below with the printed UUID. See the
 profile, capacity overlay or first-error policy.
 
 ```bash
-scripts/review-start.sh
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln
+scripts/review-status.sh
 scripts/review-watch.sh --run DAGSTER_UUID
 python deploy/dagster/bin/verify.py --run-id DAGSTER_UUID --evidence runs/metadata/dagster-verification/DAGSTER_UUID.json
 ```
@@ -1044,15 +1061,16 @@ repository it creates under its base directory: `README.md`, `greeter.py`, `src/
 transport stands in for the configured providers, reports every configured model available and
 answers the planning request with the CMake recipe. The test's configuration copy disables
 `job_image_pin_verification`; every other job is the registered job. Both tiers assert that every enabled
-job has an accepted handoff (or, in the first tier, a named reason it could not run), that missing
-coverage is a named gap and makes its job `COMPLETED_WITH_GAPS` rather than `SUCCEEDED`, that every
-evidence tool has a disposition with a reason when it did not run, that the accepted index holds no
-security observation, that the run-bound configuration, the hash-pinned guidance bundles and every
-handoff artifact verify, and that the dataset publication audit has no violation.
+job publishes a sealed `current/status.json` and `current/out/` instance (or, in the first tier, a
+named reason it could not run), that missing coverage is a named gap in `gaps.jsonl` and makes its
+job `COMPLETED_WITH_GAPS` rather than `SUCCEEDED`, that every evidence tool has a disposition with a
+reason when it did not run, that the accepted index holds no security observation, that the
+run-bound configuration, hash-pinned guidance bundles and published artifacts verify, and that the
+dataset publication audit has no violation.
 
 - **No-Docker tier** (runs anywhere, about a minute). A `docker` stub that reports an unreachable
   daemon is first on `PATH`, so the tier behaves the same on a host with images. A job that needs a
-  container image (or only the handoff of such a job) is recorded with the image it named, removed,
+  container image (or an upstream output of such a job) is recorded with the image it named, removed,
   and the same run is resumed.
 
   ```bash
@@ -1103,10 +1121,12 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | Path | Contents |
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
-| `src/appsec_review/` | The package: CLI, runtime, jobs, retrieval, MCP server, Dagster adapter. |
-| `containers/` | Tool and base image definitions, pinned asset locks, build launchers. |
-| `deploy/dagster/` | Compose stack, bootstrap, lifecycle, and verification scripts. |
-| `tools/` | cve-bin-tool database builder and repository utilities. |
+| `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 51 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `run-readiness`, `render-report`, `run-tests`) plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
+| `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
+| `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`), bootstrap, lifecycle, and verification scripts. |
+| `tools/` | cve-bin-tool database builder and quality-gate utilities. |
 | `rules/` | Checked-in rules: SEI CERT and Semgrep packs, C++ CERT CodeQL mappings, PMD, and the CodeQL graph-export query pack (`codeql-graph-export/`); mounted read-only in Dagster. |
 | `pipeline/` | Review-worker guidance: governing rules, personas, stacks, roles, tasks, the guidance registry, and registered runtime skills (`pipeline/skills/`). |
 | `.claude/skills/` | Canonical development skills for agents working on this repository; never loaded by jobs or shipped in runtime images. |
@@ -1114,8 +1134,8 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | `data/reference/` | Committed reference data (OWASP standards and the security-tag taxonomy). |
 | `data/feeds/` | Synced feed snapshots (local, ignored). |
 | `targets/` | Review target checkouts (local, ignored). |
-| `runs/` | Run receipts, logs, resolved configuration, and `runs/metadata/` host pointers (local). |
-| `docs/` | Architecture, operations, schemas, and reviews. Start at `docs/agent-reader.md`. |
+| `runs/` | Immutable per-run directories (`runs/<run-id>/jobs/<job_id>/<instance>/current`), resolved configuration, guidance bundles, telemetry, and `runs/metadata/` host pointers (local). |
+| `docs/` | User Guide ([`docs/user-guide.md`](docs/user-guide.md)), executive overview ([`docs/overview.md`](docs/overview.md)), architecture, operations, schemas, reviews, and agent navigation ([`docs/agent-reader.md`](docs/agent-reader.md)). |
 | `tests/` | The pytest suite. |
 | `test/tmp/` | Disposable pytest temporary and cache state (local). |
 

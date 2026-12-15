@@ -606,3 +606,232 @@ def test_elf_gnu_property_control_flow_relocatable_nx_stack_and_negative_dynsym(
     wx_obj = tmp_path / "wx.o"
     _write_elf64_relocatable_with_gnu_stack(wx_obj, exec_stack=True)
     assert inspect_binary(wx_obj)["hardening"]["nx_stack"] is False
+
+
+def test_peelf_dissection_harvests_clr_rtti_trace_and_function_posture_and_degrades_gracefully(
+    tmp_path: Path,
+) -> None:
+    import json
+    from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
+    from appsec_review.jobs.job_post_build_security_assessment.peelf_dissection import (
+        PEELF_DISSECTION_SCHEMA,
+        harvest_peelf_binary_dissection,
+        select_dangerous_imports,
+        select_dissection_functions,
+        summarize_case_peelf_dissection,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    run_root = tmp_path / "runs" / "2026-12-14-0001"
+    bin_dir = run_root / "data" / "cpp" / "projects" / "svc" / "build"
+    bin_dir.mkdir(parents=True)
+    elf_path = bin_dir / "smoke_svc"
+    _write_rich_elf64_pie(elf_path)
+    dbg_path = bin_dir / "smoke_svc.debug"
+    dbg_path.write_bytes(b"\x7fELFdebug")
+    record = {**inspect_binary(elf_path), "artifact_id": "art-svc-01"}
+
+    # Without resolved.json and without executor_factory, degrades gracefully to None with zero subprocesses.
+    assert (
+        harvest_peelf_binary_dissection(
+            elf_path,
+            record=record,
+            run_root=run_root,
+            repository_root=repo_root,
+            scratch_parent=run_root / "scratch",
+        )
+        is None
+    )
+
+    audit_payload = {
+        "schema_version": 1,
+        "binary": {"architecture": "x86-64"},
+        "imports": [{"name": "popen@GLIBC_2.2.5"}, {"name": "memcpy"}, {"name": "puts"}],
+        "symbols": [
+            {"name": "handle_request", "virtual_address": 0x401180, "size": 128, "type": 2, "dynamic": False},
+            {"name": "main", "virtual_address": 0x401300, "size": 64, "type": 2, "dynamic": False},
+        ],
+        "clr": {
+            "present": True,
+            "assembly_ref_count": 2,
+            "pinvoke_count": 1,
+            "pinvoke_imports": [
+                {
+                    "method_name": "NativeInterop::ExecCmd",
+                    "module_name": "libc.so.6",
+                    "entry_point_name": "popen",
+                    "flags_summary": "CharSetAnsi|CallConvWinapi",
+                }
+            ],
+        },
+        "rtti": {
+            "present": True,
+            "class_count": 1,
+            "orphan_vtable_count": 0,
+            "total_vtable_slots": 2,
+            "classes": [
+                {
+                    "demangled_name": "net::CommandHandler",
+                    "abi": "Itanium",
+                    "inheritance": "Single",
+                    "bases": [{"base_name": "net::BaseHandler"}],
+                    "vtables": [
+                        {
+                            "vtable_va": 0x403D80,
+                            "slots": [
+                                {"slot_index": 0, "resolved_symbol_name": "net::CommandHandler::dispatch"},
+                                {"slot_index": 1, "resolved_symbol_name": "net::CommandHandler::~CommandHandler"},
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "orphan_vtables": [],
+        },
+    }
+    trace_payload = {
+        "schema": "peelf_trace/1",
+        "architecture": "x86-64",
+        "traces": [
+            {
+                "sink_symbol": "popen",
+                "direct_caller_count": 1,
+                "paths": [
+                    {
+                        "entry_symbol": "main",
+                        "hops": [
+                            {
+                                "caller": "main",
+                                "callee": "handle_request",
+                                "call_site_va": "0x401320",
+                                "source_file": "/workspace/src/main.cpp",
+                                "source_line": 22,
+                                "dominating_guards": [],
+                            },
+                            {
+                                "caller": "handle_request",
+                                "callee": "popen",
+                                "call_site_va": "0x4011E4",
+                                "source_file": "/workspace/src/request.cpp",
+                                "source_line": 149,
+                                "dominating_guards": [
+                                    {
+                                        "address": "0x4011A8",
+                                        "comparison": "cmp eax, 0x100",
+                                        "branch": "jbe",
+                                        "arm_toward_call": "taken",
+                                        "source_file": "/workspace/src/request.cpp",
+                                        "source_line": 142,
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+        "errors": [],
+    }
+    dissect_payload = {
+        "schema": PEELF_DISSECTION_SCHEMA,
+        "architecture": "x86-64",
+        "functions": [
+            {
+                "query": "handle_request",
+                "symbol": "handle_request",
+                "demangled_symbol": "handle_request",
+                "virtual_address": "0x401180",
+                "size": 128,
+                "source_file": "/workspace/src/request.cpp",
+                "source_line_start": 130,
+                "source_line_end": 155,
+                "posture": {
+                    "stack_frame_bytes": 272,
+                    "has_stack_canary": False,
+                    "has_indirect_branch_tracking": True,
+                    "dangerous_callees": ["popen", "memcpy"],
+                },
+                "locals": [
+                    {
+                        "name": "cmd_buf",
+                        "type": "char[256]",
+                        "byte_size": 256,
+                        "location_or_offset": "[rbp-0x110]",
+                        "is_buffer": True,
+                        "source": "dwarf",
+                    }
+                ],
+                "cfg_summary": {
+                    "block_count": 4,
+                    "edge_count": 5,
+                    "cyclomatic_complexity": 3,
+                    "loop_headers": [],
+                    "guard_branches": [],
+                },
+            }
+        ],
+        "errors": [],
+    }
+
+    assert select_dangerous_imports(audit_payload) == ["popen", "memcpy"]
+    assert select_dissection_functions(audit_payload, trace_payload) == ["handle_request", "main"]
+
+    seen_runs: list[tuple[str, ...]] = []
+
+    class FakeExec(ContainerExecutor):
+        def _docker_bind_source(self, path: Path) -> Path:
+            return path
+
+    def fake_factory(catalog, root):
+        img_id = "sha256:" + "cd" * 32
+
+        def runner(argv, timeout):
+            if argv[1:3] == ("image", "inspect"):
+                return CommandOutcome(0, img_id.encode("utf-8"), b"")
+            if "run" in argv:
+                seen_runs.append(tuple(argv))
+                mounts = [argv[i + 1] for i, v in enumerate(argv) if v == "--mount"]
+                spec = next(m for m in mounts if "dst=/scratch" in m)
+                scratch = Path(spec.split("src=", 1)[1].split(",dst=")[0])
+                out_idx = argv.index("--output")
+                out_name = Path(argv[out_idx + 1]).name
+                if "--trace-to" in argv:
+                    (scratch / out_name).write_text(json.dumps(trace_payload), encoding="utf-8")
+                elif "--dissect" in argv:
+                    (scratch / out_name).write_text(json.dumps(dissect_payload), encoding="utf-8")
+                else:
+                    (scratch / out_name).write_text(json.dumps(audit_payload), encoding="utf-8")
+                return CommandOutcome(0, b"", b"")
+            return CommandOutcome(0, b"", b"")
+
+        return FakeExec(catalog, root, runner=runner)
+
+    summary = harvest_peelf_binary_dissection(
+        elf_path,
+        record=record,
+        run_root=run_root,
+        repository_root=repo_root,
+        scratch_parent=run_root / "scratch",
+        executor_factory=fake_factory,
+    )
+    assert summary is not None
+    assert summary["schema"] == PEELF_DISSECTION_SCHEMA
+    assert summary["tool"] == "tool-exe-viewer:1.1.0"
+    assert len(seen_runs) == 3
+    assert any("--debug-file" in cmd for cmd in seen_runs)
+
+    fn0 = summary["functions"][0]
+    assert fn0["symbol"] == "handle_request"
+    assert fn0["stack_frame_bytes"] == 272
+    assert fn0["has_stack_canary"] is False
+    assert fn0["locals"][0]["name"] == "cmd_buf" and fn0["locals"][0]["byte_size"] == 256
+    assert fn0["dominating_guards"][0]["comparison"] == "cmp eax, 0x100"
+    assert fn0["source_location"] == "src/request.cpp:130-155"
+    assert summary["clr"]["pinvoke_entries"][0]["entry_point_name"] == "popen"
+    assert summary["rtti"]["classes"][0]["name"] == "net::CommandHandler"
+    assert summary["rtti"]["vtables"][0]["methods"][0] == "net::CommandHandler::dispatch"
+
+    case_rollup = summarize_case_peelf_dissection([{**record, "peelf_binary_dissection": summary}])
+    assert case_rollup is not None
+    assert case_rollup["inspected_binary_count"] == 1
+    assert case_rollup["binaries"][0]["artifact_id"] == "art-svc-01"

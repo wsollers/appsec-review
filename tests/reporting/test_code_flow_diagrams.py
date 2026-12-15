@@ -474,10 +474,12 @@ def test_build_dossier_flow_diagram_handles_sast_sca_and_redaction() -> None:
 
 
 def test_export_exe_viewer_flow_cli_contract(tmp_path: Path) -> None:
+    args_log = tmp_path / "argv.json"
     fake_viewer = tmp_path / "fake_exe_viewer.sh"
     fake_viewer.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
+        f'python3 -c \'import json,sys; open("{args_log.as_posix()}","w").write(json.dumps(sys.argv[1:]))\' "$@"\n'
         'out=""\n'
         'fmt=""\n'
         "while [[ $# -gt 0 ]]; do\n"
@@ -490,7 +492,7 @@ def test_export_exe_viewer_flow_cli_contract(tmp_path: Path) -> None:
         'if [[ "$fmt" == "svg" ]]; then\n'
         '  printf \'<svg xmlns="http://www.w3.org/2000/svg"></svg>\\n\' > "$out"\n'
         'elif [[ "$fmt" == "json" ]]; then\n'
-        '  printf \'{"kind":"cfg","nodes":[],"edges":[]}\\n\' > "$out"\n'
+        '  printf \'{"schema":"peelf_graph_batch/1","graphs":[]}\\n\' > "$out"\n'
         "else\n"
         '  printf \'digraph G {}\\n\' > "$out"\n'
         "fi\n",
@@ -500,10 +502,22 @@ def test_export_exe_viewer_flow_cli_contract(tmp_path: Path) -> None:
 
     fake_bin = tmp_path / "smoke_server"
     fake_bin.write_bytes(b"\x7fELF")
+    fake_dbg = tmp_path / "smoke_server.debug"
+    fake_dbg.write_bytes(b"\x7fELF")
 
     with pytest.raises(ValueError, match="symbol"):
         export_exe_viewer_flow(
             fake_viewer, fake_bin, kind="cfg", symbol=None, output_path=tmp_path / "x.svg"
+        )
+
+    with pytest.raises(ValueError, match="fmt='json'"):
+        export_exe_viewer_flow(
+            fake_viewer,
+            fake_bin,
+            kind="fanout,cfg",
+            symbol="handle_request",
+            output_path=tmp_path / "batch.svg",
+            fmt="svg",
         )
 
     svg_out = export_exe_viewer_flow(
@@ -524,7 +538,41 @@ def test_export_exe_viewer_flow_cli_contract(tmp_path: Path) -> None:
         output_path=tmp_path / "entry.json",
         fmt="json",
     )
-    assert json.loads(json_out.read_text(encoding="utf-8"))["kind"] == "cfg"
+    assert json.loads(json_out.read_text(encoding="utf-8"))["schema"] == "peelf_graph_batch/1"
+
+    batch_out = export_exe_viewer_flow(
+        fake_viewer,
+        fake_bin,
+        kind="fanout,cfg",
+        symbols=["handle_request", "parse_frame"],
+        debug_files=[fake_dbg],
+        graph_depth=4,
+        graph_max_nodes=24,
+        output_path=tmp_path / "batch.json",
+        fmt="json",
+    )
+    assert batch_out.is_file()
+    recorded_argv = json.loads(args_log.read_text(encoding="utf-8"))
+    assert recorded_argv == [
+        "--headless",
+        str(fake_bin),
+        "--debug-file",
+        str(fake_dbg),
+        "--graph",
+        "fanout,cfg",
+        "--symbol",
+        "handle_request",
+        "--symbol",
+        "parse_frame",
+        "--graph-depth",
+        "4",
+        "--graph-max-nodes",
+        "24",
+        "--graph-format",
+        "json",
+        "--output",
+        str(tmp_path / "batch.json"),
+    ]
 
 
 

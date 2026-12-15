@@ -14,6 +14,7 @@ from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG,
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
+    LANGUAGE_BUILD_RECEIPTS,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.engineering_contracts import DETAILED_FINDING_REPORT_HANDOFF_SCHEMA
@@ -148,8 +149,17 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     assert job.strict_gaps is True
     assert job.produces == PRODUCES == (DETAILED_FINDING_REPORTS,)
     assert job.consumes == CONSUMES
-    assert set(job.consumes) == {PUBLICATION_GATE_DECISIONS, CODE_GRAPH_SUMMARY, ALTERNATE_CPG}
-    assert job.upstream_jobs == ("job_final_publication_gate", "job_code_graph_index")
+    assert set(job.consumes) == {
+        PUBLICATION_GATE_DECISIONS,
+        CODE_GRAPH_SUMMARY,
+        ALTERNATE_CPG,
+        LANGUAGE_BUILD_RECEIPTS,
+    }
+    assert job.upstream_jobs == (
+        "job_final_publication_gate",
+        "job_code_graph_index",
+        "job_language_build",
+    )
     assert job.schedule_after == ("job_final_publication_gate",)
     assert job.dispatch == DispatchClass.REVIEW_GRAPH
     assert job.target_access == TargetAccess.ACCEPTED_EVIDENCE
@@ -187,6 +197,7 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     assert {row["job"] for row in by_id[JOB_ID]["consumes"]} == {
         "job_final_publication_gate",
         "job_code_graph_index",
+        "job_language_build",
     }
 
 def test_input_validator_enforces_step_topology_and_enabled_flag() -> None:

@@ -836,6 +836,90 @@ def test_handler_inference_modes_retries_empty_cases_and_snapshot_drift(tmp_path
     inf_fail = failed["outputs"]["inference.native_units"]["projects"]["unit-inf"]
     assert any("failed after bounded retries (ProviderError)" in g for g in inf_fail["gaps"])
 
+    # With tool-exe-viewer executor_factory, peelf_binary_dissection reaches inspection, LLM summary, and SQLite shard.
+    from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
+
+    captured_summaries: list[dict[str, Any]] = []
+
+    class FakePeelfExec(ContainerExecutor):
+        def _docker_bind_source(self, path: Path) -> Path:
+            return path
+
+    def peelf_factory(catalog, root):
+        img_id = "sha256:" + "ef" * 32
+
+        def runner_fn(argv, timeout):
+            if argv[1:3] == ("image", "inspect"):
+                return CommandOutcome(0, img_id.encode("utf-8"), b"")
+            if "run" in argv:
+                mounts = [argv[i + 1] for i, v in enumerate(argv) if v == "--mount"]
+                spec = next(m for m in mounts if "dst=/scratch" in m)
+                scratch = Path(spec.split("src=", 1)[1].split(",dst=")[0])
+                out_name = Path(argv[argv.index("--output") + 1]).name
+                if "--trace-to" in argv:
+                    doc = {"schema": "peelf_trace/1", "architecture": "x86-64", "traces": [], "errors": []}
+                elif "--dissect" in argv:
+                    doc = {
+                        "schema": "peelf_dissection/1",
+                        "architecture": "x86-64",
+                        "functions": [
+                            {
+                                "symbol": "f",
+                                "virtual_address": "0x1000",
+                                "size": 32,
+                                "posture": {"stack_frame_bytes": 48, "has_stack_canary": False, "dangerous_callees": []},
+                                "locals": [{"name": "buf", "type": "char[32]", "byte_size": 32, "location_or_offset": "[rbp-32]", "is_buffer": True, "source": "dwarf"}],
+                                "cfg_summary": {"block_count": 1, "edge_count": 0, "cyclomatic_complexity": 1, "loop_headers": [], "guard_branches": []},
+                            }
+                        ],
+                        "errors": [],
+                    }
+                else:
+                    doc = {
+                        "schema_version": 1,
+                        "binary": {"architecture": "x86-64"},
+                        "imports": [{"name": "strcpy"}],
+                        "symbols": [{"name": "f", "virtual_address": 0x1000, "size": 32, "type": 2, "dynamic": False}],
+                        "clr": {"present": False, "assembly_ref_count": 0, "pinvoke_count": 0, "pinvoke_imports": []},
+                        "rtti": {"present": False, "class_count": 0, "orphan_vtable_count": 0, "total_vtable_slots": 0, "classes": [], "orphan_vtables": []},
+                    }
+                (scratch / out_name).write_text(json.dumps(doc), encoding="utf-8")
+                return CommandOutcome(0, b"", b"")
+            return CommandOutcome(0, b"", b"")
+
+        return FakePeelfExec(catalog, root, runner=runner_fn)
+
+    def dissect_infer(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        captured_summaries.append(dict(request.summary))
+        art = request.summary["artifacts"][0]
+        return ModelResult(
+            {
+                "schema": job_mod.INFERENCE_PROPOSAL_SCHEMA,
+                "observations": [
+                    {"claim": "stack frame lacks canary", "check_id": "elf.pie", "evidence_ids": [art["sha256"]]},
+                ],
+            },
+            input_tokens=12,
+            output_tokens=8,
+            cache_tokens=0,
+        )
+
+    with_peelf = build_job(infer=dissect_infer, executor_factory=peelf_factory).handler(
+        _make_ctx(
+            run_root,
+            target,
+            pins,
+            attempt_id="attempt_peelf_ok",
+            config=_job_config(model_enabled=True, retries=0),
+        )
+    )
+    assert with_peelf["status"] in ("SUCCEEDED", "COMPLETED_WITH_GAPS")
+    insp_rec = with_peelf["outputs"]["inspection.native_units"]["projects"]["unit-inf"]["records"][0]
+    assert insp_rec["peelf_binary_dissection"]["schema"] == "peelf_dissection/1"
+    assert insp_rec["peelf_binary_dissection"]["functions"][0]["stack_frame_bytes"] == 48
+    assert captured_summaries and "peelf_binary_dissection" in captured_summaries[0]
+    assert captured_summaries[0]["artifacts"][0]["peelf_binary_dissection"]["functions"][0]["symbol"] == "f"
+
 
 def test_protected_compile_commands_v1_end_to_end_provenance_and_checks(tmp_path: Path) -> None:
     import sqlite3

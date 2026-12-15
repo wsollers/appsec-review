@@ -30,6 +30,13 @@ from .executive_candidates import (
     render_executive_candidate_markdown,
     render_executive_candidates,
 )
+from .findings_summary import (
+    SUMMARY_FILENAME,
+    build_findings_summary,
+    load_run_findings_context,
+    render_findings_summary_markdown,
+    render_run_findings_summary,
+)
 from .html import render_html
 from .latex import render_latex
 from .loader import Selection, load_document
@@ -58,11 +65,14 @@ __all__ = [
     "PieceReportView",
     "RenderedExecutiveCandidate",
     "ReportDocument",
+    "SUMMARY_FILENAME",
     "Selection",
     "build_detailed_finding_report",
     "build_executive_candidate_document",
+    "build_findings_summary",
     "build_threat_model_report",
     "load_document",
+    "load_run_findings_context",
     "normalize_candidate_id",
     "render_executive_candidate_html",
     "render_executive_candidate_latex",
@@ -71,8 +81,10 @@ __all__ = [
     "render_detailed_latex",
     "render_detailed_markdown",
     "render_executive_candidates",
+    "render_findings_summary_markdown",
     "render_html",
     "render_latex",
+    "render_run_findings_summary",
     "render_threat_model_html",
     "render_threat_model_latex",
     "render_threat_model_markdown",
