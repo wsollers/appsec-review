@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.config.inference_review import JOB_ID
+from appsec_review.graph.contract import MAX_TOOL_DEPTH
 from appsec_review.jobs.completion_contracts import ATTACK_CHAIN_MANIFEST_SCHEMA
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
@@ -216,7 +217,17 @@ def _cell(ctx: ReviewContext, kind: str, inputs: Mapping[str, Any], entities: Se
         tools = tuple(sorted(set(role_tools.get(role.value, ())) & IN_PROCESS_TOOLS))
         population = None
     page_size = min(100, int(getattr(ctx, "max_page_size", 20)))
-    max_depth = min(8, int(getattr(ctx, "max_depth", 4)))
+    graph_settings = getattr(ctx.core, "graph_settings", None)
+    graph_max_call_depth = getattr(graph_settings, "max_call_depth", None)
+    core_limits = getattr(ctx.core, "limits", None)
+    core_max_depth = getattr(core_limits, "max_depth", None)
+    packages_settings = getattr(getattr(ctx, "settings", None), "packages", None)
+    packages_max_depth = getattr(packages_settings, "max_depth", None)
+    depth_bounds = [MAX_TOOL_DEPTH, int(getattr(ctx, "max_depth", MAX_TOOL_DEPTH))]
+    for candidate in (packages_max_depth, graph_max_call_depth, core_max_depth):
+        if type(candidate) is int and candidate >= 1:
+            depth_bounds.append(candidate)
+    max_depth = max(1, min(depth_bounds))
     capability = CellCapability.issue(
         run_id=ctx.run_id,
         manifest_sha256=ctx.core.manifest_sha256,

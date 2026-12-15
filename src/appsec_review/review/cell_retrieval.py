@@ -18,7 +18,14 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from appsec_review.graph.contract import (
-    DEPTH_MODES, GRAPH_INDEX, MODE_SUBJECT_KINDS, QUERY_CODE_GRAPH, SINK_CLASS_MODES, SOURCE_CLASS_MODES, Mode,
+    DEPTH_MODES,
+    GRAPH_INDEX,
+    MAX_TOOL_DEPTH,
+    MODE_SUBJECT_KINDS,
+    QUERY_CODE_GRAPH,
+    SINK_CLASS_MODES,
+    SOURCE_CLASS_MODES,
+    Mode,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.capability import (
@@ -61,6 +68,95 @@ def _is_blind(scanner_blind: bool, capability: CellCapability | None, core: Any 
         or (capability is not None and capability.scanner_blind)
         or getattr(core, "scanner_blind", False)
     )
+
+
+def _unwrap_core(core: Any) -> Any:
+    seen_ids: set[int] = set()
+    cur = core
+    while cur is not None and id(cur) not in seen_ids:
+        seen_ids.add(id(cur))
+        nxt = getattr(cur, "_core", None)
+        if nxt is None:
+            nxt = getattr(cur, "_raw", None)
+        if nxt is None:
+            break
+        cur = nxt
+    return cur
+
+
+def _resolve_capability(core: Any, capability: CellCapability | None) -> CellCapability | None:
+    if capability is not None:
+        return capability
+    direct = getattr(core, "_capability", None)
+    if isinstance(direct, CellCapability):
+        return direct
+    nested = getattr(getattr(core, "_blind", None), "_capability", None)
+    if isinstance(nested, CellCapability):
+        return nested
+    return None
+
+
+def graph_depth_cap(core: Any) -> int:
+    """Return the executable ``query_code_graph`` closure depth bound for ``core`` (``<= MAX_TOOL_DEPTH``)."""
+    raw = _unwrap_core(core)
+    cap = MAX_TOOL_DEPTH
+    graph_settings = getattr(raw, "graph_settings", None)
+    max_call_depth = getattr(graph_settings, "max_call_depth", None)
+    if type(max_call_depth) is int and max_call_depth >= 1:
+        cap = min(cap, max_call_depth)
+    limits = getattr(raw, "limits", None)
+    limits_max_depth = getattr(limits, "max_depth", None)
+    if type(limits_max_depth) is int and limits_max_depth >= 1:
+        cap = min(cap, limits_max_depth)
+    return max(1, cap)
+
+
+def _clamp_graph_depth_value(
+    raw_depth: Any,
+    *,
+    core: Any,
+    capability: CellCapability | None = None,
+) -> tuple[int, str] | None:
+    if type(raw_depth) is not int:
+        return None
+    eff_cap = _resolve_capability(core, capability)
+    max_allowed = eff_cap.max_depth if eff_cap is not None else 8
+    g_cap = graph_depth_cap(core)
+    if 1 <= raw_depth <= max_allowed and raw_depth > g_cap:
+        return g_cap, f"depth {raw_depth} exceeds graph bound {g_cap}; clamped to {g_cap}"
+    return None
+
+
+def _clamp_graph_call_kwargs(
+    core: Any,
+    capability: CellCapability | None,
+    kwargs: Mapping[str, Any],
+) -> tuple[dict[str, Any], str | None, int | None]:
+    call_kwargs = dict(kwargs)
+    mode = _mode(call_kwargs.get("mode"))
+    if mode in DEPTH_MODES and "depth" in call_kwargs:
+        clamped = _clamp_graph_depth_value(call_kwargs.get("depth"), core=core, capability=capability)
+        if clamped is not None:
+            call_kwargs["depth"] = clamped[0]
+            return call_kwargs, clamped[1], clamped[0]
+    return call_kwargs, None, None
+
+
+def _attach_clamped_depth_metadata(
+    response: Any,
+    clamped_depth: int | None,
+    clamped_note: str | None,
+) -> Any:
+    if clamped_depth is None or clamped_note is None or not isinstance(response, Mapping):
+        return response
+    out = dict(response)
+    out["clamped_depth"] = clamped_depth
+    existing_adapted = out.get("adapted")
+    if isinstance(existing_adapted, list):
+        out["adapted"] = [*existing_adapted, clamped_note]
+    else:
+        out["adapted"] = [clamped_note]
+    return out
 
 
 def is_scanner_observation_row(row: Mapping[str, Any]) -> bool:
@@ -308,6 +404,8 @@ def execute_expand(
                 continue
             done.add(key)
             call_tool, call_params = tool, dict(params)
+        if call_tool == QUERY_CODE_GRAPH and type(call_params.get("depth")) is int:
+            call_params["depth"] = min(call_params["depth"], graph_depth_cap(core))
         raw_resp = getattr(core, call_tool)(**call_params)
         resp = sanitize_retrieval_response(call_tool, raw_resp, capability=capability, scanner_blind=blind)
         manifest = resp.get("index_manifest") or manifest
@@ -434,12 +532,39 @@ class ScannerBlindRetrievalCore:
                     call_kwargs["indexes"] = self._default_indexes()
                 elif set(req_indexes) & SCANNER_BLIND_FORBIDDEN_INDEXES:
                     raise PermissionError("observations index is forbidden in scanner-blind cells")
+            clamped_note: str | None = None
+            clamped_depth: int | None = None
+            if name == QUERY_CODE_GRAPH:
+                call_kwargs, clamped_note, clamped_depth = _clamp_graph_call_kwargs(
+                    self._core, self._capability, call_kwargs
+                )
             response = target(*args, **call_kwargs)
             if isinstance(response, Mapping):
-                return sanitize_retrieval_response(name, response, capability=self._capability, scanner_blind=True)
+                sanitized = sanitize_retrieval_response(name, response, capability=self._capability, scanner_blind=True)
+                return _attach_clamped_depth_metadata(sanitized, clamped_depth, clamped_note)
             return response
 
         return _wrapped
+
+
+class _BoundCellRetrievalCore:
+    """Cell-bound ``RetrievalCore`` wrapper clamping ``query_code_graph`` closure depth to the executable graph cap."""
+
+    scanner_blind: bool = False
+
+    def __init__(self, core: Any, *, capability: CellCapability | None = None) -> None:
+        self._core = core
+        self._capability = capability
+
+    def query_code_graph(self, *args: Any, **kwargs: Any) -> Any:
+        call_kwargs, clamped_note, clamped_depth = _clamp_graph_call_kwargs(
+            self._core, self._capability, kwargs
+        )
+        response = self._core.query_code_graph(*args, **call_kwargs)
+        return _attach_clamped_depth_metadata(response, clamped_depth, clamped_note)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._core, name)
 
 
 def bind_cell_core(
@@ -448,12 +573,12 @@ def bind_cell_core(
     capability: CellCapability | None = None,
     scanner_blind: bool = False,
 ) -> Any:
-    """Return a fail-closed :class:`ScannerBlindRetrievalCore` when ``scanner_blind=True``, else ``core``."""
-    if not _is_blind(scanner_blind, capability, core):
-        return core
-    if isinstance(core, ScannerBlindRetrievalCore):
-        return ScannerBlindRetrievalCore(core._core, capability=capability or core._capability)
-    return ScannerBlindRetrievalCore(core, capability=capability)
+    """Return a cell-bound retrieval wrapper (fail-closed :class:`ScannerBlindRetrievalCore` when ``scanner_blind=True``)."""
+    raw_core = core._core if isinstance(core, (ScannerBlindRetrievalCore, _BoundCellRetrievalCore)) else core
+    eff_cap = capability if capability is not None else getattr(core, "_capability", None)
+    if _is_blind(scanner_blind, eff_cap, core):
+        return ScannerBlindRetrievalCore(raw_core, capability=eff_cap)
+    return _BoundCellRetrievalCore(raw_core, capability=eff_cap)
 
 
 def corrected_shape(
@@ -565,6 +690,11 @@ def adapt_graph_request(
     if params.get("depth") is not None and mode not in DEPTH_MODES:
         params.pop("depth")
         notes.append("depth applies only to callers and callees; it was dropped")
+    elif mode in DEPTH_MODES and "depth" in params:
+        clamped = _clamp_graph_depth_value(params.get("depth"), core=core, capability=capability)
+        if clamped is not None:
+            params["depth"] = clamped[0]
+            notes.append(clamped[1])
     for name, modes in (("sink_class", SINK_CLASS_MODES), ("source_class", SOURCE_CLASS_MODES)):
         if params.get(name) is not None and mode not in modes:
             params.pop(name)
@@ -639,6 +769,7 @@ __all__ = [
     "expand_plan",
     "filter_graph_rows",
     "filter_retrieval_rows",
+    "graph_depth_cap",
     "is_scanner_observation_row",
     "related_identities",
     "sanitize_retrieval_response",

@@ -116,8 +116,10 @@ from appsec_review.storage.shared import (
     publish_named,
 )
 
+from appsec_review.graph.contract import MAX_TOOL_DEPTH
+
 from .schemas import SchemaSet
-from .teams import has_binary_or_dissection_evidence
+from .teams import MAX_RESULT_BYTES as _TEAMS_MAX_RESULT_BYTES, has_binary_or_dissection_evidence
 
 if TYPE_CHECKING:
     from appsec_review.jobs.job_poc_generation.candidates import PocCandidate
@@ -881,6 +883,13 @@ VERIFIER_OUTPUT_SCHEMA = "appsec-review/verifier-compact/1"
 BRIDGE_VALIDATOR_VERSION = "independent-club-verifier-bridge/1"
 _TAXONOMY = Path("data") / "reference" / "taxonomy"
 _RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
+MAX_RESULT_BYTES: int = (
+    _TEAMS_MAX_RESULT_BYTES
+    if isinstance(_TEAMS_MAX_RESULT_BYTES, int)
+    and not isinstance(_TEAMS_MAX_RESULT_BYTES, bool)
+    and _TEAMS_MAX_RESULT_BYTES > 0
+    else 65_536
+)
 
 _FORBIDDEN_VIEW_KEYS: frozenset[str] = frozenset({
     "disputed_by_embedded_blue",
@@ -2019,8 +2028,37 @@ def verify_independent_club_propositions(
             return bundle_sha, prompt_text
 
     # Pre-pin all guidance bundles on the main thread before concurrent verifier execution.
+    budgets_cfg = getattr(settings, "budgets", None)
+    effective_page_size = max(
+        1,
+        min(
+            100,
+            max(
+                int(settings.packages.max_page_size),
+                int(getattr(budgets_cfg, "page_size", 0) or 0),
+            ),
+        ),
+    )
+    configured_result_bytes = getattr(budgets_cfg, "max_result_bytes", None)
+    effective_max_result_bytes = (
+        int(configured_result_bytes)
+        if isinstance(configured_result_bytes, int)
+        and not isinstance(configured_result_bytes, bool)
+        and configured_result_bytes > 0
+        else MAX_RESULT_BYTES
+    )
+    graph_settings = getattr(blind_raw_core, "graph_settings", None)
+    graph_max_call_depth = getattr(graph_settings, "max_call_depth", None)
+    core_limits = getattr(blind_raw_core, "limits", _RETRIEVAL_LIMITS)
+    core_max_depth = getattr(core_limits, "max_depth", _RETRIEVAL_LIMITS.max_depth)
+    depth_candidates = [MAX_TOOL_DEPTH, int(settings.packages.max_depth), _RETRIEVAL_LIMITS.max_depth]
+    for depth_candidate in (graph_max_call_depth, core_max_depth):
+        if type(depth_candidate) is int and depth_candidate >= 1:
+            depth_candidates.append(depth_candidate)
+    effective_max_depth = max(1, min(depth_candidates))
+
     default_granted_tools = tuple(sorted(name for name in verifier_tools if name != EXPAND_TOOL))
-    default_page_size = int(min(100, settings.packages.max_page_size))
+    default_page_size = effective_page_size
     for prop in propositions:
         pre_area_entry = area_by_id.get(prop.area_id, {})
         pre_area_paths = tuple(str(p) for p in pre_area_entry.get("source_paths", ()))
@@ -2167,9 +2205,9 @@ def verify_independent_club_propositions(
             graph_scopes=effective_graph_scopes,
             max_queries=verifier_profile.max_queries,
             max_turns=verifier_profile.max_turns,
-            page_size=min(100, settings.packages.max_page_size),
-            max_depth=min(8, settings.packages.max_depth),
-            max_result_bytes=None,
+            page_size=effective_page_size,
+            max_depth=effective_max_depth,
+            max_result_bytes=effective_max_result_bytes,
             read_view_sha256=expected_read_view,
             scanner_blind=True,
         )
