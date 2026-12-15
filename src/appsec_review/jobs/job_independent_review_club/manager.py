@@ -121,6 +121,7 @@ TASK_BLUE_CHALLENGE = "embedded_blue_challenge"
 
 _MIN_MARKER_CHARS = 16
 _CLOSED_SECURITY_PREDICATES: frozenset[str] = frozenset(item.value for item in SecurityPredicate)
+_GEMINI_HIGH_REASONING_LEVELS: frozenset[str] = frozenset({"high", "xhigh", "max"})
 
 _REVIEWER_PERSONA_PAIRS: tuple[tuple[str, str], ...] = (
     ("network_api_surface", "memory_safety_native"),
@@ -1631,6 +1632,7 @@ class ClubManager:
         timeline: TimelineRecorder | None = None,
         unit_id: str = "club.run_teams",
         clock_ns: Callable[[], int] = time.monotonic_ns,
+        retry_backoff_seconds: tuple[int, ...] = (2, 5),
     ) -> None:
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
@@ -1649,6 +1651,7 @@ class ClubManager:
         self._infer = infer
         self._unit_id = unit_id
         self._clock_ns = clock_ns
+        self._retry_backoff_seconds = tuple(retry_backoff_seconds)
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -1874,7 +1877,10 @@ class ClubManager:
         role: Role,
         task: str,
         model_role_override: Role | None = None,
+        model_profile_override: str | None = None,
     ) -> IndependentClubModelSettings:
+        if model_profile_override is not None:
+            return self._settings.models[model_profile_override]
         if model_role_override is not None:
             return self._settings.model_for_role(model_role_override)
         lead_cfg = self._settings.model_for_role(role)
@@ -1906,11 +1912,17 @@ class ClubManager:
         package_sha256: str | None = None,
         max_turns_override: int | None = None,
         max_queries_override: int | None = None,
+        tools_override: Sequence[str] | None = None,
     ) -> CellCapability:
         rem_queries = self._budget.remaining_query_budget()
         q_cap = model_cfg.max_queries if max_queries_override is None else min(model_cfg.max_queries, max_queries_override)
         t_cap = model_cfg.max_turns if max_turns_override is None else min(model_cfg.max_turns, max_turns_override)
         eff_queries = min(q_cap, rem_queries)
+        allowed_tools: Sequence[str] = (
+            tuple(tools_override)
+            if tools_override is not None
+            else self._role_tools[role]
+        )
         return issue_area_capability(
             self._scope,
             area,
@@ -1923,7 +1935,7 @@ class ClubManager:
             max_result_bytes=self._settings.budgets.max_result_bytes,
             extra_entities=extra_entities,
             extra_graph_scopes=extra_graph_scopes,
-            role_allowed_tools=self._role_tools[role],
+            role_allowed_tools=allowed_tools,
             package_id=package_id,
             package_sha256=package_sha256,
         )
@@ -1950,7 +1962,9 @@ class ClubManager:
         auto_finalize_lifecycle: AssignmentLifecycle | None = None,
         max_turns_override: int | None = None,
         max_queries_override: int | None = None,
+        tools_override: Sequence[str] | None = None,
         model_role_override: Role | None = None,
+        model_profile_override: str | None = None,
     ) -> _AssignmentOutcome:
         with self._inflight_semaphore:
             lease = self._store.begin_assignment(
@@ -2003,6 +2017,7 @@ class ClubManager:
                 role=role,
                 task=task,
                 model_role_override=model_role_override,
+                model_profile_override=model_profile_override,
             )
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
@@ -2016,6 +2031,15 @@ class ClubManager:
                 if bin_entity_ids
                 else extra_entities
             )
+            eff_max_turns_override = (
+                1 if task == TASK_RECONCILE and max_turns_override is None else max_turns_override
+            )
+            eff_max_queries_override = (
+                0 if task == TASK_RECONCILE and max_queries_override is None else max_queries_override
+            )
+            eff_tools_override: Sequence[str] | None = (
+                () if task == TASK_RECONCILE and tools_override is None else tools_override
+            )
             capability = self._issue_capability(
                 area,
                 role=role,
@@ -2024,8 +2048,9 @@ class ClubManager:
                 extra_entities=eff_extra_entities,
                 package_id=package_id,
                 package_sha256=package_sha256,
-                max_turns_override=max_turns_override,
-                max_queries_override=max_queries_override,
+                max_turns_override=eff_max_turns_override,
+                max_queries_override=eff_max_queries_override,
+                tools_override=eff_tools_override,
             )
             limits_view = {
                 "timeout_seconds": eff_timeout,
@@ -2090,7 +2115,7 @@ class ClubManager:
                     self._repository_root,
                     select_club_specialist_persona(area, 0) if persona == "generalist" else persona,
                 )
-                if phase_name in {"inside_out_reading", "reconcile_readings", "reconcile_post_blue"}
+                if task == TASK_RECONCILE or phase_name == "inside_out_reading"
                 else []
             )
             label_by_eid = {str(ent["entity_id"]): str(ent["label"]) for ent in labelled_entities if "entity_id" in ent}
@@ -2132,7 +2157,13 @@ class ClubManager:
                 guidance_text=prompt_text,
                 provider=model_cfg.provider,
                 model=model_cfg.model,
-                reasoning=model_cfg.reasoning,
+                reasoning=(
+                    "medium"
+                    if task == TASK_RECONCILE
+                    and str(model_cfg.model).startswith("gemini-")
+                    and model_cfg.reasoning in _GEMINI_HIGH_REASONING_LEVELS
+                    else model_cfg.reasoning
+                ),
                 max_input_tokens=model_cfg.max_input_tokens,
                 max_output_tokens=model_cfg.max_output_tokens,
                 timeout_seconds=eff_timeout,
@@ -2297,7 +2328,7 @@ class ClubManager:
                     retry_on_timeout=True,
                     retry_on_provider_error=True,
                     retry_on_invalid_output=True,
-                    backoff_seconds=(2, 5),
+                    backoff_seconds=self._retry_backoff_seconds,
                     launch_allowed=lambda: (
                         not self._store.is_expired() and self._store.effective_worker_timeout() > 0
                     ),
@@ -2995,6 +3026,92 @@ class ClubManager:
             )
         return emitted
 
+    def _can_rescue_reconcile_with_astra(self, primary_cfg: IndependentClubModelSettings) -> bool:
+        if "astra" not in self._settings.models:
+            return False
+        primary_profile = self._settings.role_models.get(Role.CLUB_TEAM_LEAD, "default")
+        if primary_profile == "astra":
+            return False
+        astra_cfg = self._settings.models["astra"]
+        if (astra_cfg.provider, astra_cfg.model) == (primary_cfg.provider, primary_cfg.model):
+            return False
+        return (
+            not self._store.is_expired()
+            and self._store.effective_worker_timeout() > 0
+            and self._budget.can_reserve_turn()[0]
+        )
+
+    def _execute_reconcile_with_rescue(
+        self,
+        *,
+        team: TeamRegistration,
+        area: ComponentBoardItem,
+        logical_key: str,
+        phase_name: str,
+        round_num: int,
+        task_input: Mapping[str, Any],
+        extra_entities: Sequence[str],
+        lead_outcomes: list[_AssignmentOutcome],
+        auto_finalize_lifecycle: AssignmentLifecycle | None = None,
+    ) -> _AssignmentOutcome:
+        primary_cfg = self._model_for_assignment(role=Role.CLUB_TEAM_LEAD, task=TASK_RECONCILE)
+        primary_outcome = self._execute_assignment(
+            token=team.lead,
+            team_id=team.team_id,
+            role=Role.CLUB_TEAM_LEAD,
+            persona="generalist",
+            area=area,
+            logical_key=logical_key,
+            phase_name=phase_name,
+            task=TASK_RECONCILE,
+            round_num=round_num,
+            task_input=task_input,
+            output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+            expander=_make_reconciliation_expander(self._schemas),
+            extra_entities=extra_entities,
+            auto_finalize_lifecycle=auto_finalize_lifecycle,
+            max_turns_override=1,
+            max_queries_override=0,
+            tools_override=(),
+        )
+        lead_outcomes.append(primary_outcome)
+        if primary_outcome.succeeded and primary_outcome.payload is not None:
+            return primary_outcome
+        if not self._can_rescue_reconcile_with_astra(primary_cfg):
+            return primary_outcome
+
+        rescue_pkg_id = f"rescue:{area.area_id}:r{round_num}"[:256]
+        rescue_pkg_sha = canonical_digest({
+            "area": area.to_dict(),
+            "rescue_profile": "astra",
+            "round": round_num,
+            "phase": phase_name,
+        })
+        rescue_outcome = self._execute_assignment(
+            token=team.lead,
+            team_id=team.team_id,
+            role=Role.CLUB_TEAM_LEAD,
+            persona="generalist",
+            area=area,
+            logical_key=f"{logical_key}|rescue:astra",
+            phase_name=f"{phase_name}_rescue",
+            task=TASK_RECONCILE,
+            round_num=round_num,
+            task_input=task_input,
+            output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
+            expander=_make_reconciliation_expander(self._schemas),
+            extra_entities=extra_entities,
+            package_id=rescue_pkg_id,
+            package_sha256=rescue_pkg_sha,
+            auto_finalize_lifecycle=auto_finalize_lifecycle,
+            max_turns_override=1,
+            max_queries_override=0,
+            tools_override=(),
+            model_profile_override="astra",
+        )
+        lead_outcomes.append(rescue_outcome)
+        return rescue_outcome
+
     def _process_claimed_area(
         self,
         team: TeamRegistration,
@@ -3188,17 +3305,14 @@ class ClubManager:
                     learned_from_message_id=str(msg["message_id"]),
                 )
 
-        # 2. Lead initial reconciliation (round 0).
+        # 2. Lead initial reconciliation (round 0) with cross-model 'astra' rescue fallback.
+        lead_rec_outcomes: list[_AssignmentOutcome] = []
         rec_extra_entities = tuple(sorted({*reader_citations, *inbox_citations}))
-        rec_outcome = self._execute_assignment(
-            token=team.lead,
-            team_id=team.team_id,
-            role=Role.CLUB_TEAM_LEAD,
-            persona="generalist",
+        rec_outcome = self._execute_reconcile_with_rescue(
+            team=team,
             area=area,
             logical_key=f"reconcile|{team.team_id}|{area.area_id}|r0",
             phase_name="reconcile_readings",
-            task=TASK_RECONCILE,
             round_num=0,
             task_input={
                 "area": area.to_dict(),
@@ -3208,11 +3322,8 @@ class ClubManager:
                 "followup_depth": 0,
                 "followup_results": [],
             },
-            output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-            expander=_make_reconciliation_expander(self._schemas),
             extra_entities=rec_extra_entities,
-            max_turns_override=3,
-            max_queries_override=8,
+            lead_outcomes=lead_rec_outcomes,
         )
         if not rec_outcome.succeeded or rec_outcome.payload is None or rec_outcome.returned_before_cutoff:
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
@@ -3285,15 +3396,11 @@ class ClubManager:
                     payload=current_rec,
                 )
             d1_entities = tuple(sorted({*rec_extra_entities, *followup_citations}))
-            d1_outcome = self._execute_assignment(
-                token=team.lead,
-                team_id=team.team_id,
-                role=Role.CLUB_TEAM_LEAD,
-                persona="generalist",
+            d1_outcome = self._execute_reconcile_with_rescue(
+                team=team,
                 area=area,
                 logical_key=f"reconcile|{team.team_id}|{area.area_id}|r1",
                 phase_name="reconcile_readings_depth1",
-                task=TASK_RECONCILE,
                 round_num=1,
                 task_input={
                     "area": area.to_dict(),
@@ -3312,11 +3419,8 @@ class ClubManager:
                         for _pos, frec, frows in dispatched_fups
                     ],
                 },
-                output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-                expander=_make_reconciliation_expander(self._schemas),
                 extra_entities=d1_entities,
-                max_turns_override=1,
-                max_queries_override=0,
+                lead_outcomes=lead_rec_outcomes,
             )
             if d1_outcome.succeeded and d1_outcome.payload is not None and not d1_outcome.returned_before_cutoff:
                 current_rec = dict(d1_outcome.payload)
@@ -3532,15 +3636,11 @@ class ClubManager:
                 if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
             }))
             pb_entities = tuple(sorted({*rec_extra_entities, *prop_cites, *blue_cites_all}))
-            post_blue_outcome = self._execute_assignment(
-                token=team.lead,
-                team_id=team.team_id,
-                role=Role.CLUB_TEAM_LEAD,
-                persona="generalist",
+            post_blue_outcome = self._execute_reconcile_with_rescue(
+                team=team,
                 area=area,
                 logical_key=f"reconcile_post_blue|{team.team_id}|{area.area_id}",
                 phase_name="reconcile_post_blue",
-                task=TASK_RECONCILE,
                 round_num=2,
                 task_input={
                     "area": area.to_dict(),
@@ -3558,12 +3658,9 @@ class ClubManager:
                         for pidx, ch in sorted(blue_by_idx.items())
                     ],
                 },
-                output_schema=LEAD_RECONCILIATION_OUTPUT_SCHEMA,
-                expander=_make_reconciliation_expander(self._schemas),
                 extra_entities=pb_entities,
+                lead_outcomes=lead_rec_outcomes,
                 auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
-                max_turns_override=1,
-                max_queries_override=0,
             )
             if (
                 post_blue_outcome.succeeded
@@ -3592,27 +3689,32 @@ class ClubManager:
 
         # 5. Normalize and record NeutralVerifierProposition records (Blue never vetoes!).
         if rec_outcome_kind == "propositions_emitted" and props_list:
-            origin_actors = [
-                act
-                for act in (
-                    selection_outcome.actor_record if selection_outcome is not None else None,
-                    out_res.actor_record,
-                    in_res.actor_record,
-                    final_rec_outcome.actor_record,
-                    blue_outcome.actor_record if blue_outcome is not None else None,
-                )
-                if act is not None
-            ]
+            origin_actors: list[ActorRecord] = []
+            seen_actor_ids: set[str] = set()
+            for act in (
+                selection_outcome.actor_record if selection_outcome is not None else None,
+                out_res.actor_record,
+                in_res.actor_record,
+                *(o.actor_record for o in lead_rec_outcomes),
+                final_rec_outcome.actor_record,
+                blue_outcome.actor_record if blue_outcome is not None else None,
+            ):
+                if act is not None and act.actor_id not in seen_actor_ids:
+                    seen_actor_ids.add(act.actor_id)
+                    origin_actors.append(act)
             extra_id_markers = [
                 m
                 for m in (
                     selection_outcome.cell_id if selection_outcome is not None else None,
                     out_res.cell_id,
                     in_res.cell_id,
+                    *(o.cell_id for o in lead_rec_outcomes),
                     final_rec_outcome.cell_id,
                     blue_outcome.cell_id if blue_outcome is not None else None,
+                    selection_outcome.lease.assignment_id if selection_outcome is not None else None,
                     out_res.lease.assignment_id,
                     in_res.lease.assignment_id,
+                    *(o.lease.assignment_id for o in lead_rec_outcomes),
                     final_rec_outcome.lease.assignment_id,
                     blue_outcome.lease.assignment_id if blue_outcome is not None else None,
                 )
