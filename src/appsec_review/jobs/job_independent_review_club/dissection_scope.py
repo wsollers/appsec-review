@@ -33,6 +33,7 @@ from appsec_review.review.capability import (
     SCANNER_BLIND_FORBIDDEN_TOOLS,
     TOOL_OBSERVATION_PREFIX,
     CellCapability,
+    tool_has_granted_index,
 )
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.independent_club import (
@@ -227,7 +228,11 @@ _FORBIDDEN_BOARD_TOOLS = frozenset({
     "query_owasp_workbench",
 })
 
-if not set(DISSECTION_TOOLS) <= IN_PROCESS_TOOLS or set(DISSECTION_TOOLS) & _FORBIDDEN_BOARD_TOOLS:
+if (
+    not set(DISSECTION_TOOLS) <= IN_PROCESS_TOOLS
+    or set(DISSECTION_TOOLS) & _FORBIDDEN_BOARD_TOOLS
+    or any(not tool_has_granted_index(tool, DISSECTION_INDEXES, scanner_blind=True) for tool in DISSECTION_TOOLS)
+):
     raise RuntimeError("DISSECTION_TOOLS violates in-process or SAST-blind tool invariants")
 if not set(DISSECTION_INDEXES) <= set(INDEX_NAMES) or "observations" in DISSECTION_INDEXES:
     raise RuntimeError("DISSECTION_INDEXES violates index catalog or SAST-blind invariants")
@@ -2004,27 +2009,55 @@ def issue_area_capability(
     extra_entities: Sequence[str] = (),
     extra_graph_scopes: Sequence[str] = (),
     role_allowed_tools: Iterable[str] | None = None,
+    admitted_indexes: Iterable[str] | None = None,
     package_id: str | None = None,
     package_sha256: str | None = None,
 ) -> CellCapability:
     """Issue a SAST-blind ``CellCapability`` pinned to ``scope.read_view_sha256`` for one board area."""
-    if role_allowed_tools is not None:
-        tools = tuple(sorted(
-            (set(role_allowed_tools) & set(DISSECTION_TOOLS)) - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
-        ))
+    if admitted_indexes is not None:
+        admitted_set = set(admitted_indexes)
+        granted_indexes = tuple(
+            idx
+            for idx in DISSECTION_INDEXES
+            if idx in admitted_set and idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+        )
     else:
-        tools = DISSECTION_TOOLS
+        selected_indexes = {idx for _job, idx in scope.index_selection.producer_indexes}
+        granted_indexes = (
+            tuple(
+                idx
+                for idx in DISSECTION_INDEXES
+                if idx in selected_indexes and idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+            )
+            if selected_indexes
+            else tuple(idx for idx in DISSECTION_INDEXES if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES)
+        )
+
+    candidate_tools = (
+        (set(role_allowed_tools) & set(DISSECTION_TOOLS)) - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
+        if role_allowed_tools is not None
+        else set(DISSECTION_TOOLS) - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
+    )
+    tools = tuple(sorted(
+        tool
+        for tool in candidate_tools
+        if tool_has_granted_index(tool, granted_indexes, scanner_blind=True)
+    ))
 
     entities = tuple(sorted({
         eid
         for eid in (*area.entity_ids, *extra_entities)
         if _safe_logical_id(eid) is not None
     }))
-    graph_scopes = tuple(sorted({
-        gs
-        for gs in (*area.graph_scopes, *extra_graph_scopes)
-        if isinstance(gs, str) and _SCOPE_ID_RE.fullmatch(gs) and not gs.startswith(TOOL_OBSERVATION_PREFIX)
-    }))
+    graph_scopes = (
+        tuple(sorted({
+            gs
+            for gs in (*area.graph_scopes, *extra_graph_scopes)
+            if isinstance(gs, str) and _SCOPE_ID_RE.fullmatch(gs) and not gs.startswith(TOOL_OBSERVATION_PREFIX)
+        }))
+        if "graph" in granted_indexes
+        else ()
+    )
 
     resolved_package_id = package_id if package_id is not None else area.area_id
     resolved_package_sha = package_sha256 if package_sha256 is not None else canonical_digest(area.to_dict())
@@ -2037,7 +2070,7 @@ def issue_area_capability(
         role=Role(role),
         round=round_num,
         tools=tools,
-        indexes=DISSECTION_INDEXES,
+        indexes=granted_indexes,
         entities=entities,
         entity_prefixes=DISSECTION_ENTITY_PREFIXES,
         graph_scopes=graph_scopes,
