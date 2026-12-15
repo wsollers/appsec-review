@@ -1,6 +1,8 @@
 """A real bounded writer creates immutable exact patches and separate safe regression specifications."""
 from __future__ import annotations
 
+from concurrent.futures import FIRST_EXCEPTION, wait
+from contextlib import nullcontext
 from pathlib import Path
 import time
 from typing import Any, Callable, Mapping
@@ -35,6 +37,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .contracts import STATUSES, PlanAnswer, verify_patch_scope, verify_plan
 from .inputs import (
     CoreFactory, SourceReader, binding, confirmed_findings, evidence_relations, load_review,
@@ -84,9 +87,6 @@ def _validate(context: Any, _result: Any) -> None:
     RemediationPlanningSettings.from_mapping(context.config.settings)
 
 
-from contextlib import nullcontext
-
-
 def _remediation_validation_scope(root: Path):
     from appsec_review.storage.validation import validation_scope
     resolved = Path(root).resolve()
@@ -94,7 +94,12 @@ def _remediation_validation_scope(root: Path):
 
 
 def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], AcceptedBuilds] | None = None,
-              core_factory: CoreFactory | None = None, repository_root: Path | None = None) -> Job:
+              core_factory: CoreFactory | None = None, repository_root: Path | None = None,
+              max_workers: int = 4) -> Job:
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int):
+        raise ValueError("max_workers must be an integer")
+    configured_max_workers = max(1, max_workers)
+
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root)
 
@@ -121,107 +126,167 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         configured, root = settings(unit), unit.job.run_root
         document = loaded(unit)
         review = document["review"]
+        candidates = list(document["candidates"])
         builds = (builds_factory or optional_builds)(root)
         proposals_dir = unit.job.output_dir(REMEDIATION_PROPOSALS)
+        from appsec_review.inference import infer as default_infer
+
+        relations_by_index: dict[int, list[dict[str, Any]]] = {}
+        eligible_indices: list[int] = []
+        for index, finding in enumerate(candidates):
+            if index < configured.bounds.max_candidates:
+                relations = evidence_relations(root, review, finding)
+                relations_by_index[index] = relations
+                if relations:
+                    eligible_indices.append(index)
+
+        eligible_count = len(eligible_indices)
         core = None
         text, guidance_sha = "", ""
-        rows = []
-        from appsec_review.inference import infer as default_infer
-        for index, finding in enumerate(document["candidates"]):
+        schemas: SchemaSet | None = None
+        if eligible_count > 0:
+            core = (core_factory or retrieval_core)(root, review)
+            text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
+                                          job_id=unit.job.config.job_id)
+            schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
+
+        def _propose_eligible(
+            index: int,
+            finding: Mapping[str, Any],
+            relations: list[dict[str, Any]],
+        ) -> tuple[dict[str, Any], dict[str, Any], int, int]:
+            assert schemas is not None
             started = time.monotonic()
             identity = binding(finding)
             gap_ids: list[str] = []
             unavailable_gap = None
             row: dict[str, Any] = {"finding": identity, "status": "insufficient_evidence", "plan": None,
                                    "reason": "", "gap_ids": gap_ids}
-            if index >= configured.bounds.max_candidates:
-                row.update(status="capped", reason="candidate_bound_reached")
-            else:
-                relations = evidence_relations(root, review, finding)
-                if not relations:
-                    row["reason"] = "confirmed_finding_has_no_resolving_evidence"
-                else:
-                    if core is None:
-                        core = (core_factory or retrieval_core)(root, review)
-                    reader = SourceReader(builds, core, relations, configured.bounds)
-                    reader.resolve()
-                    gap_ids.extend(reader.gaps)
-                    source_context = {"finding": identity, "adjudication_id": finding["adjudication_id"],
-                                      "relations": relations, "files": list(reader.files.values()),
-                                      "gaps": reader.gaps}
-                    context_ref = write_json(unit, f"{index}/source-context.json", source_context, root=proposals_dir)
-                    if not text:
-                        text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
-                                                      job_id=unit.job.config.job_id)
-                    task = writer_task(finding, relations, reader)
-                    from .contracts import canonicalize_writer_answer_patch
-                    if len(relations) > len(task["accepted_evidence"]) and "evidence_relation_bound_reached" not in gap_ids:
-                        gap_ids.append("evidence_relation_bound_reached")
-                    evidence_ids = {item["relation_id"] for item in task["accepted_evidence"]}
-                    def _parse_writer_answer(value: Any) -> PlanAnswer:
-                        from dataclasses import replace as _replace
-                        from .contracts import LIST_FIELDS, texts as _texts
-                        value = canonicalize_writer_answer_patch(value, reader.files, None)
-                        if (isinstance(value, Mapping) and isinstance(value.get("evidence_ids"), list)
-                                and len(value["evidence_ids"]) > configured.bounds.max_id_items):
-                            raise ValueError("evidence_ids requires a bounded nonempty list")
-                        widened = _replace(configured.bounds,
-                                           max_list_items=max(configured.bounds.max_list_items,
-                                                              configured.bounds.max_id_items))
-                        parsed_ans = PlanAnswer.from_mapping(value, widened, evidence_ids=evidence_ids)
-                        for list_key in LIST_FIELDS:
-                            _texts(parsed_ans.document[list_key], configured.bounds, list_key)
-                        for reg_key in ("fixtures", "assertions", "positive_cases", "negative_cases"):
-                            _texts(parsed_ans.document["regression_spec"][reg_key], configured.bounds,
-                                   f"regression_spec.{reg_key}", nonempty=True)
-                        return parsed_ans
+            reader = SourceReader(builds, core, relations, configured.bounds)
+            reader.resolve()
+            gap_ids.extend(reader.gaps)
+            source_context = {"finding": identity, "adjudication_id": finding["adjudication_id"],
+                              "relations": relations, "files": list(reader.files.values()),
+                              "gaps": reader.gaps}
+            context_ref = write_json(unit, f"{index}/source-context.json", source_context, root=proposals_dir)
+            task = writer_task(finding, relations, reader)
+            from .contracts import canonicalize_writer_answer_patch
+            if len(relations) > len(task["accepted_evidence"]) and "evidence_relation_bound_reached" not in gap_ids:
+                gap_ids.append("evidence_relation_bound_reached")
+            evidence_ids = {item["relation_id"] for item in task["accepted_evidence"]}
 
-                    answer, receipt = run_model(
-                        infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
-                        cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
-                        guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
-                        bounds=configured.bounds, unit=unit,
-                        validate=lambda value: _parse_writer_answer(value).document)
-                    receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt, root=proposals_dir)
-                    emit_model_event(unit.job.events, receipt)
-                    if answer is None:
-                        row["reason"] = receipt["reason"]
-                        unavailable_gap = receipt.get("gap_id")
-                        if (gap := deadline_gap_id("remediation_planning", finding["claim_id"], receipt)):
-                            gap_ids.append(gap)
-                    else:
-                        parsed = _parse_writer_answer(answer)
-                        patch_ref = None
-                        try:
-                            if parsed.patch is not None:
-                                verify_patch_scope(parsed.patch, reader.files, builds, configured.bounds)
-                                patch_ref = write_json(unit, f"{index}/patch.json", parsed.patch.document, root=proposals_dir)
-                        except PatchError as exc:
-                            row["reason"] = f"invalid_patch:{str(exc)[:180]}"
-                        else:
-                            plan = {"schema": REMEDIATION_PLAN_SCHEMA, "run_id": review["run_id"],
-                                    "upstream": {"review_handoff": review["inputs"]["review_handoff"],
-                                                 "poc_handoff": None},
-                                    "finding": identity, "adjudication_id": finding["adjudication_id"],
-                                    **{key: value for key, value in answer.items() if key != "patch"},
-                                    "patch": patch_ref, "assurance": nonexecution_assurance(),
-                                    "provenance": {"settings_sha256": configured.settings_sha256(),
-                                                   "source_context": context_ref, "writer_receipt": receipt_ref,
-                                                   "guidance_bundle_sha256": guidance_sha},
-                                    "gaps": list(reader.gaps)}
-                            reference = write_json(unit, f"{index}/plan.json", plan, root=proposals_dir)
-                            verify_plan(root, reference, review_handoff=review["inputs"]["review_handoff"],
-                                        finding=identity, schemas=SchemaSet(repo(unit) / SCHEMA_ROOT))
-                            row.update(status=answer["status"], reason=answer["reason"], plan=reference)
+            def _parse_writer_answer(value: Any) -> PlanAnswer:
+                from dataclasses import replace as _replace
+                from .contracts import LIST_FIELDS, texts as _texts
+                value = canonicalize_writer_answer_patch(value, reader.files, None)
+                if (isinstance(value, Mapping) and isinstance(value.get("evidence_ids"), list)
+                        and len(value["evidence_ids"]) > configured.bounds.max_id_items):
+                    raise ValueError("evidence_ids requires a bounded nonempty list")
+                widened = _replace(configured.bounds,
+                                   max_list_items=max(configured.bounds.max_list_items,
+                                                      configured.bounds.max_id_items))
+                parsed_ans = PlanAnswer.from_mapping(value, widened, evidence_ids=evidence_ids)
+                for list_key in LIST_FIELDS:
+                    _texts(parsed_ans.document[list_key], configured.bounds, list_key)
+                for reg_key in ("fixtures", "assertions", "positive_cases", "negative_cases"):
+                    _texts(parsed_ans.document["regression_spec"][reg_key], configured.bounds,
+                           f"regression_spec.{reg_key}", nonempty=True)
+                return parsed_ans
+
+            answer, receipt = run_model(
+                infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
+                cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
+                guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
+                bounds=configured.bounds, unit=unit,
+                validate=lambda value: _parse_writer_answer(value).document)
+            receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt, root=proposals_dir)
+            if answer is None:
+                row["reason"] = receipt["reason"]
+                unavailable_gap = receipt.get("gap_id")
+                if (gap := deadline_gap_id("remediation_planning", finding["claim_id"], receipt)):
+                    gap_ids.append(gap)
+            else:
+                parsed = _parse_writer_answer(answer)
+                patch_ref = None
+                try:
+                    if parsed.patch is not None:
+                        verify_patch_scope(parsed.patch, reader.files, builds, configured.bounds)
+                        patch_ref = write_json(unit, f"{index}/patch.json", parsed.patch.document, root=proposals_dir)
+                except PatchError as exc:
+                    row["reason"] = f"invalid_patch:{str(exc)[:180]}"
+                else:
+                    plan = {"schema": REMEDIATION_PLAN_SCHEMA, "run_id": review["run_id"],
+                            "upstream": {"review_handoff": review["inputs"]["review_handoff"],
+                                         "poc_handoff": None},
+                            "finding": identity, "adjudication_id": finding["adjudication_id"],
+                            **{key: value for key, value in answer.items() if key != "patch"},
+                            "patch": patch_ref, "assurance": nonexecution_assurance(),
+                            "provenance": {"settings_sha256": configured.settings_sha256(),
+                                           "source_context": context_ref, "writer_receipt": receipt_ref,
+                                           "guidance_bundle_sha256": guidance_sha},
+                            "gaps": list(reader.gaps)}
+                    reference = write_json(unit, f"{index}/plan.json", plan, root=proposals_dir)
+                    verify_plan(root, reference, review_handoff=review["inputs"]["review_handoff"],
+                                finding=identity, schemas=schemas)
+                    row.update(status=answer["status"], reason=answer["reason"], plan=reference)
             if row["status"] != "proposal_generated":
                 gap_ids.append(unavailable_gap or f"remediation_planning:{finding['claim_id']}:{row['status']}")
-            rows.append(row)
             cand_dir = proposals_dir / str(index)
+            output_bytes = (sum(path.stat().st_size for path in cand_dir.rglob("*") if path.is_file())
+                            if cand_dir.is_dir() else 0)
+            duration_ms = max(0, int((time.monotonic() - started) * 1000))
+            return row, receipt, duration_ms, output_bytes
+
+        worker_count = max(1, min(eligible_count, configured_max_workers))
+        eligible_outcomes: dict[int, tuple[dict[str, Any], dict[str, Any], int, int]] = {}
+        if eligible_count <= 1 or worker_count == 1:
+            for index in eligible_indices:
+                eligible_outcomes[index] = _propose_eligible(index, candidates[index], relations_by_index[index])
+        else:
+            with PublicationThreadPoolExecutor(
+                max_workers=worker_count,
+                thread_name_prefix="remediation-plan",
+            ) as pool:
+                futures = {
+                    index: pool.submit(_propose_eligible, index, candidates[index], relations_by_index[index])
+                    for index in eligible_indices
+                }
+                pending = set(futures.values())
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                    if any(fut.exception() is not None for fut in done):
+                        for fut in pending:
+                            fut.cancel()
+                        break
+                for index in eligible_indices:
+                    fut = futures[index]
+                    if not fut.cancelled() and fut.exception() is not None:
+                        fut.result()
+                for index in eligible_indices:
+                    eligible_outcomes[index] = futures[index].result()
+
+        rows = []
+        for index, finding in enumerate(candidates):
+            if index in eligible_outcomes:
+                row, receipt, duration_ms, output_bytes = eligible_outcomes[index]
+                emit_model_event(unit.job.events, receipt)
+            else:
+                started = time.monotonic()
+                identity = binding(finding)
+                gap_ids: list[str] = []
+                row = {"finding": identity, "status": "insufficient_evidence", "plan": None,
+                       "reason": "", "gap_ids": gap_ids}
+                if index >= configured.bounds.max_candidates:
+                    row.update(status="capped", reason="candidate_bound_reached")
+                else:
+                    row["reason"] = "confirmed_finding_has_no_resolving_evidence"
+                gap_ids.append(f"remediation_planning:{finding['claim_id']}:{row['status']}")
+                duration_ms = max(0, int((time.monotonic() - started) * 1000))
+                output_bytes = 0
+            rows.append(row)
             unit.job.events.write("REMEDIATION_PLANNING_CANDIDATE_COMPLETED", claim_id=finding["claim_id"],
-                                  outcome=row["status"], gap_count=len(gap_ids),
-                                  duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                                  output_bytes=sum(path.stat().st_size for path in cand_dir.rglob("*")
-                                                   if path.is_file()) if cand_dir.is_dir() else 0)
+                                  outcome=row["status"], gap_count=len(row["gap_ids"]),
+                                  duration_ms=duration_ms, output_bytes=output_bytes)
         return {"artifact": write_json(unit, "outcomes.json", {"items": rows}, root=proposals_dir), "gaps": [],
                 "terminal_status": "SUCCEEDED"}
 

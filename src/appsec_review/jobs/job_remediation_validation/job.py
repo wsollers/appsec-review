@@ -1,7 +1,9 @@
 """Exact scratch application, independent semantic assessment, and selected pinned build comparison."""
 from __future__ import annotations
 
+from concurrent.futures import FIRST_EXCEPTION, wait
 from pathlib import Path, PurePosixPath
+import threading
 import time
 from typing import Any, Callable, Mapping
 
@@ -47,6 +49,7 @@ from appsec_review.jobs.job_remediation_planning.patches import (
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .compiler import compare_build
 from .inputs import load_planning, reviewer_task
 from .static_validator import validate_remediation_patch_set
@@ -74,6 +77,7 @@ CONSUMES = dedup_artifacts(
     REMEDIATION_PROPOSALS,
 )
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("validate",), "acceptance": ("publish_handoff",)}
+STATIC_SCHEMA_ROOT = Path("docs") / "schemas" / "remediation-validation"
 ExecutorFactory = Callable[[UnitContext, BuildProfile], Any]
 
 
@@ -114,7 +118,11 @@ def semantic_answer(value: Any, settings: RemediationValidationSettings, evidenc
 
 def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory | None = None,
               builds_factory: Callable[[Path], AcceptedBuilds] | None = None,
-              repository_root: Path | None = None) -> Job:
+              repository_root: Path | None = None, max_workers: int = 4) -> Job:
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int):
+        raise ValueError("max_workers must be an integer")
+    configured_max_workers = max(1, max_workers)
+
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root)
 
@@ -138,7 +146,11 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
     def validate_one(unit: UnitContext, index: int, item: Mapping[str, Any], document: Mapping[str, Any],
                      builds: AcceptedBuilds, configured: RemediationValidationSettings,
-                     receipts_dir: Path) -> dict[str, Any]:
+                     receipts_dir: Path, *, remediation_schemas: SchemaSet,
+                     confirmed_list: list[Mapping[str, Any]],
+                     resolve_static_schemas: Callable[[], SchemaSet],
+                     resolve_reviewer_guidance: Callable[[], tuple[str, str]],
+                     deferred_events: list[tuple[str, Any]]) -> dict[str, Any]:
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
@@ -151,8 +163,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                        gap_ids=[f"remediation_validation:{item['finding']['claim_id']}:proposal_unavailable"])
             return row
         plan = verify_plan(root, item["plan"], review_handoff=review["inputs"]["review_handoff"],
-                           finding=item["finding"], schemas=SchemaSet(repo(unit) / SCHEMA_ROOT))
-        finding = next(value for value in confirmed_findings(review) if binding(value) == item["finding"])
+                           finding=item["finding"], schemas=remediation_schemas)
+        finding = next(value for value in confirmed_list if binding(value) == item["finding"])
         if plan["adjudication_id"] != finding["adjudication_id"]:
             raise IntegrityError("remediation plan adjudication differs from accepted finding")
         checks = _initial_checks()
@@ -168,7 +180,9 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         try:
             if plan["patch"] is not None:
                 _validate_patch(unit, index, plan, finding, review, builds, configured, scratch, checks, result,
-                                receipts_dir)
+                                receipts_dir, resolve_static_schemas=resolve_static_schemas,
+                                resolve_reviewer_guidance=resolve_reviewer_guidance,
+                                deferred_events=deferred_events)
         except PatchError as exc:
             result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
             checks["patch_applicability"] = _check("failed", result["reason"])
@@ -181,7 +195,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 raise IntegrityError(f"remediation scratch cleanup failed: {receipt['error']}")
         if result["status"] != Status.BUILD_CHECKED.value and result["reason"] != "served_model_mismatch":
             result["gaps"].append(f"remediation_validation:{finding['claim_id']}:{result['status']}")
-        SchemaSet(repo(unit) / SCHEMA_ROOT).validate("validation", result)
+        remediation_schemas.validate("validation", result)
         reference = write_json(unit, f"{index}/validation.json", result, root=receipts_dir)
         row.update(status=result["status"], reason=result["reason"], validation=reference, gap_ids=result["gaps"])
         return row
@@ -189,7 +203,9 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
     def _validate_patch(unit: UnitContext, index: int, plan: Mapping[str, Any], finding: Mapping[str, Any],
                         review: Mapping[str, Any], builds: AcceptedBuilds, configured: RemediationValidationSettings,
                         scratch: Path, checks: dict[str, Any], result: dict[str, Any],
-                        receipts_dir: Path) -> None:
+                        receipts_dir: Path, *, resolve_static_schemas: Callable[[], SchemaSet],
+                        resolve_reviewer_guidance: Callable[[], tuple[str, str]],
+                        deferred_events: list[tuple[str, Any]]) -> None:
         root = unit.job.run_root
         patch = parse_patch(read_bound_json(root, plan["patch"]), configured.bounds)
         context = read_bound_json(root, plan["provenance"]["source_context"])
@@ -225,9 +241,9 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                          if PurePosixPath(name).parent == PurePosixPath(first_path).parent)
         build_identity = {key: value for key, value in build.identity().items()
                           if key not in {"command_sha256", "source"}}
-        if any({key: value for key, value in unit.identity().items()
+        if any({key: value for key, value in build_unit.identity().items()
                 if key not in {"command_sha256", "source"}} != build_identity
-               for unit in source_builds.values()):
+               for build_unit in source_builds.values()):
             result["reason"] = "multi_build_proposal_requires_manual_validation"
             return
         checks["policy"] = _check("passed", "bounded source edits; no executable build/tool configuration changes")
@@ -260,8 +276,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         static_patch_res = validate_remediation_patch_set(file_entries)
         static_failed = bool(new_conflicts) or not static_patch_res.ok
         static_record = static_patch_res.record()
-        SchemaSet(repo(unit) / "docs" / "schemas" / "remediation-validation").validate(
-            "static-patch-validation", static_record)
+        resolve_static_schemas().validate("static-patch-validation", static_record)
         static_ref = write_json(unit, f"{index}/static-checks.json", {
             "checks": [
                 "utf8_source",
@@ -284,7 +299,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         if static_failed:
             result.update(status=Status.REJECTED.value, reason="static_patch_policy_failed")
             return
-        role_text, guidance_sha = guidance(repo(unit), root, "remediation_reviewer", job_id=unit.job.config.job_id)
+        role_text, guidance_sha = resolve_reviewer_guidance()
         from appsec_review.inference import infer as default_infer
 
         def _retrieve_source(request: Mapping[str, Any]) -> dict[str, Any]:
@@ -316,7 +331,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                                   {"receipt": receipt, "assessment": answer,
                                    "basis": None if "gap_id" in receipt or deadline_gap else "analyst_assessed"},
                                   root=receipts_dir)
-        emit_model_event(unit.job.events, receipt)
+        deferred_events.append(("model", receipt))
         if answer is None:
             if "gap_id" in receipt:
                 result["gaps"].append(receipt["gap_id"])
@@ -362,14 +377,17 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                                      output_bytes=configured.output_bytes, run_root=root)
         build_ref = write_json(unit, f"{index}/build-comparison.json", build_result, root=receipts_dir)
         streams = [build_result[name] for name in ("baseline", "patched") if build_result[name] is not None]
-        unit.job.events.write("REMEDIATION_VALIDATION_ADAPTER_COMPLETED", claim_id=finding["claim_id"],
-                              adapter="native_syntax", outcome=build_result["status"],
-                              duration_ms=max(0, int((time.monotonic() - adapter_started) * 1000)),
-                              timeout_count=sum(row["timed_out"] for row in streams),
-                              failure_count=sum(row["exit_code"] != 0 for row in streams),
-                              baseline_attempted=build_result["baseline"] is not None,
-                              patched_attempted=build_result["patched"] is not None,
-                              output_bytes=(root / build_ref["path"]).stat().st_size)
+        deferred_events.append(("adapter", {
+            "claim_id": finding["claim_id"],
+            "adapter": "native_syntax",
+            "outcome": build_result["status"],
+            "duration_ms": max(0, int((time.monotonic() - adapter_started) * 1000)),
+            "timeout_count": sum(row["timed_out"] for row in streams),
+            "failure_count": sum(row["exit_code"] != 0 for row in streams),
+            "baseline_attempted": build_result["baseline"] is not None,
+            "patched_attempted": build_result["patched"] is not None,
+            "output_bytes": (root / build_ref["path"]).stat().st_size,
+        }))
         checks["build"] = _check(build_result["status"], build_result["reason"], build_ref)
         if (manifest(scratch / "baseline", configured.bounds) != baseline_manifest
                 or manifest(scratch / "patched", configured.bounds) != patched_manifest):
@@ -389,20 +407,132 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
     def assess(unit: UnitContext) -> Mapping[str, Any]:
         configured, document = settings(unit), loaded(unit)
-        builds = (builds_factory or AcceptedBuilds)(unit.job.run_root)
+        root, review = unit.job.run_root, document["review"]
+        items = list(document["planning"]["items"])
+        builds = (builds_factory or AcceptedBuilds)(root)
         receipts_dir = unit.job.output_dir(REMEDIATION_VALIDATION_RECEIPTS)
-        rows = []
-        for index, item in enumerate(document["planning"]["items"]):
+
+        actionable_indices = [
+            index for index, item in enumerate(items)
+            if index < configured.bounds.max_candidates and item["plan"] is not None
+        ]
+        proposal_indices = [
+            index for index in actionable_indices
+            if items[index].get("status") == "proposal_generated"
+        ]
+
+        remediation_schemas: SchemaSet | None = None
+        confirmed_list: list[Mapping[str, Any]] = []
+        static_schemas: SchemaSet | None = None
+        reviewer_guidance: tuple[str, str] | None = None
+        shared_lock = threading.Lock()
+
+        if actionable_indices:
+            remediation_schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
+            confirmed_list = confirmed_findings(review)
+        if proposal_indices:
+            static_schemas = SchemaSet(repo(unit) / STATIC_SCHEMA_ROOT)
+            reviewer_guidance = guidance(repo(unit), root, "remediation_reviewer",
+                                         job_id=unit.job.config.job_id)
+
+        def _resolve_static_schemas() -> SchemaSet:
+            nonlocal static_schemas
+            if static_schemas is None:
+                with shared_lock:
+                    if static_schemas is None:
+                        static_schemas = SchemaSet(repo(unit) / STATIC_SCHEMA_ROOT)
+            return static_schemas
+
+        def _resolve_reviewer_guidance() -> tuple[str, str]:
+            nonlocal reviewer_guidance
+            if reviewer_guidance is None:
+                with shared_lock:
+                    if reviewer_guidance is None:
+                        reviewer_guidance = guidance(repo(unit), root, "remediation_reviewer",
+                                                     job_id=unit.job.config.job_id)
+            return reviewer_guidance
+
+        def _run_actionable(
+            index: int,
+            item: Mapping[str, Any],
+        ) -> tuple[dict[str, Any], list[tuple[str, Any]], int, int]:
+            assert remediation_schemas is not None
             started = time.monotonic()
-            row = validate_one(unit, index, item, document, builds, configured, receipts_dir)
-            rows.append(row)
+            deferred_events: list[tuple[str, Any]] = []
+            row = validate_one(
+                unit, index, item, document, builds, configured, receipts_dir,
+                remediation_schemas=remediation_schemas,
+                confirmed_list=confirmed_list,
+                resolve_static_schemas=_resolve_static_schemas,
+                resolve_reviewer_guidance=_resolve_reviewer_guidance,
+                deferred_events=deferred_events,
+            )
             cand_dir = receipts_dir / str(index)
+            output_bytes = (sum(path.stat().st_size for path in cand_dir.rglob("*") if path.is_file())
+                            if cand_dir.is_dir() else 0)
+            duration_ms = max(0, int((time.monotonic() - started) * 1000))
+            return row, deferred_events, duration_ms, output_bytes
+
+        proposal_count = len(proposal_indices)
+        worker_count = max(1, min(proposal_count, configured_max_workers))
+        actionable_outcomes: dict[int, tuple[dict[str, Any], list[tuple[str, Any]], int, int]] = {}
+        if proposal_count <= 1 or worker_count == 1:
+            for index in actionable_indices:
+                actionable_outcomes[index] = _run_actionable(index, items[index])
+        else:
+            with PublicationThreadPoolExecutor(
+                max_workers=worker_count,
+                thread_name_prefix="remediation-validate",
+            ) as pool:
+                futures = {
+                    index: pool.submit(_run_actionable, index, items[index])
+                    for index in actionable_indices
+                }
+                pending = set(futures.values())
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                    if any(fut.exception() is not None for fut in done):
+                        for fut in pending:
+                            fut.cancel()
+                        break
+                for index in actionable_indices:
+                    fut = futures[index]
+                    if not fut.cancelled() and fut.exception() is not None:
+                        fut.result()
+                for index in actionable_indices:
+                    actionable_outcomes[index] = futures[index].result()
+
+        rows = []
+        for index, item in enumerate(items):
+            if index in actionable_outcomes:
+                row, deferred_events, duration_ms, output_bytes = actionable_outcomes[index]
+                for kind, payload in deferred_events:
+                    if kind == "model":
+                        emit_model_event(unit.job.events, payload)
+                    elif kind == "adapter":
+                        unit.job.events.write("REMEDIATION_VALIDATION_ADAPTER_COMPLETED", **payload)
+            else:
+                started = time.monotonic()
+                row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
+                       "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
+                if index >= configured.bounds.max_candidates:
+                    row["gap_ids"] = [
+                        f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"
+                    ]
+                else:
+                    cause = item["reason"] if item["reason"] == "served_model_mismatch" else item["status"]
+                    row.update(
+                        reason=f"no_patch_proposal:{cause}",
+                        gap_ids=[f"remediation_validation:{item['finding']['claim_id']}:proposal_unavailable"],
+                    )
+                duration_ms = max(0, int((time.monotonic() - started) * 1000))
+                output_bytes = 0
+            rows.append(row)
             unit.job.events.write("REMEDIATION_VALIDATION_CANDIDATE_COMPLETED",
                                   claim_id=item["finding"]["claim_id"], outcome=row["status"],
                                   gap_count=len(row["gap_ids"]),
-                                  duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                                  output_bytes=sum(path.stat().st_size for path in cand_dir.rglob("*")
-                                                   if path.is_file()) if cand_dir.is_dir() else 0)
+                                  duration_ms=duration_ms,
+                                  output_bytes=output_bytes)
         return {"artifact": write_json(unit, "outcomes.json", {"items": rows}, root=receipts_dir), "gaps": [],
                 "terminal_status": "SUCCEEDED"}
 
