@@ -76,6 +76,7 @@ review_teams = 7
 
 [jobs.job_inference_security_review.settings.rounds]
 max_active_claims = 1000
+selective_followup_enabled = true
 
 [jobs.job_inference_security_review.settings.models.default]
 provider = "copilot-sdk"

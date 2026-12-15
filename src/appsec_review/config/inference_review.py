@@ -121,6 +121,7 @@ class RoundSettings:
     stable_rounds_required: int
     max_active_claims: int
     max_attack_chains: int
+    selective_followup_enabled: bool = False
 
     def __post_init__(self) -> None:
         if self.stable_rounds_required > self.max_rounds:
@@ -612,6 +613,8 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     del document["teams"]["review_teams"]
     del document["result_cache"]
     del document["decision_audit"]
+    if not settings.rounds.selective_followup_enabled:
+        document["rounds"].pop("selective_followup_enabled", None)
     if not settings.lanes.hunt_scanner_blind:
         del document["lanes"]["hunt_scanner_blind"]
     if not settings.lanes.hunt_unit_keys:
@@ -858,13 +861,16 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
 
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
-                                                      "max_active_claims", "max_attack_chains"})
+                                                      "max_active_claims", "max_attack_chains"},
+                          {"selective_followup_enabled"})
     rounds = RoundSettings(
         max_rounds=_int(rounds_value["max_rounds"], f"{field}.max_rounds", 1, 16),
         stable_rounds_required=_int(rounds_value["stable_rounds_required"],
                                     f"{field}.stable_rounds_required", 1, 16),
         max_active_claims=_int(rounds_value["max_active_claims"], f"{field}.max_active_claims", 1, 100_000),
         max_attack_chains=_int(rounds_value["max_attack_chains"], f"{field}.max_attack_chains", 0, 10_000),
+        selective_followup_enabled=_bool(rounds_value.get("selective_followup_enabled", False),
+                                         f"{field}.selective_followup_enabled"),
     )
 
     field = f"{_PREFIX}.teams"
