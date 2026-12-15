@@ -657,6 +657,8 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
     merged_raw = {
         **base_raw,
         **hybrid_raw,
+        "coordination": {**base_raw.get("coordination", {}), **hybrid_raw.get("coordination", {})},
+        "concurrency": {**base_raw.get("concurrency", {}), **hybrid_raw.get("concurrency", {})},
         "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
         "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
         "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},
@@ -666,6 +668,7 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
         parse_independent_club_settings(merged_raw),
         teams=1,
         max_concurrent_inflight_calls=2,
+        max_reanalysis_bounces=0,
     )
     assert "astra" in hybrid_settings.models
     assert hybrid_settings.models["default"].model == "gemini-4-carbon"
