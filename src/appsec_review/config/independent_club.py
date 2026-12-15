@@ -123,6 +123,11 @@ class IndependentClubSettings:
     models: Mapping[str, IndependentClubModelSettings]
     role_models: Mapping[Role, str]
     budgets: IndependentClubBudgetSettings
+    max_reanalysis_bounces: int = 0
+
+    def __post_init__(self) -> None:
+        if type(self.max_reanalysis_bounces) is not int or not 0 <= self.max_reanalysis_bounces <= 4:
+            raise ValueError(f"{_PREFIX}.coordination.max_reanalysis_bounces must be an integer between 0 and 4")
 
     @property
     def logical_participants(self) -> int:
@@ -162,6 +167,11 @@ class IndependentClubSettings:
                 "max_cross_team_questions_per_team": self.max_cross_team_questions_per_team,
                 "max_autonomous_followups_per_team": self.max_autonomous_followups_per_team,
                 "max_followup_depth": self.max_followup_depth,
+                **(
+                    {"max_reanalysis_bounces": self.max_reanalysis_bounces}
+                    if self.max_reanalysis_bounces > 0
+                    else {}
+                ),
             },
             "models": {name: profile.to_dict() for name, profile in sorted(self.models.items())},
             "roles": {role.value: {"model_profile": profile}
@@ -250,6 +260,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         f"{_PREFIX}.coordination",
         {"max_areas_per_run", "max_peer_exchanges_per_area", "max_cross_team_questions_per_team",
          "max_autonomous_followups_per_team", "max_followup_depth"},
+        {"max_reanalysis_bounces"},
     )
     max_areas = _int(coord["max_areas_per_run"], f"{_PREFIX}.coordination.max_areas_per_run", 1, 1024)
     max_peer = _int(coord["max_peer_exchanges_per_area"], f"{_PREFIX}.coordination.max_peer_exchanges_per_area", 0, 4)
@@ -258,6 +269,12 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
     max_followups = _int(coord["max_autonomous_followups_per_team"],
                          f"{_PREFIX}.coordination.max_autonomous_followups_per_team", 0, 4)
     max_depth = _int(coord["max_followup_depth"], f"{_PREFIX}.coordination.max_followup_depth", 0, 1)
+    max_reanalysis_bounces = _int(
+        coord.get("max_reanalysis_bounces", 0),
+        f"{_PREFIX}.coordination.max_reanalysis_bounces",
+        0,
+        4,
+    )
 
     models_raw = table["models"]
     if not isinstance(models_raw, Mapping) or "default" not in models_raw:
@@ -329,6 +346,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         models=MappingProxyType(models),
         role_models=MappingProxyType(role_models),
         budgets=budgets,
+        max_reanalysis_bounces=max_reanalysis_bounces,
     )
 
 
