@@ -110,8 +110,7 @@ def _age(now: datetime, stamp: str | None) -> float | None:
     return max(0, (now - parsed).total_seconds()) if parsed else None
 
 
-def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -> dict[str, Any]:
-    """Inspect ``runs/<run_id>/jobs/<job_id>/<instance>/`` (`current`, `status.json`, step `status.json`, `gaps.jsonl`)."""
+def _scan_job_instances(run_root: Path, *, max_rows: int = 8) -> dict[str, Any]:
     from appsec_review.runtime.artifacts import (
         ATTEMPT_DIR_RE,
         INSTANCE_STATUS_SCHEMA,
@@ -209,7 +208,7 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
                 "attempt": label(latest_attempt.name),
                 "status": "RUNNING",
                 "started_at": started_at,
-                "elapsed_seconds": _age(now, started_at),
+                "elapsed_seconds": None,
             })
             for task_dir in sorted(latest_attempt.iterdir(), key=lambda item: item.name):
                 if (
@@ -246,7 +245,7 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
                         "step": label(step_dir.name),
                         "status": "RUNNING",
                         "started_at": step_started,
-                        "elapsed_seconds": _age(now, step_started),
+                        "elapsed_seconds": None,
                     })
 
     return {
@@ -257,6 +256,18 @@ def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -
         "retryable_gap_count": total_retryable_gaps,
         "by_status": dict(sorted(by_status.items())),
     }
+
+
+def _stamp_instance_ages(instances: dict[str, Any], *, now: datetime) -> dict[str, Any]:
+    for rows_key in ("active_attempts", "active_steps"):
+        for row in instances[rows_key]:
+            row["elapsed_seconds"] = _age(now, row["started_at"])
+    return instances
+
+
+def inspect_job_instances(run_root: Path, *, now: datetime, max_rows: int = 8) -> dict[str, Any]:
+    """Inspect ``runs/<run_id>/jobs/<job_id>/<instance>/`` (`current`, `status.json`, step `status.json`, `gaps.jsonl`)."""
+    return _stamp_instance_ages(_scan_job_instances(run_root, max_rows=max_rows), now=now)
 
 
 def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | None,
@@ -535,8 +546,7 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
     run_root = Path(os.path.abspath(run_root))
     if not run_root.is_dir():
         raise ValueError("explicit application run directory does not exist")
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is None:
+    if now is not None and (now.tzinfo is None or now.tzinfo.utcoffset(now) is None):
         raise ValueError("monitor observation clock must be timezone aware")
     if dagster_run_id is not None:
         dagster_run_id = str(UUID(dagster_run_id))
@@ -569,10 +579,18 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
         follower.read_status = "invalid_or_unreadable"
         gaps.append("pipeline_invalid_or_unreadable")
     events = sorted(follower.records.values(), key=lambda item: item["sequence"])
-    if any(event_timestamp(event["timestamp"]) > now for event in events):
+    identities = frozen_inputs(run_root, events, max_rows=max_rows)
+    instances = (
+        _scan_job_instances(run_root, max_rows=max_rows)
+        if (run_root / "jobs").is_dir() and not (run_root / "jobs").is_symlink()
+        else None
+    )
+    # Sample wall clock after all run-file reads so concurrent writers during poll() remain <= now.
+    if now is None:
+        now = datetime.now(timezone.utc)
+    if any((stamp := event_timestamp(event["timestamp"])) is not None and stamp > now for event in events):
         gaps.append("future_event_timestamp")
     complete = follower.read_status == "caught_up" and not gaps
-    identities = frozen_inputs(run_root, events, max_rows=max_rows)
     graph = identities.pop("graph")
     graph_dagster = graph.get("dagster_run_id") if graph else None
     dagster_run_id = dagster_run_id or graph_dagster or identities["observed_dispatch_id"]
@@ -582,8 +600,8 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
     last_event = events[-1]["timestamp"] if events else None
     state = _state(events, graph, now=now, complete=complete, max_rows=max_rows,
                    dispatch=dagster_run_id)
-    if (run_root / "jobs").is_dir() and not (run_root / "jobs").is_symlink():
-        state["instances"] = inspect_job_instances(run_root, now=now, max_rows=max_rows)
+    if instances is not None:
+        state["instances"] = _stamp_instance_ages(instances, now=now)
     if follower.counts["RESUME_PLANNED"] != sum(event["event_type"] == "RESUME_PLANNED" for event in events):
         state["attempts"].update(reused=None, reused_tasks=None, reuse_accounting_complete=False)
         state["attempts"]["reuse_gaps"].append("resume_observation_coverage_incomplete")
