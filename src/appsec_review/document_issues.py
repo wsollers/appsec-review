@@ -21,12 +21,93 @@ from appsec_review.retrieval.model import canonical_json
 from appsec_review.retrieval.source_resolution import read_source_bytes
 from appsec_review.review_packages import verify_review_packages
 from appsec_review.storage import file_sha256
+from appsec_review.storage.validation import observed_digest
 
 
 SCHEMA = "appsec-review/document-issue-ledger/1"
 RULE = "appsec-review/document-source-mapping/1"
 _NON_IMPLEMENTATION = re.compile(r"(^|/)(?:test|tests|spec|specs|docs|fixtures|__tests__)(/|$)|(?:\.test|\.spec)\.[^/]+$", re.I)
 _NON_FIRST_PARTY_PATH = re.compile(r"(^|/)(?:third_party|vendor|node_modules)(/|$)", re.I)
+_HEX64_GAP_REF_RE = re.compile(
+    r"^[0-9a-f]{64}(?:\s*,\s*[0-9a-f]{64})*(?:(?:\s*,\s*[0-9a-f]{0,64})?\.\.\.)?$"
+)
+_HEX64_ITEM_RE = re.compile(r"[0-9a-f]{64}")
+_CLOSED_COVERAGE_STATES = frozenset({
+    "partial", "unavailable", "stale", "failed", "truncated", "empty",
+})
+_CLOSED_PRODUCERS = frozenset({
+    "source", "documents", "priority", "tags", "build", "artifacts", "observations",
+    "analysis", "precomputed", "declarations", "components", "document_context",
+    "scanner_correlation", RULE, "upstream",
+})
+_CLOSED_DOCUMENT_KINDS = frozenset({
+    "design", "threat_model", "dfd", "openapi", "postman", "unit_test",
+    "asyncapi", "protobuf", "graphql",
+})
+_CLOSED_CATALOG_AREAS = frozenset({
+    "target-files", "target-documents", "declarations", "components",
+    "build-actions", "compile-units",
+    *(f"target-documents:{kind}" for kind in _CLOSED_DOCUMENT_KINDS),
+})
+_CLOSED_SCOPES = frozenset({
+    "default", "source-files", "source-inventory", "source_sast",
+    "catalog-documents", "catalog-document-sources", "doc-ctx", "docs",
+    *_CLOSED_CATALOG_AREAS,
+})
+_LOGICAL_ID_RE = re.compile(r"^asr:[a-z0-9_]{1,40}:[0-9a-f]{64}$")
+_SUMMARIZED_FIRST_HEX_RE = re.compile(
+    r"^(\d+\s+(?:[a-z_]+\s+){1,5}(?:in\s+[a-z0-9_.:/-]+\s+)?)\(first:\s*"
+    r"([0-9a-f]{64}(?:\s*,\s*[0-9a-f]{64})*(?:(?:\s*,\s*[0-9a-f]{0,64})?\.\.\.)?)\)$"
+)
+
+
+def is_hex_gap_ref(value: Any) -> bool:
+    """Return True when ``value`` is a naked 64-hex or comma-joined 64-hex gap_id list."""
+    return isinstance(value, str) and bool(_HEX64_GAP_REF_RE.fullmatch(value.strip()))
+
+
+def format_gap_id_refs(raw: str, *, max_ids: int = 5) -> str:
+    """Format one or more 64-hex gap_ids into a bounded closed-key label."""
+    cleaned = raw.strip()
+    ids = _HEX64_ITEM_RE.findall(cleaned)
+    truncated_tail = cleaned.endswith("...")
+    if not ids:
+        return "gap_id=unknown"
+    if len(ids) == 1 and not truncated_tail:
+        return f"gap_id={ids[0][:12]}"
+    shown = ",".join(item[:12] for item in ids[:max_ids])
+    omitted = len(ids) - min(len(ids), max_ids)
+    if omitted > 0:
+        return f"gap_ids={shown} (+{omitted} more)"
+    if truncated_tail:
+        return f"gap_ids={shown} (+more)"
+    return f"gap_ids={shown}"
+
+
+def format_upstream_coverage_gap(
+    *,
+    index_name: Any,
+    area: Any,
+    status: Any,
+    raw_gap_ids: str,
+) -> str:
+    """Format an upstream SQLite coverage gap_id reference with closed-vocabulary labels only."""
+    clean_index = str(index_name) if str(index_name) in _CLOSED_PRODUCERS else "upstream"
+    raw_status = str(status or "").strip().lower()
+    clean_status = raw_status if raw_status in _CLOSED_COVERAGE_STATES else "incomplete"
+    area_str = str(area or "").strip()
+    refs = format_gap_id_refs(raw_gap_ids)
+    if area_str.startswith("target-documents:") and area_str in _CLOSED_CATALOG_AREAS:
+        return f"drift upstream {clean_index} {area_str} document_kind_{clean_status} ({refs})"
+    if area_str == "target-documents":
+        return f"drift upstream {clean_index} target-documents document_catalog_{clean_status} ({refs})"
+    if area_str == "target-files":
+        return f"drift upstream {clean_index} target-files source_catalog_{clean_status} ({refs})"
+    if area_str in _CLOSED_CATALOG_AREAS:
+        return f"drift upstream {clean_index} {area_str} catalog_coverage_{clean_status} ({refs})"
+    area_hash = hashlib.sha256(area_str.encode("utf-8")).hexdigest()[:12]
+    return f"drift upstream {clean_index} target_path_coverage_{clean_status} (area_sha256={area_hash}, {refs})"
+
 
 
 def _hash(value: Any) -> str:
@@ -316,7 +397,7 @@ def analyze_document_hunts(core: RetrievalCore, package_directory: Path, *, max_
         candidates.append(candidate)
     ledger = {"schema": SCHEMA, "rule": RULE, "run_id": core.run_id,
               "accepted_manifest_sha256": core.manifest_sha256,
-              "review_package_manifest_sha256": file_sha256(package_directory / "manifest.json"),
+              "review_package_manifest_sha256": observed_digest(core.run_root, package_directory / "manifest.json"),
               "target_snapshot": core.manifest["target_snapshot"], "candidates": candidates,
               "findings": [], "scoring_inputs": [],
               "counts": {"candidates": len(candidates), "supported": 0,
@@ -338,10 +419,10 @@ def verify_document_issue_ledger(core: RetrievalCore, path: Path) -> dict[str, A
         and path.parent.parent != core.run_root / "data" / "document-issues"
     ):
         raise ValueError("document issue ledger escapes its run")
-    if content_addressed and file_sha256(path) != path.name:
+    if content_addressed and observed_digest(core.run_root, path) != path.name:
         raise ValueError("document issue ledger object hash mismatch")
-    ledger = json.loads(path.read_text(encoding="utf-8"))
     raw = path.read_bytes()
+    ledger = json.loads(raw.decode("utf-8"))
     expected = canonical_json(ledger)
     if (raw not in (expected, expected + b"\n")) if in_job_output else (raw != expected + b"\n"):
         raise ValueError("document issue ledger byte integrity mismatch")
@@ -944,12 +1025,45 @@ def analyze_api_spec_drift(
     for shards, name in ((source_shards, "source"), (doc_shards, "documents")):
         if not shards:
             gaps.append(f"drift accepted {name} index is unavailable")
+            continue
+        shard_coverage = view.coverage(shards)
+        coverage_hex_refs = {
+            str(cov["gap"]).strip()
+            for cov in shard_coverage
+            if cov.get("gap") and is_hex_gap_ref(str(cov["gap"]))
+        }
         for shard in shards:
-            gaps.extend(str(gap) for gap in shard.get("gaps", ()))
-        for coverage in view.coverage(shards):
-            if coverage["gap"] or coverage["status"] != "complete":
-                gaps.append(f"drift upstream {name} {coverage['area']}: "
-                            f"{coverage['gap'] or coverage['status']}")
+            raw_sid = str(shard.get("shard_id") or "default").strip()
+            shard_label = raw_sid if raw_sid in _CLOSED_SCOPES else "custom_shard"
+            for raw_gap in shard.get("gaps", ()):
+                gap_str = str(raw_gap).strip()
+                if not gap_str:
+                    continue
+                if is_hex_gap_ref(gap_str):
+                    if gap_str in coverage_hex_refs:
+                        continue
+                    gaps.append(
+                        f"drift upstream {name} shard_coverage_gap ({shard_label}, {format_gap_id_refs(gap_str)})"
+                    )
+                else:
+                    gaps.append(gap_str)
+        for coverage in shard_coverage:
+            raw_cov_gap = str(coverage["gap"]).strip() if coverage.get("gap") else ""
+            raw_status = str(coverage.get("status") or "")
+            if raw_cov_gap or raw_status != "complete":
+                if raw_cov_gap and is_hex_gap_ref(raw_cov_gap):
+                    gaps.append(
+                        format_upstream_coverage_gap(
+                            index_name=name,
+                            area=coverage.get("area"),
+                            status=raw_status,
+                            raw_gap_ids=raw_cov_gap,
+                        )
+                    )
+                else:
+                    gaps.append(
+                        f"drift upstream {name} {coverage['area']}: {raw_cov_gap or raw_status}"
+                    )
 
     excluded_paths = _non_first_party_paths(view)
     source_rows = [
