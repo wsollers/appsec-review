@@ -17,10 +17,12 @@ from __future__ import annotations
 from appsec_review.interchange import bounded_gap_messages
 
 from collections import defaultdict
+from dataclasses import dataclass
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import threading
 import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
@@ -85,21 +87,21 @@ from appsec_review.review.lead_triage import (
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
-    ASSEMBLY_RULE, PackageSettings, assemble_packages, publish_packages, resolve_package_document,
-    verify_package_manifest,
+    ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
+    assemble_packages, publish_packages, resolve_package_document, verify_package_manifest,
 )
 from appsec_review.review.packages import GraphContext, admitted_leads, rank_hunt_candidates, sorted_collection
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
-from appsec_review.review.scope import AcceptedScope, accept_manifest
+from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
 
 from . import audit, bounded_publication, chains, stages
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
@@ -250,10 +252,123 @@ def _excluded(scope: AcceptedScope) -> set[str]:
             or any(root in item.path.lower().split("/") for root in EVALUATOR_ROOTS)}
 
 
+_HUNT_ASSEMBLY_GAP_PRODUCERS = frozenset({
+    "lane_b_hunt",
+    "hunting_campaign",
+    "behavior",
+    "behavior_model",
+})
+_PACKAGE_ASSEMBLY_LOCK_TIMEOUT_SECONDS = 1800
+
+
+@dataclass(frozen=True, slots=True)
+class _SharedPackageAssembly:
+    scope: AcceptedScope
+    collection: Any
+    plan_doc: Mapping[str, Any]
+    assembly: Assembly
+    manifest_path: Path
+    manifest_file_sha256: str
+    reference: Any
+    cwe_ids: frozenset[str]
+    rule_predicates: Mapping[str, list[str]]
+    positions: Mapping[str, int]
+    entities_by_package: Mapping[str, tuple[str, ...]]
+    membership: Mapping[str, set[str]]
+
+
+def _lane_assembly_gaps(
+    lane: Lane,
+    assembly_gaps: Sequence[ScopeGap],
+    reference: Any,
+    accepted_cwe_count: int,
+) -> list[str]:
+    """Partition assembly gaps across lanes so each gap is recorded once without loss."""
+    if lane is Lane.HUNT:
+        selected = [
+            f"{gap.producer}:{gap.scope}: {gap.state}"
+            for gap in assembly_gaps
+            if gap.producer in _HUNT_ASSEMBLY_GAP_PRODUCERS
+        ]
+        return list(dict.fromkeys(selected))
+    selected = [
+        f"{gap.producer}:{gap.scope}: {gap.state}"
+        for gap in assembly_gaps
+        if gap.producer not in _HUNT_ASSEMBLY_GAP_PRODUCERS
+    ]
+    if reference.gap:
+        selected.insert(
+            0,
+            f"cwe_reference: {reference.gap}; claim CWEs validate against the "
+            f"{accepted_cwe_count} rule/crosswalk CWE ids only",
+        )
+    return list(dict.fromkeys(selected))
+
+
+def _load_published_assembly(manifest_path: Path, *, run_root: Path) -> Assembly:
+    """Reload a verified unified package assembly published by a sibling unit subprocess."""
+    manifest_doc = verify_package_manifest(manifest_path, run_root=run_root)
+    assembly_dir = manifest_path.parent
+    unit_contexts_list: list[PackageUnitContext] = []
+    uc_by_sha: dict[str, PackageUnitContext] = {}
+    for entry in manifest_doc["unit_contexts"]:
+        uc_bytes = (assembly_dir / str(entry["path"])).read_bytes()
+        uc = PackageUnitContext(
+            unit_key=str(entry["unit_key"]),
+            document=json.loads(uc_bytes.decode("utf-8")),
+            body=uc_bytes,
+        )
+        unit_contexts_list.append(uc)
+        uc_by_sha[str(entry["sha256"])] = uc
+    packages_list: list[Package] = []
+    for entry in manifest_doc["packages"]:
+        pkg_path = assembly_dir / "packages" / f"{entry['package_id']}.json"
+        pkg_bytes = pkg_path.read_bytes()
+        pkg_doc = json.loads(pkg_bytes.decode("utf-8"))
+        uc_sha = entry.get("unit_context_sha256")
+        packages_list.append(
+            Package(
+                package_id=str(entry["package_id"]),
+                kind=str(entry["kind"]),
+                lane=str(entry["lane"]),
+                lead_family=entry.get("lead_family"),
+                partition_key=str(entry["partition_key"]),
+                lead_ids=tuple(sorted(str(item["observation_id"]) for item in pkg_doc.get("lead_menu", ()))),
+                unit_key=entry.get("unit_key"),
+                body=pkg_bytes,
+                unit_context=uc_by_sha[str(uc_sha)] if uc_sha is not None else None,
+            )
+        )
+    gaps_tuple = tuple(
+        ScopeGap(str(item["producer"]), str(item["scope"]), str(item["state"]), str(item["reason"]))
+        for item in manifest_doc.get("gaps", ())
+    )
+    hunt_gaps = {
+        str(row["unit_key"]): str(row["hunt_gap"])
+        for row in manifest_doc.get("units", ())
+        if row.get("hunt_gap") is not None
+    }
+    hunt_areas = {
+        str(row["unit_key"]): str(row["hunt_area"])
+        for row in manifest_doc.get("units", ())
+        if row.get("hunt_area") is not None
+    }
+    return Assembly(
+        packages=tuple(packages_list),
+        manifest=manifest_doc,
+        gaps=gaps_tuple,
+        unit_contexts=tuple(unit_contexts_list),
+        hunt_gaps=dict(sorted(hunt_gaps.items())),
+        hunt_areas=dict(sorted(hunt_areas.items())),
+    )
+
+
 def _membership(scope: AcceptedScope, entities: set[str]) -> dict[str, set[str]]:
     """Accepted shards (name/shard@sha256) holding each entity as a row or a relation endpoint."""
     found: dict[str, set[str]] = defaultdict(set)
     ordered = sorted(entities)
+    if not ordered:
+        return found
     for shard in scope.shards:
         label = f"{shard['name']}/{shard.get('shard_id', 'default')}@{shard['sha256']}"
         with open_shard(scope.run_root, shard) as database:
@@ -535,48 +650,198 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "brief_artifact": brief_artifact, "gaps": gaps, "terminal_status": _status(gaps)}
 
     # packages -----------------------------------------------------------------------------------
+    assembly_lock = threading.Lock()
+    assembly_cache: dict[tuple[str, ...], _SharedPackageAssembly] = {}
+
+    def _materialize_shared_assembly(
+        unit: UnitContext,
+        *,
+        scope: AcceptedScope,
+        base_reference: Any,
+        plan_doc: Mapping[str, Any],
+        assembly: Assembly,
+        manifest_path: Path,
+        manifest_sha: str,
+        collection: Any,
+    ) -> _SharedPackageAssembly:
+        excluded = _excluded(scope)
+        # The grant is the resolved package's identities: a hunt body's own plus its unit context's (T-5000).
+        entities_by_package = {
+            package.package_id: tuple(sorted(set(package.resolved()["retrieval"]["entity_ids"]) - excluded))
+            for package in assembly.packages
+        }
+        membership = _membership(
+            scope, {item for values in entities_by_package.values() for item in values}
+        )
+        positions = {unit_row["unit_key"]: unit_row["position"] for unit_row in assembly.manifest["units"]}
+        leads = [lead for package in assembly.packages for lead in package.document()["lead_menu"]]
+        fallback = {normalize_cwe(cwe) for lead in leads for cwe in lead.get("rule_cwe", ())}
+        _vocabulary, crosswalk = _taxonomy(repo(unit))
+        fallback |= {
+            normalize_cwe(tag.split(":", 1)[1])
+            for tag in crosswalk_tags(crosswalk)
+            if tag.startswith("cwe:")
+        }
+        reference = base_reference.with_fallback(frozenset(item for item in fallback if item))
+        cwe_ids = frozenset(item for item in reference.accepted_ids if item)
+        rule_predicates = {
+            lead["observation_id"]: [item.value for item in tool_rules.lead_predicates(lead)]
+            for lead in sorted(leads, key=lambda item: item["observation_id"])
+        }
+        return _SharedPackageAssembly(
+            scope=scope,
+            collection=collection,
+            plan_doc=plan_doc,
+            assembly=assembly,
+            manifest_path=manifest_path,
+            manifest_file_sha256=manifest_sha,
+            reference=reference,
+            cwe_ids=cwe_ids,
+            rule_predicates=rule_predicates,
+            positions=positions,
+            entities_by_package=entities_by_package,
+            membership=membership,
+        )
+
+    def shared_package_assembly(unit: UnitContext) -> _SharedPackageAssembly:
+        settings = _settings(unit)
+        accept_out = unit.output("scope.accept_manifest")
+        triage_ref = unit.output("triage.lead_severity")["artifact"]
+        plan_ref = unit.output("packages.plan_hunt_campaign")["artifact"]
+        _, live_manifest_sha = resolve_context_manifest(unit.job)
+        if live_manifest_sha != accept_out["manifest_sha256"]:
+            raise IntegrityError("accepted manifest changed during the review attempt")
+        _read(unit.job.run_root, triage_ref)
+        plan_doc = _read(unit.job.run_root, plan_ref)
+        out_dir = unit.job.output_dir(INFERENCE_REVIEW_PACKAGES) / "assembly"
+        cache_key = (
+            str(out_dir.resolve()),
+            str(accept_out["manifest_sha256"]),
+            str(accept_out["manifest_path"]),
+            str(triage_ref["sha256"]),
+            str(plan_ref["sha256"]),
+            semantic_settings_sha256(settings),
+        )
+        with assembly_lock:
+            cached = assembly_cache.get(cache_key)
+            if cached is not None:
+                if (
+                    not cached.manifest_path.is_file()
+                    or file_sha256(cached.manifest_path) != cached.manifest_file_sha256
+                ):
+                    raise IntegrityError("published package manifest changed after assembly")
+                return cached
+            coord_dir = job_data(unit) / "package-assembly"
+            lock_path = coord_dir / "assembly.lock"
+            stamp_path = coord_dir / "stamp.json"
+            with bounded_file_lock(lock_path, _PACKAGE_ASSEMBLY_LOCK_TIMEOUT_SECONDS):
+                cached = assembly_cache.get(cache_key)
+                if cached is not None:
+                    if (
+                        not cached.manifest_path.is_file()
+                        or file_sha256(cached.manifest_path) != cached.manifest_file_sha256
+                    ):
+                        raise IntegrityError("published package manifest changed after assembly")
+                    return cached
+                scope = _scope(unit)
+                # Claim CWEs validate against the run-pinned MITRE CWE catalog; an unpinned, mismatched or
+                # stale catalog falls back to the rule/crosswalk CWE set with a recorded coverage gap.
+                base_reference = load_cwe_reference(unit.job.run_root)
+                reused_from_disk = False
+                collection: Any = None
+                manifest_path = out_dir / "package-manifest.json"
+                manifest_sha = ""
+                if stamp_path.is_file():
+                    try:
+                        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        stamp = {}
+                    rel_manifest = stamp.get("manifest_path") if isinstance(stamp, Mapping) else None
+                    if (
+                        isinstance(stamp, Mapping)
+                        and stamp.get("cache_key") == list(cache_key)
+                        and isinstance(rel_manifest, str)
+                    ):
+                        candidate = (unit.job.run_root / rel_manifest).resolve()
+                        if (
+                            unit.job.run_root.resolve() in candidate.parents
+                            and candidate.is_file()
+                        ):
+                            candidate_sha = file_sha256(candidate)
+                            if candidate_sha == stamp.get("manifest_sha256"):
+                                assembly = _load_published_assembly(
+                                    candidate, run_root=unit.job.run_root
+                                )
+                                manifest_path = candidate
+                                manifest_sha = candidate_sha
+                                reused_from_disk = True
+                if not reused_from_disk:
+                    # Slices of dataflow-bounded leads read verified source through the same accepted custody as triage.
+                    core = RetrievalCore(
+                        Path(unit.job.run_root).parent,
+                        unit.job.run_id,
+                        manifest_sha256=accept_out["manifest_sha256"],
+                        manifest_path=unit.job.run_root / accept_out["manifest_path"],
+                        limits=_REVIEW_RETRIEVAL_LIMITS,
+                    )
+                    core.warm_shard_digests()
+                    collection = triaged_collection(unit, scope)
+                    # The hunting campaign plan orders both lanes' hunt selection (the lead lane's manifest carries the
+                    # same hunted flags, so excluded-leads.json agrees); disabled or fallen back, the rank selects.
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
+                        assembly = assemble_packages(
+                            scope,
+                            PackageSettings.from_review_settings(settings),
+                            collection=collection,
+                            cwe_reference=base_reference,
+                            slice_sources=AcceptedSliceSources(scope, core=core),
+                            behavior_core=core,
+                            hunt_selection=hunt_plan.selection_from_document(plan_doc),
+                            document_navigation=True,
+                        )
+                    manifest_path = publish_packages(
+                        assembly,
+                        out_dir,
+                        run_root=unit.job.run_root,
+                    )
+                    manifest_sha = file_sha256(manifest_path)
+                    atomic_json(
+                        stamp_path,
+                        {
+                            "cache_key": list(cache_key),
+                            "manifest_path": manifest_path.resolve()
+                            .relative_to(unit.job.run_root.resolve())
+                            .as_posix(),
+                            "manifest_sha256": manifest_sha,
+                        },
+                    )
+                shared = _materialize_shared_assembly(
+                    unit,
+                    scope=scope,
+                    base_reference=base_reference,
+                    plan_doc=plan_doc,
+                    assembly=assembly,
+                    manifest_path=manifest_path,
+                    manifest_sha=manifest_sha,
+                    collection=collection,
+                )
+                if len(assembly_cache) >= 2:
+                    assembly_cache.clear()
+                assembly_cache[cache_key] = shared
+                return shared
+
     def assemble(lane: Lane) -> Callable[[UnitContext], Mapping[str, Any]]:
         def handler(unit: UnitContext) -> Mapping[str, Any]:
-            scope = _scope(unit)
             settings = _settings(unit)
-            # Claim CWEs validate against the run-pinned MITRE CWE catalog; an unpinned, mismatched or
-            # stale catalog falls back to the rule/crosswalk CWE set with a recorded coverage gap.
-            reference = load_cwe_reference(unit.job.run_root)
-            # Slices of dataflow-bounded leads read verified source through the same accepted custody as triage.
-            core = RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
-                                 manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                                 manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                                 limits=_REVIEW_RETRIEVAL_LIMITS)
-            core.warm_shard_digests()
-            collection = triaged_collection(unit, scope)
-            # The hunting campaign plan orders both lanes' hunt selection (the lead lane's manifest carries the
-            # same hunted flags, so excluded-leads.json agrees); disabled or fallen back, the rank selects.
-            plan_doc = _read(unit.job.run_root, unit.output("packages.plan_hunt_campaign")["artifact"])
-            with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
-                assembly = assemble_packages(scope, PackageSettings.from_review_settings(settings),
-                                             collection=collection, cwe_reference=reference,
-                                             slice_sources=AcceptedSliceSources(scope, core=core), behavior_core=core,
-                                             hunt_selection=hunt_plan.selection_from_document(plan_doc),
-                                             document_navigation=True)
-            manifest_path = publish_packages(
-                assembly,
-                unit.job.output_dir(INFERENCE_REVIEW_PACKAGES) / f"{lane.value}_assembly",
-                run_root=unit.job.run_root,
-            )
-            excluded = _excluded(scope)
+            shared = shared_package_assembly(unit)
+            assembly = shared.assembly
+            manifest_path = shared.manifest_path
             mine = [package for package in assembly.packages if package.lane == lane.value]
-            # The grant is the resolved package's identities: a hunt body's own plus its unit context's (T-5000).
-            entities = {package.package_id: tuple(sorted(set(package.resolved()["retrieval"]["entity_ids"]) - excluded))
-                        for package in mine}
-            membership = _membership(scope, {item for values in entities.values() for item in values})
-            positions = {unit_row["unit_key"]: unit_row["position"] for unit_row in assembly.manifest["units"]}
-            leads = [lead for package in assembly.packages for lead in package.document()["lead_menu"]]
-            fallback = {normalize_cwe(cwe) for lead in leads for cwe in lead.get("rule_cwe", ())}
-            _vocabulary, crosswalk = _taxonomy(repo(unit))
-            fallback |= {normalize_cwe(tag.split(":", 1)[1]) for tag in crosswalk_tags(crosswalk)
-                         if tag.startswith("cwe:")}
-            reference = reference.with_fallback(frozenset(item for item in fallback if item))
-            cwe_ids = set(reference.accepted_ids)
+            evidence_rules = (
+                {**EVIDENCE_RULES, "warrant_rule": WARRANT_RULE_VERSION}
+                if settings.warrant_policy.enabled
+                else EVIDENCE_RULES
+            )
             records = []
             for package in mine:
                 document = package.document()
@@ -584,21 +849,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     # lane A order uses the effective severity (reported if known, else assessed by triage)
                     rank = lead_package_rank(document)
                 else:
-                    rank = (int(positions[package.unit_key]), package.package_id)
+                    rank = (int(shared.positions[package.unit_key]), package.package_id)
                 sanitized = {key: value for key, value in document.items()
                              if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
-                shards = sorted({label for identity in entities[package.package_id]
-                                 for label in membership.get(identity, ())})
-                evidence_rules = (
-                    {**EVIDENCE_RULES, "warrant_rule": WARRANT_RULE_VERSION}
-                    if settings.warrant_policy.enabled else EVIDENCE_RULES
-                )
+                pkg_entities = shared.entities_by_package[package.package_id]
+                shards = sorted({label for identity in pkg_entities
+                                 for label in shared.membership.get(identity, ())})
                 basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
                                     **evidence_rules})
                 records.append({"package_id": package.package_id, "kind": package.kind, "lane": lane.value,
                                 "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
                                 "basis": basis, "dependency_shards": shards,
-                                "entities": list(entities[package.package_id]),
+                                "entities": list(pkg_entities),
                                 "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
                                 .resolve().relative_to(unit.job.run_root.resolve()).as_posix()})
             document = {
@@ -609,21 +871,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                 for item in Lane},
                 "packages": sorted(records, key=lambda item: (item["rank"], item["package_id"])),
                 "admission": assembly.manifest["admission"],
-                "accepted_cwe_ids": sorted(item for item in cwe_ids if item),
-                "cwe_reference": reference.record(),
-                "rule_predicates": {lead["observation_id"]: [item.value for item in tool_rules.lead_predicates(lead)]
-                                    for lead in sorted(leads, key=lambda item: item["observation_id"])},
+                "accepted_cwe_ids": sorted(shared.cwe_ids),
+                "cwe_reference": shared.reference.record(),
+                "rule_predicates": dict(shared.rule_predicates),
                 "units": [{"unit_key": row["unit_key"], "position": row["position"], "hunted": row["hunted"],
                            "source_ids": row["source_ids"], "coverage_scope": row["coverage_scope"],
                            "hunt_area": row.get("hunt_area"), "hunt_gap": row.get("hunt_gap")}
                           for row in assembly.manifest["units"]],
                 # The campaign plan this lane's hunt selection followed: id, status, counts and the gap (T-5030).
-                "hunt_plan": hunt_plan.handoff_summary(plan_doc),
+                "hunt_plan": hunt_plan.handoff_summary(shared.plan_doc),
             }
-            gaps = [f"{gap.producer}:{gap.scope}: {gap.state}" for gap in assembly.gaps]
-            if reference.gap:
-                gaps.insert(0, f"cwe_reference: {reference.gap}; claim CWEs validate against the "
-                               f"{len(cwe_ids)} rule/crosswalk CWE ids only")
+            gaps = _lane_assembly_gaps(lane, assembly.gaps, shared.reference, len(shared.cwe_ids))
             unit.job.events.write("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", lane=lane.value, package_count=len(records))
             result = {"artifact": _write(unit, f"{lane.value}-packages.json", document,
                                          artifact=INFERENCE_REVIEW_PACKAGES),
@@ -631,6 +889,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if lane is Lane.LEAD:
                 # Every lead lane A leaves out, with its reason, in one readable artifact (T-5029).
                 from appsec_review.review.excluded_leads import excluded_leads_document
+                collection = (
+                    shared.collection
+                    if shared.collection is not None
+                    else triaged_collection(unit, shared.scope)
+                )
                 excluded_doc = excluded_leads_document(
                     collection, assembly, run_id=unit.job.run_id,
                     manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
