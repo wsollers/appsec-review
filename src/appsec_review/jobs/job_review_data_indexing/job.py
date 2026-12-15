@@ -28,6 +28,10 @@ from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
 from appsec_review.indexing.metrics import build_metric_vectors
 from appsec_review.indexing.products_base import AcceptedShards, merge_product, to_derived
 from appsec_review.indexing.sast import build_scanner_correlation
+from appsec_review.jobs.job_review_data_indexing.reference_intelligence import (
+    build_reference_intelligence,
+    load_owasp_mitre_crosswalk,
+)
 from appsec_review.indexing.store import (
     AcceptedHandoff,
     ShardSet,
@@ -855,6 +859,11 @@ def build_job(*, providers: Providers = registry_providers,
                         view, run_root, handoffs, max_events=int(settings["max_build_exec_events"]),
                         max_commands=int(settings["max_commands_per_action"])), snapshot,
                         area="build_provenance:command_facts"), query_set, max_facts)
+            elif query_set == "reference_intelligence":
+                cw = load_owasp_mitre_crosswalk(unit.job.repository_root)
+                if cw is not None:
+                    inputs["owasp_mitre_crosswalk"] = cw.pin_identity()
+                build = lambda cw=cw: build_reference_intelligence(context, selected, crosswalk=cw)
             else:
                 build = lambda: rule.build(context, selected)
             shard_id = f"qs-{query_set}"
