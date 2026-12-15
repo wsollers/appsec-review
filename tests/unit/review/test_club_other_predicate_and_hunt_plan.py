@@ -424,20 +424,20 @@ def test_hunt_plan_keeps_high_reasoning_for_schema_repairs_and_non_gemini_models
     assert gemini_schema_reasonings == ["high", "high"]
     assert "reasoning" not in schema_outcome.document["attempts"][1]
 
-    # Non-Gemini model timeout retry stays at configured high reasoning.
+    # Non-Gemini schema repair turn also stays at configured high reasoning, while timeout steps down.
     astra_reasonings: list[str] = []
 
-    def astra_timeout_infer(request: Any, **kwargs: Any) -> ModelResult:
+    def astra_schema_infer(request: Any, **kwargs: Any) -> ModelResult:
         astra_reasonings.append(request.reasoning)
         if len(astra_reasonings) == 1:
-            raise TimeoutError("transient timeout")
+            raise ModelOutputError("truncated json")
         return ModelResult(_valid_plan_payload(), input_tokens=100, output_tokens=60)
 
     astra_outcome = run_planner(
         brief,
         settings=SETTINGS,
         profile=ASTRA_PLANNER,
-        infer=astra_timeout_infer,
+        infer=astra_schema_infer,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
     )

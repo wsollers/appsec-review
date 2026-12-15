@@ -8,7 +8,7 @@ own projection identity; it cannot change model-cell semantics or be changed by 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -223,6 +223,7 @@ class BudgetSettings:
     min_requests_per_turn: int = 1
     max_requests_per_turn: int = 32
     max_window_lines: int = 240
+    page_size: int | None = None
 
     def __post_init__(self) -> None:
         for name, low, high in (
@@ -233,6 +234,8 @@ class BudgetSettings:
             value = getattr(self, name)
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f"budgets.{name} must be an integer between {low} and {high}")
+        if self.page_size is not None and (type(self.page_size) is not int or not 1 <= self.page_size <= 100):
+            raise ValueError("budgets.page_size must be an integer between 1 and 100")
         if self.min_requests_per_turn > self.max_requests_per_turn:
             raise ValueError("budgets.min_requests_per_turn must not exceed max_requests_per_turn")
 
@@ -582,6 +585,8 @@ class InferenceSecurityReviewSettings:
     def as_document(self) -> dict[str, Any]:
         """Canonical JSON-compatible form of every setting."""
         document = _jsonable(self)
+        if self.budgets.page_size is None:
+            del document["budgets"]["page_size"]
         if self.bounded_club is None:
             del document["bounded_club"]  # Keep pre-register configuration and semantic identities unchanged.
         return document
@@ -966,7 +971,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
             "budget_team_packages", "max_model_turns", "max_input_tokens", "max_output_tokens",
             "max_retrieval_queries", "timeout_seconds",
         },
-        {"min_requests_per_turn", "max_requests_per_turn", "max_window_lines"},
+        {"min_requests_per_turn", "max_requests_per_turn", "max_window_lines", "page_size"},
     )
     min_requests_per_turn = _int(
         budgets_value.get("min_requests_per_turn", 1), f"{field}.min_requests_per_turn", 1, 128)
@@ -976,6 +981,13 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         raise ValueError(f"{field}.min_requests_per_turn must not exceed max_requests_per_turn")
     max_window_lines = _int(
         budgets_value.get("max_window_lines", 240), f"{field}.max_window_lines", 1, 2000)
+    budget_page_size = (
+        _int(budgets_value["page_size"], f"{field}.page_size", 1, 100)
+        if "page_size" in budgets_value
+        else None
+    )
+    if budget_page_size is not None:
+        packages = replace(packages, max_page_size=budget_page_size)
     budgets = BudgetSettings(
         budget_team_packages=parse_team_package_budget(budgets_value["budget_team_packages"],
                                                        f"{field}.budget_team_packages"),
@@ -987,6 +999,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         min_requests_per_turn=min_requests_per_turn,
         max_requests_per_turn=max_requests_per_turn,
         max_window_lines=max_window_lines,
+        page_size=budget_page_size,
     )
 
     field = f"{_PREFIX}.retry"

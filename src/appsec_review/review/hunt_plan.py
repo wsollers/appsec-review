@@ -736,12 +736,13 @@ def _summary(plan: ValidatedPlan | None) -> dict[str, Any]:
             "entry_points_assigned": sum(len(area["entry_points"]) for area in plan.areas)}
 
 
-_GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+_GEMINI_HIGH_REASONING = _HIGH_REASONING
 _MAX_PRIOR_CHARS = 8000
 
 
 def _step_down_planner_request(request: Any, attempt: int, last_error: BaseException | None) -> Any:
-    """Step Gemini high/xhigh/max reasoning down to medium on retry after timeout or retryable ProviderError."""
+    """Step high/xhigh/max reasoning down to medium on retry after timeout or retryable ProviderError."""
     stepped = step_down_gemini_reasoning_on_timeout(request, attempt, last_error)
     if stepped is not request:
         return stepped
@@ -755,9 +756,8 @@ def _step_down_planner_request(request: Any, attempt: int, last_error: BaseExcep
         )
     ):
         return request
-    model = str(getattr(request, "model", "")).strip().lower()
     reasoning = str(getattr(request, "reasoning", "")).strip().lower()
-    if model.startswith("gemini-") and reasoning in _GEMINI_HIGH_REASONING:
+    if reasoning in _HIGH_REASONING:
         return replace(request, reasoning="medium")
     return request
 
