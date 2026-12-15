@@ -9,10 +9,14 @@ other coding agents to ``.claude/skills/``.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import re
+import threading
+import time
 from typing import Any, Mapping
 
 from appsec_review.application_paths import application_root
@@ -143,6 +147,63 @@ def _resolve(root: Path, relative: str) -> Path | None:
     return resolved
 
 
+_SKILL_CACHE_MAX_ENTRIES = 256
+_SKILL_RACY_WINDOW_NS = 100_000_000
+_SKILL_CACHE_LOCK = threading.RLock()
+_SkillStamp = tuple[str, int, int, int, int, int]
+
+
+@dataclass(slots=True)
+class _CachedRuntimeSkill:
+    content_sha256: str
+    racy: bool
+    skill: RuntimeSkill
+
+
+_SKILL_CACHE: OrderedDict[tuple[_SkillStamp, str, str], _CachedRuntimeSkill] = OrderedDict()
+
+
+def _skill_stat_stamp(path: Path) -> _SkillStamp:
+    st = path.stat()
+    return (os.path.realpath(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _load_validated_skill(path: Path, name: str, rel_path: str) -> RuntimeSkill:
+    stamp = _skill_stat_stamp(path)
+    cache_key = (stamp, name, rel_path)
+    with _SKILL_CACHE_LOCK:
+        entry = _SKILL_CACHE.get(cache_key)
+        if entry is not None and not entry.racy:
+            _SKILL_CACHE.move_to_end(cache_key)
+            return entry.skill
+
+    text = path.read_text(encoding="utf-8")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    stamp_after = _skill_stat_stamp(path)
+    is_racy = (time.time_ns() - max(stamp_after[4], stamp_after[5])) < _SKILL_RACY_WINDOW_NS
+    cache_key_after = (stamp_after, name, rel_path)
+
+    with _SKILL_CACHE_LOCK:
+        entry = _SKILL_CACHE.get(cache_key_after)
+        if entry is not None and entry.content_sha256 == digest:
+            if not is_racy:
+                entry.racy = False
+            _SKILL_CACHE.move_to_end(cache_key_after)
+            return entry.skill
+
+    values = front_matter(text)
+    if values["name"] != name or values["audience"] != RUNTIME_AUDIENCE:
+        raise GuidanceError(f"runtime skill {name} must declare name {name} and audience {RUNTIME_AUDIENCE}")
+    skill = RuntimeSkill(name, text, digest, rel_path)
+    if stamp_after == stamp:
+        with _SKILL_CACHE_LOCK:
+            _SKILL_CACHE[cache_key_after] = _CachedRuntimeSkill(digest, is_racy, skill)
+            _SKILL_CACHE.move_to_end(cache_key_after)
+            while len(_SKILL_CACHE) > _SKILL_CACHE_MAX_ENTRIES:
+                _SKILL_CACHE.popitem(last=False)
+    return skill
+
+
 def load_runtime_skill(repository_root: Path, name: str, *, job_id: str,
                        fallback_to_package: bool = True) -> RuntimeSkill:
     """Load one registered runtime skill for ``job_id``; development skills are unreachable."""
@@ -163,11 +224,7 @@ def load_runtime_skill(repository_root: Path, name: str, *, job_id: str,
         path = _resolve(root, record["path"])
         if path is None:
             continue
-        text = path.read_text(encoding="utf-8")
-        values = front_matter(text)
-        if values["name"] != name or values["audience"] != RUNTIME_AUDIENCE:
-            raise GuidanceError(f"runtime skill {name} must declare name {name} and audience {RUNTIME_AUDIENCE}")
-        return RuntimeSkill(name, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), record["path"])
+        return _load_validated_skill(path, name, record["path"])
     raise GuidanceError(f"runtime skill file is unavailable: {name}")
 
 

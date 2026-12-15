@@ -17,9 +17,11 @@ Units:
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import time
@@ -531,6 +533,7 @@ def _resolve_optional_build_binaries(
 
     discovered: list[dict[str, Any]] = []
     seen_bin_paths: set[str] = set()
+    seen_bin_identities: set[tuple[str, tuple[str, ...]]] = set()
     for receipt in receipt_doc.get("receipts", ()):
         if not isinstance(receipt, Mapping):
             continue
@@ -559,13 +562,17 @@ def _resolve_optional_build_binaries(
                 receipt_bins.append(ref)
 
         receipt_dbgs.sort(key=lambda r: r["path"])
+        selected_dbgs = list(receipt_dbgs[:4])
+        dbg_sha_tuple = tuple(r["sha256"] for r in selected_dbgs)
         for bin_ref in sorted(receipt_bins, key=lambda r: r["path"]):
-            if bin_ref["path"] in seen_bin_paths:
+            bin_identity = (bin_ref["sha256"], dbg_sha_tuple)
+            if bin_ref["path"] in seen_bin_paths or bin_identity in seen_bin_identities:
                 continue
             seen_bin_paths.add(bin_ref["path"])
+            seen_bin_identities.add(bin_identity)
             discovered.append({
                 "binary": bin_ref,
-                "debug_files": list(receipt_dbgs[:4]),
+                "debug_files": list(selected_dbgs),
             })
             if len(discovered) >= _MAX_EXE_VIEWER_BINARIES:
                 break
@@ -598,6 +605,15 @@ def _load_exe_viewer_catalog(
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             pass
     return catalog
+
+
+def _stage_readonly_input(src: Path, dst: Path) -> None:
+    """Hard-link ``src`` to ``dst`` for read-only container staging; fall back to copy on ``OSError``."""
+    dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
 
 
 def _harvest_exe_viewer_graphs(
@@ -699,95 +715,111 @@ def _harvest_exe_viewer_graphs(
     except (ImageUnavailableError, KeyError, OSError, RuntimeError, ValueError):
         return {}
 
-    ordered_symbols = sorted(symbol_set)
     harvested: dict[str, dict[str, Any]] = {}
     max_nodes = max(int(settings.max_fanout_nodes), int(settings.max_cfg_nodes))
+    seen_binary_keys: set[tuple[str, tuple[str, ...]]] = set()
 
-    for idx, entry in enumerate(build_binaries[:_MAX_EXE_VIEWER_BINARIES]):
-        bin_ref = entry.get("binary")
-        if not isinstance(bin_ref, Mapping):
-            continue
-        bin_src = resolve_bound(run_root, {"path": str(bin_ref["path"]), "sha256": str(bin_ref["sha256"])})
-        work_root = unit_root / "exe-viewer" / f"bin-{idx:04d}"
-        stage_in = work_root / "input"
-        scratch = work_root / "scratch"
-        shutil.rmtree(work_root, ignore_errors=True)
-        stage_in.mkdir(parents=True, exist_ok=True)
-        scratch.mkdir(parents=True, exist_ok=True)
-        try:
-            bin_name = f"target_{idx:04d}_{bin_src.name}"
-            shutil.copyfile(bin_src, stage_in / bin_name)
-            debug_argv: list[str] = []
-            for dbg_idx, dbg_ref in enumerate(entry.get("debug_files") or ()):
+    with validation_scope(run_root):
+        for idx, entry in enumerate(build_binaries[:_MAX_EXE_VIEWER_BINARIES]):
+            pending_symbols = sorted({
+                alias
+                for pid, aliases, wf, wc in defect_targets
+                if (wf and "fanout" not in harvested.get(pid, {}))
+                or (wc and "cfg" not in harvested.get(pid, {}))
+                for alias in aliases
+            })
+            if not pending_symbols:
+                break
+
+            bin_ref = entry.get("binary")
+            if not isinstance(bin_ref, Mapping):
+                continue
+            bin_sha = str(bin_ref["sha256"])
+            bin_src = resolve_bound(run_root, {"path": str(bin_ref["path"]), "sha256": bin_sha})
+
+            resolved_dbgs: list[tuple[Path, str]] = []
+            for dbg_ref in (entry.get("debug_files") or ()):
                 if not isinstance(dbg_ref, Mapping):
                     continue
-                dbg_src = resolve_bound(run_root, {"path": str(dbg_ref["path"]), "sha256": str(dbg_ref["sha256"])})
-                dbg_name = f"debug_{dbg_idx:02d}_{dbg_src.name}"
-                shutil.copyfile(dbg_src, stage_in / dbg_name)
-                debug_argv.extend(["--debug-file", f"/target/{dbg_name}"])
+                dbg_sha = str(dbg_ref["sha256"])
+                dbg_src = resolve_bound(run_root, {"path": str(dbg_ref["path"]), "sha256": dbg_sha})
+                resolved_dbgs.append((dbg_src, dbg_sha))
 
-            symbols_txt = "\n".join(ordered_symbols) + "\n"
-            atomic_bytes(scratch / "symbols.txt", symbols_txt.encode("utf-8"))
-            argv = (
-                tool.executable,
-                "--headless",
-                f"/target/{bin_name}",
-                *debug_argv,
-                "--graph",
-                "fanout,cfg",
-                "--symbols-file",
-                "/scratch/symbols.txt",
-                "--graph-max-nodes",
-                str(max_nodes),
-                "--graph-format",
-                "json",
-                "--output",
-                "/scratch/graphs.json",
-            )
-            result = executor.execute(
-                ExecutionRequest(
-                    tool_id=EXE_VIEWER_TOOL_ID,
-                    argv=argv,
-                    target_root=stage_in,
-                    scratch_root=scratch,
-                    working_directory="/scratch",
-                    file_size_limit_bytes=_MAX_EXE_VIEWER_GRAPH_BYTES,
-                    accepted_exit_codes=frozenset({0, 1}),
-                )
-            )
-            out_json = scratch / "graphs.json"
-            if (
-                result.exit_code == 0
-                and not result.timed_out
-                and not result.oom_killed
-                and not result.file_size_limit_reached
-                and out_json.is_file()
-                and not out_json.is_symlink()
-                and out_json.stat().st_size <= _MAX_EXE_VIEWER_GRAPH_BYTES
-            ):
-                batch_doc = json.loads(out_json.read_text(encoding="utf-8"))
-                parsed_batch = parse_exe_viewer_graph_batch(batch_doc)
-                for pkg_id, aliases, want_fanout, want_cfg in defect_targets:
-                    pkg_graphs = harvested.setdefault(pkg_id, {})
-                    for alias in aliases:
-                        sym_entry = parsed_batch.get(alias)
-                        if not sym_entry:
-                            continue
-                        if want_fanout and "fanout" not in pkg_graphs and "fanout" in sym_entry:
-                            pkg_graphs["fanout"] = sym_entry["fanout"]
-                        if want_cfg and "cfg" not in pkg_graphs and "cfg" in sym_entry:
-                            pkg_graphs["cfg"] = sym_entry["cfg"]
-        except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
-            continue
-        finally:
+            binary_key = (bin_sha, tuple(sha for _p, sha in resolved_dbgs))
+            if binary_key in seen_binary_keys:
+                continue
+            seen_binary_keys.add(binary_key)
+
+            work_root = unit_root / "exe-viewer" / f"bin-{idx:04d}"
+            stage_in = work_root / "input"
+            scratch = work_root / "scratch"
             shutil.rmtree(work_root, ignore_errors=True)
+            stage_in.mkdir(parents=True, exist_ok=True)
+            scratch.mkdir(parents=True, exist_ok=True)
+            try:
+                bin_name = f"target_{idx:04d}_{bin_src.name}"
+                _stage_readonly_input(bin_src, stage_in / bin_name)
+                debug_argv: list[str] = []
+                for dbg_idx, (dbg_src, _dbg_sha) in enumerate(resolved_dbgs):
+                    dbg_name = f"debug_{dbg_idx:02d}_{dbg_src.name}"
+                    _stage_readonly_input(dbg_src, stage_in / dbg_name)
+                    debug_argv.extend(["--debug-file", f"/target/{dbg_name}"])
 
-        if all(
-            (not wf or "fanout" in harvested.get(pid, {}))
-            and (not wc or "cfg" in harvested.get(pid, {}))
-            for pid, _aliases, wf, wc in defect_targets
-        ):
-            break
+                symbols_txt = "\n".join(pending_symbols) + "\n"
+                atomic_bytes(scratch / "symbols.txt", symbols_txt.encode("utf-8"))
+                argv = (
+                    tool.executable,
+                    "--headless",
+                    f"/target/{bin_name}",
+                    *debug_argv,
+                    "--graph",
+                    "fanout,cfg",
+                    "--symbols-file",
+                    "/scratch/symbols.txt",
+                    "--graph-max-nodes",
+                    str(max_nodes),
+                    "--graph-format",
+                    "json",
+                    "--output",
+                    "/scratch/graphs.json",
+                )
+                result = executor.execute(
+                    ExecutionRequest(
+                        tool_id=EXE_VIEWER_TOOL_ID,
+                        argv=argv,
+                        target_root=stage_in,
+                        scratch_root=scratch,
+                        working_directory="/scratch",
+                        file_size_limit_bytes=_MAX_EXE_VIEWER_GRAPH_BYTES,
+                        accepted_exit_codes=frozenset({0, 1}),
+                    )
+                )
+                out_json = scratch / "graphs.json"
+                if (
+                    result.exit_code == 0
+                    and not result.timed_out
+                    and not result.oom_killed
+                    and not result.file_size_limit_reached
+                    and out_json.is_file()
+                    and not out_json.is_symlink()
+                    and out_json.stat().st_size <= _MAX_EXE_VIEWER_GRAPH_BYTES
+                ):
+                    batch_doc = json.loads(out_json.read_text(encoding="utf-8"))
+                    parsed_batch = parse_exe_viewer_graph_batch(batch_doc)
+                    for pkg_id, aliases, want_fanout, want_cfg in defect_targets:
+                        pkg_graphs = harvested.setdefault(pkg_id, {})
+                        for alias in aliases:
+                            sym_entry = parsed_batch.get(alias)
+                            if not sym_entry:
+                                continue
+                            if want_fanout and "fanout" not in pkg_graphs and "fanout" in sym_entry:
+                                pkg_graphs["fanout"] = copy.deepcopy(sym_entry["fanout"])
+                            if want_cfg and "cfg" not in pkg_graphs and "cfg" in sym_entry:
+                                pkg_graphs["cfg"] = copy.deepcopy(sym_entry["cfg"])
+            except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
+                continue
+            finally:
+                shutil.rmtree(work_root, ignore_errors=True)
 
     return {pid: graphs for pid, graphs in harvested.items() if graphs}
 
@@ -1114,323 +1146,327 @@ def build_job(
     def assemble(unit: UnitContext) -> Mapping[str, Any]:
         started = time.monotonic()
         run_root = unit.job.run_root
-        repo_root = _root(unit)
-        settings = _settings(unit)
-        loaded = unit.output("load.accepted_inputs")
+        with validation_scope(run_root):
+            repo_root = _root(unit)
+            settings = _settings(unit)
+            loaded = unit.output("load.accepted_inputs")
 
-        gate = read_bound_json(run_root, loaded["gate_document"])
-        _verify_bindings(run_root, gate)
-        bound_dossiers = _bind_gate_dossiers(run_root, gate)
+            gate = read_bound_json(run_root, loaded["gate_document"])
+            _verify_bindings(run_root, gate)
+            bound_dossiers = _bind_gate_dossiers(run_root, gate)
 
-        nodes_path = resolve_bound(run_root, loaded["cpg_nodes_ref"]) if loaded["cpg_nodes_ref"] else None
-        edges_path = resolve_bound(run_root, loaded["cpg_edges_ref"]) if loaded["cpg_edges_ref"] else None
-        exe_viewer_graphs = _harvest_exe_viewer_graphs(
-            run_root,
-            repo_root,
-            unit.unit_root,
-            gate=gate,
-            bound_dossiers=bound_dossiers,
-            build_binaries=list(loaded.get("build_binaries") or ()),
-            cpg_nodes_path=nodes_path,
-            cpg_edges_path=edges_path,
-            settings=settings,
-            resolved_config_sha256=unit.job.resolved_config_sha256,
-            executor_factory=executor_factory,
-        )
+            nodes_path = resolve_bound(run_root, loaded["cpg_nodes_ref"]) if loaded["cpg_nodes_ref"] else None
+            edges_path = resolve_bound(run_root, loaded["cpg_edges_ref"]) if loaded["cpg_edges_ref"] else None
+            exe_viewer_graphs = _harvest_exe_viewer_graphs(
+                run_root,
+                repo_root,
+                unit.unit_root,
+                gate=gate,
+                bound_dossiers=bound_dossiers,
+                build_binaries=list(loaded.get("build_binaries") or ()),
+                cpg_nodes_path=nodes_path,
+                cpg_edges_path=edges_path,
+                settings=settings,
+                resolved_config_sha256=unit.job.resolved_config_sha256,
+                executor_factory=executor_factory,
+            )
 
-        extra_limitations: list[dict[str, str]] = []
-        if loaded.get("code_graph_gap_reason"):
-            extra_limitations.append({
-                "code": f"code_graph_{loaded['code_graph_status'].lower()}",
-                "reason": str(loaded["code_graph_gap_reason"]),
-            })
+            extra_limitations: list[dict[str, str]] = []
+            if loaded.get("code_graph_gap_reason"):
+                extra_limitations.append({
+                    "code": f"code_graph_{loaded['code_graph_status'].lower()}",
+                    "reason": str(loaded["code_graph_gap_reason"]),
+                })
 
-        report, _diagrams = build_detailed_finding_report(
-            gate,
-            bound_dossiers,
-            gate_handoff=loaded["gate_handoff"],
-            gate_document=loaded["gate_document"],
-            configuration_profile=_configuration_profile(run_root, unit.job.resolved_config_sha256),
-            code_graph_handoff=loaded["code_graph_handoff"],
-            alternate_cpg_summary=loaded["alternate_cpg_summary"],
-            code_graph_status=loaded["code_graph_status"],
-            cpg_nodes_path=nodes_path,
-            cpg_edges_path=edges_path,
-            include_backlog=settings.include_backlog,
-            max_fanout_nodes=settings.max_fanout_nodes,
-            max_cfg_nodes=settings.max_cfg_nodes,
-            exe_viewer_graphs=exe_viewer_graphs or None,
-            extra_limitations=extra_limitations,
-        )
-        _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)
-        report_bytes = canonical_json(report)
-        assert_no_redaction_markers(report_bytes.decode("utf-8"), artifact_name=REPORT_JSON)
+            report, _diagrams = build_detailed_finding_report(
+                gate,
+                bound_dossiers,
+                gate_handoff=loaded["gate_handoff"],
+                gate_document=loaded["gate_document"],
+                configuration_profile=_configuration_profile(run_root, unit.job.resolved_config_sha256),
+                code_graph_handoff=loaded["code_graph_handoff"],
+                alternate_cpg_summary=loaded["alternate_cpg_summary"],
+                code_graph_status=loaded["code_graph_status"],
+                cpg_nodes_path=nodes_path,
+                cpg_edges_path=edges_path,
+                include_backlog=settings.include_backlog,
+                max_fanout_nodes=settings.max_fanout_nodes,
+                max_cfg_nodes=settings.max_cfg_nodes,
+                exe_viewer_graphs=exe_viewer_graphs or None,
+                extra_limitations=extra_limitations,
+            )
+            _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)
+            report_bytes = canonical_json(report)
+            assert_no_redaction_markers(report_bytes.decode("utf-8"), artifact_name=REPORT_JSON)
 
-        out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
-        out_path = out_dir / REPORT_JSON
-        atomic_bytes(out_path, report_bytes)
-        counts = report["summary"]
-        assemble_gaps: list[dict[str, Any]] = []
-        gate_ev = [_gap_ref(run_root, loaded["gate_document"])]
-        for lim in report.get("limitations", ()):
-            if isinstance(lim, Mapping) and lim.get("code") == "dossier_unavailable_for_publishable_defect":
-                assemble_gaps.append(
-                    producer_gap(
-                        GapCode.INPUT_UNAVAILABLE,
-                        str(lim["reason"]),
-                        scope_id="dossier_binding",
-                        retryable=False,
-                        evidence_refs=gate_ev,
+            out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
+            out_path = out_dir / REPORT_JSON
+            atomic_bytes(out_path, report_bytes)
+            counts = report["summary"]
+            assemble_gaps: list[dict[str, Any]] = []
+            gate_ev = [_gap_ref(run_root, loaded["gate_document"])]
+            for lim in report.get("limitations", ()):
+                if isinstance(lim, Mapping) and lim.get("code") == "dossier_unavailable_for_publishable_defect":
+                    assemble_gaps.append(
+                        producer_gap(
+                            GapCode.INPUT_UNAVAILABLE,
+                            str(lim["reason"]),
+                            scope_id="dossier_binding",
+                            retryable=False,
+                            evidence_refs=gate_ev,
+                        )
                     )
-                )
-        unit.job.events.write(
-            "DETAILED_FINDING_REPORT_ASSEMBLED",
-            publishable_defects=counts["publishable_defect_count"],
-            backlog_defects=counts["backlog_defect_count"],
-            diagrams=counts["diagram_count"],
-            cpg_fanout_resolved=counts["cpg_fanout_resolved_count"],
-            cpg_cfg_resolved=counts["cpg_cfg_resolved_count"],
-            code_graph_status=loaded["code_graph_status"],
-            duration_ms=max(0, round((time.monotonic() - started) * 1000)),
-        )
-        return {
-            "artifact": artifact_ref(run_root, out_path),
-            "counts": counts,
-            "settings": settings.identity(),
-            "gaps": assemble_gaps,
-            "terminal_status": (
-                ProducerStatus.COMPLETED_WITH_GAPS.value
-                if assemble_gaps
-                else ProducerStatus.SUCCEEDED.value
-            ),
-        }
+            unit.job.events.write(
+                "DETAILED_FINDING_REPORT_ASSEMBLED",
+                publishable_defects=counts["publishable_defect_count"],
+                backlog_defects=counts["backlog_defect_count"],
+                diagrams=counts["diagram_count"],
+                cpg_fanout_resolved=counts["cpg_fanout_resolved_count"],
+                cpg_cfg_resolved=counts["cpg_cfg_resolved_count"],
+                code_graph_status=loaded["code_graph_status"],
+                duration_ms=max(0, round((time.monotonic() - started) * 1000)),
+            )
+            return {
+                "artifact": artifact_ref(run_root, out_path),
+                "counts": counts,
+                "settings": settings.identity(),
+                "gaps": assemble_gaps,
+                "terminal_status": (
+                    ProducerStatus.COMPLETED_WITH_GAPS.value
+                    if assemble_gaps
+                    else ProducerStatus.SUCCEEDED.value
+                ),
+            }
 
     def render(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
-        settings = _settings(unit)
-        assembled = unit.output("report.assemble")
-        report = read_bound_json(run_root, assembled["artifact"])
-        _check_detailed_schema(_root(unit), "detailed-finding-report.schema.json", report)
+        with validation_scope(run_root):
+            settings = _settings(unit)
+            assembled = unit.output("report.assemble")
+            report = read_bound_json(run_root, assembled["artifact"])
+            _check_detailed_schema(_root(unit), "detailed-finding-report.schema.json", report)
 
-        out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
-        written_diagrams = write_defect_diagram_files(report, out_dir)
-        diagram_refs: list[dict[str, Any]] = []
-        for item in written_diagrams:
-            svg_file = Path(item["svg_path"])
-            mmd_file = Path(item["mermaid_path"])
-            dot_file = Path(item["dot_path"])
-            for diag_path in (svg_file, mmd_file, dot_file):
-                assert_no_redaction_markers(
-                    diag_path.read_text(encoding="utf-8"),
-                    artifact_name=diag_path.name,
-                )
-            diagram_refs.append({
-                "defect_slug": str(item["defect_slug"]),
-                "diagram": str(item["diagram"]),
-                "svg": artifact_ref(run_root, svg_file),
-                "mermaid": artifact_ref(run_root, mmd_file),
-                "dot": artifact_ref(run_root, dot_file),
-            })
+            out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
+            written_diagrams = write_defect_diagram_files(report, out_dir)
+            diagram_refs: list[dict[str, Any]] = []
+            for item in written_diagrams:
+                svg_file = Path(item["svg_path"])
+                mmd_file = Path(item["mermaid_path"])
+                dot_file = Path(item["dot_path"])
+                for diag_path in (svg_file, mmd_file, dot_file):
+                    assert_no_redaction_markers(
+                        diag_path.read_text(encoding="utf-8"),
+                        artifact_name=diag_path.name,
+                    )
+                diagram_refs.append({
+                    "defect_slug": str(item["defect_slug"]),
+                    "diagram": str(item["diagram"]),
+                    "svg": artifact_ref(run_root, svg_file),
+                    "mermaid": artifact_ref(run_root, mmd_file),
+                    "dot": artifact_ref(run_root, dot_file),
+                })
 
-        md_text = render_detailed_markdown(report)
-        if md_text != render_detailed_markdown(report):
-            raise IntegrityError("detailed finding report Markdown rendering is not deterministic")
-        assert_no_redaction_markers(md_text, artifact_name=REPORT_MARKDOWN)
+            md_text = render_detailed_markdown(report)
+            if md_text != render_detailed_markdown(report):
+                raise IntegrityError("detailed finding report Markdown rendering is not deterministic")
+            assert_no_redaction_markers(md_text, artifact_name=REPORT_MARKDOWN)
 
-        html_text = render_detailed_html(report)
-        if html_text != render_detailed_html(report):
-            raise IntegrityError("detailed finding report HTML rendering is not deterministic")
-        assert_no_redaction_markers(html_text, artifact_name=REPORT_HTML)
+            html_text = render_detailed_html(report)
+            if html_text != render_detailed_html(report):
+                raise IntegrityError("detailed finding report HTML rendering is not deterministic")
+            assert_no_redaction_markers(html_text, artifact_name=REPORT_HTML)
 
-        md_path = out_dir / REPORT_MARKDOWN
-        html_path = out_dir / REPORT_HTML
-        atomic_bytes(md_path, md_text.encode("utf-8"))
-        atomic_bytes(html_path, html_text.encode("utf-8"))
-        return {
-            "artifact": artifact_ref(run_root, md_path),
-            "html": artifact_ref(run_root, html_path),
-            "diagram_files": diagram_refs,
-            "settings": settings.identity(),
-            "gaps": [],
-            "terminal_status": ProducerStatus.SUCCEEDED.value,
-        }
+            md_path = out_dir / REPORT_MARKDOWN
+            html_path = out_dir / REPORT_HTML
+            atomic_bytes(md_path, md_text.encode("utf-8"))
+            atomic_bytes(html_path, html_text.encode("utf-8"))
+            return {
+                "artifact": artifact_ref(run_root, md_path),
+                "html": artifact_ref(run_root, html_path),
+                "diagram_files": diagram_refs,
+                "settings": settings.identity(),
+                "gaps": [],
+                "terminal_status": ProducerStatus.SUCCEEDED.value,
+            }
 
     def render_pdf(unit: UnitContext) -> Mapping[str, Any]:
         started = time.monotonic()
         run_root = unit.job.run_root
-        repo_root = _root(unit)
-        settings = _settings(unit)
-        gate_schemas = _gate_schemas(repo_root)
-        loaded = unit.output("load.accepted_inputs")
-        assembled = unit.output("report.assemble")
+        with validation_scope(run_root):
+            repo_root = _root(unit)
+            settings = _settings(unit)
+            gate_schemas = _gate_schemas(repo_root)
+            loaded = unit.output("load.accepted_inputs")
+            assembled = unit.output("report.assemble")
 
-        gate = read_bound_json(run_root, loaded["gate_document"])
-        bound_dossiers = _bind_gate_dossiers(run_root, gate)
-        report = read_bound_json(run_root, assembled["artifact"])
+            gate = read_bound_json(run_root, loaded["gate_document"])
+            bound_dossiers = _bind_gate_dossiers(run_root, gate)
+            report = read_bound_json(run_root, assembled["artifact"])
 
-        pdf_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS) / "pdf"
-        pdf_dir.mkdir(parents=True, exist_ok=True)
-        result = _render_detailed_pdf(
-            run_root,
-            pdf_dir,
-            report,
-            report_ref=assembled["artifact"],
-            certified_dossier_count=len(gate.get("attachments", {}).get("dossiers", ())),
-            read_dossier_count=len(bound_dossiers),
-            settings=settings,
-            repository_root=repo_root,
-            executor_factory=executor_factory,
-        )
-        receipt_doc = read_bound_json(run_root, result["files"]["receipt"])
-        _check_gate_schema(gate_schemas, PDF_RECEIPT_SCHEMA_NAME, receipt_doc)
-
-        receipt_ev = [_gap_ref(run_root, result["files"]["receipt"])]
-        pdf_gaps: list[dict[str, Any]] = []
-        for gap_msg in result["gaps"]:
-            is_retryable = result["status"] == "render_failed"
-            code = GapCode.PRODUCER_FAILED if result["status"] == "render_failed" else GapCode.PRODUCER_REPORTED_GAP
-            pdf_gaps.append(
-                producer_gap(
-                    code,
-                    gap_msg,
-                    scope_id="detailed_pdf",
-                    retryable=is_retryable,
-                    evidence_refs=receipt_ev,
-                )
+            pdf_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS) / "pdf"
+            pdf_dir.mkdir(parents=True, exist_ok=True)
+            result = _render_detailed_pdf(
+                run_root,
+                pdf_dir,
+                report,
+                report_ref=assembled["artifact"],
+                certified_dossier_count=len(gate.get("attachments", {}).get("dossiers", ())),
+                read_dossier_count=len(bound_dossiers),
+                settings=settings,
+                repository_root=repo_root,
+                executor_factory=executor_factory,
             )
+            receipt_doc = read_bound_json(run_root, result["files"]["receipt"])
+            _check_gate_schema(gate_schemas, PDF_RECEIPT_SCHEMA_NAME, receipt_doc)
 
-        unit.job.events.write(
-            "DETAILED_FINDING_REPORT_PDF_RENDERED",
-            status=result["status"],
-            defects=report["summary"]["total_defect_count"],
-            gap_count=len(pdf_gaps),
-            render_pdf=settings.render_pdf,
-            duration_ms=max(0, round((time.monotonic() - started) * 1000)),
-        )
-        return {
-            "status": result["status"],
-            "reason": result["reason"],
-            "files": result["files"],
-            "tex_sha256": result["tex_sha256"],
-            "pdf_sha256": result["pdf_sha256"],
-            "settings": settings.pdf_identity(),
-            "gaps": pdf_gaps,
-            "terminal_status": (
-                ProducerStatus.COMPLETED_WITH_GAPS.value
-                if pdf_gaps
-                else ProducerStatus.SUCCEEDED.value
-            ),
-        }
+            receipt_ev = [_gap_ref(run_root, result["files"]["receipt"])]
+            pdf_gaps: list[dict[str, Any]] = []
+            for gap_msg in result["gaps"]:
+                is_retryable = result["status"] == "render_failed"
+                code = GapCode.PRODUCER_FAILED if result["status"] == "render_failed" else GapCode.PRODUCER_REPORTED_GAP
+                pdf_gaps.append(
+                    producer_gap(
+                        code,
+                        gap_msg,
+                        scope_id="detailed_pdf",
+                        retryable=is_retryable,
+                        evidence_refs=receipt_ev,
+                    )
+                )
+
+            unit.job.events.write(
+                "DETAILED_FINDING_REPORT_PDF_RENDERED",
+                status=result["status"],
+                defects=report["summary"]["total_defect_count"],
+                gap_count=len(pdf_gaps),
+                render_pdf=settings.render_pdf,
+                duration_ms=max(0, round((time.monotonic() - started) * 1000)),
+            )
+            return {
+                "status": result["status"],
+                "reason": result["reason"],
+                "files": result["files"],
+                "tex_sha256": result["tex_sha256"],
+                "pdf_sha256": result["pdf_sha256"],
+                "settings": settings.pdf_identity(),
+                "gaps": pdf_gaps,
+                "terminal_status": (
+                    ProducerStatus.COMPLETED_WITH_GAPS.value
+                    if pdf_gaps
+                    else ProducerStatus.SUCCEEDED.value
+                ),
+            }
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
-        repo_root = _root(unit)
-        settings = _settings(unit)
-        gate_schemas = _gate_schemas(repo_root)
+        with validation_scope(run_root):
+            repo_root = _root(unit)
+            settings = _settings(unit)
+            gate_schemas = _gate_schemas(repo_root)
 
-        loaded, assembled, rendered, pdf = (
-            unit.output(name)
-            for name in ("load.accepted_inputs", "report.assemble", "report.render", "report.render_pdf")
-        )
+            loaded, assembled, rendered, pdf = (
+                unit.output(name)
+                for name in ("load.accepted_inputs", "report.assemble", "report.render", "report.render_pdf")
+            )
 
-        # Re-prove upstream gate + optional alternate CPG under validation_scope.
-        reverified = _load_verified_upstream(run_root, gate_schemas)
-        if reverified["gate_handoff"] != loaded["gate_handoff"]:
-            raise IntegrityError("accepted gate handoff changed during detailed finding report execution")
-        if reverified["code_graph_handoff"] != loaded["code_graph_handoff"]:
-            raise IntegrityError("accepted code_graph_index handoff changed during detailed finding report execution")
-        if reverified["build_binaries"] != list(loaded.get("build_binaries") or ()):
-            raise IntegrityError("accepted language_build binaries changed during detailed finding report execution")
+            # Re-prove upstream gate + optional alternate CPG under validation_scope.
+            reverified = _load_verified_upstream(run_root, gate_schemas)
+            if reverified["gate_handoff"] != loaded["gate_handoff"]:
+                raise IntegrityError("accepted gate handoff changed during detailed finding report execution")
+            if reverified["code_graph_handoff"] != loaded["code_graph_handoff"]:
+                raise IntegrityError("accepted code_graph_index handoff changed during detailed finding report execution")
+            if reverified["build_binaries"] != list(loaded.get("build_binaries") or ()):
+                raise IntegrityError("accepted language_build binaries changed during detailed finding report execution")
 
-        report = read_bound_json(run_root, assembled["artifact"])
-        _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)
-        if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
-            raise IntegrityError("detailed finding report is not bound to the accepted gate handoff")
-        assert_no_redaction_markers(
-            read_bound(run_root, assembled["artifact"]).decode("utf-8"),
-            artifact_name=REPORT_JSON,
-        )
+            report = read_bound_json(run_root, assembled["artifact"])
+            _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)
+            if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
+                raise IntegrityError("detailed finding report is not bound to the accepted gate handoff")
+            assert_no_redaction_markers(
+                read_bound(run_root, assembled["artifact"]).decode("utf-8"),
+                artifact_name=REPORT_JSON,
+            )
 
-        expected_md = render_detailed_markdown(report).encode("utf-8")
-        if read_bound(run_root, rendered["artifact"]) != expected_md:
-            raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")
-        assert_no_redaction_markers(expected_md.decode("utf-8"), artifact_name=REPORT_MARKDOWN)
+            expected_md = render_detailed_markdown(report).encode("utf-8")
+            if read_bound(run_root, rendered["artifact"]) != expected_md:
+                raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")
+            assert_no_redaction_markers(expected_md.decode("utf-8"), artifact_name=REPORT_MARKDOWN)
 
-        expected_html = render_detailed_html(report).encode("utf-8")
-        if read_bound(run_root, rendered["html"]) != expected_html:
-            raise IntegrityError("detailed-finding-report.html does not match detailed-finding-report.json")
-        assert_no_redaction_markers(expected_html.decode("utf-8"), artifact_name=REPORT_HTML)
+            expected_html = render_detailed_html(report).encode("utf-8")
+            if read_bound(run_root, rendered["html"]) != expected_html:
+                raise IntegrityError("detailed-finding-report.html does not match detailed-finding-report.json")
+            assert_no_redaction_markers(expected_html.decode("utf-8"), artifact_name=REPORT_HTML)
 
-        diagram_files = list(rendered["diagram_files"])
-        if len(diagram_files) != report["summary"]["diagram_count"]:
-            raise IntegrityError("standalone diagram file count disagrees with detailed-finding-report.json")
-        for diag in diagram_files:
-            for key in ("svg", "mermaid", "dot"):
-                raw_diag = read_bound(run_root, diag[key])
-                assert_no_redaction_markers(raw_diag.decode("utf-8"), artifact_name=diag[key]["path"])
+            diagram_files = list(rendered["diagram_files"])
+            if len(diagram_files) != report["summary"]["diagram_count"]:
+                raise IntegrityError("standalone diagram file count disagrees with detailed-finding-report.json")
+            for diag in diagram_files:
+                for key in ("svg", "mermaid", "dot"):
+                    raw_diag = read_bound(run_root, diag[key])
+                    assert_no_redaction_markers(raw_diag.decode("utf-8"), artifact_name=diag[key]["path"])
 
-        files = pdf["files"]
-        receipt = read_bound_json(run_root, files["receipt"])
-        _check_gate_schema(gate_schemas, PDF_RECEIPT_SCHEMA_NAME, receipt)
-        tex = read_bound(run_root, files["latex"])
-        if tex != render_detailed_latex(report, template_dir=template_dir(repo_root)):
-            raise IntegrityError("detailed-finding-report.tex does not match detailed-finding-report.json")
-        assert_no_redaction_markers(tex.decode("utf-8"), artifact_name=TEX_NAME)
-        if receipt["tex_sha256"] != hashlib.sha256(tex).hexdigest() or receipt["report"] != assembled["artifact"]:
-            raise IntegrityError("PDF receipt does not match detailed-finding-report.json and LaTeX")
-        if receipt["status"] == "rendered":
-            if files["pdf"] is None or receipt["pdf_sha256"] != files["pdf"]["sha256"]:
-                raise IntegrityError("PDF receipt claims rendered without matching PDF digest")
-            if not valid_pdf(read_bound(run_root, files["pdf"]), settings.max_pdf_bytes):
-                raise IntegrityError("detailed-finding-report.pdf is not a valid PDF")
-        elif files["pdf"] is not None or receipt["pdf_sha256"] is not None:
-            raise IntegrityError("PDF file is present without a rendered receipt")
+            files = pdf["files"]
+            receipt = read_bound_json(run_root, files["receipt"])
+            _check_gate_schema(gate_schemas, PDF_RECEIPT_SCHEMA_NAME, receipt)
+            tex = read_bound(run_root, files["latex"])
+            if tex != render_detailed_latex(report, template_dir=template_dir(repo_root)):
+                raise IntegrityError("detailed-finding-report.tex does not match detailed-finding-report.json")
+            assert_no_redaction_markers(tex.decode("utf-8"), artifact_name=TEX_NAME)
+            if receipt["tex_sha256"] != hashlib.sha256(tex).hexdigest() or receipt["report"] != assembled["artifact"]:
+                raise IntegrityError("PDF receipt does not match detailed-finding-report.json and LaTeX")
+            if receipt["status"] == "rendered":
+                if files["pdf"] is None or receipt["pdf_sha256"] != files["pdf"]["sha256"]:
+                    raise IntegrityError("PDF receipt claims rendered without matching PDF digest")
+                if not valid_pdf(read_bound(run_root, files["pdf"]), settings.max_pdf_bytes):
+                    raise IntegrityError("detailed-finding-report.pdf is not a valid PDF")
+            elif files["pdf"] is not None or receipt["pdf_sha256"] is not None:
+                raise IntegrityError("PDF file is present without a rendered receipt")
 
-        gaps = [*loaded["gaps"], *assembled["gaps"], *pdf["gaps"]]
-        terminal_status = (
-            ProducerStatus.COMPLETED_WITH_GAPS.value
-            if gaps
-            else ProducerStatus.SUCCEEDED.value
-        )
-        counts = report["summary"]
-        handoff = {
-            "schema": DETAILED_FINDING_REPORT_HANDOFF_SCHEMA,
-            "report_schema": DETAILED_FINDING_REPORT_SCHEMA,
-            "artifact": assembled["artifact"],
-            "markdown": rendered["artifact"],
-            "html": rendered["html"],
-            "diagram_files": diagram_files,
-            "gate_handoff": loaded["gate_handoff"],
-            "code_graph_handoff": loaded["code_graph_handoff"],
-            "status": report["status"],
-            "summary": {
-                "publishable_defect_count": counts["publishable_defect_count"],
-                "backlog_defect_count": counts["backlog_defect_count"],
-                "total_defect_count": counts["total_defect_count"],
-                "diagram_count": counts["diagram_count"],
-                "cpg_fanout_resolved_count": counts["cpg_fanout_resolved_count"],
-                "cpg_cfg_resolved_count": counts["cpg_cfg_resolved_count"],
-                "fallback_fanout_count": counts["fallback_fanout_count"],
-                "fallback_cfg_count": counts["fallback_cfg_count"],
-            },
-            "item_count": counts["total_defect_count"],
-            "pdf": pdf_record(receipt, files),
-            "gaps": gaps,
-            "terminal_status": terminal_status,
-        }
-        _check_detailed_schema(repo_root, "detailed-finding-report-handoff.schema.json", handoff)
+            gaps = [*loaded["gaps"], *assembled["gaps"], *pdf["gaps"]]
+            terminal_status = (
+                ProducerStatus.COMPLETED_WITH_GAPS.value
+                if gaps
+                else ProducerStatus.SUCCEEDED.value
+            )
+            counts = report["summary"]
+            handoff = {
+                "schema": DETAILED_FINDING_REPORT_HANDOFF_SCHEMA,
+                "report_schema": DETAILED_FINDING_REPORT_SCHEMA,
+                "artifact": assembled["artifact"],
+                "markdown": rendered["artifact"],
+                "html": rendered["html"],
+                "diagram_files": diagram_files,
+                "gate_handoff": loaded["gate_handoff"],
+                "code_graph_handoff": loaded["code_graph_handoff"],
+                "status": report["status"],
+                "summary": {
+                    "publishable_defect_count": counts["publishable_defect_count"],
+                    "backlog_defect_count": counts["backlog_defect_count"],
+                    "total_defect_count": counts["total_defect_count"],
+                    "diagram_count": counts["diagram_count"],
+                    "cpg_fanout_resolved_count": counts["cpg_fanout_resolved_count"],
+                    "cpg_cfg_resolved_count": counts["cpg_cfg_resolved_count"],
+                    "fallback_fanout_count": counts["fallback_fanout_count"],
+                    "fallback_cfg_count": counts["fallback_cfg_count"],
+                },
+                "item_count": counts["total_defect_count"],
+                "pdf": pdf_record(receipt, files),
+                "gaps": gaps,
+                "terminal_status": terminal_status,
+            }
+            _check_detailed_schema(repo_root, "detailed-finding-report-handoff.schema.json", handoff)
 
-        unit.job.events.write(
-            "DETAILED_FINDING_REPORT_PUBLISHED",
-            gate_status=report["status"]["gate_status"],
-            code_graph_status=report["status"]["code_graph_status"],
-            publishable_defects=counts["publishable_defect_count"],
-            backlog_defects=counts["backlog_defect_count"],
-            diagrams=counts["diagram_count"],
-            pdf=receipt["status"],
-            terminal_status=terminal_status,
-        )
-        return handoff
+            unit.job.events.write(
+                "DETAILED_FINDING_REPORT_PUBLISHED",
+                gate_status=report["status"]["gate_status"],
+                code_graph_status=report["status"]["code_graph_status"],
+                publishable_defects=counts["publishable_defect_count"],
+                backlog_defects=counts["backlog_defect_count"],
+                diagrams=counts["diagram_count"],
+                pdf=receipt["status"],
+                terminal_status=terminal_status,
+            )
+            return handoff
 
     units = (
         Unit("load.accepted_inputs", load_inputs),

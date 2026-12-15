@@ -9,12 +9,18 @@ resolves authority.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import copy
+from dataclasses import dataclass, replace
 import hashlib
 import json
+import os
 import re
-from collections.abc import Mapping
+import threading
+import time
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypeVar
 
 from appsec_review.jobs.job_security_tagging.crosswalk import Crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import Vocabulary
@@ -23,8 +29,8 @@ from appsec_review.storage import atomic_bytes, atomic_json, canonical_json
 
 from .coverage import expand_coverage
 from .fragments import (
-    Fragment, GuidanceError, TaskPrompt, load_tool_names, parse_fragment, parse_role_text, parse_task,
-    policy_keys, text_sha256, validate_procedure_text,
+    TOOL_CATALOG, Fragment, GuidanceError, TaskPrompt, load_tool_names, parse_fragment, parse_role_text,
+    parse_task, policy_keys, text_sha256, validate_procedure_text,
 )
 from .routing import GENERALIST, STACK_IDS
 from .skills import load_runtime_skill, review_query_policy, select_review_procedures
@@ -147,23 +153,126 @@ def validate_registry(registry: Mapping[str, Any]) -> dict[str, Any]:
     return dict(registry)
 
 
+_CACHE_MAX_ENTRIES = 256
+_RACY_WINDOW_NS = 100_000_000
+_CACHE_LOCK = threading.RLock()
+_T = TypeVar("_T")
+_StatStamp = tuple[str, int, int, int, int, int]
+
+
+@dataclass(slots=True)
+class _StatCachedEntry:
+    content_sha256: str
+    racy: bool
+    value: Any
+
+
+_REGISTRY_CACHE: OrderedDict[_StatStamp, _StatCachedEntry] = OrderedDict()
+_TEXT_CACHE: OrderedDict[tuple[_StatStamp, str | None], _StatCachedEntry] = OrderedDict()
+_TOOL_NAMES_CACHE: OrderedDict[_StatStamp, _StatCachedEntry] = OrderedDict()
+_FRAGMENT_CACHE: OrderedDict[tuple[str, str, str, frozenset[str]], Fragment] = OrderedDict()
+_TASK_CACHE: OrderedDict[tuple[str, str, frozenset[str]], TaskPrompt] = OrderedDict()
+_ROLE_TEXT_CACHE: OrderedDict[tuple[str, str, tuple[str, ...]], dict[str, str]] = OrderedDict()
+_PROC_VALID_CACHE: OrderedDict[tuple[str, str, frozenset[str]], bool] = OrderedDict()
+
+
+def _reject_symlinks(repository_root: Path, path: Path, relative: str, owner: str) -> None:
+    root = Path(repository_root)
+    _require(
+        not path.is_symlink()
+        and not any(
+            parent.is_symlink()
+            for parent in path.parents
+            if parent != root and root in parent.parents
+        ),
+        f"{owner} file must not be a symbolic link: {relative}",
+    )
+
+
+def _stat_stamp(path: Path) -> _StatStamp:
+    st = path.stat()
+    return (os.path.realpath(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _lru_put(cache: OrderedDict[Any, Any], key: Any, value: Any) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > _CACHE_MAX_ENTRIES:
+        cache.popitem(last=False)
+
+
+def _stat_cached_load(
+    path: Path,
+    cache: OrderedDict[Any, _StatCachedEntry],
+    builder: Callable[[str], _T],
+    *,
+    newline: str | None = None,
+    extra_key: Any = None,
+) -> _T:
+    stamp = _stat_stamp(path)
+    cache_key = stamp if extra_key is None else (stamp, extra_key)
+    with _CACHE_LOCK:
+        entry = cache.get(cache_key)
+        if entry is not None and not entry.racy:
+            cache.move_to_end(cache_key)
+            return entry.value
+
+    with path.open(encoding="utf-8", newline=newline) as stream:
+        raw_text = stream.read()
+    digest = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+    stamp_after = _stat_stamp(path)
+    now_ns = time.time_ns()
+    is_racy = (now_ns - max(stamp_after[4], stamp_after[5])) < _RACY_WINDOW_NS
+    cache_key_after = stamp_after if extra_key is None else (stamp_after, extra_key)
+
+    with _CACHE_LOCK:
+        entry = cache.get(cache_key_after)
+        if entry is not None and entry.content_sha256 == digest:
+            if not is_racy:
+                entry.racy = False
+            cache.move_to_end(cache_key_after)
+            return entry.value
+
+    built = builder(raw_text)
+    if stamp_after == stamp:
+        with _CACHE_LOCK:
+            _lru_put(cache, cache_key_after, _StatCachedEntry(digest, is_racy, built))
+    return built
+
+
+def _cached_tool_names(repository_root: Path) -> frozenset[str]:
+    root = Path(repository_root)
+    path = root / TOOL_CATALOG
+    _require(path.is_file(), f"retrieval tool catalog is unavailable: {TOOL_CATALOG.as_posix()}")
+    _reject_symlinks(root, path, TOOL_CATALOG.as_posix(), "retrieval tool catalog")
+    return _stat_cached_load(path, _TOOL_NAMES_CACHE, lambda _raw: load_tool_names(root))
+
+
 def load_registry(repository_root: Path) -> dict[str, Any]:
-    path = Path(repository_root) / REGISTRY_PATH
-    return validate_registry(json.loads(path.read_text(encoding="utf-8")))
+    root = Path(repository_root)
+    path = root / REGISTRY_PATH
+    _reject_symlinks(root, path, REGISTRY_PATH.as_posix(), "guidance registry")
+    validated = _stat_cached_load(
+        path,
+        _REGISTRY_CACHE,
+        lambda raw: validate_registry(json.loads(raw)),
+    )
+    return copy.deepcopy(validated)
 
 
 def governing_rules(repository_root: Path) -> str:
-    return (Path(repository_root) / GOVERNING_PATH).read_text(encoding="utf-8")
+    root = Path(repository_root)
+    path = root / GOVERNING_PATH
+    _reject_symlinks(root, path, GOVERNING_PATH.as_posix(), "governing rules")
+    return _stat_cached_load(path, _TEXT_CACHE, lambda raw: raw, extra_key=None)
 
 
 def _read(repository_root: Path, relative: str, owner: str) -> str:
-    path = Path(repository_root) / relative
+    root = Path(repository_root)
+    path = root / relative
     _require(path.is_file(), f"{owner} file is unavailable: {relative}")
-    _require(not path.is_symlink() and not any(parent.is_symlink() for parent in path.parents
-                 if parent != Path(repository_root) and Path(repository_root) in parent.parents),
-             f"{owner} file must not be a symbolic link: {relative}")
-    with path.open(encoding="utf-8", newline="") as stream:
-        return stream.read()
+    _reject_symlinks(root, path, relative, owner)
+    return _stat_cached_load(path, _TEXT_CACHE, lambda raw: raw, newline="", extra_key="")
 
 
 def load_fragment(repository_root: Path, registry: Mapping[str, Any], *, kind: str, fragment_id: str,
@@ -172,25 +281,66 @@ def load_fragment(repository_root: Path, registry: Mapping[str, Any], *, kind: s
     _require(table is not None, f"unknown fragment kind: {kind}")
     record = table.get(fragment_id)
     _require(record is not None and "path" in record, f"unknown {kind} id: {fragment_id}")
-    tools = load_tool_names(repository_root) if tools is None else tools
+    tool_set = _cached_tool_names(repository_root) if tools is None else frozenset(tools)
     text = _read(repository_root, record["path"], f"{kind} {fragment_id}")
-    return parse_fragment(text, kind=kind, tools=tools, expected_id=fragment_id)
+    frag_key = (text_sha256(text), kind, fragment_id, tool_set)
+    with _CACHE_LOCK:
+        cached = _FRAGMENT_CACHE.get(frag_key)
+        if cached is not None:
+            _FRAGMENT_CACHE.move_to_end(frag_key)
+            return replace(cached, sections=dict(cached.sections))
+    parsed = parse_fragment(text, kind=kind, tools=tool_set, expected_id=fragment_id)
+    with _CACHE_LOCK:
+        _lru_put(_FRAGMENT_CACHE, frag_key, replace(parsed, sections=dict(parsed.sections)))
+    return replace(parsed, sections=dict(parsed.sections))
 
 
 def load_task(repository_root: Path, registry: Mapping[str, Any], *, task_id: str, job: str = REVIEW_JOB,
               tools: frozenset[str] | None = None) -> TaskPrompt:
     record = registry.get("tasks", {}).get(job, {}).get(task_id)
     _require(record is not None, f"unknown task id: {job}/{task_id}")
-    tools = load_tool_names(repository_root) if tools is None else tools
-    return parse_task(_read(repository_root, record["path"], f"task {task_id}"), tools=tools, expected_id=task_id)
+    tool_set = _cached_tool_names(repository_root) if tools is None else frozenset(tools)
+    text = _read(repository_root, record["path"], f"task {task_id}")
+    task_key = (text_sha256(text), task_id, tool_set)
+    with _CACHE_LOCK:
+        cached = _TASK_CACHE.get(task_key)
+        if cached is not None:
+            _TASK_CACHE.move_to_end(task_key)
+            return cached
+    parsed = parse_task(text, tools=tool_set, expected_id=task_id)
+    with _CACHE_LOCK:
+        _lru_put(_TASK_CACHE, task_key, parsed)
+    return parsed
 
 
 def load_persona_covers(repository_root: Path, registry: Mapping[str, Any] | None = None) -> dict[str, tuple[str, ...]]:
     """Parse every inference persona file and return ``{persona_id: covers}`` for routing."""
     registry = load_registry(repository_root) if registry is None else registry
-    tools = load_tool_names(repository_root)
+    tools = _cached_tool_names(repository_root)
     return {name: load_fragment(repository_root, registry, kind="persona", fragment_id=name, tools=tools).covers
             for name, value in sorted(registry["personas"].items()) if "path" in value}
+
+
+def _validate_role_cached(role_text: str, *, role_id: str, tools: tuple[str, ...]) -> None:
+    role_key = (text_sha256(role_text), role_id, tools)
+    with _CACHE_LOCK:
+        if role_key in _ROLE_TEXT_CACHE:
+            _ROLE_TEXT_CACHE.move_to_end(role_key)
+            return
+    sections = parse_role_text(role_text, role_id=role_id, tools=tools)
+    with _CACHE_LOCK:
+        _lru_put(_ROLE_TEXT_CACHE, role_key, sections)
+
+
+def _validate_procedure_cached(procedure: Any, tools: frozenset[str]) -> None:
+    proc_key = (procedure.name, procedure.sha256, tools)
+    with _CACHE_LOCK:
+        if proc_key in _PROC_VALID_CACHE:
+            _PROC_VALID_CACHE.move_to_end(proc_key)
+            return
+    validate_procedure_text(f"procedure {procedure.name}", procedure.body, tools)
+    with _CACHE_LOCK:
+        _lru_put(_PROC_VALID_CACHE, proc_key, True)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -214,12 +364,12 @@ def compose_bundle(repository_root: Path, *, role: str, persona: str, stack: str
     """Assemble one hash-pinned inference guidance bundle, or fail before dispatch."""
     root = Path(repository_root)
     registry = load_registry(root)
-    tools = load_tool_names(root)
+    tools = _cached_tool_names(root)
     _require(role in {member.value for member in Role}, f"unknown inference role id: {role}")
     role_record = registry["roles"][role]
     _require(set(role_record["tools"]) <= tools, f"role {role} allowlist names a tool outside the catalog")
     role_text = _read(root, role_record["path"], f"role {role}")
-    parse_role_text(role_text, role_id=role, tools=role_record["tools"])
+    _validate_role_cached(role_text, role_id=role, tools=tuple(role_record["tools"]))
     persona_fragment = load_fragment(root, registry, kind="persona", fragment_id=persona, tools=tools)
     stack_fragment = load_fragment(root, registry, kind="stack", fragment_id=stack, tools=tools)
     task_prompt = load_task(root, registry, task_id=task, job=job, tools=tools)
@@ -233,7 +383,7 @@ def compose_bundle(repository_root: Path, *, role: str, persona: str, stack: str
                                             persona=persona)
     ]
     for procedure in procedures:
-        validate_procedure_text(f"procedure {procedure.name}", procedure.body, tools)
+        _validate_procedure_cached(procedure, tools)
 
     _require(isinstance(task_input, Mapping) and all(_KEY.fullmatch(str(key)) for key in task_input),
              "task input keys must be lower_snake_case")
@@ -340,9 +490,10 @@ def compose_comparison_bundle(repository_root: Path) -> dict[str, Any]:
     _require(record["tools"] == [] and record["outputs"] == [] and record["output_schema"] == "bounded-comparison-answer",
              "bounded comparison role contract changed")
     role_text = _read(repository_root, record["path"], role)
-    parse_role_text(role_text, role_id=role, tools=())
+    _validate_role_cached(role_text, role_id=role, tools=())
+    task = load_task(repository_root, registry, task_id=task_id, job=REVIEW_JOB,
+                     tools=_cached_tool_names(repository_root))
     task_text = _read(repository_root, registry["tasks"][REVIEW_JOB][task_id]["path"], task_id)
-    task = parse_task(task_text, tools=load_tool_names(repository_root), expected_id=task_id)
     _require(task.roles == (role,) and not task.requests_tools, "bounded comparison task must be final-only")
     return compose_selected_bundle(repository_root, job="job_inference_security_review", role=role, sections=[
         {"name": "role", "id": role, "text": role_text, "record": record, "source_sha256": text_sha256(role_text)},

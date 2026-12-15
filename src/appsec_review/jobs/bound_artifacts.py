@@ -58,12 +58,18 @@ def artifact_ref(run_root: Path, path: Path) -> dict[str, str]:
         rel_path = rel
     except ValueError:
         rel_path = resolved.relative_to(root).as_posix()
+    if val is not None:
+        try:
+            digest = val.observe(resolved)
+        except ValueError as exc:
+            raise IntegrityError(f"run-owned artifact failed verification: {rel_path}") from exc
+        return {"path": rel_path, "sha256": digest}
     return {"path": rel_path, "sha256": file_sha256(resolved)}
 
 
 def resolve_bound(run_root: Path, reference: Mapping[str, Any]) -> Path:
     """The file a reference names, after proving it is a regular run-owned file with that hash."""
-    from appsec_review.storage.validation import current_validation
+    from appsec_review.storage.validation import _alias_key, current_validation
 
     root = Path(run_root).resolve()
     name = reference.get("path")
@@ -99,6 +105,21 @@ def resolve_bound(run_root: Path, reference: Mapping[str, Any]) -> Path:
     resolved = current.resolve()
     if root not in resolved.parents or not resolved.is_file():
         raise IntegrityError(f"run-owned artifact is missing or outside the run: {name}")
+    if val is not None:
+        with val.lock:
+            if (resolved, digest) in val.hashes and not val.admitted and _alias_key(resolved) not in val.aliases:
+                val.hashes.pop((resolved, digest), None)
+        try:
+            val.digest(resolved, digest)
+            return resolved
+        except ValueError as exc:
+            if len(pure.parts) == 5 and pure.parts[0] == "jobs" and pure.parts[4] == "status.json":
+                from appsec_review.indexing.store import accepted_handoff
+
+                acc = accepted_handoff(root, pure.parts[1])
+                if acc is not None and acc.sha256 == digest and resolved == (root / acc.path).resolve():
+                    return resolved
+            raise IntegrityError(f"run-owned artifact changed after acceptance: {name}") from exc
     if file_sha256(resolved) != digest:
         if len(pure.parts) == 5 and pure.parts[0] == "jobs" and pure.parts[4] == "status.json":
             from appsec_review.indexing.store import accepted_handoff

@@ -11,12 +11,16 @@ target binary, harvesting:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
+import copy
 from dataclasses import replace
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import threading
 from types import MappingProxyType
 from typing import Any
 
@@ -1179,6 +1183,21 @@ def _find_companion_debug_files(binary_path: Path, run_root: Path) -> list[Path]
     return found[:2]
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_DISSECTION_CACHE_MAX = 128
+_DISSECTION_CACHE_LOCK = threading.RLock()
+_DISSECTION_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+
+
+def _stage_readonly_input(src: Path, dst: Path) -> None:
+    """Hard-link ``src`` to ``dst`` for read-only container staging; fall back to copy on ``OSError``."""
+    dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
 def harvest_peelf_binary_dissection(
     binary_path: Path,
     *,
@@ -1189,6 +1208,7 @@ def harvest_peelf_binary_dissection(
     debug_files: Sequence[Path] = (),
     resolved_config_sha256: str | None = None,
     executor_factory: ExecutorFactory | None = None,
+    dissection_cache: MutableMapping[Any, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Run ``tool-exe-viewer`` on ``binary_path`` when available, returning a bounded summary."""
     fmt = str(record.get("format") or "")
@@ -1217,6 +1237,41 @@ def harvest_peelf_binary_dissection(
     except (ImageUnavailableError, KeyError, OSError, RuntimeError, ValueError):
         return None
 
+    all_debug = list(debug_files) or _find_companion_debug_files(binary_path, run_root)
+    valid_debug: list[Path] = []
+    debug_stamp: list[tuple[int, int, str]] = []
+    for dbg in all_debug[:2]:
+        if dbg.is_symlink() or not dbg.is_file():
+            continue
+        try:
+            st = dbg.stat()
+        except OSError:
+            continue
+        valid_debug.append(dbg)
+        debug_stamp.append((st.st_size, st.st_mtime_ns, str(dbg)))
+
+    bin_sha256 = str(record.get("sha256") or "").strip().lower()
+    cache_key: tuple[Any, ...] | None = None
+    if _SHA256_HEX_RE.fullmatch(bin_sha256) and (executor_factory is None or dissection_cache is not None):
+        cache_key = (
+            bin_sha256,
+            tuple(debug_stamp),
+            str(resolved_config_sha256 or ""),
+            tool.tag,
+            tool.version,
+            str(tool.expected_image_id or ""),
+        )
+        if dissection_cache is not None:
+            cached_summary = dissection_cache.get(cache_key)
+            if cached_summary is not None:
+                return copy.deepcopy(cached_summary)
+        else:
+            with _DISSECTION_CACHE_LOCK:
+                cached_summary = _DISSECTION_CACHE.get(cache_key)
+                if cached_summary is not None:
+                    _DISSECTION_CACHE.move_to_end(cache_key)
+                    return copy.deepcopy(cached_summary)
+
     work_dir = scratch_parent / f"peelf-{str(record.get('artifact_id') or binary_path.name)[:16]}"
     stage_in = work_dir / "input"
     scratch = work_dir / "scratch"
@@ -1226,14 +1281,11 @@ def harvest_peelf_binary_dissection(
 
     try:
         bin_name = f"target_{binary_path.name}"
-        shutil.copyfile(binary_path, stage_in / bin_name)
-        all_debug = list(debug_files) or _find_companion_debug_files(binary_path, run_root)
+        _stage_readonly_input(binary_path, stage_in / bin_name)
         debug_argv: list[str] = []
-        for idx, dbg in enumerate(all_debug[:2]):
-            if dbg.is_symlink() or not dbg.is_file():
-                continue
+        for idx, dbg in enumerate(valid_debug):
             dbg_name = f"debug_{idx:02d}_{dbg.name}"
-            shutil.copyfile(dbg, stage_in / dbg_name)
+            _stage_readonly_input(dbg, stage_in / dbg_name)
             debug_argv.extend(["--debug-file", f"/target/{dbg_name}"])
 
         def _run_json(extra_args: Sequence[str], out_name: str) -> Mapping[str, Any] | None:
@@ -1300,12 +1352,22 @@ def harvest_peelf_binary_dissection(
             dissect_args.extend(["--max-instructions", "128", "--max-xrefs", "32"])
             dissect_doc = _run_json(dissect_args, "dissect.json")
 
-        return summarize_peelf_dissection_bundle(
+        summary = summarize_peelf_dissection_bundle(
             audit_doc,
             dissect_doc=dissect_doc,
             trace_doc=trace_doc,
             tool_version=tool.version,
         )
+        if cache_key is not None:
+            if dissection_cache is not None:
+                dissection_cache[cache_key] = copy.deepcopy(summary)
+            else:
+                with _DISSECTION_CACHE_LOCK:
+                    _DISSECTION_CACHE[cache_key] = copy.deepcopy(summary)
+                    _DISSECTION_CACHE.move_to_end(cache_key)
+                    while len(_DISSECTION_CACHE) > _DISSECTION_CACHE_MAX:
+                        _DISSECTION_CACHE.popitem(last=False)
+        return summary
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
         return None
     finally:
