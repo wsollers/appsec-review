@@ -1131,9 +1131,60 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             and not (capability.scanner_blind and adapted_subject.startswith(TOOL_OBSERVATION_PREFIX))
         ):
             auth_granted = attempt.seen | {adapted_subject}
+    if (
+        isinstance(request, Mapping)
+        and request.get("tool") == EXPAND_TOOL
+        and isinstance(request.get("parameters"), Mapping)
+    ):
+        expand_params = request["parameters"]
+        if "files" in expand_params and "label" not in expand_params and "ref" not in expand_params:
+            raw_files = expand_params["files"]
+            if isinstance(raw_files, (list, tuple)) and len(raw_files) == 1 and isinstance(raw_files[0], str):
+                expand_params = {**expand_params, "files": raw_files[0]}
+                request = {**request, "parameters": expand_params}
+            file_candidate = expand_params.get("files")
+            if (
+                isinstance(file_candidate, str)
+                and (view is None or file_candidate not in view.files)
+                and file_candidate in attempt.labels.labels
+            ):
+                request = {
+                    **request,
+                    "parameters": {
+                        **{k: v for k, v in expand_params.items() if k != "files"},
+                        "label": file_candidate,
+                    },
+                }
     decision = capability.authorize(
         request, queries_used=attempt.queries, granted=auth_granted, labels=attempt.labels.labels,
         locator_paths=view.locator_paths if view is not None else frozenset())
+    _missing_expand_file_reason = (
+        "the cell package has no such file label; use expand(label=...) on an entity label or "
+        "find(locator=...)/read_excerpt(identity=...)"
+    )
+    if (
+        not isinstance(decision, AuthorityDenied)
+        and decision.tool == EXPAND_TOOL
+        and "files" in decision.parameters
+        and (view is None or str(decision.parameters["files"]) not in view.files)
+    ):
+        decision = AuthorityDenied("unknown_label", _missing_expand_file_reason, decision.filter_sha256)
+    elif (
+        isinstance(decision, AuthorityDenied)
+        and decision.code in {"schema_violation", "path_like_value"}
+        and isinstance(request, Mapping)
+        and request.get("tool") == EXPAND_TOOL
+        and isinstance(request.get("parameters"), Mapping)
+        and set(request["parameters"]) - {"offset"} == {"files"}
+        and (view is None or not view.files)
+    ):
+        raw_files = request["parameters"]["files"]
+        if (isinstance(raw_files, str) and bool(raw_files)) or (
+            isinstance(raw_files, (list, tuple))
+            and bool(raw_files)
+            and all(isinstance(item, str) and bool(item) for item in raw_files)
+        ):
+            decision = AuthorityDenied("unknown_label", _missing_expand_file_reason, decision.filter_sha256)
     tool = request.get("tool") if isinstance(request, Mapping) else None
     tool = tool if isinstance(tool, str) and tool in TOOL_SCHEMAS else "<unknown>"
     call: dict[str, Any] = {"index": index, "tool": tool, "filter_sha256": decision.filter_sha256}

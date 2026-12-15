@@ -224,18 +224,18 @@ class WorkbenchIndex:
                     valid_shard = False
                 if not valid_shard:
                     gaps.append(f"{identity['family']}/{identity['shard_id']}: shard resolution failed")
-                continue
-            document = json.loads(path.read_text(encoding="utf-8"))
-            from appsec_review.storage.shared import consume_named
-            consume_named(self.run_root, path, namespace="owasp-shard")
-            gaps.extend(f"{identity['family']}/{identity['shard_id']}: {gap}"
-                        for gap in document.get("gaps", ()))
-            for record in document["records"]:
-                if all(str(self._value(record, key)) == expected for key, expected in active.items()
-                       if key != "shard"):
-                    found.append({"run_id": self.run_id, "index_family": identity["family"],
-                                  "shard_id": identity["shard_id"],
-                                  "index_sha256": identity["sha256"], "record": record})
+                    continue
+                document = json.loads(path.read_text(encoding="utf-8"))
+                from appsec_review.storage.shared import consume_named
+                consume_named(self.run_root, path, namespace="owasp-shard")
+                gaps.extend(f"{identity['family']}/{identity['shard_id']}: {gap}"
+                            for gap in document.get("gaps", ()))
+                for record in document["records"]:
+                    if all(str(self._value(record, key)) == expected for key, expected in active.items()
+                           if key != "shard"):
+                        found.append({"run_id": self.run_id, "index_family": identity["family"],
+                                      "shard_id": identity["shard_id"],
+                                      "index_sha256": identity["sha256"], "record": record})
         found.sort(key=lambda item: (item["index_family"], item["shard_id"], _fingerprint(item["record"])))
         page = found[offset:offset + limit]
         next_cursor = None

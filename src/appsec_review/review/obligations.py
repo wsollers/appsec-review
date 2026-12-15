@@ -18,7 +18,8 @@ from appsec_review.graph.contract import (
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review import admission
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.models import Claim, Predicate, SecurityPredicate
+from appsec_review.review.models import SECURITY_PREDICATE_CWE_ROLLUP, Claim, Predicate, SecurityPredicate
+from appsec_review.review.numeric_reasoning import normalize_cwe
 
 # /2: the required predicates depend on the claim family and ``security_impact`` is derived.
 RULES_VERSION = "obligation-rules/2"
@@ -72,17 +73,23 @@ CONFIGURATION_SCOPED: frozenset[Precondition] = frozenset({
 class ObligationFamily(StrEnum):
     """Which proof a claim owes, from its security predicate and weakness (``obligation-rules/2``).
 
-    A memory or injection claim owes a source-to-sink argument; a hard-coded secret, a weak
-    primitive, a misconfiguration or a vulnerable dependency does not have one, and demanding it
-    would either block every such claim or invite a vacuous citation. The predicate vocabulary is
-    unchanged; only which predicates a family requires differs.
+    A memory or injection claim owes a source-to-sink argument; missing authentication or
+    authorization, a race condition, unbounded resource consumption, direct information disclosure,
+    a hard-coded secret, a weak primitive, a misconfiguration or a vulnerable dependency does not
+    have a taint sink, and demanding ``source_to_sink_reachability`` would either block every such
+    claim or invite a vacuous citation. The predicate vocabulary is unchanged; only which
+    predicates a family requires differs.
     """
 
-    MEMORY_AND_INPUT = "memory_and_input"   # default: every weakness not listed below
+    MEMORY_AND_INPUT = "memory_and_input"          # default: memory, integer, injection, traversal, SSRF, deserialization
+    ACCESS_CONTROL = "access_control"              # missing or broken authentication / authorization on an exposed entry
+    CONCURRENCY = "concurrency"                    # race conditions and non-atomic check-use sequences
+    RESOURCE_CONSUMPTION = "resource_consumption"  # unbounded allocation, recursion, iteration or queue growth
+    DISCLOSURE = "disclosure"                      # sensitive information exposed through responses, logs or sphere
     SECRETS = "secrets"
     CRYPTOGRAPHY = "cryptography"
     CONFIGURATION = "configuration"
-    SUPPLY_CHAIN = "supply_chain"           # vulnerable dependencies, CI workflows
+    SUPPLY_CHAIN = "supply_chain"                  # vulnerable dependencies, CI workflows
 
 
 _P = Predicate
@@ -93,8 +100,21 @@ ALWAYS_REQUIRED: tuple[Predicate, ...] = (
     _P.SOURCE_TO_SINK_REACHABILITY,
     _P.MISSING_OR_INEFFECTIVE_GUARD,
 )
+_GUARDED_ENTRY_REQUIRED: tuple[Predicate, ...] = (
+    _P.AFFECTED_CONSTRUCT,
+    _P.ATTACKER_INPUT_CONTROL,
+    _P.MISSING_OR_INEFFECTIVE_GUARD,
+)
 REQUIRED_BY_FAMILY: dict[ObligationFamily, tuple[Predicate, ...]] = {
     ObligationFamily.MEMORY_AND_INPUT: ALWAYS_REQUIRED,
+    # Exposed handler/operation is reachable by attacker input and lacks an effective authn/authz guard.
+    ObligationFamily.ACCESS_CONTROL: _GUARDED_ENTRY_REQUIRED,
+    # Shared construct/check-use sequence is attacker-triggerable without atomic/synchronization guard.
+    ObligationFamily.CONCURRENCY: _GUARDED_ENTRY_REQUIRED,
+    # Resource-consuming construct is attacker-triggerable without an effective bound/rate guard.
+    ObligationFamily.RESOURCE_CONSUMPTION: _GUARDED_ENTRY_REQUIRED,
+    # Exposing construct is attacker-observable/triggerable without redaction or access guard.
+    ObligationFamily.DISCLOSURE: _GUARDED_ENTRY_REQUIRED,
     # The secret is in the shipped artifact and nothing else keeps it from use (rotation, scoping).
     ObligationFamily.SECRETS: (_P.AFFECTED_CONSTRUCT, _P.MISSING_OR_INEFFECTIVE_GUARD),
     # The weak primitive is at the construct and no compensating control protects the data.
@@ -113,6 +133,11 @@ DERIVED_PREDICATES: frozenset[Predicate] = frozenset({_P.SECURITY_IMPACT})
 # CWE ids that make a claim a secrets claim whatever security predicate the worker chose.
 SECRET_CWES: frozenset[str] = frozenset({"CWE-798", "CWE-259", "CWE-321", "CWE-256", "CWE-312", "CWE-522"})
 _SECURITY_PREDICATE_FAMILY: dict[SecurityPredicate, ObligationFamily] = {
+    SecurityPredicate.AUTHN_BYPASS: ObligationFamily.ACCESS_CONTROL,
+    SecurityPredicate.AUTHZ_BYPASS: ObligationFamily.ACCESS_CONTROL,
+    SecurityPredicate.RACE_CONDITION: ObligationFamily.CONCURRENCY,
+    SecurityPredicate.RESOURCE_EXHAUSTION: ObligationFamily.RESOURCE_CONSUMPTION,
+    SecurityPredicate.INFO_DISCLOSURE: ObligationFamily.DISCLOSURE,
     SecurityPredicate.CRYPTO_WEAKNESS: ObligationFamily.CRYPTOGRAPHY,
     SecurityPredicate.INSECURE_CONFIGURATION: ObligationFamily.CONFIGURATION,
     SecurityPredicate.SUPPLY_CHAIN_COMPROMISE: ObligationFamily.SUPPLY_CHAIN,
@@ -138,11 +163,15 @@ def parse_precondition(value: str | Precondition) -> Precondition:
 def obligation_family(security_predicate: SecurityPredicate | str | None = None,
                       weakness_cwe: str | None = None) -> ObligationFamily:
     """The claim's obligation family; a secrets CWE wins, anything unlisted is the default family."""
-    if weakness_cwe in SECRET_CWES:
+    canonical_cwe = normalize_cwe(weakness_cwe) if weakness_cwe is not None else None
+    if weakness_cwe in SECRET_CWES or canonical_cwe in SECRET_CWES:
         return ObligationFamily.SECRETS
     if security_predicate is None:
         return ObligationFamily.MEMORY_AND_INPUT
-    return _SECURITY_PREDICATE_FAMILY.get(SecurityPredicate(security_predicate), ObligationFamily.MEMORY_AND_INPUT)
+    parsed = SecurityPredicate(security_predicate)
+    if parsed is SecurityPredicate.OTHER and canonical_cwe is not None:
+        parsed = SECURITY_PREDICATE_CWE_ROLLUP.get(canonical_cwe, parsed)
+    return _SECURITY_PREDICATE_FAMILY.get(parsed, ObligationFamily.MEMORY_AND_INPUT)
 
 
 def _concerns_build(affected_entities: Iterable[str]) -> bool:
