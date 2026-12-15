@@ -54,6 +54,78 @@ FILE_NOT_IN_DATABASE, OVER_LIMIT = "file_not_in_database", "over_limit"
 LEDGER_STATUSES = (RESOLVED, UNRESOLVED, FILE_NOT_IN_DATABASE, OVER_LIMIT)
 NO_SEEDS_GAP = "seeded export skipped: no finding locations map into this database"
 _UNKNOWN_RANK = len(SEVERITY_ORDER)
+PATH_TIER_FIRST_PARTY = 0
+PATH_TIER_TEST = 1
+PATH_TIER_VENDORED = 2
+
+CPP_SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".c++", ".cp", ".m", ".mm", ".i", ".ii"})
+CPP_HEADER_SUFFIXES = frozenset({
+    ".h", ".hh", ".hpp", ".hxx", ".h++", ".hp", ".inc", ".inl", ".ipp", ".tpp", ".txx", ".tcc", ".def",
+})
+CPP_SEED_SUFFIXES = CPP_SOURCE_SUFFIXES | CPP_HEADER_SUFFIXES
+
+_VENDORED_PATH_SEGMENTS = frozenset({
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "3rdparty",
+    "vendor",
+    "vendors",
+    "vendored",
+    "node_modules",
+    "bower_components",
+    "external",
+    "externals",
+    "extern",
+    "_deps",
+    "subprojects",
+    "vcpkg_installed",
+    "submodules",
+})
+_TEST_PATH_SEGMENTS = frozenset({
+    "test",
+    "tests",
+    "__tests__",
+    "spec",
+    "specs",
+    "testdata",
+})
+
+
+def _is_vendored_or_third_party_path(path: str) -> bool:
+    normalized = path.replace("\\", "/").strip("/")
+    if not normalized:
+        return False
+    parts = PurePosixPath(normalized).parts
+    return any(segment.lower() in _VENDORED_PATH_SEGMENTS for segment in parts[:-1])
+
+
+def _is_test_path(path: str) -> bool:
+    normalized = path.replace("\\", "/").strip("/")
+    if not normalized:
+        return False
+    parts = PurePosixPath(normalized).parts
+    if any(segment.lower() in _TEST_PATH_SEGMENTS for segment in parts[:-1]):
+        return True
+    name = parts[-1]
+    lower_name = name.lower()
+    stem = PurePosixPath(lower_name).stem
+    if stem.startswith("test_") or stem.endswith(("_test", "_tests", "-test", "-tests")):
+        return True
+    if ".test." in lower_name or ".spec." in lower_name:
+        return True
+    if name.endswith(("Test.java", "Tests.java", "Test.kt", "Tests.cs", "Test.cpp", "Tests.cpp")):
+        return True
+    return False
+
+
+def seed_path_tier(path: str) -> int:
+    """Return path priority tier: 0 = first-party production, 1 = test, 2 = vendored/third-party."""
+    if _is_vendored_or_third_party_path(path):
+        return PATH_TIER_VENDORED
+    if _is_test_path(path):
+        return PATH_TIER_TEST
+    return PATH_TIER_FIRST_PARTY
 
 
 class SeedScope(Protocol):
@@ -348,11 +420,11 @@ def _structural_fallback_seeds(
     manifests: Sequence[Mapping[str, Any]],
     by_path: Mapping[str, Sequence[tuple[str, str]]],
     scope_ids: Sequence[str],
-) -> dict[str, list[tuple[tuple[int, float, float, tuple[str, int, int]], Seed]]]:
+) -> dict[str, list[tuple[tuple[int, int, float, float, tuple[str, int, int]], Seed]]]:
     """Ranked structural fallback seeds (priority hotspots -> CFG functions -> catalog symbols)."""
-    per_scope: dict[str, dict[tuple[str, int, int], tuple[tuple[int, float, float, tuple[str, int, int]], Seed]]] = {
-        scope_id: {} for scope_id in scope_ids
-    }
+    per_scope: dict[
+        str, dict[tuple[str, int, int], tuple[tuple[int, int, float, float, tuple[str, int, int]], Seed]]
+    ] = {scope_id: {} for scope_id in scope_ids}
     shards = _structural_shards(run_root, manifests)
     if not shards:
         return {scope_id: [] for scope_id in scope_ids}
@@ -394,7 +466,7 @@ def _structural_fallback_seeds(
                                 "structural", "catalog_symbol", "symbol")
         for scope_id, relative in owners:
             span = (relative, start, end)
-            sort_key = (tier, metric_a, metric_b, span)
+            sort_key = (seed_path_tier(relative), tier, metric_a, metric_b, span)
             bucket = per_scope[scope_id]
             existing = bucket.get(span)
             if existing is None or sort_key < existing[0]:
@@ -412,21 +484,71 @@ def _scope_paths(scopes: Sequence[SeedScope]) -> dict[str, list[tuple[str, str]]
     return by_path
 
 
-def _seed_input_identity(manifests: Sequence[Mapping[str, Any]], scopes: Sequence[SeedScope],
-                         structural: bool) -> str:
-    return hashlib.sha256(canonical_json({
+def _normalize_suffixes(suffixes: Iterable[str] | None) -> frozenset[str] | None:
+    if suffixes is None:
+        return None
+    return frozenset(
+        token.lower() if token.startswith(".") else f".{token.lower()}"
+        for raw in suffixes
+        if (token := str(raw).strip())
+    )
+
+
+def _resolve_eligible_suffixes(
+    scopes: Sequence[SeedScope],
+    eligible_suffixes: Iterable[str] | None,
+) -> frozenset[str] | None:
+    explicit = _normalize_suffixes(eligible_suffixes)
+    if explicit is not None:
+        return explicit
+    if not scopes:
+        return None
+    per_scope: list[frozenset[str]] = []
+    for scope in scopes:
+        raw = getattr(scope, "seed_suffixes", None)
+        if raw is None:
+            return None
+        normalized = _normalize_suffixes(raw)
+        if normalized is None:
+            return None
+        per_scope.append(normalized)
+    return frozenset().union(*per_scope)
+
+
+def _is_suffix_eligible(path: str, allowed_suffixes: frozenset[str] | None) -> bool:
+    if allowed_suffixes is None:
+        return True
+    suffix = PurePosixPath(path).suffix.lower()
+    return bool(suffix) and suffix in allowed_suffixes
+
+
+def _seed_input_identity(
+    manifests: Sequence[Mapping[str, Any]],
+    scopes: Sequence[SeedScope],
+    structural: bool,
+    allowed_suffixes: frozenset[str] | None = None,
+) -> str:
+    payload: dict[str, Any] = {
         "manifests": sorted({(str(item.get("path")), str(item.get("sha256"))) for item in manifests}),
         "scopes": [{"scope_id": scope.scope_id, "root": scope.root,
                     "files": sorted((dict(item) for item in scope.files), key=canonical_json)}
                    for scope in sorted(scopes, key=lambda scope: scope.scope_id)],
         "structural": structural,
-    })).hexdigest()
+    }
+    if allowed_suffixes is not None:
+        payload["eligible_suffixes"] = sorted(allowed_suffixes)
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
-def _ingest_observations(run_root: Path, shard_list: Sequence[Mapping[str, Any]],
-                         by_path: Mapping[str, Sequence[tuple[str, str]]],
-                         collected: dict[str, dict[tuple[str, int, int], _Accumulator]], *,
-                         exclude_seeded_producers: bool) -> tuple[tuple[tuple[str, int, int], ...], int]:
+def _ingest_observations(
+    run_root: Path,
+    shard_list: Sequence[Mapping[str, Any]],
+    by_path: Mapping[str, Sequence[tuple[str, str]]],
+    collected: dict[str, dict[tuple[str, int, int], _Accumulator]],
+    *,
+    exclude_seeded_producers: bool,
+    allowed_suffixes: frozenset[str] | None = None,
+) -> tuple[tuple[tuple[str, int, int], ...], int]:
     outside: set[tuple[str, int, int]] = set()
     unlocated = 0
     store = ShardSet(run_root, shard_list)
@@ -440,13 +562,15 @@ def _ingest_observations(run_root: Path, shard_list: Sequence[Mapping[str, Any]]
         path = _target_path(location.get("path")) if isinstance(location, Mapping) else None
         start = location.get("start_line") if isinstance(location, Mapping) else None
         if path is None or isinstance(start, bool) or not isinstance(start, int) or start < 1:
-            unlocated += classify(payload) == "source_sast"
+            if path is None or _is_suffix_eligible(path, allowed_suffixes):
+                unlocated += classify(payload) == "source_sast"
             continue
         end = location.get("end_line")
         end = end if isinstance(end, int) and not isinstance(end, bool) and end >= start else start
         owners = by_path.get(path)
         if not owners:
-            outside.add((path, start, end))
+            if _is_suffix_eligible(path, allowed_suffixes):
+                outside.add((path, start, end))
             continue
         severity = normalize_reported_severity(payload)["value"]
         source = SeedSource(scanner_of(payload), rule_of(payload), severity, str(entity["identity"]),
@@ -457,14 +581,27 @@ def _ingest_observations(run_root: Path, shard_list: Sequence[Mapping[str, Any]]
     return tuple(sorted(outside)), unlocated
 
 
-def prepare_seeds(run_root: Path, manifests: Iterable[Mapping[str, Any]],
-                   scopes: Sequence[SeedScope], *, include_structural_fallbacks: bool = False) -> PreparedSeeds:
+def prepare_seeds(
+    run_root: Path,
+    manifests: Iterable[Mapping[str, Any]],
+    scopes: Sequence[SeedScope],
+    *,
+    include_structural_fallbacks: bool = False,
+    eligible_suffixes: Iterable[str] | None = None,
+) -> PreparedSeeds:
     """Read shared evidence once under the caller's admitted read scope; retain only immutable candidates."""
     manifest_list = list(manifests)
+    allowed_suffixes = _resolve_eligible_suffixes(scopes, eligible_suffixes)
     by_path = _scope_paths(scopes)
     collected: dict[str, dict[tuple[str, int, int], _Accumulator]] = {scope.scope_id: {} for scope in scopes}
     outside, unlocated = _ingest_observations(
-        run_root, observation_shards(run_root, manifest_list), by_path, collected, exclude_seeded_producers=True)
+        run_root,
+        observation_shards(run_root, manifest_list),
+        by_path,
+        collected,
+        exclude_seeded_producers=True,
+        allowed_suffixes=allowed_suffixes,
+    )
     fallbacks = (_structural_fallback_seeds(run_root, manifest_list, by_path, [s.scope_id for s in scopes])
                  if include_structural_fallbacks else {})
     observations = tuple((scope_id, tuple(
@@ -472,30 +609,51 @@ def prepare_seeds(run_root: Path, manifests: Iterable[Mapping[str, Any]],
         for span, value in sorted(found.items()))) for scope_id, found in sorted(collected.items()))
     structural = tuple((key, tuple(values)) for key, values in sorted(fallbacks.items()))
     identity = hashlib.sha256(canonical_json({
-        "scopes": _seed_input_identity((), scopes, include_structural_fallbacks),
+        "scopes": _seed_input_identity((), scopes, include_structural_fallbacks, allowed_suffixes),
         "observations": [(key, [asdict(seed) for seed in seeds]) for key, seeds in observations],
         "structural": [(key, [(order, asdict(seed)) for order, seed in values]) for key, values in structural],
         "outside_locations": outside, "unlocated": unlocated,
     })).hexdigest()
     return PreparedSeeds(
-        run_root.resolve(), identity, _seed_input_identity(manifest_list, scopes, include_structural_fallbacks),
-        observations, structural, outside, unlocated)
+        run_root.resolve(),
+        identity,
+        _seed_input_identity(manifest_list, scopes, include_structural_fallbacks, allowed_suffixes),
+        observations,
+        structural,
+        outside,
+        unlocated,
+    )
 
 
-def extract_seeds(run_root: Path, manifests: Iterable[Mapping[str, Any]],
-                  scopes: Sequence[SeedScope], *, seed_limit: int,
-                  extra_observation_shards: Sequence[Mapping[str, Any]] = (),
-                  include_structural_fallbacks: bool = False,
-                  prepared: PreparedSeeds | None = None) -> SeedPlan:
+def extract_seeds(
+    run_root: Path,
+    manifests: Iterable[Mapping[str, Any]],
+    scopes: Sequence[SeedScope],
+    *,
+    seed_limit: int,
+    extra_observation_shards: Sequence[Mapping[str, Any]] = (),
+    include_structural_fallbacks: bool = False,
+    prepared: PreparedSeeds | None = None,
+    eligible_suffixes: Iterable[str] | None = None,
+) -> SeedPlan:
     """Select shared plus current observations before structural fallbacks, using the same typed budget."""
     if seed_limit < 1:
         raise ValueError("seed_limit must be a positive integer")
     manifest_list = list(manifests)
+    allowed_suffixes = _resolve_eligible_suffixes(scopes, eligible_suffixes)
     if prepared is None:
-        prepared = prepare_seeds(run_root, manifest_list, scopes,
-                                 include_structural_fallbacks=include_structural_fallbacks)
-    elif (prepared.run_root != run_root.resolve() or
-          prepared.input_identity != _seed_input_identity(manifest_list, scopes, include_structural_fallbacks)):
+        prepared = prepare_seeds(
+            run_root,
+            manifest_list,
+            scopes,
+            include_structural_fallbacks=include_structural_fallbacks,
+            eligible_suffixes=allowed_suffixes,
+        )
+    elif (
+        prepared.run_root != run_root.resolve()
+        or prepared.input_identity
+        != _seed_input_identity(manifest_list, scopes, include_structural_fallbacks, allowed_suffixes)
+    ):
         raise SeedIntegrityError("prepared seed inputs differ from the admitted run, manifests or scopes")
     collected: dict[str, dict[tuple[str, int, int], _Accumulator]] = {scope.scope_id: {} for scope in scopes}
     for scope_id, seeds in prepared.observations:
@@ -505,12 +663,21 @@ def extract_seeds(run_root: Path, manifests: Iterable[Mapping[str, Any]],
                 value.add(seed.rank, source)
     extra_shards = _verify_extra_observation_shards(run_root, extra_observation_shards)
     outside, unlocated = _ingest_observations(
-        run_root, extra_shards, _scope_paths(scopes), collected, exclude_seeded_producers=False)
+        run_root,
+        extra_shards,
+        _scope_paths(scopes),
+        collected,
+        exclude_seeded_producers=False,
+        allowed_suffixes=allowed_suffixes,
+    )
     fallbacks = dict(prepared.structural)
 
     selected: dict[str, ScopeSeeds] = {}
     for scope_id, found in collected.items():
-        ranked = sorted(found.items(), key=lambda item: (item[1].rank, item[0]))
+        ranked = sorted(
+            found.items(),
+            key=lambda item: (seed_path_tier(item[0][0]), item[1].rank, item[0]),
+        )
         kept = ranked[:seed_limit]
         chosen: dict[tuple[str, int, int], Seed] = {
             (path, start, end): Seed(

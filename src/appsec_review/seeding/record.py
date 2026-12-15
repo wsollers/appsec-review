@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .ledger import RESOLVED, SeedPlan, UNRESOLVED, NO_SEEDS_GAP, unresolved_seed_gap
+from .ledger import CPP_SEED_SUFFIXES, RESOLVED, SeedPlan, UNRESOLVED, NO_SEEDS_GAP, unresolved_seed_gap
 
 RECORD_SCHEMA = "appsec-review/seeded-producer-record/1"
 MAX_RECORD_SEEDS = 200
@@ -37,6 +37,7 @@ class ProjectScope:
     scope_id: str
     root: str
     files: Sequence[Mapping[str, Any]]
+    seed_suffixes: frozenset[str] | None = CPP_SEED_SUFFIXES
 
 
 def coverage_gap(section: Mapping[str, Any]) -> str:

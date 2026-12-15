@@ -11,14 +11,14 @@ from appsec_review.config.seeding import SeededSettings
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.storage.shared import safe_path
 
-from .ledger import SeedPlan, extract_seeds
+from .ledger import (
+    CPP_HEADER_SUFFIXES,
+    CPP_SEED_SUFFIXES,
+    CPP_SOURCE_SUFFIXES,
+    SeedPlan,
+    extract_seeds,
+)
 from .record import ProjectScope
-
-CPP_SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".c++", ".cp", ".m", ".mm"})
-CPP_HEADER_SUFFIXES = frozenset({
-    ".h", ".hh", ".hpp", ".hxx", ".h++", ".hp", ".inc", ".inl", ".ipp", ".tpp", ".txx",
-})
-CPP_SEED_SUFFIXES = CPP_SOURCE_SUFFIXES | CPP_HEADER_SUFFIXES
 
 
 def project_scope(
@@ -48,7 +48,13 @@ def seed_plan(job: Any, scopes: Sequence[ProjectScope], settings: SeededSettings
     """
     path, sha256 = resolve_context_manifest(job)
     manifests = [{"path": path.relative_to(job.run_root.resolve()).as_posix(), "sha256": sha256}]
-    return extract_seeds(job.run_root, manifests, scopes, seed_limit=settings.seed_limit)
+    return extract_seeds(
+        job.run_root,
+        manifests,
+        scopes,
+        seed_limit=settings.seed_limit,
+        eligible_suffixes=CPP_SEED_SUFFIXES,
+    )
 
 
 MAX_SCAN_BYTES = 1024 * 1024
