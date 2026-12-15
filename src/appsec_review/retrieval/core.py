@@ -13,10 +13,12 @@ import math
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from threading import RLock
 from types import MappingProxyType
 import time
 import uuid
+import weakref
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.interchange import decode_handoff
@@ -50,6 +52,7 @@ _LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
 _EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
 _CALLER: ContextVar[Mapping[str, Any]] = ContextVar("appsec_retrieval_caller", default={})
+_DEFAULT_SQLITE_CONNECT = sqlite3.connect
 
 _KIND_PREFERRED_INDEXES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "source_file": ("source", "build_security", "analysis", "inventory"),
@@ -273,9 +276,11 @@ def _instance_manifest_roots(
                 except (OSError, ValueError):
                     continue
                 if isinstance(doc, Mapping) and doc.get("schema") == MANIFEST_SCHEMA:
+                    from appsec_review.storage.validation import observed_digest
+
                     resolved = json_file.resolve()
                     rel = resolved.relative_to(run_root).as_posix()
-                    manifests[(rel, file_sha256(resolved))] = resolved
+                    manifests[(rel, observed_digest(run_root, resolved))] = resolved
         if manifests:
             branch_roots = manifests
         elif job_id in known:
@@ -325,8 +330,10 @@ def resolve_context_manifest(context: Any) -> tuple[Path, str]:
     if attempt_root is not None:
         cached_manifest = Path(attempt_root) / "inputs" / "retrieval-manifest.json"
         if cached_manifest.is_file():
+            from appsec_review.storage.validation import observed_digest
+
             resolved = cached_manifest.resolve()
-            return resolved, file_sha256(resolved)
+            return resolved, observed_digest(run_root, resolved)
 
     upstream_jobs = tuple(sorted({a.job for a in consumes}))
     if upstream_jobs and attempt_root is not None:
@@ -621,7 +628,122 @@ def _shard_entity_count(facts: _ShardSnapshot) -> int | None:
 def _file_stamp(path: Path) -> tuple[int, ...]:
     with phase("file_checks"):
         stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    return stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@dataclass(slots=True)
+class _PooledShardEntry:
+    stamp: tuple[int, ...]
+    conn: sqlite3.Connection
+    in_use: bool = False
+
+
+def _close_pooled_entry(entry: _PooledShardEntry) -> None:
+    entry.in_use = False
+    conn = entry.conn
+    try:
+        conn.set_progress_handler(None, 0)
+        conn.set_trace_callback(None)
+        conn.set_authorizer(None)
+        conn.close()
+    except sqlite3.ProgrammingError:
+        pass
+    del conn
+
+
+def _close_pooled_connection_maps(
+    lock: RLock,
+    maps: list[dict[tuple[str, str, str], _PooledShardEntry]],
+) -> None:
+    with lock:
+        tracked = list(maps)
+    for pool_map in tracked:
+        while pool_map:
+            try:
+                _, entry = pool_map.popitem()
+            except KeyError:
+                break
+            _close_pooled_entry(entry)
+            del entry
+
+
+class _PooledConnectionProxy:
+    """Lease wrapper over a thread-local pooled read-only ``sqlite3.Connection``."""
+
+    __slots__ = ("_entry", "_closed", "_has_trace", "_has_authorizer")
+
+    def __init__(self, entry: _PooledShardEntry) -> None:
+        object.__setattr__(self, "_entry", entry)
+        object.__setattr__(self, "_closed", False)
+        object.__setattr__(self, "_has_trace", False)
+        object.__setattr__(self, "_has_authorizer", False)
+
+    def _require_open(self) -> sqlite3.Connection:
+        if object.__getattribute__(self, "_closed"):
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        return object.__getattribute__(self, "_entry").conn
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        return self._require_open().execute(sql, parameters)
+
+    def executemany(self, sql: str, parameters: Any, /) -> sqlite3.Cursor:
+        return self._require_open().executemany(sql, parameters)
+
+    def executescript(self, sql_script: str, /) -> sqlite3.Cursor:
+        return self._require_open().executescript(sql_script)
+
+    def cursor(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        return self._require_open().cursor(*args, **kwargs)
+
+    def set_progress_handler(
+        self, progress_handler: Callable[[], int | None] | None, n: int
+    ) -> None:
+        self._require_open().set_progress_handler(progress_handler, n)
+
+    def set_trace_callback(self, trace_callback: Callable[[str], object] | None) -> None:
+        conn = self._require_open()
+        conn.set_trace_callback(trace_callback)
+        object.__setattr__(self, "_has_trace", trace_callback is not None)
+
+    def set_authorizer(self, authorizer_callback: Callable[..., int] | None) -> None:
+        conn = self._require_open()
+        conn.set_authorizer(authorizer_callback)
+        object.__setattr__(self, "_has_authorizer", authorizer_callback is not None)
+
+    def interrupt(self) -> None:
+        self._require_open().interrupt()
+
+    def close(self) -> None:
+        if object.__getattribute__(self, "_closed"):
+            return
+        object.__setattr__(self, "_closed", True)
+        entry: _PooledShardEntry = object.__getattribute__(self, "_entry")
+        conn = entry.conn
+        try:
+            conn.set_progress_handler(None, 0)
+            if object.__getattribute__(self, "_has_trace"):
+                conn.set_trace_callback(None)
+                object.__setattr__(self, "_has_trace", False)
+            if object.__getattribute__(self, "_has_authorizer"):
+                conn.set_authorizer(None)
+                object.__setattr__(self, "_has_authorizer", False)
+        except sqlite3.ProgrammingError:
+            pass
+        finally:
+            entry.in_use = False
+
+    def __enter__(self) -> "_PooledConnectionProxy":
+        self._require_open().__enter__()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        return bool(self._require_open().__exit__(exc_type, exc_val, exc_tb))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._require_open(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(self._require_open(), name, value)
 
 
 def _projection_counts(database: sqlite3.Connection, shard: Mapping[str, Any]) -> tuple[tuple[str, int], ...]:
@@ -790,6 +912,15 @@ class RetrievalCore:
                     safe_producer_json=safe_prod_json,
                 )
         self._shard_cache = shard_cache
+        self._thread_local = threading.local()
+        self._pooled_connections_lock = RLock()
+        self._pooled_connection_maps: list[dict[tuple[str, str, str], _PooledShardEntry]] = []
+        self._finalizer = weakref.finalize(
+            self,
+            _close_pooled_connection_maps,
+            self._pooled_connections_lock,
+            self._pooled_connection_maps,
+        )
         self._inventory_cursor_lock = RLock()
         self._inventory_cursor = 0
         view_identity = f"{run_id}:{self.view_identity}"
@@ -803,6 +934,57 @@ class RetrievalCore:
         self.log = log if log is not None else PipelineLog(self.run_root)
         self.mcp_session_id = hashlib.sha256(
             view_identity.encode()).hexdigest()
+
+    def _thread_connection_pool(self) -> dict[tuple[str, str, str], _PooledShardEntry]:
+        pool = getattr(self._thread_local, "connections", None)
+        if pool is None:
+            pool = {}
+            self._thread_local.connections = pool
+            with self._pooled_connections_lock:
+                self._pooled_connection_maps.append(pool)
+        return pool
+
+    def _close_current_thread_pool(self) -> None:
+        pool = getattr(self._thread_local, "connections", None)
+        if not pool:
+            return
+        while pool:
+            try:
+                _, entry = pool.popitem()
+            except KeyError:
+                break
+            _close_pooled_entry(entry)
+            del entry
+
+    def _evict_pooled_shard(self, key: tuple[str, str, str]) -> None:
+        pool = getattr(self._thread_local, "connections", None)
+        if pool is not None:
+            entry = pool.pop(key, None)
+            if entry is not None:
+                _close_pooled_entry(entry)
+                del entry
+        with self._pooled_connections_lock:
+            maps = list(self._pooled_connection_maps)
+        for other_pool in maps:
+            if other_pool is pool:
+                continue
+            entry = other_pool.pop(key, None)
+            if entry is not None:
+                _close_pooled_entry(entry)
+                del entry
+
+    def close(self) -> None:
+        """Close all pooled thread-local read-only SQLite shard connections."""
+        _close_pooled_connection_maps(
+            self._pooled_connections_lock,
+            self._pooled_connection_maps,
+        )
+
+    def __enter__(self) -> "RetrievalCore":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def warm_shard_digests(self, *, max_workers: int = 4) -> None:
         """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
@@ -821,21 +1003,28 @@ class RetrievalCore:
             for shard in shards
         ):
             for shard in shards:
-                cache = self._shard_cache[_shard_key(shard)]
+                key = _shard_key(shard)
+                cache = self._shard_cache[key]
                 path = safe_path(self.run_root, shard["relative_path"])
                 if path.is_file() and cache.snapshot is not None:
                     if _file_stamp(path) != cache.snapshot.stamp:
+                        self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index integrity mismatch: {shard['name']}")
             return
+
+        workers = max(1, min(int(max_workers), len(shards)))
 
         def _warm_one(shard: Mapping[str, Any]) -> None:
             path = safe_path(self.run_root, shard["relative_path"])
             if not path.is_file():
                 return
-            with self._routed_read(shard, self.clock() + 3600.0, counts=True):
-                pass
+            try:
+                with self._routed_read(shard, self.clock() + 3600.0, counts=True):
+                    pass
+            finally:
+                if workers > 1:
+                    self._close_current_thread_pool()
 
-        workers = max(1, min(int(max_workers), len(shards)))
         if workers == 1:
             for shard in shards:
                 _warm_one(shard)
@@ -882,7 +1071,8 @@ class RetrievalCore:
         if work is not None and work.indexes == self.indexes:
             # A caller may already have a descriptor (e.g. a verified citation).
             work.consider(identity["name"])
-        cache = self._shard_cache.get(_shard_key(identity))
+        key = _shard_key(identity)
+        cache = self._shard_cache.get(key)
         if cache is not None:
             from appsec_review.storage.shared import safe_path
             try:
@@ -890,9 +1080,11 @@ class RetrievalCore:
                     db_path = safe_path(self.run_root, identity["relative_path"])
                     before_stamp = _file_stamp(db_path)
             except OSError as exc:
+                self._evict_pooled_shard(key)
                 raise RetrievalIntegrityError(f"index is unavailable: {identity['name']}") from exc
             expected_stamp = cache.snapshot.stamp if cache.snapshot is not None else cache.verified_stamp
             if expected_stamp is not None and before_stamp != expected_stamp:
+                self._evict_pooled_shard(key)
                 raise RetrievalIntegrityError(f"index integrity mismatch: {identity['name']}")
         if self.selection is not None:
             from appsec_review.retrieval.index import open_selected_shard
@@ -921,23 +1113,58 @@ class RetrievalCore:
         name = str(identity["name"])
         if name not in INDEX_NAMES:
             raise ValueError("invalid index name")
+        key = _shard_key(identity)
         path = safe_path(self.run_root, identity["relative_path"])
         if not path.is_file():
+            self._evict_pooled_shard(key)
             raise ValueError(f"index is unavailable: {name}")
-        cache = self._shard_cache.get(_shard_key(identity))
+        cache = self._shard_cache.get(key)
         if cache is not None:
             expected_stamp = cache.snapshot.stamp if cache.snapshot is not None else cache.verified_stamp
             if expected_stamp is not None and _file_stamp(path) != expected_stamp:
+                self._evict_pooled_shard(key)
                 raise RetrievalIntegrityError(f"index integrity mismatch: {name}")
         try:
             verified_digest(self.run_root, path, str(identity["sha256"]))
         except ValueError as exc:
+            self._evict_pooled_shard(key)
             raise RetrievalIntegrityError(f"index integrity mismatch: {name}") from exc
         return path
 
     def _verified_database(self, identity: Mapping[str, Any], deadline: float) -> sqlite3.Connection:
-        with phase("file_checks"):
-            path = self._verified_path(identity)
+        key = _shard_key(identity)
+        try:
+            with phase("file_checks"):
+                path = self._verified_path(identity)
+                current_stamp = _file_stamp(path)
+        except BaseException:
+            self._evict_pooled_shard(key)
+            raise
+        can_pool = (
+            self.selection is None
+            and sqlite3.connect is _DEFAULT_SQLITE_CONNECT
+            and key in self._shard_cache
+        )
+        pool = self._thread_connection_pool() if can_pool else None
+        if pool is not None:
+            existing = pool.get(key)
+            if existing is not None:
+                if existing.stamp != current_stamp:
+                    self._evict_pooled_shard(key)
+                    raise RetrievalIntegrityError(f"index integrity mismatch: {identity['name']}")
+                if not existing.in_use:
+                    try:
+                        existing.conn.set_progress_handler(
+                            lambda: 1 if self.clock() > deadline else 0, 1000
+                        )
+                    except BaseException:
+                        self._evict_pooled_shard(key)
+                        raise
+                    work = _QUERY.get()
+                    if work is not None:
+                        work.shards_opened += 1
+                    existing.in_use = True
+                    return _PooledConnectionProxy(existing)  # type: ignore[return-value]
         name = identity["name"]
         uri = f"{path.as_uri()}?mode=ro&immutable=1"
         with activity("sqlite.open", path=path):
@@ -945,7 +1172,7 @@ class RetrievalCore:
         try:
             database.row_factory = sqlite3.Row
             database.execute("PRAGMA query_only=ON")
-            cache = self._shard_cache.get(_shard_key(identity))
+            cache = self._shard_cache.get(key)
             snapshot = cache.snapshot if cache is not None else None
             metadata = dict(snapshot.metadata if snapshot is not None and snapshot.stamp == _file_stamp(path)
                             else database.execute("SELECT key, value FROM metadata"))
@@ -957,6 +1184,10 @@ class RetrievalCore:
         except BaseException:
             database.close()
             raise
+        if pool is not None and key not in pool:
+            entry = _PooledShardEntry(stamp=current_stamp, conn=database, in_use=True)
+            pool[key] = entry
+            return _PooledConnectionProxy(entry)  # type: ignore[return-value]
         return database
 
     @contextmanager
@@ -982,8 +1213,10 @@ class RetrievalCore:
                     try:
                         before = _file_stamp(path)
                     except OSError as exc:
+                        self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
                     if before != fast_snapshot.stamp:
+                        self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
                 database = None
                 if self.selection is not None:
@@ -1048,11 +1281,13 @@ class RetrievalCore:
                     try:
                         before = _file_stamp(path)
                     except OSError as exc:
+                        self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
                     # verified_digest can reuse a digest/admission in an ambient validation scope.
                     # Don't let that attest an in-place rewrite, even with size and mtime restored.
                     expected_stamp = snapshot.stamp if snapshot is not None else cache.verified_stamp
                     if expected_stamp is not None and before != expected_stamp:
+                        self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
                 captured = {}
                 if self.selection is not None:

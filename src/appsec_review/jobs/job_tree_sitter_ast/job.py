@@ -54,7 +54,16 @@ from .cfg import (
 )
 from .model import GrammarLock, partition_scopes, plan_scopes
 from .normalize import NORMALIZER_SCHEMA
-from .scope_execution import parse_scope
+from .scope_execution import (
+    _ParserBatchCache,
+    _invalidate_mode_changed_paths,
+    _observed_file_digest,
+    _remember_file_digest,
+    _remember_scope_result_digests,
+    _run_validation_scope,
+    _verified_file_digest,
+    parse_scope,
+)
 from .generated_sources import (
     MAX_GENERATED_FILES,
     MAX_GENERATED_TOTAL_BYTES,
@@ -150,8 +159,14 @@ def _read_verified(run_root: Path, identity: Mapping[str, Any]) -> Mapping[str, 
     path = (run_root / str(identity.get("path", ""))).resolve()
     if run_root.resolve() not in path.parents or not path.is_file():
         raise ValueError("accepted upstream artifact is unavailable or outside the run")
-    if file_sha256(path) != identity.get("sha256"):
-        raise ValueError("accepted upstream artifact hash changed")
+    expected_sha = identity.get("sha256")
+    try:
+        if not isinstance(expected_sha, str) or _verified_file_digest(
+            run_root, path, expected_sha, sha_fn=file_sha256
+        ) != expected_sha:
+            raise ValueError("accepted upstream artifact hash changed")
+    except ValueError as exc:
+        raise ValueError("accepted upstream artifact hash changed") from exc
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, Mapping):
         raise ValueError("accepted upstream artifact must be an object")
@@ -175,6 +190,20 @@ def _load_intake(run_root: Path) -> tuple[Mapping[str, Any], str]:
 
 
 def _load_inputs(
+    run_root: Path,
+    *,
+    settings: Mapping[str, Any] | None = None,
+    generated_output_dir: Path | None = None,
+) -> Mapping[str, Any]:
+    with _run_validation_scope(run_root):
+        return _load_inputs_scoped(
+            run_root,
+            settings=settings,
+            generated_output_dir=generated_output_dir,
+        )
+
+
+def _load_inputs_scoped(
     run_root: Path,
     *,
     settings: Mapping[str, Any] | None = None,
@@ -334,6 +363,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             )
             cfg_edges = int(settings.get("max_cfg_edges_per_function", MAX_CFG_EDGES_PER_FUNCTION))
             workers = min(int(settings["workers"]), max(1, len(planned["scopes"])))
+            parser_cache = _ParserBatchCache()
             with cfg_limits_context(
                 max_functions_per_file=cfg_fns,
                 max_blocks_per_function=cfg_blocks,
@@ -343,11 +373,18 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                     starts = {}
                     futures = []
                     for scope in planned["scopes"]:
-                        future = pool.submit(parse_scope, unit, scope, executor_factory)
+                        future = pool.submit(
+                            parse_scope,
+                            unit,
+                            scope,
+                            executor_factory,
+                            parser_cache=parser_cache,
+                        )
                         starts[future] = time.monotonic_ns()
                         futures.append(future)
                     for future in as_completed(futures):
                         result = future.result()
+                        _remember_scope_result_digests(unit.job.run_root, result)
                         results.append(result)
                         counts = result.get("counts", {})
                         unit.job.events.write("TREE_SITTER_SCOPE_COMPLETED", scope_id=result["scope_id"],
@@ -391,13 +428,14 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         if not successful:
             empty_shard_id = f"tree-sitter-coverage-empty-{unit.job.attempt_id}"
             empty_path = unit.job.open_sqlite_output(TREE_SITTER_AST, f"{empty_shard_id}.sqlite")
-            IndexBuilder(
+            empty_sha = IndexBuilder(
                 empty_path,
                 name="analysis",
                 fingerprint=coverage_fingerprint,
                 target_snapshot=unit.job.source_fingerprint,
                 shard_id=empty_shard_id,
             ).build()
+            _remember_file_digest(unit.job.run_root, empty_path, empty_sha)
         coverage_path = unit.job.open_sqlite_output(
             TREE_SITTER_COVERAGE,
             f"tree-sitter-coverage-{unit.job.attempt_id}.sqlite",
@@ -411,6 +449,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             detail = "; ".join(value.get("gaps", ())) or value.get("reason")
             coverage.add_coverage(str(value["scope_id"]), status, detail)
         coverage_sha = coverage.build()
+        _remember_file_digest(unit.job.run_root, coverage_path, coverage_sha)
         gap_records = _disposition_gap_records(unit.unit_id, parsed["dispositions"])
         gap_messages = list(parsed.get("gap_messages") or _gap_reasons(gap_records))
         indexes.append(IndexIdentity("analysis", "appsec-review/retrieval-index/2", coverage_sha,
@@ -419,6 +458,10 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
              "scope_languages": {str(value["scope_id"]): str(value["language"])
                                  for value in parsed["dispositions"]}}, tuple(gap_messages),
             f"tree-sitter-coverage-{unit.job.attempt_id}"))
+        _invalidate_mode_changed_paths(
+            unit.job.run_root,
+            (unit.job.run_root / idx.relative_path for idx in indexes),
+        )
         upstream_path, upstream_sha = resolve_context_manifest(unit.job)
         upstream, _ = load_verified_manifest(unit.job.run_root, upstream_path, upstream_sha)
         base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
@@ -432,9 +475,10 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             target_root=unit.job.target_root or Path(), indexes=[*base, *indexes],
             upstream_manifests=({"path": upstream_path.relative_to(unit.job.run_root).as_posix(),
                                  "sha256": upstream_sha},))
-        load_verified_manifest(unit.job.run_root, manifest_path, file_sha256(manifest_path))
+        manifest_sha = _observed_file_digest(unit.job.run_root, manifest_path, sha_fn=file_sha256)
+        load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
         manifest = {"path": manifest_path.relative_to(unit.job.run_root).as_posix(),
-                    "sha256": file_sha256(manifest_path), "size_bytes": manifest_path.stat().st_size}
+                    "sha256": manifest_sha, "size_bytes": manifest_path.stat().st_size}
         counts: dict[str, Any] = {
             key: sum(int(value.get("counts", {}).get(key, 0)) for value in successful)
             for key in (
@@ -465,8 +509,9 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                     "terminal_status": parsed["terminal_status"]}
         artifact_path = unit.job.output_file(TREE_SITTER_ACCEPTANCE, "accepted-tree-sitter-ast.json")
         atomic_json(artifact_path, document)
+        artifact_sha = _observed_file_digest(unit.job.run_root, artifact_path, sha_fn=file_sha256)
         artifact = {"path": artifact_path.relative_to(unit.job.run_root).as_posix(),
-                    "sha256": file_sha256(artifact_path), "size_bytes": artifact_path.stat().st_size}
+                    "sha256": artifact_sha, "size_bytes": artifact_path.stat().st_size}
         unit.job.events.write("TREE_SITTER_AST_COMPLETED", **counts, gap_count=len(gap_records),
                               first_party_files=dispositions["files"].get("first_party", 0),
                               excluded_files=sum(dispositions["excluded_files"].values()),
@@ -476,11 +521,19 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                 "item_count": counts["nodes_parsed"], "counts": counts, "gaps": gap_records,
                 "dispositions": parsed["dispositions"], "terminal_status": parsed["terminal_status"]}
 
+    def _scoped(fn: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
+        def _wrapped(unit: UnitContext) -> Mapping[str, Any]:
+            with _run_validation_scope(unit.job.run_root):
+                return fn(unit)
+
+        _wrapped.__name__ = fn.__name__
+        return _wrapped
+
     units = (
-        Unit("load.accepted_inputs", load),
-        Unit("plan.route_scopes", route, ("load.accepted_inputs",)),
-        Unit("parse.dynamic_scopes", parse_scopes, ("load.accepted_inputs", "plan.route_scopes")),
-        Unit("acceptance.publish_handoff", publish, ("load.accepted_inputs", "parse.dynamic_scopes")),
+        Unit("load.accepted_inputs", _scoped(load)),
+        Unit("plan.route_scopes", _scoped(route), ("load.accepted_inputs",)),
+        Unit("parse.dynamic_scopes", _scoped(parse_scopes), ("load.accepted_inputs", "plan.route_scopes")),
+        Unit("acceptance.publish_handoff", _scoped(publish), ("load.accepted_inputs", "parse.dynamic_scopes")),
     )
     implementation = None
     return Job("job_tree_sitter_ast", "tree_sitter_ast", UnitExecutor(units).execute,
