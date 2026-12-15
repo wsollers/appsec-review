@@ -12,6 +12,18 @@ from typing import Any, Iterable, Mapping, Sequence
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from .dimensions import build_radar_tracker
 from .dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
+from .executive_candidates import (
+    _ACTIVE_CHAIN_STATUSES,
+    _FIX_LABELS,
+    _FIX_RANK,
+    _POC_DRAFT_STATES,
+    _POC_LABELS,
+    _POC_VERIFIED_STATES,
+    _SEVERITY_RANK,
+    _SHIP_BLOCK_RANK,
+    _classify_poc,
+    _extract_independent_club_summary,
+)
 from .executive_posture import SUPPLY_CHAIN_REACHABILITY_REASON, build_attack_chain_cards, build_named_coverage_gaps
 from .html import render_html
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
@@ -93,7 +105,196 @@ def merge_spans(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
     return merged
 
 
-def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | None) -> list[Any]:
+def _norm_sev(value: Any) -> str:
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in _SEVERITY_RANK:
+            return low
+    return "unrated"
+
+
+def _classify_fix_status(raw_status: str) -> tuple[str, int]:
+    lowered = raw_status.strip().lower()
+    if not lowered:
+        return "Pending", 4
+    rank = _FIX_RANK.get(lowered, 4)
+    label = _FIX_LABELS.get(lowered)
+    if label is not None:
+        return label, rank
+    return clean(lowered.replace("_", " ").title()) or "Pending", rank
+
+
+def _poc_interpretation(raw_status: str) -> str:
+    lowered = raw_status.strip().lower()
+    if lowered == "static_ast_verified":
+        return "Verified by static AST and harness checks without execution; not runtime proof."
+    if lowered in _POC_VERIFIED_STATES:
+        return "Verified against project build flags without execution; not runtime proof."
+    if lowered in _POC_DRAFT_STATES:
+        return "Unverified draft PoC source; build or AST verification did not pass (named gap)."
+    return "See technical finding / protected attachment; no runtime verification asserted."
+
+
+def _fix_interpretation(raw_status: str) -> str:
+    lowered = raw_status.strip().lower()
+    if lowered in ("build_checked", "validated_compile_only"):
+        return "Patch applicability and syntax/build checks passed; runtime regression not executed."
+    if lowered == "static_checked":
+        return "Patch applicability and static AST/lexical checks passed; runtime regression not executed."
+    if lowered == "in_memory_patch_and_syntax_verified":
+        return "In-memory patch and syntax checks passed; runtime regression not executed."
+    if lowered in ("proposal_generated", "proposal_only", "patch_synthesized", "proposed"):
+        return "Remediation proposal recorded; build/static validation not completed."
+    return "See technical finding / protected attachment; no runtime verification asserted."
+
+
+def _ordered_findings(
+    report: Mapping[str, Any],
+    by_claim: Mapping[str, BoundDossier] | None = None,
+) -> list[tuple[Mapping[str, Any], str, str]]:
+    by_claim_map = by_claim or {}
+
+    planning_by_key: dict[str, str] = {}
+    for row in ((report.get("remediation_planning") or {}).get("items") or ()):
+        if isinstance(row, Mapping):
+            binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
+            status = str(row.get("status") or "")
+            for k in (binding.get("finding_package_id"), binding.get("claim_id"), row.get("finding_package_id"), row.get("claim_id")):
+                if isinstance(k, str) and k and status:
+                    planning_by_key[k] = status
+
+    validation_by_key: dict[str, str] = {}
+    for sec_key in ("remediation_validation", "remediation"):
+        sec_obj = report.get(sec_key)
+        if not isinstance(sec_obj, Mapping):
+            continue
+        for row in sec_obj.get("items") or ():
+            if isinstance(row, Mapping):
+                binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
+                status = str(row.get("status") or "")
+                for k in (binding.get("finding_package_id"), binding.get("claim_id"), row.get("finding_package_id"), row.get("claim_id")):
+                    if isinstance(k, str) and k and status and k not in validation_by_key:
+                        validation_by_key[k] = status
+
+    roadmap_by_key: dict[str, Mapping[str, Any]] = {}
+    for row in (report.get("remediation_roadmap") or ()):
+        if isinstance(row, Mapping):
+            for k in (row.get("finding_package_id"), row.get("claim_id")):
+                if isinstance(k, str) and k:
+                    roadmap_by_key[k] = row
+
+    poc_by_key: dict[str, str] = {}
+    for sec_key in ("poc_outcomes", "poc"):
+        sec_obj = report.get(sec_key)
+        if not isinstance(sec_obj, Mapping):
+            continue
+        for row in sec_obj.get("items") or ():
+            if isinstance(row, Mapping):
+                binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
+                status = str(row.get("status") or "")
+                for k in (binding.get("finding_package_id"), binding.get("claim_id"), row.get("finding_package_id"), row.get("claim_id")):
+                    if isinstance(k, str) and k and status and k not in poc_by_key:
+                        poc_by_key[k] = status
+
+    chain_keys: set[str] = set()
+    for card in (report.get("attack_chain_cards") or ()):
+        if isinstance(card, Mapping):
+            for step in (card.get("steps") or ()):
+                if isinstance(step, Mapping):
+                    for k in (step.get("finding_package_id"), step.get("claim_id")):
+                        if isinstance(k, str) and k:
+                            chain_keys.add(k)
+    chains_sec = report.get("attack_chains")
+    if isinstance(chains_sec, Mapping):
+        for ch in (chains_sec.get("items") or ()):
+            if isinstance(ch, Mapping) and str(ch.get("status") or "") in _ACTIVE_CHAIN_STATUSES:
+                for cid in (ch.get("component_claim_ids") or ()):
+                    if isinstance(cid, str) and cid:
+                        chain_keys.add(cid)
+
+    staged: list[tuple[tuple[int, int, int, int, int, str, str], tuple[Mapping[str, Any], str, str]]] = []
+    for item in (report.get("findings") or ()):
+        if not isinstance(item, Mapping):
+            continue
+        f_id = str(item.get("finding_package_id") or "")
+        c_id = str(item.get("claim_id") or "")
+        roadmap = roadmap_by_key.get(f_id) or roadmap_by_key.get(c_id) or {}
+        bound = by_claim_map.get(c_id)
+        ddoc = bound.document if bound and isinstance(bound.document, Mapping) else {}
+
+        sb = item.get("ship_block") if isinstance(item.get("ship_block"), Mapping) else {}
+        sev = _norm_sev(
+            sb.get("technical_severity")
+            or roadmap.get("technical_severity")
+            or item.get("technical_severity")
+            or item.get("severity")
+        )
+        sb_status = str(sb.get("status") or roadmap.get("ship_block_status") or "not_ship_blocking").strip()
+
+        poc_field = item.get("poc")
+        poc_raw = ""
+        if isinstance(poc_field, Mapping):
+            poc_raw = str(poc_field.get("status") or "")
+        elif isinstance(poc_field, str):
+            poc_raw = poc_field
+        doc_poc = ddoc.get("poc")
+        doc_poc_status = str(doc_poc.get("status") or "") if isinstance(doc_poc, Mapping) else (doc_poc if isinstance(doc_poc, str) else "")
+        roadmap_poc = roadmap.get("poc_posture") if isinstance(roadmap.get("poc_posture"), Mapping) else {}
+        if not poc_raw:
+            poc_raw = (
+                poc_by_key.get(f_id)
+                or poc_by_key.get(c_id)
+                or doc_poc_status
+                or str(roadmap_poc.get("status") or roadmap.get("poc_status") or "not_run")
+            )
+        poc_verified, poc_label = _classify_poc(poc_raw)
+
+        inline_rem = ""
+        if isinstance(item.get("remediation"), Mapping):
+            inline_rem = str(item["remediation"].get("status") or "")
+        elif isinstance(item.get("remediation_status"), str):
+            inline_rem = item["remediation_status"]
+        doc_rem = ""
+        for rem_entry in (ddoc.get("remediation") or ()):
+            if isinstance(rem_entry, Mapping) and rem_entry.get("status"):
+                doc_rem = str(rem_entry["status"])
+        roadmap_val = str(roadmap.get("validation_status") or roadmap.get("remediation_tier") or "")
+        non_default_roadmap = roadmap_val if roadmap_val != "manual_design_required" else ""
+        chosen_fix = (
+            validation_by_key.get(f_id)
+            or validation_by_key.get(c_id)
+            or inline_rem
+            or planning_by_key.get(f_id)
+            or planning_by_key.get(c_id)
+            or non_default_roadmap
+            or doc_rem
+            or roadmap_val
+            or "pending"
+        )
+        fix_label, fix_rank = _classify_fix_status(chosen_fix)
+
+        chain_flag = (
+            bool(item.get("attack_chains"))
+            or (f_id in chain_keys)
+            or (c_id in chain_keys)
+            or bool(roadmap.get("chain_participating"))
+        )
+        sort_key = (
+            _SEVERITY_RANK.get(sev, 99),
+            _SHIP_BLOCK_RANK.get(sb_status, 99),
+            0 if chain_flag else 1,
+            0 if poc_verified else 1,
+            fix_rank,
+            f_id,
+            c_id,
+        )
+        staged.append((sort_key, (item, poc_label, fix_label)))
+
+    staged.sort(key=lambda pair: pair[0])
+    return [row for _key, row in staged]
+
+
+def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | None, *, poc_label: str | None = None) -> list[Any]:
     dossier = bound.document if bound and bound.document is not None else {}
     identifier = f"F{index:02}"
     title = clean(item.get("title") or dossier.get("title") or item["finding_package_id"])
@@ -173,6 +374,14 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
     items += [Para("CVE, CWE and scores", muted=True), _fields(standards(dossier))]
     items += [Para(score) for score in provider_scores(dossier)]
     items += [Para("Technical remediation and verification", muted=True)]
+    resolved_poc_label = poc_label
+    if resolved_poc_label is None:
+        raw_dpoc = dossier.get("poc")
+        dpoc_status = str(raw_dpoc.get("status") or "") if isinstance(raw_dpoc, Mapping) else (raw_dpoc if isinstance(raw_dpoc, str) else "")
+        if dpoc_status:
+            _, resolved_poc_label = _classify_poc(dpoc_status)
+    if resolved_poc_label and resolved_poc_label != "Not Run":
+        items.append(Para(f"Proof-of-concept verification status: {resolved_poc_label} (never executed by policy).", muted=True))
     remedies = dossier.get("remediation") or ()
     if not remedies:
         items.append(Para("No accepted remediation proposal or validation was supplied."))
@@ -205,36 +414,69 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
             Box(BoxKind.CLAIM, "Technical finding", items=tuple(items))]
 
 
-def _summary_blocks(report: Mapping[str, Any]) -> list[Any]:
+def _summary_blocks(
+    report: Mapping[str, Any],
+    ordered_rows: Sequence[tuple[Mapping[str, Any], str, str]] | None = None,
+) -> list[Any]:
     counts, status = report["summary"]["package_counts"], report["status"]
     accounting = report["summary"].get("accounting") or {}
     states = accounting.get("claims_by_state") or {}
+    ranked = list(ordered_rows) if ordered_rows is not None else _ordered_findings(report)
+    club = _extract_independent_club_summary(report)
     complete = ("It may be presented as complete." if status["review_complete"] else
                 "It may not be presented as complete. See Coverage and limitations for the recorded gaps.")
+    scope_items: list[Any] = [
+        Para(f"Run {clean(report['run_id'])}. Accepted review status: {words(status['review'])}; "
+             f"publication status: {words(status['publication'])}. {complete}"),
+        Para("This report uses the accepted final gate and its hash-bound dossier summaries. "
+             "The retained bindings identify the reviewed scope; no additional target or deployment "
+             "inspection was performed by this renderer."),
+        Para(f"{counts['total']} finding packages: {counts['publishable']} publishable confirmed findings; "
+             f"{counts['verification_backlog']} verification backlog; {counts['withheld']} withheld. "
+             "Support alone does not establish a finding. Withholding is not a refutation."),
+        Para(f"Selected outcomes across {accounting.get('claims_total', 'N/A')} recorded claims. "
+             f"Insufficient evidence: {states.get('insufficient_evidence', 'N/A')}. "
+             f"Explicit negatives (reviewed scope only) — contradicted: {states.get('contradicted', 'N/A')}; "
+             f"not reachable: {states.get('not_reachable', 'N/A')}; not exploitable in the observed "
+             f"configuration: {states.get('not_exploitable_in_observed_configuration', 'N/A')}. "
+             "N/A means no count recorded. Unassessed work is not a negative decision."),
+    ]
+    if club is not None:
+        scope_items.append(Para(
+            f"SAST-blind Independent Review Club verification: {club.evaluated} proposition(s) evaluated — "
+            f"{club.confirmed} confirmed, {club.supported} supported, {club.contradicted} contradicted, "
+            f"{club.insufficient_evidence} insufficient evidence "
+            f"({club.novel} novel with no primary-lane overlap; {club.overlapping} overlapping with primary lanes)."
+        ))
+    scope_items.append(
+        _table(
+            ("ID", "Technical issue", "Severity", "PoC", "Fix validation"),
+            (
+                (
+                    f"F{index:02}",
+                    row.get("title") or row["finding_package_id"],
+                    (row.get("ship_block") or {}).get("technical_severity")
+                    or row.get("technical_severity")
+                    or row.get("severity")
+                    or "N/A",
+                    poc_lbl,
+                    fix_lbl,
+                )
+                for index, (row, poc_lbl, fix_lbl) in enumerate(ranked, 1)
+            ),
+            (.08, .48, .12, .16, .16),
+        )
+        if ranked else Para("No publishable confirmed findings. " + NOT_CLEAN)
+    )
+    scope_items.append(Para(
+        "Summary IDs refer to the technical details below, ordered by severity, ship-block status, "
+        "verified PoC strength and patch validation tier; severity is the accepted provider rating, "
+        "not an inferred CVSS score. No release recommendation is made here.",
+        muted=True,
+    ))
     return [
         Heading(1, "Scope and summary", "summary"),
-        Box(BoxKind.RESULT, "Review scope", items=(
-            Para(f"Run {clean(report['run_id'])}. Accepted review status: {words(status['review'])}; "
-                 f"publication status: {words(status['publication'])}. {complete}"),
-            Para("This report uses the accepted final gate and its hash-bound dossier summaries. "
-                 "The retained bindings identify the reviewed scope; no additional target or deployment "
-                 "inspection was performed by this renderer."),
-            Para(f"{counts['total']} finding packages: {counts['publishable']} publishable confirmed findings; "
-                 f"{counts['verification_backlog']} verification backlog; {counts['withheld']} withheld. "
-                 "Support alone does not establish a finding. Withholding is not a refutation."),
-            Para(f"Selected outcomes across {accounting.get('claims_total', 'N/A')} recorded claims. "
-                 f"Insufficient evidence: {states.get('insufficient_evidence', 'N/A')}. "
-                 f"Explicit negatives (reviewed scope only) — contradicted: {states.get('contradicted', 'N/A')}; "
-                 f"not reachable: {states.get('not_reachable', 'N/A')}; not exploitable in the observed "
-                 f"configuration: {states.get('not_exploitable_in_observed_configuration', 'N/A')}. "
-                 "N/A means no count recorded. Unassessed work is not a negative decision."),
-            _table(("ID", "Technical issue", "Severity"),
-                   ((f"F{index:02}", row.get("title") or row["finding_package_id"],
-                     (row.get("ship_block") or {}).get("technical_severity") or "N/A")
-                    for index, row in enumerate(report["findings"], 1)), (.10, .75, .15))
-            if report["findings"] else Para("No publishable confirmed findings. " + NOT_CLEAN),
-            Para("Summary IDs refer to the technical details below; severity is the accepted provider rating, "
-                 "not an inferred CVSS score. No release recommendation is made here.", muted=True))),
+        Box(BoxKind.RESULT, "Review scope", items=tuple(scope_items)),
         Box(BoxKind.RESULT, "Method and assurance", items=(
             Para(POLICY_STATEMENT),
             Para("CVSS describes technical severity for a versioned vector; EPSS is FIRST's date-specific "
@@ -268,19 +510,49 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
                      for step in card["steps"]),
             Para("Components above are unordered for this presentation; no connecting execution edge is inferred.",
                  muted=True))))
+    club = _extract_independent_club_summary(report)
+    if club is not None:
+        blocks.append(Box(BoxKind.RESULT, "Independent Review Club verification (SAST-blind)", items=(
+            _fields((
+                ("SAST-blind isolation", "yes" if club.sast_blind else "unknown"),
+                ("Propositions evaluated", str(club.evaluated)),
+                (
+                    "Adjudicated outcomes",
+                    f"{club.confirmed} confirmed, {club.supported} supported, "
+                    f"{club.contradicted} contradicted, {club.insufficient_evidence} insufficient evidence",
+                ),
+                ("Novel (no primary-lane overlap)", str(club.novel)),
+                ("Overlapping with primary lanes", str(club.overlapping)),
+            )),
+            Para(
+                "Propositions were generated under SAST-blind isolation and verified against the accepted "
+                "adjudication policy. Novel counts reflect confirmed or supported propositions with empty "
+                "overlapping_lanes.",
+                muted=True,
+            ),
+        )))
     for key, title in (("poc_outcomes", "Proof-of-concept outcomes (compile only)"),
                        ("remediation_planning", "Remediation proposals"),
                        ("remediation_validation", "Remediation validation")):
-        section = report[key]
+        section = report.get(key) or {"items": (), "reason": "Not recorded."}
         rows = []
-        for row in section["items"]:
+        for row in section.get("items") or ():
             finding = row.get("finding") or row
-            rows.append((finding.get("finding_package_id") or "unavailable",
-                         words(row.get("status")),
-                         "See technical finding / protected attachment; no runtime verification asserted."))
+            raw_st = str(row.get("status") or "")
+            if key == "poc_outcomes":
+                _, out_lbl = _classify_poc(raw_st)
+                interp = _poc_interpretation(raw_st)
+            else:
+                out_lbl, _ = _classify_fix_status(raw_st)
+                interp = _fix_interpretation(raw_st)
+            rows.append((
+                finding.get("finding_package_id") or "unavailable",
+                out_lbl,
+                interp,
+            ))
         blocks.append(Box(BoxKind.RESULT if rows else BoxKind.GAP, title, items=(
-            Para(clean(section["reason"])),
-            _table(("Finding package", "Outcome", "Interpretation"), rows, (.43, .22, .35))
+            Para(clean(section.get("reason") or "")),
+            _table(("Finding package", "Outcome", "Interpretation"), rows, (.40, .20, .40))
             if rows else Para("None available. " + NOT_CLEAN))))
     return blocks
 
@@ -420,10 +692,11 @@ def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossie
         if row.document is not None and row.document.get("schema") != DOSSIER_SCHEMA:
             raise ValueError(f"unsupported dossier model for {row.dossier_id}")
     by_claim = {row.finding["claim_id"]: row for row in dossiers if row.kind == "confirmed_finding"}
-    blocks = _summary_blocks(report)
-    blocks.append(Heading(1, "Technical findings", "findings", new_page=bool(report["findings"])))
-    for index, item in enumerate(report["findings"], 1):
-        blocks += _finding_blocks(index, item, by_claim.get(item["claim_id"]))
+    ordered_rows = _ordered_findings(report, by_claim)
+    blocks = _summary_blocks(report, ordered_rows)
+    blocks.append(Heading(1, "Technical findings", "findings", new_page=bool(ordered_rows)))
+    for index, (item, poc_lbl, _fix_lbl) in enumerate(ordered_rows, 1):
+        blocks += _finding_blocks(index, item, by_claim.get(item["claim_id"]), poc_label=poc_lbl)
     if not report["findings"]:
         blocks.append(Box(BoxKind.GAP, "No publishable confirmed findings", items=(
             Para("No finding package is publishable as confirmed. " + NOT_CLEAN),)))

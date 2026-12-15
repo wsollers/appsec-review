@@ -67,8 +67,8 @@ CANDIDATE_SUBTITLES: Mapping[str, str] = MappingProxyType({
 CANDIDATE_RENDERER = "appsec-review/executive-candidate/1"
 
 _REDACTED_MARKER_RE = re.compile(r"<redacted:\d+\s*chars>", re.IGNORECASE)
-_PREFIXED_SHA_RE = re.compile(r"\b([a-z][a-z0-9_]*)-([0-9a-f]{64})\b")
-_BARE_SHA_RE = re.compile(r"\b([0-9a-f]{64})\b")
+_PREFIXED_SHA_RE = re.compile(r"\b([a-z][a-z0-9_]*)-([0-9a-f]{64})\b", re.IGNORECASE)
+_BARE_SHA_RE = re.compile(r"\b([0-9a-f]{64})\b", re.IGNORECASE)
 
 _SEVERITY_ORDER: tuple[str, ...] = ("critical", "high", "medium", "low", "unrated")
 _SEVERITY_RANK: Mapping[str, int] = {name: idx for idx, name in enumerate(_SEVERITY_ORDER)}
@@ -86,12 +86,15 @@ _SHIP_BLOCK_RANK: Mapping[str, int] = {
     "needs_verification": 3,
     "not_ship_blocking": 4,
 }
-_FIX_LABELS: Mapping[str, str] = {
+_FIX_LABELS: Mapping[str, str] = MappingProxyType({
     "build_checked": "Build-Checked",
+    "validated_compile_only": "Build-Checked",
     "static_checked": "Static-Checked",
     "in_memory_patch_and_syntax_verified": "Syntax-Checked",
     "proposal_generated": "Patch Proposed",
     "proposal_only": "Patch Proposed",
+    "patch_synthesized": "Patch Proposed",
+    "proposed": "Patch Proposed",
     "rejected": "Rejected",
     "inconclusive": "Inconclusive",
     "manual_validation_required": "Manual Validation",
@@ -100,8 +103,56 @@ _FIX_LABELS: Mapping[str, str] = {
     "capped": "Capped",
     "not_launched": "Not Launched",
     "pending": "Pending",
-}
-_POC_COMPILED_STATES = frozenset({"compiled", "compile_verified", "compile_only_verified", "build_succeeded", "succeeded", "verified", "generated"})
+})
+_FIX_RANK: Mapping[str, int] = MappingProxyType({
+    "build_checked": 0,
+    "validated_compile_only": 0,
+    "static_checked": 1,
+    "in_memory_patch_and_syntax_verified": 2,
+    "proposal_generated": 3,
+    "proposal_only": 3,
+    "patch_synthesized": 3,
+    "proposed": 3,
+})
+_POC_VERIFIED_STATES: frozenset[str] = frozenset({
+    "compile_verified",
+    "compile_only_verified",
+    "static_ast_verified",
+    "compiled",
+    "build_succeeded",
+    "succeeded",
+    "verified",
+})
+_POC_DRAFT_STATES: frozenset[str] = frozenset({
+    "artifact_generated",
+    "generated",
+})
+_POC_COMPILED_STATES = _POC_VERIFIED_STATES
+_POC_LABELS: Mapping[str, str] = MappingProxyType({
+    "compile_verified": "Compile-Verified",
+    "compile_only_verified": "Compile-Verified",
+    "compiled": "Compile-Verified",
+    "build_succeeded": "Compile-Verified",
+    "static_ast_verified": "AST-Verified",
+    "succeeded": "Verified",
+    "verified": "Verified",
+    "artifact_generated": "Draft (Unverified)",
+    "generated": "Draft (Unverified)",
+    "compile_failed": "Compile Failed",
+    "policy_denied": "Policy Denied",
+    "insufficient_evidence": "Insufficient Evidence",
+    "not_applicable": "Not Applicable",
+    "unsafe_to_attempt": "Unsafe to Attempt",
+    "not_available": "Not Run",
+    "not_run": "Not Run",
+    "none": "Not Run",
+})
+_ACTIVE_CHAIN_STATUSES: frozenset[str] = frozenset({
+    "confirmed",
+    "qualified_supported",
+    "confirmed_chain",
+    "qualified_chain",
+})
 
 
 def normalize_candidate_id(candidate_id: str) -> str:
@@ -155,11 +206,14 @@ def _short_digest(value: Any) -> str:
 
 
 def assert_candidate_output_clean(text: str, *, label: str = "executive candidate output") -> None:
-    """Fail closed if a redaction-marker token or NUL byte survives into rendered output."""
+    """Fail closed if a redaction-marker token, NUL byte, or raw 64-hex hash survives into rendered output."""
     if "\x00" in text:
         raise IntegrityError(f"{label} contains NUL byte")
     if _REDACTED_MARKER_RE.search(text):
         raise IntegrityError(f"{label} leaked raw redaction marker")
+    normalized = text.replace(r"\allowbreak{}", "")
+    if _PREFIXED_SHA_RE.search(normalized) or _BARE_SHA_RE.search(normalized):
+        raise IntegrityError(f"{label} leaked raw 64-hex digest")
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +233,7 @@ class _SanitizedDossierMeta:
     security_predicate: str
     locations: tuple[tuple[str, int], ...]
     hops: tuple[_SanitizedHop, ...]
+    poc_status: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +348,13 @@ def _extract_sanitized_dossiers(dossiers: Sequence[Any]) -> dict[str, _Sanitized
                 detail = _scrub_text(hop.get("references") or f"Certified {role} step", max_len=56)
                 hops.append(_SanitizedHop(role=role, label=label, location=loc_str, detail=detail))
 
+        raw_doc_poc = doc.get("poc")
+        doc_poc_status = ""
+        if isinstance(raw_doc_poc, Mapping) and isinstance(raw_doc_poc.get("status"), str):
+            doc_poc_status = raw_doc_poc["status"].strip()
+        elif isinstance(raw_doc_poc, str):
+            doc_poc_status = raw_doc_poc.strip()
+
         meta = _SanitizedDossierMeta(
             finding_package_id=f_id,
             claim_id=c_id,
@@ -301,6 +363,7 @@ def _extract_sanitized_dossiers(dossiers: Sequence[Any]) -> dict[str, _Sanitized
             security_predicate=predicate,
             locations=tuple(locs),
             hops=tuple(hops),
+            poc_status=doc_poc_status,
         )
         for key in (f_id, c_id):
             if not key:
@@ -319,19 +382,34 @@ def _normalize_severity(raw: Any) -> str:
     return "unrated"
 
 
-def _classify_fix(validation_status: str, planning_status: str, inline_status: str) -> tuple[str, str]:
+def _fix_rank(raw_status: str) -> int:
+    return _FIX_RANK.get(raw_status.strip().lower(), 4)
+
+
+def _classify_fix(validation_status: str, planning_status: str, inline_status: str) -> tuple[str, str, int]:
     chosen = validation_status or inline_status or planning_status or "pending"
     lowered = chosen.strip().lower()
-    if lowered == "build_checked":
-        return "build_checked", _FIX_LABELS["build_checked"]
+    rank = _fix_rank(lowered)
+    if lowered in ("build_checked", "validated_compile_only"):
+        return "build_checked", _FIX_LABELS["build_checked"], rank
     if lowered in ("static_checked", "in_memory_patch_and_syntax_verified"):
-        return "static_checked", _FIX_LABELS[lowered]
-    if lowered in ("proposal_generated", "proposal_only"):
-        return "proposed", _FIX_LABELS[lowered]
+        return "static_checked", _FIX_LABELS[lowered], rank
+    if lowered in ("proposal_generated", "proposal_only", "patch_synthesized", "proposed"):
+        return "proposed", _FIX_LABELS[lowered], rank
     if lowered in ("rejected", "inconclusive"):
-        return "rejected_or_unchecked", _FIX_LABELS.get(lowered, lowered.replace("_", " ").title())
+        return "rejected_or_unchecked", _FIX_LABELS.get(lowered, lowered.replace("_", " ").title()), rank
     label = _FIX_LABELS.get(lowered, _scrub_text(lowered.replace("_", " ").title(), max_len=28) or "Pending")
-    return "pending", label
+    return "pending", label, rank
+
+
+def _classify_poc(poc_raw: str) -> tuple[bool, str]:
+    lowered = poc_raw.strip().lower()
+    if not lowered:
+        return False, "Not Run"
+    verified = lowered in _POC_VERIFIED_STATES
+    if lowered in _POC_LABELS:
+        return verified, _POC_LABELS[lowered]
+    return verified, _scrub_text(lowered.replace("_", " ").title(), max_len=28) or "Not Run"
 
 
 def _format_location(path: str, line: int) -> str:
@@ -403,18 +481,32 @@ def _extract_findings(
         if isinstance(row, Mapping):
             binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
             status = str(row.get("status") or "")
-            for k in (binding.get("finding_package_id"), binding.get("claim_id")):
-                if isinstance(k, str) and k:
+            for k in (
+                binding.get("finding_package_id"),
+                binding.get("claim_id"),
+                row.get("finding_package_id"),
+                row.get("claim_id"),
+            ):
+                if isinstance(k, str) and k and status:
                     planning_by_key[k] = status
 
     validation_by_key: dict[str, str] = {}
-    for row in (final_report.get("remediation_validation") or {}).get("items") or ():
-        if isinstance(row, Mapping):
-            binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
-            status = str(row.get("status") or "")
-            for k in (binding.get("finding_package_id"), binding.get("claim_id")):
-                if isinstance(k, str) and k:
-                    validation_by_key[k] = status
+    for sec_key in ("remediation_validation", "remediation"):
+        sec_obj = final_report.get(sec_key)
+        if not isinstance(sec_obj, Mapping):
+            continue
+        for row in sec_obj.get("items") or ():
+            if isinstance(row, Mapping):
+                binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
+                status = str(row.get("status") or "")
+                for k in (
+                    binding.get("finding_package_id"),
+                    binding.get("claim_id"),
+                    row.get("finding_package_id"),
+                    row.get("claim_id"),
+                ):
+                    if isinstance(k, str) and k and status and k not in validation_by_key:
+                        validation_by_key[k] = status
 
     roadmap_by_key: dict[str, Mapping[str, Any]] = {}
     for row in final_report.get("remediation_roadmap") or ():
@@ -424,13 +516,22 @@ def _extract_findings(
                     roadmap_by_key[k] = row
 
     poc_by_key: dict[str, str] = {}
-    for row in (final_report.get("poc_outcomes") or {}).get("items") or ():
-        if isinstance(row, Mapping):
-            binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else row
-            status = str(row.get("status") or "")
-            for k in (binding.get("finding_package_id"), binding.get("claim_id")):
-                if isinstance(k, str) and k and status:
-                    poc_by_key[k] = status
+    for sec_key in ("poc_outcomes", "poc"):
+        sec_obj = final_report.get(sec_key)
+        if not isinstance(sec_obj, Mapping):
+            continue
+        for row in sec_obj.get("items") or ():
+            if isinstance(row, Mapping):
+                binding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
+                status = str(row.get("status") or "")
+                for k in (
+                    binding.get("finding_package_id"),
+                    binding.get("claim_id"),
+                    row.get("finding_package_id"),
+                    row.get("claim_id"),
+                ):
+                    if isinstance(k, str) and k and status and k not in poc_by_key:
+                        poc_by_key[k] = status
 
     domain_by_key: dict[str, str] = {}
     chain_elevated_keys: set[str] = set()
@@ -446,25 +547,19 @@ def _extract_findings(
                     chain_elevated_keys.add(k)
                     if dom and k not in domain_by_key:
                         domain_by_key[k] = dom
+    chains_sec = final_report.get("attack_chains")
+    if isinstance(chains_sec, Mapping):
+        for ch in chains_sec.get("items") or ():
+            if isinstance(ch, Mapping) and str(ch.get("status") or "") in _ACTIVE_CHAIN_STATUSES:
+                for cid in ch.get("component_claim_ids") or ():
+                    if isinstance(cid, str) and cid:
+                        chain_elevated_keys.add(cid)
 
     raw_findings = [f for f in (final_report.get("findings") or ()) if isinstance(f, Mapping)]
-
-    def _sort_key(item: Mapping[str, Any]) -> tuple[int, int, str, str]:
-        ship_block = item.get("ship_block") if isinstance(item.get("ship_block"), Mapping) else {}
-        sev = _normalize_severity(ship_block.get("technical_severity") or item.get("technical_severity") or item.get("severity"))
-        sb_status = str(ship_block.get("status") or "not_ship_blocking")
-        return (
-            _SEVERITY_RANK.get(sev, 99),
-            _SHIP_BLOCK_RANK.get(sb_status, 99),
-            str(item.get("finding_package_id") or ""),
-            str(item.get("claim_id") or ""),
-        )
-
-    ordered = sorted(raw_findings, key=_sort_key)
-    rows: list[_FindingRow] = []
-    for idx, item in enumerate(ordered, start=1):
-        f_id = str(item.get("finding_package_id") or f"finding-{idx:04d}")
-        c_id = str(item.get("claim_id") or f"claim-{idx:04d}")
+    staged: list[tuple[tuple[int, int, int, int, int, str, str], dict[str, Any]]] = []
+    for raw_idx, item in enumerate(raw_findings, start=1):
+        f_id = str(item.get("finding_package_id") or f"finding-{raw_idx:04d}")
+        c_id = str(item.get("claim_id") or f"claim-{raw_idx:04d}")
         d_meta = dossier_map.get(f_id) or dossier_map.get(c_id)
         roadmap = roadmap_by_key.get(f_id) or roadmap_by_key.get(c_id) or {}
 
@@ -472,10 +567,12 @@ def _extract_findings(
         sev = _normalize_severity(
             ship_block.get("technical_severity")
             or roadmap.get("technical_severity")
+            or roadmap.get("severity")
             or item.get("technical_severity")
             or item.get("severity")
         )
-        sb_status = _scrub_text(ship_block.get("status") or roadmap.get("ship_block_status") or "not_ship_blocking", max_len=44)
+        raw_sb = str(ship_block.get("status") or roadmap.get("ship_block_status") or "not_ship_blocking").strip()
+        sb_status = _scrub_text(raw_sb, max_len=44)
         lane = _scrub_text(item.get("lane") or "lead", max_len=16)
 
         cwe_raw = item.get("cwe") or item.get("weakness_cwe") or (d_meta.cwe if d_meta else "")
@@ -484,6 +581,7 @@ def _extract_findings(
         domain_raw = (
             item.get("domain_id")
             or item.get("domain")
+            or item.get("security_domain")
             or roadmap.get("domain_id")
             or domain_by_key.get(f_id)
             or domain_by_key.get(c_id)
@@ -493,14 +591,15 @@ def _extract_findings(
 
         primary_loc, file_list = _extract_finding_locations(item, d_meta)
 
-        val_status = validation_by_key.get(f_id) or validation_by_key.get(c_id) or str(roadmap.get("validation_status") or "")
-        plan_status = planning_by_key.get(f_id) or planning_by_key.get(c_id) or str(roadmap.get("planning_status") or "")
         inline_rem = ""
         if isinstance(item.get("remediation"), Mapping):
             inline_rem = str(item["remediation"].get("status") or "")
         elif isinstance(item.get("remediation_status"), str):
             inline_rem = item["remediation_status"]
-        fix_bucket, fix_label = _classify_fix(val_status, plan_status, inline_rem)
+        roadmap_val = str(roadmap.get("validation_status") or roadmap.get("remediation_tier") or "")
+        val_status = validation_by_key.get(f_id) or validation_by_key.get(c_id) or inline_rem or roadmap_val
+        plan_status = planning_by_key.get(f_id) or planning_by_key.get(c_id) or str(roadmap.get("planning_status") or "")
+        fix_bucket, fix_label, fix_rank = _classify_fix(val_status, plan_status, inline_rem)
 
         poc_field = item.get("poc")
         poc_raw = ""
@@ -513,10 +612,10 @@ def _extract_findings(
             poc_raw = (
                 poc_by_key.get(f_id)
                 or poc_by_key.get(c_id)
+                or (d_meta.poc_status if d_meta and d_meta.poc_status else "")
                 or str(roadmap_poc.get("status") or roadmap.get("poc_status") or "not_run")
             )
-        poc_clean = _scrub_text(poc_raw.replace("_", " "), max_len=28) or "not run"
-        poc_compiled = poc_raw.strip().lower() in _POC_COMPILED_STATES
+        poc_compiled, poc_clean = _classify_poc(poc_raw)
 
         inv_raw = item.get("violated_invariant") or (d_meta.security_predicate if d_meta else "")
         if inv_raw:
@@ -542,31 +641,57 @@ def _extract_findings(
         )
         qual_summary = f"{direct_cnt} direct, {assessed_cnt} assessed ({indep_tag})"
 
-        chain_flag = bool(item.get("attack_chains")) or (f_id in chain_elevated_keys) or (c_id in chain_elevated_keys)
+        chain_flag = (
+            bool(item.get("attack_chains"))
+            or (f_id in chain_elevated_keys)
+            or (c_id in chain_elevated_keys)
+            or bool(roadmap.get("chain_participating"))
+        )
         hops = d_meta.hops if d_meta is not None else ()
 
+        sort_key = (
+            _SEVERITY_RANK.get(sev, 99),
+            _SHIP_BLOCK_RANK.get(raw_sb, 99),
+            0 if chain_flag else 1,
+            0 if poc_compiled else 1,
+            fix_rank,
+            f_id,
+            c_id,
+        )
+        staged.append((
+            sort_key,
+            {
+                "finding_package_id": f_id,
+                "short_id": _short_id(f_id),
+                "claim_id": c_id,
+                "claim_short_id": _short_id(c_id),
+                "raw_title": item.get("title"),
+                "severity": sev,
+                "ship_block_status": sb_status,
+                "lane": lane,
+                "cwe": cwe,
+                "domain": domain,
+                "primary_location": primary_loc,
+                "files": file_list,
+                "fix_bucket": fix_bucket,
+                "fix_label": fix_label,
+                "poc_status": poc_clean,
+                "poc_compiled": poc_compiled,
+                "violated_invariant": violated_invariant,
+                "qualification_summary": qual_summary,
+                "chain_elevated": chain_flag,
+                "hops": hops,
+            },
+        ))
+
+    staged.sort(key=lambda pair: pair[0])
+    rows: list[_FindingRow] = []
+    for idx, (_key, fields) in enumerate(staged, start=1):
+        raw_title = fields.pop("raw_title")
         rows.append(_FindingRow(
             rank=idx,
-            finding_package_id=f_id,
-            short_id=_short_id(f_id),
-            claim_id=c_id,
-            claim_short_id=_short_id(c_id),
-            title=_scrub_text(item.get("title") or f"Confirmed Defect {idx}", max_len=88),
-            severity=sev,
-            ship_block_status=sb_status,
-            lane=lane,
-            cwe=cwe,
-            domain=domain,
-            primary_location=primary_loc,
-            files=file_list,
-            fix_bucket=fix_bucket,
-            fix_label=fix_label,
-            poc_status=poc_clean,
-            poc_compiled=poc_compiled,
-            violated_invariant=violated_invariant,
-            qualification_summary=qual_summary,
-            chain_elevated=chain_flag,
-            hops=hops,
+            title=_scrub_text(raw_title or f"Confirmed Defect {idx}", max_len=88),
+            **fields,
         ))
     return tuple(rows)
 
@@ -941,6 +1066,109 @@ def _gate_status_badge_and_tone(final_report: Mapping[str, Any], confirmed_count
     return badge, tone
 
 
+@dataclass(frozen=True, slots=True)
+class _IndependentClubSummary:
+    sast_blind: bool
+    evaluated: int
+    confirmed: int
+    supported: int
+    contradicted: int
+    insufficient_evidence: int
+    novel: int
+    overlapping: int
+
+
+def _extract_independent_club_summary(final_report: Mapping[str, Any]) -> _IndependentClubSummary | None:
+    raw = final_report.get("independent_club_verification")
+    if not isinstance(raw, Mapping):
+        att = final_report.get("attachments")
+        raw = att.get("independent_club_verification") if isinstance(att, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    status_str = str(raw.get("status") or "").strip().lower()
+    raw_props = raw.get("propositions")
+    if not (isinstance(raw_props, Sequence) and not isinstance(raw_props, (str, bytes))):
+        raw_props = raw.get("items")
+    props = (
+        [p for p in raw_props if isinstance(p, Mapping)]
+        if isinstance(raw_props, Sequence) and not isinstance(raw_props, (str, bytes))
+        else []
+    )
+    counts_raw = raw.get("counts") if isinstance(raw.get("counts"), Mapping) else (
+        raw.get("summary") if isinstance(raw.get("summary"), Mapping) else {}
+    )
+    if status_str in ("none_available", "disabled", "not_run") and not props and not counts_raw:
+        return None
+    if not props and not counts_raw:
+        return None
+
+    def _int_val(key: str, default: int) -> int:
+        val = counts_raw.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return max(0, val)
+        return default
+
+    prop_confirmed = sum(1 for p in props if str(p.get("state") or "") == "confirmed")
+    prop_supported = sum(1 for p in props if str(p.get("state") or "") == "supported")
+    prop_contradicted = sum(
+        1
+        for p in props
+        if str(p.get("state") or "") in (
+            "contradicted",
+            "not_reachable",
+            "not_exploitable_in_observed_configuration",
+        )
+    )
+    prop_insufficient = sum(1 for p in props if str(p.get("state") or "") == "insufficient_evidence")
+
+    evaluated = _int_val("propositions_total", _int_val("total", len(props)))
+    if status_str in ("none_available", "disabled", "not_run") and evaluated == 0 and not props:
+        return None
+    confirmed = _int_val("confirmed", prop_confirmed)
+    supported = _int_val("supported", prop_supported)
+    contradicted = _int_val("contradicted", prop_contradicted)
+    insufficient = _int_val("insufficient_evidence", prop_insufficient)
+
+    if props:
+        has_states = any(bool(p.get("state")) for p in props)
+        eligible = (
+            [p for p in props if str(p.get("state") or "") in ("confirmed", "supported")]
+            if has_states
+            else props
+        )
+        computed_novel = sum(
+            1
+            for p in eligible
+            if isinstance(p.get("overlapping_lanes"), Sequence)
+            and not isinstance(p.get("overlapping_lanes"), (str, bytes))
+            and len(p["overlapping_lanes"]) == 0
+        )
+        computed_overlapping = sum(
+            1
+            for p in eligible
+            if isinstance(p.get("overlapping_lanes"), Sequence)
+            and not isinstance(p.get("overlapping_lanes"), (str, bytes))
+            and len(p["overlapping_lanes"]) > 0
+        )
+        novel = _int_val("unique_to_independent_club", _int_val("novel", computed_novel))
+        overlapping = _int_val("overlapping_with_lanes", _int_val("overlapping", computed_overlapping))
+    else:
+        novel = _int_val("unique_to_independent_club", _int_val("novel", 0))
+        overlapping = _int_val("overlapping_with_lanes", _int_val("overlapping", 0))
+
+    sast_blind = raw.get("sast_blind") is not False
+    return _IndependentClubSummary(
+        sast_blind=sast_blind,
+        evaluated=evaluated,
+        confirmed=confirmed,
+        supported=supported,
+        contradicted=contradicted,
+        insufficient_evidence=insufficient,
+        novel=novel,
+        overlapping=overlapping,
+    )
+
+
 def _count_fix_states(final_report: Mapping[str, Any], rows: Sequence[_FindingRow]) -> tuple[int, int, int]:
     val_summary = (final_report.get("remediation_validation") or {}).get("summary") or {}
     if isinstance(val_summary, Mapping) and val_summary:
@@ -956,19 +1184,21 @@ def _count_fix_states(final_report: Mapping[str, Any], rows: Sequence[_FindingRo
         return build_checked, static_checked, rejected_unchecked
     bc = sum(1 for r in rows if r.fix_bucket == "build_checked")
     sc = sum(1 for r in rows if r.fix_bucket == "static_checked")
-    ru = sum(1 for r in rows if r.fix_bucket != "build_checked")
+    ru = sum(1 for r in rows if r.fix_bucket not in ("build_checked", "static_checked"))
     return bc, sc, ru
 
 
 def _count_pocs(final_report: Mapping[str, Any], rows: Sequence[_FindingRow]) -> int:
-    poc_items = (final_report.get("poc_outcomes") or {}).get("items")
-    if isinstance(poc_items, Sequence) and not isinstance(poc_items, (str, bytes)) and poc_items:
-        return sum(
-            1
-            for item in poc_items
-            if isinstance(item, Mapping)
-            and str(item.get("status") or "").strip().lower() in _POC_COMPILED_STATES
-        )
+    for sec_key in ("poc_outcomes", "poc"):
+        sec_obj = final_report.get(sec_key)
+        poc_items = sec_obj.get("items") if isinstance(sec_obj, Mapping) else None
+        if isinstance(poc_items, Sequence) and not isinstance(poc_items, (str, bytes)) and poc_items:
+            return sum(
+                1
+                for item in poc_items
+                if isinstance(item, Mapping)
+                and str(item.get("status") or "").strip().lower() in _POC_VERIFIED_STATES
+            )
     return sum(1 for r in rows if r.poc_compiled)
 
 
@@ -989,7 +1219,7 @@ def _build_candidate_a_blocks(
     posture_summary = (
         f"Publication gate completed with status {gate_verdict}: {confirmed_cnt} confirmed "
         f"publishable finding(s) ({high_crit_cnt} high/critical), {build_checked} build-checked "
-        f"remediation patch(es), {poc_cnt} compiled PoC artifact(s), and {total_gaps} named coverage gap(s)."
+        f"remediation patch(es), {poc_cnt} verified PoC artifact(s), and {total_gaps} named coverage gap(s)."
     )
 
     blocks: list[Any] = [
@@ -1045,7 +1275,7 @@ def _build_candidate_a_blocks(
                 Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=r.severity.upper()),
                 Cell(r.cwe, mono=True),
                 Cell(r.primary_location, mono=True),
-                Cell(r.fix_label),
+                Cell(f"{r.fix_label} | {r.poc_status}"),
                 Cell(r.ship_block_status.replace("_", " ")),
             )
             for r in rows[:25]
@@ -1056,9 +1286,9 @@ def _build_candidate_a_blocks(
             chip="ACTIONS",
             items=(
                 Table(
-                    headers=("Rank", "Finding ID", "Title", "Severity", "CWE", "Primary Location", "Fix Status", "Disposition"),
+                    headers=("Rank", "Finding ID", "Title", "Severity", "CWE", "Primary Location", "Fix / PoC", "Disposition"),
                     rows=action_rows,
-                    widths=(0.06, 0.13, 0.22, 0.09, 0.10, 0.18, 0.11, 0.11),
+                    widths=(0.06, 0.13, 0.19, 0.09, 0.10, 0.17, 0.15, 0.11),
                 ),
             ),
         ))
@@ -1346,16 +1576,25 @@ def _build_candidate_c_blocks(
     poc_cnt = _count_pocs(final_report, rows)
     total_gaps, gap_groups = _summarize_gaps(final_report)
     gate_verdict = meta.gate_verdict
+    club_summary = _extract_independent_club_summary(final_report)
 
-    funnel_bars = (
+    funnel_bars_list: list[Bar] = [
         Bar("Total Gate Packages", float(total_packages), f"{total_packages} package(s)", tone="neutral"),
         Bar("Confirmed Publishable", float(confirmed_cnt), f"{confirmed_cnt} confirmed", tone="confirmed" if confirmed_cnt else "supported"),
         Bar("Build-Checked Fix", float(build_checked), f"{build_checked} patch(es)", tone="supported" if build_checked else "neutral"),
-        Bar("Generated PoC", float(poc_cnt), f"{poc_cnt} artifact(s)", tone="confirmed" if poc_cnt else "neutral"),
+        Bar("Verified PoC", float(poc_cnt), f"{poc_cnt} artifact(s)", tone="confirmed" if poc_cnt else "neutral"),
         Bar("Supported Backlog", float(backlog_cnt), f"{backlog_cnt} lead(s)", tone="proposed" if backlog_cnt else "neutral"),
-    )
+    ]
+    if club_summary is not None:
+        funnel_bars_list.append(Bar(
+            "SAST-Blind Club Confirmed",
+            float(club_summary.confirmed),
+            f"{club_summary.confirmed} confirmed ({club_summary.novel} novel)",
+            tone="confirmed" if club_summary.confirmed else "neutral",
+        ))
+    funnel_bars = tuple(funnel_bars_list)
 
-    boundary_rows = (
+    boundary_rows_list: list[tuple[Cell, Cell, Cell, Cell]] = [
         (
             Cell("Confirmed Findings"),
             Cell(str(confirmed_cnt), mono=True),
@@ -1380,7 +1619,22 @@ def _build_candidate_c_blocks(
             Cell("", badge="coverage_gap" if total_gaps else "supported", badge_label="Coverage Gap" if total_gaps else "Clean"),
             Cell("Producer skips, timeouts, or bounded omissions; never treated as clean coverage."),
         ),
-    )
+    ]
+    if club_summary is not None:
+        boundary_rows_list.append((
+            Cell("SAST-Blind Independent Club"),
+            Cell(str(club_summary.evaluated), mono=True),
+            Cell(
+                "",
+                badge="confirmed" if club_summary.confirmed else ("proposed" if club_summary.supported else "neutral"),
+                badge_label=f"{club_summary.confirmed} Confirmed",
+            ),
+            Cell(
+                f"SAST-blind propositions: {club_summary.confirmed} confirmed, {club_summary.supported} supported, "
+                f"{club_summary.contradicted} contradicted; {club_summary.novel} novel vs {club_summary.overlapping} overlapping."
+            ),
+        ))
+    boundary_rows = tuple(boundary_rows_list)
 
     blocks: list[Any] = [
         Heading(
@@ -1416,6 +1670,32 @@ def _build_candidate_c_blocks(
             Stat("Verified Remedies", str(verified_remedies), tone="supported" if verified_remedies else "neutral"),
             Stat("Coverage Gaps", str(total_gaps), tone="coverage_gap" if total_gaps else "supported"),
         )),
+        *([Box(
+            kind=BoxKind.VERIFICATION,
+            title="SAST-Blind Independent Review Club Verification",
+            chip="CLUB",
+            items=(
+                Para(_scrub_text(
+                    f"SAST-blind Independent Club evaluated {club_summary.evaluated} proposition(s): "
+                    f"{club_summary.confirmed} confirmed, {club_summary.supported} supported, "
+                    f"{club_summary.contradicted} contradicted, and {club_summary.insufficient_evidence} insufficient evidence "
+                    f"({club_summary.novel} novel with no primary-lane overlap; {club_summary.overlapping} overlapping).",
+                    max_len=320,
+                )),
+                Fields(rows=(
+                    Field("SAST-Blind Isolation", "yes" if club_summary.sast_blind else "unknown"),
+                    Field("Propositions Evaluated", str(club_summary.evaluated)),
+                    Field(
+                        "Adjudicated Outcomes",
+                        f"{club_summary.confirmed} confirmed / {club_summary.supported} supported / {club_summary.contradicted} contradicted",
+                    ),
+                    Field(
+                        "Novel vs Overlapping",
+                        f"{club_summary.novel} novel (no lane overlap) / {club_summary.overlapping} overlapping",
+                    ),
+                )),
+            ),
+        )] if club_summary is not None else []),
         Heading(
             level=1,
             text="2. Review Qualification Funnel and Severity Profile",
