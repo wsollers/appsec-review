@@ -12,12 +12,12 @@ Embedded Blue) is evaluated in a fresh blinded ``independent_verifier`` session 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 import contextlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
@@ -76,8 +76,10 @@ from appsec_review.review.independent_club import (
     BlueChallengeDisposition,
     NeutralVerifierProposition,
 )
-from appsec_review.review.ledger import Projection, gap_json
+from appsec_review.review import ship_block
+from appsec_review.review.ledger import Projection, gap_json, relation_json
 from appsec_review.review.models import (
+    Admissibility,
     CellStatus,
     Claim,
     ClaimState,
@@ -91,19 +93,28 @@ from appsec_review.review.models import (
     Role,
     SecurityPredicate,
 )
-from appsec_review.jobs.accepted_review import accepted_handoff_binding
+from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
+from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, read_job_outputs
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
-from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import current as current_shared_owner, publish_named
 
 from .schemas import SchemaSet
 
+if TYPE_CHECKING:
+    from appsec_review.jobs.job_poc_generation.candidates import PocCandidate
+
 INDEPENDENT_CLUB_VERIFICATION_SCHEMA = "appsec-review/independent-club-verification/1"
+PROMOTED_CLUB_DOWNSTREAM_SCHEMA = "appsec-review/independent-club-promoted-downstream/1"
+PROMOTED_CLUB_RELATIONS_SCHEMA = "appsec-review/independent-club-promoted-relations/1"
+FINDING_PACKAGE_SCHEMA = "appsec-review/finding-package/2"
+PROMOTED_REVIEW_PACKAGE_SCHEMA = "appsec-review/review-package/7"
 
 _VERIFIER_CONSTRUCT_KINDS: frozenset[str] = frozenset({
     "symbol",
@@ -227,6 +238,34 @@ class IndependentClubVerificationResult:
     report_ref: dict[str, Any]
     counts: dict[str, int]
     gaps: tuple[str, ...]
+    promoted_downstream_ref: dict[str, str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SynthesizedPromotedClubFinding:
+    proposition_id: str
+    claim_id: str
+    package_id: str
+    finding_package_id: str
+    state: str
+    package_doc: dict[str, Any]
+    package_ref: dict[str, str]
+    finding_package_doc: dict[str, Any]
+    finding_projection: dict[str, Any]
+    finding_ref: dict[str, str]
+    poc_candidate_entry: dict[str, Any]
+    poc_candidate: PocCandidate
+    confirmed_relations: list[dict[str, Any]]
+    relations_ref: dict[str, str] | None
+
+
+@dataclass(frozen=True, slots=True)
+class PromotedClubFindings:
+    poc_candidates: tuple[PocCandidate, ...] = ()
+    findings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    package_records: dict[str, dict[str, Any]] = field(default_factory=dict)
+    relations_by_claim: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    manifest_ref: dict[str, str] | None = None
 
 
 def _read_declared_club_json(
@@ -286,6 +325,772 @@ def _assert_clean_verifier_view(view: Mapping[str, Any]) -> None:
     }
     if set(view.keys()) != expected_keys:
         raise IntegrityError(f"verifier_view key mismatch: {sorted(view.keys())}")
+
+
+def _bound_sidecar_ref(run_root: Path, path: Path, **extra: Any) -> dict[str, str]:
+    resolved_run = Path(run_root).resolve()
+    resolved_path = Path(path).resolve()
+    if resolved_run not in resolved_path.parents:
+        raise IntegrityError(f"promoted club sidecar escapes run_root: {path}")
+    return {
+        "path": resolved_path.relative_to(resolved_run).as_posix(),
+        "sha256": file_sha256(resolved_path),
+        **{str(k): str(v) for k, v in extra.items()},
+    }
+
+
+def _entity_kind_of(entity_id: str) -> str:
+    parts = entity_id.split(":", 2)
+    return parts[1] if len(parts) == 3 and parts[0] == "asr" else ""
+
+
+def _bounded_text(raw: str, *, fallback: str, limit: int = 240) -> str:
+    cleaned = " ".join(str(raw).split()).strip()
+    if not cleaned:
+        cleaned = " ".join(str(fallback).split()).strip()
+    return (cleaned or "unspecified")[:limit]
+
+
+def synthesize_promoted_club_finding(
+    *,
+    run_root: Path,
+    out_dir: Path,
+    run_id: str,
+    manifest_sha256: str,
+    ledger_head_sha256: str,
+    proposition: NeutralVerifierProposition,
+    claim: Claim,
+    adjudication_id: str,
+    state: ClaimState | str,
+    deciding_row: str,
+    counted_relation_ids: Sequence[str],
+    relations: Sequence[EvidenceRelation],
+    predicates: Sequence[Mapping[str, Any]] = (),
+    verifier_cell_id: str = "cell-" + "0" * 64,
+    verifier_independent: bool = False,
+    provider_distinct: bool = False,
+    verifier_model_distinct: bool = False,
+    gap_ids: Sequence[str] = (),
+    granted_entities: Sequence[str] = (),
+    locator_paths: Sequence[str] = (),
+    admitted_indexes: Sequence[str] = (),
+    caller_ids: Sequence[str] = (),
+    entity_meta: Mapping[str, Mapping[str, Any]] | None = None,
+    core: Any = None,
+    schemas: SchemaSet | None = None,
+    ship_block_settings: ShipBlockSettings = ShipBlockSettings(),
+    require_distinct_model: bool = True,
+) -> SynthesizedPromotedClubFinding | None:
+    """Synthesize hash-bound downstream review-package, finding-package/2, PocCandidate, and relations."""
+    from appsec_review.jobs.job_poc_generation.candidates import (
+        ENTITY_ID,
+        FINDING_ID,
+        PACKAGE_ID,
+        check_against_review,
+        parse_candidates,
+    )
+
+    state_val = state.value if isinstance(state, ClaimState) else str(state)
+    if state_val not in {ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value}:
+        return None
+
+    resolved_run = Path(run_root).resolve()
+    resolved_out = Path(out_dir).resolve()
+    promoted_dir = resolved_out / "promoted"
+
+    package_id = f"club_package-{sha256_hex({'proposition_id': proposition.proposition_id, 'claim_id': claim.claim_id})}"
+    if not PACKAGE_ID.fullmatch(package_id):
+        raise IntegrityError(f"synthesized club package_id is malformed: {package_id}")
+
+    all_candidate_entities: list[str] = []
+    for raw_eid in (
+        *granted_entities,
+        *proposition.affected_entities,
+        *proposition.admitted_evidence_ids,
+        *caller_ids,
+        *(r.entity_id for r in relations),
+    ):
+        eid = str(raw_eid)
+        if eid.startswith(TOOL_OBSERVATION_PREFIX):
+            raise IntegrityError("promoted club finding cannot reference SAST tool_observation entity")
+        if ENTITY_ID.fullmatch(eid) and eid not in all_candidate_entities:
+            all_candidate_entities.append(eid)
+
+    clean_granted = tuple(sorted(all_candidate_entities))
+    meta_map: Mapping[str, Mapping[str, Any]]
+    if entity_meta is not None:
+        meta_map = entity_meta
+    elif core is not None:
+        meta_map = lookup_sast_blind_entity_meta(core, clean_granted)
+    else:
+        meta_map = {}
+
+    counted_set = {str(rid) for rid in counted_relation_ids}
+    supporting_from_preds = {
+        str(rid)
+        for p in predicates
+        for rid in (p.get("supporting") or ())
+        if isinstance(rid, str)
+    }
+    direct_evidence = sorted(
+        supporting_from_preds
+        | {
+            r.relation_id
+            for r in relations
+            if r.relation_id in counted_set and r.kind is RelationKind.SUPPORTS
+        }
+    )[:256]
+    direct_set = set(direct_evidence)
+    counted_relations = [r for r in relations if r.relation_id in direct_set]
+    if not counted_relations:
+        counted_relations = [r for r in relations if r.kind is RelationKind.SUPPORTS and r.complete]
+
+    entries: list[str] = []
+
+    def _push_entry(eid: str) -> None:
+        if (
+            ENTITY_ID.fullmatch(eid)
+            and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+            and eid not in entries
+            and len(entries) < 8
+        ):
+            entries.append(eid)
+
+    for r in counted_relations:
+        if r.entity_kind == "entry_point":
+            _push_entry(r.entity_id)
+    for r in counted_relations:
+        if r.predicate in {Predicate.ATTACKER_INPUT_CONTROL, Predicate.SOURCE_TO_SINK_REACHABILITY}:
+            _push_entry(r.entity_id)
+    for cid_ent in caller_ids:
+        _push_entry(str(cid_ent))
+    for aff_ent in proposition.affected_entities:
+        _push_entry(str(aff_ent))
+    for r in counted_relations:
+        _push_entry(r.entity_id)
+    if not entries:
+        for eid in clean_granted:
+            _push_entry(eid)
+
+    paths: list[str] = []
+
+    def _push_path(eid: str) -> None:
+        if (
+            ENTITY_ID.fullmatch(eid)
+            and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+            and eid not in paths
+            and len(paths) < 16
+        ):
+            paths.append(eid)
+
+    ordered_path_kinds = ("dataflow_path", "call_site", "symbol", "sink_site", "ast_node", "source_span")
+    for target_kind in ordered_path_kinds:
+        for r in counted_relations:
+            if r.entity_kind == target_kind:
+                _push_path(r.entity_id)
+    for aff_ent in proposition.affected_entities:
+        if _entity_kind_of(str(aff_ent)) in ordered_path_kinds:
+            _push_path(str(aff_ent))
+    for aff_ent in proposition.affected_entities:
+        _push_path(str(aff_ent))
+    for r in counted_relations:
+        _push_path(r.entity_id)
+
+    if not entries and paths:
+        entries = [paths[0]]
+    if not paths and entries:
+        paths = [entries[0]]
+    if not entries or not paths:
+        return None
+
+    merged_paths: list[str] = []
+    for p_str in locator_paths:
+        clean_p = str(p_str).strip()
+        if clean_p and clean_p not in merged_paths:
+            merged_paths.append(clean_p)
+    for r in counted_relations:
+        loc_head = str(r.locator or "").split("#", 1)[0].split(":", 1)[0].strip()
+        if loc_head and "/" in loc_head and loc_head not in merged_paths:
+            merged_paths.append(loc_head)
+    for eid in clean_granted:
+        m_path = str((meta_map.get(eid) or {}).get("path") or "").strip()
+        if m_path and m_path not in merged_paths:
+            merged_paths.append(m_path)
+
+    source_ids = sorted(eid for eid in clean_granted if _entity_kind_of(eid) == "source_file")
+    sink_function: dict[str, Any] | None = None
+    for sym_cand in (
+        *(r.entity_id for r in counted_relations if r.entity_kind == "symbol"),
+        *(eid for eid in proposition.affected_entities if _entity_kind_of(eid) == "symbol"),
+        *(eid for eid in clean_granted if _entity_kind_of(eid) == "symbol"),
+    ):
+        m = meta_map.get(sym_cand) or {}
+        sym_name = str(m.get("name") or "").strip()
+        sym_path = str(m.get("path") or "").strip()
+        lines_raw = str(m.get("lines") or "").split("-", 1)[0].strip()
+        sym_line = int(lines_raw) if lines_raw.isdigit() and int(lines_raw) >= 1 else 1
+        if sym_name and sym_path:
+            sink_function = {
+                "name": sym_name,
+                "path": sym_path,
+                "start_line": sym_line,
+                "line": sym_line,
+                "basis": "club_evidence",
+                "symbol": sym_cand,
+            }
+            break
+
+    sink_entities = [
+        eid
+        for eid in dict.fromkeys([
+            *(r.entity_id for r in counted_relations if r.entity_kind in {"sink_site", "call_site", "ast_node"}),
+            *(eid for eid in proposition.affected_entities if _entity_kind_of(eid) in {"sink_site", "symbol", "ast_node"}),
+        ])
+        if ENTITY_ID.fullmatch(eid)
+    ][:16]
+    guard_entities = [
+        r.entity_id
+        for r in counted_relations
+        if r.entity_kind in {"guard_fact", "range_fact"} and ENTITY_ID.fullmatch(r.entity_id)
+    ][:16]
+    flow_entities = [
+        r.entity_id
+        for r in counted_relations
+        if r.entity_kind == "dataflow_path" and ENTITY_ID.fullmatch(r.entity_id)
+    ][:16]
+
+    package_doc: dict[str, Any] = {
+        "schema": PROMOTED_REVIEW_PACKAGE_SCHEMA,
+        "kind": Lane.HUNT.value,
+        "lane": Lane.HUNT.value,
+        "lead_family": None,
+        "package_id": package_id,
+        "run_id": run_id,
+        "manifest_sha256": manifest_sha256,
+        "cohort": COHORT_ID,
+        "proposition_id": proposition.proposition_id,
+        "claim_id": claim.claim_id,
+        "scope": {
+            "component_id": proposition.component_id,
+            "build_unit_id": None,
+            "partition_key": proposition.area_id,
+            "source_ids": source_ids,
+            "entities": list(clean_granted),
+            "artifact_ids": [],
+        },
+        "locator_paths": merged_paths[:64],
+        "lead_menu": [],
+        "neighborhood": {
+            "rule": "appsec-review/package-neighborhood/3",
+            "call_depth": None,
+            "chain": {"reached": False, "depth_limit": None, "hops": [], "entries": []},
+            "bound": None,
+            "slice": None,
+            "function": sink_function,
+            "sinks": [{"ref": eid} for eid in sink_entities],
+            "ranges": [],
+            "guards": [{"ref": eid} for eid in dict.fromkeys(guard_entities)],
+            "callers": [],
+            "callees": [],
+            "flows": [{"ref": eid} for eid in dict.fromkeys(flow_entities)],
+            "entries": [{"ref": eid} for eid in entries],
+            "corroboration": [],
+        },
+        "context": [],
+        "retrieval": {
+            "indexes": list(admitted_indexes),
+            "entity_ids": list(clean_granted),
+            "graph_families": list(proposition.graph_scopes),
+        },
+        "coverage_gaps": [],
+        "proof_obligations": [p.value for p in proposition.required_predicates],
+        "truncation": None,
+    }
+    pkg_path = promoted_dir / "packages" / f"{package_id}.json"
+    atomic_json(pkg_path, package_doc)
+    package_ref = _bound_sidecar_ref(resolved_run, pkg_path, lane=Lane.HUNT.value)
+    analyst_assessed = sorted({
+        r.relation_id
+        for r in relations
+        if r.kind is RelationKind.SUPPORTS
+        and r.complete
+        and r.admissibility is Admissibility.ANALYST_ASSESSED
+    })[:256]
+    if state_val == ClaimState.CONFIRMED.value:
+        missing_predicates: list[str] = []
+    else:
+        missing_predicates = sorted({
+            str(p["predicate"])
+            for p in predicates
+            if p.get("required") and p.get("outcome") != "satisfied"
+        })[:6]
+
+    verification_review_id = (
+        make_id(
+            "review",
+            1,
+            {
+                "claim_id": claim.claim_id,
+                "verifier_cell_id": verifier_cell_id,
+                "cohort": COHORT_ID,
+            },
+        )
+        if state_val == ClaimState.CONFIRMED.value or verifier_independent
+        else None
+    )
+    sb_inputs = ShipBlockInputs(
+        claim_state=ClaimState(state_val),
+        technical_severity=None,
+        severity_score_id=None,
+        lead_families=(),
+        kev_listed=None,
+        verifier_model_distinct=bool(verifier_model_distinct),
+        severity_missing_factors=("unscored_independent_club_finding",),
+    )
+    sb_decision = ship_block.decide(
+        sb_inputs,
+        ship_block_settings,
+        require_distinct_model=require_distinct_model,
+    )
+    sb_record = sb_decision.record(
+        sb_inputs,
+        adjudication_id=adjudication_id,
+        verification_review_id=verification_review_id,
+        displayed_context={"reference_cvss": [], "non_deciding_scores": []},
+    )
+    valid_gap_ids = sorted({
+        str(g)
+        for g in gap_ids
+        if isinstance(g, str) and g.startswith("gap-") and len(g) == 68
+    })[:256]
+    title_text = _bounded_text(
+        f"{proposition.security_predicate.value} ({proposition.cwe_id or 'unmapped weakness'})",
+        fallback=proposition.security_predicate.value,
+        limit=200,
+    )
+
+    finding_body: dict[str, Any] = {
+        "schema": FINDING_PACKAGE_SCHEMA,
+        "claim_id": claim.claim_id,
+        "lane": Lane.HUNT.value,
+        "state": state_val,
+        "label": "confirmed" if state_val == ClaimState.CONFIRMED.value else "not_independently_confirmed",
+        "title": title_text,
+        "adjudication_id": adjudication_id,
+        "direct_evidence": direct_evidence,
+        "analyst_assessed_evidence": analyst_assessed,
+        "missing_predicates": missing_predicates,
+        "verification_review_id": verification_review_id,
+        "scores": [],
+        "poc": None,
+        "attack_chains": [],
+        "remediation_inputs": {"safe_regression_artifact": None},
+        "independence": {
+            "independent": bool(verifier_independent),
+            "provider_distinct": bool(provider_distinct),
+            "verifier_model_distinct": bool(verifier_model_distinct),
+            "judge_model_distinct": None,
+        },
+        "judge_verdict": None,
+        "lead_severities": [],
+        "ship_block": sb_record,
+        "gaps": valid_gap_ids,
+        "provenance": {
+            "run_manifest_sha256": manifest_sha256,
+            "ledger_head_sha256": ledger_head_sha256,
+        },
+        "origin_lanes": [Lane.HUNT.value],
+        "proposal_packages": [package_id],
+        "statement_disagreement": False,
+    }
+    finding_package_id = make_id("finding_package", 1, finding_body)
+    if not FINDING_ID.fullmatch(finding_package_id):
+        raise IntegrityError(f"synthesized finding_package_id is malformed: {finding_package_id}")
+    finding_package_doc: dict[str, Any] = {
+        **finding_body,
+        "finding_package_id": finding_package_id,
+    }
+    if schemas is not None:
+        schemas.validate("finding-package", finding_package_doc)
+
+    finding_path = promoted_dir / "findings" / f"{finding_package_id}.json"
+    atomic_json(finding_path, finding_package_doc)
+    finding_ref = _bound_sidecar_ref(resolved_run, finding_path)
+
+    finding_projection: dict[str, Any] = {
+        **project_finding(finding_ref, finding_package_doc, ()),
+        "schema": FINDING_PACKAGE_SCHEMA,
+        "package_id": package_id,
+        "cohort": COHORT_ID,
+        "deciding_row": str(deciding_row),
+        "weakness_cwe": proposition.cwe_id,
+        "security_predicate": proposition.security_predicate.value,
+        "statement": proposition.neutral_predicate,
+        "affected_entities": list(proposition.affected_entities),
+        "verifier_independent": bool(verifier_independent),
+        "origin_lanes": [Lane.HUNT.value],
+        "proposal_packages": [package_id],
+    }
+
+    def _clean_locator(raw_loc: Any) -> str:
+        return str(raw_loc or "").split("#", 1)[0].strip()
+
+    sink_loc = next(
+        (
+            _clean_locator(r.locator)
+            for r in counted_relations
+            if _clean_locator(r.locator)
+            and (
+                r.predicate in {
+                    Predicate.AFFECTED_CONSTRUCT,
+                    Predicate.SOURCE_TO_SINK_REACHABILITY,
+                    Predicate.SECURITY_IMPACT,
+                }
+                or r.entity_kind in {"sink_site", "symbol", "call_site"}
+            )
+        ),
+        "",
+    )
+    if not sink_loc:
+        sink_loc = next(
+            (_clean_locator(r.locator) for r in counted_relations if _clean_locator(r.locator)),
+            merged_paths[0] if merged_paths else proposition.area_id,
+        )
+    sink_loc_short = _bounded_text(sink_loc, fallback=proposition.area_id, limit=96)
+
+    guard_loc = next(
+        (
+            _clean_locator(r.locator)
+            for r in counted_relations
+            if _clean_locator(r.locator)
+            and (
+                r.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD
+                or r.entity_kind in {"guard_fact", "range_fact"}
+            )
+        ),
+        "",
+    )
+    input_loc = next(
+        (
+            _clean_locator(r.locator)
+            for r in counted_relations
+            if _clean_locator(r.locator)
+            and (r.predicate is Predicate.ATTACKER_INPUT_CONTROL or r.entity_kind == "entry_point")
+        ),
+        "",
+    )
+
+    pred_label = proposition.security_predicate.value
+    cwe_label = proposition.cwe_id or "unmapped_cwe"
+    where_text = (
+        f"{sink_loc_short} (guard: {guard_loc[:96]})"
+        if guard_loc and guard_loc != sink_loc
+        else sink_loc_short
+    )
+    trigger_row = {
+        "field": _bounded_text(
+            f"attacker_input@{input_loc[:96]}" if input_loc else "attacker_input",
+            fallback="attacker_input",
+            limit=240,
+        ),
+        "where": _bounded_text(where_text, fallback=sink_loc_short, limit=240),
+        "constraint": _bounded_text(
+            f"Exercise {pred_label} ({cwe_label}) at {sink_loc_short} while negative control does not trigger it",
+            fallback=f"Exercise {pred_label} without triggering in negative control",
+            limit=240,
+        ),
+        "why": _bounded_text(
+            proposition.neutral_predicate,
+            fallback=f"Independent Club verified {pred_label} ({cwe_label}) at {sink_loc_short}",
+            limit=240,
+        ),
+    }
+    preconditions = [
+        _bounded_text(f"Configuration context at {_clean_locator(r.locator)}", fallback="observed configuration", limit=240)
+        for r in counted_relations
+        if r.predicate is Predicate.CONFIGURATION_ENABLES and str(r.locator or "").strip()
+    ][:8]
+    unknowns = [
+        _bounded_text(f"Unconfirmed required predicate: {mp}", fallback=mp, limit=240)
+        for mp in missing_predicates
+    ][:8]
+    brief_body: dict[str, Any] = {
+        "entry": entries[:8],
+        "path": paths[:16],
+        "trigger": [trigger_row],
+        "input_format": _bounded_text(
+            f"In-memory unit-test call parameters reaching {sink_loc_short}",
+            fallback="In-memory unit-test call parameters",
+            limit=240,
+        ),
+        "preconditions": preconditions,
+        "expected_observation": _bounded_text(
+            proposition.neutral_predicate,
+            fallback=f"Compile-only harness exercises {pred_label} ({cwe_label}) at {sink_loc_short}",
+            limit=240,
+        ),
+        "unknowns": unknowns,
+    }
+    poc_candidate_entry: dict[str, Any] = {
+        "claim_id": claim.claim_id,
+        "package_id": package_id,
+        "state": state_val,
+        "judge_verdict": "not_convened",
+        "poc_basis": {
+            "sha256": sha256_hex(brief_body),
+            "brief": brief_body,
+        },
+        "finding_package": {
+            "finding_package_id": finding_package_id,
+            "sha256": finding_ref["sha256"],
+        },
+        "evidence_refs": list(direct_evidence),
+    }
+    parsed_candidates = parse_candidates([poc_candidate_entry])
+    poc_candidate = parsed_candidates[0]
+    if not poc_candidate.poc_basis.usable:
+        raise IntegrityError(f"synthesized PocCandidate for {claim.claim_id} does not have a usable poc_basis")
+    review_mismatches = check_against_review(parsed_candidates, {finding_package_id: finding_projection})
+    if review_mismatches:
+        raise IntegrityError(f"synthesized PocCandidate disagrees with finding projection: {'; '.join(review_mismatches)}")
+
+    confirmed_relations: list[dict[str, Any]] = []
+    relations_ref: dict[str, str] | None = None
+    if state_val == ClaimState.CONFIRMED.value:
+        confirmed_relations = [
+            relation_json(r)
+            for r in sorted(counted_relations, key=lambda item: item.relation_id)
+        ]
+        if schemas is not None:
+            for rel_doc in confirmed_relations:
+                schemas.validate("evidence-relation", rel_doc)
+        rel_path = promoted_dir / "relations" / f"{claim.claim_id}.json"
+        atomic_json(
+            rel_path,
+            {
+                "schema": PROMOTED_CLUB_RELATIONS_SCHEMA,
+                "claim_id": claim.claim_id,
+                "finding_package_id": finding_package_id,
+                "relations": confirmed_relations,
+            },
+        )
+        relations_ref = _bound_sidecar_ref(resolved_run, rel_path)
+
+    return SynthesizedPromotedClubFinding(
+        proposition_id=proposition.proposition_id,
+        claim_id=claim.claim_id,
+        package_id=package_id,
+        finding_package_id=finding_package_id,
+        state=state_val,
+        package_doc=package_doc,
+        package_ref=package_ref,
+        finding_package_doc=finding_package_doc,
+        finding_projection=finding_projection,
+        finding_ref=finding_ref,
+        poc_candidate_entry=poc_candidate_entry,
+        poc_candidate=poc_candidate,
+        confirmed_relations=confirmed_relations,
+        relations_ref=relations_ref,
+    )
+
+
+def _pinned_handoff_verification_ref(run_root: Path) -> dict[str, str] | None:
+    try:
+        bound = accepted_handoff_binding(run_root, "job_inference_security_review")
+    except ValueError:
+        return None
+    if bound is None:
+        return None
+    _accepted, handoff_ref = bound
+    try:
+        outputs = read_job_outputs(run_root, handoff_ref)
+    except (IntegrityError, ValueError, KeyError):
+        outputs = bound[0].handoff.get("outputs") or {}
+    if not isinstance(outputs, Mapping):
+        return None
+    pub = outputs.get("publication.publish_handoff")
+    if not isinstance(pub, Mapping):
+        return None
+    verif_direct = pub.get("independent_club_verification")
+    if isinstance(verif_direct, Mapping) and {"path", "sha256"} <= set(verif_direct):
+        return {"path": str(verif_direct["path"]), "sha256": str(verif_direct["sha256"])}
+    art = pub.get("artifact")
+    if isinstance(art, Mapping) and {"path", "sha256"} <= set(art):
+        review_doc = read_bound_json(run_root, {"path": str(art["path"]), "sha256": str(art["sha256"])})
+        if isinstance(review_doc, Mapping):
+            verif_nested = review_doc.get("independent_club_verification")
+            if isinstance(verif_nested, Mapping) and {"path", "sha256"} <= set(verif_nested):
+                return {"path": str(verif_nested["path"]), "sha256": str(verif_nested["sha256"])}
+    return None
+
+
+def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
+    """Load and hash-verify promoted novel Independent Club findings from ``INDEPENDENT_CLUB_VERIFICATION``."""
+    from appsec_review.jobs.job_poc_generation.candidates import (
+        ENTITY_ID,
+        check_against_review,
+        parse_candidates,
+    )
+
+    resolved_root = Path(run_root).resolve()
+    resolved_inputs = resolve_artifact_inputs(
+        resolved_root,
+        replace(INDEPENDENT_CLUB_VERIFICATION, optional=True),
+    )
+    if not resolved_inputs:
+        return PromotedClubFindings()
+
+    report_items = [item for item in resolved_inputs if item.relative_path == "report.json"]
+    if not report_items:
+        return PromotedClubFindings()
+    if len(report_items) > 1:
+        raise IntegrityError("multiple independent_club_verification report.json instances are unsupported")
+    report_item = report_items[0]
+
+    pinned_verif_ref = _pinned_handoff_verification_ref(resolved_root)
+    if pinned_verif_ref is not None:
+        pinned_path = (resolved_root / pinned_verif_ref["path"]).resolve()
+        if pinned_path != report_item.path.resolve():
+            raise IntegrityError("independent_club_verification report.json disagrees with accepted review handoff")
+        report_ref = pinned_verif_ref
+    else:
+        report_ref = artifact_ref(resolved_root, report_item.path)
+
+    report_doc = read_bound_json(resolved_root, report_ref)
+    if (
+        not isinstance(report_doc, Mapping)
+        or report_doc.get("schema") != INDEPENDENT_CLUB_VERIFICATION_SCHEMA
+        or report_doc.get("sast_blind") is not True
+    ):
+        raise IntegrityError("independent_club_verification report.json failed schema or SAST-blind check")
+
+    raw_manifest_ref = report_doc.get("promoted_downstream")
+    if raw_manifest_ref is None:
+        return PromotedClubFindings()
+    if not isinstance(raw_manifest_ref, Mapping) or not ({"path", "sha256"} <= set(raw_manifest_ref)):
+        raise IntegrityError("independent_club_verification promoted_downstream reference is malformed")
+    manifest_ref = {
+        "path": str(raw_manifest_ref["path"]),
+        "sha256": str(raw_manifest_ref["sha256"]),
+    }
+    manifest_doc = read_bound_json(resolved_root, manifest_ref)
+    if (
+        not isinstance(manifest_doc, Mapping)
+        or manifest_doc.get("schema") != PROMOTED_CLUB_DOWNSTREAM_SCHEMA
+        or manifest_doc.get("run_id") != report_doc.get("run_id")
+        or manifest_doc.get("accepted_manifest_sha256") != report_doc.get("accepted_manifest_sha256")
+        or manifest_doc.get("ledger_head_sha256") != report_doc.get("ledger_head_sha256")
+        or manifest_doc.get("sast_blind") is not True
+    ):
+        raise IntegrityError("promoted club downstream manifest disagrees with verification report")
+
+    raw_items = manifest_doc.get("items")
+    if not isinstance(raw_items, list):
+        raise IntegrityError("promoted club downstream manifest items must be a list")
+
+    findings: dict[str, dict[str, Any]] = {}
+    package_records: dict[str, dict[str, Any]] = {}
+    relations_by_claim: dict[str, list[dict[str, Any]]] = {}
+
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            raise IntegrityError("promoted club downstream item must be an object")
+        pkg_id = str(item.get("package_id") or "")
+        f_id = str(item.get("finding_package_id") or "")
+        claim_id = str(item.get("claim_id") or "")
+        state_val = str(item.get("state") or "")
+        if not pkg_id or not f_id or not claim_id or state_val not in {
+            ClaimState.CONFIRMED.value,
+            ClaimState.SUPPORTED.value,
+        }:
+            raise IntegrityError("promoted club downstream item has malformed identity or state")
+        if f_id in findings or pkg_id in package_records:
+            raise IntegrityError("promoted club downstream manifest contains duplicate finding or package identity")
+
+        raw_pkg_ref = item.get("package")
+        if not isinstance(raw_pkg_ref, Mapping) or not ({"path", "sha256"} <= set(raw_pkg_ref)):
+            raise IntegrityError(f"promoted club package reference for {pkg_id} is malformed")
+        pkg_ref = {"path": str(raw_pkg_ref["path"]), "sha256": str(raw_pkg_ref["sha256"])}
+        pkg_doc = read_bound_json(resolved_root, pkg_ref)
+        if not isinstance(pkg_doc, Mapping) or pkg_doc.get("package_id") != pkg_id:
+            raise IntegrityError(f"promoted club package artifact disagrees with {pkg_id}")
+        package_records[pkg_id] = {
+            "path": pkg_ref["path"],
+            "sha256": pkg_ref["sha256"],
+            "lane": str(raw_pkg_ref.get("lane") or pkg_doc.get("lane") or Lane.HUNT.value),
+        }
+
+        raw_f_ref = item.get("finding_package")
+        if not isinstance(raw_f_ref, Mapping) or not ({"path", "sha256"} <= set(raw_f_ref)):
+            raise IntegrityError(f"promoted club finding_package reference for {f_id} is malformed")
+        f_ref = {"path": str(raw_f_ref["path"]), "sha256": str(raw_f_ref["sha256"])}
+        f_doc = read_bound_json(resolved_root, f_ref)
+        if (
+            not isinstance(f_doc, Mapping)
+            or f_doc.get("schema") != FINDING_PACKAGE_SCHEMA
+            or f_doc.get("finding_package_id") != f_id
+            or f_doc.get("claim_id") != claim_id
+            or f_doc.get("state") != state_val
+        ):
+            raise IntegrityError(f"promoted club finding_package artifact disagrees with {f_id}")
+
+        findings[f_id] = {
+            **project_finding(f_ref, f_doc, ()),
+            "schema": FINDING_PACKAGE_SCHEMA,
+            "package_id": pkg_id,
+            "cohort": str(item.get("cohort") or COHORT_ID),
+            "deciding_row": str(item.get("deciding_row") or ""),
+            "weakness_cwe": item.get("weakness_cwe"),
+            "security_predicate": str(item.get("security_predicate") or ""),
+            "statement": str(item.get("statement") or ""),
+            "affected_entities": [str(e) for e in item.get("affected_entities", ())],
+            "verifier_independent": bool((f_doc.get("independence") or {}).get("independent", False)),
+            "origin_lanes": [str(x) for x in f_doc.get("origin_lanes", (Lane.HUNT.value,))],
+            "proposal_packages": [str(x) for x in f_doc.get("proposal_packages", (pkg_id,))],
+        }
+
+        raw_rel_ref = item.get("relations")
+        if state_val == ClaimState.CONFIRMED.value:
+            if not isinstance(raw_rel_ref, Mapping) or not ({"path", "sha256"} <= set(raw_rel_ref)):
+                raise IntegrityError(f"confirmed promoted club finding {f_id} lacks bound relations reference")
+            rel_ref = {"path": str(raw_rel_ref["path"]), "sha256": str(raw_rel_ref["sha256"])}
+            rel_bundle = read_bound_json(resolved_root, rel_ref)
+            if (
+                not isinstance(rel_bundle, Mapping)
+                or rel_bundle.get("schema") != PROMOTED_CLUB_RELATIONS_SCHEMA
+                or rel_bundle.get("claim_id") != claim_id
+                or rel_bundle.get("finding_package_id") != f_id
+                or not isinstance(rel_bundle.get("relations"), list)
+            ):
+                raise IntegrityError(f"promoted club relations bundle disagrees with {claim_id}")
+            rel_rows: list[dict[str, Any]] = []
+            for r_row in rel_bundle["relations"]:
+                if not isinstance(r_row, Mapping) or r_row.get("claim_id") != claim_id:
+                    raise IntegrityError(f"promoted club relation row has mismatched claim_id for {claim_id}")
+                ent_id = str(r_row.get("entity_id") or "")
+                if not ENTITY_ID.fullmatch(ent_id) or ent_id.startswith(TOOL_OBSERVATION_PREFIX):
+                    raise IntegrityError(f"promoted club relation row has invalid or SAST entity_id for {claim_id}")
+                rel_rows.append(dict(r_row))
+            wanted_direct = set(f_doc.get("direct_evidence") or ())
+            if not (wanted_direct <= {str(r.get("relation_id")) for r in rel_rows}):
+                raise IntegrityError(f"promoted club relations for {claim_id} omit direct_evidence relation(s)")
+            relations_by_claim[claim_id] = rel_rows
+
+    poc_candidates = parse_candidates(manifest_doc.get("poc_candidates", []))
+    problems = check_against_review(poc_candidates, findings)
+    if problems:
+        raise IntegrityError("promoted club poc_candidates disagree with promoted findings: " + "; ".join(problems[:3]))
+    for cand in poc_candidates:
+        if cand.package_id not in package_records:
+            raise IntegrityError(f"promoted club poc_candidate {cand.claim_id} references unknown package {cand.package_id}")
+
+    return PromotedClubFindings(
+        poc_candidates=poc_candidates,
+        findings=findings,
+        package_records=package_records,
+        relations_by_claim=relations_by_claim,
+        manifest_ref=manifest_ref,
+    )
 
 
 def _publish_request_check(run_root: Path, sidecar: Path, document: Mapping[str, Any]) -> dict[str, str]:
@@ -432,7 +1237,10 @@ def verify_independent_club_propositions(
 
     pinned_bundles: set[str] = set()
     seen_club_claim_ids: set[str] = set()
+    promoted_claim_ids: set[str] = set()
     proposition_records: list[dict[str, Any]] = []
+    promoted_items: list[dict[str, Any]] = []
+    promoted_poc_entries: list[dict[str, Any]] = []
     bridge_gaps: list[str] = []
     state_counts: Counter[str] = Counter()
     independent_count = 0
@@ -778,6 +1586,73 @@ def verify_independent_club_propositions(
                 f"independent_club_verifier:{prop.proposition_id}:{outcome.record.status.value}"
             )
 
+        predicates_json = [
+            {
+                "predicate": ps.predicate.value,
+                "required": ps.required,
+                "outcome": ps.outcome.value,
+                "supporting": list(ps.supporting),
+                "contradicting": list(ps.contradicting),
+            }
+            for ps in adj.predicates
+        ]
+
+        synthesized: SynthesizedPromotedClubFinding | None = None
+        if (
+            adj.state in {ClaimState.CONFIRMED, ClaimState.SUPPORTED}
+            and not overlapping_lanes
+            and claim.claim_id not in promoted_claim_ids
+        ):
+            synthesized = synthesize_promoted_club_finding(
+                run_root=run_root,
+                out_dir=out_dir,
+                run_id=unit.job.run_id,
+                manifest_sha256=scope.manifest_sha256,
+                ledger_head_sha256=projection.head,
+                proposition=prop,
+                claim=claim,
+                adjudication_id=adj.adjudication_id,
+                state=adj.state,
+                deciding_row=adj.deciding_row.value,
+                counted_relation_ids=adj.counted_relation_ids,
+                relations=relations,
+                predicates=predicates_json,
+                verifier_cell_id=cid,
+                verifier_independent=independent,
+                provider_distinct=v_provider_distinct,
+                verifier_model_distinct=v_model_distinct,
+                gap_ids=adj.gap_ids,
+                granted_entities=granted_entities,
+                locator_paths=area_paths,
+                admitted_indexes=admitted_indexes,
+                caller_ids=caller_ids,
+                entity_meta=v_meta,
+                core=blind_raw_core,
+                schemas=schemas,
+                ship_block_settings=settings.ship_block,
+                require_distinct_model=bool(settings.verification.require_distinct_model_for_ship_blocking),
+            )
+            if synthesized is not None:
+                promoted_claim_ids.add(claim.claim_id)
+                promoted_items.append({
+                    "proposition_id": synthesized.proposition_id,
+                    "claim_id": synthesized.claim_id,
+                    "package_id": synthesized.package_id,
+                    "finding_package_id": synthesized.finding_package_id,
+                    "cohort": COHORT_ID,
+                    "state": synthesized.state,
+                    "deciding_row": adj.deciding_row.value,
+                    "weakness_cwe": prop.cwe_id,
+                    "security_predicate": prop.security_predicate.value,
+                    "statement": prop.neutral_predicate,
+                    "affected_entities": list(prop.affected_entities),
+                    "verifier_independent": independent,
+                    "package": synthesized.package_ref,
+                    "finding_package": synthesized.finding_ref,
+                    "relations": synthesized.relations_ref,
+                })
+                promoted_poc_entries.append(synthesized.poc_candidate_entry)
+
         proposition_records.append({
             "proposition_id": prop.proposition_id,
             "claim_id": claim.claim_id,
@@ -810,24 +1685,19 @@ def verify_independent_club_propositions(
                     "kind": r.kind.value,
                     "entity_id": r.entity_id,
                     "entity_kind": r.entity_kind,
+                    "shard_id": r.shard_id,
+                    "content_sha256": r.content_sha256,
                     "admissibility": r.admissibility.value,
                     "complete": r.complete,
                     "locator": r.locator,
                 }
                 for r in relations
             ],
-            "predicates": [
-                {
-                    "predicate": ps.predicate.value,
-                    "required": ps.required,
-                    "outcome": ps.outcome.value,
-                    "supporting": list(ps.supporting),
-                    "contradicting": list(ps.contradicting),
-                }
-                for ps in adj.predicates
-            ],
+            "predicates": predicates_json,
             "already_in_claim_ledger": existing_view is not None,
             "overlapping_lanes": overlapping_lanes,
+            "promoted_finding_package_id": None if synthesized is None else synthesized.finding_package_id,
+            "promoted_package_id": None if synthesized is None else synthesized.package_id,
             "gap_ids": list(adj.gap_ids),
             "gaps": prop_gaps,
         })
@@ -862,7 +1732,32 @@ def verify_independent_club_propositions(
             if rec["state"] in {ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value}
             and bool(rec["overlapping_lanes"])
         ),
+        "promoted_findings": len(promoted_items),
+        "promoted_poc_candidates": len(promoted_poc_entries),
     }
+
+    ordered_promoted_items = sorted(promoted_items, key=lambda item: str(item["claim_id"]))
+    ordered_poc_entries = sorted(promoted_poc_entries, key=lambda entry: str(entry["claim_id"]))
+    promoted_manifest_doc = {
+        "schema": PROMOTED_CLUB_DOWNSTREAM_SCHEMA,
+        "run_id": unit.job.run_id,
+        "attempt_id": Path(unit.job.attempt_root).name,
+        "accepted_manifest_sha256": scope.manifest_sha256,
+        "ledger_head_sha256": projection.head,
+        "cohort": COHORT_ID,
+        "sast_blind": True,
+        "counts": {
+            "promoted_total": len(ordered_promoted_items),
+            "confirmed": sum(1 for item in ordered_promoted_items if item["state"] == ClaimState.CONFIRMED.value),
+            "supported": sum(1 for item in ordered_promoted_items if item["state"] == ClaimState.SUPPORTED.value),
+            "poc_candidates": len(ordered_poc_entries),
+        },
+        "items": ordered_promoted_items,
+        "poc_candidates": ordered_poc_entries,
+    }
+    promoted_manifest_path = out_dir / "promoted" / "promoted-downstream.json"
+    atomic_json(promoted_manifest_path, promoted_manifest_doc)
+    promoted_manifest_ref = _bound_sidecar_ref(run_root, promoted_manifest_path)
 
     report_doc = {
         "schema": INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
@@ -894,6 +1789,21 @@ def verify_independent_club_propositions(
         "claims_by_state": claims_by_state,
         "counts": counts,
         "propositions": proposition_records,
+        "promoted_downstream": promoted_manifest_ref,
+        "promoted_findings": [
+            {
+                "proposition_id": item["proposition_id"],
+                "claim_id": item["claim_id"],
+                "package_id": item["package_id"],
+                "finding_package_id": item["finding_package_id"],
+                "state": item["state"],
+                "package": item["package"],
+                "finding_package": item["finding_package"],
+                "relations": item["relations"],
+            }
+            for item in ordered_promoted_items
+        ],
+        "promoted_poc_candidates": ordered_poc_entries,
         "gaps": bridge_gaps,
     }
     report_path = out_dir / "report.json"
@@ -907,11 +1817,20 @@ def verify_independent_club_propositions(
         report_ref=report_ref,
         counts=counts,
         gaps=tuple(bridge_gaps),
+        promoted_downstream_ref=promoted_manifest_ref,
     )
 
 
 __all__ = [
+    "FINDING_PACKAGE_SCHEMA",
     "INDEPENDENT_CLUB_VERIFICATION_SCHEMA",
+    "PROMOTED_CLUB_DOWNSTREAM_SCHEMA",
+    "PROMOTED_CLUB_RELATIONS_SCHEMA",
+    "PROMOTED_REVIEW_PACKAGE_SCHEMA",
     "IndependentClubVerificationResult",
+    "PromotedClubFindings",
+    "SynthesizedPromotedClubFinding",
+    "load_promoted_club_findings",
+    "synthesize_promoted_club_finding",
     "verify_independent_club_propositions",
 ]
