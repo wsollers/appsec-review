@@ -1027,6 +1027,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                         "max_cross_team_questions_per_team": int,
                         "max_autonomous_followups_per_team": int,
                         "max_followup_depth": int,
+                        "max_reanalysis_bounces": int,
                     },
                 )
             if "models" in settings:
@@ -1059,8 +1060,15 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         if "teams" in settings:
             keys += typed(settings["teams"], f"{field}.settings.teams", {"review_teams": int})
         if "rounds" in settings:
-            keys += typed(settings["rounds"], f"{field}.settings.rounds",
-                          {"max_active_claims": int, "selective_followup_enabled": bool})
+            keys += typed(
+                settings["rounds"],
+                f"{field}.settings.rounds",
+                {
+                    "max_active_claims": int,
+                    "selective_followup_enabled": bool,
+                    "max_reanalysis_bounces": int,
+                },
+            )
         if "lanes" in settings:
             keys += typed(settings["lanes"], f"{field}.settings.lanes",
                           {"exploration_enabled": bool, "exploration_reserve": int})

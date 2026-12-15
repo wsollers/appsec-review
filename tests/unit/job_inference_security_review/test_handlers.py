@@ -42,6 +42,7 @@ EARLY_UNITS = (
     "packages.assemble_hunt_packages",
     "lead_review.teams",
     "hunt_review.teams",
+    "club_verification.verify_propositions",
     "merge.claims",
     "adjudicate.apply_policy",
     "scoring.score_claims",

@@ -97,8 +97,9 @@ def test_registered_job_is_resolved_with_the_registry_set_and_package_bounds() -
     resolved = json.loads(config.resolved_json)
     assert "pending_jobs" not in resolved
     assert resolved["jobs"][JOB]["settings"]["teams"]["review_teams"] == 3
-    assert tuple(config.job(JOB).steps) == ("scope", "triage", "packages", "lead_review", "hunt_review", "merge",
-                                            "adjudicate", "scoring", "attack_chains", "completeness", "publication")
+    assert tuple(config.job(JOB).steps) == ("scope", "triage", "packages", "lead_review", "hunt_review",
+                                            "club_verification", "merge", "adjudicate", "scoring",
+                                            "attack_chains", "completeness", "publication")
     from appsec_review.review.packages import PackageSettings
     packages = PackageSettings.from_review_settings(_settings(config))
     assert packages.admit_severities == ("critical", "high")
@@ -541,6 +542,7 @@ def test_pool_mapping_is_job_aware() -> None:
 
     assert _pool_for("lead_review.teams", JOB) == "inference_teams"
     assert _pool_for("hunt_review.teams", JOB) == "inference_teams"
+    assert _pool_for("club_verification.verify_propositions", JOB) == "inference_teams"
     assert _pool_for("scoring.score_claims", JOB) == "inference_score"
     for task in ("compose_candidates", "refute_candidates", "verify_weakest_links"):
         assert _pool_for(f"attack_chains.{task}", JOB) == "inference_teams"

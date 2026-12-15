@@ -67,6 +67,8 @@ def _load_club_settings(*, with_astra: bool, teams: int) -> IndependentClubSetti
         merged_raw = {
             **base_raw,
             **hybrid_raw,
+            "coordination": {**base_raw.get("coordination", {}), **hybrid_raw.get("coordination", {})},
+            "concurrency": {**base_raw.get("concurrency", {}), **hybrid_raw.get("concurrency", {})},
             "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
             "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
             "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},

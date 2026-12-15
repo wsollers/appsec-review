@@ -1,0 +1,307 @@
+"""Focused contract tests for lock-free Maildir spool, cooperating stage pools, and reanalysis config."""
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+import threading
+import time
+import tomllib
+
+import pytest
+
+from appsec_review.config import (
+    InferenceSecurityReviewSettings,
+    load_config,
+    parse_inference_review_settings,
+    profile_override_keys,
+)
+from appsec_review.config.independent_club import (
+    IndependentClubSettings,
+    parse_independent_club_settings,
+    semantic_club_settings_sha256,
+    semantic_club_settings_view,
+)
+from appsec_review.config.inference_review import semantic_settings_sha256, semantic_settings_view
+from appsec_review.review.adjudication import adjudicate
+from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.models import (
+    Admissibility,
+    Claim,
+    ClaimState,
+    EvidenceRelation,
+    Lane,
+    Predicate,
+    RelationKind,
+    SecurityPredicate,
+)
+from appsec_review.review.streaming_pipeline import (
+    AtomicMaildirSpool,
+    CooperatingStagePipeline,
+    PipelineHandle,
+    ReanalysisTicket,
+    ReanalysisTriggerReason,
+    compute_claim_evidence_digest,
+    evaluate_reanalysis_eligibility,
+    sanitize_reanalysis_questions,
+)
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "70a8320bae626be177d172531f59d51163f6add6e966af3b9fc02998ca4bc856"
+
+
+def test_max_reanalysis_bounces_preserves_default_semantic_hashes_and_enables_hybrid_profile() -> None:
+    raw_doc = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_isr = copy.deepcopy(raw_doc["jobs"]["job_inference_security_review"]["settings"])
+    raw_club = copy.deepcopy(raw_doc["jobs"]["job_independent_review_club"]["settings"])
+
+    default_isr = parse_inference_review_settings(raw_isr)
+    assert default_isr.rounds.max_reanalysis_bounces == 0
+    assert "max_reanalysis_bounces" not in semantic_settings_view(default_isr)["settings"]["rounds"]
+    assert semantic_settings_sha256(default_isr) == EXPECTED_DEFAULT_SEMANTIC_SHA256
+
+    bounced_isr_raw = copy.deepcopy(raw_isr)
+    bounced_isr_raw["rounds"]["max_reanalysis_bounces"] = 2
+    bounced_isr = parse_inference_review_settings(bounced_isr_raw)
+    assert bounced_isr.rounds.max_reanalysis_bounces == 2
+    assert semantic_settings_view(bounced_isr)["settings"]["rounds"]["max_reanalysis_bounces"] == 2
+    assert semantic_settings_sha256(bounced_isr) != EXPECTED_DEFAULT_SEMANTIC_SHA256
+
+    default_club = parse_independent_club_settings(raw_club)
+    assert default_club.max_reanalysis_bounces == 0
+    assert "max_reanalysis_bounces" not in semantic_club_settings_view(default_club)["coordination"]
+    base_club_sha = semantic_club_settings_sha256(default_club)
+
+    bounced_club_raw = copy.deepcopy(raw_club)
+    bounced_club_raw["coordination"]["max_reanalysis_bounces"] = 2
+    bounced_club = parse_independent_club_settings(bounced_club_raw)
+    assert bounced_club.max_reanalysis_bounces == 2
+    assert semantic_club_settings_view(bounced_club)["coordination"]["max_reanalysis_bounces"] == 2
+    assert semantic_club_settings_sha256(bounced_club) != base_club_sha
+
+    for bad_val in (-1, 5):
+        bad_raw = copy.deepcopy(raw_isr)
+        bad_raw["rounds"]["max_reanalysis_bounces"] = bad_val
+        with pytest.raises(ValueError, match="max_reanalysis_bounces"):
+            parse_inference_review_settings(bad_raw)
+
+    hybrid_doc = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
+    keys = profile_override_keys(hybrid_doc)
+    assert "jobs.job_inference_security_review.settings.rounds.max_reanalysis_bounces" in keys
+    assert "jobs.job_independent_review_club.settings.coordination.max_reanalysis_bounces" in keys
+
+    loaded = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-hybrid", overlay="")
+    isr_typed = loaded.job("job_inference_security_review").typed_settings
+    club_typed = loaded.job("job_independent_review_club").typed_settings
+    assert isinstance(isr_typed, InferenceSecurityReviewSettings)
+    assert isinstance(club_typed, IndependentClubSettings)
+    assert isr_typed.rounds.max_reanalysis_bounces == 2
+    assert club_typed.max_reanalysis_bounces == 2
+
+
+def test_atomic_maildir_spool_lock_free_concurrent_publish_and_claim(tmp_path: Path) -> None:
+    spool = AtomicMaildirSpool(tmp_path / "spool", stages=("analysis", "judging"), fsync=False)
+    for idx in range(24):
+        prio = 0 if idx % 6 == 0 else 1
+        spool.publish("analysis", {"idx": idx, "prio": prio}, priority=prio, ticket_key=f"k-{idx}")
+
+    # Priority 0 tickets claim ahead of priority 1 tickets.
+    first_four = [spool.claim_next("analysis", worker_id="w0") for _ in range(4)]
+    assert all(item is not None and item.payload["prio"] == 0 for item in first_four)
+    for claimed in first_four:
+        assert claimed is not None
+        spool.complete(claimed)
+
+    claimed_indices: list[int] = []
+    guard = threading.Lock()
+
+    def _drain_worker(wid: str) -> None:
+        while (ticket := spool.claim_next("analysis", worker_id=wid)) is not None:
+            idx = int(ticket.payload["idx"])
+            spool.complete(ticket, result_payload={"idx": idx, "handled_by": wid})
+            with guard:
+                claimed_indices.append(idx)
+
+    with PublicationThreadPoolExecutor(max_workers=4, thread_name_prefix="spool-test") as pool:
+        futs = [pool.submit(_drain_worker, f"w{i}") for i in range(4)]
+        for f in futs:
+            f.result()
+
+    # Exact once-only claiming across concurrent workers with zero file locks.
+    assert len(claimed_indices) == 20
+    done_docs = spool.read_done("analysis")
+    assert len(done_docs) == 24
+    assert sorted(doc["idx"] for doc in done_docs) == list(range(24))
+    assert list((tmp_path / "spool" / "staging").iterdir()) == []
+    assert list((tmp_path / "spool" / "analysis_inbox").iterdir()) == []
+    assert list((tmp_path / "spool" / "analysis_claimed").iterdir()) == []
+
+
+def test_cooperating_stage_pipeline_overlaps_fast_discovery_and_bounces_without_deadlock(tmp_path: Path) -> None:
+    spool = AtomicMaildirSpool(tmp_path / "pipe_spool", stages=("analysis", "judging"), fsync=False)
+    settled: dict[str, tuple[int, int]] = {}
+    settled_lock = threading.Lock()
+    fast_settled_event = threading.Event()
+    release_slow = threading.Event()
+
+    def _on_discovery(item: dict[str, object], handle: PipelineHandle) -> None:
+        name = str(item["name"])
+        handle.record_transition("discovery_started", name)
+        if name == "slow":
+            assert fast_settled_event.wait(timeout=5.0), "fast item did not settle before slow discovery finished"
+            release_slow.set()
+        handle.record_transition("discovery_emitted", name)
+        handle.submit_verify_refute(
+            {"name": name, "bounce": 0},
+            bounce_index=0,
+            spool_payload={"name": name, "bounce": 0},
+        )
+
+    def _on_reanalysis(item: dict[str, object], handle: PipelineHandle) -> None:
+        name = str(item["name"])
+        bounce = int(item["bounce"])
+        handle.record_transition("reanalysis_completed", name, bounce_index=bounce)
+        handle.submit_verify_refute(
+            {"name": name, "bounce": bounce},
+            bounce_index=bounce,
+            spool_payload={"name": name, "bounce": bounce},
+        )
+
+    def _on_verify_refute(item: dict[str, object], handle: PipelineHandle) -> None:
+        name = str(item["name"])
+        bounce = int(item["bounce"])
+        handle.record_transition("verify_completed", name, bounce_index=bounce)
+        handle.submit_judge_settle(
+            {"name": name, "bounce": bounce},
+            bounce_index=bounce,
+            spool_payload={"name": name, "bounce": bounce, "phase": "judge"},
+        )
+
+    def _on_judge_settle(item: dict[str, object], handle: PipelineHandle) -> None:
+        name = str(item["name"])
+        bounce = int(item["bounce"])
+        if name == "fast" and bounce < 2:
+            handle.record_transition("reanalysis_bounced", name, bounce_index=bounce + 1)
+            handle.submit_reanalysis(
+                {"name": name, "bounce": bounce + 1},
+                bounce_index=bounce + 1,
+                spool_payload={"name": name, "bounce": bounce + 1},
+            )
+            return
+        ts = time.monotonic_ns()
+        with settled_lock:
+            settled[name] = (bounce, ts)
+        handle.record_transition("claim_settled", name, bounce_index=bounce)
+        if name == "fast":
+            fast_settled_event.set()
+
+    pipeline = CooperatingStagePipeline(
+        analysis_workers=2,
+        judging_workers=2,
+        on_discovery=_on_discovery,
+        on_reanalysis=_on_reanalysis,
+        on_verify_refute=_on_verify_refute,
+        on_judge_settle=_on_judge_settle,
+        spool=spool,
+    )
+    transitions = pipeline.run(
+        [{"name": "fast"}, {"name": "slow"}],
+        spool_serializer=lambda d: {"name": d["name"], "kind": "discovery"},
+    )
+    assert release_slow.is_set()
+    assert settled["fast"][0] == 2
+    assert settled["slow"][0] == 0
+
+    fast_settle_ev = next(ev for ev in transitions if ev.subject_id == "fast" and ev.stage == "claim_settled")
+    slow_emit_ev = next(ev for ev in transitions if ev.subject_id == "slow" and ev.stage == "discovery_emitted")
+    assert fast_settle_ev.timestamp_ns <= slow_emit_ev.timestamp_ns
+
+
+def test_reanalysis_eligibility_sanitization_and_unchanged_digest_short_circuit() -> None:
+    ent_a = "asr:symbol:" + "1" * 64
+    ent_obs = "asr:tool_observation:" + "9" * 64
+    claim = Claim(
+        claim_id=make_id("claim", 1, {"ent": ent_a}),
+        lane=Lane.HUNT,
+        package_id="pkg-1",
+        affected_entities=(ent_a,),
+        weakness_cwe="CWE-78",
+        security_predicate=SecurityPredicate.COMMAND_INJECTION,
+        preconditions=(),
+        statement="Command reaches exec unguarded.",
+    )
+    rel_construct = EvidenceRelation(
+        relation_id=make_id("evidence_relation", 1, {"c": claim.claim_id, "p": "ac"}),
+        claim_id=claim.claim_id,
+        predicate=Predicate.AFFECTED_CONSTRUCT,
+        kind=RelationKind.SUPPORTS,
+        entity_id=ent_a,
+        entity_kind="symbol",
+        admissibility=Admissibility.DIRECT,
+        shard_id="s1",
+        content_sha256=sha256_hex({"a": 1}),
+        locator="src/cmd.c:10",
+        complete=True,
+        producing_cell_id="cell-" + "a" * 64,
+        retrieval_receipt_sha256="b" * 64,
+    )
+    adj_supported = adjudicate(
+        claim,
+        [rel_construct],
+        verifier_independent=False,
+        scope_entities={ent_a},
+        existing_claim_ids=set(),
+    )
+    assert adj_supported.state is ClaimState.SUPPORTED
+
+    dec1 = evaluate_reanalysis_eligibility(
+        claim,
+        adj_supported,
+        [rel_construct],
+        bounce_index=0,
+        max_reanalysis_bounces=2,
+        prior_digests=set(),
+    )
+    assert dec1.eligible is True
+    assert ReanalysisTriggerReason.MISSING_REQUIRED_PREDICATE in dec1.trigger_reasons
+    assert Predicate.SOURCE_TO_SINK_REACHABILITY in dec1.missing_predicates
+
+    # Unchanged evidence digest immediately short-circuits bounce 2!
+    dec_same = evaluate_reanalysis_eligibility(
+        claim,
+        adj_supported,
+        [rel_construct],
+        bounce_index=1,
+        max_reanalysis_bounces=2,
+        prior_digests={dec1.evidence_digest},
+    )
+    assert dec_same.eligible is False
+    assert dec_same.stop_reason == "unchanged_evidence_digest"
+
+    sanitized = sanitize_reanalysis_questions(
+        [
+            f"blue_team_refuter cell-{'c' * 64} asked about {ent_obs} and ptc_{'d' * 24} secret-marker",
+        ],
+        scanner_blind=True,
+        extra_markers=("secret-marker",),
+    )
+    assert len(sanitized) == 1
+    assert "blue_team_refuter" not in sanitized[0]
+    assert ("cell-" + "c" * 64) not in sanitized[0]
+    assert ent_obs not in sanitized[0]
+    assert "secret-marker" not in sanitized[0]
+
+    ticket = ReanalysisTicket.build(
+        package_id="pkg-1",
+        claim_id=claim.claim_id,
+        bounce_index=1,
+        trigger_reasons=dec1.trigger_reasons,
+        missing_predicates=dec1.missing_predicates,
+        target_entities=(ent_a, ent_obs),
+        prior_evidence_digest=dec1.evidence_digest,
+        sanitized_questions=sanitized,
+        scanner_blind=True,
+    )
+    assert ent_obs not in ticket.target_entities
+    assert ReanalysisTicket.from_json(ticket.to_json()) == ticket
+    assert compute_claim_evidence_digest(claim, [rel_construct]) == dec1.evidence_digest

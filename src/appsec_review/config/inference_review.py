@@ -122,10 +122,13 @@ class RoundSettings:
     max_active_claims: int
     max_attack_chains: int
     selective_followup_enabled: bool = False
+    max_reanalysis_bounces: int = 0
 
     def __post_init__(self) -> None:
         if self.stable_rounds_required > self.max_rounds:
             raise ValueError(f"{_PREFIX}.rounds.stable_rounds_required must not exceed max_rounds")
+        if type(self.max_reanalysis_bounces) is not int or not 0 <= self.max_reanalysis_bounces <= 4:
+            raise ValueError(f"{_PREFIX}.rounds.max_reanalysis_bounces must be an integer between 0 and 4")
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,6 +623,8 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
     del document["decision_audit"]
     if not settings.rounds.selective_followup_enabled:
         document["rounds"].pop("selective_followup_enabled", None)
+    if not settings.rounds.max_reanalysis_bounces:
+        document["rounds"].pop("max_reanalysis_bounces", None)
     if not settings.lanes.hunt_scanner_blind:
         del document["lanes"]["hunt_scanner_blind"]
     if not settings.lanes.hunt_unit_keys:
@@ -867,7 +872,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
                                                       "max_active_claims", "max_attack_chains"},
-                          {"selective_followup_enabled"})
+                          {"selective_followup_enabled", "max_reanalysis_bounces"})
     rounds = RoundSettings(
         max_rounds=_int(rounds_value["max_rounds"], f"{field}.max_rounds", 1, 16),
         stable_rounds_required=_int(rounds_value["stable_rounds_required"],
@@ -876,6 +881,8 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         max_attack_chains=_int(rounds_value["max_attack_chains"], f"{field}.max_attack_chains", 0, 10_000),
         selective_followup_enabled=_bool(rounds_value.get("selective_followup_enabled", False),
                                          f"{field}.selective_followup_enabled"),
+        max_reanalysis_bounces=_int(rounds_value.get("max_reanalysis_bounces", 0),
+                                    f"{field}.max_reanalysis_bounces", 0, 4),
     )
 
     field = f"{_PREFIX}.teams"

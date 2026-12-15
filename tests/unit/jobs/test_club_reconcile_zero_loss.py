@@ -80,6 +80,8 @@ def _load_hybrid_club_settings(*, teams: int = 1) -> IndependentClubSettings:
     merged_raw = {
         **base_raw,
         **hybrid_raw,
+        "coordination": {**base_raw.get("coordination", {}), **hybrid_raw.get("coordination", {})},
+        "concurrency": {**base_raw.get("concurrency", {}), **hybrid_raw.get("concurrency", {})},
         "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
         "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
         "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},
@@ -89,6 +91,7 @@ def _load_hybrid_club_settings(*, teams: int = 1) -> IndependentClubSettings:
         parse_independent_club_settings(merged_raw),
         teams=teams,
         max_concurrent_inflight_calls=2,
+        max_reanalysis_bounces=0,
     )
 
 

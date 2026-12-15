@@ -84,7 +84,15 @@ canonical JSON body (`appsec-review/independent-club-observation/1`).
 
 Peer exchange (`max_peer_exchanges_per_area`) and Team Lead reconciliation unlock **only after**
 both directional passes are sealed (or an assignment reaches a terminal failure/deadline state in
-`AssignmentLifecycle`). Any evidence or clarification surfaced through post-seal `team_inbox` or
+`AssignmentLifecycle`). Once reconciliation emits candidate propositions for an area, `ClubManager`
+immediately hands them via `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` to the
+cooperating Embedded Blue challenge & refinement pool so the discovery team immediately claims the
+next available board area. When `coordination.max_reanalysis_bounces > 0` (`2` in
+`copilot-prod-hybrid`), actionable Embedded Blue challenges (`contradicts`, `narrows`, or
+non-empty `unresolved` critiques) push priority-0 SAST-blind `ReanalysisTicket`s back for 1-hop
+caller expansion and targeted Lead refinement, short-circuiting on unchanged proposition digests or
+withdrawn claims while recording all bounce actors and critiques in `origin_actor_records` and
+`forbidden_markers`. Any evidence or clarification surfaced through post-seal `team_inbox` or
 `cross_team_inbox` turns carries `fact_origin = "collaborative"` (`FactOrigin.COLLABORATIVE`) and
 never overwrites a `SealedObservation`.
 

@@ -89,18 +89,20 @@ granting Blue a veto, and publishes neutral predicate propositions
 `job_inference_security_review` consumes `verifier_handoffs` through
 `NeutralVerifierProposition.verifier_view()`, which strips all club narratives, peer-exchange
 summaries, `disputed_by_embedded_blue`, `blue_disposition`, `lead_position`, and club participant
-identities (enforced against `forbidden_markers` and `origin_actor_records`). Propositions are
-verified in parallel fresh blinded sessions by `independent_verifier`
-(`independent-club-verifier-bridge/1`, `review/independence.py::verify_independence()`) and
-decided by deterministic `review/adjudication.py` (with opt-in conflict-gated
-`r3-verifier-judge-tiebreak/1` when configured). Novel `confirmed`/`supported` Club findings that
-do not duplicate Lane A/B claims synthesize hash-bound downstream packages
+identities (enforced against `forbidden_markers` and `origin_actor_records`). Because
+`job_independent_review_club` is already sealed before `job_inference_security_review` begins,
+`club_verification.verify_propositions` launches immediately after `scope.accept_manifest`—overlapping
+blind `independent_verifier` execution (`independent-club-verifier-bridge/1`,
+`review/independence.py::verify_independence()`) and bounded SAST-blind scope-expansion re-verification
+(`rounds.max_reanalysis_bounces`) concurrently with `lead_review.teams` and `hunt_review.teams`.
+`publication.publish_handoff` then performs the fast deterministic novelty join against the sealed
+claim ledger (`review/adjudication.py`), synthesizing hash-bound downstream packages
 (`appsec-review/independent-club-promoted-downstream/1` and
-`appsec-review/independent-club-promoted-relations/1`) so they merge into the single claim ledger,
-`remediation_intake` / `verification_backlog`, `poc_candidates`, dossiers, and
-`job_final_publication_gate` while preserving `independent_review_club` origin attribution. See
-[`independent-review-club.md`](independent-review-club.md) and
-[operations](../operations/independent-review-club.md).
+`appsec-review/independent-club-promoted-relations/1`) for novel `confirmed`/`supported` Club findings
+so they merge into the single claim ledger, `remediation_intake` / `verification_backlog`,
+`poc_candidates`, dossiers, and `job_final_publication_gate` while preserving
+`independent_review_club` origin attribution. See [`independent-review-club.md`](independent-review-club.md)
+and [operations](../operations/independent-review-club.md).
 
 ### Review-wide invariants
 
@@ -363,16 +365,29 @@ possible duplicates but cannot merge them without deterministic identity/equival
 adjudicator decision. Conflicting evidence is retained as distinct relations, never silently
 collapsed. Ordering is by canonical claim id, then relation id, never worker completion order.
 
-Blue and verifier pools fan out concurrently after normalization:
+Blue and verifier pools cooperate concurrently with discovery via `review/streaming_pipeline.py`
+(`CooperatingStagePipeline` + lock-free `AtomicMaildirSpool` `staging/.tmp-<uuid>.json` ->
+`os.replace` handoffs):
 
+- As soon as a Red cell emits an admitted candidate claim, `ReviewTeamSemaphore` is released after
+  Red discovery and the claim transitions immediately into the cooperating refutation/verification
+  pool without waiting behind slow sibling Red cells or other packages.
 - `blue_team_refuter` receives the normalized claim, original evidence, open obligations, and
   bounded retrieval scope. It actively seeks counterexamples, guards, reachability breaks,
   configuration exclusions, and integrity problems. Its compact stance may contradict, qualify
   or remain unresolved; it cannot author support and is not required to reject.
-- `independent_verifier` initially receives the normalized claim and original evidence only. It does
-  not receive red/blue narratives, dispositions, identities, scores, or confidence. This blind
-  phase returns an independently gathered evidence set and proposed disposition. Only after its
-  response is sealed may adjudication join red, blue, and verifier records.
+- `independent_verifier` receives only the blinded claim identity view and scoped package slice—never
+  red/blue narratives, dispositions, identities, reanalysis questions, scores, or confidence. Once
+  a claim's Blue and Verifier cells finish, `adjudication_judge` (when selected) and R5 evaluation
+  run immediately for that claim.
+- When `rounds.max_reanalysis_bounces > 0` (`0` by default; `2` in `copilot-prod-hybrid`), a
+  non-contradicted `supported` or focused `insufficient_evidence` claim with unresolved required
+  predicates, open `evidence_requests`, or Blue scope critiques pushes a priority-0 sanitized
+  `ReanalysisTicket` (`appsec-review/reanalysis-ticket/1`) back to the Analysis pool for 1-hop
+  evidence fulfillment and targeted Red re-analysis, short-circuiting immediately if the canonical
+  evidence digest is unchanged and always re-verifying in a fresh blinded `independent_verifier`
+  session checked by `verify_independence()` across all prior bounce actors and markers. All
+  published records and ledger shards are canonically sorted regardless of worker completion order.
 
 Model/provider independence is enforced by actor identities and policy. A verifier cell cannot use
 the hypothesis author's request, response cache entry, conversation, or derived evidence record.
