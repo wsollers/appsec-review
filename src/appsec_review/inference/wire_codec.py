@@ -282,18 +282,108 @@ class WireCodec:
         return {**proposal, "observations": rebuilt_obs}
 
 
+def _valid_line_span(lines: Any) -> list[int] | None:
+    if (
+        isinstance(lines, (list, tuple))
+        and len(lines) == 2
+        and type(lines[0]) is int
+        and type(lines[1]) is int
+        and 1 <= lines[0] <= lines[1]
+    ):
+        return [lines[0], lines[1]]
+    return None
+
+
+def _owasp_evidence_status(record: Mapping[str, Any]) -> dict[str, Any]:
+    ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else record
+    loc = ref.get("locator") if isinstance(ref.get("locator"), Mapping) else {}
+    src_subj = record.get("source_subject") if isinstance(record.get("source_subject"), Mapping) else {}
+    category = str(record.get("category") or ref.get("category") or loc.get("kind") or "evidence")
+
+    redaction_obj = record.get("redaction")
+    is_redacted = bool(record.get("redacted")) or (
+        isinstance(redaction_obj, Mapping) and bool(redaction_obj.get("applied"))
+    )
+
+    lims = record.get("limitations") if isinstance(record.get("limitations"), (list, tuple)) else ()
+    is_ambiguous = (
+        bool(record.get("ambiguous"))
+        or bool(loc.get("ambiguous"))
+        or any("ambiguous" in str(gap).lower() for gap in lims)
+    )
+
+    is_truncated = bool(record.get("truncated")) or bool(record.get("excerpt_omitted"))
+    raw_completeness = str(record.get("completeness") or "").strip().lower()
+    if raw_completeness in {"clipped", "incomplete", "truncated", "omitted", "partial"}:
+        subj_complete = False
+    elif record.get("complete") is False:
+        subj_complete = False
+    elif src_subj:
+        subj_complete = bool(src_subj.get("complete"))
+    elif record.get("complete") is True or raw_completeness == "complete":
+        subj_complete = True
+    else:
+        subj_complete = False
+
+    is_complete = (category == "source") and (not is_truncated) and subj_complete
+    if is_complete:
+        completeness = "complete"
+    elif record.get("excerpt_omitted") or raw_completeness == "omitted":
+        completeness = "omitted"
+    elif bool(record.get("truncated")) or raw_completeness in {"clipped", "truncated"}:
+        completeness = "clipped"
+    else:
+        completeness = raw_completeness or "incomplete"
+
+    decisive_allowed = bool(is_complete and not is_redacted and not is_ambiguous)
+    subject_kind = str(src_subj.get("kind") or record.get("subject_kind") or "") or None
+    subject_name = str(record.get("subject_name") or record.get("name") or src_subj.get("name") or "") or None
+    comp_id = str(record.get("component_id") or ref.get("component_id") or "") or None
+    source_identity = str(ref.get("source_identity") or "") or None
+    loc_path = str(loc.get("path") or record.get("path") or "") or None
+    loc_lines = _valid_line_span(loc.get("lines") if loc else record.get("lines"))
+    return {
+        "category": category,
+        "complete": is_complete,
+        "completeness": completeness,
+        "truncated": bool(record.get("truncated")),
+        "redacted": is_redacted,
+        "ambiguous": is_ambiguous,
+        "decisive_allowed": decisive_allowed,
+        "subject_kind": subject_kind,
+        "subject_name": subject_name,
+        "component_id": comp_id,
+        "source_identity": source_identity,
+        "path": loc_path,
+        "lines": loc_lines,
+    }
+
+
 def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else record
     loc = ref.get("locator") if isinstance(ref.get("locator"), Mapping) else {}
-    entry: dict[str, Any] = {"category": record.get("category") or ref.get("category") or loc.get("kind") or "evidence"}
-    if loc.get("path"):
-        entry["path"] = loc["path"]
-    if loc.get("lines"):
-        entry["lines"] = loc["lines"]
+    status = _owasp_evidence_status(record)
+    entry: dict[str, Any] = {"category": status["category"]}
+    if status["path"]:
+        entry["path"] = status["path"]
+    if status["lines"] is not None:
+        entry["lines"] = status["lines"]
     elif loc.get("pointer"):
         entry["pointer"] = loc["pointer"]
-    if record.get("subject_name") or record.get("name"):
-        entry["subject"] = record.get("subject_name") or record.get("name")
+    if status["subject_name"]:
+        entry["subject"] = status["subject_name"]
+    if status["subject_kind"]:
+        entry["subject_kind"] = status["subject_kind"]
+    entry["complete"] = status["complete"]
+    if not status["complete"] or "completeness" in record:
+        entry["completeness"] = status["completeness"]
+    if status["truncated"]:
+        entry["truncated"] = True
+    if status["redacted"]:
+        entry["redacted"] = True
+    if status["ambiguous"]:
+        entry["ambiguous"] = True
+    entry["decisive_allowed"] = status["decisive_allowed"]
     if "excerpt" in record and record["excerpt"]:
         entry["excerpt"] = record["excerpt"]
     elif record.get("excerpt_omitted"):
@@ -301,11 +391,445 @@ def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     return entry
 
 
+def _has_full_owasp_source_identity(record: Mapping[str, Any]) -> bool:
+    ref = record.get("reference")
+    if not isinstance(ref, Mapping):
+        return False
+    if any(not ref.get(k) for k in ("run_id", "target_snapshot", "component_id", "source_identity")):
+        return False
+    loc = ref.get("locator")
+    if not isinstance(loc, Mapping) or loc.get("kind") != "source":
+        return False
+    sha = loc.get("file_sha256")
+    return bool(
+        isinstance(loc.get("path"), str)
+        and loc["path"]
+        and isinstance(sha, str)
+        and _HEX64_RE.fullmatch(sha)
+        and _valid_line_span(loc.get("lines")) is not None
+    )
+
+
+def _extract_explicit_subject_ids(record: Mapping[str, Any]) -> set[str]:
+    ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else {}
+    out: set[str] = set()
+    for container in (record, ref):
+        raw_sid = container.get("subject_id")
+        if isinstance(raw_sid, str) and raw_sid.strip():
+            out.add(raw_sid.strip())
+        raw_sids = container.get("subject_ids")
+        if isinstance(raw_sids, (list, tuple, set)):
+            for item in raw_sids:
+                if isinstance(item, str) and item.strip():
+                    out.add(item.strip())
+    return out
+
+
+def _extract_obligation_span(ob: Mapping[str, Any]) -> tuple[str | None, list[int] | None]:
+    subj = ob.get("subject") if isinstance(ob.get("subject"), Mapping) else {}
+    loc = subj.get("locator") if isinstance(subj.get("locator"), Mapping) else {}
+    scope_src = (ob.get("scope") or {}).get("source") if isinstance(ob.get("scope"), Mapping) else {}
+    scope_loc = scope_src if isinstance(scope_src, Mapping) else {}
+    op_loc = (
+        (subj.get("operation") or {}).get("locator")
+        if isinstance(subj.get("operation"), Mapping)
+        else {}
+    )
+    op_loc_map = op_loc if isinstance(op_loc, Mapping) else {}
+
+    path = str(ob.get("path") or loc.get("path") or scope_loc.get("path") or "") or None
+    spans = [
+        sp
+        for sp in (
+            _valid_line_span(ob.get("lines")),
+            _valid_line_span(loc.get("lines")),
+            _valid_line_span(scope_loc.get("lines")),
+            _valid_line_span(op_loc_map.get("lines")),
+        )
+        if sp is not None
+    ]
+    if not spans:
+        return path, None
+    return path, [min(sp[0] for sp in spans), max(sp[1] for sp in spans)]
+
+
+def _spans_enclose(outer: list[int] | None, inner: list[int] | None) -> bool:
+    if outer is None or inner is None:
+        return False
+    return outer[0] <= inner[0] and inner[1] <= outer[1]
+
+
+def _spans_overlap(a: list[int] | None, b: list[int] | None) -> bool:
+    if a is None or b is None:
+        return False
+    return max(a[0], b[0]) <= min(a[1], b[1])
+
+
+def _resolve_owasp_rule_info(
+    row: Mapping[str, Any],
+    ob: Mapping[str, Any],
+) -> tuple[Any, str, str, str]:
+    from appsec_review.owasp_workbench.obligations import PROCEDURES, procedure_for
+
+    rule = None
+    ctrl = row.get("control")
+    row_proc = row.get("procedure") if isinstance(row.get("procedure"), Mapping) else {}
+    inner_row_proc = row_proc.get("procedure") if isinstance(row_proc.get("procedure"), Mapping) else {}
+    ob_proc = ob.get("procedure")
+    ob_proc_map = ob_proc if isinstance(ob_proc, Mapping) else {}
+
+    hint_lang = str(
+        ob.get("language")
+        or ob_proc_map.get("language")
+        or inner_row_proc.get("language")
+        or row_proc.get("language")
+        or ""
+    ).strip()
+    if isinstance(ctrl, Mapping):
+        try:
+            rule = procedure_for(ctrl, languages=(hint_lang,) if hint_lang in {"python", "c-cpp"} else None)
+        except ValueError:
+            rule = None
+        if rule is None:
+            cid = str(ctrl.get("id") or ctrl.get("control_id") or "").strip()
+            if cid:
+                matches = [
+                    cand for cand in PROCEDURES
+                    if cand.control == cid and (not hint_lang or cand.language == hint_lang)
+                ]
+                if len(matches) == 1:
+                    rule = matches[0]
+
+    recognizer = str(
+        (rule.recognizer if rule is not None else "")
+        or (ob_proc if isinstance(ob_proc, str) else "")
+        or ob_proc_map.get("recognizer")
+        or ob.get("recognizer")
+        or inner_row_proc.get("recognizer")
+        or row_proc.get("recognizer")
+        or ""
+    ).strip()
+    language = str((rule.language if rule is not None else "") or hint_lang or "").strip()
+    evidence_mode = str(
+        ob.get("evidence_mode")
+        or ob_proc_map.get("evidence_mode")
+        or row_proc.get("evidence_mode")
+        or inner_row_proc.get("evidence_mode")
+        or (rule.evidence_mode if rule is not None else "")
+        or "static_source"
+    ).strip()
+    return rule, recognizer, language, evidence_mode
+
+
+def _classify_owasp_obligation_evidence(
+    *,
+    ob: Mapping[str, Any],
+    canon_subj: str,
+    rule: Any,
+    recognizer: str,
+    language: str,
+    evidence_mode: str,
+    candidate_ev_ids: list[str],
+    raw_ev_by_id: Mapping[str, Mapping[str, Any]],
+    ev_status_by_id: Mapping[str, Mapping[str, Any]],
+    ev_to_alias: Mapping[str, str],
+    admitted_source_identities: set[str],
+) -> tuple[list[str], list[str], list[str], bool]:
+    from appsec_review.owasp_workbench.evidence import prerequisite_binding
+    from appsec_review.owasp_workbench.obligations import subjects
+
+    ob_ev_set = {str(x) for x in (ob.get("evidence_ids") or ()) if x is not None}
+    ob_path, ob_lines = _extract_obligation_span(ob)
+    obl_cannot_verify_only = (
+        evidence_mode in {"dynamic_runtime", "manual_observation"}
+        or ob.get("cannot_verify_only") is True
+        or ob.get("required_outcome") == "cannot_verify"
+    )
+    needs_module_scope = (
+        recognizer == "python_http_operation/1"
+        or ob.get("requires_external_context") is True
+        or ob.get("external_policy") is True
+    )
+
+    primary_ev_ids: list[str] = []
+    context_ev_ids: list[str] = []
+
+    for ev_id in candidate_ev_ids:
+        rec = raw_ev_by_id.get(ev_id)
+        status = ev_status_by_id.get(ev_id)
+        if rec is None or status is None:
+            continue
+        explicit_sids = _extract_explicit_subject_ids(rec)
+        rec_path = status["path"]
+        rec_lines = status["lines"]
+
+        if explicit_sids:
+            concerns_primary = bool(canon_subj and canon_subj in explicit_sids)
+            concerns_context = concerns_primary
+        elif rule is not None and _HEX64_RE.fullmatch(canon_subj) and _has_full_owasp_source_identity(rec):
+            rec_sids = subjects(rule, rec)
+            concerns_primary = canon_subj in rec_sids
+            if concerns_primary:
+                concerns_context = True
+            elif rec_sids:
+                concerns_context = False
+            else:
+                same_path_overlap = bool(
+                    ob_path and rec_path and ob_path == rec_path and _spans_overlap(rec_lines, ob_lines)
+                )
+                concerns_context = (ev_id in ob_ev_set) or same_path_overlap
+        else:
+            if ob_path and rec_path and ob_path != rec_path:
+                concerns_primary = False
+                concerns_context = False
+            elif ob_lines is not None and rec_lines is not None:
+                concerns_primary = _spans_enclose(rec_lines, ob_lines)
+                concerns_context = concerns_primary or _spans_overlap(rec_lines, ob_lines)
+            else:
+                matched = (ev_id in ob_ev_set) or bool(canon_subj and status["source_identity"] == canon_subj)
+                concerns_primary = matched
+                concerns_context = matched
+
+        is_primary_decisive = (
+            not obl_cannot_verify_only
+            and concerns_primary
+            and bool(status["decisive_allowed"])
+            and (not needs_module_scope or status["subject_kind"] == "module")
+        )
+        if is_primary_decisive:
+            primary_ev_ids.append(ev_id)
+        elif concerns_context:
+            context_ev_ids.append(ev_id)
+
+    prereq_ev_ids: list[str] = []
+    if primary_ev_ids and language == "c-cpp":
+        for ev_id in candidate_ev_ids:
+            if ev_id in primary_ev_ids:
+                continue
+            rec = raw_ev_by_id.get(ev_id)
+            status = ev_status_by_id.get(ev_id)
+            if rec is None or status is None or not status["decisive_allowed"]:
+                continue
+            src_id = status["source_identity"]
+            if admitted_source_identities and (not src_id or src_id not in admitted_source_identities):
+                continue
+            bound = False
+            for prim_id in primary_ev_ids:
+                try:
+                    prerequisite_binding(raw_ev_by_id[prim_id], rec)
+                    bound = True
+                    break
+                except (ValueError, KeyError, TypeError):
+                    continue
+            if bound:
+                prereq_ev_ids.append(ev_id)
+        if prereq_ev_ids:
+            prereq_set = set(prereq_ev_ids)
+            context_ev_ids = [eid for eid in context_ev_ids if eid not in prereq_set]
+
+    decisive_aliases = [ev_to_alias.get(eid, eid) for eid in [*primary_ev_ids, *prereq_ev_ids]]
+    primary_aliases = [ev_to_alias.get(eid, eid) for eid in primary_ev_ids]
+    context_aliases = [ev_to_alias.get(eid, eid) for eid in context_ev_ids]
+    must_be_cannot_verify = len(primary_aliases) == 0
+    return decisive_aliases, context_aliases, primary_aliases, must_be_cannot_verify
+
+
+def _encode_owasp_packages(
+    packages: list[Any],
+    *,
+    codec: WireCodec,
+    has_evidence_table: bool,
+    raw_ev_by_id: Mapping[str, Mapping[str, Any]],
+    ev_status_by_id: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    exp_counter = 0
+    compact_rows: list[dict[str, Any]] = []
+    for r_idx, row in enumerate(packages, start=1):
+        if not isinstance(row, Mapping) or "row_id" not in row:
+            continue
+        canon_rid = str(row["row_id"])
+        r_alias = f"R{r_idx}"
+        codec.row_to_alias[canon_rid] = r_alias
+        codec.alias_to_row[r_alias] = canon_rid
+        codec.alias_to_row[canon_rid] = canon_rid
+
+        row_comp_id = (
+            str((row.get("component") or {}).get("component_id") or "")
+            if isinstance(row.get("component"), Mapping)
+            else str(row.get("component") or "")
+        ) or None
+        row_ev_ids = [str(x) for x in (row.get("evidence_ids") or ()) if x is not None]
+        admitted_src_ids: set[str] = {str(x) for x in (row.get("expansion_identities") or ()) if x}
+        for reid in row_ev_ids:
+            st = ev_status_by_id.get(reid)
+            if st and st["source_identity"]:
+                admitted_src_ids.add(str(st["source_identity"]))
+
+        compact_obs: list[dict[str, Any]] = []
+        supported_o_idx = 0
+        for ob in row.get("proof_obligations") or ():
+            if not isinstance(ob, Mapping) or ob.get("supported") is False:
+                continue
+            supported_o_idx += 1
+            o_alias = f"O{supported_o_idx}"
+            canon_oid = str(ob["obligation_id"])
+            canon_subj = str(ob.get("subject_id") or "")
+            codec.obl_to_alias[(canon_rid, canon_oid)] = o_alias
+            codec.alias_to_obl[(canon_rid, o_alias)] = (canon_oid, canon_subj)
+            codec.alias_to_obl[(canon_rid, canon_oid)] = (canon_oid, canon_subj)
+
+            ob_subj_map = ob.get("subject") if isinstance(ob.get("subject"), Mapping) else {}
+            ob_src_subj = (
+                ob_subj_map.get("source_subject")
+                if isinstance(ob_subj_map.get("source_subject"), Mapping)
+                else {}
+            )
+            ob_path, ob_lines = _extract_obligation_span(ob)
+            subj_name = (
+                ob.get("subject_name")
+                or ob_subj_map.get("name")
+                or (ob.get("subject") if isinstance(ob.get("subject"), str) else None)
+            )
+            subj_kind = ob.get("subject_kind") or ob_src_subj.get("kind")
+
+            ob_entry: dict[str, Any] = {"obligation_id": o_alias}
+            if subj_name is not None:
+                ob_entry["subject_name"] = subj_name
+            else:
+                tail = canon_oid.split(":", 1)[1] if ":" in canon_oid else canon_subj[:24]
+                ob_entry["subject"] = tail
+            if subj_kind is not None:
+                ob_entry["subject_kind"] = subj_kind
+            if ob_path is not None:
+                ob_entry["path"] = ob_path
+            if ob_lines is not None:
+                ob_entry["lines"] = ob_lines
+            if isinstance(ob_subj_map.get("sites"), Mapping):
+                sites_map = ob_subj_map["sites"]
+                ob_entry["sites"] = {
+                    sk: sites_map[sk]
+                    for sk in ("recognised_lines", "entry_lines")
+                    if sk in sites_map
+                }
+
+            rule, recognizer, language, evidence_mode = _resolve_owasp_rule_info(row, ob)
+            if isinstance(ob.get("procedure"), str) and ob["procedure"].strip():
+                ob_entry["procedure"] = ob["procedure"].strip()
+            elif isinstance(ob.get("procedure"), Mapping):
+                proc_sub = {
+                    pk: ob["procedure"][pk]
+                    for pk in ("recognizer", "language", "evidence_mode", "invariant")
+                    if pk in ob["procedure"]
+                }
+                if proc_sub:
+                    ob_entry["procedure"] = proc_sub
+            elif recognizer:
+                ob_entry["procedure"] = recognizer
+
+            for qk in ("question", "requirement", "description"):
+                if isinstance(ob.get(qk), str) and ob[qk].strip():
+                    ob_entry[qk] = ob[qk].strip()[:400]
+
+            if isinstance(ob.get("evidence_ids"), list):
+                ob_entry["evidence_ids"] = [codec.ev_to_alias.get(str(x), str(x)) for x in ob["evidence_ids"]]
+
+            if (
+                has_evidence_table
+                or evidence_mode in {"dynamic_runtime", "manual_observation"}
+                or ob.get("cannot_verify_only") is True
+                or ob.get("required_outcome") == "cannot_verify"
+            ):
+                cand_ids: list[str] = []
+                seen_cand: set[str] = set()
+                for cid_src in (
+                    *(str(x) for x in (ob.get("evidence_ids") or ()) if x is not None),
+                    *row_ev_ids,
+                    *(
+                        eid
+                        for eid, st in ev_status_by_id.items()
+                        if row_comp_id is None or st["component_id"] is None or st["component_id"] == row_comp_id
+                    ),
+                ):
+                    if cid_src not in seen_cand and cid_src in raw_ev_by_id:
+                        seen_cand.add(cid_src)
+                        cand_ids.append(cid_src)
+
+                decisive_ids, context_ids, primary_ids, must_cv = _classify_owasp_obligation_evidence(
+                    ob=ob,
+                    canon_subj=canon_subj,
+                    rule=rule,
+                    recognizer=recognizer,
+                    language=language,
+                    evidence_mode=evidence_mode,
+                    candidate_ev_ids=cand_ids,
+                    raw_ev_by_id=raw_ev_by_id,
+                    ev_status_by_id=ev_status_by_id,
+                    ev_to_alias=codec.ev_to_alias,
+                    admitted_source_identities=admitted_src_ids,
+                )
+                ob_entry["decisive_evidence_ids"] = decisive_ids
+                ob_entry["context_only_evidence_ids"] = context_ids
+                if len(decisive_ids) > len(primary_ids) > 0:
+                    ob_entry["primary_evidence_ids"] = primary_ids
+                if must_cv:
+                    ob_entry["allowed_outcomes"] = ["cannot_verify"]
+
+            compact_obs.append(ob_entry)
+
+        exp_aliases: list[str] = []
+        for xid in row.get("expansion_identities") or ():
+            xs = str(xid)
+            if xs not in codec.exp_to_alias:
+                exp_counter += 1
+                xa = f"X{exp_counter}"
+                codec.exp_to_alias[xs] = xa
+                codec.alias_to_exp[xa] = xs
+                codec.alias_to_exp[xs] = xs
+            exp_aliases.append(codec.exp_to_alias[xs])
+
+        crow: dict[str, Any] = {
+            "row_id": r_alias,
+            "component_id": row_comp_id,
+            "control": row.get("control"),
+            "required_obligation_ids": [ob_item["obligation_id"] for ob_item in compact_obs],
+            "proof_obligations": compact_obs,
+        }
+        if isinstance(row.get("evidence_ids"), list):
+            crow["evidence_ids"] = [codec.ev_to_alias.get(str(x), str(x)) for x in row["evidence_ids"]]
+        if isinstance(row.get("procedure"), Mapping) and row["procedure"]:
+            proc = row["procedure"]
+            inner_proc = proc.get("procedure") if isinstance(proc.get("procedure"), Mapping) else {}
+            cproc: dict[str, Any] = {
+                pk: proc[pk]
+                for pk in (
+                    "invariant",
+                    "prerequisites",
+                    "criteria",
+                    "required_categories",
+                    "evidence_mode",
+                    "insufficient",
+                )
+                if pk in proc
+            }
+            if inner_proc.get("recognizer"):
+                cproc["recognizer"] = inner_proc["recognizer"]
+            if inner_proc.get("language"):
+                cproc["language"] = inner_proc["language"]
+            crow["procedure"] = cproc
+        if exp_aliases:
+            crow["expansion_identities"] = exp_aliases[:24]
+        compact_rows.append(crow)
+    return compact_rows
+
+
 def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, Any]:
     codec.kind = "owasp"
     ti = dict(prompt.get("task_input") or {})
+    has_evidence_table = isinstance(ti.get("evidence"), Mapping)
 
-    # 1. Register & compact shared evidence records -> E1..Ek
+    # 1. Register & compact shared evidence records -> E1..Ek, plus pre-register transcript evidence -> E_{k+1}..
+    raw_ev_by_id: dict[str, Mapping[str, Any]] = {}
+    ev_status_by_id: dict[str, Mapping[str, Any]] = {}
     raw_ev = ti.get("evidence")
     compact_ev: dict[str, Any] = {}
     if isinstance(raw_ev, Mapping):
@@ -320,8 +844,35 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             ref = rec.get("reference") if isinstance(rec.get("reference"), Mapping) else rec
             codec.alias_to_ev_ref[alias] = ref
             codec.alias_to_ev_ref[ev_id_s] = ref
+            raw_ev_by_id[ev_id_s] = rec
+            ev_status_by_id[ev_id_s] = _owasp_evidence_status(rec)
             compact_ev[alias] = _compact_owasp_evidence_entry(rec)
         ti["evidence"] = compact_ev
+
+    next_ev_idx = len(codec.ev_to_alias)
+    for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):
+        if not isinstance(turn_item, Mapping):
+            continue
+        for list_key in ("evidence", "reads"):
+            if list_key == "reads" and turn_item.get("action") != "gather_evidence":
+                continue
+            items = turn_item.get(list_key)
+            if not isinstance(items, list):
+                continue
+            for item_idx, resp in enumerate(items):
+                if isinstance(resp, Mapping) and isinstance(resp.get("reference"), Mapping):
+                    ev_id_s = str(resp.get("evidence_id") or f"gathered_{t_idx}_{list_key}_{item_idx}")
+                    if ev_id_s not in codec.ev_to_alias:
+                        next_ev_idx += 1
+                        alias = f"E{next_ev_idx}"
+                        codec.ev_to_alias[ev_id_s] = alias
+                        codec.alias_to_ev_id[alias] = ev_id_s
+                        codec.alias_to_ev_id[ev_id_s] = ev_id_s
+                        codec.alias_to_ev_ref[alias] = resp["reference"]
+                        codec.alias_to_ev_ref[ev_id_s] = resp["reference"]
+                    if ev_id_s not in raw_ev_by_id or ("excerpt" in resp and "excerpt" not in raw_ev_by_id[ev_id_s]):
+                        raw_ev_by_id[ev_id_s] = resp
+                        ev_status_by_id[ev_id_s] = _owasp_evidence_status(resp)
 
     # 2. Strip 211KB routing_context / graph_context / limitations / retrieval_manifest bloat!
     ti.pop("retrieval_manifest", None)
@@ -343,112 +894,36 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         ti["components"] = comp_out
 
     # 3. Compact packages / rows -> R1..Rn, obligations -> O1..Om, expansion_identities -> X1..Xp
-    exp_counter = 0
     if isinstance(ti.get("packages"), list):
-        compact_rows: list[dict[str, Any]] = []
-        for r_idx, row in enumerate(ti["packages"], start=1):
-            if not isinstance(row, Mapping) or "row_id" not in row:
-                continue
-            canon_rid = str(row["row_id"])
-            r_alias = f"R{r_idx}"
-            codec.row_to_alias[canon_rid] = r_alias
-            codec.alias_to_row[r_alias] = canon_rid
-            codec.alias_to_row[canon_rid] = canon_rid
+        ti["packages"] = _encode_owasp_packages(
+            ti["packages"],
+            codec=codec,
+            has_evidence_table=has_evidence_table,
+            raw_ev_by_id=raw_ev_by_id,
+            ev_status_by_id=ev_status_by_id,
+        )
 
-            compact_obs: list[dict[str, Any]] = []
-            supported_o_idx = 0
-            for ob in row.get("proof_obligations") or ():
-                if not isinstance(ob, Mapping):
-                    continue
-                if ob.get("supported") is False:
-                    continue
-                supported_o_idx += 1
-                o_alias = f"O{supported_o_idx}"
-                canon_oid = str(ob["obligation_id"])
-                canon_subj = str(ob.get("subject_id") or "")
-                codec.obl_to_alias[(canon_rid, canon_oid)] = o_alias
-                codec.alias_to_obl[(canon_rid, o_alias)] = (canon_oid, canon_subj)
-                codec.alias_to_obl[(canon_rid, canon_oid)] = (canon_oid, canon_subj)
-                ob_entry: dict[str, Any] = {"obligation_id": o_alias}
-                for keep_k in ("subject_name", "subject_kind", "path", "lines"):
-                    if ob.get(keep_k) is not None:
-                        ob_entry[keep_k] = ob[keep_k]
-                if "subject_name" not in ob_entry:
-                    # Extract short suffix from obligation_id if informative
-                    tail = canon_oid.split(":", 1)[1] if ":" in canon_oid else canon_subj[:24]
-                    ob_entry["subject"] = tail
-                if isinstance(ob.get("evidence_ids"), list):
-                    ob_entry["evidence_ids"] = [codec.ev_to_alias.get(str(x), str(x)) for x in ob["evidence_ids"]]
-                compact_obs.append(ob_entry)
-
-            exp_aliases: list[str] = []
-            for xid in row.get("expansion_identities") or ():
-                xs = str(xid)
-                if xs not in codec.exp_to_alias:
-                    exp_counter += 1
-                    xa = f"X{exp_counter}"
-                    codec.exp_to_alias[xs] = xa
-                    codec.alias_to_exp[xa] = xs
-                    codec.alias_to_exp[xs] = xs
-                exp_aliases.append(codec.exp_to_alias[xs])
-
-            crow: dict[str, Any] = {
-                "row_id": r_alias,
-                "component_id": (row.get("component") or {}).get("component_id") if isinstance(row.get("component"), Mapping) else row.get("component"),
-                "control": row.get("control"),
-                "proof_obligations": compact_obs,
-            }
-            if isinstance(row.get("evidence_ids"), list):
-                crow["evidence_ids"] = [codec.ev_to_alias.get(str(x), str(x)) for x in row["evidence_ids"]]
-            if isinstance(row.get("procedure"), Mapping) and row["procedure"]:
-                proc = row["procedure"]
-                crow["procedure"] = {
-                    pk: proc[pk] for pk in ("invariant", "criteria", "required_categories", "insufficient")
-                    if pk in proc
-                }
-            if exp_aliases:
-                crow["expansion_identities"] = exp_aliases[:24]
-            compact_rows.append(crow)
-        ti["packages"] = compact_rows
-
-    # 4. Compact transcript (gathered evidence & staged products) and register any gathered references!
+    # 4. Compact transcript (gathered evidence & staged products) using registered E-aliases!
     new_transcript: list[Any] = []
-    next_ev_idx = len(codec.ev_to_alias)
-    for turn_item in prompt.get("transcript") or ():
+    for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):
         if not isinstance(turn_item, Mapping):
             new_transcript.append(turn_item)
             continue
         tcopy = dict(turn_item)
         if isinstance(tcopy.get("evidence"), list):
             comp_ev_list = []
-            for resp in tcopy["evidence"]:
+            for item_idx, resp in enumerate(tcopy["evidence"]):
                 if isinstance(resp, Mapping) and isinstance(resp.get("reference"), Mapping):
-                    ev_id_s = str(resp.get("evidence_id") or f"gathered_{next_ev_idx + 1}")
-                    if ev_id_s not in codec.ev_to_alias:
-                        next_ev_idx += 1
-                        alias = f"E{next_ev_idx}"
-                        codec.ev_to_alias[ev_id_s] = alias
-                        codec.alias_to_ev_id[alias] = ev_id_s
-                        codec.alias_to_ev_id[ev_id_s] = ev_id_s
-                        codec.alias_to_ev_ref[alias] = resp["reference"]
-                        codec.alias_to_ev_ref[ev_id_s] = resp["reference"]
+                    ev_id_s = str(resp.get("evidence_id") or f"gathered_{t_idx}_evidence_{item_idx}")
                     comp_ev_list.append({"id": codec.ev_to_alias[ev_id_s], **_compact_owasp_evidence_entry(resp)})
                 else:
                     comp_ev_list.append(resp)
             tcopy["evidence"] = comp_ev_list
         if tcopy.get("action") == "gather_evidence" and isinstance(tcopy.get("reads"), list):
             comp_reads = []
-            for rd in tcopy["reads"]:
+            for item_idx, rd in enumerate(tcopy["reads"]):
                 if isinstance(rd, Mapping) and isinstance(rd.get("reference"), Mapping):
-                    ev_id_s = str(rd.get("evidence_id") or f"gathered_{next_ev_idx + 1}")
-                    if ev_id_s not in codec.ev_to_alias:
-                        next_ev_idx += 1
-                        alias = f"E{next_ev_idx}"
-                        codec.ev_to_alias[ev_id_s] = alias
-                        codec.alias_to_ev_id[alias] = ev_id_s
-                        codec.alias_to_ev_id[ev_id_s] = ev_id_s
-                        codec.alias_to_ev_ref[alias] = rd["reference"]
-                        codec.alias_to_ev_ref[ev_id_s] = rd["reference"]
+                    ev_id_s = str(rd.get("evidence_id") or f"gathered_{t_idx}_reads_{item_idx}")
                     comp_reads.append({"id": codec.ev_to_alias[ev_id_s], **_compact_owasp_evidence_entry(rd)})
                 else:
                     comp_reads.append(rd)
@@ -499,8 +974,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                 }
         if "citation" in contract:
             contract["citation"] = (
-                'Cite short evidence labels (for example ["E1", "E2"]) in supporting / contradictory; '
-                "do NOT copy excerpt text or hashes — Python reconstitutes full typed references automatically."
+                "Cite short evidence labels ONLY from each obligation's decisive_evidence_ids "
+                '(for example ["E1"]) in supporting (for "satisfied") or contradictory (for "not_satisfied"); '
+                'for "cannot_verify", keep supporting=[] and contradictory=[]. '
+                "Do NOT copy excerpt text or hashes ? Python reconstitutes full typed references automatically."
             )
         if isinstance(contract.get("final"), Mapping):
             contract["final"] = {
@@ -511,7 +988,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                     "obligations": [{
                         "obligation_id": "O1",
                         "outcome": "satisfied|not_satisfied|cannot_verify",
-                        "rationale": "concise 1-2 sentence finding grounded in cited E-labels",
+                        "rationale": "concise 1-2 sentence finding (<=300 chars) grounded in decisive_evidence_ids",
                         "supporting": ["E1"],
                         "contradictory": [],
                         "assumptions": [],
@@ -529,9 +1006,22 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             }
         ti["contract"] = contract
 
+    ti["wire_protocol_note"] = (
+        "1) Every row R1..Rn in final results MUST include an obligation entry for EVERY ID in "
+        "required_obligation_ids (O1..Om) exactly once. "
+        '2) If an obligation lists allowed_outcomes=["cannot_verify"] or has empty decisive_evidence_ids, '
+        'its outcome MUST be "cannot_verify" with supporting=[] and contradictory=[] '
+        '(do NOT claim "satisfied" or "not_satisfied" on incomplete, clipped, redacted, ambiguous, '
+        "or unresolved-external-policy evidence). "
+        '3) For "satisfied" or "not_satisfied", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
+        "(and include at least one ID from primary_evidence_ids when listed), keeping assumptions=[] and "
+        "evidence_requests=[]. "
+        "4) Keep each rationale concise (1-2 sentences, <= 300 chars) so multi-obligation rows finish "
+        "well below token limits."
+    )
+
     prompt["task_input"] = ti
     return prompt
-
 
 def _encode_lead_triage_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, Any]:
     codec.kind = "lead_triage"
