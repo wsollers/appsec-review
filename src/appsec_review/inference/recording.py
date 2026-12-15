@@ -402,9 +402,12 @@ def _schema_diagnostics(error: Mapping[str, Any]) -> dict[str, Any]:
     stop_reason = error.get("stop_reason")
     _text(stop_reason, 256, optional=True)
     usage = error.get("usage")
-    allowed_usage = (_USAGE_FIELDS, _USAGE_FIELDS | {"cache_write_tokens"})
-    if usage is not None and (type(usage) is not dict or set(usage) not in allowed_usage or any(
-            value is not None and token_count(value) is None for value in usage.values())):
+    optional_usage = {"cache_write_tokens", "peak_input_tokens", "peak_output_tokens"}
+    if usage is not None and (
+        type(usage) is not dict
+        or not (_USAGE_FIELDS <= set(usage) <= (_USAGE_FIELDS | optional_usage))
+        or any(value is not None and token_count(value) is None for value in usage.values())
+    ):
         raise ExecutionContractError("invalid recorded failure usage")
     truncated = error.get("raw_response_truncated", False)
     if type(truncated) is not bool:
@@ -414,10 +417,18 @@ def _schema_diagnostics(error: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _result(value: Any, *, legacy: bool = False) -> ModelResult:
+    from .usage import attach_peak_tokens
+
     required = {"proposal", "input_tokens", "output_tokens", "cache_tokens", "raw_response",
                 "served_model", "served_provider"}
     metadata = {"usage_source", "usage_unavailable_reason"}
-    optional = {"cache_write_tokens", "client_reused", "client_cold_start_ms"}
+    optional = {
+        "cache_write_tokens",
+        "client_reused",
+        "client_cold_start_ms",
+        "peak_input_tokens",
+        "peak_output_tokens",
+    }
     if type(value) is not dict or not required <= set(value) or set(value) - required - metadata - optional:
         raise ExecutionContractError("invalid model recording result fields")
     if not legacy and not metadata <= set(value):
@@ -428,7 +439,7 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
         for name in ("input_tokens", "output_tokens", "cache_tokens"):
             if value[name] is not None and token_count(value[name]) is None:
                 raise ExecutionContractError("invalid recorded usage")
-    for name in ("cache_write_tokens", "client_cold_start_ms"):
+    for name in ("cache_write_tokens", "client_cold_start_ms", "peak_input_tokens", "peak_output_tokens"):
         if value.get(name) is not None and token_count(value[name]) is None:
             raise ExecutionContractError("invalid recorded usage or connection duration")
     if value.get("client_reused") is not None and type(value["client_reused"]) is not bool:
@@ -439,7 +450,15 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
     _text(value.get("usage_unavailable_reason"), 256, optional=True)
     if value.get("usage_source", "provider") not in ("provider", "replay"):
         raise ExecutionContractError("invalid recorded usage source")
-    result = ModelResult(**value)
+    peak_output_tokens = value.get("peak_output_tokens")
+    model_fields = {k: v for k, v in value.items() if k != "peak_output_tokens"}
+    result = ModelResult(**model_fields)
+    if peak_output_tokens is not None:
+        result = attach_peak_tokens(
+            result,
+            peak_input_tokens=result.peak_input_tokens,
+            peak_output_tokens=peak_output_tokens,
+        )
     return Usage.from_result(result).normalize(result)
 
 
@@ -452,7 +471,11 @@ def _record(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
         document["error"] = _error_envelope(error)
     else:
         result = Usage.from_result(result).normalize(result)
-        document["result"] = asdict(result)
+        serialized = asdict(result)
+        peak_out = getattr(result, "peak_output_tokens", None)
+        if peak_out is not None:
+            serialized["peak_output_tokens"] = peak_out
+        document["result"] = serialized
         _result(document["result"])
     _publish(path, document)
 
@@ -509,8 +532,22 @@ def _replay(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
             raise _recorded_error(document["error"])
     result = _result(document["result"], legacy=legacy)
     from dataclasses import replace
-    return replace(result, usage_source="replay", usage_unavailable_reason="recorded_replay",
-                   client_reused=None, client_cold_start_ms=None)
+    from .usage import attach_peak_tokens
+
+    peak_out = getattr(result, "peak_output_tokens", None)
+    base = ModelResult(**{name: getattr(result, name) for name in ModelResult.__slots__})
+    replayed = replace(
+        base,
+        usage_source="replay",
+        usage_unavailable_reason="recorded_replay",
+        client_reused=None,
+        client_cold_start_ms=None,
+    )
+    return attach_peak_tokens(
+        replayed,
+        peak_input_tokens=replayed.peak_input_tokens,
+        peak_output_tokens=peak_out,
+    )
 
 
 def recorded(infer: Infer) -> Infer:

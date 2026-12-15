@@ -62,6 +62,12 @@ MAX_REQUESTS_PER_TURN = 32
 DEFAULT_MAX_WINDOW_LINES = 240
 MAX_REPAIR_ERRORS = 20
 MAX_IDENTICAL_DENIALS = 2        # the second identical denial in a cell ends it (review-protocol-v2.md section 5.5)
+_BYTES_PER_TOKEN_ESTIMATE = 4
+_SAFE_TRANSCRIPT_HEADROOM_RATIO = 0.60
+_HARD_TRANSCRIPT_HEADROOM_RATIO = 0.80
+_TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES = 256
+_TRANSCRIPT_STUB_RESERVE_BYTES = 256
+TRANSCRIPT_BUDGET_NOTE = "transcript_budget_reached: submit final answer using collected evidence"
 _LOGICAL_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 _SUMMARIZED_KINDS = frozenset({"sink_site", "range_fact", "guard_fact", "call_site", "entry_point", "dataflow_path",
                                "flow_summary"})
@@ -792,11 +798,79 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cap_reached_without_final")
             attempt.repair_errors = ("the cell's query or turn cap was reached; the next turn must be final",)
             return attempt
+        separators = (",", ":") if spec.provider == "copilot-sdk" else (", ", ": ")
+        prior_transcript_bytes = (
+            len(json.dumps(transcript, separators=separators, sort_keys=True, default=str).encode("utf-8"))
+            if transcript
+            else 2
+        )
+        worker_turn_entry = {"turn": turn_number, "from": "worker", "content": turn}
+        worker_turn_bytes = len(
+            json.dumps(worker_turn_entry, separators=separators, sort_keys=True, default=str).encode("utf-8")
+        )
+        soft_turn_budget, hard_turn_budget = _next_turn_transcript_budgets(
+            spec,
+            cell_id=cell_id,
+            task_input=task_input,
+            previous_catalog_sha256=previous_catalog_sha256,
+            effective_reasoning=effective_reasoning,
+            turn_number=turn_number,
+            max_turns=capability.max_turns,
+            turn_prompt_bytes=int(entry.get("prompt_bytes") or 0),
+            prior_transcript_bytes=prior_transcript_bytes,
+            reported_input_tokens=turn_usage.effective_input_tokens,
+        )
+        requests_batch = turn["requests"]
+        total_requests = len(requests_batch)
+        single_initial_request = total_requests == 1 and not transcript
+        responses: list[dict[str, Any]] = []
+        turn_used_bytes = worker_turn_bytes + _TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES
+        transcript_full = False
+        skipped_for_budget = 0
         with retrieval_caller(job_id="job_inference_security_review", cell_id=cell_id,
                               role=spec.role.value, turn=turn_number, caller_kind="review_cell"):
-            responses = [_retrieve(spec, cell_id, attempt, capability, core, turn_number, index, item, entry,
-                                   max_window_lines=max_window_lines)
-                         for index, item in enumerate(turn["requests"])]
+            for index, item in enumerate(requests_batch):
+                remaining_after = max(0, total_requests - index - 1)
+                stub_reserve = remaining_after * _TRANSCRIPT_STUB_RESERVE_BYTES
+                remaining_soft = soft_turn_budget - turn_used_bytes - stub_reserve
+                remaining_hard = hard_turn_budget - turn_used_bytes - stub_reserve
+                must_skip = transcript_full or (
+                    remaining_soft <= 0
+                    and not (index == 0 and not transcript and soft_turn_budget > turn_used_bytes)
+                )
+                if must_skip:
+                    transcript_full = True
+                    skipped_for_budget += 1
+                    response_item = _skip_for_transcript_budget(capability, attempt, index, item, entry)
+                else:
+                    max_resp_bytes = None if single_initial_request else max(512, remaining_hard)
+                    response_item = _retrieve(
+                        spec,
+                        cell_id,
+                        attempt,
+                        capability,
+                        core,
+                        turn_number,
+                        index,
+                        item,
+                        entry,
+                        max_window_lines=max_window_lines,
+                        max_response_bytes=max_resp_bytes,
+                    )
+                    if (
+                        max_resp_bytes is not None
+                        and (capability.max_result_bytes is None or max_resp_bytes < capability.max_result_bytes)
+                        and response_item.get("truncated") is True
+                    ):
+                        transcript_full = True
+                resp_bytes = (
+                    len(json.dumps(response_item, separators=separators, sort_keys=True, default=str).encode("utf-8"))
+                    + 2
+                )
+                turn_used_bytes += resp_bytes
+                if turn_used_bytes + stub_reserve >= soft_turn_budget:
+                    transcript_full = True
+                responses.append(response_item)
         if spec.role == Role.HYPOTHESIS_HUNTER:
             for call, response in zip(entry["retrievals"], responses, strict=True):
                 call["activity"]["return_sha256"] = sha256_hex(response)
@@ -804,7 +878,23 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.end(CellStatus.INVALID, GapClass.AUTHORITY_ERROR, attempt.repeated)
             attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
             return attempt
-        transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+        if skipped_for_budget > 0:
+            entry["transcript_budget_skipped"] = skipped_for_budget
+            attempt.feedback.append(
+                f"turn {turn_number}: skipped {skipped_for_budget} of {total_requests} "
+                f"requests ({TRANSCRIPT_BUDGET_NOTE})"
+            )
+            attempt.gaps.append(
+                _gap(
+                    cell_id,
+                    spec,
+                    attempt.number,
+                    f"turn-{turn_number}",
+                    GapClass.BUDGET_GAP,
+                    f"transcript_budget_reached: skipped {skipped_for_budget} of {total_requests} requests",
+                )
+            )
+        transcript.append(worker_turn_entry)
         added_bytes = len(
             json.dumps(
                 {"turn": turn, "responses": responses},
@@ -833,16 +923,23 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             turn_number + 1 == capability.max_turns
             or attempt.queries >= capability.max_queries
             or input_near_cap
+            or transcript_full
         )
         next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
         next_effective_min = 0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
-        transcript.append({
-            "turn": turn_number, "from": "application", "responses": responses,
+        app_turn: dict[str, Any] = {
+            "turn": turn_number,
+            "from": "application",
+            "responses": responses,
             "remaining_queries": rem_queries,
             "remaining_turns": capability.max_turns - turn_number,
             "min_requests_this_turn": next_effective_min,
             "max_requests_this_turn": next_effective_max,
-            "final_required": next_final_required})
+            "final_required": next_final_required,
+        }
+        if skipped_for_budget > 0:
+            app_turn["transcript_budget_note"] = TRANSCRIPT_BUDGET_NOTE
+        transcript.append(app_turn)
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 
@@ -871,9 +968,133 @@ def _read_excerpt(core: Any, parameters: Mapping[str, Any], *,
     return {**response, "results": capped} if changed else response
 
 
+def _effective_result_bytes(capability: CellCapability, max_response_bytes: int | None) -> int | None:
+    limits = [bound for bound in (capability.max_result_bytes, max_response_bytes) if bound is not None]
+    return min(limits) if limits else None
+
+
+def _next_turn_transcript_budgets(
+    spec: CellSpec,
+    *,
+    cell_id: str,
+    task_input: Mapping[str, Any],
+    previous_catalog_sha256: str | None,
+    effective_reasoning: str,
+    turn_number: int,
+    max_turns: int,
+    turn_prompt_bytes: int,
+    prior_transcript_bytes: int,
+    reported_input_tokens: int | None,
+) -> tuple[int, int]:
+    """Return ``(soft_turn_budget_bytes, hard_turn_budget_bytes)`` for new transcript additions."""
+    from appsec_review.inference.request import review_prompt_metrics
+
+    probe_turn = {
+        "turn": turn_number,
+        "from": "application",
+        "remaining_queries": 0,
+        "remaining_turns": max(0, max_turns - turn_number),
+        "min_requests_this_turn": 0,
+        "max_requests_this_turn": 0,
+        "final_required": True,
+    }
+    next_probe = ReviewModelRequest(
+        schema=TURN_SCHEMA,
+        role=Role(spec.role).value,
+        persona=spec.persona,
+        stack_profile=spec.stack_profile,
+        guidance_bundle_sha256=spec.guidance_bundle_sha256,
+        guidance_text=spec.guidance_text,
+        task_input={
+            **task_input,
+            "artifact_admission": {
+                **task_input["artifact_admission"],
+                "previous_catalog_sha256": previous_catalog_sha256,
+            },
+        },
+        transcript=(probe_turn,),
+        provider=spec.provider,
+        model=spec.model,
+        reasoning=effective_reasoning,
+        max_input_tokens=spec.max_input_tokens,
+        max_output_tokens=spec.max_output_tokens,
+        repair_errors=(),
+        cell_id=cell_id,
+    )
+    probe_metrics = review_prompt_metrics(next_probe)
+    base_prompt_bytes = max(0, int(probe_metrics["prompt_bytes"]) - int(probe_metrics["transcript_bytes"]))
+    max_prompt_bytes = int(spec.max_input_tokens) * _BYTES_PER_TOKEN_ESTIMATE
+    raw_headroom = max_prompt_bytes - base_prompt_bytes
+    synthetic_mock_tokens = raw_headroom < max_prompt_bytes // 4 and (
+        turn_prompt_bytes > max_prompt_bytes
+        or (
+            type(reported_input_tokens) is int
+            and 0 < reported_input_tokens <= spec.max_input_tokens
+            and turn_prompt_bytes > reported_input_tokens * 8
+        )
+    )
+    if raw_headroom > 0 and not synthetic_mock_tokens:
+        soft_total = int(raw_headroom * _SAFE_TRANSCRIPT_HEADROOM_RATIO)
+        hard_total = int(raw_headroom * _HARD_TRANSCRIPT_HEADROOM_RATIO)
+        soft_turn = soft_total - prior_transcript_bytes
+        hard_turn = hard_total - prior_transcript_bytes
+        if type(reported_input_tokens) is int and 0 < reported_input_tokens <= spec.max_input_tokens:
+            rem_tokens = max(0, int(spec.max_input_tokens) - reported_input_tokens)
+            rem_bytes = rem_tokens * _BYTES_PER_TOKEN_ESTIMATE
+            soft_turn = min(soft_turn, int(rem_bytes * _SAFE_TRANSCRIPT_HEADROOM_RATIO))
+            hard_turn = min(hard_turn, int(rem_bytes * _HARD_TRANSCRIPT_HEADROOM_RATIO))
+        return soft_turn, hard_turn
+
+    rem_tokens = (
+        max(0, int(spec.max_input_tokens) - reported_input_tokens)
+        if type(reported_input_tokens) is int and 0 <= reported_input_tokens <= spec.max_input_tokens
+        else max(0, int(spec.max_input_tokens))
+    )
+    rem_bytes = rem_tokens * _BYTES_PER_TOKEN_ESTIMATE
+    return int(rem_bytes * _SAFE_TRANSCRIPT_HEADROOM_RATIO), int(rem_bytes * _HARD_TRANSCRIPT_HEADROOM_RATIO)
+
+
+def _skip_for_transcript_budget(
+    capability: CellCapability,
+    attempt: _Attempt,
+    index: int,
+    request: Any,
+    entry: dict[str, Any],
+) -> dict[str, Any]:
+    norm = normalize_request(request)
+    tool = norm.get("tool") if isinstance(norm, Mapping) else None
+    tool = tool if isinstance(tool, str) and tool in TOOL_SCHEMAS else "<unknown>"
+    call: dict[str, Any] = {
+        "index": index,
+        "tool": tool,
+        "filter_sha256": sha256_hex(_plain(norm)),
+        "status": "skipped",
+        "reason": TRANSCRIPT_BUDGET_NOTE,
+        "result_count": 0,
+        "truncated": True,
+        "bytes": 0,
+    }
+    if capability.role == Role.HYPOTHESIS_HUNTER:
+        activity = hunter_activity.safe_parameters(request, capability, attempt.labels, attempt.seen)
+        activity["adapted"] = False
+        call["activity"] = activity
+    entry["retrievals"].append(call)
+    return {
+        "index": index,
+        "status": "skipped",
+        "tool": tool,
+        "code": "transcript_budget_reached",
+        "reason": TRANSCRIPT_BUDGET_NOTE,
+        "results": [],
+        "truncated": True,
+        "counted_as_query": False,
+    }
+
+
 def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellCapability, core: Any,
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
-              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> dict[str, Any]:
+              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
+              max_response_bytes: int | None = None) -> dict[str, Any]:
     """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself."""
     view = spec.view
     original = request
@@ -947,28 +1168,40 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                 "counted_as_query": decision.code != "query_cap_exceeded"}
     attempt.queries += 1
     try:
+        result_byte_limit = _effective_result_bytes(capability, max_response_bytes)
         if decision.tool == EXPAND_TOOL:
             scope = (core.application_query(EXPAND_TOOL, decision.parameters, query_sha256=decision.filter_sha256)
                      if hasattr(core, "application_query") else nullcontext())
             with scope as complete:
                 response, skipped = _expand(spec, attempt, capability, core, decision)
-                result = _query_result(decision, response, capability, attempt, view, call, index, notes, skipped)
+                result = _query_result(
+                    decision,
+                    response,
+                    capability,
+                    attempt,
+                    view,
+                    call,
+                    index,
+                    notes,
+                    skipped,
+                    max_response_bytes=max_response_bytes,
+                )
                 if complete is not None:
                     complete(result)
                 return result
         elif decision.tool == "query_cfg_function":
             # Only the application supplies the fit predicate. Charge the same JSON the
             # worker sees, including escaped Unicode, the citation label and wrapper.
-            preview_labels = deepcopy(attempt.labels) if capability.max_result_bytes is not None else None
+            preview_labels = deepcopy(attempt.labels) if result_byte_limit is not None else None
 
             def fits(page: dict) -> bool:
-                if capability.max_result_bytes is None:
+                if result_byte_limit is None:
                     return True
                 preview, _ = _bound(tool, page, capability, attempt.seen,
                                     locator_paths=view.locator_paths if view is not None else None, trim=False)
                 _label_rows(preview["results"], preview_labels)
                 return len(json.dumps({"index": index, "status": "ok", **preview}, sort_keys=True,
-                                      default=str).encode()) <= capability.max_result_bytes
+                                      default=str).encode()) <= result_byte_limit
 
             response = core.query_cfg_function(**decision.parameters, _cell_line=decision.line, _cell_fits=fits)
             if not fits(response):  # Even a terminal gap/timeout must fit its envelope.
@@ -1005,12 +1238,23 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             safety.fail(f"retrieval failed: {type(exc).__name__}", action=f"review.{decision.tool}")
         return {"index": index, "status": "tool_error", "tool": decision.tool,
                 "error_class": type(exc).__name__}
-    return _query_result(decision, response, capability, attempt, view, call, index, notes, ())
+    return _query_result(
+        decision,
+        response,
+        capability,
+        attempt,
+        view,
+        call,
+        index,
+        notes,
+        (),
+        max_response_bytes=max_response_bytes,
+    )
 
 
 def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCapability, attempt: _Attempt,
-                  view: Any, call: dict[str, Any], index: int, notes: Sequence[str], skipped: Sequence[Any]
-                  ) -> dict[str, Any]:
+                  view: Any, call: dict[str, Any], index: int, notes: Sequence[str], skipped: Sequence[Any], *,
+                  max_response_bytes: int | None = None) -> dict[str, Any]:
     raw_count = len(response["results"]) if isinstance(response.get("results"), (list, tuple)) else None
     if decision.line is not None:
         response = {**response, "results": [row for row in response.get("results", ())
@@ -1023,6 +1267,7 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         attempt.seen,
         granted,
         locator_paths=view.locator_paths if view is not None else None,
+        max_response_bytes=max_response_bytes,
     )
     seen = {identity for identity in _identities(bounded["results"])
             if capability.entity_in_scope(identity) or identity in attempt.seen or identity in granted}
@@ -1161,8 +1406,8 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
 
 def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
            seen: set[str] | frozenset[str] = frozenset(), granted: set[str] | None = None,
-           *, locator_paths: set[str] | frozenset[str] | None = None, trim: bool = True
-           ) -> tuple[dict[str, Any], int]:
+           *, locator_paths: set[str] | frozenset[str] | None = None, trim: bool = True,
+           max_response_bytes: int | None = None) -> tuple[dict[str, Any], int]:
     """Withhold out-of-scope rows and trim to the cell byte cap; identities are retained.
 
     A graph row of a granted CodeQL scope (``CellCapability.graph_row_in_scope``) is in scope, and its
@@ -1211,7 +1456,8 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
     def size(value: Any) -> int:
         return len(json.dumps(value, sort_keys=True, default=str).encode())
 
-    while trim and capability.max_result_bytes is not None and size(bounded) > capability.max_result_bytes:
+    limit_bytes = _effective_result_bytes(capability, max_response_bytes)
+    while trim and limit_bytes is not None and size(bounded) > limit_bytes:
         if bounded["coverage_gaps"]:
             bounded["coverage_gaps"].pop()
             bounded["gaps_truncated"] = True
@@ -1223,7 +1469,7 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         # The upstream cursor resumes *after* its whole page, not after this prefix.
         bounded["next_cursor"] = None
         if not kept:
-            bounded["oversized_item"] = {"item_bytes": size(omitted), "limit_bytes": capability.max_result_bytes,
+            bounded["oversized_item"] = {"item_bytes": size(omitted), "limit_bytes": limit_bytes,
                                          "hint": "Narrow the query to a smaller item or source span."}
         else:
             bounded["narrowing_hint"] = "Retry with a smaller page limit; the upstream cursor would skip rows."
