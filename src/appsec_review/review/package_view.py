@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
+import inspect
 import json
 from pathlib import PurePosixPath
 import re
@@ -62,6 +63,15 @@ TRIM_ORDER = ("other", "tags", "model", "memory", "corroboration", "callees", "c
               "ranges")
 UNIT_CONTEXT_FILE = "unit_context.jsonl"
 _FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE)
+PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
+PEELF_DISSECTION_ROLE = "peelf_dissection"
+_BINARY_FUNCTION_PREFIX = "asr:binary_function:"
+MAX_PEELF_DISSECTION_ROWS = 8
+MAX_PEELF_SUMMARY_CHARS = 180
+_NATIVE_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tcc",
+    ".s", ".asm", ".m", ".mm", ".rs", ".go",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,6 +498,184 @@ class _Builder:
     def tags(self, refs: Sequence[str]) -> list[dict[str, Any]]:
         return [{"ref": ref, "tag": self.name(ref)} for ref in refs]
 
+    def peelf_dissection_rows(self) -> list[dict[str, Any]]:
+        raw_indexes = getattr(self.core, "indexes", None)
+        if self.core is None or not hasattr(self.core, "find"):
+            return []
+        if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) or "build_security" not in raw_indexes:
+            return []
+        native_paths = [p for p in sorted(self.locator_paths) if _is_native_source_path(p)][:MAX_PEELF_DISSECTION_ROWS]
+        if not native_paths:
+            fallback: set[str] = set()
+            fn = self.neighborhood.get("function")
+            if isinstance(fn, Mapping) and isinstance(fn.get("path"), str) and _is_native_source_path(fn["path"]):
+                fallback.add(fn["path"])
+            op = (self.package.get("scope") or {}).get("operation")
+            if isinstance(op, Mapping) and isinstance(op.get("path"), str) and _is_native_source_path(op["path"]):
+                fallback.add(op["path"])
+            campaign = self.package.get("campaign_area")
+            if isinstance(campaign, Mapping):
+                for item in campaign.get("functions") or ():
+                    if isinstance(item, Mapping) and isinstance(item.get("path"), str) and _is_native_source_path(item["path"]):
+                        fallback.add(item["path"])
+            native_paths = sorted(fallback)[:MAX_PEELF_DISSECTION_ROWS]
+        if not native_paths:
+            return []
+        max_res = getattr(getattr(self.core, "limits", None), "max_results", None)
+        eff_limit = min(MAX_PEELF_DISSECTION_ROWS, max_res) if isinstance(max_res, int) and max_res > 0 else MAX_PEELF_DISSECTION_ROWS
+        use_indexes = _core_supports_indexes(self.core)
+        focus_fn = str((self.neighborhood.get("function") or {}).get("name") or "").strip()
+        focus_bare = focus_fn.rsplit("::", 1)[-1] if focus_fn else ""
+        candidates: list[tuple[tuple[int, str, int, str, str], dict[str, Any]]] = []
+        seen_refs: set[str] = set()
+        for path in native_paths:
+            try:
+                if use_indexes:
+                    resp = self.core.find(kind="binary_function", path=path, indexes=("build_security",), limit=eff_limit)
+                else:
+                    resp = self.core.find(kind="binary_function", path=path, limit=eff_limit)
+            except TypeError:
+                try:
+                    resp = self.core.find(kind="binary_function", path=path, limit=eff_limit)
+                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    resp = {}
+            except (ValueError, LookupError, PermissionError, OSError):
+                resp = {}
+            results = resp.get("results") if isinstance(resp, Mapping) else ()
+            for item in results or ():
+                if not isinstance(item, Mapping):
+                    continue
+                ref = item.get("identity")
+                if not isinstance(ref, str) or not ref.startswith(_BINARY_FUNCTION_PREFIX) or ref in seen_refs:
+                    continue
+                if item.get("kind") not in (None, "binary_function"):
+                    continue
+                payload = item.get("payload")
+                if not isinstance(payload, Mapping) or payload.get("producer") != PEELF_DISSECTION_PRODUCER:
+                    continue
+                seen_refs.add(ref)
+                loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+                loc_path = str(loc.get("path") or payload.get("source_file") or path).strip()
+                raw_line = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
+                loc_line = int(raw_line) if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else 0
+                raw_fn = str(payload.get("demangled_name") or payload.get("function") or item.get("name") or "unknown").strip()
+                raw_bare = raw_fn.rsplit("::", 1)[-1]
+                is_focus = 0 if focus_fn and (raw_fn == focus_fn or raw_bare == focus_bare) else 1
+                summary = _format_peelf_summary(item, payload)
+                row: dict[str, Any] = {
+                    "ref": ref,
+                    "role": PEELF_DISSECTION_ROLE,
+                    "kind": "binary_function",
+                    "summary": summary,
+                }
+                if loc_path:
+                    row["path"] = loc_path
+                if loc_line > 0:
+                    row["line"] = loc_line
+                sort_key = (is_focus, loc_path, loc_line, raw_fn, ref)
+                candidates.append((sort_key, row))
+        candidates.sort(key=lambda pair: pair[0])
+        return [row for _, row in candidates[:MAX_PEELF_DISSECTION_ROWS]]
+
+
+def _is_native_source_path(path: str | None) -> bool:
+    return bool(path) and PurePosixPath(str(path)).suffix.lower() in _NATIVE_SOURCE_SUFFIXES
+
+
+def _core_supports_indexes(core: Any) -> bool:
+    find_fn = getattr(core, "find", None)
+    if find_fn is None:
+        return False
+    try:
+        params = inspect.signature(find_fn).parameters
+    except (TypeError, ValueError):
+        return True
+    return "indexes" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _peelf_guard_text(guard: Any) -> str:
+    if isinstance(guard, str):
+        text = " ".join(guard.split())
+    elif isinstance(guard, Mapping):
+        raw = (
+            guard.get("summary")
+            or guard.get("display")
+            or guard.get("instruction")
+            or guard.get("asm")
+            or guard.get("condition")
+            or guard.get("text")
+        )
+        if isinstance(raw, str) and raw.strip():
+            text = " ".join(raw.split())
+        elif isinstance(guard.get("mnemonic"), str) and guard["mnemonic"].strip():
+            ops = guard.get("operands")
+            op_str = (
+                ", ".join(str(x).strip() for x in ops if str(x).strip())
+                if isinstance(ops, Sequence) and not isinstance(ops, (str, bytes, bytearray))
+                else str(ops or "").strip()
+            )
+            text = f"{guard['mnemonic'].strip()} {op_str}".strip()
+        else:
+            parts = [
+                f"{k}={v}"
+                for k in ("va", "operator", "op", "bound")
+                if (v := guard.get(k)) is not None and isinstance(v, (str, int, float, bool))
+            ]
+            text = " ".join(parts)
+    else:
+        text = ""
+    if not text:
+        return ""
+    return " ".join(redact_source_line(text).replace(_TOOL_OBS_PREFIX, "").split())[:96]
+
+
+def _format_peelf_summary(item: Mapping[str, Any], payload: Mapping[str, Any]) -> str:
+    raw_fn = str(payload.get("demangled_name") or payload.get("function") or item.get("name") or "unknown").strip()
+    fn_name = redact_source_line(raw_fn, assignments=False).replace(_TOOL_OBS_PREFIX, "").strip() or "unknown"
+    frame_bytes = payload.get("stack_frame_bytes")
+    frame_token = (
+        f"frame={frame_bytes}B"
+        if isinstance(frame_bytes, int) and not isinstance(frame_bytes, bool)
+        else "frame=unknown"
+    )
+    canary = payload.get("has_stack_canary")
+    canary_token = f"canary={canary}" if isinstance(canary, bool) else "canary=unknown"
+    buf_tokens: list[str] = []
+    raw_buffers = payload.get("local_buffers")
+    if isinstance(raw_buffers, Sequence) and not isinstance(raw_buffers, (str, bytes, bytearray)):
+        for buf in raw_buffers[:4]:
+            if isinstance(buf, Mapping):
+                bname = redact_source_line(str(buf.get("name") or "local").strip(), assignments=False)
+                btype = redact_source_line(str(buf.get("type") or "").strip(), assignments=False)
+                bsize = buf.get("size_bytes")
+                if btype and ("[" in btype or not isinstance(bsize, int) or isinstance(bsize, bool)):
+                    buf_tokens.append(f"{bname}:{btype}")
+                elif btype and isinstance(bsize, int) and not isinstance(bsize, bool):
+                    buf_tokens.append(f"{bname}:{btype}[{bsize}B]")
+                elif isinstance(bsize, int) and not isinstance(bsize, bool):
+                    buf_tokens.append(f"{bname}:{bsize}B")
+                elif bname:
+                    buf_tokens.append(bname)
+            elif isinstance(buf, str) and buf.strip():
+                buf_tokens.append(redact_source_line(buf.strip(), assignments=False))
+    buffers_token = f"buffers={','.join(buf_tokens)}" if buf_tokens else "buffers=none"
+    raw_guards = payload.get("dominating_guards")
+    guard_tokens: list[str] = []
+    total_guards = 0
+    if isinstance(raw_guards, Sequence) and not isinstance(raw_guards, (str, bytes, bytearray)):
+        total_guards = len(raw_guards)
+        for guard in raw_guards[:2]:
+            rendered = _peelf_guard_text(guard)
+            if rendered:
+                guard_tokens.append(rendered)
+    if total_guards > 0 and guard_tokens:
+        guards_token = f"guards={total_guards} ({'; '.join(guard_tokens)})"
+    else:
+        guards_token = f"guards={total_guards}"
+    assembled = f"{fn_name} {frame_token} {canary_token} {buffers_token} {guards_token}"
+    cleaned = " ".join(redact_source_line(assembled, assignments=False).replace(_TOOL_OBS_PREFIX, "").split())
+    return cleaned[:MAX_PEELF_SUMMARY_CHARS]
+
 
 def _gap_text(gap: Mapping[str, Any]) -> str:
     return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"[:300]
@@ -713,6 +901,17 @@ def build_view(
                 },
             }
 
+    existing_memory_refs = {item["ref"] for item in memory}
+    peelf_rows = [
+        row
+        for row in builder.peelf_dissection_rows()
+        if row["ref"] not in neighborhood_refs
+        and row["ref"] not in lead_refs
+        and row["ref"] not in existing_memory_refs
+    ]
+    memory.extend(peelf_rows)
+    dissection_refs = {row["ref"] for row in peelf_rows}
+
     rows: dict[str, list[dict[str, Any]]] = {
         "sinks": [dict(item) for item in nb.get("sinks", ())], "ranges": [dict(item) for item in nb.get("ranges", ())],
         "guards": [dict(item) for item in nb.get("guards", ())], "callers": [dict(item) for item in nb.get("callers", ())],
@@ -905,7 +1104,11 @@ def build_view(
     return PackageView(
         document=document, labels=labels, files=files, locator_paths=frozenset(builder.locator_paths),
         lead_refs=tuple(lead["ref"] for lead in leads), texts=dict(texts),
-        packaged_refs=frozenset({*(package.get("retrieval") or {}).get("entity_ids", ()), *lead_refs}))
+        packaged_refs=frozenset({
+            *(package.get("retrieval") or {}).get("entity_ids", ()),
+            *lead_refs,
+            *dissection_refs,
+        }))
 
 
 def build_package_view(
@@ -974,6 +1177,8 @@ def audit_scanner_blind_leakage(
 
 __all__ = [
     "GAP_VIEW_RULE",
+    "PEELF_DISSECTION_PRODUCER",
+    "PEELF_DISSECTION_ROLE",
     "PROTOCOL",
     "PackageView",
     "UNIT_CONTEXT_FILE",

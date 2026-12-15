@@ -8,21 +8,27 @@ the numeric trigger constraints. None of those come from the model's answer.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 from typing import Any
 
+from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.storage import canonical_json
 
 from .buildctx import BuildUnit, Headers, declarations, tu_declarations
 from .candidates import PocCandidate
-from .inputs import find_identity
+from .inputs import core_find, find_identity
 from .policy import Expectation, Requirement, numeric_requirement
 from .settings import PocGenerationSettings
 
 BRIEF_SCHEMA = "appsec-review/poc-writer-brief/1"
 ANSWER_SCHEMA = "appsec-review/poc-writer-answer/1"
+PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
+_MAX_COMPILED_FUNCTIONS = 8
+_MAX_COMPILED_BUFFERS = 8
+_MAX_COMPILED_GUARDS = 6
+_MAX_COMPILED_SUMMARY_CHARS = 180
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_~][A-Za-z0-9_]*)*")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ASR_ID_RE = re.compile(r"\basr:[A-Za-z0-9_]+:[0-9a-fA-F]+\b")
@@ -186,6 +192,223 @@ def _function_names(summary: str) -> list[str]:
     cleaned = _CALL_ANNOT_RE.sub(" ", _ASR_ID_RE.sub(" ", summary))
     return [name for name in _NAME.findall(cleaned) if not re.fullmatch(r"L\d+|line", name)]
 
+def _guard_instruction_text(guard: Any) -> str:
+    if isinstance(guard, str):
+        raw = " ".join(guard.split())
+    elif isinstance(guard, Mapping):
+        cand = (
+            guard.get("summary")
+            or guard.get("display")
+            or guard.get("instruction")
+            or guard.get("asm")
+            or guard.get("condition")
+            or guard.get("text")
+        )
+        if isinstance(cand, str) and cand.strip():
+            raw = " ".join(cand.split())
+        elif isinstance(guard.get("mnemonic"), str) and guard["mnemonic"].strip():
+            ops = guard.get("operands")
+            op_str = (
+                ", ".join(str(x).strip() for x in ops if str(x).strip())
+                if isinstance(ops, Sequence) and not isinstance(ops, (str, bytes, bytearray))
+                else str(ops or "").strip()
+            )
+            raw = f"{guard['mnemonic'].strip()} {op_str}".strip()
+        else:
+            parts = [
+                f"{k}={v}"
+                for k in ("va", "operator", "op", "bound")
+                if (v := guard.get(k)) is not None and isinstance(v, (str, int, float, bool))
+            ]
+            raw = " ".join(parts)
+    else:
+        raw = ""
+    if not raw:
+        return ""
+    return " ".join(redact_source_line(raw).split())[:160]
+
+
+def _format_compiled_function(item: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
+    raw_fn = str(payload.get("demangled_name") or payload.get("function") or item.get("name") or "unknown").strip()
+    fn_name = redact_source_line(raw_fn, assignments=False).strip() or "unknown"
+    frame_raw = payload.get("stack_frame_bytes")
+    frame_bytes = int(frame_raw) if isinstance(frame_raw, int) and not isinstance(frame_raw, bool) else None
+    canary_raw = payload.get("has_stack_canary")
+    has_canary = canary_raw if isinstance(canary_raw, bool) else None
+    ibt_raw = payload.get("has_ibt_endbr")
+
+    buffers: list[dict[str, Any]] = []
+    buf_tokens: list[str] = []
+    raw_buffers = payload.get("local_buffers")
+    if isinstance(raw_buffers, Sequence) and not isinstance(raw_buffers, (str, bytes, bytearray)):
+        for buf in raw_buffers[:_MAX_COMPILED_BUFFERS]:
+            if isinstance(buf, Mapping):
+                bname = redact_source_line(str(buf.get("name") or "local").strip(), assignments=False)
+                btype = redact_source_line(str(buf.get("type") or "").strip(), assignments=False)
+                bsize_raw = buf.get("size_bytes")
+                bsize = int(bsize_raw) if isinstance(bsize_raw, int) and not isinstance(bsize_raw, bool) else None
+                foff_raw = buf.get("frame_offset")
+                foff = int(foff_raw) if isinstance(foff_raw, int) and not isinstance(foff_raw, bool) else None
+                entry: dict[str, Any] = {"name": bname}
+                if btype:
+                    entry["type"] = btype
+                if bsize is not None:
+                    entry["size_bytes"] = bsize
+                if foff is not None:
+                    entry["frame_offset"] = foff
+                buffers.append(entry)
+                if len(buf_tokens) < 4:
+                    if btype and ("[" in btype or bsize is None):
+                        buf_tokens.append(f"{bname}:{btype}")
+                    elif btype and bsize is not None:
+                        buf_tokens.append(f"{bname}:{btype}[{bsize}B]")
+                    elif bsize is not None:
+                        buf_tokens.append(f"{bname}:{bsize}B")
+                    else:
+                        buf_tokens.append(bname)
+            elif isinstance(buf, str) and buf.strip():
+                btext = redact_source_line(buf.strip(), assignments=False)
+                buffers.append({"name": btext})
+                if len(buf_tokens) < 4:
+                    buf_tokens.append(btext)
+
+    guards: list[str] = []
+    raw_guards = payload.get("dominating_guards")
+    total_guards = 0
+    if isinstance(raw_guards, Sequence) and not isinstance(raw_guards, (str, bytes, bytearray)):
+        total_guards = len(raw_guards)
+        for guard in raw_guards[:_MAX_COMPILED_GUARDS]:
+            gtext = _guard_instruction_text(guard)
+            if gtext:
+                guards.append(gtext)
+
+    frame_tok = f"frame={frame_bytes}B" if frame_bytes is not None else "frame=unknown"
+    canary_tok = f"canary={has_canary}" if has_canary is not None else "canary=unknown"
+    buf_tok = f"buffers={','.join(buf_tokens)}" if buf_tokens else "buffers=none"
+    guard_tok = f"guards={total_guards} ({'; '.join(guards[:2])})" if total_guards > 0 and guards else f"guards={total_guards}"
+    summary = " ".join(
+        redact_source_line(f"{fn_name} {frame_tok} {canary_tok} {buf_tok} {guard_tok}", assignments=False).split()
+    )[:_MAX_COMPILED_SUMMARY_CHARS]
+
+    loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+    loc_path = str(loc.get("path") or payload.get("source_file") or "").strip()
+    line_raw = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
+    loc_line = int(line_raw) if isinstance(line_raw, int) and not isinstance(line_raw, bool) and line_raw > 0 else 0
+
+    record: dict[str, Any] = {}
+    ident = item.get("identity")
+    if isinstance(ident, str) and ident:
+        record["ref"] = ident
+    record["function"] = fn_name
+    if loc_path:
+        record["path"] = loc_path
+    if loc_line > 0:
+        record["line"] = loc_line
+    record["stack_frame_bytes"] = frame_bytes
+    record["has_stack_canary"] = has_canary
+    if isinstance(ibt_raw, bool):
+        record["has_ibt_endbr"] = ibt_raw
+    record["local_buffers"] = buffers
+    record["dominating_guards"] = guards
+    record["summary"] = summary
+    return record
+
+
+def _compiled_binary_facts(
+    core: Any,
+    *,
+    sink: Mapping[str, Any] | None,
+    path_calls: Iterable[str],
+) -> list[dict[str, Any]]:
+    raw_indexes = getattr(core, "indexes", None)
+    if core is None or not hasattr(core, "find"):
+        return []
+    if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) or "build_security" not in raw_indexes:
+        return []
+
+    matched: list[Mapping[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    def _accept(rows: Iterable[Any]) -> None:
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            ident = str(row.get("identity") or "")
+            if ident.startswith("asr:tool_observation:"):
+                continue
+            if row.get("kind") not in (None, "binary_function"):
+                continue
+            payload = row.get("payload")
+            if not isinstance(payload, Mapping):
+                continue
+            if not (
+                payload.get("producer") == PEELF_DISSECTION_PRODUCER
+                or any(k in payload for k in ("stack_frame_bytes", "local_buffers", "has_stack_canary"))
+            ):
+                continue
+            dedup = ident or f"{payload.get('function')}:{payload.get('va')}:{row.get('name')}"
+            if dedup in seen_keys:
+                continue
+            seen_keys.add(dedup)
+            matched.append(row)
+
+    sink_path = str((sink or {}).get("path") or "").strip()
+    if sink_path:
+        try:
+            resp = core_find(core, kind="binary_function", path=sink_path, indexes=("build_security",), limit=8)
+        except (ValueError, LookupError, PermissionError, TypeError, OSError):
+            resp = {}
+        _accept(resp.get("results") or ())
+
+    sink_name = str((sink or {}).get("name") or "").strip()
+    sink_bare = sink_name.rsplit("::", 1)[-1] if sink_name else ""
+    if not matched:
+        candidate_names: list[str] = []
+        for raw_name in (sink_name, sink_bare, *sorted(path_calls)):
+            if not raw_name:
+                continue
+            if raw_name not in candidate_names:
+                candidate_names.append(raw_name)
+            bare = raw_name.rsplit("::", 1)[-1]
+            if bare and bare not in candidate_names:
+                candidate_names.append(bare)
+        for target_name in candidate_names[:6]:
+            try:
+                resp = core_find(core, kind="binary_function", name=target_name, indexes=("build_security",), limit=4)
+            except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                resp = {}
+            _accept(resp.get("results") or ())
+            if len(matched) >= _MAX_COMPILED_FUNCTIONS:
+                break
+
+    if not matched:
+        return []
+
+    call_set = set(path_calls) | {c.rsplit("::", 1)[-1] for c in path_calls}
+    ranked: list[tuple[tuple[int, str, int, str, str], dict[str, Any]]] = []
+    for item in matched:
+        payload = item["payload"]
+        formatted = _format_compiled_function(item, payload)
+        fn = formatted["function"]
+        fn_bare = fn.rsplit("::", 1)[-1]
+        if sink_name and (fn == sink_name or fn_bare == sink_bare):
+            prio = 0
+        elif fn in call_set or fn_bare in call_set:
+            prio = 1
+        else:
+            prio = 2
+        sort_key = (
+            prio,
+            str(formatted.get("path") or ""),
+            int(formatted.get("line") or 0),
+            fn,
+            str(formatted.get("ref") or ""),
+        )
+        ranked.append((sort_key, formatted))
+    ranked.sort(key=lambda pair: pair[0])
+    return [rec for _, rec in ranked[:_MAX_COMPILED_FUNCTIONS]]
+
+
 
 def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package: Mapping[str, Any],
                 view: Any, sink: Mapping[str, Any] | None, unit: BuildUnit | None, headers: Headers | None,
@@ -284,6 +507,21 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
     if answer_example is not None:
         document["answer_shape"] = dict(answer_example)
     check_brief_size(document, settings.brief.max_brief_bytes)
+    compiled_facts = _compiled_binary_facts(core, sink=sink, path_calls=path_calls)
+    if compiled_facts:
+        for count in range(len(compiled_facts), 0, -1):
+            candidate_doc = {**document, "compiled_functions": compiled_facts[:count]}
+            if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
+                document = candidate_doc
+                break
+        else:
+            first = compiled_facts[0]
+            compact_entry: dict[str, Any] = {"function": first["function"], "summary": first["summary"]}
+            if first.get("ref"):
+                compact_entry["ref"] = first["ref"]
+            candidate_doc = {**document, "compiled_functions": [compact_entry]}
+            if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
+                document = candidate_doc
     return Brief(document, {"triggers": [dict(row) for row in basis.trigger], "path_calls": sorted(path_calls)},
                  sink_names, tuple(gaps), synthesized_header=synth_hdr)
 
@@ -371,4 +609,4 @@ def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any
                  sink_names, tuple(gaps))
 
 
-__all__ = ["ANSWER_SCHEMA", "BRIEF_SCHEMA", "Brief", "build_brief", "build_non_native_brief", "limits", "rows_by_label"]
+__all__ = ["ANSWER_SCHEMA", "BRIEF_SCHEMA", "Brief", "PEELF_DISSECTION_PRODUCER", "build_brief", "build_non_native_brief", "limits", "rows_by_label"]
