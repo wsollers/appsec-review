@@ -275,7 +275,7 @@ class RoleSettings:
     require_distinct_from_roles: tuple[Role, ...] = ()
 
 
-JUDGE_WHEN = ("all", "disagreement")
+JUDGE_WHEN = ("all", "disagreement", "conflict")
 POC_RATINGS = ("low", "medium", "high", "critical")
 
 
@@ -294,6 +294,10 @@ class JudgeSettings(RoleSettings):
     max_why_chars: int = 600
     max_cited_rows_per_side: int = 12
     max_cited_row_chars: int = 400
+    r3_tiebreak_enabled: bool = False
+
+
+AdjudicationJudgeSettings = JudgeSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,6 +545,11 @@ class InferenceSecurityReviewSettings:
         configured = self.roles.get(Role.ADJUDICATION_JUDGE)
         return configured if isinstance(configured, JudgeSettings) and configured.enabled else None
 
+    @property
+    def r3_tiebreak_enabled(self) -> bool:
+        """Whether R3 verifier+judge conflict resolution is enabled on an active adjudication judge."""
+        return bool(self.judge and self.judge.r3_tiebreak_enabled)
+
     def verifier_distinctness(self) -> dict[str, Any]:
         """How the configured verifier profile relates to the red roles' profiles.
 
@@ -607,6 +616,9 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         del document["lanes"]["hunt_scanner_blind"]
     if not settings.lanes.hunt_unit_keys:
         del document["lanes"]["hunt_unit_keys"]
+    judge = settings.roles.get(Role.ADJUDICATION_JUDGE)
+    if isinstance(judge, JudgeSettings) and not judge.r3_tiebreak_enabled:
+        document["roles"][Role.ADJUDICATION_JUDGE.value].pop("r3_tiebreak_enabled", None)
     return {"schema": SEMANTIC_VIEW_SCHEMA, "settings": document}
 
 
@@ -647,7 +659,7 @@ def _role(name: str, value: object, profiles: Mapping[str, ModelProfileSettings]
     except ValueError as exc:
         raise ValueError(f"{_PREFIX}.roles has unknown role: {name}") from exc
     judge_keys = {"when", "judges_per_claim", "enabled", "max_why_chars", "max_cited_rows_per_side",
-                  "max_cited_row_chars"}
+                  "max_cited_row_chars", "r3_tiebreak_enabled"}
     table = _table(value, field, {"model_profile", "workers"},
                    {"require_distinct_from_roles"} | (judge_keys if role is Role.ADJUDICATION_JUDGE else set()))
     profile = _str(table["model_profile"], f"{field}.model_profile", _PROFILE)
@@ -668,7 +680,8 @@ def _role(name: str, value: object, profiles: Mapping[str, ModelProfileSettings]
             _bool(table.get("enabled", True), f"{field}.enabled"),
             _int(table.get("max_why_chars", 600), f"{field}.max_why_chars", 1, 2000),
             _int(table.get("max_cited_rows_per_side", 12), f"{field}.max_cited_rows_per_side", 1, 32),
-            _int(table.get("max_cited_row_chars", 400), f"{field}.max_cited_row_chars", 50, 2000))
+            _int(table.get("max_cited_row_chars", 400), f"{field}.max_cited_row_chars", 50, 2000),
+            _bool(table.get("r3_tiebreak_enabled", False), f"{field}.r3_tiebreak_enabled"))
     return role, RoleSettings(profile, workers, tuple(Role(item) for item in distinct))
 
 

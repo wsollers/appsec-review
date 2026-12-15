@@ -268,7 +268,8 @@ def adjudication_json(item: Adjudication, round_index: int = 0) -> dict[str, Any
 
 def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path: Path, stream: str, *,
                  warrants: Sequence[PredicateWarrant] | None = None,
-                 warrant_policy_enabled: bool = False) -> dict[str, Any]:
+                 warrant_policy_enabled: bool = False,
+                 r3_tiebreak_enabled: bool = False) -> dict[str, Any]:
     writer = LedgerWriter(ledger_path, stream)
     adjudicated: list[str] = []
     records: list[dict[str, Any]] = []
@@ -282,10 +283,25 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
             if warrant.relation_id not in claim_rel_ids:
                 raise IntegrityError("predicate warrant names a relation absent from the accepted projection")
             warrants_by_claim[warrant.claim_id].append(warrant)
+    verifier_cells_by_claim: dict[str, set[str]] = defaultdict(set)
+    for records_for_cell in projection.cells.values():
+        for cell in records_for_cell:
+            if (cell.role is Role.INDEPENDENT_VERIFIER
+                    and cell.claim_id is not None
+                    and cell.status is CellStatus.SUCCEEDED):
+                verifier_cells_by_claim[cell.claim_id].add(cell.cell_id)
     for claim_id, view in projection.claims.items():          # canonical claim id order
         round_index = merged.get("claim_rounds", {}).get(claim_id, 0)
         verifiers = merged["independence"].get(claim_id, [])
         independent = any(item["independent"] for item in verifiers)
+        verifier_cell_ids = set(verifier_cells_by_claim.get(claim_id, ()))
+        for item in verifiers:
+            vid = item.get("verifier_cell_id")
+            if vid and vid not in projection.cells and (
+                item.get("status") == CellStatus.SUCCEEDED.value
+                or (item.get("status") is None and (item.get("independent") or item.get("review_id") is not None))
+            ):
+                verifier_cell_ids.add(str(vid))
         verifier_gap = None
         if not independent and merged["verifier_gaps"].get(claim_id):
             verifier_gap = gap_from_json(merged["verifier_gaps"][claim_id][0])
@@ -296,7 +312,10 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                               verifier_gap=verifier_gap, round=round_index,
                               warrants=claim_warrants, warrant_policy_enabled=warrant_policy_enabled,
                               rehomed_from=resolution.get("rehomed_from", ()),
-                              rehomed_to=resolution.get("rehomed_to"))
+                              rehomed_to=resolution.get("rehomed_to"),
+                              verifier_cell_ids=verifier_cell_ids,
+                              judge_verdicts=projection.judge_verdicts.get(claim_id, ()),
+                              r3_tiebreak_enabled=r3_tiebreak_enabled)
         adjudicated.append(claim_id)
         records.append(adjudication_json(decision, round_index))
         state = ClaimState.PROPOSED
@@ -313,7 +332,7 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
     for record in records:
         counts[record["state"]] += 1
     return {"schema": "appsec-review/inference-review-adjudications/1", "rules": r5.RULES_VERSION,
-            "policy_sha256": r5.policy_sha256(warrant_policy_enabled=warrant_policy_enabled),
+            "policy_sha256": r5.policy_sha256(warrant_policy_enabled=warrant_policy_enabled, r3_tiebreak_enabled=r3_tiebreak_enabled),
             "scope_resolution_rule": SCOPE_RESOLUTION_RULE,
             "rehomed": {record["claim_id"]: {"from": record["rehomed_from"], "to": record["rehomed_to"]}
                         for record in records if record["rehomed_to"] is not None},

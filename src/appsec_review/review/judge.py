@@ -5,7 +5,7 @@ claim. Everything here is a pure function of the review's own records:
 
 * :func:`side_assignment` -- which role stands behind A and B, from ``sha256(manifest || claim || "judge-order")``.
   The map is stored in the judge cell's terminal record and is never in the request.
-* :func:`selected` -- the ``when = "all" | "disagreement"`` rule.
+* :func:`selected` -- the ``when = "all" | "disagreement" | "conflict"`` rule.
 * :func:`red_side` / :func:`blue_side` -- the two sides as stances, per-predicate stances with their cited identities,
   and a reason, taken from the cells' expanded results.
 * :func:`present` -- the bounded, labelled, role-blind rendering the judge is shown: sides A and B with citations by
@@ -31,6 +31,7 @@ JUDGE_PERSONA = "generalist"
 PROVENANCE = "adjudication_judge"
 REMOVED = "[removed]"
 BLUE_DISAGREEING = frozenset({"contradicts", "qualifies", UNRESOLVED})
+BLUE_CONFLICTING = frozenset({"contradicts", "qualifies"})
 
 
 def side_assignment(manifest_sha256: str, claim_id: str, index: int = 0) -> dict[str, str]:
@@ -57,12 +58,15 @@ def selected(when: str, *, red_affirmed: bool, blue_dispositions: Sequence[str |
     ``disagreement`` judges an affirmed claim when any blue cell contradicts, qualifies, leaves a predicate unresolved or
     gave no answer (no answer is not agreement), or when the blue cells disagree with each other.
     """
-    if when not in ("all", "disagreement"):
+    if when not in ("all", "disagreement", "conflict"):
         raise ValueError(f"unknown judge selection: {when}")
     if not red_affirmed:
         return False
     if when == "all":
         return True
+    if when == "conflict":
+        return (any(item in BLUE_CONFLICTING for item in blue_dispositions)
+                or len({item for item in blue_dispositions if item not in {None, UNRESOLVED}}) > 1)
     return (any(item is None or item in BLUE_DISAGREEING for item in blue_dispositions)
             or len(set(blue_dispositions)) > 1)
 

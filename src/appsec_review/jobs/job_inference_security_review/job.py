@@ -820,6 +820,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "gaps": [], "terminal_status": "SUCCEEDED"}
 
     def adjudicate_unit(unit: UnitContext) -> Mapping[str, Any]:
+        settings = _settings(unit)
         merged = _read(unit.job.run_root, unit.output("merge.claims")["artifact"])
         projection = project(stages.merge_verified(shard_paths(unit, LEDGER_UNITS[:2])).events)
         if projection.head != merged["ledger_head_sha256"]:
@@ -827,7 +828,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         ledger_path = unit.unit_root / "ledger.jsonl"
         warrants = lane_warrants(unit)
         document = stages.apply_policy(merged, projection, ledger_path, unit.unit_id,
-                                       warrants=warrants, warrant_policy_enabled=warrants is not None)
+                                       warrants=warrants, warrant_policy_enabled=warrants is not None,
+                                       r3_tiebreak_enabled=settings.r3_tiebreak_enabled)
         blue_summary = summarize_blue_adjudication(projection, document["adjudications"])
         blue_summary_ref = _write(unit, "blue-adjudication-summary.json", blue_summary, artifact=REVIEW_DECISIONS)
         return {"artifact": _write(unit, "adjudications.json", document, artifact=REVIEW_DECISIONS),
