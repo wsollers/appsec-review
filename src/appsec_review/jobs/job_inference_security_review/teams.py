@@ -112,11 +112,19 @@ from appsec_review.review.judge import (
 from appsec_review.review.ledger import EvidenceRequestOutcome, LedgerWriter, gap_json
 from appsec_review.review import hunter_activity
 from appsec_review.review.lead_triage import menu_effective_severity
-from appsec_review.review.models import (
-    BlueTask, CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, HuntStrategy, IntegrityError,
-    JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane, Predicate, RelationKind, Role, make_gap,
+from appsec_review.graph.contract import (
+    ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE,
+    GRAPH_FACT_SCHEMA,
+    ineligibility_reasons as graph_ineligibility_reasons,
 )
-from appsec_review.review.obligations import required_predicates_for
+from appsec_review.review import admission as predicate_admission
+from appsec_review.review.models import (
+    Admissibility, BlueTask, CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, HuntStrategy,
+    IntegrityError, JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane, Predicate, RelationKind, Role,
+    SecurityPredicate, make_gap,
+)
+from appsec_review.review.numeric_reasoning import is_numeric_weakness
+from appsec_review.review.obligations import ADMISSIBILITY_RULES_VERSION, required_predicates_for
 from appsec_review.review.package_view import (
     PackageView,
     ViewLimits,
@@ -1123,6 +1131,164 @@ def _warrant_scope(work: PackageWork) -> WarrantScope:
     )
 
 
+_BLIND_ANALYST_CONSTRUCT_KINDS: frozenset[str] = frozenset({
+    "symbol",
+    "source_span",
+    "ast_node",
+    "ir_entity",
+    "binary_function",
+    "binary_call_site",
+    "executable",
+    "build_artifact",
+    "evidence_artifact",
+})
+
+_BLIND_GRAPH_CONSTRUCT_KINDS: frozenset[str] = frozenset({
+    "sink_site",
+    "call_site",
+    "entry_point",
+})
+
+_BLIND_GRAPH_CONSTRUCT_PREDICATES: frozenset[Predicate] = frozenset({
+    Predicate.AFFECTED_CONSTRUCT,
+    Predicate.ATTACKER_INPUT_CONTROL,
+    Predicate.SOURCE_TO_SINK_REACHABILITY,
+    Predicate.MISSING_OR_INEFFECTIVE_GUARD,
+})
+
+_NUMERIC_GUARD_PREDICATES: frozenset[SecurityPredicate] = frozenset({
+    SecurityPredicate.MEMORY_CORRUPTION,
+    SecurityPredicate.OUT_OF_BOUNDS_READ,
+    SecurityPredicate.INTEGER_ERROR,
+})
+
+
+def _uses_blind_construct_admissibility(cell: Any) -> bool:
+    role = getattr(getattr(cell, "spec", None), "role", None)
+    if role in {Role.INDEPENDENT_VERIFIER, Role.HYPOTHESIS_HUNTER}:
+        return True
+    return bool(getattr(getattr(cell, "capability", None), "scanner_blind", False))
+
+
+def _is_direct_eligible_graph_construct(core: Any, entity_id: str, entity_kind: str) -> bool:
+    if entity_kind not in _BLIND_GRAPH_CONSTRUCT_KINDS or core is None:
+        return False
+    try:
+        rows = core.find(identity=entity_id, limit=1).get("results", ())
+    except Exception:
+        return False
+    if not rows:
+        return False
+    payload = rows[0].get("payload")
+    if not isinstance(payload, Mapping):
+        return False
+    if payload.get("schema") != GRAPH_FACT_SCHEMA or payload.get("family") != entity_kind:
+        return False
+    block = payload.get("admissibility")
+    if not isinstance(block, Mapping) or block.get("rule") != GRAPH_FACT_ADMISSIBILITY_RULE:
+        return False
+    if block.get("direct_eligible") is not True or list(block.get("ineligibility_reasons") or ()) != []:
+        return False
+    return not graph_ineligibility_reasons(payload)
+
+
+def _rebind_relation(
+    core: Any,
+    rel: EvidenceRelation,
+    *,
+    admissibility: Admissibility,
+    kind: RelationKind | None = None,
+    reason: str | None | object = ...,
+) -> EvidenceRelation:
+    eff_kind = rel.kind if kind is None else kind
+    eff_reason = rel.reason if reason is ... else reason
+    body: dict[str, Any] = {
+        "claim_id": rel.claim_id,
+        "predicate": rel.predicate.value,
+        "kind": eff_kind.value,
+        "entity_id": rel.entity_id,
+        "entity_kind": rel.entity_kind,
+        "admissibility": admissibility.value,
+        "shard_id": rel.shard_id,
+        "content_sha256": rel.content_sha256,
+        "locator": rel.locator,
+        "complete": rel.complete,
+        "producing_cell_id": rel.producing_cell_id,
+        "retrieval_receipt_sha256": rel.retrieval_receipt_sha256,
+        "manifest_sha256": getattr(core, "manifest_sha256", ""),
+        "admissibility_rules": ADMISSIBILITY_RULES_VERSION,
+        "predicate_admission": predicate_admission.VERSION,
+    }
+    if eff_reason is not None:
+        body["reason"] = eff_reason
+    return replace(
+        rel,
+        relation_id=make_id("evidence_relation", 1, body),
+        kind=eff_kind,
+        admissibility=admissibility,
+        reason=eff_reason,
+    )
+
+
+def _qualify_blind_construct_relation(
+    core: Any,
+    rel: EvidenceRelation,
+    claim: Claim,
+    requested_kind: RelationKind,
+    *,
+    role: Role,
+) -> EvidenceRelation:
+    """Qualify scanner-blind / blind-verifier construct citations while preserving numeric-reasoning-guardrail/1."""
+    if not rel.complete or rel.predicate is Predicate.SECURITY_IMPACT:
+        return rel
+    if rel.admissibility in {Admissibility.DIRECT, Admissibility.DIRECT_FOR_MAPPED_PREDICATE}:
+        if (
+            requested_kind is RelationKind.CONTRADICTS
+            and rel.kind is RelationKind.QUALIFIES
+            and rel.entity_kind not in {"guard_fact", "range_fact"}
+        ):
+            return _rebind_relation(core, rel, admissibility=rel.admissibility, kind=RelationKind.CONTRADICTS, reason=None)
+        return rel
+
+    can_upgrade = False
+    if rel.entity_kind in _BLIND_ANALYST_CONSTRUCT_KINDS and rel.admissibility is Admissibility.ANALYST_ASSESSED:
+        can_upgrade = True
+    elif (
+        rel.entity_kind in _BLIND_GRAPH_CONSTRUCT_KINDS
+        and rel.predicate in _BLIND_GRAPH_CONSTRUCT_PREDICATES
+        and _is_direct_eligible_graph_construct(core, rel.entity_id, rel.entity_kind)
+    ):
+        can_upgrade = True
+
+    if not can_upgrade:
+        return rel
+
+    is_num = (
+        is_numeric_weakness(claim.weakness_cwe)
+        or claim.security_predicate in _NUMERIC_GUARD_PREDICATES
+    )
+    if rel.predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and is_num:
+        return rel
+
+    if requested_kind is RelationKind.CONTRADICTS and role in {Role.INDEPENDENT_VERIFIER, Role.BLUE_TEAM_REFUTER}:
+        return _rebind_relation(
+            core,
+            rel,
+            admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE,
+            kind=RelationKind.CONTRADICTS,
+            reason=None,
+        )
+
+    if requested_kind is RelationKind.SUPPORTS and rel.kind is RelationKind.SUPPORTS:
+        return _rebind_relation(
+            core,
+            rel,
+            admissibility=Admissibility.DIRECT_FOR_MAPPED_PREDICATE,
+        )
+
+    return rel
+
+
 def _relations(ctx: ReviewContext, cell: _Cell, claim_id: str, items: Iterable[Mapping[str, Any]],
                seen: set[str], *, claim: Claim | None = None, scope: WarrantScope | None = None,
                warrants: dict[str, PredicateWarrant] | None = None) -> tuple[list[EvidenceRelation], list[Gap]]:
@@ -1131,6 +1297,7 @@ def _relations(ctx: ReviewContext, cell: _Cell, claim_id: str, items: Iterable[M
     allowed = ROLE_RELATION_KINDS[cell.spec.role]
     receipt = cell.record.receipt_sha256 if cell.record else None
     warrants_enabled = _warrants_enabled(ctx) and claim is not None
+    qualify_blind = not warrants_enabled and claim is not None and _uses_blind_construct_admissibility(cell)
     for item in items:
         kind = RelationKind(item["kind"])
         predicate = Predicate(item["predicate"])
@@ -1158,7 +1325,14 @@ def _relations(ctx: ReviewContext, cell: _Cell, claim_id: str, items: Iterable[M
                                         retrieval_receipt_sha256=receipt if entity in seen else None,
                                         rule_predicates=ctx.rule_predicates.get(entity, ()),
                                         role=cell.spec.role.value)
-            (relations if isinstance(resolved, EvidenceRelation) else gaps).append(resolved)
+            if isinstance(resolved, EvidenceRelation):
+                if qualify_blind and claim is not None:
+                    resolved = _qualify_blind_construct_relation(
+                        ctx.core, resolved, claim, kind, role=cell.spec.role
+                    )
+                relations.append(resolved)
+            else:
+                gaps.append(resolved)
     return relations, gaps
 
 

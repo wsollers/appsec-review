@@ -10,16 +10,264 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
+import threading
+import time
 from typing import Any
 
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval.index import (
-    MANIFEST_SCHEMA, IndexIdentity, IndexSelection, load_verified_manifest, open_selected_shard,
+    MANIFEST_SCHEMA,
+    IndexIdentity,
+    IndexSelection,
+    _selection_identity,
+    load_verified_manifest,
+    open_selected_shard,
 )
 from appsec_review.retrieval.model import canonical_json
 from appsec_review.storage import file_sha256
+
+_ORIG_FILE_SHA256 = file_sha256
+_NON_JSON_HANDOFF_EXTENSIONS: frozenset[str] = frozenset({
+    ".sqlite", ".db", ".jsonl", ".bin", ".bc", ".o", ".a", ".so",
+    ".tar", ".gz", ".zst", ".pdf", ".svg", ".html", ".tex",
+    ".wasm", ".tm7", ".pyc", ".lock", ".sqlite-wal", ".sqlite-shm",
+})
+_OMIT_OUTPUT_EXTENSIONS: frozenset[str] = frozenset({
+    ".sqlite", ".db", ".jsonl", ".sqlite-wal", ".sqlite-shm", ".lock",
+})
+_MAX_HANDOFF_JSON_BYTES = 32 * 1024 * 1024
+_MAX_INLINE_GUARD_BYTES = 65_536
+_COARSE_CLOCK_WINDOW_NS = 25_000_000
+_MAX_HANDOFF_MEMO_ENTRIES = 512
+
+FileStatStamp = tuple[str, int, int, int, int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _TrackedFileGuard:
+    stamp: FileStatStamp
+    sha256: str | None = None
+    guard_bytes: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedHandoffEntry:
+    job_id: str
+    instance_targets: tuple[tuple[str, str], ...]
+    symlink_targets: tuple[tuple[str, str | None], ...]
+    file_guards: tuple[_TrackedFileGuard, ...]
+    dir_stamps: tuple[FileStatStamp, ...]
+    absent_paths: tuple[str, ...]
+    handoff_bytes: bytes
+    sha256: str
+    path: str
+
+    def materialize(self) -> "AcceptedHandoff":
+        return AcceptedHandoff(
+            self.job_id,
+            json.loads(self.handoff_bytes.decode("utf-8")),
+            self.sha256,
+            self.path,
+        )
+
+
+_HANDOFF_MEMO_LOCK = threading.RLock()
+_HANDOFF_MEMO: dict[tuple[str, str], _CachedHandoffEntry] = {}
+_LEGACY_HANDOFF_MEMO: dict[tuple[str, str], _CachedHandoffEntry] = {}
+
+
+def _file_stat_stamp(path: Path | str, st: os.stat_result | None = None) -> FileStatStamp:
+    real = os.path.realpath(path)
+    s = st if st is not None else os.stat(real)
+    return (real, s.st_dev, s.st_ino, stat.S_IMODE(s.st_mode), s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+
+def _live_symlink_targets(resolved_run_root: Path, job_id: str) -> tuple[tuple[str, str | None], ...]:
+    jobs_dir = resolved_run_root / "jobs" / job_id
+    if not jobs_dir.is_dir() or jobs_dir.is_symlink():
+        return ()
+    try:
+        with os.scandir(jobs_dir) as it:
+            children = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return ()
+    entries: list[tuple[str, str | None]] = []
+    for entry in children:
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        try:
+            target = os.readlink(os.path.join(entry.path, "current"))
+        except OSError:
+            target = None
+        entries.append((entry.name, target))
+    return tuple(entries)
+
+
+def _guard_matches_disk(guard: _TrackedFileGuard, now_ns: int) -> bool:
+    real_path = guard.stamp[0]
+    try:
+        st = os.lstat(real_path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return False
+    live = (real_path, st.st_dev, st.st_ino, stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    if live != guard.stamp:
+        return False
+    if guard.guard_bytes is not None and (
+        (live[3] & 0o222) != 0 or abs(now_ns - live[5]) <= _COARSE_CLOCK_WINDOW_NS
+    ):
+        try:
+            with open(real_path, "rb") as stream:
+                if stream.read(_MAX_INLINE_GUARD_BYTES + 1) != guard.guard_bytes:
+                    return False
+        except OSError:
+            return False
+    return True
+
+
+def _verify_cached_entry(
+    resolved_run_root: Path,
+    job_id: str,
+    entry: _CachedHandoffEntry,
+    *,
+    instance_targets: tuple[tuple[str, str], ...] | None = None,
+) -> "AcceptedHandoff | None":
+    if instance_targets is not None and instance_targets != entry.instance_targets:
+        return None
+    if _live_symlink_targets(resolved_run_root, job_id) != entry.symlink_targets:
+        return None
+    for absent in entry.absent_paths:
+        if os.path.lexists(absent):
+            return None
+    for dstamp in entry.dir_stamps:
+        try:
+            st = os.lstat(dstamp[0])
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None
+        if (dstamp[0], st.st_dev, st.st_ino, stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns, st.st_ctime_ns) != dstamp:
+            return None
+    now_ns = time.time_ns()
+    for fguard in entry.file_guards:
+        if not _guard_matches_disk(fguard, now_ns):
+            return None
+    return entry.materialize()
+
+
+def _store_memo_entry(memo: dict[tuple[str, str], _CachedHandoffEntry], key: tuple[str, str], entry: _CachedHandoffEntry) -> None:
+    with _HANDOFF_MEMO_LOCK:
+        if key in memo:
+            memo.pop(key, None)
+        elif len(memo) >= _MAX_HANDOFF_MEMO_ENTRIES:
+            memo.pop(next(iter(memo)), None)
+        memo[key] = entry
+
+
+def _invalidate_validation_alias(val: Any, stamp: FileStatStamp) -> None:
+    if val is None:
+        return
+    alias_key = (stamp[1], stamp[2], stamp[4], stamp[5], stamp[6])
+    rkey = ("handoff-file-sha256", stamp[0], "")
+    with val.lock:
+        val.aliases.pop(alias_key, None)
+        val.records.pop(rkey, None)
+
+
+def _verified_or_observed_file(
+    resolved_run_root: Path,
+    path: Path,
+    val: Any,
+    *,
+    st: os.stat_result | None = None,
+    need_bytes: bool = False,
+) -> tuple[str, _TrackedFileGuard, bytes | None]:
+    from appsec_review.storage.validation import observed_digest, verified_digest
+
+    before = _file_stat_stamp(path, st)
+    raw_bytes: bytes | None = None
+    if need_bytes or before[4] <= _MAX_INLINE_GUARD_BYTES:
+        try:
+            raw_bytes = path.read_bytes()
+        except OSError:
+            raw_bytes = None
+    guard_bytes = raw_bytes if (raw_bytes is not None and len(raw_bytes) <= _MAX_INLINE_GUARD_BYTES) else None
+
+    if val is not None:
+        rkey = ("handoff-file-sha256", before[0], "")
+        with val.lock:
+            cached = val.records.get(rkey)
+        if cached is not None:
+            cached_guard, cached_sha = cached
+            if (
+                isinstance(cached_guard, _TrackedFileGuard)
+                and cached_guard.stamp == before
+                and (guard_bytes is None or cached_guard.guard_bytes is None or cached_guard.guard_bytes == guard_bytes)
+            ):
+                if val.snapshot is not None:
+                    verified_digest(resolved_run_root, path, cached_sha)
+                return cached_sha, _TrackedFileGuard(before, cached_sha, guard_bytes), raw_bytes
+            _invalidate_validation_alias(val, before)
+
+        if file_sha256 is _ORIG_FILE_SHA256:
+            if val.snapshot is not None:
+                verified = val.snapshot.verify_run_file(path)
+                if verified is not None:
+                    sha = verified[1].sha256
+                    guard = _TrackedFileGuard(before, sha, guard_bytes)
+                    with val.lock:
+                        val.records[rkey] = (guard, sha)
+                    return sha, guard, raw_bytes
+            alias_key = (before[1], before[2], before[4], before[5], before[6])
+            with val.lock:
+                alias_hit = val.aliases.get(alias_key)
+            if alias_hit is not None and (guard_bytes is None or hashlib.sha256(guard_bytes).hexdigest() == alias_hit):
+                sha = observed_digest(resolved_run_root, path)
+                guard = _TrackedFileGuard(before, sha, guard_bytes)
+                with val.lock:
+                    val.records[rkey] = (guard, sha)
+                return sha, guard, raw_bytes
+            if alias_hit is not None:
+                _invalidate_validation_alias(val, before)
+
+        sha = file_sha256(path)
+        after = _file_stat_stamp(path)
+        guard = _TrackedFileGuard(after, sha, guard_bytes if after == before else None)
+        if after == before:
+            try:
+                val.remember(path, sha)
+            except ValueError:
+                pass
+            with val.lock:
+                val.records[rkey] = (guard, sha)
+        return sha, guard, raw_bytes
+
+    sha = file_sha256(path)
+    after = _file_stat_stamp(path)
+    return sha, _TrackedFileGuard(after, sha, guard_bytes if after == before else None), raw_bytes
+
+
+def _read_tracked_small_json(path: Path) -> tuple[Mapping[str, Any] | None, _TrackedFileGuard | None]:
+    try:
+        st = path.stat()
+        raw = path.read_bytes()
+    except OSError:
+        return None, None
+    stamp = _file_stat_stamp(path, st)
+    guard_bytes = raw if len(raw) <= _MAX_INLINE_GUARD_BYTES else None
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        loaded = None
+    return (loaded if isinstance(loaded, Mapping) else None), _TrackedFileGuard(stamp, None, guard_bytes)
 
 
 def digest(value: Any) -> str:
@@ -43,14 +291,30 @@ class AcceptedHandoff:
 def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.storage.validation import current_validation
 
     resolved_run_root = Path(run_root).resolve()
     instances = completed_instances(resolved_run_root, job_id)
     if not instances:
         return None
-    dir_artifact_names = {
-        a.name for a in ARTIFACTS_BY_JOB.get(job_id, ()) if a.kind == "dir"
-    }
+
+    instance_targets = tuple((inst, os.path.realpath(cur_dir)) for inst, cur_dir, _ in instances)
+    memo_key = (os.path.realpath(resolved_run_root), job_id)
+    with _HANDOFF_MEMO_LOCK:
+        cached_entry = _HANDOFF_MEMO.get(memo_key)
+    if cached_entry is not None:
+        hit = _verify_cached_entry(
+            resolved_run_root,
+            job_id,
+            cached_entry,
+            instance_targets=instance_targets,
+        )
+        if hit is not None:
+            return hit
+
+    val = current_validation(resolved_run_root)
+    job_artifacts = ARTIFACTS_BY_JOB.get(job_id, ())
+    dir_artifact_names = {a.name for a in job_artifacts if a.kind == "dir"}
     primary_inst, primary_dir_raw, primary_status = next(
         (item for item in instances if item[0] == "default"),
         instances[0],
@@ -66,27 +330,56 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     source_fingerprint = str(primary_status.get("source_fingerprint") or "none")
     job_config_sha256 = str(primary_status.get("job_config_sha256") or "")
 
+    file_guards: list[_TrackedFileGuard] = []
+    dir_stamps: list[FileStatStamp] = []
+    absent_paths: list[str] = []
+
+    jobs_job_dir = resolved_run_root / "jobs" / job_id
+    if jobs_job_dir.is_dir() and not jobs_job_dir.is_symlink():
+        try:
+            dir_stamps.append(_file_stat_stamp(jobs_job_dir))
+        except OSError:
+            pass
+
     artifacts: list[dict[str, Any]] = []
     outputs: dict[str, dict[str, Any]] = {}
     statuses: list[str] = []
     first_result_rel = ""
+
     for inst, current_dir_raw, status in instances:
         current_dir = Path(current_dir_raw).resolve()
+        try:
+            dir_stamps.append(_file_stat_stamp(current_dir))
+        except OSError:
+            pass
+        status_file = current_dir / "status.json"
+        if status_file.is_file() and not status_file.is_symlink():
+            _, st_guard = _read_tracked_small_json(status_file)
+            if st_guard is not None:
+                file_guards.append(st_guard)
+
         statuses.append(str(status.get("terminal_status") or "SUCCEEDED"))
         result_path = current_dir / "result.json"
-        if result_path.is_file():
+        if result_path.is_file() and not result_path.is_symlink():
             rel_res = result_path.relative_to(resolved_run_root).as_posix()
             if inst == primary_inst or not first_result_rel:
                 first_result_rel = rel_res
+            res_st = result_path.stat()
+            res_sha, res_guard, res_raw = _verified_or_observed_file(
+                resolved_run_root, result_path, val, st=res_st, need_bytes=True
+            )
+            file_guards.append(res_guard)
             artifacts.append({
                 "path": rel_res,
-                "sha256": file_sha256(result_path),
-                "size_bytes": result_path.stat().st_size,
+                "sha256": res_sha,
+                "size_bytes": res_st.st_size,
             })
-            try:
-                res_doc = json.loads(result_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                res_doc = None
+            res_doc: Any = None
+            if res_raw is not None:
+                try:
+                    res_doc = json.loads(res_raw.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    res_doc = None
             if isinstance(res_doc, Mapping):
                 raw_outputs = res_doc.get("outputs")
                 if isinstance(raw_outputs, Mapping):
@@ -94,32 +387,85 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                         if isinstance(unit_val, Mapping):
                             prefix = "" if inst == "default" else f"{inst}."
                             outputs.setdefault(f"{prefix}{unit_key}", dict(unit_val))
+        else:
+            absent_paths.append(str(result_path))
+
         out_root = current_dir / "out"
-        if out_root.is_dir():
-            for artifact_dir in sorted(p for p in out_root.iterdir() if p.is_dir()):
-                if artifact_dir.name in dir_artifact_names:
+        if out_root.is_dir() and not out_root.is_symlink():
+            try:
+                dir_stamps.append(_file_stat_stamp(out_root))
+                with os.scandir(out_root) as out_it:
+                    artifact_entries = sorted(
+                        (e for e in out_it if e.is_dir(follow_symlinks=False)),
+                        key=lambda e: e.name,
+                    )
+            except OSError:
+                artifact_entries = []
+
+            for art_entry in artifact_entries:
+                artifact_dir = Path(art_entry.path)
+                art_name = art_entry.name
+                if art_name in dir_artifact_names:
                     rel_dir = artifact_dir.relative_to(resolved_run_root).as_posix()
-                    outputs[f"{inst}.{artifact_dir.name}"] = {
+                    outputs[f"{inst}.{art_name}"] = {
                         "directory": {"path": rel_dir, "kind": "dir"}
                     }
                     continue
-                for file_path in sorted(f for f in artifact_dir.rglob("*") if f.is_file()):
-                    rel = file_path.relative_to(resolved_run_root).as_posix()
-                    sha = file_sha256(file_path)
-                    ref = {"path": rel, "sha256": sha, "size_bytes": file_path.stat().st_size}
-                    artifacts.append(ref)
-                    key = f"{inst}.{artifact_dir.name}.{file_path.name}"
-                    if file_path.suffix == ".json":
-                        try:
-                            raw_doc = json.loads(file_path.read_text(encoding="utf-8"))
-                        except (OSError, ValueError):
-                            raw_doc = None
-                        if isinstance(raw_doc, Mapping) and raw_doc.get("schema") == MANIFEST_SCHEMA:
-                            outputs[key] = {"index_manifest": ref}
-                            if inst == "default":
-                                outputs.setdefault("acceptance.publish_handoff", {"index_manifest": ref})
+                allow_audit_jsonl = (
+                    job_id == "job_inference_security_review"
+                    and art_name in {"review_decision_audit", "review_audit_continuations", "claim_ledger", "review_cells"}
+                )
+                art_dir_str = str(artifact_dir)
+                for dirpath_str, dirnames, filenames in os.walk(art_dir_str, topdown=True, followlinks=False):
+                    dirnames.sort()
+                    try:
+                        dir_stamps.append(_file_stat_stamp(dirpath_str))
+                    except OSError:
+                        continue
+                    is_shallow_art_dir = dirpath_str == art_dir_str
+                    rel_dir_prefix = Path(dirpath_str).relative_to(resolved_run_root).as_posix()
+                    for fname in sorted(filenames):
+                        if fname.startswith((".tmp-", ".publish-")) or fname.endswith(".lock"):
                             continue
-                    outputs[key] = {"artifact": ref}
+                        fpath_str = os.path.join(dirpath_str, fname)
+                        try:
+                            fst = os.lstat(fpath_str)
+                        except OSError:
+                            continue
+                        if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode):
+                            continue
+                        ext = os.path.splitext(fname)[1].lower()
+                        rel = f"{rel_dir_prefix}/{fname}"
+                        key = f"{inst}.{art_name}.{fname}"
+                        is_audit_jsonl = allow_audit_jsonl and ext == ".jsonl"
+                        if (ext in _NON_JSON_HANDOFF_EXTENSIONS or ext != ".json") and not is_audit_jsonl:
+                            if ext not in _OMIT_OUTPUT_EXTENSIONS:
+                                outputs.setdefault(key, {"artifact": {"path": rel}})
+                            continue
+                        if fst.st_size > _MAX_HANDOFF_JSON_BYTES:
+                            outputs.setdefault(key, {"artifact": {"path": rel, "size_bytes": fst.st_size}})
+                            continue
+                        file_path = Path(fpath_str)
+                        check_manifest = ext == ".json" and is_shallow_art_dir
+                        sha, fguard, fbytes = _verified_or_observed_file(
+                            resolved_run_root, file_path, val, st=fst, need_bytes=check_manifest
+                        )
+                        file_guards.append(fguard)
+                        ref = {"path": rel, "sha256": sha, "size_bytes": fst.st_size}
+                        artifacts.append(ref)
+                        if check_manifest and fbytes is not None:
+                            try:
+                                raw_doc = json.loads(fbytes.decode("utf-8"))
+                            except (UnicodeDecodeError, ValueError):
+                                raw_doc = None
+                            if isinstance(raw_doc, Mapping) and raw_doc.get("schema") == MANIFEST_SCHEMA:
+                                outputs[key] = {"index_manifest": ref}
+                                if inst == "default":
+                                    outputs.setdefault("acceptance.publish_handoff", {"index_manifest": ref})
+                                continue
+                        outputs[key] = {"artifact": ref}
+        else:
+            absent_paths.append(str(out_root))
 
     known_paths = {str(item["path"]) for item in artifacts if isinstance(item.get("path"), str)}
 
@@ -134,7 +480,9 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                     if in_run or allow_missing_file:
                         entry: dict[str, Any] = {"path": raw_p, "sha256": raw_sha}
                         if in_run:
-                            entry["size_bytes"] = cand_file.stat().st_size
+                            cst = cand_file.stat()
+                            entry["size_bytes"] = cst.st_size
+                            file_guards.append(_TrackedFileGuard(_file_stat_stamp(cand_file, cst), raw_sha, None))
                         elif isinstance(node.get("size_bytes"), int):
                             entry["size_bytes"] = node["size_bytes"]
                         artifacts.append(entry)
@@ -145,6 +493,33 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
             for child in node:
                 _collect_output_refs(child)
 
+    def _collect_manifest_index_refs(manifest_ref: Mapping[str, Any]) -> None:
+        m_rel = manifest_ref.get("path")
+        if not isinstance(m_rel, str) or not m_rel:
+            return
+        m_file = (resolved_run_root / m_rel).resolve()
+        if resolved_run_root not in m_file.parents or not m_file.is_file() or m_file.is_symlink():
+            return
+        m_doc, m_guard = _read_tracked_small_json(m_file)
+        if m_guard is not None:
+            file_guards.append(m_guard)
+        if not isinstance(m_doc, Mapping) or m_doc.get("schema") != MANIFEST_SCHEMA:
+            return
+        job_prefix = f"jobs/{job_id}/"
+        for idx_entry in m_doc.get("indexes", ()):
+            if not isinstance(idx_entry, Mapping):
+                continue
+            idx_rel = idx_entry.get("relative_path")
+            idx_sha = idx_entry.get("sha256")
+            prod_job = (idx_entry.get("producer") or {}).get("job") if isinstance(idx_entry.get("producer"), Mapping) else None
+            if (
+                isinstance(idx_rel, str)
+                and isinstance(idx_sha, str)
+                and len(idx_sha) == 64
+                and (prod_job == job_id or idx_rel.startswith(job_prefix))
+            ):
+                _collect_output_refs({"path": idx_rel, "sha256": idx_sha})
+
     published_acceptance = outputs.get("acceptance.publish_handoff")
     raw_manifest = (
         published_acceptance.get("index_manifest")
@@ -153,30 +528,36 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     )
     if isinstance(raw_manifest, Mapping):
         _collect_output_refs(raw_manifest, allow_missing_file=True)
+        _collect_manifest_index_refs(raw_manifest)
+    for out_val in outputs.values():
+        if isinstance(out_val, Mapping) and isinstance(out_val.get("index_manifest"), Mapping):
+            _collect_manifest_index_refs(out_val["index_manifest"])
     _collect_output_refs(outputs)
 
     claim_doc: Mapping[str, Any] = {}
     claim_path = primary_dir / "claim.json"
-    if claim_path.is_file():
-        try:
-            loaded_claim = json.loads(claim_path.read_text(encoding="utf-8"))
-            if isinstance(loaded_claim, Mapping):
-                claim_doc = loaded_claim
-        except (OSError, ValueError):
-            claim_doc = {}
+    if claim_path.is_file() and not claim_path.is_symlink():
+        loaded_claim, claim_guard = _read_tracked_small_json(claim_path)
+        if loaded_claim is not None:
+            claim_doc = loaded_claim
+        if claim_guard is not None:
+            file_guards.append(claim_guard)
+    else:
+        absent_paths.append(str(claim_path))
 
     resolved_config_sha256 = str(primary_status.get("resolved_config_sha256") or "")
     if not resolved_config_sha256 and claim_doc.get("resolved_config_sha256"):
         resolved_config_sha256 = str(claim_doc["resolved_config_sha256"])
     if not resolved_config_sha256:
         cfg_manifest_path = resolved_run_root / "data" / "configuration" / "manifest.json"
-        if cfg_manifest_path.is_file():
-            try:
-                cfg_doc = json.loads(cfg_manifest_path.read_text(encoding="utf-8"))
-                if isinstance(cfg_doc, Mapping) and cfg_doc.get("resolved_sha256"):
-                    resolved_config_sha256 = str(cfg_doc["resolved_sha256"])
-            except (OSError, ValueError):
-                pass
+        if cfg_manifest_path.is_file() and not cfg_manifest_path.is_symlink():
+            cfg_doc, cfg_guard = _read_tracked_small_json(cfg_manifest_path)
+            if cfg_guard is not None:
+                file_guards.append(cfg_guard)
+            if cfg_doc is not None and cfg_doc.get("resolved_sha256"):
+                resolved_config_sha256 = str(cfg_doc["resolved_sha256"])
+        else:
+            absent_paths.append(str(cfg_manifest_path))
 
     target_snapshot: str | None = None if source_fingerprint == "none" else source_fingerprint
     if target_snapshot is None:
@@ -209,7 +590,24 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
     }
     if resolved_config_sha256:
         payload["resolved_config_sha256"] = resolved_config_sha256
-    raw_sha = digest(payload)
+    payload_bytes = canonical_json(payload)
+    raw_sha = hashlib.sha256(payload_bytes).hexdigest()
+
+    _store_memo_entry(
+        _HANDOFF_MEMO,
+        memo_key,
+        _CachedHandoffEntry(
+            job_id=job_id,
+            instance_targets=instance_targets,
+            symlink_targets=_live_symlink_targets(resolved_run_root, job_id),
+            file_guards=tuple(file_guards),
+            dir_stamps=tuple(dict.fromkeys(dir_stamps)),
+            absent_paths=tuple(dict.fromkeys(absent_paths)),
+            handoff_bytes=payload_bytes,
+            sha256=raw_sha,
+            path=first_status_rel,
+        ),
+    )
     return AcceptedHandoff(job_id, payload, raw_sha, first_status_rel)
 
 
@@ -242,17 +640,51 @@ def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
         count_work("handoff_validations")
         return modern
     latest_path = resolved_run_root / "data" / "jobs" / job_id / "latest.json"
-    if not latest_path.is_file():
+    if not latest_path.is_file() or latest_path.is_symlink():
         return None
+    memo_key = (os.path.realpath(resolved_run_root), job_id)
+    with _HANDOFF_MEMO_LOCK:
+        legacy_cached = _LEGACY_HANDOFF_MEMO.get(memo_key)
+    if legacy_cached is not None:
+        hit = _verify_cached_entry(resolved_run_root, job_id, legacy_cached)
+        if hit is not None:
+            count_work("handoff_validations")
+            return hit
     try:
-        latest = json.loads(latest_path.read_text(encoding="utf-8"))
-        rel = str(latest.get("handoff_path") or "")
+        latest_doc, latest_guard = _read_tracked_small_json(latest_path)
+        if latest_doc is None or latest_guard is None:
+            return None
+        rel = str(latest_doc.get("handoff_path") or "")
         handoff_path = (resolved_run_root / rel).resolve()
         if resolved_run_root not in handoff_path.parents or not handoff_path.is_file():
             return None
-        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        hst = handoff_path.stat()
+        hsha, hguard, hraw = _verified_or_observed_file(
+            resolved_run_root, handoff_path, val, st=hst, need_bytes=True
+        )
+        if hraw is None:
+            return None
+        handoff = json.loads(hraw.decode("utf-8"))
+        if not isinstance(handoff, Mapping):
+            return None
+        handoff_bytes = canonical_json(handoff)
+        _store_memo_entry(
+            _LEGACY_HANDOFF_MEMO,
+            memo_key,
+            _CachedHandoffEntry(
+                job_id=job_id,
+                instance_targets=(),
+                symlink_targets=_live_symlink_targets(resolved_run_root, job_id),
+                file_guards=(latest_guard, hguard),
+                dir_stamps=(),
+                absent_paths=(),
+                handoff_bytes=handoff_bytes,
+                sha256=hsha,
+                path=rel,
+            ),
+        )
         count_work("handoff_validations")
-        return AcceptedHandoff(job_id, handoff, file_sha256(handoff_path), rel)
+        return AcceptedHandoff(job_id, handoff, hsha, rel)
     except (OSError, ValueError, TypeError):
         return None
 
@@ -289,15 +721,24 @@ def as_identity(shard: Mapping[str, Any]) -> IndexIdentity:
 
 
 def open_shard(run_root: Path, shard: Mapping[str, Any], *, selection: IndexSelection | None = None,
-               manifest: Mapping[str, Any] | None = None) -> sqlite3.Connection:
+               manifest: Mapping[str, Any] | None = None,
+               selection_identity: str | None = None) -> sqlite3.Connection:
     if selection is not None:
         if manifest is None:
             raise ValueError("selected store requires its verified manifest context")
-        return open_selected_shard(run_root, shard, selection=selection, manifest=manifest)
-    path = (run_root / str(shard["relative_path"])).resolve()
-    if run_root.resolve() not in path.parents or not path.is_file():
+        return open_selected_shard(
+            run_root,
+            shard,
+            selection=selection,
+            manifest=manifest,
+            selection_identity=selection_identity,
+        )
+    root_real = os.path.realpath(run_root)
+    root_prefix = os.path.join(root_real, "")
+    real_path = os.path.realpath(os.path.join(root_real, str(shard["relative_path"])))
+    if real_path == root_real or not real_path.startswith(root_prefix) or not os.path.isfile(real_path):
         raise ValueError(f"index shard is unavailable: {shard_key(shard)}")
-    database = sqlite3.connect(f"file:{path.as_posix()}?mode=ro&immutable=1", uri=True)
+    database = sqlite3.connect(f"file:{Path(real_path).as_posix()}?mode=ro&immutable=1", uri=True)
     database.row_factory = sqlite3.Row
     return database
 
@@ -360,13 +801,24 @@ class ShardSet:
         self.shards = tuple(sorted(shards, key=shard_key))
         self.selection, self.manifest = selection, manifest
         self._selected_shards = frozenset(canonical_json(shard) for shard in self.shards) if selection is not None else ()
+        self._selection_identity = (
+            _selection_identity(selection, manifest)
+            if selection is not None and manifest is not None
+            else None
+        )
 
     def _open_shard(self, shard: Mapping[str, Any]) -> sqlite3.Connection:
         if self.selection is None:
             return open_shard(self.run_root, shard)
         if canonical_json(shard) not in self._selected_shards:
             raise ValueError("index is outside the selected store")
-        return open_shard(self.run_root, shard, selection=self.selection, manifest=self.manifest)
+        return open_shard(
+            self.run_root,
+            shard,
+            selection=self.selection,
+            manifest=self.manifest,
+            selection_identity=self._selection_identity,
+        )
 
     def select(self, *, index: str | Sequence[str] | None = None, job: str | Sequence[str] | None = None,
                prefix: str | Sequence[str] | None = None,
