@@ -8,10 +8,11 @@ from appsec_review.observability.inventory import phase
 from appsec_review.storage.validation import validation_operation
 
 from collections import Counter
+from collections.abc import Mapping as ABCMapping
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
-from functools import cached_property
+from functools import cached_property, lru_cache
 import hashlib
 from itertools import islice
 import json
@@ -22,7 +23,10 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.retrieval.model import EntityRecord, RelationRecord, canonical_json, sanitize_producer_data
+from appsec_review.retrieval import model as _model
+from appsec_review.retrieval.model import (
+    EntityRecord, RelationRecord, SourceLocation, canonical_json, sanitize_producer_data,
+)
 from appsec_review.retrieval import dfd_controls
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.swift_policy import (
@@ -129,12 +133,239 @@ def index_fingerprint(
 
 DEFAULT_WRITE_BATCH_SIZE = 1_000
 
+_SORTED_JSON_ENCODER = json.JSONEncoder(sort_keys=True)
+_COMPACT_SORTED_JSON_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+)
+_ARTIFACT_DESCRIPTOR_KEYS = frozenset({"artifact", "evidence_artifact", "normalized_artifact"})
+_SQLITE_WRITE_PRAGMAS = (
+    "PRAGMA page_size=4096",
+    "PRAGMA journal_mode=OFF",
+    "PRAGMA synchronous=OFF",
+    "PRAGMA locking_mode=EXCLUSIVE",
+    "PRAGMA temp_store=MEMORY",
+    "PRAGMA cache_size=-65536",
+)
+
+
+@lru_cache(maxsize=4096)
+def _cached_is_secret_key(name: str) -> bool:
+    return _model._is_secret_key(name)
+
+
+def _fast_str_has_no_secret(value: str) -> bool:
+    if len(value) < 8:
+        return True
+    if not value.isascii():
+        return False
+    return (
+        ":" not in value
+        and "=" not in value
+        and "_" not in value
+        and "-" not in value
+        and " " not in value
+        and "\t" not in value
+        and "\n" not in value
+        and "\r" not in value
+        and "\v" not in value
+        and "\f" not in value
+        and "\x1c" not in value
+        and "\x1d" not in value
+        and "\x1e" not in value
+        and "\x1f" not in value
+        and "AKIA" not in value
+        and "ASIA" not in value
+        and "AIza" not in value
+        and "eyJ" not in value
+    )
+
+
+def _make_fast_sanitizer(*, cache_containers: bool = False):
+    str_memo: dict[str, str] = {}
+    obj_memo: dict[tuple[int, int], tuple[Any, Any]] = {}
+    search_secret = _model._SECRET_VALUE_RE.search
+    match_flag = _model._CLI_SECRET_FLAG.match
+    match_assign = _model._CLI_SECRET_ASSIGN.match
+    is_desc = _model._is_run_artifact_descriptor
+
+    def _clean_str(value: str) -> str:
+        cached = str_memo.get(value)
+        if cached is not None:
+            return cached
+        if _fast_str_has_no_secret(value):
+            out = value if len(value) <= 8192 else value[:8192]
+        else:
+            out = (
+                "<redacted>"
+                if search_secret(value) is not None
+                else (value if len(value) <= 8192 else value[:8192])
+            )
+        if len(str_memo) < 16384:
+            str_memo[value] = out
+        return out
+
+    def _sanitize(value: Any, depth: int = 0) -> Any:
+        if depth > 6:
+            return "<truncated>"
+        vt = type(value)
+        if vt is str:
+            return _clean_str(value)
+        if value is None or vt is int or vt is bool or vt is float:
+            return value
+        if vt is dict or isinstance(value, ABCMapping):
+            if cache_containers and vt is dict and depth > 0:
+                mkey = (depth, id(value))
+                mcached = obj_memo.get(mkey)
+                if mcached is not None and mcached[0] is value:
+                    return mcached[1]
+            result: dict[str, Any] = {}
+            items = value.items() if len(value) <= 200 else islice(value.items(), 200)
+            for key, child in items:
+                name = key if (type(key) is str and len(key) <= 128) else str(key)[:128]
+                if depth == 0 and name == "common":
+                    from appsec_review.interchange import observation_metadata_from_mapping
+                    result[name] = observation_metadata_from_mapping(child).as_dict()
+                    continue
+                if name in _ARTIFACT_DESCRIPTOR_KEYS and is_desc(child):
+                    result[name] = dict(child)
+                    continue
+                ct = type(child)
+                if child is None or ct is int or ct is bool or ct is float:
+                    result[name] = child
+                elif ct is str:
+                    if _cached_is_secret_key(name):
+                        result[name] = "<redacted>"
+                    elif depth + 1 > 6:
+                        result[name] = "<truncated>"
+                    else:
+                        result[name] = _clean_str(child)
+                elif ct is dict or ct is list or ct is tuple or isinstance(child, (ABCMapping, list, tuple)):
+                    result[name] = _sanitize(child, depth + 1)
+                elif isinstance(child, (bool, int, float)):
+                    result[name] = child
+                elif _cached_is_secret_key(name):
+                    result[name] = "<redacted>"
+                else:
+                    result[name] = _sanitize(child, depth + 1)
+            if cache_containers and vt is dict and depth > 0 and len(obj_memo) < 4096:
+                obj_memo[(depth, id(value))] = (value, result)
+            return result
+        if vt is list or vt is tuple or isinstance(value, (list, tuple)):
+            if cache_containers and (vt is list or vt is tuple) and depth > 0:
+                lkey = (depth, id(value))
+                lcached = obj_memo.get(lkey)
+                if lcached is not None and lcached[0] is value:
+                    return lcached[1]
+            result_list: list[Any] = []
+            redact_next = False
+            seq = value if len(value) <= 500 else value[:500]
+            for child in seq:
+                ct = type(child)
+                if ct is dict or ct is list or ct is tuple or isinstance(child, (ABCMapping, list, tuple)):
+                    result_list.append("<redacted>" if redact_next else _sanitize(child, depth + 1))
+                    redact_next = False
+                    continue
+                if redact_next:
+                    result_list.append("<redacted>")
+                    redact_next = False
+                    continue
+                if ct is str or isinstance(child, str):
+                    if match_flag(child) is not None:
+                        result_list.append(child[:64])
+                        redact_next = True
+                        continue
+                    assigned = match_assign(child)
+                    if assigned is not None:
+                        result_list.append(assigned.group(1)[:128] + "=<redacted>")
+                        continue
+                    if ct is str and depth + 1 <= 6:
+                        result_list.append(_clean_str(child))
+                        continue
+                if (child is None or ct is int or ct is bool or ct is float) and depth + 1 <= 6:
+                    result_list.append(child)
+                    continue
+                result_list.append(_sanitize(child, depth + 1))
+            if cache_containers and (vt is list or vt is tuple) and depth > 0 and len(obj_memo) < 4096:
+                obj_memo[(depth, id(value))] = (value, result_list)
+            return result_list
+        if isinstance(value, str):
+            return "<redacted>" if search_secret(value) is not None else value[:8192]
+        if isinstance(value, (bool, int, float)):
+            return value
+        return str(value)[:8192]
+
+    return _sanitize
+
+
+def _fast_relation_id(rel: RelationRecord) -> str:
+    amb_json = "null" if rel.ambiguity is None else _COMPACT_SORTED_JSON_ENCODER.encode(rel.ambiguity)
+    exact_json = "true" if rel.exact else "false"
+    raw = (
+        f'{{"ambiguity":{amb_json},"exact":{exact_json},"kind":"{rel.kind.value}",'
+        f'"source":"{rel.source_id}","target":"{rel.target_id}"}}'
+    ).encode("utf-8")
+    return "rel:" + hashlib.sha256(raw).hexdigest()
+
+
+def _fast_location_id(
+    loc: SourceLocation,
+    header_memo: dict[tuple[Any, ...], tuple[str, str, str]] | None = None,
+) -> str:
+    hkey = (
+        loc.ambiguous, loc.confidence, loc.file_sha256,
+        loc.mapping_method, loc.path, loc.schema, loc.target_snapshot,
+    )
+    parts = header_memo.get(hkey) if header_memo is not None else None
+    if parts is None:
+        amb = "true" if loc.ambiguous else "false"
+        conf = _COMPACT_SORTED_JSON_ENCODER.encode(loc.confidence)
+        fsha = _COMPACT_SORTED_JSON_ENCODER.encode(loc.file_sha256)
+        mm = _COMPACT_SORTED_JSON_ENCODER.encode(loc.mapping_method)
+        pth = _COMPACT_SORTED_JSON_ENCODER.encode(loc.path)
+        sch = _COMPACT_SORTED_JSON_ENCODER.encode(loc.schema)
+        tsnap = _COMPACT_SORTED_JSON_ENCODER.encode(loc.target_snapshot)
+        parts = (
+            f'{{"ambiguous":{amb},"confidence":{conf},',
+            f',"file_sha256":{fsha},"mapping_method":{mm},"path":{pth},"schema":{sch},',
+            f',"target_snapshot":{tsnap}}}',
+        )
+        if header_memo is not None and len(header_memo) < 4096:
+            header_memo[hkey] = parts
+    raw = (
+        f'{parts[0]}"end_byte":{loc.end_byte},"end_column":{loc.end_column},"end_line":{loc.end_line}'
+        f'{parts[1]}"start_byte":{loc.start_byte},"start_column":{loc.start_column},"start_line":{loc.start_line}'
+        f'{parts[2]}'
+    ).encode("utf-8")
+    return "loc:" + hashlib.sha256(raw).hexdigest()
+
+
+def _remember_built_shard_digest(path: Path, digest: str) -> None:
+    from appsec_review.storage.validation import _ACTIVE
+    context = _ACTIVE.get()
+    if context is not None:
+        try:
+            context.remember(path, digest)
+        except (OSError, ValueError):
+            pass
+
+
+def _observed_shard_digest(path: Path) -> str:
+    from appsec_review.storage.validation import _ACTIVE
+    context = _ACTIVE.get()
+    if context is not None:
+        try:
+            if (path.stat().st_mode & 0o222) == 0:
+                return context.observe(path)
+        except (OSError, ValueError):
+            pass
+    return file_sha256(path)
+
 
 def _entity_equality_digest(record: EntityRecord, raw_payload: Mapping[str, Any]) -> str:
     loc_data: Mapping[str, Any] | None = None
     if record.location is not None:
         loc = record.location
-        if not isinstance(loc.producer_location, Mapping):
+        if not isinstance(loc.producer_location, ABCMapping):
             raise ValueError("producer_location must be a mapping")
         loc_data = {
             "target_snapshot": loc.target_snapshot, "path": loc.path, "file_sha256": loc.file_sha256,
@@ -144,11 +375,12 @@ def _entity_equality_digest(record: EntityRecord, raw_payload: Mapping[str, Any]
             "producer_location": dict(loc.producer_location), "mapping_method": loc.mapping_method,
             "confidence": loc.confidence, "ambiguous": loc.ambiguous, "schema": loc.schema,
         }
-    return hashlib.sha256(canonical_json({
+    encoded = _COMPACT_SORTED_JSON_ENCODER.encode({
         "identity": record.identity.value, "identity_kind": record.identity.kind.value,
         "identity_schema": record.identity.schema, "native_id": record.native_id,
         "name": record.name, "text": record.text, "payload": dict(raw_payload), "location": loc_data,
-    })).hexdigest()
+    }).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class IndexBuilder:
@@ -180,6 +412,7 @@ class IndexBuilder:
         self.entity_count = 0
         self.max_live_entity_batch = 0
         self.max_live_relation_batch = 0
+        self._prepared_relations: dict[int, tuple[RelationRecord, str, str]] = {}
 
     def add_entity(self, value: EntityRecord) -> None:
         self.entities.append(value)
@@ -203,10 +436,13 @@ class IndexBuilder:
 
         unique: dict[str, EntityRecord] = {}
         for record in self.entities:
-            previous = unique.setdefault(record.identity.value, record)
-            if previous != record:
+            key = record.identity.value
+            previous = unique.get(key)
+            if previous is None:
+                unique[key] = record
+            elif previous is not record and previous != record:
                 raise ValueError(f"index shard {self.name}/{self.shard_id} has conflicting entities "
-                                 f"for identity {record.identity.value}")
+                                 f"for identity {key}")
         self.collapsed_identical_records = len(self.entities) - len(unique)
         self.entity_count = len(unique)
         return [unique[key] for key in sorted(unique)]
@@ -221,11 +457,21 @@ class IndexBuilder:
         """
 
         unique: dict[str, RelationRecord] = {}
+        payload_by_rid: dict[str, str] = {}
+        sanitize = _make_fast_sanitizer(cache_containers=True)
+        encode_sorted = _SORTED_JSON_ENCODER.encode
         for relation in self.relations:
-            previous = unique.get(relation.relation_id)
-            if previous is None or _relation_rank(relation) > _relation_rank(previous):
-                unique[relation.relation_id] = relation
-        return [unique[key] for key in sorted(unique)], len(self.relations) - len(unique)
+            rid = _fast_relation_id(relation)
+            p_json = encode_sorted(sanitize(relation.payload)) if relation.payload else "{}"
+            previous = unique.get(rid)
+            if previous is None or (relation.confidence, p_json) > (previous.confidence, payload_by_rid[rid]):
+                unique[rid] = relation
+                payload_by_rid[rid] = p_json
+        ordered_keys = sorted(unique)
+        self._prepared_relations = {
+            id(unique[key]): (unique[key], key, payload_by_rid[key]) for key in ordered_keys
+        }
+        return [unique[key] for key in ordered_keys], len(self.relations) - len(unique)
 
     def build(self) -> str:
         """Build, make durable, hash once and publish one complete immutable shard."""
@@ -233,44 +479,49 @@ class IndexBuilder:
         from appsec_review.storage.atomic import timed_fsync
         self.max_live_entity_batch = 0
         self.max_live_relation_batch = 0
+        self._prepared_relations = {}
         has_streams = bool(self._entity_streams or self._relation_streams)
         entities: list[EntityRecord] = []
         relations: list[RelationRecord] = []
         merged_relations = 0
-        if not has_streams:
-            with operation_phase("index.prepare"):
-                entities = self._unique_entities()
-                relations, merged_relations = self._unique_relations()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".building-", dir=self.path.parent) as directory:
-            temporary = Path(directory) / "shard.sqlite"
-            if has_streams:
-                entities_written, relations_written = self._write_streaming_database(
-                    Path(directory) / "stage.sqlite", temporary
-                )
-            else:
-                self._write_database(temporary, entities, relations, merged_relations)
-                entities_written = len(entities)
-                relations_written = len(relations)
-            count_work("shards_built")
-            count_work("entities_written", entities_written)
-            count_work("relations_written", relations_written)
-            os.chmod(temporary, 0o444)
-            descriptor = os.open(temporary, os.O_RDONLY)
-            try:
-                timed_fsync(descriptor)
-            finally:
-                os.close(descriptor)
-            with operation_phase("index.digest"):
-                digest = file_sha256(temporary)
-            self._place(temporary, digest, None)
-            return digest
+        try:
+            if not has_streams:
+                with operation_phase("index.prepare"):
+                    entities = self._unique_entities()
+                    relations, merged_relations = self._unique_relations()
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix=".building-", dir=self.path.parent) as directory:
+                temporary = Path(directory) / "shard.sqlite"
+                if has_streams:
+                    entities_written, relations_written = self._write_streaming_database(
+                        Path(directory) / "stage.sqlite", temporary
+                    )
+                else:
+                    self._write_database(temporary, entities, relations, merged_relations)
+                    entities_written = len(entities)
+                    relations_written = len(relations)
+                count_work("shards_built")
+                count_work("entities_written", entities_written)
+                count_work("relations_written", relations_written)
+                os.chmod(temporary, 0o444)
+                descriptor = os.open(temporary, os.O_RDONLY)
+                try:
+                    timed_fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+                with operation_phase("index.digest"):
+                    digest = file_sha256(temporary)
+                self._place(temporary, digest, None)
+                _remember_built_shard_digest(self.path, digest)
+                return digest
+        finally:
+            self._prepared_relations = {}
 
     def attest_existing(self, expected_sha256: str | None = None) -> str:
         """Verify the already-built immutable shard at ``self.path``."""
         if self.path.is_symlink() or not self.path.is_file():
             raise ValueError(f"index shard to reuse is unavailable: {self.name}/{self.shard_id}")
-        digest = file_sha256(self.path)
+        digest = _observed_shard_digest(self.path)
         if expected_sha256 is not None and digest != expected_sha256:
             raise ValueError(f"reused index shard bytes differ from the recorded identity: {self.name}/{self.shard_id}")
         return digest
@@ -311,12 +562,15 @@ class IndexBuilder:
         # give equal bytes without holding multiple full-shard tuple buffers simultaneously.
         from appsec_review.observability.spans import operation_phase
         step = self.batch_size
+        sanitize = _make_fast_sanitizer(cache_containers=True)
+        encode_sorted = _SORTED_JSON_ENCODER.encode
+        loc_header_memo: dict[tuple[Any, ...], tuple[str, str, str]] = {}
+        prepared_rels = getattr(self, "_prepared_relations", None) or {}
         writing = operation_phase("index.sqlite_write").__enter__()
         database = sqlite3.connect(temporary)
         try:
             database.isolation_level = None
-            for pragma in ("PRAGMA page_size=4096", "PRAGMA journal_mode=OFF", "PRAGMA synchronous=OFF",
-                           "PRAGMA locking_mode=EXCLUSIVE"):
+            for pragma in _SQLITE_WRITE_PRAGMAS:
                 database.execute(pragma)
             database.execute("BEGIN")
             for statement in _SHARD_TABLES:
@@ -324,10 +578,10 @@ class IndexBuilder:
             metadata = {
                 "schema": INDEX_SCHEMA, "name": self.name, "fingerprint": self.fingerprint,
                 "target_snapshot": self.target_snapshot, "shard_id": self.shard_id,
-                "entity_kind_counts": json.dumps(dict(sorted(Counter(
-                    item.identity.kind.value for item in entities).items()))),
-                "relation_kind_counts": json.dumps(dict(sorted(Counter(
-                    item.kind.value for item in relations).items()))),
+                "entity_kind_counts": encode_sorted(dict(Counter(
+                    item.identity.kind.value for item in entities))),
+                "relation_kind_counts": encode_sorted(dict(Counter(
+                    item.kind.value for item in relations))),
                 "relation_duplicates_merged": str(merged_relations),
             }
             database.executemany("INSERT INTO metadata VALUES (?, ?)", sorted(metadata.items()))
@@ -339,7 +593,7 @@ class IndexBuilder:
                     [(
                         record.identity.value, record.identity.kind.value,
                         record.native_id[:4096], record.name[:4096], record.text[:131072],
-                        json.dumps(sanitize_producer_data(record.payload), sort_keys=True),
+                        encode_sorted(sanitize(record.payload)) if record.payload else "{}",
                     ) for record in chunk],
                 )
             loc_batch: list[tuple[Any, ...]] = []
@@ -347,13 +601,13 @@ class IndexBuilder:
                 if record.location is None:
                     continue
                 loc = record.location
-                if not isinstance(loc.producer_location, Mapping):
+                if type(loc.producer_location) is not dict and not isinstance(loc.producer_location, ABCMapping):
                     raise ValueError("producer_location must be a mapping")
                 loc_batch.append((
-                    loc.location_id, record.identity.value, loc.target_snapshot, loc.path,
+                    _fast_location_id(loc, loc_header_memo), record.identity.value, loc.target_snapshot, loc.path,
                     loc.file_sha256, loc.start_byte, loc.end_byte,
                     loc.start_line, loc.end_line, loc.start_column, loc.end_column,
-                    json.dumps(sanitize_producer_data(loc.producer_location), sort_keys=True),
+                    encode_sorted(sanitize(loc.producer_location)) if loc.producer_location else "{}",
                     loc.mapping_method, loc.confidence, int(loc.ambiguous),
                 ))
                 if len(loc_batch) >= step:
@@ -381,13 +635,21 @@ class IndexBuilder:
             for offset in range(0, len(relations), step):
                 rel_chunk = relations[offset:offset + step]
                 self.max_live_relation_batch = max(self.max_live_relation_batch, len(rel_chunk))
+                rel_rows: list[tuple[Any, ...]] = []
+                for rel in rel_chunk:
+                    prep = prepared_rels.get(id(rel))
+                    if prep is not None and prep[0] is rel:
+                        rid, p_json = prep[1], prep[2]
+                    else:
+                        rid = _fast_relation_id(rel)
+                        p_json = encode_sorted(sanitize(rel.payload)) if rel.payload else "{}"
+                    rel_rows.append((
+                        rid, rel.kind.value, rel.source_id, rel.target_id,
+                        int(rel.exact), rel.confidence, rel.ambiguity, p_json,
+                    ))
                 database.executemany(
                     "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    [(
-                        rel.relation_id, rel.kind.value, rel.source_id, rel.target_id,
-                        int(rel.exact), rel.confidence, rel.ambiguity,
-                        json.dumps(sanitize_producer_data(rel.payload or {}), sort_keys=True),
-                    ) for rel in rel_chunk],
+                    rel_rows,
                 )
             database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
             if self._control_rows is not None:
@@ -429,11 +691,12 @@ class IndexBuilder:
         merged_relations = 0
         relation_total = 0
 
+        encode_sorted = _SORTED_JSON_ENCODER.encode
+        loc_header_memo: dict[tuple[Any, ...], tuple[str, str, str]] = {}
         stage = sqlite3.connect(stage_path)
         try:
             stage.isolation_level = None
-            for pragma in ("PRAGMA page_size=4096", "PRAGMA journal_mode=OFF", "PRAGMA synchronous=OFF",
-                           "PRAGMA locking_mode=EXCLUSIVE"):
+            for pragma in _SQLITE_WRITE_PRAGMAS:
                 stage.execute(pragma)
             with operation_phase("index.prepare"):
                 stage.execute("""CREATE TABLE staged_entities(
@@ -463,10 +726,11 @@ class IndexBuilder:
                         if not batch:
                             break
                         self.max_live_entity_batch = max(self.max_live_entity_batch, len(batch))
+                        sanitize = _make_fast_sanitizer(cache_containers=True)
                         batch_by_id: dict[str, tuple[tuple[Any, ...], tuple[Any, ...] | None, str]] = {}
                         for record in batch:
                             identity = record.identity.value
-                            raw_payload = dict(record.payload)
+                            raw_payload = record.payload if type(record.payload) is dict else dict(record.payload)
                             eq_digest = _entity_equality_digest(record, raw_payload)
                             prev = batch_by_id.get(identity)
                             if prev is not None:
@@ -477,20 +741,20 @@ class IndexBuilder:
                                     )
                                 collapsed += 1
                                 continue
-                            payload_json = json.dumps(sanitize_producer_data(raw_payload), sort_keys=True)
-                            raw_json = json.dumps(raw_payload, sort_keys=True) if keep_raw_payload else None
+                            payload_json = encode_sorted(sanitize(raw_payload)) if raw_payload else "{}"
+                            raw_json = encode_sorted(raw_payload) if keep_raw_payload else None
                             loc_path = ""
                             loc_row: tuple[Any, ...] | None = None
                             if record.location is not None:
                                 loc = record.location
-                                if not isinstance(loc.producer_location, Mapping):
+                                if type(loc.producer_location) is not dict and not isinstance(loc.producer_location, ABCMapping):
                                     raise ValueError("producer_location must be a mapping")
                                 loc_path = loc.path
                                 loc_row = (
-                                    loc.location_id, identity, loc.target_snapshot, loc.path,
+                                    _fast_location_id(loc, loc_header_memo), identity, loc.target_snapshot, loc.path,
                                     loc.file_sha256, loc.start_byte, loc.end_byte,
                                     loc.start_line, loc.end_line, loc.start_column, loc.end_column,
-                                    json.dumps(sanitize_producer_data(loc.producer_location), sort_keys=True),
+                                    encode_sorted(sanitize(loc.producer_location)) if loc.producer_location else "{}",
                                     loc.mapping_method, loc.confidence, int(loc.ambiguous),
                                 )
                             ent_row = (
@@ -542,10 +806,11 @@ class IndexBuilder:
                         if not rel_batch:
                             break
                         self.max_live_relation_batch = max(self.max_live_relation_batch, len(rel_batch))
+                        sanitize_rel = _make_fast_sanitizer(cache_containers=True)
                         rel_by_id: dict[str, tuple[Any, ...]] = {}
                         for rel in rel_batch:
-                            rid = rel.relation_id
-                            p_json = json.dumps(sanitize_producer_data(rel.payload or {}), sort_keys=True)
+                            rid = _fast_relation_id(rel)
+                            p_json = encode_sorted(sanitize_rel(rel.payload)) if rel.payload else "{}"
                             row = (
                                 rid, rel.kind.value, rel.source_id, rel.target_id,
                                 int(rel.exact), rel.confidence, rel.ambiguity, p_json,
@@ -593,8 +858,7 @@ class IndexBuilder:
             database = sqlite3.connect(temporary)
             try:
                 database.isolation_level = None
-                for pragma in ("PRAGMA page_size=4096", "PRAGMA journal_mode=OFF", "PRAGMA synchronous=OFF",
-                               "PRAGMA locking_mode=EXCLUSIVE"):
+                for pragma in _SQLITE_WRITE_PRAGMAS:
                     database.execute(pragma)
                 database.execute("BEGIN")
                 for statement in _SHARD_TABLES:
@@ -738,7 +1002,9 @@ _SYNTAX_LOOKUP = """CREATE INDEX syntax_lookup ON entities(
 
 
 def _relation_rank(relation: RelationRecord) -> tuple[float, str]:
-    return relation.confidence, json.dumps(sanitize_producer_data(relation.payload or {}), sort_keys=True)
+    if not relation.payload:
+        return relation.confidence, "{}"
+    return relation.confidence, _SORTED_JSON_ENCODER.encode(_make_fast_sanitizer()(relation.payload))
 
 
 def write_manifest(
