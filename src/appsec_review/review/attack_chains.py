@@ -14,6 +14,9 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.independence import ActorRecord, model_distinct
+from appsec_review.review.chain_composition.contracts import (
+    AttackChainCompositionSettings, BoundaryCrossing, ChainStepFinding, SEVERITY_RANK, max_severity,
+)
 from appsec_review.review.models import (
     ChainStatus, ClaimState, ContinuityDimension as Dimension, ContinuityOutcome as Outcome, IntegrityError,
 )
@@ -33,9 +36,12 @@ _DERIVATION_KEYS = frozenset({"policy", "basis", "build_unit_id", "bound_files",
 #: Predicate pairs that plausibly chain (left outcome feeds the right step): a leak defeats a mitigation of a
 #: memory-safety defect; file or command control and authentication/authorization bypass feed anything.
 CHAINING_PREDICATES: Mapping[str, frozenset[str] | None] = {
-    "info_disclosure": frozenset({"memory_corruption", "use_after_free"}),
+    "info_disclosure": frozenset({"memory_corruption", "use_after_free", "authn_bypass", "authz_bypass",
+                                  "command_injection", "code_injection", "sql_injection", "deserialization"}),
     "out_of_bounds_read": frozenset({"memory_corruption", "use_after_free"}),
-    "path_traversal": None, "command_injection": None, "authn_bypass": None, "authz_bypass": None,
+    "integer_error": frozenset({"memory_corruption", "out_of_bounds_read", "use_after_free"}),
+    "path_traversal": None, "command_injection": None, "code_injection": None, "sql_injection": None,
+    "ssrf": None, "authn_bypass": None, "authz_bypass": None, "insecure_configuration": None,
 }
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _REL = re.compile(r"^rel:[0-9a-f]{64}$")
@@ -619,3 +625,172 @@ def decision_from_json(value: Mapping[str, Any]) -> Decision:
     if canonical_json(document(result)) != canonical_json(value) or result.policy != POLICY:
         raise ValueError("noncanonical or unknown chain decision fields")
     return result
+_PIVOT_PREDICATES = frozenset({
+    "ssrf", "info_disclosure", "information_disclosure", "sensitive_data_exposure", "out_of_bounds_read",
+    "authn_bypass", "authentication_bypass", "authz_bypass", "authorization_bypass",
+    "broken_access_control", "missing_authentication", "missing_authorization",
+    "insecure_configuration", "spec_drift", "csrf", "open_redirect", "path_traversal", "idor",
+})
+_CRITICAL_SINK_TOKENS = (
+    "command_injection", "os_command_injection", "code_injection", "remote_code_execution",
+    "sql_injection", "deserialization", "unsafe_deserialization", "memory_corruption",
+    "buffer_overflow", "heap_overflow", "stack_overflow", "use_after_free",
+    "arbitrary_file_write", "xxe",
+)
+_CRITICAL_SINK_CWES = frozenset({
+    "CWE-77", "CWE-78", "CWE-89", "CWE-94", "CWE-119", "CWE-120",
+    "CWE-121", "CWE-122", "CWE-416", "CWE-502", "CWE-611", "CWE-787",
+})
+_HIGH_IMPACT_SINK_TOKENS = _CRITICAL_SINK_TOKENS + (
+    "privilege_escalation", "authz_bypass", "authorization_bypass",
+    "authn_bypass", "authentication_bypass", "path_traversal", "arbitrary_file_read",
+    "ssrf", "secret_exposure", "credential_exposure", "token_forgery", "account_takeover",
+)
+_HIGH_IMPACT_CWES = _CRITICAL_SINK_CWES | frozenset({
+    "CWE-22", "CWE-269", "CWE-284", "CWE-285", "CWE-287", "CWE-306",
+    "CWE-862", "CWE-863", "CWE-918",
+})
+
+
+def plausible_predicate_pair(left_predicate: str, right_predicate: str) -> bool:
+    """Whether ``left_predicate`` plausibly feeds ``right_predicate`` under ``CHAINING_PREDICATES``."""
+    if left_predicate not in CHAINING_PREDICATES:
+        return False
+    successors = CHAINING_PREDICATES[left_predicate]
+    return successors is None or right_predicate in successors
+
+
+def _norm_pred(text: str | None) -> str:
+    return (text or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _is_pivot_step(step: ChainStepFinding) -> bool:
+    pred = _norm_pred(step.security_predicate)
+    if step.has_spec_drift or "drift" in pred or "spec" in pred:
+        return True
+    return pred in _PIVOT_PREDICATES or any(token in pred for token in (
+        "ssrf", "bypass", "disclosure", "leak", "exposure", "redirect", "config", "idor", "traversal",
+    ))
+
+
+def _is_critical_sink_step(step: ChainStepFinding) -> bool:
+    pred = _norm_pred(step.security_predicate)
+    if (step.weakness_cwe or "").upper() in _CRITICAL_SINK_CWES:
+        return True
+    return any(token in pred for token in _CRITICAL_SINK_TOKENS)
+
+
+def _is_high_impact_sink_step(step: ChainStepFinding) -> bool:
+    pred = _norm_pred(step.security_predicate)
+    if _is_critical_sink_step(step) or (step.weakness_cwe or "").upper() in _HIGH_IMPACT_CWES:
+        return True
+    return any(token in pred for token in _HIGH_IMPACT_SINK_TOKENS)
+
+
+def _edge_crossings(
+    edge_index: int,
+    left: ChainStepFinding,
+    right: ChainStepFinding,
+    edge_meta: Mapping[str, Any] | None,
+) -> list[BoundaryCrossing]:
+    crossings: list[BoundaryCrossing] = []
+    meta = edge_meta or {}
+    satisfied_dims = set(meta.get("satisfied_dimensions", ()))
+
+    left_tb = left.trust_boundary.strip()
+    right_tb = right.trust_boundary.strip()
+    if (left_tb and right_tb and left_tb != right_tb) or "trust_boundary" in satisfied_dims:
+        crossings.append(BoundaryCrossing(
+            edge_index=edge_index, from_claim_id=left.claim_id, to_claim_id=right.claim_id,
+            crossing_kind="trust_boundary",
+            from_scope=left_tb or left.unit_key or "external_entry",
+            to_scope=right_tb or right.unit_key or "internal_sink",
+        ))
+
+    if left.has_spec_drift or "drift" in _norm_pred(left.security_predicate):
+        crossings.append(BoundaryCrossing(
+            edge_index=edge_index, from_claim_id=left.claim_id, to_claim_id=right.claim_id,
+            crossing_kind="spec_drift_pivot",
+            from_scope=left.unit_key or left.security_predicate or "documented_contract",
+            to_scope=right.unit_key or right.security_predicate or "handler_behavior",
+        ))
+
+    if "privilege" in satisfied_dims or (
+        _is_pivot_step(left) and ("privilege" in _norm_pred(right.security_predicate) or _is_high_impact_sink_step(right))
+        and not crossings
+    ):
+        crossings.append(BoundaryCrossing(
+            edge_index=edge_index, from_claim_id=left.claim_id, to_claim_id=right.claim_id,
+            crossing_kind="privilege_boundary",
+            from_scope=left.trust_boundary or left.unit_key or left.security_predicate or "caller_context",
+            to_scope=right.trust_boundary or right.unit_key or right.security_predicate or "elevated_sink",
+        ))
+
+    if left.unit_key and right.unit_key and left.unit_key != right.unit_key:
+        crossings.append(BoundaryCrossing(
+            edge_index=edge_index, from_claim_id=left.claim_id, to_claim_id=right.claim_id,
+            crossing_kind="cross_unit", from_scope=left.unit_key, to_scope=right.unit_key,
+        ))
+    return crossings
+
+
+def evaluate(
+    steps: Sequence[ChainStepFinding],
+    *,
+    edge_metadata: Sequence[Mapping[str, Any]] = (),
+    settings: AttackChainCompositionSettings | None = None,
+    status: ChainStatus | None = None,
+) -> tuple[str | None, tuple[BoundaryCrossing, ...]]:
+    """Compute ``(composed_severity, chain_boundary_crossings)`` for an ordered chain of steps."""
+    if status is not None and status not in {ChainStatus.CONFIRMED, ChainStatus.QUALIFIED_SUPPORTED}:
+        return None, ()
+    cfg = settings or AttackChainCompositionSettings()
+    if len(steps) < 2 or len(steps) > cfg.max_steps:
+        return None, ()
+
+    all_crossings: list[BoundaryCrossing] = []
+    for idx, (left, right) in enumerate(zip(steps, steps[1:])):
+        meta = edge_metadata[idx] if idx < len(edge_metadata) else None
+        all_crossings.extend(_edge_crossings(idx, left, right, meta))
+
+    deduped: list[BoundaryCrossing] = []
+    seen_keys: set[tuple[int, str]] = set()
+    for item in all_crossings:
+        key = (item.edge_index, item.crossing_kind)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append(item)
+
+    if any(step.standalone_severity not in SEVERITY_RANK for step in steps):
+        return None, tuple(deduped[:16])
+    baseline = max_severity(*(step.standalone_severity for step in steps))
+    if baseline == "critical":
+        return "critical", tuple(deduped[:16])
+
+    crossing_kinds = {item.crossing_kind for item in deduped}
+    has_boundary = bool(
+        (cfg.admit_medium_cross_boundary and crossing_kinds & {"trust_boundary", "privilege_boundary", "spec_drift_pivot"})
+        or (cfg.admit_medium_cross_unit and "cross_unit" in crossing_kinds)
+    )
+    medium_or_higher_count = sum(
+        SEVERITY_RANK.get(step.standalone_severity or "", 0) >= SEVERITY_RANK["medium"] for step in steps
+    )
+    reaches_critical_sink = any(_is_critical_sink_step(step) for step in steps[1:])
+    reaches_high_sink = any(_is_high_impact_sink_step(step) for step in steps[1:])
+    starts_with_pivot = any(_is_pivot_step(step) for step in steps[:-1])
+
+    composed = baseline
+    if medium_or_higher_count >= 2 and has_boundary:
+        if reaches_critical_sink and (starts_with_pivot or baseline == "high" or len(steps) >= 3):
+            composed = "critical"
+        elif len(steps) >= 3 and len(deduped) >= 2 and reaches_high_sink:
+            composed = "critical"
+        elif baseline == "high" and reaches_high_sink:
+            composed = "critical"
+        elif starts_with_pivot or reaches_high_sink or len(steps) >= 3:
+            composed = max_severity(baseline, "high") or "high"
+
+    return composed, tuple(deduped[:16])
+
+
+evaluate_chain_elevation = evaluate
