@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import nullcontext
 import ctypes
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+import errno
 import gc
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
+import tempfile
 import threading
 from typing import Any
 
@@ -18,20 +23,27 @@ from appsec_review.jobs.artifacts import (
     TREE_SITTER_SCOPE_RESULTS,
     TREE_SITTER_TOOL_IO,
 )
-from appsec_review.runtime import UnitContext
-from appsec_review.storage import atomic_json
-from appsec_review.storage.shared import immutable_bytes, safe_path
-from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.jobs.delivery_scope import source_in_scope
+from appsec_review.retrieval.model import canonical_json
+from appsec_review.retrieval.source_resolution import backing_reference, read_source_bytes, source_native
+from appsec_review.runtime import UnitContext
+from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.shared import safe_path
+from appsec_review.storage.validation import (
+    current_validation,
+    observed_digest,
+    remember_digest,
+    validation_scope,
+    verified_digest,
+)
 
-from .model import GrammarLock, Scope, scope_fingerprint
 from .cfg import cfg_builder_identity
+from .model import GrammarLock, Scope, scope_fingerprint
 from .normalize import (
     NORMALIZER_SCHEMA,
     attest_reused_shard,
     neutralize_cpp_extern_c_guards,
     normalize_scope,
-    reusable_shard,
 )
 
 
@@ -39,6 +51,288 @@ ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
 SCHEMA = "appsec-review/tree-sitter-ast/1"
 MAX_CONCURRENT_NORMALIZATIONS = 1
 _NORMALIZATION_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_NORMALIZATIONS)
+_DEFAULT_FILE_SHA256 = file_sha256
+_HEX64_CHARS = frozenset("0123456789abcdef")
+
+
+def _is_hex64(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX64_CHARS
+
+
+def _run_validation_scope(root: Path):
+    resolved = Path(root)
+    return validation_scope(resolved) if resolved.is_dir() else nullcontext()
+
+
+def _evict_validation_path(validation: Any, path: Path, alias: tuple[int, int, int, int, int]) -> None:
+    validation.aliases.pop(alias, None)
+    real_path = Path(os.path.realpath(path))
+    for hkey in [k for k in validation.hashes if k[0] == real_path]:
+        validation.hashes.pop(hkey, None)
+    for rkey in [
+        k for k in validation.records
+        if isinstance(k, tuple) and k and k[0] in {"shard", "manifest"}
+    ]:
+        validation.records.pop(rkey, None)
+
+
+def _invalidate_mode_changed_paths(run_root: Path, paths: Iterable[Path]) -> None:
+    validation = current_validation(run_root)
+    if validation is None:
+        return
+    with validation.lock:
+        for path in paths:
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            mode_key = ("tree-sitter-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+            mode_val = stat.S_IMODE(st.st_mode)
+            prev_mode = validation.records.get(mode_key)
+            if prev_mode is not None and prev_mode != mode_val:
+                _evict_validation_path(validation, path, alias)
+                validation.records[mode_key] = mode_val
+
+
+def _observed_file_digest(
+    run_root: Path,
+    path: Path,
+    *,
+    sha_fn: Callable[[Path], str] | None = None,
+) -> str:
+    fn = sha_fn or file_sha256
+    validation = current_validation(run_root)
+    if validation is None:
+        return fn(path)
+    st = path.stat()
+    alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    mode_key = ("tree-sitter-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+    mode_val = stat.S_IMODE(st.st_mode)
+    with validation.lock:
+        prev_mode = validation.records.get(mode_key)
+        if prev_mode is not None and prev_mode != mode_val:
+            _evict_validation_path(validation, path, alias)
+        if fn is _DEFAULT_FILE_SHA256:
+            try:
+                digest = observed_digest(run_root, path)
+            except ValueError:
+                digest = fn(path)
+        else:
+            cached = validation.aliases.get(alias)
+            if cached is not None:
+                digest = cached
+            else:
+                digest = fn(path)
+                cur = path.stat()
+                if (cur.st_dev, cur.st_ino, cur.st_size, cur.st_mtime_ns, cur.st_ctime_ns) == alias:
+                    try:
+                        remember_digest(run_root, path, digest)
+                    except ValueError:
+                        pass
+        validation.records[mode_key] = mode_val
+        return digest
+
+
+def _verified_file_digest(
+    run_root: Path,
+    path: Path,
+    expected: str,
+    *,
+    sha_fn: Callable[[Path], str] | None = None,
+) -> str:
+    if not _is_hex64(expected):
+        raise ValueError("target evidence integrity mismatch")
+    fn = sha_fn or file_sha256
+    validation = current_validation(run_root)
+    if validation is None:
+        actual = fn(path)
+        if actual != expected:
+            raise ValueError("target evidence integrity mismatch")
+        return actual
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("target evidence integrity mismatch")
+    st = path.stat()
+    alias = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    mode_key = ("tree-sitter-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+    mode_val = stat.S_IMODE(st.st_mode)
+    with validation.lock:
+        prev_mode = validation.records.get(mode_key)
+        if prev_mode is not None and prev_mode != mode_val:
+            _evict_validation_path(validation, path, alias)
+        if fn is _DEFAULT_FILE_SHA256:
+            digest = verified_digest(run_root, path, expected)
+        else:
+            digest = _observed_file_digest(run_root, path, sha_fn=fn)
+            if digest != expected:
+                raise ValueError("target evidence integrity mismatch")
+        validation.records[mode_key] = mode_val
+        return digest
+
+
+def _remember_file_digest(
+    run_root: Path,
+    path: Path,
+    digest: str,
+    *,
+    expected_size: int | None = None,
+) -> None:
+    if not _is_hex64(digest):
+        return
+    validation = current_validation(run_root)
+    if validation is None or path.is_symlink() or not path.is_file():
+        return
+    try:
+        st = path.stat()
+    except OSError:
+        return
+    if expected_size is not None and st.st_size != expected_size:
+        return
+    try:
+        remember_digest(run_root, path, digest)
+    except (OSError, ValueError):
+        return
+    mode_key = ("tree-sitter-mode", f"{st.st_dev}:{st.st_ino}", str(st.st_size))
+    with validation.lock:
+        validation.records[mode_key] = stat.S_IMODE(st.st_mode)
+
+
+def _remember_scope_result_digests(run_root: Path, result: Mapping[str, Any]) -> None:
+    if current_validation(run_root) is None:
+        return
+    index_identity = result.get("index_identity")
+    if isinstance(index_identity, Mapping):
+        rel = index_identity.get("relative_path")
+        sha = index_identity.get("sha256")
+        if isinstance(rel, str) and isinstance(sha, str):
+            try:
+                _remember_file_digest(run_root, safe_path(run_root, rel), sha)
+            except ValueError:
+                pass
+    artifact = result.get("artifact")
+    if isinstance(artifact, Mapping):
+        rel = artifact.get("path")
+        sha = artifact.get("sha256")
+        size = artifact.get("size_bytes")
+        if isinstance(rel, str) and isinstance(sha, str):
+            try:
+                _remember_file_digest(
+                    run_root,
+                    safe_path(run_root, rel),
+                    sha,
+                    expected_size=size if type(size) is int else None,
+                )
+            except ValueError:
+                pass
+    cfg_refs = result.get("cfg_artifacts")
+    if isinstance(cfg_refs, Mapping):
+        for key in ("manifest", "nodes", "edges"):
+            ref = cfg_refs.get(key)
+            if isinstance(ref, Mapping):
+                rel = ref.get("path")
+                sha = ref.get("sha256")
+                size = ref.get("size_bytes")
+                if isinstance(rel, str) and isinstance(sha, str):
+                    try:
+                        _remember_file_digest(
+                            run_root,
+                            safe_path(run_root, rel),
+                            sha,
+                            expected_size=size if type(size) is int else None,
+                        )
+                    except ValueError:
+                        pass
+
+
+def _reusable_shard_scoped(
+    run_root: Path,
+    metadata_path: Path,
+    artifact_path: Path,
+    index_path: Path,
+    fingerprint: str,
+) -> Mapping[str, Any] | None:
+    if not (metadata_path.is_file() and artifact_path.is_file() and index_path.is_file()):
+        return None
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(metadata, Mapping) or metadata.get("fingerprint") != fingerprint:
+        return None
+    art_sha = metadata.get("artifact", {}).get("sha256") if isinstance(metadata.get("artifact"), Mapping) else None
+    idx_sha = (
+        metadata.get("index_identity", {}).get("sha256")
+        if isinstance(metadata.get("index_identity"), Mapping)
+        else None
+    )
+    if not (_is_hex64(art_sha) and _is_hex64(idx_sha)):
+        return None
+    try:
+        if _verified_file_digest(run_root, artifact_path, str(art_sha)) != art_sha:
+            return None
+        if _verified_file_digest(run_root, index_path, str(idx_sha)) != idx_sha:
+            return None
+    except (OSError, ValueError):
+        return None
+    cfg_refs = metadata.get("cfg_artifacts")
+    if isinstance(cfg_refs, Mapping):
+        for key in ("manifest", "nodes", "edges"):
+            ref = cfg_refs.get(key)
+            if not isinstance(ref, Mapping):
+                return None
+            ref_sha = ref.get("sha256")
+            ref_rel = ref.get("path")
+            if not (isinstance(ref_rel, str) and _is_hex64(ref_sha)):
+                return None
+            try:
+                ref_path = safe_path(run_root, ref_rel)
+                if not ref_path.is_file() or _verified_file_digest(run_root, ref_path, str(ref_sha)) != ref_sha:
+                    return None
+            except (OSError, ValueError):
+                return None
+    return metadata
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedParserOutput:
+    origin_scope_id: str
+    output_path: Path
+    output_sha256: str
+    execution: Mapping[str, Any]
+    invocation_id: str
+
+
+class _ParserBatchCache:
+    """In-batch singleflight + disk-backed container parser output reuse for identical file sets."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, _CachedParserOutput] = {}
+        self._inflight: dict[str, threading.Event] = {}
+
+    def acquire(self, key: str, scope_id: str) -> tuple[_CachedParserOutput | None, bool]:
+        while True:
+            with self._lock:
+                cached = self._entries.get(key)
+                if cached is not None:
+                    if cached.origin_scope_id != scope_id:
+                        return cached, False
+                    return None, False
+                inflight = self._inflight.get(key)
+                if inflight is None:
+                    self._inflight[key] = threading.Event()
+                    return None, True
+            inflight.wait()
+
+    def finish(self, key: str, entry: _CachedParserOutput | None) -> None:
+        with self._lock:
+            if entry is not None:
+                self._entries.setdefault(key, entry)
+            waiter = self._inflight.pop(key, None)
+        if waiter is not None:
+            waiter.set()
 
 
 def _resolve_malloc_trim() -> Callable[[int], int] | None:
@@ -100,16 +394,116 @@ def _validate_container_output(output: Mapping[str, Any], *, scope: Scope, gramm
             raise ValueError("Tree-sitter output grammar identity does not match the scope lock")
 
 
-def _read_scope_sources(unit: UnitContext, files: Iterable[Mapping[str, Any]],
-                        limits: Mapping[str, int]) -> dict[str, bytes]:
-    sources = {}
+def _target_stat_key(path: Path) -> tuple[int, int, int, int, int]:
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _verified_generated_blob(run_root: Path, item: Mapping[str, Any], expected_size: int) -> Path | None:
+    if "source_backing" not in item or item.get("source_domain") not in {None, "generated"}:
+        return None
+    try:
+        ref = backing_reference(item["source_backing"])
+        backing_doc = json.loads(safe_path(run_root, str(ref["path"])).read_text(encoding="utf-8"))
+        source = backing_doc.get("source") if isinstance(backing_doc, Mapping) else None
+        if not isinstance(source, Mapping) or source.get("sha256") != item.get("sha256"):
+            return None
+        blob = safe_path(run_root, str(source.get("path", "")))
+        if blob.is_symlink() or not blob.is_file():
+            return None
+        st = blob.stat()
+        if st.st_size != expected_size:
+            return None
+        if os.name != "nt" and stat.S_IMODE(st.st_mode) != 0o444:
+            return None
+        return blob
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _stage_readonly_input(
+    run_root: Path,
+    destination: Path,
+    data: bytes,
+    *,
+    immutable_blob: Path | None = None,
+) -> None:
+    relative = destination.relative_to(run_root).as_posix()
+    checked = safe_path(run_root, relative)
+    if checked.exists() or checked.is_symlink():
+        if not checked.is_file() or checked.is_symlink() or checked.read_bytes() != data:
+            raise ValueError(f"immutable staged parser input conflicts: {relative}")
+        if os.name != "nt" and stat.S_IMODE(checked.stat().st_mode) != 0o444:
+            checked.chmod(0o444)
+        return
+    checked.parent.mkdir(parents=True, exist_ok=True)
+    if immutable_blob is not None:
+        try:
+            os.link(immutable_blob, checked)
+            if os.name != "nt" and stat.S_IMODE(checked.stat().st_mode) != 0o444:
+                checked.chmod(0o444)
+            return
+        except FileExistsError:
+            if not checked.is_file() or checked.is_symlink() or checked.read_bytes() != data:
+                raise ValueError(f"immutable staged parser input conflicts: {relative}") from None
+            return
+        except OSError as exc:
+            if exc.errno not in {errno.EXDEV, errno.EMLINK, errno.EPERM, errno.EACCES}:
+                raise
+    descriptor, temporary = tempfile.mkstemp(prefix=".stage-", dir=checked.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+        os.chmod(temporary, 0o444)
+        try:
+            os.link(temporary, checked)
+        except FileExistsError:
+            if not checked.is_file() or checked.is_symlink() or checked.read_bytes() != data:
+                raise ValueError(f"immutable staged parser input conflicts: {relative}") from None
+        except OSError:
+            os.replace(temporary, checked)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _read_scope_sources(
+    unit: UnitContext,
+    files: Iterable[Mapping[str, Any]],
+    limits: Mapping[str, int],
+    *,
+    verified_target_cache: Mapping[str, tuple[tuple[int, int, int, int, int], bytes]] | None = None,
+) -> dict[str, bytes]:
+    sources: dict[str, bytes] = {}
     remaining = limits["max_scope_bytes"]
+    orig_target_root = unit.job.target_root or Path()
     for item in files:
+        path = item["path"]
+        cached = verified_target_cache.get(path) if verified_target_cache is not None else None
+        if cached is not None:
+            expected_stat, cached_bytes = cached
+            try:
+                candidate = safe_path(orig_target_root, path)
+                if (
+                    candidate.is_file()
+                    and _target_stat_key(candidate) == expected_stat
+                    and len(cached_bytes) <= min(limits["max_file_bytes"], remaining)
+                ):
+                    sources[path] = cached_bytes
+                    remaining -= len(cached_bytes)
+                    continue
+            except (OSError, ValueError):
+                pass
         data = read_source_bytes(
-            unit.job.run_root, unit.job.target_root or Path(), target_snapshot=unit.job.source_fingerprint,
-            path=item["path"], sha256=item["sha256"], native=source_native(item),
-            limit=min(limits["max_file_bytes"], remaining))
-        sources[item["path"]] = data
+            unit.job.run_root,
+            orig_target_root,
+            target_snapshot=unit.job.source_fingerprint,
+            path=path,
+            sha256=item["sha256"],
+            native=source_native(item),
+            limit=min(limits["max_file_bytes"], remaining),
+        )
+        sources[path] = data
         remaining -= len(data)
     return sources
 
@@ -127,8 +521,54 @@ def _check_target_scope_bytes(target_root: Path, scope: Scope, limits: Mapping[s
             raise ValueError("AST source scope exceeds configured bounds")
 
 
-def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
-                executor_factory: ExecutorFactory | None = None) -> Mapping[str, Any]:
+def _parser_cache_key(
+    *,
+    image_id: str,
+    asset_lock: Mapping[str, Any],
+    cfg_builder: Mapping[str, Any],
+    container_request: Mapping[str, Any],
+) -> str:
+    return hashlib.sha256(
+        canonical_json({
+            "schema": "appsec-review/tree-sitter-parser-cache/1",
+            "image_id": image_id,
+            "tool_version": asset_lock["tool_version"],
+            "tree_sitter": asset_lock["tree_sitter"]["version"],
+            "language_pack": asset_lock["language_pack"]["version"],
+            "normalizer_schema": asset_lock["normalizer_schema"],
+            "cfg_builder": dict(cfg_builder),
+            "language": container_request["language"],
+            "max_nodes": container_request["max_nodes"],
+            "max_scope_nodes": container_request["max_scope_nodes"],
+            "max_file_bytes": container_request["max_file_bytes"],
+            "files": container_request["files"],
+        })
+    ).hexdigest()
+
+
+def parse_scope(
+    unit: UnitContext,
+    raw_scope: Mapping[str, Any],
+    executor_factory: ExecutorFactory | None = None,
+    *,
+    parser_cache: _ParserBatchCache | None = None,
+) -> Mapping[str, Any]:
+    with _run_validation_scope(unit.job.run_root):
+        return _parse_scope_scoped(
+            unit,
+            raw_scope,
+            executor_factory,
+            parser_cache=parser_cache,
+        )
+
+
+def _parse_scope_scoped(
+    unit: UnitContext,
+    raw_scope: Mapping[str, Any],
+    executor_factory: ExecutorFactory | None = None,
+    *,
+    parser_cache: _ParserBatchCache | None = None,
+) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_inputs")
     settings = unit.job.config.settings
     scope = Scope(**{**raw_scope, "files": tuple(raw_scope["files"]),
@@ -157,23 +597,90 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     index_path = unit.job.open_sqlite_output(TREE_SITTER_AST, f"{fingerprint}.sqlite")
     metadata_path = unit.job.output_file(TREE_SITTER_SCOPE_RESULTS, f"{fingerprint}.json")
-    metadata = reusable_shard(
+    metadata = _reusable_shard_scoped(
+        unit.job.run_root,
         metadata_path,
         artifact_path,
         index_path,
         fingerprint,
-        run_root=unit.job.run_root,
     )
     if metadata is not None:
         if metadata.get("cfg_builder") != cfg_builder:
             raise ValueError("CFG checkpoint builder identity mismatch")
         attest_reused_shard(unit.job.run_root, index_path, metadata, target_snapshot=unit.job.source_fingerprint)
+        _remember_scope_result_digests(unit.job.run_root, metadata)
         record_reuse(unit, scope.scope_id, fingerprint, metadata.get("tree_sitter_invocation_id"))
         return {**metadata, "index_reused": True}
+
+    if not scope.files:
+        empty_output = {
+            "schema": "appsec-review/tree-sitter-container-output/1",
+            "tool": {
+                "id": "tool-tree-sitter",
+                "version": loaded["asset_lock"]["tool_version"],
+                "tree_sitter": loaded["asset_lock"]["tree_sitter"]["version"],
+                "language_pack": loaded["asset_lock"]["language_pack"]["version"],
+                "normalizer_schema": loaded["asset_lock"]["normalizer_schema"],
+                "architecture": "x86_64",
+            },
+            "scope_id": scope.scope_id,
+            "language": scope.language,
+            "records": [],
+        }
+        artifact, identity, counts = normalize_scope(
+            run_root=unit.job.run_root,
+            target_snapshot=unit.job.source_fingerprint,
+            scope=scope,
+            grammar=grammar,
+            fingerprint=fingerprint,
+            container_output=empty_output,
+            producer={
+                "job": "job_tree_sitter_ast",
+                "scope_id": scope.scope_id,
+                "language": scope.language,
+                "image_id": loaded["image_id"],
+                "grammar": asdict(grammar),
+                "cfg_builder": cfg_builder,
+            },
+            artifact_path=artifact_path,
+            index_path=index_path,
+            source_bytes={},
+            dispositions=job_dispositions(settings),
+            cfg_dir=tool_io_dir / "cfg" / fingerprint,
+            consume_input=True,
+        )
+        counts_dict = dict(counts)
+        cfg_artifacts = counts_dict.pop("cfg_artifacts", None)
+        empty_result = {
+            "schema": SCHEMA,
+            "scope_id": scope.scope_id,
+            "project_id": scope.project_id,
+            "translation_scope_id": scope.translation_scope_id,
+            "language": scope.language,
+            "fingerprint": fingerprint,
+            "grammar": asdict(grammar),
+            "artifact": artifact,
+            "cfg_builder": cfg_builder,
+            "cfg_artifacts": cfg_artifacts,
+            "index_identity": asdict(identity),
+            "counts": counts_dict,
+            "execution": None,
+            "gaps": list(identity.gaps),
+            "truncated": any("limit" in gap for gap in identity.gaps),
+            "terminal_status": "PARTIAL" if identity.gaps else "SUCCEEDED",
+            "index_reused": False,
+            "tree_sitter_invocation_id": None,
+        }
+        atomic_json(metadata_path, empty_result)
+        _remember_scope_result_digests(unit.job.run_root, empty_result)
+        return empty_result
+
+    orig_target_root = unit.job.target_root or Path()
     if not generated:
-        _check_target_scope_bytes(unit.job.target_root or Path(), scope, limits)
+        _check_target_scope_bytes(orig_target_root, scope, limits)
     scratch = unit.unit_root / "work" / hashlib.sha256(scope.scope_id.encode()).hexdigest()[:20]
     neutralized_hashes: dict[str, tuple[str, str]] = {}
+    verified_target_sources: dict[str, tuple[tuple[int, int, int, int, int], bytes]] = {}
     staged_overrides: dict[str, bytes] = dict(generated_bytes) if generated else {}
     if grammar.grammar in {"c", "cpp"}:
         for item in scope.files:
@@ -182,12 +689,16 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
             if generated:
                 raw_data = staged_overrides[path]
             elif int(item.get("size_bytes", 0)) <= limits["max_file_bytes"]:
+                target_file = safe_path(orig_target_root, path)
+                before_st = _target_stat_key(target_file)
                 raw_data = read_source_bytes(
-                    unit.job.run_root, unit.job.target_root or Path(),
+                    unit.job.run_root, orig_target_root,
                     target_snapshot=unit.job.source_fingerprint,
                     path=path, sha256=orig_sha, native=source_native(item),
                     limit=limits["max_file_bytes"],
                 )
+                if _target_stat_key(target_file) == before_st:
+                    verified_target_sources[path] = (before_st, raw_data)
             else:
                 continue
             prepared = neutralize_cpp_extern_c_guards(raw_data)
@@ -222,53 +733,132 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
         if neutralized_hashes
         else canonical_request
     )
-    _write_container_request(scratch, container_request)
-    target_root = unit.job.target_root or Path()
-    if generated or neutralized_hashes:
-        # Keep the source mount outside writable /scratch, with no writable alias.
-        target_root = unit.unit_root / "inputs" / fingerprint
-        for item in scope.files:
-            path = item["path"]
-            data = (
-                staged_overrides.pop(path)
-                if path in staged_overrides
-                else read_source_bytes(
-                    unit.job.run_root, unit.job.target_root or Path(),
-                    target_snapshot=unit.job.source_fingerprint,
-                    path=path, sha256=item["sha256"], native=source_native(item),
-                    limit=limits["max_scope_bytes"],
+
+    batch_key = (
+        _parser_cache_key(
+            image_id=loaded["image_id"],
+            asset_lock=loaded["asset_lock"],
+            cfg_builder=cfg_builder,
+            container_request=container_request,
+        )
+        if parser_cache is not None
+        else None
+    )
+    cached_parser: _CachedParserOutput | None = None
+    owns_batch_slot = False
+    if parser_cache is not None and batch_key is not None:
+        cached_parser, owns_batch_slot = parser_cache.acquire(batch_key, scope.scope_id)
+        if cached_parser is not None and (
+            not cached_parser.output_path.is_file()
+            or hashlib.sha256(cached_parser.output_path.read_bytes()).hexdigest() != cached_parser.output_sha256
+        ):
+            cached_parser = None
+
+    output_path: Path
+    execution_dict: dict[str, Any]
+    execution_image_id: str
+    invocation_id: str
+    measurement: TreeSitterInvocation | None = None
+
+    try:
+        if cached_parser is not None:
+            output_path = cached_parser.output_path
+            execution_dict = dict(cached_parser.execution)
+            execution_image_id = execution_dict["image_id"]
+            invocation_id = cached_parser.invocation_id
+            record_reuse(unit, scope.scope_id, fingerprint, invocation_id)
+        else:
+            _write_container_request(scratch, container_request)
+            target_root = orig_target_root
+            if generated or neutralized_hashes:
+                # Keep the source mount outside writable /scratch, with no writable alias.
+                target_root = unit.unit_root / "inputs" / fingerprint
+                for item in scope.files:
+                    path = item["path"]
+                    immutable_blob: Path | None = None
+                    if path in staged_overrides:
+                        data = staged_overrides.pop(path)
+                        if generated and path not in neutralized_hashes:
+                            immutable_blob = _verified_generated_blob(unit.job.run_root, item, len(data))
+                    elif path in verified_target_sources:
+                        data = verified_target_sources[path][1]
+                    else:
+                        data = read_source_bytes(
+                            unit.job.run_root, orig_target_root,
+                            target_snapshot=unit.job.source_fingerprint,
+                            path=path, sha256=item["sha256"], native=source_native(item),
+                            limit=limits["max_scope_bytes"],
+                        )
+                    _stage_readonly_input(
+                        unit.job.run_root,
+                        target_root / path,
+                        data,
+                        immutable_blob=immutable_blob,
+                    )
+            staged_overrides.clear()
+            # The scanner runs as the application uid/gid and writes only to this run-owned boundary.
+            # The target mount remains read-only.
+            executor = executor_factory(unit) if executor_factory else ContainerExecutor(
+                load_catalog(unit.job.repository_root), unit.job.run_root)
+            measurement = TreeSitterInvocation.for_unit(unit, canonical_request)
+            execution = executor.execute(ExecutionRequest("tool-tree-sitter",
+                ("/opt/appsec/parser.py", "parse", "--request", "/scratch/request.json",
+                 "--output", "/scratch/output.json"), target_root, scratch,
+                working_directory="/scratch", measurement=measurement))
+            if execution.exit_code != 0 or execution.timed_out or execution.oom_killed:
+                if owns_batch_slot and parser_cache is not None and batch_key is not None:
+                    owns_batch_slot = False
+                    parser_cache.finish(batch_key, None)
+                return {"schema": SCHEMA, "scope_id": scope.scope_id, "language": scope.language,
+                        "fingerprint": fingerprint, "terminal_status": "FAILED",
+                        "gaps": [f"container parser failed with exit {execution.exit_code}"],
+                        "execution": asdict(execution), "index_reused": False}
+            output_path = scratch / "output.json"
+            if not output_path.is_file():
+                raise ValueError("Tree-sitter container omitted its declared output")
+            execution_dict = asdict(execution)
+            execution_image_id = execution.image_id
+            invocation_id = measurement.invocation_id
+            if owns_batch_slot and parser_cache is not None and batch_key is not None:
+                raw_out_bytes = output_path.read_bytes()
+                probe_doc = json.loads(raw_out_bytes)
+                _validate_container_output(
+                    probe_doc,
+                    scope=scope,
+                    grammar=grammar,
+                    asset_lock=loaded["asset_lock"],
+                    image_id=loaded["image_id"],
+                    execution_image_id=execution_image_id,
                 )
-            )
-            relative = (target_root / path).relative_to(unit.job.run_root).as_posix()
-            reference = immutable_bytes(unit.job.run_root, relative, data)
-            safe_path(unit.job.run_root, reference["path"]).chmod(0o444)
-    staged_overrides.clear()
-    # The scanner runs as the application uid/gid and writes only to this run-owned boundary. The
-    # target mount remains read-only.
-    executor = executor_factory(unit) if executor_factory else ContainerExecutor(
-        load_catalog(unit.job.repository_root), unit.job.run_root)
-    measurement = TreeSitterInvocation.for_unit(unit, canonical_request)
-    execution = executor.execute(ExecutionRequest("tool-tree-sitter",
-        ("/opt/appsec/parser.py", "parse", "--request", "/scratch/request.json",
-         "--output", "/scratch/output.json"), target_root, scratch,
-        working_directory="/scratch", measurement=measurement))
-    if execution.exit_code != 0 or execution.timed_out or execution.oom_killed:
-        return {"schema": SCHEMA, "scope_id": scope.scope_id, "language": scope.language,
-                "fingerprint": fingerprint, "terminal_status": "FAILED",
-                "gaps": [f"container parser failed with exit {execution.exit_code}"],
-                "execution": asdict(execution), "index_reused": False}
-    output_path = scratch / "output.json"
-    if not output_path.is_file():
-        raise ValueError("Tree-sitter container omitted its declared output")
+                del probe_doc
+                owns_batch_slot = False
+                parser_cache.finish(
+                    batch_key,
+                    _CachedParserOutput(
+                        origin_scope_id=scope.scope_id,
+                        output_path=output_path,
+                        output_sha256=hashlib.sha256(raw_out_bytes).hexdigest(),
+                        execution=execution_dict,
+                        invocation_id=invocation_id,
+                    ),
+                )
+                del raw_out_bytes
+    finally:
+        if owns_batch_slot and parser_cache is not None and batch_key is not None:
+            parser_cache.finish(batch_key, None)
+        staged_overrides.clear()
+
     with _NORMALIZATION_SEMAPHORE:
         container_output: Any = None
         source_bytes: dict[str, bytes] | None = None
         try:
             with output_path.open("rb") as output_stream:
                 container_output = json.load(output_stream)
+            if cached_parser is not None and isinstance(container_output, dict):
+                container_output["scope_id"] = scope.scope_id
             _validate_container_output(container_output, scope=scope, grammar=grammar,
                 asset_lock=loaded["asset_lock"], image_id=loaded["image_id"],
-                execution_image_id=execution.image_id)
+                execution_image_id=execution_image_id)
             if neutralized_hashes:
                 for record in container_output.get("records", ()):
                     if isinstance(record, dict) and record.get("path") in neutralized_hashes:
@@ -285,10 +875,17 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
             source_bytes = (
                 {item["path"]: generated_bytes[item["path"]] for item in parsed_files}
                 if generated
-                else _read_scope_sources(unit, parsed_files, limits)
+                else _read_scope_sources(
+                    unit,
+                    parsed_files,
+                    limits,
+                    verified_target_cache=verified_target_sources or None,
+                )
             )
             generated_bytes.clear()
-            measurement.record_output(unit.job.run_root, container_output)
+            verified_target_sources.clear()
+            if measurement is not None:
+                measurement.record_output(unit.job.run_root, container_output)
             artifact, identity, counts = normalize_scope(
                 run_root=unit.job.run_root,
                 target_snapshot=unit.job.source_fingerprint,
@@ -300,7 +897,7 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
                     "job": "job_tree_sitter_ast",
                     "scope_id": scope.scope_id,
                     "language": scope.language,
-                    "image_id": execution.image_id,
+                    "image_id": execution_image_id,
                     "grammar": asdict(grammar),
                     "cfg_builder": cfg_builder,
                 },
@@ -315,6 +912,7 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
             container_output = None
             source_bytes = None
             generated_bytes.clear()
+            verified_target_sources.clear()
             _release_unused_heap()
     counts_dict = dict(counts)
     cfg_artifacts = counts_dict.pop("cfg_artifacts", None)
@@ -323,9 +921,10 @@ def parse_scope(unit: UnitContext, raw_scope: Mapping[str, Any],
               "fingerprint": fingerprint, "grammar": asdict(grammar), "artifact": artifact,
               "cfg_builder": cfg_builder,
               "cfg_artifacts": cfg_artifacts,
-              "index_identity": asdict(identity), "counts": counts_dict, "execution": asdict(execution),
+              "index_identity": asdict(identity), "counts": counts_dict, "execution": execution_dict,
               "gaps": list(identity.gaps), "truncated": any("limit" in gap for gap in identity.gaps),
               "terminal_status": "PARTIAL" if identity.gaps else "SUCCEEDED", "index_reused": False,
-              "tree_sitter_invocation_id": measurement.invocation_id}
+              "tree_sitter_invocation_id": invocation_id}
     atomic_json(metadata_path, result)
+    _remember_scope_result_digests(unit.job.run_root, result)
     return result
