@@ -84,9 +84,14 @@ class AcceptedSliceSources:
                 self._core = RetrievalCore(self.scope.run_root.parent, self.scope.run_id,
                                            manifest_sha256=self.scope.manifest_sha256,
                                            manifest_path=self.scope.manifest_path)
+                self._owns_core = True
             core = self._core
             self._read_source = lambda identity: core.read_source_lines(identity=identity)
         return self._read_source
+
+    def close(self) -> None:
+        if getattr(self, "_owns_core", False) and self._core is not None and hasattr(self._core, "close"):
+            self._core.close()
 
     def source_lines(self, path: str, file_sha256: str) -> tuple[Sequence[str] | None, str | None]:
         key = (path, file_sha256)

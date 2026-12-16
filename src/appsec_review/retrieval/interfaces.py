@@ -140,8 +140,9 @@ class RunIndexBackend:
         except KeyError as exc:
             raise ValueError(f"unknown retrieval index: {request.index}") from exc
         from appsec_review.retrieval.core import RetrievalCore
-        response = RetrievalCore(self.runs_dir, request.run_id).search(
-            query=request.query, indexes=(index_name,), limit=request.limit, cursor=request.cursor)
+        with RetrievalCore(self.runs_dir, request.run_id) as core:
+            response = core.search(
+                query=request.query, indexes=(index_name,), limit=request.limit, cursor=request.cursor)
         hits = []
         for item in response["results"]:
             location = item.get("location") or {}

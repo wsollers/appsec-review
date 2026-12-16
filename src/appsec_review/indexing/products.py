@@ -1459,6 +1459,11 @@ class _ControlResolver:
             self.verified[key] = self.resolver.resolve(citation, component_id=component_id)
         return self.verified[key]
 
+    def close(self) -> None:
+        core = getattr(self.resolver, "core", None)
+        if core is not None and hasattr(core, "close"):
+            core.close()
+
 
 def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, Any]) -> Any:
     if publication.get("assessment_mode") != "assessment":
@@ -1473,6 +1478,7 @@ def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, A
     core = RetrievalCore(run_root.parent, run_root.name, manifest_path=path,
                          manifest_sha256=upstream["sha256"])
     if core.manifest["target_snapshot"] != snapshot:
+        core.close()
         raise ValueError("OWASP publication concerns a different target snapshot")
     return _ControlResolver(EvidenceResolver(core, accept_manifest(run_root, manifest_path=path,
                                                   manifest_sha256=upstream["sha256"]),
@@ -1594,6 +1600,7 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
     from appsec_review.storage.shared import consume_named, safe_path
 
     reference = result["workbench_reference"]
+    caller_supplied_cache = cache is not None
     cache = {} if cache is None else cache
     publication_key = "publication:" + digest({
         "run_root": str(run_root.resolve()), "snapshot": snapshot,
@@ -1634,10 +1641,16 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
     if len(rows) != 1:
         raise ValueError("OWASP control-result identity is missing or ambiguous")
     resolver_key = "resolver:" + publication_key
-    if resolver_key not in cache:
-        cache[resolver_key] = _control_resolver(run_root, snapshot, publication)
-    cache[key] = _control_assessment(rows[0], publication, reference, cache[resolver_key])
-    return cache[key]
+    try:
+        if resolver_key not in cache:
+            cache[resolver_key] = _control_resolver(run_root, snapshot, publication)
+        cache[key] = _control_assessment(rows[0], publication, reference, cache[resolver_key])
+        return cache[key]
+    finally:
+        if not caller_supplied_cache:
+            temp_res = cache.get(resolver_key)
+            if temp_res is not None and hasattr(temp_res, "close"):
+                temp_res.close()
 
 
 def control_evidence_candidate(record: Mapping[str, Any]) -> bool:
@@ -1660,6 +1673,20 @@ def _build_control_evidence(context: ProductContext, selected: tuple[Mapping[str
     components = {row["native_id"]: row["identity"]
                   for row in shards.entities(shards.select(index="components"), kinds=("component",))}
     resolver = _control_resolver(context.run_root, context.snapshot, context.owasp)
+    try:
+        return _build_control_evidence_with_resolver(context, name, derived, components, resolver)
+    finally:
+        if resolver is not None and hasattr(resolver, "close"):
+            resolver.close()
+
+
+def _build_control_evidence_with_resolver(
+    context: ProductContext,
+    name: str,
+    derived: Derived,
+    components: Mapping[str, str],
+    resolver: Any,
+) -> Derived:
     results: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
     for shard in context.owasp["shards"]:
         if shard.get("family") != "control-result":

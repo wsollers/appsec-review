@@ -49,6 +49,24 @@ from appsec_review.storage.shared import publication_scope
 
 _T = TypeVar("_T")
 INDEX_MANIFEST_SCHEMA = "appsec-review/index-manifest/1"
+_NOFILE_SOFT_TARGET = 65_536
+
+
+def _ensure_nofile_soft_limit(ceiling: int = _NOFILE_SOFT_TARGET) -> None:
+    try:
+        import resource
+    except ImportError:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard == resource.RLIM_INFINITY or hard < 0 or hard > ceiling:
+            target = ceiling
+        else:
+            target = hard
+        if soft != resource.RLIM_INFINITY and 0 <= soft < target:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        pass
 
 
 class _LazyUnitOutputs(_MappingBase[str, Mapping[str, Any]]):
@@ -523,6 +541,7 @@ def _materialize_retrieval_manifest_slow(
 
 class JobRunner:
     def __init__(self, config: AppConfig):
+        _ensure_nofile_soft_limit()
         self.config = config
         self.runs = RunStore(config.runtime.runs_dir)
         configure_operation_sampling(
@@ -751,6 +770,7 @@ class JobRunner:
         source_fingerprint: str = "none",
         upstream_handoffs: Mapping[str, str] | None = None,
     ) -> Mapping[str, Any]:
+        _ensure_nofile_soft_limit()
         instant = now or datetime.now(timezone.utc)
         if self.config.collection_only:
             graph = self.config.collection_graph or {}
@@ -965,6 +985,7 @@ class JobRunner:
     def execute_unit(
         self, job: Job, claim: Mapping[str, Any], unit_id: str
     ) -> Mapping[str, Any]:
+        _ensure_nofile_soft_limit()
         context = self._context(job, claim)
         unit = self._unit(job, unit_id)
         task_id, step_id = split_unit_task_step(unit.unit_id)
@@ -1080,6 +1101,7 @@ class JobRunner:
     def execute_handler_attempt(
         self, job: Job, claim: Mapping[str, Any]
     ) -> Mapping[str, Any]:
+        _ensure_nofile_soft_limit()
         context = self._context(job, claim)
         try:
             with (

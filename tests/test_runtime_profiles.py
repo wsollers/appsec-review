@@ -565,7 +565,7 @@ def test_run_profile_reads_the_frozen_configuration(tmp_path: Path) -> None:
 @pytest.mark.parametrize("profile", [
     "dev", "prod", "wsollers1-dev",
     "copilot-dev", "copilot-prod", "copilot-carbon-prod",
-    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5",
+    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
     "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5",
 ])
 def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(

@@ -651,18 +651,20 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                              manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                              manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                              limits=_REVIEW_RETRIEVAL_LIMITS)
+        try:
+            def read_excerpt(lead):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
+                    located, reason = core.read_source_lines(identity=lead.observation_id)
+                return (located["lines"] if located is not None else None), reason
 
-        def read_excerpt(lead):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
-                located, reason = core.read_source_lines(identity=lead.observation_id)
-            return (located["lines"] if located is not None else None), reason
-
-        outcome = run_triage(
-            collection.leads, settings=settings.triage,
-            profile=settings.models[settings.triage.model_profile],
-            infer=infer or _default_infer(), read_excerpt=read_excerpt, reference=reference, guidance=guidance,
-            schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), cache_dir=job_data(unit) / "triage-cache",
-            shared=SharedArtifacts.for_job(unit.job))
+            outcome = run_triage(
+                collection.leads, settings=settings.triage,
+                profile=settings.models[settings.triage.model_profile],
+                infer=infer or _default_infer(), read_excerpt=read_excerpt, reference=reference, guidance=guidance,
+                schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), cache_dir=job_data(unit) / "triage-cache",
+                shared=SharedArtifacts.for_job(unit.job))
+        finally:
+            core.close()
         document = {**outcome.document, "run_id": unit.job.run_id,
                     "manifest_sha256": unit.output("scope.accept_manifest")["manifest_sha256"]}
         counts = document["counts"]
@@ -701,28 +703,31 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                              manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                              manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                              limits=_REVIEW_RETRIEVAL_LIMITS)
-        core.warm_shard_digests()
-        collection = sorted_collection(triaged_collection(unit, scope))
-        package_settings = PackageSettings.from_review_settings(settings)
-        blind_hunt = bool(settings.lanes.hunt_scanner_blind)
-        with retrieval_caller(job_id=JOB_ID, caller_kind="hunt_planning", if_unset=True):
-            candidates = rank_hunt_candidates(
-                scope, package_settings, None if blind_hunt else collection, behavior_core=core
-            )
-            admitted = (
-                set()
-                if blind_hunt
-                else {lead.observation_id for lead in admitted_leads(collection, package_settings)}
-            )
-            inputs = hunt_plan.gather_inputs(
-                scope,
-                None if blind_hunt else collection,
-                candidates.ranked,
-                GraphContext(scope),
-                admitted_ids=admitted,
-                rank_weights=package_settings.rank_weights,
-                scanner_blind=blind_hunt,
-            )
+        try:
+            core.warm_shard_digests()
+            collection = sorted_collection(triaged_collection(unit, scope))
+            package_settings = PackageSettings.from_review_settings(settings)
+            blind_hunt = bool(settings.lanes.hunt_scanner_blind)
+            with retrieval_caller(job_id=JOB_ID, caller_kind="hunt_planning", if_unset=True):
+                candidates = rank_hunt_candidates(
+                    scope, package_settings, None if blind_hunt else collection, behavior_core=core
+                )
+                admitted = (
+                    set()
+                    if blind_hunt
+                    else {lead.observation_id for lead in admitted_leads(collection, package_settings)}
+                )
+                inputs = hunt_plan.gather_inputs(
+                    scope,
+                    None if blind_hunt else collection,
+                    candidates.ranked,
+                    GraphContext(scope),
+                    admitted_ids=admitted,
+                    rank_weights=package_settings.rank_weights,
+                    scanner_blind=blind_hunt,
+                )
+        finally:
+            core.close()
         brief = hunt_plan.build_brief(inputs, settings.hunting.brief_bounds, agents=settings.hunting.agents,
                                       max_areas=settings.hunting.max_areas,
                                       hunt_max_units=settings.lanes.hunt_max_units)
@@ -817,6 +822,29 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             str(plan_ref["sha256"]),
             semantic_settings_sha256(settings),
         )
+        def _try_load_stamped_assembly(stamp_file: Path) -> tuple[Assembly, Path, str] | None:
+            if not stamp_file.is_file():
+                return None
+            try:
+                stamp = json.loads(stamp_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            rel_manifest = stamp.get("manifest_path") if isinstance(stamp, Mapping) else None
+            if (
+                not isinstance(stamp, Mapping)
+                or stamp.get("cache_key") != list(cache_key)
+                or not isinstance(rel_manifest, str)
+            ):
+                return None
+            candidate = (unit.job.run_root / rel_manifest).resolve()
+            if unit.job.run_root.resolve() not in candidate.parents or not candidate.is_file():
+                return None
+            candidate_sha = file_sha256(candidate)
+            if candidate_sha != stamp.get("manifest_sha256"):
+                return None
+            loaded = _load_published_assembly(candidate, run_root=unit.job.run_root)
+            return loaded, candidate, candidate_sha
+
         with assembly_lock:
             cached = assembly_cache.get(cache_key)
             if cached is not None:
@@ -826,76 +854,54 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 ):
                     raise IntegrityError("published package manifest changed after assembly")
                 return cached
-            coord_dir = job_data(unit) / "package-assembly"
-            lock_path = coord_dir / "assembly.lock"
-            stamp_path = coord_dir / "stamp.json"
-            with bounded_file_lock(lock_path, _PACKAGE_ASSEMBLY_LOCK_TIMEOUT_SECONDS):
-                cached = assembly_cache.get(cache_key)
-                if cached is not None:
-                    if (
-                        not cached.manifest_path.is_file()
-                        or file_sha256(cached.manifest_path) != cached.manifest_file_sha256
-                    ):
-                        raise IntegrityError("published package manifest changed after assembly")
-                    return cached
-                scope = _scope(unit)
-                # Claim CWEs validate against the run-pinned MITRE CWE catalog; an unpinned, mismatched or
-                # stale catalog falls back to the rule/crosswalk CWE set with a recorded coverage gap.
-                base_reference = load_cwe_reference(unit.job.run_root)
-                reused_from_disk = False
-                collection: Any = None
-                manifest_path = out_dir / "package-manifest.json"
-                manifest_sha = ""
-                if stamp_path.is_file():
-                    try:
-                        stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        stamp = {}
-                    rel_manifest = stamp.get("manifest_path") if isinstance(stamp, Mapping) else None
-                    if (
-                        isinstance(stamp, Mapping)
-                        and stamp.get("cache_key") == list(cache_key)
-                        and isinstance(rel_manifest, str)
-                    ):
-                        candidate = (unit.job.run_root / rel_manifest).resolve()
-                        if (
-                            unit.job.run_root.resolve() in candidate.parents
-                            and candidate.is_file()
-                        ):
-                            candidate_sha = file_sha256(candidate)
-                            if candidate_sha == stamp.get("manifest_sha256"):
-                                assembly = _load_published_assembly(
-                                    candidate, run_root=unit.job.run_root
-                                )
-                                manifest_path = candidate
-                                manifest_sha = candidate_sha
-                                reused_from_disk = True
-                if not reused_from_disk:
-                    # Slices of dataflow-bounded leads read verified source through the same accepted custody as triage.
-                    core = RetrievalCore(
-                        Path(unit.job.run_root).parent,
-                        unit.job.run_id,
-                        manifest_sha256=accept_out["manifest_sha256"],
-                        manifest_path=unit.job.run_root / accept_out["manifest_path"],
-                        limits=_REVIEW_RETRIEVAL_LIMITS,
+
+        coord_dir = job_data(unit) / "package-assembly"
+        lock_path = coord_dir / "assembly.lock"
+        stamp_path = coord_dir / "stamp.json"
+
+        with bounded_file_lock(lock_path, _PACKAGE_ASSEMBLY_LOCK_TIMEOUT_SECONDS):
+            stamped = _try_load_stamped_assembly(stamp_path)
+
+        scope = _scope(unit)
+        base_reference = load_cwe_reference(unit.job.run_root)
+        collection: Any = None
+
+        if stamped is not None:
+            assembly, manifest_path, manifest_sha = stamped
+        else:
+            # Heavy read-only package computation runs outside assembly.lock so assemble_lead_packages
+            # and assemble_hunt_packages execute concurrently; assembly.lock guards only disk commit.
+            core = RetrievalCore(
+                Path(unit.job.run_root).parent,
+                unit.job.run_id,
+                manifest_sha256=accept_out["manifest_sha256"],
+                manifest_path=unit.job.run_root / accept_out["manifest_path"],
+                limits=_REVIEW_RETRIEVAL_LIMITS,
+            )
+            try:
+                core.warm_shard_digests()
+                collection = triaged_collection(unit, scope)
+                with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
+                    computed_assembly = assemble_packages(
+                        scope,
+                        PackageSettings.from_review_settings(settings),
+                        collection=collection,
+                        cwe_reference=base_reference,
+                        slice_sources=AcceptedSliceSources(scope, core=core),
+                        behavior_core=core,
+                        hunt_selection=hunt_plan.selection_from_document(plan_doc),
+                        document_navigation=True,
                     )
-                    core.warm_shard_digests()
-                    collection = triaged_collection(unit, scope)
-                    # The hunting campaign plan orders both lanes' hunt selection (the lead lane's manifest carries the
-                    # same hunted flags, so excluded-leads.json agrees); disabled or fallen back, the rank selects.
-                    with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
-                        assembly = assemble_packages(
-                            scope,
-                            PackageSettings.from_review_settings(settings),
-                            collection=collection,
-                            cwe_reference=base_reference,
-                            slice_sources=AcceptedSliceSources(scope, core=core),
-                            behavior_core=core,
-                            hunt_selection=hunt_plan.selection_from_document(plan_doc),
-                            document_navigation=True,
-                        )
+            finally:
+                core.close()
+
+            with bounded_file_lock(lock_path, _PACKAGE_ASSEMBLY_LOCK_TIMEOUT_SECONDS):
+                stamped_after = _try_load_stamped_assembly(stamp_path)
+                if stamped_after is not None:
+                    assembly, manifest_path, manifest_sha = stamped_after
+                else:
                     manifest_path = publish_packages(
-                        assembly,
+                        computed_assembly,
                         out_dir,
                         run_root=unit.job.run_root,
                     )
@@ -910,20 +916,31 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                             "manifest_sha256": manifest_sha,
                         },
                     )
-                shared = _materialize_shared_assembly(
-                    unit,
-                    scope=scope,
-                    base_reference=base_reference,
-                    plan_doc=plan_doc,
-                    assembly=assembly,
-                    manifest_path=manifest_path,
-                    manifest_sha=manifest_sha,
-                    collection=collection,
-                )
-                if len(assembly_cache) >= 2:
-                    assembly_cache.clear()
-                assembly_cache[cache_key] = shared
-                return shared
+                    assembly = computed_assembly
+
+        shared = _materialize_shared_assembly(
+            unit,
+            scope=scope,
+            base_reference=base_reference,
+            plan_doc=plan_doc,
+            assembly=assembly,
+            manifest_path=manifest_path,
+            manifest_sha=manifest_sha,
+            collection=collection,
+        )
+        with assembly_lock:
+            existing = assembly_cache.get(cache_key)
+            if existing is not None:
+                if (
+                    not existing.manifest_path.is_file()
+                    or file_sha256(existing.manifest_path) != existing.manifest_file_sha256
+                ):
+                    raise IntegrityError("published package manifest changed after assembly")
+                return existing
+            if len(assembly_cache) >= 2:
+                assembly_cache.clear()
+            assembly_cache[cache_key] = shared
+            return shared
 
     def assemble(lane: Lane) -> Callable[[UnitContext], Mapping[str, Any]]:
         def handler(unit: UnitContext) -> Mapping[str, Any]:
@@ -1027,6 +1044,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             shared_sem = _attempt_cross_lane_semaphore(
                 run_root, unit.job.attempt_root, settings.teams.review_teams
             )
+            ctx: ReviewContext | None = None
             try:
                 ctx = review_context(
                     run_root=run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
@@ -1042,9 +1060,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                     ledger_path=ledger_path, stream=unit.unit_id,
                                     signal_dir=unit.job.attempt_root / "lanes")
             except IntegrityError:
+                if ctx is not None and hasattr(ctx.core, "close"):
+                    ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 raise
             except Exception as exc:  # an entire lane failing is an ordinary, accounted gap
+                if ctx is not None and hasattr(ctx.core, "close"):
+                    ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 from appsec_review.runtime import execution_safety as safety
                 safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
@@ -1057,6 +1079,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             else:
                 if not shared_sem.is_lane_completed(lane):
                     shared_sem.mark_lane_completed(lane, status="COMPLETED")
+            finally:
+                if ctx is not None and hasattr(ctx.core, "close"):
+                    ctx.core.close()
             document["ledger_shard"]["path"] = _artifact(run_root, ledger_path)["path"]
             document["chain_seeds"]["path"] = _artifact(run_root, Path(document["chain_seeds"]["path"]))["path"]
             if document.get("poc_basis"):
@@ -1172,12 +1197,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         affected = sorted({entity for view in projection.claims.values() for entity in view.claim.affected_entities})
         entity_paths: dict[str, str | None] = {}
         if affected:
-            core = RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
-                                 manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                                 manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                                 limits=_REVIEW_RETRIEVAL_LIMITS)
-            with retrieval_caller(job_id=JOB_ID, caller_kind="claim_merge", if_unset=True):
-                entity_paths = {entity: stages.locate_entity_path(core, entity) for entity in affected}
+            with RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
+                               manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                               manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
+                               limits=_REVIEW_RETRIEVAL_LIMITS) as core:
+                with retrieval_caller(job_id=JOB_ID, caller_kind="claim_merge", if_unset=True):
+                    entity_paths = {entity: stages.locate_entity_path(core, entity) for entity in affected}
         merged = stages.merge_claims(lanes, shards, entities, unit.output("scope.assemble_scope")["components"],
                                      entity_paths=entity_paths, package_paths=package_paths)
         return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
@@ -1220,23 +1245,20 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         merged = _read(unit.job.run_root, unit.output("merge.claims")["artifact"])
         documents = package_documents(unit)
         scope = _scope(unit)
-        # Factors are derived only from accepted, re-resolved evidence and accepted tags.
-        evidence = AcceptedEvidenceSource(
-            RetrievalCore(Path(unit.job.run_root).parent, scope.run_id,
-                          manifest_sha256=scope.manifest_sha256,
-                          manifest_path=scope.manifest_path,
-                          limits=_REVIEW_RETRIEVAL_LIMITS), scope)
-        # impact_class is derived from the run-pinned MITRE CWE catalog (decision 11); an unpinned or
-        # mismatched catalog derives nothing, and a stale one derives with the stale gap recorded.
         catalog = ImpactCatalog.from_reference(load_cwe_reference(unit.job.run_root))
         scores_dir = unit.job.output_dir(SCORES_AND_FINDINGS) / "scores"
-        with retrieval_caller(job_id=JOB_ID, caller_kind="claim_scoring", if_unset=True):
-            document = stages.score_claims(adjudications["adjudications"], projection,
-                                           settings.scoring.cwe_impact_overrides, scores_dir, ledger_path,
-                                           unit.unit_id, SchemaSet(repo(unit) / SCHEMA_DIRECTORY),
-                                           references=stages.claim_references(merged, documents),
-                                           scoring=settings.scoring, evidence=evidence, cwe_catalog=catalog,
-                                           warrants=lane_warrants(unit))
+        with RetrievalCore(Path(unit.job.run_root).parent, scope.run_id,
+                           manifest_sha256=scope.manifest_sha256,
+                           manifest_path=scope.manifest_path,
+                           limits=_REVIEW_RETRIEVAL_LIMITS) as score_core:
+            evidence = AcceptedEvidenceSource(score_core, scope)
+            with retrieval_caller(job_id=JOB_ID, caller_kind="claim_scoring", if_unset=True):
+                document = stages.score_claims(adjudications["adjudications"], projection,
+                                               settings.scoring.cwe_impact_overrides, scores_dir, ledger_path,
+                                               unit.unit_id, SchemaSet(repo(unit) / SCHEMA_DIRECTORY),
+                                               references=stages.claim_references(merged, documents),
+                                               scoring=settings.scoring, evidence=evidence, cwe_catalog=catalog,
+                                               warrants=lane_warrants(unit))
         gaps: list[str] = []
         return {"artifact": _write(unit, "scores.json", document, artifact=SCORES_AND_FINDINGS),
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "score_count": len(document["scores"]),
@@ -1254,13 +1276,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def chain_compose(unit: UnitContext) -> Mapping[str, Any]:
         started = time.monotonic()
         ctx = chain_context(unit)
-        projection = project(stages.merge_verified(shard_paths(unit, LEDGER_UNITS[:4])).events)
-        adjudications = _read(unit.job.run_root, unit.output("adjudicate.apply_policy")["artifact"])["adjudications"]
-        seeds = [seed for lane in lane_documents(unit) if lane.get("chain_seeds")
-                 for seed in _read(unit.job.run_root, lane["chain_seeds"])["seeds"]]
-        ledger_path = unit.unit_root / "ledger.jsonl"
-        document = chains.compose(ctx, projection, adjudications, seeds=seeds,
-                                  out_dir=unit.unit_root / "proposals", ledger_path=ledger_path, stream=unit.unit_id)
+        try:
+            projection = project(stages.merge_verified(shard_paths(unit, LEDGER_UNITS[:4])).events)
+            adjudications = _read(unit.job.run_root, unit.output("adjudicate.apply_policy")["artifact"])["adjudications"]
+            seeds = [seed for lane in lane_documents(unit) if lane.get("chain_seeds")
+                     for seed in _read(unit.job.run_root, lane["chain_seeds"])["seeds"]]
+            ledger_path = unit.unit_root / "ledger.jsonl"
+            document = chains.compose(ctx, projection, adjudications, seeds=seeds,
+                                      out_dir=unit.unit_root / "proposals", ledger_path=ledger_path, stream=unit.unit_id)
+        finally:
+            ctx.core.close()
         unit.job.events.write("INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED",
                               **document["accounting"], expanded=document["exploration"]["expanded"],
                               frontier_truncated=document["exploration"]["frontier_truncated"],
@@ -1276,9 +1301,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             previous = (_read(unit.job.run_root, unit.output("attack_chains.refute_edges")["artifact"])
                         if kind == "weakest_link_verifier" else None)
             ledger_path = unit.unit_root / "ledger.jsonl"
-            document = chains.challenge(chain_context(unit), composition, previous, kind=kind,
-                                        out_dir=unit.job.output_dir(ATTACK_CHAINS),
-                                        ledger_path=ledger_path, stream=unit.unit_id)
+            ctx = chain_context(unit)
+            try:
+                document = chains.challenge(ctx, composition, previous, kind=kind,
+                                            out_dir=unit.job.output_dir(ATTACK_CHAINS),
+                                            ledger_path=ledger_path, stream=unit.unit_id)
+            finally:
+                ctx.core.close()
             result = {"artifact": _write(unit, f"{kind}-challenges.json", document, artifact=ATTACK_CHAINS),
                       "ledger_shard": _artifact(unit.job.run_root, ledger_path), "gaps": document.get("gaps", []),
                       "terminal_status": _status(document.get("gaps", []))}
@@ -1392,12 +1421,15 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,
             packages_doc=sets["lead"], scope_out=unit.output("scope.assemble_scope"))
-        report, counts, members = bounded_publication.publish_club(
-            scope=scope, ctx=ctx, works=works, register=register,
-            root=unit.job.output_dir(BOUNDED_CLUB_RECORDS),
-            report_dir=unit.job.output_dir(BOUNDED_CLUB_REPORT),
-            ledger_head=ledger["ledger_head_sha256"],
-            claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare_question)
+        try:
+            report, counts, members = bounded_publication.publish_club(
+                scope=scope, ctx=ctx, works=works, register=register,
+                root=unit.job.output_dir(BOUNDED_CLUB_RECORDS),
+                report_dir=unit.job.output_dir(BOUNDED_CLUB_REPORT),
+                ledger_head=ledger["ledger_head_sha256"],
+                claim_states={row["claim_id"]: row["state"] for row in projection["claims"]}, compare=compare_question)
+        finally:
+            ctx.core.close()
         gaps = (["bounded_club: unsettled questions or unmapped nominations; see the protected report"]
                 if counts["decided"] != counts["questions"] or counts["intake_statuses"].get("unmapped", 0) else [])
         unit.job.events.write("INFERENCE_BOUNDED_CLUB_REVIEWED", questions=counts["questions"],

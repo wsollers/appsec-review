@@ -1027,6 +1027,49 @@ def _parse_proposition(raw: Mapping[str, Any]) -> NeutralVerifierProposition:
     )
 
 
+def _is_club_blue_challenger_record(
+    rec: Mapping[str, Any],
+    *,
+    blue_attempt_ids: Sequence[str] | frozenset[str] | set[str] = (),
+) -> bool:
+    role_val = str(rec.get("role") or "").strip().lower()
+    if role_val == Role.CLUB_BLUE_CHALLENGER.value:
+        return True
+    actor_id = str(rec.get("actor_id") or "").strip().lower()
+    conv_id = str(rec.get("conversation_id") or "").strip()
+    if Role.CLUB_BLUE_CHALLENGER.value in actor_id or Role.CLUB_BLUE_CHALLENGER.value in conv_id.lower():
+        return True
+    if blue_attempt_ids and conv_id:
+        for att_id in blue_attempt_ids:
+            if att_id and (conv_id == att_id or conv_id.endswith(f":{att_id}")):
+                return True
+    return False
+
+
+def _select_club_origin_red_actors(
+    origin_actor_records: Sequence[Mapping[str, Any]],
+    *,
+    blue_attempt_ids: Sequence[str] | frozenset[str] | set[str] = (),
+) -> list[ActorRecord]:
+    all_actors = [
+        ActorRecord(
+            actor_id=str(rec["actor_id"]),
+            provider=str(rec["provider"]),
+            model=str(rec["model"]),
+            conversation_id=str(rec["conversation_id"]),
+            prior_response_sha256=rec.get("prior_response_sha256"),
+            cache_key=rec.get("cache_key"),
+        )
+        for rec in origin_actor_records
+    ]
+    filtered = [
+        actor
+        for actor, rec in zip(all_actors, origin_actor_records)
+        if not _is_club_blue_challenger_record(rec, blue_attempt_ids=blue_attempt_ids)
+    ]
+    return filtered if filtered else all_actors
+
+
 def _assert_clean_verifier_view(view: Mapping[str, Any]) -> None:
     leaked_keys = set(view.keys()) & _FORBIDDEN_VIEW_KEYS
     if leaked_keys:
@@ -2034,6 +2077,17 @@ def preverify_independent_club_propositions(
     verifier_handoffs_doc = _read_declared_club_json(run_root, "verifier_handoffs", club_summary["verifier_handoffs"])
     followup_doc = _read_declared_club_json(run_root, "autonomous_followup_ledger", club_summary["followup_ledger"])
     accounting_doc = _read_declared_club_json(run_root, "club_accounting_and_metrics", club_summary["accounting"])
+    blue_attempt_ids: frozenset[str] = frozenset()
+    if isinstance(club_summary.get("blue_challenges"), Mapping):
+        with contextlib.suppress(Exception):
+            blue_challenges_doc = _read_declared_club_json(
+                run_root, "club_board_and_coverage", club_summary["blue_challenges"]
+            )
+            blue_attempt_ids = frozenset(
+                str(ch["attempt_id"])
+                for ch in blue_challenges_doc.get("challenges", ())
+                if isinstance(ch, Mapping) and ch.get("attempt_id")
+            )
 
     if board_doc.get("schema") != BOARD_SCHEMA:
         raise IntegrityError("club board.json schema mismatch")
@@ -2421,6 +2475,10 @@ def preverify_independent_club_propositions(
                     )
                     for rec in prop.origin_actor_records
                 ]
+                origin_reds = _select_club_origin_red_actors(
+                    prop.origin_actor_records,
+                    blue_attempt_ids=blue_attempt_ids,
+                )
                 all_origin_actors = [*club_origin_actors, *prior_verifier_actors]
                 verifier_actor = ActorRecord(
                     actor_id=make_id("actor", 1, {"cell_id": cid}),
@@ -2428,7 +2486,7 @@ def preverify_independent_club_propositions(
                     model=verifier_profile.model,
                     conversation_id=cid,
                 )
-                v_model_distinct = model_distinct(verifier_actor, club_origin_actors)
+                v_model_distinct = model_distinct(verifier_actor, origin_reds)
                 v_provider_distinct = provider_distinct(verifier_actor, club_origin_actors)
 
                 relations: list[EvidenceRelation] = []
@@ -3043,12 +3101,37 @@ def preverify_independent_club_propositions(
 
         if propositions:
             worker_count = max(1, min(len(propositions), verifier_workers))
+            def _close_bridge_thread_pool() -> None:
+                if hasattr(blind_raw_core, "_close_current_thread_pool"):
+                    blind_raw_core._close_current_thread_pool()
+                from appsec_review.retrieval.core import close_current_thread_retrieval_pools
+
+                close_current_thread_retrieval_pools()
+
+            def _wrapped_discovery(item: _PropositionSeedItem, h: PipelineHandle) -> None:
+                try:
+                    _on_discovery(item, h)
+                finally:
+                    _close_bridge_thread_pool()
+
+            def _wrapped_verify_refute(item: _VerifierSliceState, h: PipelineHandle) -> None:
+                try:
+                    _on_verify_refute(item, h)
+                finally:
+                    _close_bridge_thread_pool()
+
+            def _wrapped_reanalysis(item: _ReanalysisBounceEnvelope, h: PipelineHandle) -> None:
+                try:
+                    _on_reanalysis(item, h)
+                finally:
+                    _close_bridge_thread_pool()
+
             pipeline = CooperatingStagePipeline(
                 analysis_workers=worker_count,
                 judging_workers=worker_count,
-                on_discovery=_on_discovery,
-                on_verify_refute=_on_verify_refute,
-                on_reanalysis=_on_reanalysis,
+                on_discovery=_wrapped_discovery,
+                on_verify_refute=_wrapped_verify_refute,
+                on_reanalysis=_wrapped_reanalysis,
                 spool=spool,
                 name_prefix="club-verifier",
             )

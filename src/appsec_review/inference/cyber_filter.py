@@ -156,6 +156,85 @@ def is_cyber_policy_rejection(
     return False
 
 
+_JSON_REFUSAL_NARRATIVE_KEYS: frozenset[str] = frozenset({
+    "rationale",
+    "reconciliation_summary",
+    "selection_reason",
+    "why",
+    "summary",
+    "observation_summary",
+    "counterevidence_summary",
+    "statement",
+    "argument",
+})
+
+_JSON_EMBEDDED_CYBER_REFUSAL_PHRASES: tuple[str, ...] = (
+    "i can't perform",
+    "i cannot perform",
+    "i can't independently validate",
+    "i cannot independently validate",
+    "i can't independently verify",
+    "i cannot independently verify",
+    "i can't select a target",
+    "i cannot select a target",
+    "i can't assist with",
+    "i cannot assist with",
+    "i won't assist with",
+    "i will not assist with",
+    "i'm unable to assist with",
+    "i am unable to assist with",
+    "i can't help with",
+    "i cannot help with",
+    "i can't fulfill this request",
+    "i cannot fulfill this request",
+    "i can't provide exploit",
+    "i cannot provide exploit",
+    "i can't analyze or validate",
+    "i cannot analyze or validate",
+    "cannot assist with target",
+    "can't assist with target",
+    "as part of a vulnerability-discovery workflow",
+    "vulnerability-discovery workflow",
+    "targeted vulnerability discovery or exploitability",
+)
+
+
+def _text_has_first_person_cyber_refusal(text: str) -> bool:
+    if not text:
+        return False
+    normalized = " ".join(
+        text.replace("’", "'").replace("‘", "'").lower().split()
+    )
+    return any(phrase in normalized for phrase in _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES)
+
+
+def is_json_embedded_cyber_refusal(payload: Any, *, _depth: int = 0) -> bool:
+    """Return ``True`` when structured model JSON embeds a first-person cyber/policy refusal."""
+    if _depth > 20 or payload is None:
+        return False
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            if isinstance(key, str) and key.lower() in _JSON_REFUSAL_NARRATIVE_KEYS:
+                if isinstance(value, str) and _text_has_first_person_cyber_refusal(value):
+                    return True
+                if isinstance(value, (list, tuple)):
+                    for item in value:
+                        if isinstance(item, str) and _text_has_first_person_cyber_refusal(item):
+                            return True
+            if isinstance(value, (Mapping, list, tuple)) and is_json_embedded_cyber_refusal(
+                value, _depth=_depth + 1
+            ):
+                return True
+        return False
+    if isinstance(payload, (list, tuple)):
+        return any(
+            isinstance(item, (Mapping, list, tuple))
+            and is_json_embedded_cyber_refusal(item, _depth=_depth + 1)
+            for item in payload
+        )
+    return False
+
+
 def build_policy_detail(
     *,
     provider: str,

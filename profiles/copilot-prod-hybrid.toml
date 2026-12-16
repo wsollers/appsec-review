@@ -2,14 +2,16 @@
 # Select with --profile copilot-prod-hybrid or APPSEC_REVIEW_PROFILE=copilot-prod-hybrid.
 #
 # Role specialization based on empirical model capability & safety-guardrail evaluation:
-# - gemini-4-neon (high / medium on OWASP & remediation writer, <=200K context tier, 360s timeout,
-#   Attempt-2 reasoning step-down + Attempt-3 gemini-4-hydrogen high failover): affirmative vulnerability
-#   and control-gap discovery, inside-out code dissection, lead reconciliation, adjudication judging,
-#   PoC generation, and remediation writing.
-# - gpt-6.3-astra (high, standard <=256K context tier): fast non-discovery planning, build repair, post-build
+# - gemini-4-neon (high / medium on hunt planner, OWASP & remediation writer, <=200K context tier,
+#   360s timeout, Attempt-2 reasoning step-down + Attempt-3 / cyber-refusal gemini-4-hydrogen high failover):
+#   affirmative vulnerability and control-gap discovery, hunt planning, inside-out code dissection,
+#   lead reconciliation, adjudication judging, PoC generation, and remediation writing.
+# - claude-sonnet-5.5 (high, <=200K context tier / 32768 output, 300s timeout): blind independent
+#   verification across a distinct 3rd model family from both Google gemini-4-neon and OpenAI gpt-6.3-astra
+#   so model_distinct == True and ship_blocking eligibility hold across Club and Lane A/B claims.
+# - gpt-6.3-astra (high, standard <=256K context tier): fast non-discovery target/build planning, post-build
 #   hardening checks, dependency curation, lead triage, outside-in specification reading, adversarial Blue
-#   falsification, blind independent verification (cross-family OpenAI vs Google discovery for ship_blocking
-#   distinctness), and remediation review.
+#   falsification, OWASP independent review, and remediation review.
 
 [jobs.job_target_analysis_plan.settings.model]
 provider = "copilot-sdk"
@@ -110,10 +112,10 @@ thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.planner]
 provider = "copilot-sdk"
-model = "gpt-6.3-astra"
-reasoning = "high"
-max_input_tokens = 256000
-max_output_tokens = 128000
+model = "gemini-4-neon"
+reasoning = "medium"
+max_input_tokens = 200000
+max_output_tokens = 32768
 max_queries = 0
 max_turns = 2
 timeout_seconds = 300
@@ -132,10 +134,10 @@ thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.verifier]
 provider = "copilot-sdk"
-model = "gpt-6.3-astra"
+model = "claude-sonnet-5.5"
 reasoning = "high"
-max_input_tokens = 256000
-max_output_tokens = 128000
+max_input_tokens = 200000
+max_output_tokens = 32768
 max_queries = 24
 max_turns = 4
 timeout_seconds = 300

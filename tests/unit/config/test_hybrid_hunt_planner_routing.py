@@ -145,19 +145,24 @@ def test_copilot_prod_hybrid_routes_hunt_planner_to_astra_and_preserves_distinct
     planner = settings.models[settings.hunting.planner_profile]
     triage = settings.models[settings.triage.model_profile]
     assert settings.hunting.planner_profile == "planner"
-    assert (planner.provider, planner.model, planner.reasoning) == (
+    assert (
         target_plan_model["provider"],
         target_plan_model["model"],
         target_plan_model["reasoning"],
     ) == ("copilot-sdk", "gpt-6.3-astra", "high")
-    assert planner.max_input_tokens == target_plan_model["max_input_tokens"] == 256_000
-    assert planner.max_output_tokens == target_plan_model["max_output_tokens"] == 128_000
+    assert (planner.provider, planner.model, planner.reasoning) == (
+        "copilot-sdk",
+        "gemini-4-neon",
+        "medium",
+    )
+    assert planner.max_input_tokens == 200_000
+    assert planner.max_output_tokens == 32_768
     assert planner.timeout_seconds == triage.timeout_seconds == 300
     assert planner.timeout_seconds <= 300
     assert planner.max_turns <= 2
     assert planner.max_queries == 0
 
-    # Discovery/synthesis roles use gemini-4-neon; verification/blue/triage/planner stay on gpt-6.3-astra.
+    # Discovery/synthesis/planner use gemini-4-neon; verifier uses claude-sonnet-5.5; blue/triage stay on gpt-6.3-astra.
     hunter = settings.profile_for(Role.HYPOTHESIS_HUNTER)
     red_lead = settings.profile_for(Role.RED_TEAM_ANALYST)
     judge = settings.profile_for(Role.ADJUDICATION_JUDGE)
@@ -170,10 +175,10 @@ def test_copilot_prod_hybrid_routes_hunt_planner_to_astra_and_preserves_distinct
         "gemini-4-neon",
     )
     assert (planner.model, triage.model, blue.model, verifier.model) == (
+        "gemini-4-neon",
         "gpt-6.3-astra",
         "gpt-6.3-astra",
-        "gpt-6.3-astra",
-        "gpt-6.3-astra",
+        "claude-sonnet-5.5",
     )
 
     distinctness = settings.verifier_distinctness()
@@ -352,7 +357,8 @@ def test_hunt_planner_astra_schema_repair_preserves_high_reasoning() -> None:
     config = load_config(ROOT / "appsec-review.toml", profile="copilot-prod-hybrid", overlay="")
     settings = config.job("job_inference_security_review").typed_settings
     assert isinstance(settings, InferenceSecurityReviewSettings)
-    astra_planner = settings.models["planner"]
+    assert (settings.models["planner"].model, settings.models["planner"].reasoning) == ("gemini-4-neon", "medium")
+    astra_planner = ModelProfileSettings("copilot-sdk", "gpt-6.3-astra", "high", 256_000, 128_000, 0, 2, 300)
 
     brief = _make_brief()
     seen_reasonings: list[str] = []

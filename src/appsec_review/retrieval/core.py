@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 import base64
@@ -49,10 +50,39 @@ RESPONSE_SCHEMA = "appsec-review/retrieval-response/1"
 _RUN_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}$")
 _WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
 _LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
+MAX_POOLED_SHARDS_PER_THREAD = 16
 _EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
 _CALLER: ContextVar[Mapping[str, Any]] = ContextVar("appsec_retrieval_caller", default={})
 _DEFAULT_SQLITE_CONNECT = sqlite3.connect
+_ACTIVE_THREAD_CORES = threading.local()
+
+
+def _register_thread_active_core(core: "RetrievalCore") -> None:
+    refs: set[weakref.ReferenceType["RetrievalCore"]] | None = getattr(
+        _ACTIVE_THREAD_CORES, "cores", None
+    )
+    if refs is None:
+        refs = set()
+        _ACTIVE_THREAD_CORES.cores = refs
+    elif len(refs) > 64:
+        refs.difference_update({ref for ref in list(refs) if ref() is None})
+    refs.add(weakref.ref(core))
+
+
+def close_current_thread_retrieval_pools() -> None:
+    """Close all thread-local SQLite shard pools opened by the current thread across active cores."""
+    refs: set[weakref.ReferenceType["RetrievalCore"]] | None = getattr(
+        _ACTIVE_THREAD_CORES, "cores", None
+    )
+    if not refs:
+        return
+    pending = list(refs)
+    refs.clear()
+    for ref in pending:
+        core = ref()
+        if core is not None:
+            core._close_current_thread_pool()
 
 _KIND_PREFERRED_INDEXES: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "source_file": ("source", "build_security", "analysis", "inventory"),
@@ -637,6 +667,14 @@ class _PooledShardEntry:
     conn: sqlite3.Connection
     in_use: bool = False
 
+    @property
+    def connection(self) -> sqlite3.Connection:
+        return self.conn
+
+
+class _ThreadLocalPoolGuard:
+    """Sentinel stored on ``threading.local`` so thread exit immediately reclaims SQLite FDs."""
+
 
 def _close_pooled_entry(entry: _PooledShardEntry) -> None:
     entry.in_use = False
@@ -645,26 +683,50 @@ def _close_pooled_entry(entry: _PooledShardEntry) -> None:
         conn.set_progress_handler(None, 0)
         conn.set_trace_callback(None)
         conn.set_authorizer(None)
+    except sqlite3.ProgrammingError:
+        pass
+    try:
         conn.close()
     except sqlite3.ProgrammingError:
         pass
     del conn
 
 
-def _close_pooled_connection_maps(
+def _drain_pooled_map(
+    pool_map: OrderedDict[tuple[str, str, str], _PooledShardEntry],
+) -> None:
+    while pool_map:
+        try:
+            _, entry = pool_map.popitem(last=False)
+        except KeyError:
+            break
+        _close_pooled_entry(entry)
+        del entry
+
+
+def _reclaim_thread_pool(
     lock: RLock,
-    maps: list[dict[tuple[str, str, str], _PooledShardEntry]],
+    maps: list[tuple[threading.Thread, OrderedDict[tuple[str, str, str], _PooledShardEntry]]],
+    pool_map: OrderedDict[tuple[str, str, str], _PooledShardEntry],
 ) -> None:
     with lock:
-        tracked = list(maps)
+        maps[:] = [
+            (owner_thread, tracked)
+            for owner_thread, tracked in maps
+            if tracked is not pool_map
+        ]
+    _drain_pooled_map(pool_map)
+
+
+def _close_pooled_connection_maps(
+    lock: RLock,
+    maps: list[tuple[threading.Thread, OrderedDict[tuple[str, str, str], _PooledShardEntry]]],
+) -> None:
+    with lock:
+        tracked = [pool_map for _owner_thread, pool_map in maps]
+        maps.clear()
     for pool_map in tracked:
-        while pool_map:
-            try:
-                _, entry = pool_map.popitem()
-            except KeyError:
-                break
-            _close_pooled_entry(entry)
-            del entry
+        _drain_pooled_map(pool_map)
 
 
 class _PooledConnectionProxy:
@@ -914,7 +976,10 @@ class RetrievalCore:
         self._shard_cache = shard_cache
         self._thread_local = threading.local()
         self._pooled_connections_lock = RLock()
-        self._pooled_connection_maps: list[dict[tuple[str, str, str], _PooledShardEntry]] = []
+        self._pool_generation = 0
+        self._pooled_connection_maps: list[
+            tuple[threading.Thread, OrderedDict[tuple[str, str, str], _PooledShardEntry]]
+        ] = []
         self._finalizer = weakref.finalize(
             self,
             _close_pooled_connection_maps,
@@ -935,26 +1000,60 @@ class RetrievalCore:
         self.mcp_session_id = hashlib.sha256(
             view_identity.encode()).hexdigest()
 
-    def _thread_connection_pool(self) -> dict[tuple[str, str, str], _PooledShardEntry]:
+    def _thread_connection_pool(self) -> OrderedDict[tuple[str, str, str], _PooledShardEntry]:
+        _register_thread_active_core(self)
         pool = getattr(self._thread_local, "connections", None)
-        if pool is None:
-            pool = {}
-            self._thread_local.connections = pool
+        pool_gen = getattr(self._thread_local, "generation", None)
+        if pool is None or pool_gen != self._pool_generation:
+            old_finalizer = getattr(self._thread_local, "guard_finalizer", None)
+            if old_finalizer is not None:
+                old_finalizer.detach()
+            pool = OrderedDict()
+            guard = _ThreadLocalPoolGuard()
+            current_thread = threading.current_thread()
+            dead_pools: list[OrderedDict[tuple[str, str, str], _PooledShardEntry]] = []
             with self._pooled_connections_lock:
-                self._pooled_connection_maps.append(pool)
+                gen = self._pool_generation
+                alive_entries: list[
+                    tuple[threading.Thread, OrderedDict[tuple[str, str, str], _PooledShardEntry]]
+                ] = []
+                for owner_thread, tracked_pool in self._pooled_connection_maps:
+                    if owner_thread is current_thread or owner_thread.is_alive():
+                        alive_entries.append((owner_thread, tracked_pool))
+                    else:
+                        dead_pools.append(tracked_pool)
+                alive_entries.append((current_thread, pool))
+                self._pooled_connection_maps[:] = alive_entries
+            self._thread_local.connections = pool
+            self._thread_local.generation = gen
+            self._thread_local.guard = guard
+            self._thread_local.guard_finalizer = weakref.finalize(
+                guard,
+                _reclaim_thread_pool,
+                self._pooled_connections_lock,
+                self._pooled_connection_maps,
+                pool,
+            )
+            for dead_pool in dead_pools:
+                _drain_pooled_map(dead_pool)
         return pool
 
     def _close_current_thread_pool(self) -> None:
         pool = getattr(self._thread_local, "connections", None)
-        if not pool:
+        guard_finalizer = getattr(self._thread_local, "guard_finalizer", None)
+        if guard_finalizer is not None:
+            guard_finalizer.detach()
+        self._thread_local.guard_finalizer = None
+        self._thread_local.guard = None
+        self._thread_local.connections = None
+        self._thread_local.generation = None
+        if pool is None:
             return
-        while pool:
-            try:
-                _, entry = pool.popitem()
-            except KeyError:
-                break
-            _close_pooled_entry(entry)
-            del entry
+        _reclaim_thread_pool(
+            self._pooled_connections_lock,
+            self._pooled_connection_maps,
+            pool,
+        )
 
     def _evict_pooled_shard(self, key: tuple[str, str, str]) -> None:
         pool = getattr(self._thread_local, "connections", None)
@@ -964,7 +1063,7 @@ class RetrievalCore:
                 _close_pooled_entry(entry)
                 del entry
         with self._pooled_connections_lock:
-            maps = list(self._pooled_connection_maps)
+            maps = [tracked_pool for _owner_thread, tracked_pool in self._pooled_connection_maps]
         for other_pool in maps:
             if other_pool is pool:
                 continue
@@ -975,6 +1074,8 @@ class RetrievalCore:
 
     def close(self) -> None:
         """Close all pooled thread-local read-only SQLite shard connections."""
+        with self._pooled_connections_lock:
+            self._pool_generation += 1
         _close_pooled_connection_maps(
             self._pooled_connections_lock,
             self._pooled_connection_maps,
@@ -1163,6 +1264,7 @@ class RetrievalCore:
                     work = _QUERY.get()
                     if work is not None:
                         work.shards_opened += 1
+                    pool.move_to_end(key)
                     existing.in_use = True
                     return _PooledConnectionProxy(existing)  # type: ignore[return-value]
         name = identity["name"]
@@ -1185,9 +1287,17 @@ class RetrievalCore:
             database.close()
             raise
         if pool is not None and key not in pool:
-            entry = _PooledShardEntry(stamp=current_stamp, conn=database, in_use=True)
-            pool[key] = entry
-            return _PooledConnectionProxy(entry)  # type: ignore[return-value]
+            while len(pool) >= MAX_POOLED_SHARDS_PER_THREAD:
+                evict_key = next((k for k, v in pool.items() if not v.in_use), None)
+                if evict_key is None:
+                    break
+                evicted_entry = pool.pop(evict_key)
+                _close_pooled_entry(evicted_entry)
+                del evicted_entry
+            if len(pool) < MAX_POOLED_SHARDS_PER_THREAD:
+                entry = _PooledShardEntry(stamp=current_stamp, conn=database, in_use=True)
+                pool[key] = entry
+                return _PooledConnectionProxy(entry)  # type: ignore[return-value]
         return database
 
     @contextmanager

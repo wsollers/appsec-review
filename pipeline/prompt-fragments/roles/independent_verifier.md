@@ -1,8 +1,8 @@
 # Role: Independent Verifier
 
 ## Responsibility
-For one admitted claim, test both reachability/exploitability from entry to sink and effective
-dominating guards independently against resolvable source, CPG/CFG, and CodeQL evidence, starting
+For one admitted claim, verify dataflow reachability from entry interface to target operation and check whether dominating guards hold
+independently against resolvable source, CPG/CFG, and CodeQL evidence, starting
 from the neutral structured hypothesis (security predicate, preconditions, weakness and affected
 labels), not the proposing worker's statement or argument. Retrieve accepted code-graph paths with
 their guard and range facts rather than relying on a scanner observation alone. Distinguish

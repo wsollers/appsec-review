@@ -265,50 +265,54 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                settings.max_evidence_rows, settings.max_source_excerpts)
         repo_root = repo(unit)
         prepared_dossiers: list[tuple[str, str, str, Mapping[str, Any], int]] = []
-        for kind, key in selected:
-            finding = findings[key]
-            relations = document["projection"]["relations"].get(finding["claim_id"], [])
-            sources, source_gaps = _excerpts(
-                core, relations, finding, settings,
-                audit_relations=frozenset() if audit is None else audit_relation_ids(audit, finding))
-            poc = pocs.get(key)
-            if poc is not None:
-                source_gaps.extend(poc.get("gap_ids", poc.get("gaps", ())))
-                if poc["status"] != "compile_verified":
-                    source_gaps.append("poc_assurance_limited: " + poc["status"])
-            poc_source = None
-            if poc is not None and (poc.get("files") or {}).get("source") is not None:
-                reference = poc["files"]["source"]
-                path = resolve_bound(root, reference)
-                if path.stat().st_size > settings.max_artifact_bytes:
-                    source_gaps.append("poc_source_cap: generated text exceeds max_artifact_bytes")
-                else:
-                    try:
-                        poc_source = read_bound(root, reference).decode("utf-8")
-                    except UnicodeDecodeError:
-                        source_gaps.append("poc_source_unavailable: generated text is not UTF-8")
-            model = build_dossier(
-                run_id=root.name, kind=kind, finding=finding, claim=claims[finding["claim_id"]],
-                relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
-                remediation=_remediation(root, document, key, settings),
-                finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
-                               if path["claim_id"] == finding["claim_id"]],
-                chains=_chains(root, document, finding, settings), gaps=source_gaps, limits=limits, decision_audit=audit,
-                judge_verdicts=verified_judge_verdicts.get(finding["claim_id"], ()),
-                adjudications=(
-                    (adjudications_by_id[finding["adjudication_id"]],)
-                    if finding.get("adjudication_id") in adjudications_by_id else ()
-                ),
-                provenance={**document["upstream"], "finding_artifact": {"path": finding["path"], "sha256": finding["sha256"]},
-                            "projection": verified["inputs"]["projection"],
-                            "ledger_head_sha256": verified["review"]["ledger_head_sha256"],
-                            "configuration_sha256": verified["review"]["configuration_sha256"],
-                            "settings_sha256": settings.settings_sha256(),
-                            "source_manifest": document["source_manifest"],
-                            "attack_chain_manifest": document["attack_chain_manifest"]})
-            # Compact path segments keep full finding identities out of Windows directory names.
-            name = hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()[:16]
-            prepared_dossiers.append((kind, key, name, model, len(sources)))
+        try:
+            for kind, key in selected:
+                finding = findings[key]
+                relations = document["projection"]["relations"].get(finding["claim_id"], [])
+                sources, source_gaps = _excerpts(
+                    core, relations, finding, settings,
+                    audit_relations=frozenset() if audit is None else audit_relation_ids(audit, finding))
+                poc = pocs.get(key)
+                if poc is not None:
+                    source_gaps.extend(poc.get("gap_ids", poc.get("gaps", ())))
+                    if poc["status"] != "compile_verified":
+                        source_gaps.append("poc_assurance_limited: " + poc["status"])
+                poc_source = None
+                if poc is not None and (poc.get("files") or {}).get("source") is not None:
+                    reference = poc["files"]["source"]
+                    path = resolve_bound(root, reference)
+                    if path.stat().st_size > settings.max_artifact_bytes:
+                        source_gaps.append("poc_source_cap: generated text exceeds max_artifact_bytes")
+                    else:
+                        try:
+                            poc_source = read_bound(root, reference).decode("utf-8")
+                        except UnicodeDecodeError:
+                            source_gaps.append("poc_source_unavailable: generated text is not UTF-8")
+                model = build_dossier(
+                    run_id=root.name, kind=kind, finding=finding, claim=claims[finding["claim_id"]],
+                    relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
+                    remediation=_remediation(root, document, key, settings),
+                    finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
+                                   if path["claim_id"] == finding["claim_id"]],
+                    chains=_chains(root, document, finding, settings), gaps=source_gaps, limits=limits, decision_audit=audit,
+                    judge_verdicts=verified_judge_verdicts.get(finding["claim_id"], ()),
+                    adjudications=(
+                        (adjudications_by_id[finding["adjudication_id"]],)
+                        if finding.get("adjudication_id") in adjudications_by_id else ()
+                    ),
+                    provenance={**document["upstream"], "finding_artifact": {"path": finding["path"], "sha256": finding["sha256"]},
+                                "projection": verified["inputs"]["projection"],
+                                "ledger_head_sha256": verified["review"]["ledger_head_sha256"],
+                                "configuration_sha256": verified["review"]["configuration_sha256"],
+                                "settings_sha256": settings.settings_sha256(),
+                                "source_manifest": document["source_manifest"],
+                                "attack_chain_manifest": document["attack_chain_manifest"]})
+                # Compact path segments keep full finding identities out of Windows directory names.
+                name = hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()[:16]
+                prepared_dossiers.append((kind, key, name, model, len(sources)))
+        finally:
+            if core is not None and hasattr(core, "close"):
+                core.close()
 
         def _render_entry(
             entry: tuple[str, str, str, Mapping[str, Any], int],

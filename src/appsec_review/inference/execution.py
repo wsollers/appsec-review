@@ -64,18 +64,30 @@ def _is_gemini_timeout_or_query_error(last_error: BaseException | None) -> bool:
     return False
 
 
+def _is_cyber_refusal_error(last_error: BaseException | None) -> bool:
+    return (
+        isinstance(last_error, ProviderError)
+        and str(last_error.code or "").strip().lower() in {"content_filter", "content_filter_json"}
+    )
+
+
 def step_down_gemini_reasoning_on_timeout(
     request: ModelRequest | ReviewModelRequest,
     attempt: int,
     last_error: BaseException | None,
 ) -> ModelRequest | ReviewModelRequest:
-    """Apply the 3-tier Gemini deliberation-timeout ladder and Attempt-3 Hydrogen failover."""
+    """Apply the 3-tier Gemini deliberation-timeout ladder and Attempt-3 / cyber-refusal Hydrogen failover."""
     if (
         not isinstance(request, (ModelRequest, ReviewModelRequest))
         or type(attempt) is not int
         or attempt < 2
-        or not _is_gemini_timeout_or_query_error(last_error)
     ):
+        return request
+    if _is_cyber_refusal_error(last_error):
+        if str(request.provider).strip().lower() == "copilot-sdk" and str(request.model).strip().lower() != _GEMINI_FAILOVER_MODEL:
+            return replace(request, model=_GEMINI_FAILOVER_MODEL, reasoning="high")
+        return request
+    if not _is_gemini_timeout_or_query_error(last_error):
         return request
     provider = str(request.provider).strip().lower()
     model = str(request.model).strip().lower()

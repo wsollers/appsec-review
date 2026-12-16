@@ -61,9 +61,15 @@ class _QueryWork:
 _QUERY: ContextVar[_QueryWork | None] = ContextVar("appsec_retrieval_query", default=None)
 
 
+_DEFAULT_SQLITE_CONNECT = sqlite3.connect
+
+
 def connect_shard(uri: str, *, timeout: float = 5.0) -> sqlite3.Connection:
     """Count successful opens, including custody-only reads; the caller owns the handle."""
-    database = sqlite3.connect(uri, uri=True, timeout=timeout)
+    if sqlite3.connect is _DEFAULT_SQLITE_CONNECT:
+        database = sqlite3.connect(uri, uri=True, timeout=timeout, check_same_thread=False)
+    else:
+        database = sqlite3.connect(uri, uri=True, timeout=timeout)
     work = _QUERY.get()
     if work is not None:
         work.shards_opened += 1

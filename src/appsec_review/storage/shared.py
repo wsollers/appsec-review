@@ -557,8 +557,13 @@ class PublicationThreadPoolExecutor(ThreadPoolExecutor):
                 fault_context_fields(exc)
                 raise
             finally:
-                if token is not None:
-                    reset_validation(token)
+                try:
+                    from appsec_review.retrieval.core import close_current_thread_retrieval_pools
+
+                    close_current_thread_retrieval_pools()
+                finally:
+                    if token is not None:
+                        reset_validation(token)
 
         return super().submit(copy_context().run, guarded)
 

@@ -453,10 +453,13 @@ def _fixture_or_accepted_inputs(unit: UnitContext) -> dict[str, Any]:
     if fixture.exists():
         raise ValueError("qualification input is not accepted in assessment mode")
     core, path = _core(unit)
-    expected = unit.job.evidence_target_snapshot
-    if expected is not None and core.manifest["target_snapshot"] != expected:
-        raise ValueError("OWASP accepted evidence target differs from the job's authenticated target")
-    return {**accepted_inputs(core, typed, manifest_path=path), "assessment_mode": "assessment"}
+    try:
+        expected = unit.job.evidence_target_snapshot
+        if expected is not None and core.manifest["target_snapshot"] != expected:
+            raise ValueError("OWASP accepted evidence target differs from the job's authenticated target")
+        return {**accepted_inputs(core, typed, manifest_path=path), "assessment_mode": "assessment"}
+    finally:
+        core.close()
 
 
 def _core(unit: UnitContext) -> tuple[RetrievalCore, Path]:
@@ -1605,13 +1608,22 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         from jsonschema import Draft202012Validator
         from appsec_review.application_paths import application_asset
         from appsec_review.owasp_workbench.engine import extract_verified_control_gaps, verified_control_gap_candidate
-        gap_summary = extract_verified_control_gaps(
-            unit.job.run_id,
-            parse_settings(unit.job.config.settings).mode.value,
-            results,
-            resolver=_resolver(unit) if value["assessment_mode"] == "assessment"
-            and any(verified_control_gap_candidate(row) for row in results) else None,
+        gap_resolver = (
+            _resolver(unit)
+            if value["assessment_mode"] == "assessment"
+            and any(verified_control_gap_candidate(row) for row in results)
+            else None
         )
+        try:
+            gap_summary = extract_verified_control_gaps(
+                unit.job.run_id,
+                parse_settings(unit.job.config.settings).mode.value,
+                results,
+                resolver=gap_resolver,
+            )
+        finally:
+            if gap_resolver is not None:
+                _close_resolver_core(gap_resolver)
         gap_schema = json.loads(
             application_asset("docs/schemas/owasp-workbench/owasp-control-gap.schema.json").read_text(encoding="utf-8")
         )

@@ -312,7 +312,11 @@ def open_club_retrieval_core(
             limits=effective_limits,
             log=log,
         )
-        core.warm_shard_digests()
+        try:
+            core.warm_shard_digests()
+        except BaseException:
+            core.close()
+            raise
         return core
     except RetrievalIntegrityError as exc:
         if "selected relation endpoint unavailable or unadmitted" not in str(exc):
@@ -330,8 +334,12 @@ def open_club_retrieval_core(
                 limits=effective_limits,
                 log=log,
             )
-        core.view_identity = read_view_sha256
-        core.warm_shard_digests()
+        try:
+            core.view_identity = read_view_sha256
+            core.warm_shard_digests()
+        except BaseException:
+            core.close()
+            raise
         return core
 
 
@@ -479,23 +487,26 @@ def build_job(
                 raise IntegrityError("dissection board identity changed between board.assemble_board and club.run_teams")
 
             core = _open_club_retrieval_core(unit, scope)
-        manager_kwargs: dict[str, Any] = {
-            "run_root": unit.job.run_root,
-            "attempt_root": unit.job.attempt_root,
-            "repository_root": repo(unit),
-            "run_id": unit.job.run_id,
-            "attempt_id": unit.job.attempt_id,
-            "settings": settings,
-            "scope": scope,
-            "core": core,
-            "infer": infer if infer is not None else _default_infer(),
-            "unit_id": unit.unit_id,
-        }
-        if clock_ns is not None:
-            manager_kwargs["clock_ns"] = clock_ns
+        try:
+            manager_kwargs: dict[str, Any] = {
+                "run_root": unit.job.run_root,
+                "attempt_root": unit.job.attempt_root,
+                "repository_root": repo(unit),
+                "run_id": unit.job.run_id,
+                "attempt_id": unit.job.attempt_id,
+                "settings": settings,
+                "scope": scope,
+                "core": core,
+                "infer": infer if infer is not None else _default_infer(),
+                "unit_id": unit.unit_id,
+            }
+            if clock_ns is not None:
+                manager_kwargs["clock_ns"] = clock_ns
 
-        manager = ClubManager(**manager_kwargs)
-        result = manager.run()
+            manager = ClubManager(**manager_kwargs)
+            result = manager.run()
+        finally:
+            core.close()
         state_doc = serialize_club_run_result(result)
         state_ref = _write_unit_json(unit, "club-run-state.json", state_doc)
 

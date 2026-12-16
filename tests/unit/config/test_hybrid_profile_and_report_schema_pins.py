@@ -51,7 +51,7 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     models = configured_models(resolved)
     assert models
     assert {entry["provider"] for entry in models} == {"copilot-sdk"}
-    assert {entry["model"] for entry in models} == {"gemini-4-neon", "gpt-6.3-astra"}
+    assert {entry["model"] for entry in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra"}
 
     settings = config.job("job_inference_security_review").typed_settings
     assert isinstance(settings, InferenceSecurityReviewSettings)
@@ -69,10 +69,10 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     assert (red_profile.provider, red_profile.model) == ("copilot-sdk", "gemini-4-neon")
     assert (hunter_profile.provider, hunter_profile.model) == ("copilot-sdk", "gemini-4-neon")
     assert (blue_profile.provider, blue_profile.model) == ("copilot-sdk", "gpt-6.3-astra")
-    assert (verifier_profile.provider, verifier_profile.model) == ("copilot-sdk", "gpt-6.3-astra")
+    assert (verifier_profile.provider, verifier_profile.model) == ("copilot-sdk", "claude-sonnet-5.5")
     assert (verifier_profile.max_input_tokens, verifier_profile.max_output_tokens, verifier_profile.timeout_seconds) == (
-        256000,
-        128000,
+        200000,
+        32768,
         300,
     )
     assert (judge_profile.provider, judge_profile.model) == ("copilot-sdk", "gemini-4-neon")
@@ -156,7 +156,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
                 assert entry["job_id"] in build_plan_astra_jobs, entry
                 astra_build_slots += 1
                 assert node["timeout_seconds"] <= 300, entry
-    assert astra_fast_slots == 7
+    assert astra_fast_slots == 5
     assert astra_build_slots == 4
 
     owasp_settings = config.job("job_owasp_control_assessment").typed_settings
