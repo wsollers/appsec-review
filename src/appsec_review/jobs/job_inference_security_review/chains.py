@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+import threading
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.config.inference_review import JOB_ID
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
@@ -33,9 +34,10 @@ from appsec_review.review.models import (
 )
 from appsec_review.review.native_continuity import NativeLinkFacts
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from . import finding_paths
-from .teams import ReviewContext, _Cell, _actor, _not_launched, _run
+from .teams import ReviewContext, _Cell, _actor, _await_ordered, _not_launched, _run
 
 TASKS = {
     "composer": ("chain_composer", Role.ATTACK_CHAIN_ANALYST, "chain-composer-result"),
@@ -43,6 +45,7 @@ TASKS = {
     "weakest_link_verifier": ("chain_weakest_link_verifier", Role.INDEPENDENT_VERIFIER, "chain-challenge-result"),
 }
 MAX_CONTINUITY_QUERIES = 16
+MAX_CHALLENGE_WORKERS = 4
 
 
 def _write(ctx: ReviewContext, path: Path, value: Mapping[str, Any]) -> policy.Artifact:
@@ -245,12 +248,10 @@ def _cell(ctx: ReviewContext, kind: str, inputs: Mapping[str, Any], entities: Se
         max_depth=max_depth,
         max_result_bytes=bounds.max_result_bytes,
     )
-    guidance = ctx.bundle(
+    guidance = _bundle_for_cell(
+        ctx,
         role=role,
-        persona="generalist",
-        stack="generic",
         task=task,
-        lane=Lane.HUNT,
         capability=capability,
         population=population,
     )
@@ -283,6 +284,69 @@ def _cell(ctx: ReviewContext, kind: str, inputs: Mapping[str, Any], entities: Se
     return _Cell(spec, capability, kind)
 
 
+def _bundle_for_cell(
+    ctx: ReviewContext,
+    *,
+    role: Role,
+    task: str,
+    capability: CellCapability,
+    population: Mapping[str, Any] | None,
+) -> Mapping[str, Any]:
+    if isinstance(ctx, ReviewContext):
+        return ctx.bundle(
+            role=role,
+            persona="generalist",
+            stack="generic",
+            task=task,
+            lane=Lane.HUNT,
+            capability=capability,
+            population=population,
+        )
+    lock = getattr(ctx, "_bundle_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        try:
+            ctx._bundle_lock = lock
+        except AttributeError:
+            lock = None
+    cache = getattr(ctx, "_chain_bundles", None)
+    if cache is None:
+        cache = {}
+        try:
+            ctx._chain_bundles = cache
+        except AttributeError:
+            cache = None
+    key = sha256_hex(
+        {
+            "role": role.value,
+            "task": task,
+            "tools": list(capability.tools),
+            "indexes": list(capability.indexes),
+            "max_queries": capability.max_queries,
+            "max_turns": capability.max_turns,
+            "page_size": capability.page_size,
+        }
+    )
+    if lock is not None and cache is not None:
+        with lock:
+            cached = cache.get(key)
+        if cached is not None:
+            return cached
+    built = ctx.bundle(
+        role=role,
+        persona="generalist",
+        stack="generic",
+        task=task,
+        lane=Lane.HUNT,
+        capability=capability,
+        population=population,
+    )
+    if lock is not None and cache is not None:
+        with lock:
+            return cache.setdefault(key, built)
+    return built
+
+
 def _record(writer: LedgerWriter, cell: _Cell) -> None:
     assert cell.record is not None
     writer.cell_terminal(cell.record)
@@ -291,16 +355,32 @@ def _record(writer: LedgerWriter, cell: _Cell) -> None:
             writer.record_gap(gap)
 
 
-def _run_cell(ctx: ReviewContext, cell: _Cell, validate: Any) -> None:
+def _run_cell(
+    ctx: ReviewContext,
+    cell: _Cell,
+    validate: Any,
+    *,
+    acquire_semaphore: bool = True,
+) -> None:
     profile = ctx.settings.profile_for(cell.spec.role)
     if not profile.enabled:
         cell.record, gap = _not_launched(cell, "model_profile_disabled", GapClass.CHAIN_GAP)
         cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
         return
-    semaphore = getattr(ctx, "semaphore", None)
+    semaphore = getattr(ctx, "semaphore", None) if acquire_semaphore else None
     gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
     with gate:
         _run(ctx, cell, validate, capture=True)
+
+
+@dataclass(frozen=True, slots=True)
+class _ChallengePlan:
+    proposal: policy.Proposal
+    inputs: dict[str, Any]
+    cell: _Cell
+    independent: bool
+    reason: str | None
+    validate: Callable[[Mapping[str, Any]], list[str]] | None
 
 
 def _valid_candidate_edges(
@@ -685,6 +765,7 @@ def challenge(
     out_dir: Path,
     ledger_path: Path,
     stream: str,
+    max_workers: int = MAX_CHALLENGE_WORKERS,
 ) -> dict[str, Any]:
     if kind not in {"refuter", "weakest_link_verifier"}:
         raise IntegrityError("unknown chain challenge kind")
@@ -715,6 +796,7 @@ def challenge(
         if previous
         else {}
     )
+    plans: list[_ChallengePlan] = []
     for entry in composition["candidates"]:
         proposal = policy.proposal_from_json(read_artifact(ctx.run_root, entry["artifact"]))
         if proposal != policy.proposal_from_json(entry["proposal"]):
@@ -755,10 +837,8 @@ def challenge(
             reason = "max_attack_chains"
         elif not independent:
             reason = "independence_not_established"
-        if reason is not None:
-            cell.record, gap = _not_launched(cell, reason, GapClass.CHAIN_GAP)
-            writer.record_gap(gap)
-        else:
+        validate_fn: Callable[[Mapping[str, Any]], list[str]] | None = None
+        if reason is None:
             expected_keys = [
                 (index, dimension.value)
                 for index in range(len(proposal.edges))
@@ -778,7 +858,39 @@ def challenge(
                         errors.append("challenge must account for each edge and dimension exactly once")
                 return errors
 
-            _run_cell(ctx, cell, validate)
+            validate_fn = validate
+        plans.append(_ChallengePlan(proposal, inputs, cell, independent, reason, validate_fn))
+
+    launchable = [plan for plan in plans if plan.reason is None]
+    worker_limit = max(1, min(int(max_workers), MAX_CHALLENGE_WORKERS))
+    profile = ctx.settings.profile_for(TASKS[kind][1])
+    if launchable:
+        if not profile.enabled or len(launchable) <= 1 or worker_limit <= 1:
+            for plan in launchable:
+                _run_cell(ctx, plan.cell, plan.validate)
+        else:
+            semaphore = getattr(ctx, "semaphore", None)
+            gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
+            with gate:
+                with PublicationThreadPoolExecutor(
+                    max_workers=min(worker_limit, len(launchable)),
+                    thread_name_prefix=f"chain-{kind}",
+                ) as pool:
+                    futures = [
+                        pool.submit(_run_cell, ctx, plan.cell, plan.validate, acquire_semaphore=False)
+                        for plan in launchable
+                    ]
+                    _await_ordered(futures, ctx=ctx)
+
+    for plan in plans:
+        proposal = plan.proposal
+        inputs = plan.inputs
+        cell = plan.cell
+        independent = plan.independent
+        reason = plan.reason
+        if reason is not None:
+            cell.record, gap = _not_launched(cell, reason, GapClass.CHAIN_GAP)
+            writer.record_gap(gap)
         _record(writer, cell)
         expected[cell.cell_id] = Lane.HUNT.value
         edges = tuple(

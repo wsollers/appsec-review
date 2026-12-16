@@ -3,6 +3,7 @@ from __future__ import annotations
 from appsec_review.interchange import GapCode, bounded_gap_messages, producer_gap
 
 from collections.abc import Mapping
+from concurrent.futures import as_completed
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
@@ -63,6 +64,7 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .assessment import (
     GUIDANCE_IDENTITY, NORMALIZER_VERSION, PARSER_VERSION, PROVENANCE_SCHEMA, RULE_VERSION,
@@ -189,9 +191,67 @@ def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: b
     return target
 
 
+MAX_BINARY_INSPECTION_WORKERS = 4
+_PEELF_DISSECTION_CAP = 8
+
+
 def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
     if hasattr(job_ctx, "record_gap"):
         job_ctx.record_gap(gap, unit_id=unit_id)
+
+
+def _configured_step_workers(unit: UnitContext, *, default: int = 1) -> int:
+    cfg = getattr(unit.job, "config", None)
+    if cfg is not None and hasattr(cfg, "step"):
+        try:
+            return max(1, int(cfg.step(unit.step_id).workers))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            pass
+    return max(1, default)
+
+
+def _await_ordered_futures(futures: list[Any]) -> list[Any]:
+    for done in as_completed(futures):
+        if done.exception() is not None:
+            for pending in futures:
+                pending.cancel()
+            done.result()
+    return [future.result() for future in futures]
+
+
+def _peelf_eligible(binary_path: Path, record: Mapping[str, Any]) -> bool:
+    fmt = str(record.get("format") or "")
+    kind = str(record.get("kind") or "")
+    if fmt not in {"ELF", "PE", "PE/COFF", "Mach-O"} or kind in {"object", "archive", "unsupported", "malformed"}:
+        return False
+    return not binary_path.is_symlink() and binary_path.is_file()
+
+
+class _BufferedEventLog:
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, dict[str, Any]]] = []
+
+    def write(self, event: str, **fields: Any) -> None:
+        self.entries.append((event, dict(fields)))
+
+
+class _BufferedJobView:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.events = _BufferedEventLog()
+        self.gaps: list[tuple[Any, str, str | None]] = []
+
+    def record_gap(
+        self,
+        gap: Any,
+        *,
+        instance: str = "default",
+        unit_id: str | None = None,
+    ) -> None:
+        self.gaps.append((gap, instance, unit_id))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 def _case_doc_path(unit: UnitContext, case_id: str, filename: str) -> Path:
@@ -1115,19 +1175,49 @@ def build_job(
                 "upstream_manifest": accepted["manifest"], "gaps": load_gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if load_gaps else "SUCCEEDED"}
 
-    def aggregate(factory):
+    def aggregate(factory, *, prepare=None):
         def handler(unit: UnitContext) -> Mapping[str, Any]:
-            projects = {}
-            for case_id in sorted(unit.output("load.accepted_cpp_build")["cases"]):
-                project_root = unit.unit_root / ("p-" + hashlib.sha256(case_id.encode()).hexdigest()[:12])
-                project_root.mkdir(parents=True, exist_ok=True)
-                child = UnitContext(unit.job, unit.unit_id, unit.step_id, case_id,
-                                    project_root, unit.outputs)
-                projects[case_id] = factory(case_id)(child)
+            sorted_cases = sorted(unit.output("load.accepted_cpp_build")["cases"])
+            if not sorted_cases:
+                return {"projects": {}, "project_count": 0, "gaps": [],
+                        "terminal_status": "NOT_APPLICABLE"}
+            shared = prepare(unit, sorted_cases) if prepare is not None else None
+            step_workers = _configured_step_workers(unit)
+            case_workers = min(step_workers, len(sorted_cases))
+            projects: dict[str, Mapping[str, Any]] = {}
+            if len(sorted_cases) <= 1 or case_workers <= 1:
+                for case_id in sorted_cases:
+                    project_root = unit.unit_root / ("p-" + hashlib.sha256(case_id.encode()).hexdigest()[:12])
+                    project_root.mkdir(parents=True, exist_ok=True)
+                    child = UnitContext(unit.job, unit.unit_id, unit.step_id, case_id,
+                                        project_root, unit.outputs)
+                    fn = factory(case_id, shared) if prepare is not None else factory(case_id)
+                    projects[case_id] = fn(child)
+            else:
+                def _run_case(case_id: str) -> tuple[str, Mapping[str, Any], _BufferedJobView]:
+                    project_root = unit.unit_root / ("p-" + hashlib.sha256(case_id.encode()).hexdigest()[:12])
+                    project_root.mkdir(parents=True, exist_ok=True)
+                    buffered_job = _BufferedJobView(unit.job)
+                    child = UnitContext(buffered_job, unit.unit_id, unit.step_id, case_id,
+                                        project_root, unit.outputs)
+                    fn = factory(case_id, shared) if prepare is not None else factory(case_id)
+                    return case_id, fn(child), buffered_job
+
+                with PublicationThreadPoolExecutor(
+                    max_workers=case_workers,
+                    thread_name_prefix=f"postbuild-{unit.step_id}",
+                ) as pool:
+                    outcomes = _await_ordered_futures([pool.submit(_run_case, cid) for cid in sorted_cases])
+                for case_id, value, buffered_job in outcomes:
+                    for event_name, fields in buffered_job.events.entries:
+                        unit.job.events.write(event_name, **fields)
+                    for gap, inst, uid in buffered_job.gaps:
+                        if hasattr(unit.job, "record_gap"):
+                            unit.job.record_gap(gap, instance=inst, unit_id=uid)
+                    projects[case_id] = value
             gaps = [gap for value in projects.values() for gap in value.get("gaps", ())]
             return {"projects": projects, "project_count": len(projects), "gaps": gaps,
-                    "terminal_status": "COMPLETED_WITH_GAPS" if gaps else
-                    "SUCCEEDED" if projects else "NOT_APPLICABLE"}
+                    "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
         return handler
 
     def provenance(case_id: str):
@@ -1480,7 +1570,7 @@ def build_job(
                     "terminal_status": "COMPLETED_WITH_GAPS" if document["gaps"] else "SUCCEEDED"}
         return handler
 
-    def inspection(case_id: str):
+    def inspection(case_id: str, active_cases: int | None = None):
         def handler(unit: UnitContext) -> Mapping[str, Any]:
             provenance_value = _stage_case(unit, "provenance", case_id)
             if provenance_value.get("terminal_status") == "NOT_APPLICABLE":
@@ -1500,11 +1590,32 @@ def build_job(
                                           if isinstance(item, Mapping) and item.get("sha256")}
             except (OSError, ValueError, json.JSONDecodeError):
                 gaps.append("pinned native binary-tool output was invalid")
-            dissected_count = 0
-            for artifact in provenance_value.get("artifacts", ()):
-                path = (unit.job.run_root / artifact["run_path"]).resolve()
-                record = {**inspect_binary(path), "artifact_id": artifact["artifact_id"],
-                          "run_path": artifact["run_path"], "catalog_kind": artifact.get("kind")}
+            step_workers = _configured_step_workers(unit)
+            case_conc = min(step_workers, max(1, int(active_cases or 1)))
+            binary_workers = (
+                min(MAX_BINARY_INSPECTION_WORKERS, max(1, step_workers // case_conc))
+                if step_workers > 1
+                else 1
+            )
+            raw_artifacts = list(provenance_value.get("artifacts", ()))
+
+            def _inspect_one(artifact_item: Mapping[str, Any]) -> tuple[Path, dict[str, Any]]:
+                bin_path = (unit.job.run_root / artifact_item["run_path"]).resolve()
+                rec = {**inspect_binary(bin_path), "artifact_id": artifact_item["artifact_id"],
+                       "run_path": artifact_item["run_path"], "catalog_kind": artifact_item.get("kind")}
+                return bin_path, rec
+
+            if len(raw_artifacts) <= 1 or binary_workers <= 1:
+                inspected = [_inspect_one(item) for item in raw_artifacts]
+            else:
+                with PublicationThreadPoolExecutor(
+                    max_workers=min(binary_workers, len(raw_artifacts)),
+                    thread_name_prefix="postbuild-bin",
+                ) as pool:
+                    inspected = _await_ordered_futures([pool.submit(_inspect_one, item) for item in raw_artifacts])
+
+            accepted_items: list[tuple[int, Mapping[str, Any], Path, dict[str, Any]]] = []
+            for ordinal, (artifact, (path, record)) in enumerate(zip(raw_artifacts, inspected)):
                 if record["sha256"] != artifact["sha256"]:
                     gaps.append(f"accepted artifact hash changed before inspection: {path.name}")
                     continue
@@ -1522,19 +1633,52 @@ def build_job(
                                                            for line in pinned_symbols[:250_000]]}
                 elif record.get("format") == "ELF":
                     record.setdefault("gaps", []).append("pinned nm/readelf observation was unavailable for this ELF artifact")
-                if dissected_count < 8:
+                accepted_items.append((ordinal, artifact, path, record))
+
+            eligible = [
+                (ordinal, path, record)
+                for ordinal, _artifact, path, record in accepted_items
+                if _peelf_eligible(path, record)
+            ]
+            dissected_count = 0
+            cursor = 0
+            while dissected_count < _PEELF_DISSECTION_CAP and cursor < len(eligible):
+                need = _PEELF_DISSECTION_CAP - dissected_count
+                batch = eligible[cursor : cursor + need]
+                cursor += len(batch)
+
+                def _dissect_one(entry: tuple[int, Path, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+                    ordinal, bin_path, rec_snapshot = entry
+                    scratch_parent = (
+                        unit.unit_root
+                        / "peelf-work"
+                        / f"art-{ordinal:04d}-{str(rec_snapshot.get('artifact_id') or bin_path.name)[:16]}"
+                    )
                     dissection = harvest_peelf_binary_dissection(
-                        path,
-                        record=record,
+                        bin_path,
+                        record=rec_snapshot,
                         run_root=unit.job.run_root,
                         repository_root=unit.job.repository_root,
-                        scratch_parent=unit.unit_root / "peelf-work",
+                        scratch_parent=scratch_parent,
                         resolved_config_sha256=unit.job.resolved_config_sha256,
                         executor_factory=executor_factory,
                     )
-                    if dissection is not None:
-                        record["peelf_binary_dissection"] = dissection
+                    return rec_snapshot, dissection
+
+                if len(batch) <= 1 or binary_workers <= 1:
+                    batch_outcomes = [_dissect_one(entry) for entry in batch]
+                else:
+                    with PublicationThreadPoolExecutor(
+                        max_workers=min(binary_workers, len(batch)),
+                        thread_name_prefix="postbuild-peelf",
+                    ) as pool:
+                        batch_outcomes = _await_ordered_futures([pool.submit(_dissect_one, entry) for entry in batch])
+                for rec_target, dissection in batch_outcomes:
+                    if dissection is not None and dissected_count < _PEELF_DISSECTION_CAP:
+                        rec_target["peelf_binary_dissection"] = dissection
                         dissected_count += 1
+
+            for _ordinal, artifact, _path, record in accepted_items:
                 records.append(record)
                 gaps.extend(f"{PurePosixPath(artifact['run_path']).name}: {gap}" for gap in record.get("gaps", ()))
             document = {"schema": "appsec-review/binary-inspection-set/1", "case_id": _display(case_id),
@@ -1581,17 +1725,28 @@ def build_job(
                     "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
         return handler
 
-    def inference(case_id: str):
+    def prepare_inference(unit: UnitContext, _sorted_cases: list[str]) -> tuple[str, str]:
+        from appsec_review.guidance.workers import publish_worker_guidance
+
+        settings = unit.job.config.settings["model"]
+        return publish_worker_guidance(
+            unit.job.repository_root, unit.job.run_root, "post_build", model=settings
+        )
+
+    def inference(case_id: str, pre_guidance: tuple[str, str] | None = None):
         def handler(unit: UnitContext) -> Mapping[str, Any]:
             provenance_value = _stage_case(unit, "provenance", case_id)
             inspection_value = _stage_case(unit, "inspection", case_id)
             deterministic_value = _stage_case(unit, "deterministic", case_id)
             settings = unit.job.config.settings["model"]
-            from appsec_review.guidance.workers import publish_worker_guidance
             model_identity = {"provider": str(settings["provider"]), "model": str(settings["model"]),
                               "reasoning": str(settings["reasoning"])}
-            guidance, guidance_sha = publish_worker_guidance(
-                unit.job.repository_root, unit.job.run_root, "post_build", model=settings)
+            if pre_guidance is not None:
+                guidance, guidance_sha = pre_guidance
+            else:
+                from appsec_review.guidance.workers import publish_worker_guidance
+                guidance, guidance_sha = publish_worker_guidance(
+                    unit.job.repository_root, unit.job.run_root, "post_build", model=settings)
             model_identity["guidance_sha256"] = guidance_sha
             if provenance_value.get("terminal_status") == "NOT_APPLICABLE":
                 document = {"schema": "appsec-review/build-security-inference/1",
@@ -2088,10 +2243,16 @@ def build_job(
 
     units: list[Unit] = [Unit("load.accepted_cpp_build", load)]
     units.append(Unit("provenance.native_units", aggregate(provenance), ("load.accepted_cpp_build",)))
-    units.append(Unit("inspection.native_units", aggregate(inspection), ("provenance.native_units",)))
+    units.append(
+        Unit(
+            "inspection.native_units",
+            aggregate(inspection, prepare=lambda _unit, sorted_cases: len(sorted_cases)),
+            ("provenance.native_units",),
+        )
+    )
     units.append(Unit("deterministic.native_units", aggregate(deterministic),
                       ("provenance.native_units", "inspection.native_units")))
-    units.append(Unit("inference.native_units", aggregate(inference),
+    units.append(Unit("inference.native_units", aggregate(inference, prepare=prepare_inference),
                       ("provenance.native_units", "inspection.native_units", "deterministic.native_units")))
     units.append(Unit("index.native_units", aggregate(index_case),
                       ("load.accepted_cpp_build", "provenance.native_units", "inspection.native_units",
