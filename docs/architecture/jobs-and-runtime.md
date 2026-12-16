@@ -73,14 +73,20 @@ override and running a clean restart recomputes untainted attempts and clears al
 The direct CLI runs the same enabled jobs as Dagster's `wave1_review`, in a topological order derived
 from `orchestration.topology.wave1_dependencies` (`{a.job for a in job.consumes}` plus
 `schedule_after`); Dagster executes independent branches concurrently and the CLI executes them
-linearly. Disabled vertices are projected out transparently. Standalone `job_third_party_data_sync`
+linearly, while inside each job [`UnitExecutor`](../../src/appsec_review/runtime/units.py)
+dispatches ready intra-job units concurrently up to configured step/job `workers` and
+[`runtime/resources.py`](../../src/appsec_review/runtime/resources.py) stages host resource leases
+(`[review_policy.resources]`: `cpu = 12`, `memory_mb = 16384`, `io_slots = 6`) lock-free via
+`.tmp -> os.replace`. Disabled vertices are projected out transparently. Standalone `job_third_party_data_sync`
 and internal `job_build_iteration` remain outside the unconditional review graph.
-Both refuse to start when the registered and configured jobs differ. Both place enabled PoC,
-remediation and dossier jobs between inference review (plus SAST-blind `job_independent_review_club`
-where enabled) and the single final gate, followed by report publication, default-enabled
-`job_openvex_export`, and default-enabled `job_detailed_finding_report`. Both surfaces use the same
-`Artifact` registry and immutable directory protocol. The operator-visible execution distinction is
-documented in [`../operations/wave1-review.md`](../operations/wave1-review.md).
+Both refuse to start when the registered and configured jobs differ. Both place decoupled parallel
+PoC (`job_poc_generation`) and `4x` parallel remediation (`job_remediation_planning` ->
+`job_remediation_validation`) followed by `4x` parallel dossier publication between inference review
+(plus SAST-blind `job_independent_review_club` where enabled) and the single final gate, followed by
+`4x` parallel report PDF publication, default-enabled `1x` `job_openvex_export`, and default-enabled
+`job_detailed_finding_report`. Both surfaces use the same `Artifact` registry and immutable
+directory protocol. The operator-visible execution distinction is documented in
+[`../operations/wave1-review.md`](../operations/wave1-review.md).
 
 **Delivered completion source:** `b702eb7` registers the pre-gate graph, three new jobs, typed
 settings/profiles and dataset/input-matrix wiring. PoC/planning/validation/dossiers default enabled

@@ -8,9 +8,13 @@ last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Cross-language CodeQL analysis
 
-`job_codeql_analysis` is the sole CodeQL producer. It runs after the completed target catalog,
-language build, artifact index, artifact-security analysis, C++ compiled analysis, post-build
-assessment, static-evidence, and tree-sitter instances in Dagster's `wave1_review`. The job never
+`job_codeql_analysis` is the sole CodeQL producer. Its trimmed predecessor barrier runs immediately
+after `job_artifact_indexing`, `job_cpp_symbol_index`, and `job_tree_sitter_ast` (plus consumed
+`job_target_catalog`, `job_language_build`, `job_cpp_compiled_analysis`, and
+`job_evidence_collection` outputs, without waiting on unconsumed `job_clang_static_analysis`,
+`job_debug_symbol_indexing`, `job_artifact_security_analysis`, `job_post_build_security_assessment`,
+or `job_change_context_analysis`), with `concurrency = 4` (`4x` parallel `codeql.export` and scope
+execution) in Dagster's `wave1_review`. The job never
 discovers a second target snapshot: it plans from declared `Job.consumes` `Artifact` inputs
 (`src/appsec_review/jobs/artifacts.py`, including `BUILD_WORKSPACES` with `kind="dir"`) and
 verifies every source hash before use. The shared implementation lives in `src/appsec_review/codeql/`

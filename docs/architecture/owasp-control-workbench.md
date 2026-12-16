@@ -201,7 +201,11 @@ Unsupported languages, unrecognized constructs and other controls stay named
 T-146 selects complete original Python subjects rather than the first 120 lines of each file.
 Supported sources precede unsupported files; accepted syntax/graph locations prioritize bounded
 discovery. `max_discovery_files = 100000` and `max_discovery_bytes = 8388608` bound discovery per
-component. The existing source-line, evidence and subject limits still bound dispatched work.
+component, while `copilot-prod-hybrid` raises `max_source_lines = 800`, `max_queries = 24`,
+`max_evidence_per_component = 400`, and `max_subjects_per_control = 32` to preserve complete caller
+and subject context, dispatches `validation` cells over a dynamic work-stealing `deque`, and runs
+`verification.independent_review` across `6` parallel blinded reviewer workers. The existing
+source-line, evidence and subject limits still bound dispatched work.
 Omitted files, subjects and outside lines remain explicit coverage limits, separate from a
 clipped or redacted subject that cannot establish an obligation.
 

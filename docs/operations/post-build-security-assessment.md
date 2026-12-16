@@ -74,7 +74,9 @@ reconstitutes canonical IDs before validation—recording raw versus submitted
 action/artifact/check/gap counts and emitting structured compaction gaps for any omitted items
 rather than failing the unit or silently dropping evidence.
 Every proposed observation must cite the selected deterministic check's complete resolving evidence
-set (action/compile-unit and artifact/hash aliases are resolved without crossing subjects).
+set (action/compile-unit and artifact/hash aliases are resolved across single- or multi-scope
+observations without crossing unrelated subjects, and payloads under budget avoid false compaction
+notices).
 The selected scope is retained. The validator confirms it only
 when deterministic evidence is failing, refutes it when deterministic evidence passes, and leaves
 unknown evidence unvalidated. Provider failures and budget overflow complete with explicit gaps.

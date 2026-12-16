@@ -163,17 +163,17 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `masvs_profile` | `L2` | `L1`, `L2` | Local aliases, both selecting all 24 MASVS 2 controls; not upstream levels |
 | `max_batch_size` | 12 | 1–64 | Control-component rows per batch |
 | `max_components_per_batch` | 5 | 1–16 | Distinct components per batch |
-| `max_components` | 128 | 1–128 | Components accepted for tag-based classification |
-| `max_discovery_files` | 512 | 1–4096 | Candidate accepted source files per component; omission counts remain explicit |
+| `max_components` | 10000 | 1–100000 | Components accepted for tag-based classification |
+| `max_discovery_files` | 100000 | 1–1000000 | Candidate accepted source files per component; omission counts remain explicit |
 | `max_discovery_bytes` | 8388608 | 1–16777216 | Total accepted source bytes inspected per component |
-| `max_evidence_per_component` | 60 | 1–200 | Accepted evidence, tag-record and priority/graph context bounds per component; a dropped component-level target/facet record is a gap |
-| `max_tag_records` | 20000 | 1–200000 | `tag_assignment` rows read from the `tags` index for classification; reaching it is a gap |
-| `max_source_lines` | 120 | 1–500 | Source materialization cap, recorded in publication `assessment_bounds` |
-| `max_subjects_per_control` | 8 | 1–32 | Named proof subjects per control |
+| `max_evidence_per_component` | 60 (`400` in `copilot-prod-hybrid`) | 1–1000 | Accepted evidence, tag-record and priority/graph context bounds per component; a dropped component-level target/facet record is a gap |
+| `max_tag_records` | 500000 | 1–5000000 | `tag_assignment` rows read from the `tags` index for classification; reaching it is a gap |
+| `max_source_lines` | 120 (`800` in `copilot-prod-hybrid`) | 1–2000 | Source materialization cap, recorded in publication `assessment_bounds` |
+| `max_subjects_per_control` | 8 (`32` in `copilot-prod-hybrid`) | 1–64 | Named proof subjects per control |
 | (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Evidence excerpts carried per package; obligations' own records first, the rest through expansion |
-| `max_batches` | 200 | 1–10000 | Admitted validation batches; excluded work remains gaps |
+| `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` and verified across `6` parallel `independent_review` workers); excluded work remains gaps |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
-| `max_queries` | 12 | 1–100 | Model-requested retrieval budget per investigation |
+| `max_queries` | 12 (`24` in `copilot-prod-hybrid`) | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
 | `max_text_chars` | 8000 | 1–65536 | Character limit per staged statement and validated final or retrieval text field, including identifiers; choose a value that fits the required IDs. Disclosed in `capability_limits` |
@@ -186,7 +186,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `dynamic_authorized` | false | boolean | Authorization policy, not adapter availability; no runtime/manual evidence adapter is implemented |
 | `model.*` | enabled, `claude-cli`, `claude-haiku-5-5`, `medium`, 24000 / 6000 tokens, 120 s, 1 retry | complete selected model profile | Worker policy; separate job-level gate controls dispatch |
 | `models.reviewer.*` | same as worker | complete selected model profile | Separate fresh request context using original evidence, no prior worker answer/transcript |
-| `parser_versions.*` | component rules `"2"`; applicability rules `"4"`; batching rules `"2"`; evidence binding `"5"`; subject selection `"2"`; result validator `"4"` | strings | Must equal the versions the code implements (`owasp_workbench/versions.py`); the job's input validator refuses any other value |
+| `parser_versions.*` | component rules `"2"`; applicability rules `"4"`; batching rules `"2"`; evidence binding `"5"`; subject selection `"2"`; result validator `"5"` | strings | Must equal the versions the code implements (`owasp_workbench/versions.py`); the job's input validator refuses any other value |
 | `standards.<family>` | complete catalog pins in TOML | pinned catalog path/hash and upstream identity | Reviewed ASVS, MASVS, MASTG and risk-context catalogs |
 
 Selected model profiles require `enabled`, `provider`, `model`, `reasoning`, `max_input_tokens`,

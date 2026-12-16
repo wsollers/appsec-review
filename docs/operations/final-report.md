@@ -30,10 +30,10 @@ review accepted them (design: [`../architecture/inference-security-review.md`](.
 "Placement and consumers").
 
 ```text
-review (chains before seal) -> enabled PoC / planning / validation / dossiers
-                           -> one final gate -> final report (+ Candidate A/B/C)
+review (chains before seal) -> parallel PoC || 4x planning / validation -> 4x dossiers
+                           -> one final gate -> 4x final report (+ Candidate A/B/C PDFs)
                                              -> detailed finding report (3a/3b/3c slices)
-                                             -> standalone OpenVEX export
+                                             -> 1x standalone OpenVEX export
 ```
 
 The report closes the completion publication path. The default-on standalone OpenVEX exporter

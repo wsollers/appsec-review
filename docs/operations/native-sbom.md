@@ -46,7 +46,8 @@ inferred SDK families; root-scoped investigation selects bounded catalog files a
 independently cited metadata. Models do not browse or execute search patterns. Deterministic
 literal checks, exact citations and input custody establish corroboration, not model confidence.
 A version macro the parser itself reads from a component's own header (name-prefix match, header
-macros only) corroborates the release without a model citation, and a corroborated name and
+macros only—including split multi-part `#define` `*_MAJOR` / `*_MINOR` / `*_PATCH` numeric macro
+triples) corroborates the release without a model citation, and a corroborated name and
 release with no package-manager coordinate publish a derived `pkg:generic/<name>@<release>` PURL.
 Unavailable/invalid inference preserves conservative candidates and reports gaps. Versions
 are never propagated between bundled components or vendored copies.
