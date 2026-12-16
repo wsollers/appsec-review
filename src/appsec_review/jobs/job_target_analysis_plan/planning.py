@@ -412,6 +412,7 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
     else:
         for item in abstentions:
             if (not isinstance(item, Mapping) or set(item) != {"build_unit_id", "reason"}
+                    or not isinstance(item["build_unit_id"], str)
                     or item["build_unit_id"] not in unit_ids or item["build_unit_id"] in abstained
                     or not isinstance(item["reason"], str) or not item["reason"].strip()
                     or len(item["reason"].encode()) > bounds.max_reason_bytes):
@@ -451,12 +452,17 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
         if not isinstance(item, Mapping) or set(item) != required:
             errors.append(f"{where}: unsupported or missing fields")
             continue
-        component_id = str(item["component_id"])
-        if component_id not in components or component_id not in component_boundary:
+        raw_component_id = item["component_id"]
+        if (not isinstance(raw_component_id, str)
+                or raw_component_id not in components
+                or raw_component_id not in component_boundary):
             errors.append(f"{where}: component is not an accepted bounded catalog identity")
-        if component_id in seen_components:
-            errors.append(f"{where}: component proposal is duplicated")
-        seen_components.add(component_id)
+            component_id = ""
+        else:
+            component_id = raw_component_id
+            if component_id in seen_components:
+                errors.append(f"{where}: component proposal is duplicated")
+            seen_components.add(component_id)
         scanners = item["scanner_ids"]
         systems = item["build_systems"]
         scope = item["scope_paths"]
@@ -520,10 +526,11 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
             if not isinstance(recipe, Mapping):
                 errors.append(f"build_recipes[{index}] must be an object")
                 continue
-            unit_id = str(recipe.get("build_unit_id", ""))
-            if unit_id not in units:
+            raw_unit_id = recipe.get("build_unit_id")
+            if not isinstance(raw_unit_id, str) or raw_unit_id not in units:
                 errors.append(f"build_recipes[{index}] does not reference an accepted build unit")
                 continue
+            unit_id = raw_unit_id
             if unit_id in seen_recipes:
                 errors.append(f"build_recipes[{index}] duplicates a build unit")
             seen_recipes.add(unit_id)
@@ -914,6 +921,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 for item in requests:
                     if (not isinstance(item, Mapping) or set(item) != {"path", "sha256", "reason"}
                             or not isinstance(item["path"], str)
+                            or not isinstance(item["sha256"], str)
                             or not isinstance(item["reason"], str) or not item["reason"].strip()
                             or len(item["reason"].encode()) > bounds.max_reason_bytes
                             or item["path"] not in inventory
@@ -969,7 +977,10 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             recipes = proposal.get("build_recipes")
             if isinstance(recipes, list):
                 proposal["build_recipes"] = [
-                    normalize_build_recipe(recipe, units.get(str(recipe.get("build_unit_id"))))
+                    normalize_build_recipe(
+                        recipe,
+                        units.get(recipe["build_unit_id"]) if isinstance(recipe.get("build_unit_id"), str) else None,
+                    )
                     if isinstance(recipe, Mapping) else recipe for recipe in recipes]
             errors = validate_proposal(proposal, catalog=augmented,
                 allowed_components=current.allowed_components, allowed_paths=current.allowed_paths,

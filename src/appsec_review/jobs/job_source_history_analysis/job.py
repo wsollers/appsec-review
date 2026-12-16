@@ -4,12 +4,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import stat
 from typing import Any
+import urllib.error
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, load_catalog
 from appsec_review.container_runtime.executor import _default_runner
@@ -51,7 +53,7 @@ from .git import (
     parse_log, parse_log_stream, parse_messages, parse_messages_stream, parse_tree,
     run_git_indexed,
 )
-from .github import GitHubClient, GitHubSettings, Transport, enrich
+from .github import PAGINATION_IDENTITY, GitHubClient, GitHubSettings, Transport, enrich
 from .hotspots import SII_IDENTITY, TRANSFORMS, effective_hotspot_count, score as sii_score, select_proportional_hotspots
 from .lines import (
     FIX_ON_FIX_IDENTITY, LINE_HISTORY_IDENTITY, FileLines, attribute, fix_on_fix,
@@ -1252,12 +1254,36 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
         if not os.environ.get(str(configured["token_env"])):
             return {"terminal_status": "PARTIAL", "reason": "github_credentials_missing",
                     "gaps": ["github_credentials_missing"], "facts_count": 0}
-        settings = _github_settings(configured, os.environ.get(str(configured["token_env"])) or None)
         changes = _read(unit.job.run_root, normalized["artifact"])["changes"]
-        result = enrich(GitHubClient(settings, github_transport), str(source_of(unit).snapshot_commit),
-                        [str(item["change_id"]) for item in changes])
-        document = {"schema": "appsec-review/source-history-github/1", "repository": settings.repository,
-                    "api_base": settings.api_base, **result}
+        snapshot_commit = str(source_of(unit).snapshot_commit)
+        commit_ids = [str(item["change_id"]) for item in changes]
+        try:
+            settings = _github_settings(configured, os.environ.get(str(configured["token_env"])) or None)
+            result = enrich(GitHubClient(settings, github_transport), snapshot_commit, commit_ids)
+            repository = settings.repository
+            api_base = settings.api_base
+        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError) as exc:
+            repository = str(configured["repository"])
+            api_base = str(configured["api_base"])
+            result = {
+                "facts": {},
+                "gaps": ["github_transport_unavailable"],
+                "retriable": True,
+                "missing_commit_count": len(commit_ids),
+                "indeterminate_count": 0,
+                "pagination": {
+                    "identity": PAGINATION_IDENTITY,
+                    "per_page": configured["per_page"],
+                    "max_pages": configured["max_pages"],
+                    "max_records": configured["max_records"],
+                },
+                "snapshot_response": {},
+                "requests": 0,
+                "statuses": {},
+            }
+            unit.job.events.write("SOURCE_HISTORY_GITHUB_FAILED", error_type=type(exc).__name__)
+        document = {"schema": "appsec-review/source-history-github/1", "repository": repository,
+                    "api_base": api_base, **result}
         output = {"artifact": _write(unit, "github-enrichment.json", document), "facts_count": len(result["facts"]),
                   "indeterminate_count": result["indeterminate_count"], "pagination": result["pagination"],
                   "requests": result["requests"], "gaps": list(result["gaps"]),

@@ -375,8 +375,20 @@ def _generic_external_records(spec: ToolSpec, payload: bytes, path: str) -> list
             raise _CiOutputParseError("actionlint output contains an invalid JSON line") from exc
 
     def reject_errors(document: Mapping[str, Any]) -> None:
-        if any(document.get(key) for key in ("error", "errors", "parsing_errors")):
-            raise _CiOutputParseError(f"{spec.name} report contains errors")
+        for key in ("error", "errors"):
+            if key in document and document[key] is not None and document[key] != [] and document[key] != {}:
+                raise _CiOutputParseError(f"{spec.name} report contains errors")
+        if "parsing_errors" in document:
+            parsing_errors = document["parsing_errors"]
+            if not (parsing_errors == [] or (type(parsing_errors) is int and parsing_errors == 0)):
+                raise _CiOutputParseError(f"{spec.name} report contains errors")
+
+    def positive_coord(raw: Any) -> int | None:
+        if raw is None:
+            return None
+        if type(raw) is not int or raw < 1:
+            raise _CiOutputParseError(f"{spec.name} finding has invalid coordinates")
+        return raw
 
     records: list[dict[str, Any]] = []
     for document in values:
@@ -389,9 +401,14 @@ def _generic_external_records(spec: ToolSpec, payload: bytes, path: str) -> list
                 raise _CiOutputParseError("Checkov report requires results.failed_checks")
             reject_errors(results)
             if "summary" in document:
-                if not isinstance(document["summary"], Mapping):
+                summary = document["summary"]
+                if not isinstance(summary, Mapping):
                     raise _CiOutputParseError("Checkov report has an invalid summary")
-                reject_errors(document["summary"])
+                reject_errors(summary)
+                if "failed" in summary and (
+                    type(summary["failed"]) is not int or summary["failed"] != len(results["failed_checks"])
+                ):
+                    raise _CiOutputParseError("Checkov report summary.failed disagrees with results.failed_checks")
             candidates = results["failed_checks"]
         elif "diagnostics" in document:
             if not isinstance(document["diagnostics"], list):
@@ -409,16 +426,37 @@ def _generic_external_records(spec: ToolSpec, payload: bytes, path: str) -> list
                        item.get("message") or item.get("description") or item.get("details"))
             if any(not isinstance(value, str) or not value.strip() for value in (rule, message)):
                 raise _CiOutputParseError(f"{spec.name} finding requires a rule and message")
-            location = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+            raw_location = item.get("location")
+            if raw_location is not None and not isinstance(raw_location, Mapping):
+                raise _CiOutputParseError(f"{spec.name} finding has invalid location")
+            location = raw_location if isinstance(raw_location, Mapping) else {}
             lines = item.get("file_line_range") if isinstance(item.get("file_line_range"), list) else []
-            try:
-                start_line = int(location.get("line") or item.get("line") or (lines[0] if lines else 1) or 1)
-                end_line = int(location.get("end_line") or item.get("end_line") or
-                               (lines[-1] if lines else start_line) or start_line)
-                start_column = int(location.get("column") or item.get("column") or 1)
-                end_column = int(location.get("end_column") or item.get("end_column") or start_column)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise _CiOutputParseError(f"{spec.name} finding has invalid coordinates") from exc
+            if spec.tool_id != "tool-checkov":
+                loc_line = positive_coord(location["line"]) if "line" in location else None
+                item_line = positive_coord(item["line"]) if "line" in item else None
+                loc_end_line = positive_coord(location["end_line"]) if "end_line" in location else None
+                item_end_line = positive_coord(item["end_line"]) if "end_line" in item else None
+                loc_col = positive_coord(location["column"]) if "column" in location else None
+                item_col = positive_coord(item["column"]) if "column" in item else None
+                loc_end_col = positive_coord(location["end_column"]) if "end_column" in location else None
+                item_end_col = positive_coord(item["end_column"]) if "end_column" in item else None
+                range_start = positive_coord(lines[0]) if lines else None
+                range_end = positive_coord(lines[-1]) if lines else None
+                start_line = loc_line or item_line or range_start or 1
+                end_line = loc_end_line or item_end_line or range_end or start_line
+                start_column = loc_col or item_col or 1
+                end_column = loc_end_col or item_end_col or start_column
+                if end_line < start_line or (end_line == start_line and end_column < start_column):
+                    raise _CiOutputParseError(f"{spec.name} finding has reversed coordinates")
+            else:
+                try:
+                    start_line = int(location.get("line") or item.get("line") or (lines[0] if lines else 1) or 1)
+                    end_line = int(location.get("end_line") or item.get("end_line") or
+                                   (lines[-1] if lines else start_line) or start_line)
+                    start_column = int(location.get("column") or item.get("column") or 1)
+                    end_column = int(location.get("end_column") or item.get("end_column") or start_column)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise _CiOutputParseError(f"{spec.name} finding has invalid coordinates") from exc
             severity = item.get("severity")
             severity = severity.strip().lower() if isinstance(severity, str) and severity.strip() else None
             record = {
@@ -588,7 +626,7 @@ def _scan(unit: UnitContext, spec: ToolSpec, executor_factory: ExecutorFactory,
                 except OSError as exc:
                     raise _CiOutputParseError(f"{spec.name} report unavailable ({type(exc).__name__})") from exc
                 parsed = _external_records(spec, payload, definition["path"])
-                if result.exit_code == 1 and not parsed and spec.tool_id in {"tool-checkov", "tool-actionlint"}:
+                if result.exit_code == 1 and not parsed:
                     raise _CiOutputParseError(f"{spec.name} reported failure without findings")
                 if spec.tool_id == "tool-checkov" and parsed:
                     parsed = _checkov_source_records(parsed, definition["path"], data)

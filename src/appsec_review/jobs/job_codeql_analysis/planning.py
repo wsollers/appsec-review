@@ -495,16 +495,46 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
             gaps.append("actions: accepted GitHub Actions workflows exist but the runtime reported no extractor")
 
     # Do not imply C# coverage for other .NET languages.
+    _dotnet_lang_ids = {".vb": "vb", ".fs": "fsharp", ".fsx": "fsharp"}
+    _dotnet_files_by_lang: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for suffix, name in sorted(_DOTNET_UNSUPPORTED.items()):
-        count = sum(PurePosixPath(_path(item.get("path"))).suffix.lower() == suffix for item in normalized_files)
-        if count:
-            gaps.append(f"{name}: {count} accepted source file(s) are outside CodeQL C# coverage")
+        found_dotnet = _files_for(normalized_files, ".", (suffix,))
+        if found_dotnet:
+            gaps.append(f"{name}: {len(found_dotnet)} accepted source file(s) are outside CodeQL C# coverage")
+            _dotnet_files_by_lang.setdefault((_dotnet_lang_ids[suffix], name), []).extend(found_dotnet)
+    for (dotnet_lang, _display), lang_files in sorted(_dotnet_files_by_lang.items()):
+        deduped = tuple(sorted(
+            {item["path"]: item for item in lang_files}.values(),
+            key=lambda item: item["path"],
+        ))
+        decision = evaluate_applicability(
+            feature=ProcessingFeature.CODEQL,
+            policy="build" if str(modes.get(dotnet_lang, "auto")) != "disabled" else "disabled",
+            facts=ProjectProcessingFacts(
+                FACTS_SCHEMA, f"unsupported:{dotnet_lang}", dotnet_lang, "dotnet", ".",
+                "dotnet-unsupported", True, (), (), (), (),
+                tuple(SourceArtifactIdentity(str(item["path"]), str(item["sha256"])) for item in deduped)),
+            configuration_sha256=configuration_sha256)
+        decisions.append(decision.as_dict())
 
     for language, display in (("swift", "Swift"),):
         found = _files_for(normalized_files, ".", _LANGUAGE_SUFFIXES[language])
         if found:
             if language == "swift" and not enable_swift:
                 gaps.append(f"{display}: {len(found)} accepted source file(s); {SWIFT_KNOWN_GAP}")
+                continue
+            decision = evaluate_applicability(
+                feature=ProcessingFeature.CODEQL,
+                policy=str(modes.get(language, "auto")),
+                facts=ProjectProcessingFacts(
+                    FACTS_SCHEMA, f"unbuilt:{language}", language, language, ".",
+                    "unmatched-build-receipt", False, (), (), (), (),
+                    tuple(SourceArtifactIdentity(str(item["path"]), str(item["sha256"])) for item in found)),
+                configuration_sha256=configuration_sha256)
+            decisions.append(decision.as_dict())
+            if decision.action is ApplicabilityAction.SKIP:
+                non_applicable.append({"language": language, "status": decision.disposition.value,
+                                       "reason": decision.reason_code.value})
                 continue
             qualifier = ("extractor is present but no accepted source/build executor and platform capability exists"
                          if language in inventory else "pinned runtime reported no extractor")

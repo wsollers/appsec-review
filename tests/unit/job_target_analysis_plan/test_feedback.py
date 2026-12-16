@@ -150,6 +150,50 @@ def test_nested_model_values_reach_bounded_repair(tmp_path, field, value):
     assert not list((tmp_path / "exhausted" / "cache").glob("*.json"))
 
 
+@pytest.mark.parametrize("recipe_patch", [
+    {"image_profile": {}},
+    {"image_profile": []},
+    {"build_unit_id": []},
+    {"image_profile": "node", "dependency_files": None},
+    {"image_profile": "node", "dependency_files": 123},
+    {"image_profile": "node", "dependency_files": ["package.json"], "configure_commands": None},
+    {"image_profile": "go", "configure_commands": None, "build_commands": 42},
+    {"system_packages": None, "image_repairs": {"environment": {}, "package_manager": None, "dependency_restores": []}},
+], ids=[
+    "dict-profile",
+    "list-profile",
+    "list-unit-id",
+    "node-null-deps",
+    "node-int-deps",
+    "node-null-configure",
+    "go-nonlist-commands",
+    "repairs-null-packages",
+])
+def test_direct_recipe_and_proposal_validators_reject_wrong_nested_types_without_type_error(recipe_patch):
+    from types import MappingProxyType
+    from appsec_review.jobs.build_discovery import normalize_build_recipe, validate_build_recipe
+
+    catalog, _, final, _ = _inputs()
+    unit = catalog["build_units"][0]
+    malformed_recipe = {**final["build_recipes"][0], **recipe_patch}
+    normalized = normalize_build_recipe(malformed_recipe, unit)
+    errors = validate_build_recipe(normalized, unit)
+    assert errors
+    assert validate_build_recipe([], unit)  # type: ignore[arg-type]
+
+    wrapped_proposal = MappingProxyType({
+        **final,
+        "abstentions": (MappingProxyType({"build_unit_id": [], "reason": "x"}),),
+        "component_proposals": (MappingProxyType({
+            "component_id": [], "scanner_ids": [], "build_systems": [],
+            "scope_paths": [], "dependencies": [], "reason": "x",
+        }),),
+        "build_recipes": (MappingProxyType(malformed_recipe),),
+    })
+    assert validate_proposal(wrapped_proposal, catalog=catalog)
+
+
+
 def _assert_dotnet_worker_guidance(request, run_root, worker):
     from appsec_review.guidance.compose import pin_bundle, render_prompt, verify_bundle
     from appsec_review.review.models import IntegrityError
