@@ -7,6 +7,7 @@ from typing import Any
 from .owasp import QUERY_TOOL_SCHEMA
 from appsec_review.graph.contract import MAX_TOOL_DEPTH, MAX_TOOL_LIMIT, QUERY_CODE_GRAPH, Mode, SinkClass, SourceClass
 from appsec_review.retrieval.index import INDEX_NAMES
+from appsec_review.retrieval.model import EntityKind, RelationKind
 from appsec_review.retrieval.neighborhood import (
     DIRECTIONS, INCLUDES, LANGUAGE_PATTERN, LIST_CODEQL_DATABASES, QUERY_CODEQL_NEIGHBORHOOD, SEED_PATTERN)
 from appsec_review.retrieval.observations import OBSERVATION_CLASSES, REPORTED_SEVERITIES
@@ -16,7 +17,13 @@ from appsec_review.retrieval.syntax import QUERY_SYNTAX, MODES, MAX_NAME_BYTES
 
 
 IDENTITY = {"type": "string", "pattern": "^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$"}
+RESOLVE_EVIDENCE_IDENTITY = {
+    "type": "string",
+    "pattern": "^asr:(evidence_artifact|finding_package|tool_observation):[0-9a-f]{64}$",
+}
 INDEX = {"type": "string", "enum": list(INDEX_NAMES)}
+ENTITY_KIND = {"type": "string", "enum": [k.value for k in EntityKind]}
+RELATION_KIND = {"type": "string", "enum": [r.value for r in RelationKind]}
 _SARIF_PATH_NOTE = "; sarif_path accepts asr:tool_observation:... when non-blind"
 
 TOOLS: tuple[dict[str, Any], ...] = (
@@ -36,7 +43,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["query"], "properties": {
          "query": {"type": "string", "minLength": 1, "maxLength": 4096},
          "indexes": {"type": "array", "items": INDEX, "uniqueItems": True},
-         "kinds": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+         "kinds": {"type": "array", "items": ENTITY_KIND, "uniqueItems": True},
          "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": {"type": "string", "maxLength": 4096},
      }}},
     {"name": "find",
@@ -44,7 +51,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
                     "(identity, kind, name, or path; or locator in review cells) is required; "
                     "calling find with empty parameters or only indexes, limit, or cursor fails.",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
-         "identity": IDENTITY, "kind": {"type": "string"}, "name": {"type": "string", "maxLength": 4096},
+         "identity": IDENTITY, "kind": ENTITY_KIND, "name": {"type": "string", "maxLength": 4096},
          "path": {"type": "string", "maxLength": 4096}, "indexes": {"type": "array", "items": INDEX, "uniqueItems": True},
          "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": {"type": "string", "maxLength": 4096},
      }}},
@@ -54,13 +61,13 @@ TOOLS: tuple[dict[str, Any], ...] = (
      }}},
     {"name": "trace", "description": "Traverse bounded typed relationships from one logical identity.",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["identity"], "properties": {
-         "identity": IDENTITY, "relations": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+         "identity": IDENTITY, "relations": {"type": "array", "items": RELATION_KIND, "uniqueItems": True},
          "depth": {"type": "integer", "minimum": 1, "maximum": 8},
          "limit": {"type": "integer", "minimum": 1, "maximum": 100},
      }}},
     {"name": "resolve_evidence", "description": "Resolve an observation, evidence artifact, or finding package to supporting identities.",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["identity"], "properties": {
-         "identity": IDENTITY, "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+         "identity": RESOLVE_EVIDENCE_IDENTITY, "limit": {"type": "integer", "minimum": 1, "maximum": 100},
      }}},
     {"name": "coverage", "description": "Report accepted-index producers, entity/relation counts, coverage, and gaps.",
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
@@ -72,7 +79,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
          "artifact_identity": IDENTITY,
          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-         "kind": {"type": "string", "maxLength": 128},
+         "kind": ENTITY_KIND,
          "format": {"type": "string", "maxLength": 4096},
          "language": {"type": "string", "maxLength": 4096},
          "runtime": {"type": "string", "maxLength": 4096},
