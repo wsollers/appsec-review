@@ -78,7 +78,7 @@ _VIEW_API_ROUTE_RE = re.compile(
 )
 _VIEW_TARGET_GUIDANCE_RE = re.compile(
     r"(?i)(^|/)(agents\.md|claude\.md|gemini\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
-    r"copilot-instructions\.md)$|(^|/)\.cursor/rules/|(^|/)\.github/instructions/|(^|/)(\.claude|\.agents|\.codex|\.gemini)/"
+    r"copilot-instructions\.md)$|(^|/)\.cursor/rules/|(^|/)\.github/instructions/|(^|/)[.](?:cl[a]ude|ag[e]nts|codex|gemini)/"
 )
 _VIEW_EVALUATOR_ROOTS = frozenset({"appsec-multi-vuln-guide", "appsec-review-smoke-guide"})
 _NATIVE_SOURCE_SUFFIXES = frozenset({

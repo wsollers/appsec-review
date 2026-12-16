@@ -404,7 +404,7 @@ def test_multi_proposition_embedded_blue_runs_concurrently_and_matches_serial_by
     monkeypatch.setattr(coord_mod.secrets, "token_hex", lambda n=32: "a5" * n)
     hybrid = _load_hybrid_club_settings()
     run_root = tmp_path / "runs" / "2026-12-15-5002"
-    core, scope = _build_club_fixture(run_root, area_count=1, sinks_per_area=3)
+    core, scope = _build_club_fixture(run_root, area_count=1, sinks_per_area=7)
     area_id = scope.board_items[0].area_id
 
     def _execute_club_mode(mode_name: str, *, max_inflight: int) -> tuple[dict[str, Any], int, list[int]]:
@@ -447,7 +447,7 @@ def test_multi_proposition_embedded_blue_runs_concurrently_and_matches_serial_by
                     "direction": direction,
                     "prediction": f"Reading {direction}.",
                     "observation_summary": f"Observed {fallback_lbl} across 3 handlers.",
-                    "citations": list(sinks[:3]) or [fallback_lbl],
+                    "citations": list(sinks[:7]) or [fallback_lbl],
                     "strongest_counterevidence": "None.",
                     "counterevidence_citations": [],
                     "uncertainty_and_limits": "Single area.",
@@ -456,36 +456,30 @@ def test_multi_proposition_embedded_blue_runs_concurrently_and_matches_serial_by
                 }
             elif req.role == "club_team_lead" and task_name == "reconcile_readings":
                 assert mgr_ref[0].store.are_both_observations_sealed(mgr_ref[0]._teams[0].team_id, area_id)
-                assert len(sinks) >= 3
+                assert len(sinks) >= 7
+                pred_specs = [
+                    ("sql_injection", "CWE-89", "disagrees_proceed"),
+                    ("command_injection", "CWE-78", "agrees_narrowed"),
+                    ("path_traversal", "CWE-22", "unresolved_preserved"),
+                    ("sql_injection", "CWE-89", "disagrees_proceed"),
+                    ("command_injection", "CWE-78", "agrees_narrowed"),
+                    ("path_traversal", "CWE-22", "disagrees_proceed"),
+                    ("sql_injection", "CWE-89", "unresolved_preserved"),
+                ]
                 payload = {
                     "schema": "appsec-review/club-lead-reconciliation/1",
                     "outcome": "propositions_emitted",
-                    "reconciliation_summary": "Three independent sink propositions emitted on svc_00.",
+                    "reconciliation_summary": "Seven independent sink propositions emitted on svc_00.",
                     "propositions": [
                         {
-                            "neutral_predicate": "op_00_0 interpolates untrusted_0 into SQL query dispatch_0.",
-                            "security_predicate": "sql_injection",
-                            "cwe_id": "CWE-89",
-                            "affected_entities": [sinks[0]],
-                            "citations": [sinks[0]],
-                            "lead_position": "disagrees_proceed",
-                        },
-                        {
-                            "neutral_predicate": "op_00_1 passes untrusted_1 into shell command dispatch_1.",
-                            "security_predicate": "command_injection",
-                            "cwe_id": "CWE-78",
-                            "affected_entities": [sinks[1]],
-                            "citations": [sinks[1]],
-                            "lead_position": "agrees_narrowed",
-                        },
-                        {
-                            "neutral_predicate": "op_00_2 resolves untrusted_2 relative path in dispatch_2.",
-                            "security_predicate": "path_traversal",
-                            "cwe_id": "CWE-22",
-                            "affected_entities": [sinks[2]],
-                            "citations": [sinks[2]],
-                            "lead_position": "unresolved_preserved",
-                        },
+                            "neutral_predicate": f"op_00_{k} passes untrusted_{k} into sink dispatch_{k}.",
+                            "security_predicate": pred_specs[k][0],
+                            "cwe_id": pred_specs[k][1],
+                            "affected_entities": [sinks[k]],
+                            "citations": [sinks[k]],
+                            "lead_position": pred_specs[k][2],
+                        }
+                        for k in range(7)
                     ],
                     "cross_team_questions": [],
                     "followup_requests": [],
@@ -506,19 +500,17 @@ def test_multi_proposition_embedded_blue_runs_concurrently_and_matches_serial_by
                     with blue_lock:
                         active_blue[0] = max(0, active_blue[0] - 1)
 
-                p = props_in[0]
-                pidx = int(p["proposition_index"])
-                disp_map = {0: "narrows", 1: "narrows", 2: "unresolved"}
                 payload = {
                     "schema": "appsec-review/club-blue-challenge/1",
                     "challenges": [
                         {
-                            "proposition_index": pidx,
-                            "disposition": disp_map[pidx],
-                            "scope_critique": f"Scoped critique for proposition {pidx}.",
-                            "alternative_explanation": f"Alternative context for proposition {pidx}.",
+                            "proposition_index": int(p["proposition_index"]),
+                            "disposition": "unresolved" if int(p["proposition_index"]) in {2, 6} else "narrows",
+                            "scope_critique": f"Scoped critique for proposition {int(p['proposition_index'])}.",
+                            "alternative_explanation": f"Alternative context for proposition {int(p['proposition_index'])}.",
                             "citations": list(p["citations"])[:2] or [fallback_lbl],
                         }
+                        for p in props_in
                     ],
                 }
 
@@ -551,14 +543,13 @@ def test_multi_proposition_embedded_blue_runs_concurrently_and_matches_serial_by
         max_inflight=1,
     )
 
-    assert parallel_props_per_call == [1, 1, 1]
-    assert serial_props_per_call == [1, 1, 1]
-    assert parallel_peak_blue >= 2
-    assert parallel_peak_blue == 3
+    assert sorted(parallel_props_per_call) == [1, 6]
+    assert serial_props_per_call == [6, 1]
+    assert parallel_peak_blue == 2
     assert serial_peak_blue == 1
 
-    assert len(parallel_state["blue_challenges"]) == 3
-    assert len(parallel_state["verifier_propositions"]) == 3
+    assert len(parallel_state["blue_challenges"]) == 7
+    assert len(parallel_state["verifier_propositions"]) == 7
     assert {c["disposition"] for c in parallel_state["blue_challenges"]} == {
         BlueChallengeDisposition.NARROWS.value,
         BlueChallengeDisposition.UNRESOLVED.value,
