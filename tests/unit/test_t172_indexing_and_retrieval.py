@@ -96,16 +96,40 @@ def test_t172_nine_language_api_spec_drift_and_schema_validation(tmp_path: Path)
         src_entities.append(EntityRecord(sid, rel_path, rel_path, content, {"path": rel_path}, loc))
         assert extract_multilang_route_handlers(rel_path, content, source_id=sid.value)
 
-    doc_entities: list[EntityRecord] = []
+    from appsec_review.indexing.target_documents import collect_target_documents
+
+    doc_inventory: list[dict[str, str]] = []
     for rel_path, fmt, content in doc_files:
         fp = target / rel_path
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
-        sha = file_sha256(fp)
-        did = LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, SNAPSHOT, {"path": rel_path, "sha256": sha})
-        loc = SourceLocation(SNAPSHOT, rel_path, sha, 0, fp.stat().st_size, 1, max(1, content.count("\n")), 1, 1,
-                             {"native": rel_path}, "fixture-exact", 1.0)
-        doc_entities.append(EntityRecord(did, rel_path, rel_path, content, {"path": rel_path, "format": fmt}, loc))
+        doc_inventory.append({"path": rel_path, "sha256": file_sha256(fp), "kind": fmt})
+
+    collected = collect_target_documents(target, SNAPSHOT, doc_inventory)
+    assert collected.records
+    doc_entities: list[EntityRecord] = []
+    for record in collected.records:
+        fp = target / record["path"]
+        did = LogicalIdentity.derive(EntityKind.DOCUMENT_RECORD, SNAPSHOT, {"record_id": record["id"]})
+        loc = SourceLocation(
+            SNAPSHOT, record["path"], record["file_sha256"], 0, fp.stat().st_size,
+            record["line"], record["end_line"], 1, 1,
+            {"extractor": "target-documents", "line": record["line"]}, "source-line-exact", 1.0,
+        )
+        doc_entities.append(EntityRecord(
+            did,
+            record["id"],
+            f"{record['kind']} {record['subtype']}: {record['text']}"[:256],
+            record["text"],
+            {
+                "record_type": "target_document",
+                "document_kind": record["kind"],
+                "subtype": record["subtype"],
+                "authority": record["authority"],
+                "fields": record["fields"],
+            },
+            loc,
+        ))
 
     index_values: list[IndexIdentity] = []
     for idx_name, ents, shard_id in (("source", src_entities, "src-cat"), ("documents", doc_entities, "doc-cat")):

@@ -1828,6 +1828,14 @@ def _select_threat_boundaries(shards: ShardSet) -> tuple[Mapping[str, Any], ...]
     ))
 
 
+def _str_items(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return tuple(item for item in value if isinstance(item, str) and item)
+    return ()
+
+
 def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[str, Any], ...]) -> Derived:
     """Index generated DFD/threat-model trust boundaries, cross-boundary flows, entry points, and threats."""
     name = "threat_boundaries"
@@ -1842,10 +1850,9 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
         if row.get("payload", {}).get("record_type") == "target_document"
         and row.get("payload", {}).get("document_kind") in {"dfd", "threat_model"}
     ]
-    components_by_native = {
-        str(row["native_id"]): row["identity"]
-        for row in shards.entities(shards.select(index="components", job=CATALOG), kinds=("component",))
-    } if tm_accepted else {}
+    comp_rows = list(shards.entities(shards.select(index="components", job=CATALOG), kinds=("component",))) if tm_accepted else []
+    components_by_native = {str(row["native_id"]): row["identity"] for row in comp_rows}
+    components_by_identity = {row["identity"]: str(row["native_id"]) for row in comp_rows}
     sources_by_location = {
         (str((row.get("location") or {}).get("path")), str((row.get("location") or {}).get("file_sha256"))):
             row["identity"]
@@ -1856,12 +1863,26 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
     boundaries: dict[str, dict[str, Any]] = {}
     dfd_doc = tm_state.get("dfd") if tm_accepted and isinstance(tm_state.get("dfd"), Mapping) else {}
     tm_doc = tm_state.get("threat_model") if tm_accepted and isinstance(tm_state.get("threat_model"), Mapping) else {}
+    ev_doc = tm_state.get("evidence") if tm_accepted and isinstance(tm_state.get("evidence"), Mapping) else {}
+    ev_by_ref: dict[str, Mapping[str, Any]] = {
+        str(item["ref"]): item
+        for item in (ev_doc.get("references") or tm_doc.get("evidence_references") or ())
+        if isinstance(item, Mapping) and isinstance(item.get("ref"), str) and item["ref"]
+    }
 
     elements_by_id: dict[str, Mapping[str, Any]] = {}
     citation_locations: dict[tuple[str, str], Mapping[str, Any] | None] = {}
-    for elem in dfd_doc.get("elements") or ():
-        if isinstance(elem, Mapping) and isinstance(elem.get("id"), str):
-            elements_by_id[elem["id"]] = elem
+    for elem in (
+        *(dfd_doc.get("elements") or ()),
+        *(dfd_doc.get("components") or ()),
+        *(dfd_doc.get("nodes") or ()),
+        *(tm_doc.get("elements") or ()),
+        *(tm_doc.get("components") or ()),
+    ):
+        if isinstance(elem, Mapping):
+            eid = elem.get("id") or elem.get("element_id")
+            if isinstance(eid, str) and eid:
+                elements_by_id.setdefault(eid, elem)
 
     def _ensure_boundary(bid: str, *, label: str | None = None, trust_level: str = "boundary", origin: str = "generated_threat_model") -> dict[str, Any]:
         entry = boundaries.get(bid)
@@ -1885,23 +1906,52 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 "seen_details": defaultdict(set),
             }
             boundaries[bid] = entry
+        else:
+            if label and entry["name"] == bid:
+                entry["name"] = label[:256]
+            if trust_level and trust_level != "boundary" and entry["trust_level"] == "boundary":
+                entry["trust_level"] = trust_level[:64]
         return entry
+
+    def _record_source_path(raw_path: Any, file_sha: Any, bucket: dict[str, Any]) -> None:
+        if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+            return
+        norm = raw_path.replace("\\", "/").lstrip("./")
+        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+            return
+        if context.source_dispositions.configured and (
+            context.source_dispositions.classify(norm) != FIRST_PARTY
+        ):
+            derived.count("excluded_non_first_party_boundary_sources")
+            return
+        bucket["source_paths"].add(norm)
+        if isinstance(file_sha, str) and re.fullmatch(r"[0-9a-f]{64}", file_sha):
+            source = sources_by_location.get((norm, file_sha))
+            if source:
+                bucket["source_identities"].add(source)
 
     def _collect_evidence(items: Any, bucket: dict[str, Any]) -> None:
         if not isinstance(items, (list, tuple)):
             return
-        for item in items:
-            if isinstance(item, Mapping):
+        for raw_item in items:
+            if isinstance(raw_item, str) and raw_item:
+                bucket["evidence_refs"].add(raw_item)
+                raw_item = ev_by_ref.get(raw_item)
+                if raw_item is None:
+                    continue
+            if isinstance(raw_item, Mapping):
+                item = raw_item
                 ref = item.get("ref")
                 if isinstance(ref, str) and ref:
                     bucket["evidence_refs"].add(ref)
                 entity_id = item.get("entity_id")
                 publication = item.get("publication") or {}
+                location = None
                 if isinstance(entity_id, str) and entity_id.startswith("asr:") and isinstance(publication, Mapping):
                     key = (entity_id, str(publication.get("sha256")))
                     if key not in citation_locations:
                         from appsec_review.indexing.store import open_shard
-                        location = None
+                        found_loc = None
                         for shard in shards.shards:
                             if (shard["sha256"] == publication.get("sha256")
                                     and shard["name"] == publication.get("index")
@@ -1909,13 +1959,14 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                                     and shard.get("producer", {}).get("job") == publication.get("job")):
                                 with open_shard(context.run_root, shard) as database:
                                     found = database.execute(
-                                        "SELECT e.identity, l.mapping_method, l.confidence, l.ambiguous "
+                                        "SELECT e.identity, l.path, l.file_sha256, l.mapping_method, "
+                                        "l.confidence, l.ambiguous "
                                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                                         "WHERE e.identity = ? AND e.kind = ?", (entity_id, item.get("entity_kind"))
                                     ).fetchone()
-                                    location = dict(found) if found else None
+                                    found_loc = dict(found) if found else None
                                 break
-                        citation_locations[key] = location
+                        citation_locations[key] = found_loc
                     location = citation_locations[key]
                     if location is not None:
                         bucket["citations"][entity_id] = {
@@ -1923,6 +1974,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                             "mapping_method": location["mapping_method"], "confidence": location["confidence"],
                             "ambiguous": location["ambiguous"],
                         }
+                        if entity_id in components_by_identity:
+                            bucket["component_ids"].add(components_by_identity[entity_id])
                     else:
                         bucket["projection_gaps"].add(
                             f"citation_unavailable: {entity_id} is not in its hash-pinned admitted shard")
@@ -1937,15 +1990,32 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                                           int(match[4]) if match[4] else None, int(match[5]) if match[5] else None)
                     except ValueError:
                         continue
-                    if context.source_dispositions.configured and (
-                        context.source_dispositions.classify(span.path) != FIRST_PARTY
-                    ):
-                        derived.count("excluded_non_first_party_boundary_sources")
-                        continue
-                    bucket["source_paths"].add(span.path)
-                    source = sources_by_location.get((span.path, span.file_sha256))
-                    if source:
-                        bucket["source_identities"].add(source)
+                    _record_source_path(span.path, span.file_sha256, bucket)
+                elif isinstance(item.get("path"), str) and item.get("path"):
+                    _record_source_path(item.get("path"), item.get("file_sha256") or item.get("content_sha256"), bucket)
+                elif location is not None and location.get("path") and location.get("file_sha256"):
+                    _record_source_path(location["path"], location["file_sha256"], bucket)
+
+    def _attach_element(elem_id: str, bucket: dict[str, Any], *, include_member: bool) -> None:
+        if include_member:
+            bucket["element_ids"].add(elem_id)
+        elem = elements_by_id.get(elem_id) or {}
+        attrs = elem.get("attributes") if isinstance(elem.get("attributes"), Mapping) else {}
+        for comp_id in (
+            *_str_items(elem.get("component_ids")),
+            *_str_items(elem.get("component_id")),
+            *_str_items(attrs.get("component_ids")),
+            *_str_items(attrs.get("component_id")),
+        ):
+            bucket["component_ids"].add(comp_id)
+        for src_p in (
+            *_str_items(elem.get("source_paths")),
+            *_str_items(attrs.get("source_paths")),
+            *_str_items(attrs.get("source_modules")),
+            *_str_items(attrs.get("path")),
+        ):
+            _record_source_path(src_p, None, bucket)
+        _collect_evidence(elem.get("evidence"), bucket)
 
     def _retain(bucket: dict[str, Any], field: str, key: str, item: dict[str, Any]) -> None:
         seen = bucket["seen_details"][field]
@@ -1957,79 +2027,288 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
         del bucket[field][16:]
 
     element_to_boundaries: dict[str, set[str]] = defaultdict(set)
-    for raw_b in dfd_doc.get("boundaries") or ():
-        if not isinstance(raw_b, Mapping) or not isinstance(raw_b.get("id"), str):
+    for raw_b in (
+        *(dfd_doc.get("boundaries") or ()),
+        *(dfd_doc.get("trust_boundaries") or ()),
+        *(tm_doc.get("boundaries") or ()),
+        *(tm_doc.get("trust_boundaries") or ()),
+    ):
+        if not isinstance(raw_b, Mapping):
             continue
-        bid = raw_b["id"]
+        bid = raw_b.get("id") or raw_b.get("boundary_id")
+        if not isinstance(bid, str) or not bid:
+            continue
         trust = str(raw_b.get("kind") or raw_b.get("trust_level") or raw_b.get("zone") or "trust_boundary")
         b_entry = _ensure_boundary(bid, label=str(raw_b.get("name") or bid), trust_level=trust, origin="generated_threat_model")
-        for member_id in raw_b.get("inside") or ():
-            if isinstance(member_id, str):
-                b_entry["element_ids"].add(member_id)
-                element_to_boundaries[member_id].add(bid)
-                elem = elements_by_id.get(member_id) or {}
-                for comp_id in elem.get("component_ids") or ():
-                    if isinstance(comp_id, str) and comp_id:
-                        b_entry["component_ids"].add(comp_id)
-                _collect_evidence(elem.get("evidence"), b_entry)
+        members = (
+            raw_b.get("inside")
+            or raw_b.get("element_ids")
+            or raw_b.get("elements")
+            or raw_b.get("node_ids")
+            or raw_b.get("members")
+            or ()
+        )
+        for member_id in _str_items(members):
+            element_to_boundaries[member_id].add(bid)
+            _attach_element(member_id, b_entry, include_member=True)
         _collect_evidence(raw_b.get("evidence"), b_entry)
 
-    for flow in dfd_doc.get("flows") or ():
-        if not isinstance(flow, Mapping) or not isinstance(flow.get("id"), str):
+    flow_to_boundaries: dict[str, set[str]] = defaultdict(set)
+    flow_endpoint_boundaries: dict[str, set[str]] = defaultdict(set)
+    flows_by_elem: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for flow in (
+        *(dfd_doc.get("flows") or ()),
+        *(dfd_doc.get("data_flows") or ()),
+        *(dfd_doc.get("interactions") or ()),
+        *(tm_doc.get("flows") or ()),
+        *(tm_doc.get("data_flows") or ()),
+        *(tm_doc.get("interactions") or ()),
+    ):
+        if not isinstance(flow, Mapping):
             continue
-        crossed = list(flow.get("crosses") or ())
-        src_el = str(flow.get("source") or "")
-        dst_el = str(flow.get("target") or "")
+        flow_id = flow.get("id") or flow.get("flow_id")
+        if not isinstance(flow_id, str) or not flow_id:
+            continue
+        crossed = _str_items(
+            flow.get("crosses")
+            or flow.get("boundary_ids")
+            or flow.get("boundaries")
+            or flow.get("boundary_id")
+        )
+        src_el = str(flow.get("source") or flow.get("source_id") or flow.get("from") or "")
+        dst_el = str(flow.get("target") or flow.get("target_id") or flow.get("to") or "")
+        if src_el and dst_el:
+            flows_by_elem[src_el].append((flow_id, dst_el))
+            if dst_el != src_el:
+                flows_by_elem[dst_el].append((flow_id, src_el))
+        attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
+        protocol = str(attrs.get("protocol") or flow.get("protocol") or flow.get("interaction") or "unspecified")[:64]
+        boundary_ctrl_ev = [
+            ctrl["evidence"]
+            for ctrl in (attrs.get("boundary_controls") or ())
+            if isinstance(ctrl, Mapping) and isinstance(ctrl.get("evidence"), Mapping)
+        ]
         for bid in crossed:
-            if not isinstance(bid, str) or not bid:
-                continue
             b_entry = _ensure_boundary(bid)
+            flow_to_boundaries[flow_id].add(bid)
+            if src_el:
+                flow_endpoint_boundaries[src_el].add(bid)
+            if dst_el:
+                flow_endpoint_boundaries[dst_el].add(bid)
             _retain(b_entry, "cross_boundary_flows", "flow_id", {
-                    "flow_id": flow["id"],
+                    "flow_id": flow_id,
                     "source": src_el,
                     "target": dst_el,
-                    "protocol": str((flow.get("attributes") or {}).get("protocol") or "unspecified")[:64],
+                    "protocol": protocol,
             })
             _collect_evidence(flow.get("evidence"), b_entry)
+            if boundary_ctrl_ev:
+                _collect_evidence(boundary_ctrl_ev, b_entry)
 
-    for ep in tm_doc.get("entry_points") or ():
-        if not isinstance(ep, Mapping) or not isinstance(ep.get("id"), str):
+    inferred_elem_boundaries: dict[str, set[str]] = defaultdict(set)
+    for eid, elem in elements_by_id.items():
+        if elem.get("kind") == "data_store" and not element_to_boundaries.get(eid):
+            for _fid, peer_id in flows_by_elem.get(eid, ()):
+                peer_bids = element_to_boundaries.get(peer_id) or flow_endpoint_boundaries.get(peer_id) or set()
+                inferred_elem_boundaries[eid].update(peer_bids)
+            for bid in sorted(inferred_elem_boundaries.get(eid, ())):
+                if bid in boundaries:
+                    _attach_element(eid, boundaries[bid], include_member=False)
+
+    def _resolve_elem_boundaries(eid: str) -> set[str]:
+        return (
+            set(element_to_boundaries.get(eid, ()))
+            | set(inferred_elem_boundaries.get(eid, ()))
+            | set(flow_endpoint_boundaries.get(eid, ()))
+        )
+
+    piece_to_boundaries: dict[str, set[str]] = defaultdict(set)
+    for piece in tm_doc.get("pieces") or ():
+        if not isinstance(piece, Mapping):
             continue
-        target_bids = element_to_boundaries.get(str(ep.get("process") or ""), set())
+        pid = piece.get("id")
+        pbids = set(_str_items(piece.get("boundary_ids") or piece.get("boundaries")))
+        if not pbids:
+            for eid in _str_items(piece.get("element_ids")):
+                pbids.update(_resolve_elem_boundaries(eid))
+        if isinstance(pid, str) and pid and pbids:
+            piece_to_boundaries[pid].update(pbids)
+        for bid in sorted(pbids):
+            b_entry = _ensure_boundary(bid)
+            _collect_evidence(piece.get("evidence"), b_entry)
+
+    asset_to_boundaries: dict[str, set[str]] = defaultdict(set)
+    for asset in (
+        *(tm_doc.get("assets") or ()),
+        *(dfd_doc.get("assets") or ()),
+    ):
+        if not isinstance(asset, Mapping):
+            continue
+        aid = asset.get("id") or asset.get("asset_id")
+        abids = set(_str_items(asset.get("boundary_ids") or asset.get("boundaries")))
+        holders = _str_items(asset.get("held_by") or asset.get("element_ids") or asset.get("holders"))
+        for holder_id in holders:
+            abids.update(_resolve_elem_boundaries(holder_id))
+        if isinstance(aid, str) and aid and abids:
+            asset_to_boundaries[aid].update(abids)
+        for bid in sorted(abids):
+            b_entry = _ensure_boundary(bid)
+            for holder_id in holders:
+                _attach_element(holder_id, b_entry, include_member=False)
+            _collect_evidence(asset.get("evidence"), b_entry)
+
+    for role in tm_doc.get("roles") or ():
+        if not isinstance(role, Mapping):
+            continue
+        for bid in _str_items(role.get("boundary_ids") or role.get("boundaries")):
+            _collect_evidence(role.get("evidence"), _ensure_boundary(bid))
+
+    for actor in tm_doc.get("actors") or ():
+        if not isinstance(actor, Mapping):
+            continue
+        ext_el = actor.get("external_entity") or actor.get("element_id")
+        if isinstance(ext_el, str) and ext_el:
+            for bid in sorted(_resolve_elem_boundaries(ext_el)):
+                if bid in boundaries:
+                    _collect_evidence(actor.get("evidence"), boundaries[bid])
+
+    for assumption in tm_doc.get("assumptions") or ():
+        if not isinstance(assumption, Mapping):
+            continue
+        asmp_bids: set[str] = set()
+        for subj in _str_items(assumption.get("subject_ids")):
+            if subj in boundaries:
+                asmp_bids.add(subj)
+            asmp_bids.update(_resolve_elem_boundaries(subj))
+            asmp_bids.update(flow_to_boundaries.get(subj, ()))
+            asmp_bids.update(asset_to_boundaries.get(subj, ()))
+        for bid in sorted(asmp_bids):
+            if bid in boundaries:
+                _collect_evidence(assumption.get("evidence"), boundaries[bid])
+
+    mitigations_by_threat: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for mit in (
+        *(tm_doc.get("mitigations") or ()),
+        *(dfd_doc.get("mitigations") or ()),
+    ):
+        if not isinstance(mit, Mapping):
+            continue
+        for tid in _str_items(mit.get("threat_ids") or mit.get("threat_id")):
+            mitigations_by_threat[tid].append(mit)
+        for bid in _str_items(mit.get("boundary_ids") or mit.get("boundaries") or mit.get("boundary_id")):
+            _collect_evidence(mit.get("evidence"), _ensure_boundary(bid))
+
+    for ep in (
+        *(tm_doc.get("entry_points") or ()),
+        *(tm_doc.get("entrypoints") or ()),
+        *(dfd_doc.get("entry_points") or ()),
+        *(dfd_doc.get("entrypoints") or ()),
+    ):
+        if not isinstance(ep, Mapping):
+            continue
+        ep_id = ep.get("id") or ep.get("entry_point_id")
+        if not isinstance(ep_id, str) or not ep_id:
+            continue
+        proc_id = ep.get("process") or ep.get("element_id") or ep.get("node_id") or ep.get("component_id")
+        explicit_bids = set(_str_items(ep.get("boundary_ids") or ep.get("boundaries") or ep.get("boundary_id")))
+        target_bids = explicit_bids or (
+            set(element_to_boundaries.get(str(proc_id), ()))
+            or _resolve_elem_boundaries(str(proc_id))
+            if isinstance(proc_id, str) and proc_id else set()
+        )
         if not target_bids:
-            derived.gap(f"unassigned_entry_point: {ep['id']} has no declared process trust boundary")
+            derived.gap(f"unassigned_entry_point: {ep_id} has no declared process trust boundary")
         for target_bid in sorted(target_bids):
-            b_entry = boundaries[target_bid]
+            b_entry = _ensure_boundary(target_bid)
             _retain(b_entry, "entry_points", "entry_point_id", {
-                "entry_point_id": ep["id"],
-                "name": str(ep.get("enclosing_symbol") or ep["id"])[:200],
-                "kind": str(ep.get("interaction") or "entry_point")[:64],
-                "element_id": ep.get("process"),
+                "entry_point_id": ep_id,
+                "name": str(ep.get("enclosing_symbol") or ep.get("name") or ep_id)[:200],
+                "kind": str(ep.get("interaction") or ep.get("kind") or "entry_point")[:64],
+                "element_id": proc_id if isinstance(proc_id, str) else None,
             })
             _collect_evidence(ep.get("evidence"), b_entry)
 
-    for threat in tm_doc.get("threats") or ():
-        if not isinstance(threat, Mapping) or not isinstance(threat.get("id"), str):
+    source_id_to_boundaries: dict[str, set[str]] = defaultdict(set)
+    for bid, b_entry in boundaries.items():
+        for sid in b_entry["source_identities"]:
+            source_id_to_boundaries[sid].add(bid)
+
+    for threat in (
+        *(tm_doc.get("threats") or ()),
+        *(tm_doc.get("stride_threats") or ()),
+        *(dfd_doc.get("threats") or ()),
+        *(dfd_doc.get("stride_threats") or ()),
+    ):
+        if not isinstance(threat, Mapping):
             continue
-        t_bids = list(threat.get("boundary_ids") or ())
+        tid = threat.get("id") or threat.get("threat_id")
+        if not isinstance(tid, str) or not tid:
+            continue
+        t_bids = list(_str_items(threat.get("boundary_ids") or threat.get("boundaries") or threat.get("boundary_id")))
         if not t_bids:
-            derived.gap(f"unassigned_threat: {threat['id']} has no declared or source-resolved trust boundary")
+            inferred_t_bids: set[str] = set()
+            for fid in _str_items(threat.get("flow_ids") or threat.get("flow_id")):
+                inferred_t_bids.update(flow_to_boundaries.get(fid, ()))
+            for eid in _str_items(threat.get("element_ids") or threat.get("target_id") or threat.get("element_id")):
+                inferred_t_bids.update(_resolve_elem_boundaries(eid))
+            for aid in _str_items(threat.get("asset_ids") or threat.get("asset_id")):
+                inferred_t_bids.update(asset_to_boundaries.get(aid, ()))
+            for pid in _str_items(threat.get("piece_ids") or threat.get("piece_id")):
+                inferred_t_bids.update(piece_to_boundaries.get(pid, ()))
+            if not inferred_t_bids and isinstance(threat.get("evidence"), (list, tuple)):
+                probe = {"source_paths": set(), "source_identities": set(), "evidence_refs": set(),
+                         "citations": {}, "projection_gaps": set(), "component_ids": set()}
+                _collect_evidence(threat.get("evidence"), probe)
+                for sid in probe["source_identities"]:
+                    inferred_t_bids.update(source_id_to_boundaries.get(sid, ()))
+            t_bids = sorted(inferred_t_bids)
+        if not t_bids:
+            derived.gap(f"unassigned_threat: {tid} has no declared or source-resolved trust boundary")
             continue
+        mit_obj = threat.get("mitigation")
+        ext_mits = mitigations_by_threat.get(tid, ())
+        mit_state = (
+            (mit_obj.get("state") if isinstance(mit_obj, Mapping) else mit_obj if isinstance(mit_obj, str) else None)
+            or (ext_mits[0].get("state") if ext_mits and isinstance(ext_mits[0].get("state"), str) else None)
+            or threat.get("mitigation_state")
+            or threat.get("state")
+            or "unassessed"
+        )
+        t_elem_ids = _str_items(threat.get("element_ids") or threat.get("target_id") or threat.get("element_id"))
+        ctrl_ev_refs = [
+            ref
+            for ca in (threat.get("control_assessments") or ())
+            if isinstance(ca, Mapping)
+            for ref in _str_items(ca.get("evidence_refs"))
+        ]
+        related_ctrl_ev = [
+            ev
+            for rc in (threat.get("related_controls") or ())
+            if isinstance(rc, Mapping)
+            for ev in (rc.get("evidence") or ())
+            if isinstance(ev, (Mapping, str))
+        ]
         for bid in t_bids:
             if not isinstance(bid, str) or not bid:
                 continue
             b_entry = _ensure_boundary(bid)
-            mit_obj = threat.get("mitigation")
-            mit_state = (mit_obj.get("state") if isinstance(mit_obj, Mapping) else None) or threat.get("state") or "unassessed"
             _retain(b_entry, "threats", "threat_id", {
-                    "threat_id": threat["id"],
-                    "category": str(threat.get("category") or threat.get("stride") or "unspecified")[:64],
-                    "title": f"{mit_state}: {threat.get('title') or threat['id']}"[:240],
-                    "severity": "unspecified",
+                    "threat_id": tid,
+                    "category": str(threat.get("category") or threat.get("stride") or threat.get("stride_category") or "unspecified")[:64],
+                    "title": f"{mit_state}: {threat.get('title') or tid}"[:240],
+                    "severity": str(threat.get("severity") or "unspecified")[:32],
             })
+            for eid in t_elem_ids:
+                _attach_element(eid, b_entry, include_member=False)
             _collect_evidence(threat.get("evidence"), b_entry)
             if isinstance(mit_obj, Mapping):
                 _collect_evidence(mit_obj.get("evidence"), b_entry)
+            for ext_mit in ext_mits:
+                _collect_evidence(ext_mit.get("evidence"), b_entry)
+            if ctrl_ev_refs:
+                _collect_evidence(ctrl_ev_refs, b_entry)
+            if related_ctrl_ev:
+                _collect_evidence(related_ctrl_ev, b_entry)
 
     for row in doc_rows:
         payload = row.get("payload") or {}
