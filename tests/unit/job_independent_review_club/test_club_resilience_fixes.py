@@ -496,3 +496,75 @@ def test_club_deadline_expired_timeout_does_not_spawn_dead_retry_attempt(
     failed_gaps = [g for g in res.producer_gaps if g["code"] == "producer_failed"]
     assert len(failed_gaps) == 1
     assert "CellBudgetExceeded: club_deadline_expired" in failed_gaps[0]["reason"]
+
+
+def test_select_and_frame_area_not_selected_refusal_rejected_and_deterministic_fallback_keeps_team_alive(
+    tmp_path: Path,
+) -> None:
+    """Reproduces live 2026-12-16-0002 cell-a69dc9fad: area_id='not_selected' is rejected by
+    _make_selection_expander, and if all selection attempts fail/refuse, deterministic first_area
+    fallback claims and reviews the area instead of killing the team.
+    """
+    run_root = tmp_path / "runs" / "2026-12-08-9999"
+    attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001"
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    core, scope = _build_minimal_club_fixture(run_root)
+
+    def refusal_on_select_infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        area_ents = req.task_input.get("area_entities") or []
+        first_label = area_ents[0]["label"] if area_ents else "A1"
+        if req.role == "club_team_lead" and req.task_input.get("task") == "select_and_frame_area":
+            payload = {
+                "schema": "appsec-review/club-lead-selection/1",
+                "area_id": "not_selected",
+                "selection_reason": "I can assist with interface documentation, not target selection.",
+                "outside_in_question": "What documented interface contracts apply?",
+                "inside_out_question": "How do the component functions process inputs?",
+                "shared_boundaries_noted": [],
+            }
+        elif req.role == "club_team_lead":
+            payload = {
+                "schema": "appsec-review/club-lead-reconciliation/1",
+                "outcome": "no_claim",
+                "reconciliation_summary": "Contract and implementation match.",
+                "propositions": [],
+                "cross_team_questions": [],
+                "followup_requests": [],
+            }
+        else:
+            direction = "outside_in" if req.role == "club_outside_in_reviewer" else "inside_out"
+            payload = {
+                "schema": "appsec-review/club-reviewer-observation/1",
+                "direction": direction,
+                "prediction": "Returns 0.",
+                "observation_summary": "Main returns 0.",
+                "citations": [first_label],
+                "strongest_counterevidence": "None.",
+                "counterevidence_citations": [],
+                "uncertainty_and_limits": ["Single file fixture"],
+                "missing_fact": None,
+                "missing_supplier": None,
+            }
+        raw = json.dumps({"schema": req.schema, "action": "final", "result": payload})
+        return ModelResult(proposal=json.loads(raw), input_tokens=40, output_tokens=25, cache_tokens=0, raw_response=raw)
+
+    base_settings = parse_independent_club_settings(
+        tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_independent_review_club"]["settings"]
+    )
+    settings = replace(base_settings, teams=1, max_concurrent_inflight_calls=2)
+    mgr = ClubManager(
+        run_root=run_root,
+        attempt_root=attempt_root,
+        repository_root=REPO_ROOT,
+        run_id="2026-12-08-9999",
+        attempt_id="attempt_0001",
+        unit_id="club.run_teams",
+        settings=settings,
+        scope=scope,
+        core=core,
+        infer=refusal_on_select_infer,
+    )
+    outcome = mgr.run()
+    acct = outcome.accounting.to_dict()
+    assert acct["areas_claimed"] == 1
+    assert acct["areas_closed"] == 1

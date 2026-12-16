@@ -2287,7 +2287,32 @@ def _classify_failure(
     return AssignmentLifecycle.WRAPPER_FAILED, FailureLayer.WRAPPER, reasons[:240]
 
 
-def _make_selection_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+def _deterministic_area_selection_payload(area: ComponentBoardItem) -> dict[str, Any]:
+    paths_preview = ", ".join(area.source_paths[:4]) or area.name
+    return {
+        "schema": LEAD_SELECTION_OUTPUT_SCHEMA,
+        "area_id": area.area_id,
+        "selection_reason": (
+            f"Deterministic board fallback selected available first-party area {area.area_id} ({paths_preview})."
+        )[:500],
+        "outside_in_question": (
+            f"What interface contracts, caller authentication/authorization rules, input/size/path constraints, "
+            f"and configuration invariants apply to {paths_preview}?"
+        )[:780],
+        "inside_out_question": (
+            f"How do the functions and handlers in {paths_preview} validate inputs, enforce bounds/guards, "
+            f"manage lifetime/concurrency, and invoke downstream operations?"
+        )[:780],
+        "shared_boundaries_noted": [str(b).strip()[:256] for b in area.shared_boundaries[:8] if str(b).strip()],
+    }
+
+
+def _make_selection_expander(
+    schemas: ClubSchemaSet,
+    allowed_area_ids: Sequence[str] = (),
+) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+    allowed_set = frozenset(str(a).strip() for a in allowed_area_ids if str(a).strip())
+
     def _expand(raw: Mapping[str, Any], _labels: LabelTable) -> Expansion:
         exp = Expansion()
         if not isinstance(raw, Mapping):
@@ -2303,9 +2328,15 @@ def _make_selection_expander(schemas: ClubSchemaSet) -> Callable[[Mapping[str, A
         if errs:
             exp.errors.extend(errs)
             return exp
+        chosen_id = str(raw["area_id"]).strip()
+        if allowed_set and chosen_id not in allowed_set:
+            exp.errors.append(
+                f"area_id {chosen_id!r} is not in available_areas ({', '.join(sorted(allowed_set)[:8])})"
+            )
+            return exp
         exp.result = {
             "schema": LEAD_SELECTION_OUTPUT_SCHEMA,
-            "area_id": str(raw["area_id"]).strip(),
+            "area_id": chosen_id,
             "selection_reason": str(raw["selection_reason"]).strip(),
             "outside_in_question": str(raw["outside_in_question"]).strip(),
             "inside_out_question": str(raw["inside_out_question"]).strip(),
@@ -4346,7 +4377,10 @@ class ClubManager:
                         "available_dissection_sources": list(self._scope.available_sources),
                     },
                     output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
-                    expander=_make_selection_expander(self._schemas),
+                    expander=_make_selection_expander(
+                        self._schemas,
+                        allowed_area_ids=[str(entry["area_id"]) for entry in available],
+                    ),
                     extra_entities=union_entities,
                     extra_source_paths=union_paths,
                     package_id=sel_pkg_id,
@@ -4359,20 +4393,29 @@ class ClubManager:
                 with self._lock:
                     self._selecting_areas.difference_update(reserved_ids)
 
-            if not sel_outcome.succeeded or sel_outcome.payload is None or sel_outcome.returned_before_cutoff:
+            if sel_outcome.returned_before_cutoff or self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
                 return None, None, sel_outcome
 
-            chosen_area_id = str(sel_outcome.payload["area_id"])
-            target_item = self._store.get_board_item(chosen_area_id)
-            if target_item is None:
-                self._add_gap(producer_gap(
-                    GapCode.PRODUCER_FAILED,
-                    f"team {team.team_id} lead selected unknown board area_id {chosen_area_id!r}",
-                    unit_id=self._unit_id,
-                    scope_id=chosen_area_id,
-                    retryable=False,
-                ))
-                return None, None, sel_outcome
+            effective_payload: Mapping[str, Any] | None = sel_outcome.payload if sel_outcome.succeeded else None
+            target_item: ComponentBoardItem | None = None
+            if effective_payload is not None:
+                chosen_area_id = str(effective_payload["area_id"])
+                target_item = self._store.get_board_item(chosen_area_id)
+                if target_item is None:
+                    self._add_gap(producer_gap(
+                        GapCode.PRODUCER_FAILED,
+                        f"team {team.team_id} lead selected unknown board area_id {chosen_area_id!r}; falling back to {first_area.area_id}",
+                        unit_id=self._unit_id,
+                        scope_id=chosen_area_id,
+                        retryable=False,
+                    ))
+                    effective_payload = None
+
+            if effective_payload is None or target_item is None:
+                fallback_item = self._store.get_board_item(first_area.area_id) or first_area
+                effective_payload = _deterministic_area_selection_payload(fallback_item)
+                chosen_area_id = fallback_item.area_id
+                target_item = fallback_item
 
             with self._lock:
                 if self._claimed_areas_count >= self._settings.max_areas_per_run:
@@ -4383,7 +4426,7 @@ class ClubManager:
                 claimed, _state = self._store.claim_primary_area(
                     team.lead,
                     chosen_area_id,
-                    str(sel_outcome.payload["selection_reason"]),
+                    str(effective_payload["selection_reason"]),
                 )
             finally:
                 if not claimed:
@@ -4393,16 +4436,16 @@ class ClubManager:
                 claimed_item = self._store.get_board_item(chosen_area_id) or target_item
                 with self._lock:
                     self._team_claimed_areas.setdefault(team.team_id, []).append(claimed_item)
-                for boundary in sel_outcome.payload.get("shared_boundaries_noted", ()):
+                for boundary in effective_payload.get("shared_boundaries_noted", ()):
                     b_str = str(boundary).strip()
                     if b_str and b_str != chosen_area_id:
                         self._store.record_cross_team_collaboration(
                             team.lead,
                             chosen_area_id,
                             b_str,
-                            str(sel_outcome.payload["selection_reason"]),
+                            str(effective_payload["selection_reason"]),
                         )
-                return claimed_item, sel_outcome.payload, sel_outcome
+                return claimed_item, effective_payload, (sel_outcome if sel_outcome.succeeded else None)
             # Collision occurred (area_claim_collisions incremented by store): retry remaining available areas!
         return None, None, None
 

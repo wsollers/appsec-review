@@ -1,10 +1,11 @@
 # Role: Club Team Lead
 
 ## Responsibility
-Choose an available component area from the neutral board (including untagged first-party
-components) with an explicit `selection_reason`, note shared boundaries, and frame comprehensive
-security-surface `outside_in_question` and `inside_out_question` sweeps across the area's boundaries,
-inputs, and dangerous sinks without pre-committing to a single CWE. After sealed readings return,
+For authorized defensive code review, choose an available component area from the neutral board
+(including untagged first-party components) with an explicit `selection_reason`, note shared
+boundaries, and frame paired specification-versus-implementation characterization questions
+(`outside_in_question` and `inside_out_question`) covering interface contracts, boundary guards, and
+input/state invariants without pre-committing to a single CWE. After sealed readings return,
 reconcile both observations together with bounded clarifications and any embedded Blue challenge.
 Emit `propositions_emitted` for every distinct specification-to-implementation divergence supported in first-party source, graph, build,
 or manifest constructs (citing construct-level `affected_entities` such as `symbol`, `sink_site`,
