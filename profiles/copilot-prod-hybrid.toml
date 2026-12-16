@@ -15,8 +15,8 @@ model = "gpt-6.3-astra"
 reasoning = "high"
 max_input_tokens = 256000
 max_output_tokens = 128000
-timeout_seconds = 900
-retries = 3
+timeout_seconds = 300
+retries = 1
 
 [jobs.job_post_build_security_assessment.settings.model]
 enabled = true
@@ -25,8 +25,8 @@ model = "gpt-6.3-astra"
 reasoning = "high"
 max_input_tokens = 256000
 max_output_tokens = 128000
-timeout_seconds = 900
-retries = 2
+timeout_seconds = 300
+retries = 1
 
 [jobs.job_dependency_intelligence.settings.model]
 provider = "copilot-sdk"
@@ -34,8 +34,8 @@ model = "gpt-6.3-astra"
 reasoning = "high"
 max_input_tokens = 256000
 max_output_tokens = 128000
-timeout_seconds = 900
-retries = 2
+timeout_seconds = 300
+retries = 1
 
 [jobs.job_owasp_control_assessment.settings]
 max_turns = 4
@@ -51,8 +51,8 @@ model = "gemini-4-carbon"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768
-timeout_seconds = 600
-retries = 2
+timeout_seconds = 420
+retries = 1
 
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 provider = "copilot-sdk"
@@ -61,7 +61,7 @@ reasoning = "high"
 max_input_tokens = 256000
 max_output_tokens = 128000
 timeout_seconds = 300
-retries = 2
+retries = 1
 
 [jobs.job_project_build.settings.model]
 provider = "copilot-sdk"
@@ -69,8 +69,8 @@ model = "gpt-6.3-astra"
 reasoning = "high"
 max_input_tokens = 256000
 max_output_tokens = 128000
-timeout_seconds = 900
-retries = 2
+timeout_seconds = 300
+retries = 1
 
 [jobs.job_inference_security_review.settings.lanes]
 exploration_enabled = true
@@ -92,7 +92,7 @@ max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 24
 max_turns = 4
-timeout_seconds = 600
+timeout_seconds = 420
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.triage]
@@ -147,7 +147,7 @@ max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 16
 max_turns = 4
-timeout_seconds = 600
+timeout_seconds = 420
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.roles.blue_team_refuter]
@@ -178,7 +178,7 @@ max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 4
 max_turns = 4
-timeout_seconds = 600
+timeout_seconds = 420
 
 [jobs.job_remediation_planning.settings.writer]
 provider = "copilot-sdk"
@@ -188,7 +188,7 @@ max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 2
 max_turns = 2
-timeout_seconds = 600
+timeout_seconds = 420
 
 [jobs.job_remediation_validation.settings.reviewer]
 provider = "copilot-sdk"
@@ -224,7 +224,7 @@ max_input_tokens = 160000
 max_output_tokens = 32768
 max_queries = 16
 max_turns = 4
-timeout_seconds = 600
+timeout_seconds = 420
 thinking_min_output_tokens = 4096
 
 [jobs.job_independent_review_club.settings.models.astra]

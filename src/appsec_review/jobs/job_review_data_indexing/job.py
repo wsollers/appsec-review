@@ -118,7 +118,6 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_security_tagging",
     "job_owasp_control_assessment",
     "job_threat_model_generation",
-    "job_threat_model_report",
 )
 
 CONSUMES = tuple(
@@ -135,7 +134,6 @@ SCHEDULE_AFTER = (
     "job_sanitizer_build",
     "job_test_coverage",
     "job_threat_model_generation",
-    "job_threat_model_report",
 )
 
 PRODUCT_SETS = ("build_provenance", "artifact_inventory", "dependency_advisories", "scanner_correlation",
@@ -619,8 +617,12 @@ def build_job(*, providers: Providers = registry_providers,
         from appsec_review.runtime.registry import builtin_jobs
         jobs_map = builtin_jobs()
         active_steps = _resolved_steps(run_root, expected_sha256=config_sha)
-        active = {name for name in active_steps
-                  if name not in jobs_map or jobs_map[name].dispatch is DispatchClass.REVIEW_GRAPH} - downstream_jobs()
+        active = (
+            {name for name in active_steps
+             if name not in jobs_map or jobs_map[name].dispatch is DispatchClass.REVIEW_GRAPH}
+            - downstream_jobs()
+            - input_matrix.ASYNC_NON_INDEXED_JOBS
+        )
         job_ids = tuple(job_id for job_id in job_ids if job_id in active)
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)

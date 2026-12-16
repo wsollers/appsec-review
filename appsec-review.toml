@@ -1151,7 +1151,7 @@ emit_element_stride_threats = true
 emit_piece_models = true
 emit_tm7 = true
 emit_otm = true
-emit_svg = true
+emit_svg = false
 emit_sarif = true
 require_deployment_inventory = false
 

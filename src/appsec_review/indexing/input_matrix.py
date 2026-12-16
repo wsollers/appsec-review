@@ -17,6 +17,11 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 
+# Standalone reporting jobs that depend only on pre-indexing producers and run asynchronously
+# alongside midstream indexing and review without blocking ``job_review_data_indexing``.
+ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({"job_threat_model_report"})
+
+
 def internal_producers() -> frozenset[str]:
     from appsec_review.runtime.contracts import DispatchClass
     from appsec_review.runtime.registry import builtin_registry
@@ -108,7 +113,6 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("threat_model_observations", ("job_threat_model_generation",), "current",
      ("scanner_correlation", "review_package", "hotspot_context", "threat_boundaries"),
      ("query_dfd_controls", "query_observations", "query_precomputed", "coverage")),
-    ("threat_model_reports", ("job_threat_model_report",), "artifact_only", (), ("coverage",)),
     ("owasp_controls", ("job_owasp_control_assessment",), "current", ("control_evidence", "review_package"),
      ("query_owasp_workbench", "query_precomputed")),
     ("security_tags", ("job_security_tagging",), "current", ("scanner_correlation", "hotspot_context", "threat_boundaries"),
@@ -147,6 +151,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("openvex_exports", ("job_openvex_export",), "protected", (), ("coverage",)),
     ("final_report_publications", ("job_final_report_publication",), "artifact_only", (), ("coverage",)),
     ("detailed_finding_reports", ("job_detailed_finding_report",), "artifact_only", (), ("coverage",)),
+    # Standalone visual STRIDE report: runs asynchronously off the midstream indexing/review critical path.
+    ("threat_model_reports", ("job_threat_model_report",), "artifact_only", (), ("coverage",)),
     # Proof-of-concept unit-test functions for the claims the judge agreed with: developer-facing files, hash-bound
     # by the handoff and shown by the final report; compile-checked, never linked or run.
     ("poc_generation", ("job_poc_generation",), "artifact_only", (), ("coverage",)),

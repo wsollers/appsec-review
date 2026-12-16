@@ -60,18 +60,18 @@ def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_in
     assert (
         order.index("job_owasp_control_assessment")
         < order.index(JOB_ID)
-        < order.index("job_threat_model_report")
         < order.index("job_review_data_indexing")
     )
+    assert order.index(JOB_ID) < order.index("job_threat_model_report")
     assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment", "job_cbmc_analysis"]
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
-    assert "job_threat_model_report" in jobs["job_review_data_indexing"]["dependencies"]
+    assert "job_threat_model_report" not in jobs["job_review_data_indexing"]["dependencies"]
     assert sorted({item["job"] for item in jobs[JOB_ID]["consumes"]}) == sorted(
         {producer for producer, _ in DECLARED_INPUTS}
     )
     indexing_consumed_jobs = {item["job"] for item in jobs["job_review_data_indexing"]["consumes"]}
     assert JOB_ID in indexing_consumed_jobs
-    assert "job_threat_model_report" in indexing_consumed_jobs
+    assert "job_threat_model_report" not in indexing_consumed_jobs
 
     configured = config.jobs[JOB_ID]
     assert configured.name == "threat_model_generation" and configured.workers == 2
@@ -101,7 +101,7 @@ def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_di
     enabled_jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
     assert JOB_ID in enabled_jobs
     assert enabled_jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
-    assert "job_threat_model_report" in enabled_jobs["job_review_data_indexing"]["dependencies"]
+    assert "job_threat_model_report" not in enabled_jobs["job_review_data_indexing"]["dependencies"]
     assert JOB_ID in {item["job"] for item in enabled_jobs["job_review_data_indexing"]["consumes"]}
 
     disabled_dir = tmp_path / "disabled"

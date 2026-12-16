@@ -112,12 +112,12 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     assert (
         order.index("job_owasp_control_assessment")
         < order.index(JOB_ID)
-        < order.index("job_threat_model_report")
         < order.index("job_review_data_indexing")
     )
+    assert order.index(JOB_ID) < order.index("job_threat_model_report")
     assert set(jobs[JOB_ID]["dependencies"]) >= {"job_owasp_control_assessment", "job_cbmc_analysis"}
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
-    assert "job_threat_model_report" in jobs["job_review_data_indexing"]["dependencies"]
+    assert "job_threat_model_report" not in jobs["job_review_data_indexing"]["dependencies"]
     assert {(c["job"], c["name"]) for c in jobs[JOB_ID]["consumes"]} == set(DECLARED_INPUTS)
 
     indexed_inputs = [
