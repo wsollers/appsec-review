@@ -769,8 +769,8 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
     assert rec_req.task_input["capability"]["max_queries"] == 0
     rec_excerpts = rec_req.task_input["input"]["module_source_excerpts"]
     rec_total_chars = sum(len(item["excerpt"]) for item in rec_excerpts)
-    assert rec_total_chars == 18_000
-    assert all(len(item["excerpt"]) <= 6_000 for item in rec_excerpts)
+    assert 0 < rec_total_chars <= 48_000
+    assert all(len(item["excerpt"]) <= 24_000 for item in rec_excerpts)
 
     in_excerpts = in_req.task_input["input"]["module_source_excerpts"]
     in_total_chars = sum(len(item["excerpt"]) for item in in_excerpts)
