@@ -793,13 +793,15 @@ def test_full_unit_executor_with_disabled_sources_bounds_and_shard_reuse(tmp_pat
     assert syntax_meta["skipped"]["out_of_delivery_scope"] == 1
     assert syntax_meta["skipped"]["not_source"] >= 1
 
-    # Re-running with identical attempt/inputs/settings hits existing SQLite shard path (`if not path.exists():`)
+    # Re-running with identical attempt/inputs/settings preserves identical shard digest and local build gaps (RP-04)
     ctx2 = _job_context(tmp_path, run_root, target, snapshot, handoffs,
                         settings_override=settings_override, attempt_id="attempt_0001")
     result2 = built.execute(ctx2)
     assert result2["outputs"]["publish.index_priority"]["index_identity"]["sha256"] == (
         result1["outputs"]["publish.index_priority"]["index_identity"]["sha256"]
     )
+    assert result2["outputs"]["publish.index_priority"]["gaps"] == index_out["gaps"]
+    assert result2["outputs"]["publish.index_priority"]["aggregated_gaps"] == index_out["aggregated_gaps"]
 
 
 def test_full_unit_executor_with_semantic_paths_semgrep_history_and_loader_guards(tmp_path: Path) -> None:

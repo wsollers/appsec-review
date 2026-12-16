@@ -1167,7 +1167,10 @@ def build_job() -> Job:
         signals_jsonl_path = unit.job.output_file(PRIORITIZATION_SIGNALS, "prioritization-signals.jsonl")
         signal_lines = [
             canonical_json({"kind": item["scope"], "item_id": item["item_id"], "path": item["path"],
-                            "rank": item["rank"], "score": item["score"], "base_score": item.get("base_score"),
+                            "rank": item["rank"], "score": item["score"], "raw_score": item["raw_score"],
+                            "base_score": item.get("base_score"),
+                            "score_identity": COMPOSITE_SCORE_IDENTITY,
+                            "score_normalization": signals_doc["score_normalization"],
                             "features": item.get("features"), "composite_modifiers": item.get("composite_modifiers")})
             for item in (*ranked_files, *ranked_functions)
         ]
@@ -1464,6 +1467,7 @@ def build_job() -> Job:
             if f"file:{item['path']}" not in entity_ids and item["path"] in context_ids:
                 builder.add_relation(RelationRecord(RelationKind.CONTAINS, context_ids[item["path"]],
                                                     entity_ids[item["item_id"]], True, 1.0))
+        gaps = list(dict.fromkeys(gaps))
         syntax_gaps = [gap for gap in syntax_output["gaps"]]
         builder.add_coverage("complexity", "partial" if syntax_gaps else "complete",
                              "; ".join(bounded_gap_messages(syntax_gaps, 20)) or None)
@@ -1524,6 +1528,7 @@ def build_job() -> Job:
         def summary(item: Mapping[str, Any]) -> dict[str, Any]:
             base = {key: item.get(key) for key in ("item_id", "scope", "path", "function_id", "name", "language",
                                                    "start_line", "rank", "score", "base_score", "raw_score",
+                                                   "score_identity", "score_normalization",
                                                    "feature_coverage",
                                                    "missing_features", "composite_modifiers")}
             if item.get("hunt_priority_reason"):

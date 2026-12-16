@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_EXCEPTION, wait
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 import time
 from typing import Any, Callable, Mapping
@@ -32,7 +32,7 @@ from appsec_review.jobs.completion_contracts import (
     REMEDIATION_PLANNING_SCHEMA, nonexecution_assurance,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
+from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, MissingBuild
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
@@ -69,6 +69,7 @@ CONSUMES = dedup_artifacts(
 )
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("propose",), "acceptance": ("publish_handoff",)}
 SCHEMA_ROOT = Path("docs") / "schemas" / "remediation"
+RANKING_SCHEMA_ROOT = Path("docs") / "schemas" / "remediation-planning"
 
 
 def write_json(unit: UnitContext, name: str, document: Any, *, root: Path | None = None) -> dict[str, str]:
@@ -114,6 +115,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         review = load_review(unit.job.run_root, repo(unit), configured.bounds)
         candidates = confirmed_findings(review)
         priority_ranking = build_priority_ranking_record(candidates, max_candidates=configured.bounds.max_candidates)
+        SchemaSet(repo(unit) / RANKING_SCHEMA_ROOT).validate("priority-ranking", priority_ranking)
         priority_ref = write_json(unit, "priority-ranking.json", priority_ranking)
         unit.job.events.write("REMEDIATION_PLANNING_INPUTS_VERIFIED", confirmed_count=len(candidates),
                               admitted_count=min(len(candidates), configured.bounds.max_candidates),
@@ -142,10 +144,15 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
 
         eligible_count = len(eligible_indices)
         core = None
+        owns_core = False
         text, guidance_sha = "", ""
         schemas: SchemaSet | None = None
         if eligible_count > 0:
+            if isinstance(builds, AcceptedBuilds):
+                with suppress(MissingBuild):
+                    _ = builds.accepted
             core = (core_factory or retrieval_core)(root, review)
+            owns_core = core_factory is None
             text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
                                           job_id=unit.job.config.job_id)
             schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
@@ -224,13 +231,14 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                             "provenance": {"settings_sha256": configured.settings_sha256(),
                                            "source_context": context_ref, "writer_receipt": receipt_ref,
                                            "guidance_bundle_sha256": guidance_sha},
-                            "gaps": list(reader.gaps)}
+                            "gaps": list(task["source_gaps"])}
                     reference = write_json(unit, f"{index}/plan.json", plan, root=proposals_dir)
                     verify_plan(root, reference, review_handoff=review["inputs"]["review_handoff"],
                                 finding=identity, schemas=schemas)
                     row.update(status=answer["status"], reason=answer["reason"], plan=reference)
             if row["status"] != "proposal_generated":
                 gap_ids.append(unavailable_gap or f"remediation_planning:{finding['claim_id']}:{row['status']}")
+            row["gap_ids"] = list(dict.fromkeys(gap_ids))
             cand_dir = proposals_dir / str(index)
             output_bytes = (sum(path.stat().st_size for path in cand_dir.rglob("*") if path.is_file())
                             if cand_dir.is_dir() else 0)
@@ -239,31 +247,35 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
 
         worker_count = max(1, min(eligible_count, configured_max_workers))
         eligible_outcomes: dict[int, tuple[dict[str, Any], dict[str, Any], int, int]] = {}
-        if eligible_count <= 1 or worker_count == 1:
-            for index in eligible_indices:
-                eligible_outcomes[index] = _propose_eligible(index, candidates[index], relations_by_index[index])
-        else:
-            with PublicationThreadPoolExecutor(
-                max_workers=worker_count,
-                thread_name_prefix="remediation-plan",
-            ) as pool:
-                futures = {
-                    index: pool.submit(_propose_eligible, index, candidates[index], relations_by_index[index])
-                    for index in eligible_indices
-                }
-                pending = set(futures.values())
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
-                    if any(fut.exception() is not None for fut in done):
-                        for fut in pending:
-                            fut.cancel()
-                        break
+        try:
+            if eligible_count <= 1 or worker_count == 1:
                 for index in eligible_indices:
-                    fut = futures[index]
-                    if not fut.cancelled() and fut.exception() is not None:
-                        fut.result()
-                for index in eligible_indices:
-                    eligible_outcomes[index] = futures[index].result()
+                    eligible_outcomes[index] = _propose_eligible(index, candidates[index], relations_by_index[index])
+            else:
+                with PublicationThreadPoolExecutor(
+                    max_workers=worker_count,
+                    thread_name_prefix="remediation-plan",
+                ) as pool:
+                    futures = {
+                        index: pool.submit(_propose_eligible, index, candidates[index], relations_by_index[index])
+                        for index in eligible_indices
+                    }
+                    pending = set(futures.values())
+                    while pending:
+                        done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                        if any(fut.exception() is not None for fut in done):
+                            for fut in pending:
+                                fut.cancel()
+                            break
+                    for index in eligible_indices:
+                        fut = futures[index]
+                        if not fut.cancelled() and fut.exception() is not None:
+                            fut.result()
+                    for index in eligible_indices:
+                        eligible_outcomes[index] = futures[index].result()
+        finally:
+            if owns_core and core is not None and callable(getattr(core, "close", None)):
+                core.close()
 
         rows = []
         for index, finding in enumerate(candidates):

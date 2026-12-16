@@ -299,3 +299,303 @@ def test_explicit_negative_reachability_and_absent_identity_are_preserved() -> N
     assert item["claim_id"] is None
     assert item["gaps"] == ["severity_missing_or_unrated", "finding_identity_missing", "claim_identity_missing"]
     _priority_schema_validator().validate(record)
+
+
+def _club_finding_projection(
+    finding_id: str,
+    claim_id: str,
+    *,
+    state: str = "confirmed",
+    severity: str | None = None,
+    chains: tuple[str, ...] = (),
+    scores: tuple[dict, ...] = (),
+    direct_evidence: list[str] | None = None,
+) -> dict:
+    """Build a promoted Independent Review Club finding projection matching ee892d06f / FINDING_PROJECTION_KEYS."""
+    from appsec_review.jobs.accepted_review import FINDING_PROJECTION_KEYS
+
+    adj_id = f"adj-{finding_id}"
+    sb_inputs = ShipBlockInputs(
+        claim_state=ClaimState(state),
+        technical_severity=severity,
+        severity_score_id="score-club" if severity is not None else None,
+        lead_families=(),
+        kev_listed=None,
+        verifier_model_distinct=True,
+        severity_missing_factors=() if severity is not None else ("unscored_independent_club_finding",),
+        severity_floor=severity,
+        severity_ceiling=severity,
+    )
+    sb_record = decide(sb_inputs).record(
+        sb_inputs,
+        adjudication_id=adj_id,
+        verification_review_id="review-" + "1" * 64,
+        displayed_context={"reference_cvss": [], "non_deciding_scores": []},
+    )
+    package = {
+        "finding_package_id": finding_id,
+        "claim_id": claim_id,
+        "adjudication_id": adj_id,
+        "lane": "hunt",
+        "state": state,
+        "label": "confirmed" if state == "confirmed" else "not_independently_confirmed",
+        "title": f"Club {finding_id}",
+        "ship_block": sb_record,
+        "independence": {"independent": True, "provider_distinct": True, "verifier_model_distinct": True},
+        "judge_verdict": None,
+        "verification_review_id": "review-" + "1" * 64,
+        "direct_evidence": list(direct_evidence if direct_evidence is not None else []),
+        "analyst_assessed_evidence": [],
+        "missing_predicates": [] if state == "confirmed" else ["security_impact"],
+        "gaps": [],
+        "poc": None,
+        "attack_chains": list(chains),
+    }
+    raw_proj = {
+        **project_finding({"path": f"promoted/findings/{finding_id}.json", "sha256": "c" * 64}, package, scores),
+        "cohort": "independent_review_club",
+        "origin_lanes": ["hunt"],
+    }
+    return {k: raw_proj[k] for k in FINDING_PROJECTION_KEYS}
+
+
+@pytest.mark.parametrize("max_candidates", [1, 2], ids=["cap-1", "cap-2"])
+def test_end_to_end_standard_and_promoted_club_projections_order_critical_to_unrated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    max_candidates: int,
+) -> None:
+    """RMP-01 end-to-end: real project_finding + promoted Club findings prove critical > high > chain > medium > low > unrated."""
+    from appsec_review.jobs.job_inference_security_review import independent_club_bridge
+    from appsec_review.jobs.job_inference_security_review.independent_club_bridge import PromotedClubFindings
+    from appsec_review.jobs.job_remediation_planning import inputs as rp_inputs
+    from appsec_review.review.models import IntegrityError
+    from tests.unit.job_remediation_planning.test_coverage_edges import _write
+
+    env = _seed_planning(tmp_path, monkeypatch, candidate_count=4)
+    # Assign adversarial IDs so alphabetical order is the exact REVERSE of risk order:
+    # 01: unrated Club, 02: low Lane-A, 03: medium Lane-A, 04: chain-elevated low Lane-A,
+    # 05: high Club (scored via plural scores), 06: critical Lane-A.
+    standard_specs = [
+        ("finding-02-low", "claim-02-low", "evrel-02", "low", ()),
+        ("finding-03-medium", "claim-03-medium", "evrel-03", "medium", ()),
+        ("finding-04-chain-low", "claim-04-chain", "evrel-04", "low", ("chain-priv-esc",)),
+        ("finding-06-critical", "claim-06-critical", "evrel-06", "critical", ()),
+    ]
+    standard_packages = []
+    relations_by_claim: dict[str, list[dict]] = {}
+    for fid, cid, rel_id, sev, chains in standard_specs:
+        relations_by_claim[cid] = [{"relation_id": rel_id, "entity_id": f"entity-{fid}"}]
+        seed = {
+            "finding_package_id": fid,
+            "claim_id": cid,
+            "adjudication_id": f"adj-{fid}",
+            "state": "confirmed",
+            "title": f"Standard {fid}",
+            "direct_evidence": [rel_id],
+            "sha256": f"{len(standard_packages) + 1}" * 64,
+        }
+        score_pkg = project_score({"sha256": "9" * 64}, {
+            "score_id": f"score-{fid}",
+            "provider": {
+                "id": "application_risk_matrix",
+                "interface": "appsec-review/scoring-provider/1",
+                "implementation": "application_risk_matrix/3",
+            },
+            "technical_severity": {"scale": "application_risk_matrix/3", "rating": sev, "value": None},
+            "exploitability_confidence": {"scale": "exploitability_evidence/1", "rating": "high", "value": 95},
+            "environmental_business_impact": None,
+            "remediation_priority": None,
+            "severity_assessment": {
+                "assessment": "complete",
+                "severity_floor": sev,
+                "severity_ceiling": sev,
+                "unresolved_factors": [],
+            },
+        })
+        standard_packages.append(_accepted_finding(fid, sev, seed=seed, chains=chains, scores=(score_pkg,)))
+
+    # Promoted Independent Review Club findings:
+    # 1) Unscored confirmed Club finding (ship_block.technical_severity=None, missing_factors=["unscored_independent_club_finding"]) -> unrated ("unknown")
+    # 2) Scored high confirmed Club finding (plural scores carries application_risk_matrix/3 rating="high") -> "high"
+    # 3) Supported Club finding -> partition["supported"], excluded from confirmed candidates!
+    high_club_score = project_score({"sha256": "8" * 64}, {
+        "score_id": "score-club-high",
+        "provider": {
+            "id": "application_risk_matrix",
+            "interface": "appsec-review/scoring-provider/1",
+            "implementation": "application_risk_matrix/3",
+        },
+        "technical_severity": {"scale": "application_risk_matrix/3", "rating": "high", "value": None},
+        "exploitability_confidence": {"scale": "exploitability_evidence/1", "rating": "high", "value": 80},
+        "environmental_business_impact": None,
+        "remediation_priority": None,
+        "severity_assessment": {
+            "assessment": "complete",
+            "severity_floor": "high",
+            "severity_ceiling": "high",
+            "unresolved_factors": [],
+        },
+    })
+    club_unrated = _club_finding_projection(
+        "finding-01-unrated-club",
+        "claim-01-unrated-club",
+        state="confirmed",
+        severity=None,
+        direct_evidence=["evrel-club-01"],
+    )
+    club_high = _club_finding_projection(
+        "finding-05-high-club",
+        "claim-05-high-club",
+        state="confirmed",
+        severity=None,
+        scores=(high_club_score,),
+        direct_evidence=["evrel-club-05"],
+    )
+    club_supported = _club_finding_projection(
+        "finding-00-supported-club",
+        "claim-00-supported-club",
+        state="supported",
+        severity=None,
+        direct_evidence=[],
+    )
+
+    club_unrated_ref = _write(env.root, "club-01.json", club_unrated)
+    club_high_ref = _write(env.root, "club-05.json", club_high)
+    club_sup_ref = _write(env.root, "club-00.json", club_supported)
+    club_manifest_ref = _write(env.root, "club-manifest.json", {"items": 3})
+
+    club_unrated = {**club_unrated, **club_unrated_ref}
+    club_high = {**club_high, **club_high_ref}
+    club_supported = {**club_supported, **club_sup_ref}
+
+    promoted_bundle = PromotedClubFindings(
+        poc_candidates=(),
+        findings={
+            club_supported["finding_package_id"]: club_supported,
+            club_unrated["finding_package_id"]: club_unrated,
+            club_high["finding_package_id"]: club_high,
+        },
+        package_records={},
+        relations_by_claim={
+            "claim-01-unrated-club": [{"relation_id": "evrel-club-01", "entity_id": "entity-club-01"}],
+            "claim-05-high-club": [{"relation_id": "evrel-club-05", "entity_id": "entity-club-05"}],
+        },
+        manifest_ref=club_manifest_ref,
+    )
+    monkeypatch.setattr(independent_club_bridge, "load_promoted_club_findings", lambda _root: promoted_bundle)
+
+    env.review_doc["packages"] = list(standard_packages)
+    env.review_doc["partition"] = {
+        "confirmed": [p["finding_package_id"] for p in standard_packages],
+        "supported": [],
+    }
+    env.review_doc["inputs"]["projection"] = _write(
+        env.root, "projection-rmp01.json", {"relations": relations_by_claim},
+    )
+
+    # Verify max_packages bound across accepted + promoted Club findings
+    with pytest.raises(IntegrityError, match="exceed max_packages"):
+        rp_inputs.load_review(
+            env.root,
+            support.ROOT,
+            support.RemediationPlanningSettings.from_mapping(
+                support.planning_settings(max_candidates=1, max_packages=6)
+            ).bounds,
+        )
+
+    writer = support.Writer()
+    job = build_job(
+        infer=writer,
+        builds_factory=lambda _: env.builds,
+        core_factory=lambda *_: env.core,
+        repository_root=support.ROOT,
+        max_workers=4,
+    )
+    ctx = _ctx(env.root, support.planning_settings(max_candidates=max_candidates), f"att-cap-{max_candidates}")
+    result = job.execute(ctx)
+    assert not result["failed_units"], result
+
+    loaded = read_bound_json(env.root, result["outputs"]["load.verify_inputs"]["artifact"])
+    assert loaded["review"]["partition"]["supported"] == ["finding-00-supported-club"]
+
+    expected_order = [
+        "finding-06-critical",
+        "finding-05-high-club",
+        "finding-04-chain-low",
+        "finding-03-medium",
+        "finding-02-low",
+        "finding-01-unrated-club",
+    ]
+    assert [c["finding_package_id"] for c in loaded["candidates"]] == expected_order
+
+    ranking = read_bound_json(env.root, loaded["priority_ranking"])
+    _priority_schema_validator().validate(ranking)
+    assert [item["severity"] for item in ranking["items"]] == [
+        "critical", "high", "low", "medium", "low", "unknown",
+    ]
+    assert [item["chain_elevated"] for item in ranking["items"]] == [
+        False, False, True, False, False, False,
+    ]
+    assert [item["selected"] for item in ranking["items"]] == [
+        idx < max_candidates for idx in range(len(expected_order))
+    ]
+
+    summary = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])
+    assert [row["finding"]["finding_package_id"] for row in summary["items"]] == expected_order
+    assert [row["status"] for row in summary["items"]] == [
+        "proposal_generated" if idx < max_candidates else "capped"
+        for idx in range(len(expected_order))
+    ]
+    assert len(writer.requests) == max_candidates
+
+
+def test_plural_scores_remediation_priority_and_state_ordering() -> None:
+    """Plural scores: remediation_priority breaks ties only on a single unambiguous [0, 100] scale."""
+    def _mk_score(score_id: str, sev: str, rp_scale: str | None, rp_val: float | None, impl: str = "application_risk_matrix/3") -> dict:
+        return project_score({"sha256": "7" * 64}, {
+            "score_id": score_id,
+            "provider": {"id": impl.split("/")[0], "interface": "appsec-review/scoring-provider/1", "implementation": impl},
+            "technical_severity": {"scale": impl, "rating": sev, "value": None},
+            "exploitability_confidence": {"scale": "exploitability_evidence/1", "rating": "high", "value": 90},
+            "environmental_business_impact": None,
+            "remediation_priority": None if rp_scale is None else {"scale": rp_scale, "rating": "high", "value": rp_val},
+            "severity_assessment": {"assessment": "complete", "severity_floor": sev, "severity_ceiling": sev, "unresolved_factors": []},
+        })
+
+    # Same-tier high findings with unambiguous single-scale remediation_priority break ties by descending value
+    f_lower_rp = _accepted_finding(
+        "finding-a", "high", scores=(_mk_score("s1", "high", "remediation_priority/1", 40.0),),
+    )
+    f_higher_rp = _accepted_finding(
+        "finding-z", "high", scores=(_mk_score("s2", "high", "remediation_priority/1", 85.0),),
+    )
+    ranked_rp = rank_findings_risk_first([f_lower_rp, f_higher_rp])
+    assert [f["finding_package_id"] for f in ranked_rp] == ["finding-z", "finding-a"]
+    rec_rp = build_priority_ranking_record(ranked_rp, max_candidates=1)
+    assert [it["score"] for it in rec_rp["items"]] == [85.0, 40.0]
+    _priority_schema_validator().validate(rec_rp)
+
+    # Conflicting remediation_priority scales are refused (remain neutral 0.0, never combined)
+    f_conflict = _accepted_finding(
+        "finding-z-conf",
+        "high",
+        scores=(
+            _mk_score("s3", "high", "scale-a/1", 90.0),
+            _mk_score("s4", "high", "scale-b/1", 50.0, impl="secondary/1"),
+        ),
+    )
+    rec_conf = build_priority_ranking_record([f_conflict], max_candidates=1)
+    assert rec_conf["items"][0]["score"] == 0.0
+    _priority_schema_validator().validate(rec_conf)
+
+    # Policy-withheld ship_block rating (missing impact_class) is never overridden by a secondary provider score
+    withheld = _accepted_finding("finding-a-withheld", None, scores=(_mk_score("s5", "critical", None, None, impl="cvss/3"),))
+    assert build_priority_ranking_record([withheld], max_candidates=1)["items"][0]["severity"] == "unknown"
+
+    # Non-confirmed state always ranks after confirmed findings even if passed directly
+    sup = {**_accepted_finding("finding-a-sup", "critical"), "state": "supported"}
+    conf_low = _accepted_finding("finding-z-conf-low", "low")
+    assert [f["finding_package_id"] for f in rank_findings_risk_first([sup, conf_low])] == [
+        "finding-z-conf-low", "finding-a-sup",
+    ]
