@@ -487,7 +487,7 @@ def test_verified_violation_obligation_indexes_control_gap_despite_unresolved_si
         infer=lambda request, **_: ModelResult(
             make_turn("not_satisfied" if request.role == "control_assessor" else "cannot_verify")))
     [dissent_row] = deterministic_join([applicability], dissent_assessed["results"])["results"]
-    assert dissent_row["verification_status"] == "dissent"
+    assert dissent_row["verification_status"] == "unresolved"
     dissent_proj = extract_verified_control_gaps(
         boundary.scope.run_id, "assessment", [dissent_row], resolver=boundary.resolver)
     assert dissent_proj["verified_gaps_indexed"] == 0

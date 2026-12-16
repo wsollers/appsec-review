@@ -64,7 +64,7 @@ def test_staged_roles_use_separate_work_products_and_direct_receipts(accepted, s
     result = assessment.run_batch(settings=staged, **args)
     assert calls == [(role, stage) for role in ("control_assessor", "independent_reviewer")
                      for stage in ("consider", "elaborate", "assess", "conclude")]
-    assert result["results"][0]["status"] == "cannot_verify" and result["results"][0]["verification_status"] == "dissent"
+    assert result["results"][0]["status"] == "cannot_verify" and result["results"][0]["verification_status"] == "unresolved"
     for role in ("worker", "independent_review"):
         part, = result[role]["parts"]
         receipt = json.loads((tmp_path / part["stage_receipt"]).read_bytes())
