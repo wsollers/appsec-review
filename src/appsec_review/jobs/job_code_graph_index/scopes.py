@@ -60,8 +60,10 @@ STAGE_SCHEMA = "appsec-review/code-graph-stage/1"
 CHECKPOINT_SCHEMA = "appsec-review/code-graph-checkpoint/1"
 SCOPE_IDENTITY_SCHEMA = "appsec-review/code-graph-scope/1"
 SUCCEEDED = "SUCCEEDED"
+from .syntactic_models import SYNTACTIC_MODELS_RULE
+
 RULES = {"normalize": NORMALIZE_RULE, "cross_check": CROSS_CHECK_RULE, "correlation": CORRELATION_RULE,
-         "admissibility": ADMISSIBILITY_RULE}
+         "admissibility": ADMISSIBILITY_RULE, "syntactic_models": SYNTACTIC_MODELS_RULE}
 SECONDARY_PRODUCERS = (Producer.CLANGD, Producer.LLVM_IR, Producer.CLANG_AST, Producer.TREE_SITTER, Producer.SVF)
 # Producers read through ``crosscheck.read_secondary``; SVF rows are read by ``svf_crosscheck.read_svf``.
 CALL_EDGE_PRODUCERS = (Producer.CLANGD, Producer.LLVM_IR, Producer.CLANG_AST, Producer.TREE_SITTER)
