@@ -44,7 +44,7 @@ def test_post_build_job_is_ordered_between_cpp_build_and_evidence_assembly() -> 
         graph, "post_build_security_assessment__begin")
     assert "target_analysis_plan__finalize" in _upstream(
         graph, "evidence_collection__begin")
-    assert "post_build_security_assessment__finalize" in _upstream(
+    assert "post_build_security_assessment__finalize" not in _upstream(
         graph, "codeql_analysis__begin")
     assert {
         "post_build_security_assessment__finalize", "evidence_collection__finalize",
