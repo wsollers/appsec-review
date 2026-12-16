@@ -1,13 +1,17 @@
 """Application-mediated OWASP worker and blinded independent assessment at the inference seam."""
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Mapping, Sequence
+from concurrent.futures import FIRST_EXCEPTION, wait
+import copy
 from dataclasses import asdict, fields
 import hashlib
 import json
 from pathlib import Path
 import subprocess
+import threading
 import time
-from collections.abc import Mapping, Sequence
 from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
@@ -25,7 +29,7 @@ from appsec_review.inference.usage import total_reported
 from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.storage import canonical_json, file_sha256
-from appsec_review.storage.shared import consume_named, publish_named, safe_path
+from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
 from .batching import REQUEST_RULE, Part, estimate_tokens, plan_parts
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
@@ -46,6 +50,8 @@ DEFAULT_MAX_TEXT_CHARS = 8000
 DEFAULT_MAX_LIST_ITEMS = 40
 DEFAULT_MAX_CITATIONS = 24
 DEFAULT_MAX_HYPOTHESES = 8
+GEMINI_MAX_OBLIGATIONS_PER_PART = 4
+MAX_PART_WORKERS = 4
 
 
 def _min_requests_per_turn(settings: OwaspSettings | None = None) -> int:
@@ -528,6 +534,33 @@ def _merge_status(parts: Sequence[Mapping[str, Any]]) -> str:
     return next(status for status in statuses if status not in {"succeeded", "reused"})
 
 
+def _effective_max_obligations_per_part(profile: Mapping[str, Any], settings: OwaspSettings) -> int:
+    configured = int(settings.max_obligations_per_part)
+    model_name = str(profile.get("model") or "").strip().lower()
+    if model_name.startswith("gemini"):
+        return min(configured, GEMINI_MAX_OBLIGATIONS_PER_PART)
+    return configured
+
+
+def _clone_part_resolver(resolver: EvidenceResolver) -> EvidenceResolver:
+    if not hasattr(resolver, "__dict__") or not hasattr(resolver, "metrics"):
+        return resolver
+    cloned = copy.copy(resolver)
+    cloned.metrics = {key: 0 for key in resolver.metrics}
+    if hasattr(resolver, "_subject_cache"):
+        cloned._subject_cache = dict(resolver._subject_cache)
+    if hasattr(resolver, "_entity_cache"):
+        cloned._entity_cache = dict(resolver._entity_cache)
+    return cloned
+
+
+def _close_part_resolver_thread_pool(resolver: Any) -> None:
+    core = getattr(resolver, "core", None)
+    close_thread = getattr(core, "_close_current_thread_pool", None)
+    if callable(close_thread):
+        close_thread()
+
+
 def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
                 packages: Sequence[Mapping[str, Any]], role: str, profile: Mapping[str, Any],
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
@@ -565,7 +598,100 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         return max(vals)
 
     rescue_profile = _resolve_rescue_profile(profile, fallback_profile, role=role)
-    parts = plan_parts(packages, estimate=estimate, budget=budget, max_supported_obligations=settings.max_obligations_per_part)
+    effective_max_obligations = _effective_max_obligations_per_part(profile, settings)
+    parts = plan_parts(
+        packages,
+        estimate=estimate,
+        budget=budget,
+        max_supported_obligations=effective_max_obligations,
+    )
+    outcomes_by_index: dict[int, dict[str, Any]] = {}
+    part_metrics_by_index: dict[int, Mapping[str, int]] = {}
+    dispatchable_indices = [idx for idx, part in enumerate(parts) if part.dispatch]
+
+    if len(parts) <= 1 or len(dispatchable_indices) <= 1:
+        for idx in dispatchable_indices:
+            outcomes_by_index[idx] = _investigate_part(
+                parts[idx],
+                number=idx,
+                parts=len(parts),
+                run_root=run_root,
+                batch=batch,
+                role=role,
+                profile=profile,
+                settings=settings,
+                resolver=resolver,
+                infer=infer,
+                guidance=guidance,
+                text=text,
+                log=log,
+                correlation=correlation,
+                rescue_profile=rescue_profile,
+            )
+    else:
+        part_worker_count = min(len(parts), len(dispatchable_indices), MAX_PART_WORKERS)
+        part_queue: deque[int] = deque(dispatchable_indices)
+        part_queue_lock = threading.Lock()
+
+        def _part_worker_loop() -> tuple[dict[int, dict[str, Any]], dict[int, Mapping[str, int]]]:
+            local_outcomes: dict[int, dict[str, Any]] = {}
+            local_metrics: dict[int, Mapping[str, int]] = {}
+            while True:
+                with part_queue_lock:
+                    if not part_queue:
+                        return local_outcomes, local_metrics
+                    idx = part_queue.popleft()
+                part_resolver = _clone_part_resolver(resolver)
+                try:
+                    local_outcomes[idx] = _investigate_part(
+                        parts[idx],
+                        number=idx,
+                        parts=len(parts),
+                        run_root=run_root,
+                        batch=batch,
+                        role=role,
+                        profile=profile,
+                        settings=settings,
+                        resolver=part_resolver,
+                        infer=infer,
+                        guidance=guidance,
+                        text=text,
+                        log=log,
+                        correlation=correlation,
+                        rescue_profile=rescue_profile,
+                    )
+                    if part_resolver is not resolver and hasattr(part_resolver, "metrics"):
+                        local_metrics[idx] = dict(part_resolver.metrics)
+                finally:
+                    if part_resolver is not resolver:
+                        _close_part_resolver_thread_pool(part_resolver)
+
+        with PublicationThreadPoolExecutor(
+            max_workers=part_worker_count,
+            thread_name_prefix="owasp-part",
+        ) as pool:
+            futures = [pool.submit(_part_worker_loop) for _ in range(part_worker_count)]
+            pending = set(futures)
+            first_exc: BaseException | None = None
+            while pending:
+                done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                for fut in done:
+                    exc = fut.exception()
+                    if exc is not None and first_exc is None:
+                        first_exc = exc
+                if first_exc is not None:
+                    with part_queue_lock:
+                        part_queue.clear()
+                    for fut in pending:
+                        fut.cancel()
+                    break
+            if first_exc is not None:
+                raise first_exc
+            for fut in futures:
+                sub_outcomes, sub_metrics = fut.result()
+                outcomes_by_index.update(sub_outcomes)
+                part_metrics_by_index.update(sub_metrics)
+
     outcomes: list[dict[str, Any]] = []
     outcomes_by_row: dict[str, list[dict[str, Any]]] = {}
     row_gaps: dict[str, list[str]] = {}
@@ -582,31 +708,10 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 "max_input_tokens": budget, "part": number,
                 "row_ids": list(part.row_ids)})
         else:
-            outcome = _investigate_part(part, number=number, parts=len(parts), run_root=run_root, batch=batch,
-                                        role=role, profile=profile, settings=settings, resolver=resolver,
-                                        infer=infer, guidance=guidance, text=text, log=log,
-                                        correlation=correlation, rescue_profile=rescue_profile)
-            if (
-                outcome["proposal"] is None
-                and rescue_profile is not None
-                and (
-                    outcome["status"] != "execution_deadline"
-                    or any(item.get("dispatched") for item in outcome["attempts"])
-                )
-            ):
-                rescue_outcome = _investigate_part(
-                    part, number=number, parts=len(parts), run_root=run_root, batch=batch,
-                    role=role, profile=rescue_profile, settings=settings, resolver=resolver,
-                    infer=infer, guidance=guidance, text=text, log=log,
-                    correlation=correlation, primary_profile=profile,
-                    prior_attempts=outcome["attempts"], is_rescue=True,
-                )
-                outcome = {
-                    **rescue_outcome,
-                    "attempts": [*outcome["attempts"], *rescue_outcome["attempts"]],
-                    "retrieval_requests": outcome["retrieval_requests"] + rescue_outcome["retrieval_requests"],
-                    "rescued": rescue_outcome["proposal"] is not None,
-                }
+            outcome = outcomes_by_index[number]
+            if number in part_metrics_by_index and hasattr(resolver, "metrics"):
+                for m_key, m_val in part_metrics_by_index[number].items():
+                    resolver.metrics[m_key] = resolver.metrics.get(m_key, 0) + m_val
         outcomes.append(outcome)
         for row_id in part.row_ids:
             outcomes_by_row.setdefault(row_id, []).append(outcome)
@@ -983,8 +1088,48 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             staged.gather(request.task_input, _clean(requests), safe_responses)
             transcript.extend((staged.products[-1], {"evidence": safe_responses}))
         terminal = "turn_limit"
-    return {"status": terminal, "proposal": None, "attempts": attempts, "retrieval_requests": queries,
-            **({"stage_products": staged.products} if staged else {})}
+    outcome: dict[str, Any] = {
+        "status": terminal,
+        "proposal": None,
+        "attempts": attempts,
+        "retrieval_requests": queries,
+        **({"stage_products": staged.products} if staged else {}),
+    }
+    if (
+        not is_rescue
+        and rescue_profile is not None
+        and (
+            terminal != "execution_deadline"
+            or any(item.get("dispatched") for item in attempts)
+        )
+    ):
+        rescue_outcome = _investigate_part(
+            part,
+            number=number,
+            parts=parts,
+            run_root=run_root,
+            batch=batch,
+            role=role,
+            profile=rescue_profile,
+            settings=settings,
+            resolver=resolver,
+            infer=infer,
+            guidance=guidance,
+            text=text,
+            log=log,
+            correlation=correlation,
+            rescue_profile=None,
+            primary_profile=profile,
+            prior_attempts=attempts,
+            is_rescue=True,
+        )
+        return {
+            **rescue_outcome,
+            "attempts": [*attempts, *rescue_outcome["attempts"]],
+            "retrieval_requests": queries + rescue_outcome["retrieval_requests"],
+            "rescued": rescue_outcome["proposal"] is not None,
+        }
+    return outcome
 
 
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
@@ -1162,9 +1307,15 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             status = first["outcome"]
             review_status = second["outcome"]
             reviewed = first["obligation"]["obligation_id"] in reviewed_ids and bool(first["obligation"].get("supported"))
-            disposition = ("independently_assessed" if reviewed and status == review_status
-                           and status != "cannot_verify" else "dissent" if reviewed and status != review_status
-                           else "unresolved" if reviewed else "pending")
+            disposition = (
+                "independently_assessed"
+                if reviewed and status == review_status and status != "cannot_verify"
+                else "dissent"
+                if reviewed and {status, review_status} == {"satisfied", "not_satisfied"}
+                else "unresolved"
+                if reviewed
+                else "pending"
+            )
             if disposition == "dissent":
                 disagreements.append({"obligation_id": first["obligation"]["obligation_id"],
                                       "worker": status, "reviewer": review_status,
