@@ -55,6 +55,7 @@ DEFAULT_PROFILE = "dev"
 PROFILES = RUNTIME_PROFILES
 PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid"}
 COPILOT_DEV_PROFILES = {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
+FAST_TRIAGE_PROFILES = {"fast-triage", "copilot-fast-triage"}
 PROFILE_TAG = "appsec/profile"
 OVERLAY_TAG = "appsec/overlay"
 COMPILER_TARGET_TAG = "appsec/compiler_target"
@@ -63,6 +64,8 @@ DEPLOY_VARIABLES = (TARGET_VARIABLE, OVERLAY_VARIABLE, RECORDING_VARIABLE, PROFI
 PROFILE_NOTICE = ("profile {profile} uses the more capable models ({models}) and larger token limits; "
                   "see docs/operations/model-profiles.md")
 PROFILE_NOTICE_MODELS = {
+    "fast-triage": "Claude Fable 5.2 discovery + Sonnet 5.5 blue + Opus 5.5 verifier",
+    "copilot-fast-triage": "Gemini 4 Carbon discovery + GPT 6.3 Astra planning/triage/blue/verifier",
     "copilot-carbon-prod": "Gemini 4 Carbon high across all roles",
     "copilot-prod-astra-6.2": "GPT 6.2 Astra high across all roles",
     "copilot-prod-opus-5.5": "Claude Opus 5.5 high across all roles",
@@ -74,6 +77,10 @@ PROFILE_NOTICE_MODELS = {
 
 
 def profile_notice(profile: str) -> str:
+    if profile in FAST_TRIAGE_PROFILES:
+        binding = f" ({PROFILE_NOTICE_MODELS[profile]})" if profile in PROFILE_NOTICE_MODELS else ""
+        return (f"profile {profile}{binding} uses bounded 45m/50M-token fast-triage budgets "
+                "(club disabled, conflict-only judge); see docs/operations/model-profiles.md")
     if profile in COPILOT_DEV_PROFILES:
         binding = (f" ({PROFILE_NOTICE_MODELS[profile]}; uniform-model comparison)"
                    if profile in PROFILE_NOTICE_MODELS else "")
@@ -573,7 +580,7 @@ def bring_up(args: argparse.Namespace, project: str, containers: list[Container]
         guard_active_runs(url, containers, args.force, action)
     profile = settings.get(PROFILE_VARIABLE) or deployment_profile(DEPLOYMENT / ".env")
     say(f"profile: {profile}")
-    if profile in PROD_PROFILES or profile in COPILOT_DEV_PROFILES:
+    if profile in PROD_PROFILES or profile in COPILOT_DEV_PROFILES or profile in FAST_TRIAGE_PROFILES:
         say(profile_notice(profile))
     for key, value in settings.items():
         say(f"setting {key}={value or '(empty)'}{'' if key in requested else '  (carried over from the running stack)'}")
@@ -1052,7 +1059,7 @@ def _review_start(args: argparse.Namespace) -> int:
         command = reexecute_run.container_command(code.id, {
             **request, "action": "launch", "plan": reexecution, "dagster_run_id": dagster_run_id, "tags": tags})
     say(f"profile:   {profile} ({profile_source})")
-    if profile in PROD_PROFILES or profile in COPILOT_DEV_PROFILES:
+    if profile in PROD_PROFILES or profile in COPILOT_DEV_PROFILES or profile in FAST_TRIAGE_PROFILES:
         say(profile_notice(profile))
     say(f"target:    {code.settings.get(TARGET_VARIABLE) or '(default)'}")
     say(f"overlay:   {overlay or '(none)'} ({overlay_source})")
