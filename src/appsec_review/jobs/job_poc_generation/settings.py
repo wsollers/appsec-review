@@ -18,6 +18,8 @@ from .poc_execution_gate import enforce_poc_non_execution
 
 _TOP = frozenset({"enabled", "workers", "max_candidates", "accepted_judge_verdicts", "models", "roles", "retry",
                   "bounds", "policy", "build", "brief"})
+_OPTIONAL_TOP = frozenset({"execute_in_sandbox", "sandbox_timeout_seconds"})
+_ALL_TOP = _TOP | _OPTIONAL_TOP
 _MODEL = frozenset({"provider", "model", "reasoning", "max_input_tokens", "max_output_tokens", "max_queries",
                     "max_turns", "timeout_seconds"})
 _ROLE = frozenset({"model_profile"})
@@ -180,12 +182,22 @@ class PocGenerationSettings:
     policy: Policy
     build: Build
     brief: Brief
+    execute_in_sandbox: bool = False
+    sandbox_timeout_seconds: int = 30
+
+    def __post_init__(self) -> None:
+        _bool(self.execute_in_sandbox, "execute_in_sandbox")
+        _int(self.sandbox_timeout_seconds, "sandbox_timeout_seconds", low=1, high=600)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "PocGenerationSettings":
         if isinstance(value, Mapping):
             enforce_poc_non_execution(settings_mapping=value)
-        top = _exact(value, _TOP, "")
+        if not isinstance(value, Mapping) or not (_TOP <= set(value) <= _ALL_TOP):
+            unknown = sorted(set(value) - _ALL_TOP) if isinstance(value, Mapping) else []
+            missing = sorted(_TOP - set(value)) if isinstance(value, Mapping) else sorted(_TOP)
+            raise _fail(f" must define exactly its documented keys (unknown: {unknown}, missing: {missing})")
+        top = value
         models: dict[str, ModelProfile] = {}
         if not isinstance(top["models"], Mapping) or not top["models"]:
             raise _fail("models must define at least one named profile")
@@ -233,6 +245,10 @@ class PocGenerationSettings:
         for key, (default, low, high) in _OPTIONAL_BOUNDS.items():
             parsed_bounds[key] = (_int(bounds[key], f"bounds.{key}", low=low, high=high)
                                   if key in bounds else default)
+        execute_in_sandbox = (_bool(top["execute_in_sandbox"], "execute_in_sandbox")
+                              if "execute_in_sandbox" in top else False)
+        sandbox_timeout_seconds = (_int(top["sandbox_timeout_seconds"], "sandbox_timeout_seconds", low=1, high=600)
+                                   if "sandbox_timeout_seconds" in top else 30)
         return cls(
             _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=64),
             _int(top["max_candidates"], "max_candidates", high=100_000), verdicts, models, str(role["model_profile"]),
@@ -261,7 +277,9 @@ class PocGenerationSettings:
                   _scratch(build["scratch_directory"])),
             Brief(*(_int(brief[key], f"brief.{key}", high=2**24) for key in (
                 "view_bytes", "view_source_lines", "view_type_declarations", "declaration_lines",
-                "max_brief_bytes", "max_source_files"))))
+                "max_brief_bytes", "max_source_files"))),
+            execute_in_sandbox=execute_in_sandbox,
+            sandbox_timeout_seconds=sandbox_timeout_seconds)
 
     @property
     def writer(self) -> ModelProfile:
@@ -279,12 +297,19 @@ class PocGenerationSettings:
                            "project_calls": self.policy.project_calls}}
 
     def build_identity(self) -> dict[str, Any]:
-        """The settings that change what the compile check does."""
-        return {"debug_flags": list(self.build.debug_flags), "sanitizer_flags": list(self.build.sanitizer_flags),
-                "ast_compilers": dict(sorted(self.build.ast_compilers.items())),
-                "compile_check": self.build.compile_check,
-                "runtime_libraries": sorted(self.build.runtime_libraries),
-                "runtime_symbol_prefixes": sorted(self.build.runtime_symbol_prefixes)}
+        """The settings that change what the compile check (and opt-in sandbox execution) does."""
+        identity: dict[str, Any] = {
+            "debug_flags": list(self.build.debug_flags),
+            "sanitizer_flags": list(self.build.sanitizer_flags),
+            "ast_compilers": dict(sorted(self.build.ast_compilers.items())),
+            "compile_check": self.build.compile_check,
+            "runtime_libraries": sorted(self.build.runtime_libraries),
+            "runtime_symbol_prefixes": sorted(self.build.runtime_symbol_prefixes),
+        }
+        if self.execute_in_sandbox:
+            identity["execute_in_sandbox"] = True
+            identity["sandbox_timeout_seconds"] = self.sandbox_timeout_seconds
+        return identity
 
     def settings_sha256(self) -> str:
         return hashlib.sha256(json.dumps(
