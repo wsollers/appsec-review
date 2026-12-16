@@ -157,7 +157,7 @@ def test_copilot_prod_hybrid_routes_hunt_planner_to_astra_and_preserves_distinct
     assert planner.max_turns <= 2
     assert planner.max_queries == 0
 
-    # Discovery/synthesis roles stay on gemini-4-carbon; verification/blue/triage/planner stay on gpt-6.3-astra.
+    # Discovery/synthesis roles use gemini-4-neon; verification/blue/triage/planner stay on gpt-6.3-astra.
     hunter = settings.profile_for(Role.HYPOTHESIS_HUNTER)
     red_lead = settings.profile_for(Role.RED_TEAM_ANALYST)
     judge = settings.profile_for(Role.ADJUDICATION_JUDGE)
@@ -165,9 +165,9 @@ def test_copilot_prod_hybrid_routes_hunt_planner_to_astra_and_preserves_distinct
     verifier = settings.profile_for(Role.INDEPENDENT_VERIFIER)
 
     assert (hunter.model, red_lead.model, judge.model) == (
-        "gemini-4-carbon",
-        "gemini-4-carbon",
-        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-neon",
+        "gemini-4-neon",
     )
     assert (planner.model, triage.model, blue.model, verifier.model) == (
         "gpt-6.3-astra",

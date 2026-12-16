@@ -237,7 +237,7 @@ def test_hybrid_profile_sets_raised_club_inflight_cap_and_per_model_isolation() 
     assert settings.teams == 6
     assert settings.max_concurrent_inflight_calls == 14
     assert settings.max_concurrent_inflight_calls >= 12
-    assert settings.models["default"].model == "gemini-4-carbon"
+    assert settings.models["default"].model == "gemini-4-neon"
     assert settings.models["astra"].model == "gpt-6.3-astra"
 
     # Capacity changes do not perturb semantic settings sha256.
@@ -249,24 +249,24 @@ def test_hybrid_profile_sets_raised_club_inflight_cap_and_per_model_isolation() 
         models=settings.models,
     )
     assert caps == {
-        "gemini-4-carbon": 8,
+        "gemini-4-neon": 8,
         "gpt-6.3-astra": 6,
     }
-    assert caps["gemini-4-carbon"] < settings.max_concurrent_inflight_calls
-    assert settings.max_concurrent_inflight_calls - caps["gemini-4-carbon"] >= 6
+    assert caps["gemini-4-neon"] < settings.max_concurrent_inflight_calls
+    assert settings.max_concurrent_inflight_calls - caps["gemini-4-neon"] >= 6
 
     overridden = derive_club_model_inflight_caps(
         max_concurrent_inflight_calls=14,
         models=settings.models,
         explicit_caps={"default": 7, "astra": 7},
     )
-    assert overridden == {"gemini-4-carbon": 7, "gpt-6.3-astra": 7}
+    assert overridden == {"gemini-4-neon": 7, "gpt-6.3-astra": 7}
 
     with pytest.raises(ValueError, match="between 1 and 14"):
         derive_club_model_inflight_caps(
             max_concurrent_inflight_calls=14,
             models=settings.models,
-            explicit_caps={"gemini-4-carbon": 15},
+            explicit_caps={"gemini-4-neon": 15},
         )
 
 
@@ -312,7 +312,7 @@ def test_per_model_semaphores_prevent_astra_starvation_while_capping_ninth_carbo
         retry_backoff_seconds=(),
     )
     try:
-        assert dict(mgr.model_inflight_caps) == {"gemini-4-carbon": 8, "gpt-6.3-astra": 6}
+        assert dict(mgr.model_inflight_caps) == {"gemini-4-neon": 8, "gpt-6.3-astra": 6}
 
         state_lock = threading.Lock()
         carbon_entered = 0
@@ -326,7 +326,7 @@ def test_per_model_semaphores_prevent_astra_starvation_while_capping_ninth_carbo
                 mgr._budget.enter_inflight(model_name)
                 try:
                     with state_lock:
-                        if model_name == "gemini-4-carbon":
+                        if model_name == "gemini-4-neon":
                             carbon_entered += 1
                             if carbon_entered == 8:
                                 eight_carbon_inflight.set()
@@ -338,11 +338,11 @@ def test_per_model_semaphores_prevent_astra_starvation_while_capping_ninth_carbo
             return time.perf_counter() - t_call
 
         with ThreadPoolExecutor(max_workers=16) as pool:
-            first_eight = [pool.submit(_simulated_call, "gemini-4-carbon", 0.25) for _ in range(8)]
+            first_eight = [pool.submit(_simulated_call, "gemini-4-neon", 0.25) for _ in range(8)]
             assert eight_carbon_inflight.wait(timeout=1.0), "8 Carbon calls must run concurrently"
 
             # 9th Carbon call must block on Carbon's cap (8) without stealing global slots from Astra.
-            ninth_fut = pool.submit(_simulated_call, "gemini-4-carbon", 0.02, is_ninth=True)
+            ninth_fut = pool.submit(_simulated_call, "gemini-4-neon", 0.02, is_ninth=True)
             time.sleep(0.015)
             assert not ninth_carbon_entered.is_set(), "9th Carbon call bypassed Carbon cap of 8"
 
@@ -362,7 +362,7 @@ def test_per_model_semaphores_prevent_astra_starvation_while_capping_ninth_carbo
             assert ninth_dur >= 0.15
             assert ninth_carbon_entered.is_set()
 
-        assert mgr._budget.peak_inflight_by_model["gemini-4-carbon"] == 8
+        assert mgr._budget.peak_inflight_by_model["gemini-4-neon"] == 8
         assert mgr._budget.peak_inflight_by_model["gpt-6.3-astra"] == 4
         assert mgr._budget.peak_inflight_calls == 12
 

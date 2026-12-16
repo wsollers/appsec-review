@@ -283,7 +283,7 @@ def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s()
     raw_profile = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
 
     astra_count = 0
-    carbon_count = 0
+    neon_count = 0
     for entry in configured_models(resolved):
         node = resolved["jobs"][entry["job_id"]]
         for part in entry["setting"].split("."):
@@ -294,15 +294,15 @@ def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s()
             assert node["timeout_seconds"] == 300, entry
             if "retries" in node:
                 assert node["retries"] <= 1, entry
-        elif node["model"] == "gemini-4-carbon":
-            carbon_count += 1
-            assert node["timeout_seconds"] <= 420, entry
-            assert node["timeout_seconds"] == 420, entry
+        elif node["model"] == "gemini-4-neon":
+            neon_count += 1
+            assert node["timeout_seconds"] <= 360, entry
+            assert node["timeout_seconds"] == 360, entry
             if "retries" in node:
-                assert node["retries"] <= 1, entry
+                assert node["retries"] <= 2, entry
 
     assert astra_count == 11
-    assert carbon_count == 6
+    assert neon_count == 6
 
     for job_id in (
         "job_target_analysis_plan",
@@ -315,8 +315,8 @@ def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s()
         assert model_cfg["retries"] == 1
 
     owasp_cfg = raw_profile["jobs"]["job_owasp_control_assessment"]["settings"]
-    assert owasp_cfg["model"]["timeout_seconds"] == 420
-    assert owasp_cfg["model"]["retries"] == 1
+    assert owasp_cfg["model"]["timeout_seconds"] == 360
+    assert owasp_cfg["model"]["retries"] == 2
     assert owasp_cfg["models"]["reviewer"]["timeout_seconds"] == 300
     assert owasp_cfg["models"]["reviewer"]["retries"] == 1
     assert resolved["jobs"]["job_inference_security_review"]["settings"]["retry"]["max_attempts"] == 2

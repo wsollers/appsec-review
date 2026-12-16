@@ -327,7 +327,7 @@ def test_club_manager_reconcile_readings_uses_tool_free_single_turn_and_gemini_m
         models={**dict(base_settings.models), "default": default_prof},
         max_areas_per_run=1,
     )
-    assert settings.models["default"].model == "gemini-4-carbon"
+    assert settings.models["default"].model == "gemini-4-neon"
 
     run_root = tmp_path / "runs" / "2026-12-15-0301"
     attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001"
@@ -411,7 +411,7 @@ def test_club_manager_reconcile_readings_uses_tool_free_single_turn_and_gemini_m
     assert len(observed_reconcile) == 1
 
     rec_req = observed_reconcile[0]
-    assert rec_req.model == "gemini-4-carbon"
+    assert rec_req.model == "gemini-4-neon"
     assert rec_req.reasoning == expected_reasoning
     assert rec_req.task_input["capability"]["max_turns"] == 1
     assert rec_req.task_input["capability"]["max_queries"] == 0
@@ -446,7 +446,7 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
     monkeypatch.setattr(cells_mod.time, "sleep", lambda _s: None)
 
     settings = _load_hybrid_club_settings(teams=1)
-    assert settings.models["default"].model == "gemini-4-carbon"
+    assert settings.models["default"].model == "gemini-4-neon"
     assert settings.models["default"].reasoning == "high"
     assert settings.models["astra"].model == "gpt-6.3-astra"
     assert settings.models["astra"].reasoning == "high"
@@ -520,7 +520,7 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
             assert "inside_out_observation" in inner
             assert "module_source_excerpts" in inner
 
-            if req.model == "gemini-4-carbon":
+            if str(req.model).startswith("gemini-"):
                 if failure_mode == "timeout":
                     raise TimeoutError("Copilot RPC query timed out after 1200s")
                 raise ProviderError(
@@ -607,11 +607,17 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
     assert result.accounting.propositions_emitted == 2
     assert result.accounting.verifier_handoffs_emitted == 2
 
-    # Primary gemini-4-carbon ran at medium reasoning (3 attempts), then astra rescued in 1 turn per area
-    gemini_reconciles = [item for item in reconcile_models_seen if item[1] == "gemini-4-carbon"]
+    # Primary gemini-4-neon ran 3-step ladder (medium -> low -> gemini-4-hydrogen high), then astra rescued in 1 turn per area
+    gemini_reconciles = [item for item in reconcile_models_seen if item[1].startswith("gemini-")]
     astra_reconciles = [item for item in reconcile_models_seen if item[1] == "gpt-6.3-astra"]
     assert len(gemini_reconciles) == 6
-    assert all(r == "medium" for _, _, r in gemini_reconciles)
+    for area_key in ("area:identity", "area:storage"):
+        area_ladder = [(m, r) for a, m, r in gemini_reconciles if a == area_key]
+        assert area_ladder == [
+            ("gemini-4-neon", "medium"),
+            ("gemini-4-neon", "low"),
+            ("gemini-4-hydrogen", "high"),
+        ]
     assert len(astra_reconciles) == 2
     assert all(r == "high" for _, _, r in astra_reconciles)
 

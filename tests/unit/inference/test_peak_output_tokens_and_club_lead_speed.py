@@ -671,7 +671,7 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
         max_reanalysis_bounces=0,
     )
     assert "astra" in hybrid_settings.models
-    assert hybrid_settings.models["default"].model == "gemini-4-carbon"
+    assert hybrid_settings.models["default"].model == "gemini-4-neon"
     assert hybrid_settings.models["astra"].model == "gpt-6.3-astra"
 
     run_hybrid = tmp_path / "runs" / "2026-12-15-0201"
@@ -764,7 +764,7 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
     assert sel_req.task_input["capability"]["max_turns"] == 1
     assert sel_req.task_input["capability"]["max_queries"] == 0
 
-    assert rec_req.model == "gemini-4-carbon"
+    assert rec_req.model == "gemini-4-neon"
     assert rec_req.task_input["capability"]["max_turns"] == 1
     assert rec_req.task_input["capability"]["max_queries"] == 0
     rec_excerpts = rec_req.task_input["input"]["module_source_excerpts"]

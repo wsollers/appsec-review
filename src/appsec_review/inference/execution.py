@@ -36,6 +36,8 @@ EXECUTION_VERSION = "bounded-model-execution/1"
 RECEIPT_SCHEMA = "appsec-review/model-execution-receipt/1"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.:/@+-]{1,256}\Z")
 _GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+_GEMINI_FAILOVER_SOURCES = frozenset({"gemini-4-neon", "gemini-4-carbon"})
+_GEMINI_FAILOVER_MODEL = "gemini-4-hydrogen"
 _GEMINI_DELIBERATION_MARKERS = (
     "session_error",
     "query",
@@ -67,7 +69,7 @@ def step_down_gemini_reasoning_on_timeout(
     attempt: int,
     last_error: BaseException | None,
 ) -> ModelRequest | ReviewModelRequest:
-    """Step Gemini high/xhigh/max reasoning down to medium on retry after a deliberation timeout or query error."""
+    """Apply the 3-tier Gemini deliberation-timeout ladder and Attempt-3 Hydrogen failover."""
     if (
         not isinstance(request, (ModelRequest, ReviewModelRequest))
         or type(attempt) is not int
@@ -75,11 +77,23 @@ def step_down_gemini_reasoning_on_timeout(
         or not _is_gemini_timeout_or_query_error(last_error)
     ):
         return request
-    if (
-        str(request.model).strip().lower().startswith("gemini-")
-        and str(request.reasoning).strip().lower() in _GEMINI_HIGH_REASONING
-    ):
-        return replace(request, reasoning="medium")
+    provider = str(request.provider).strip().lower()
+    model = str(request.model).strip().lower()
+    reasoning = str(request.reasoning).strip().lower()
+    if attempt >= 3:
+        if provider == "copilot-sdk" and model in _GEMINI_FAILOVER_SOURCES:
+            return replace(request, model=_GEMINI_FAILOVER_MODEL, reasoning="high")
+        if model.startswith("gemini-") and model != _GEMINI_FAILOVER_MODEL:
+            if reasoning in _GEMINI_HIGH_REASONING:
+                return replace(request, reasoning="medium")
+            if reasoning == "medium":
+                return replace(request, reasoning="low")
+        return request
+    if model.startswith("gemini-"):
+        if reasoning in _GEMINI_HIGH_REASONING:
+            return replace(request, reasoning="medium")
+        if reasoning == "medium":
+            return replace(request, reasoning="low")
     return request
 
 
@@ -291,6 +305,7 @@ class Execution:
         self.receipts: list[CallReceipt] = []
         self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
         self._last_error: BaseException | None = None
+        self._retry_origin: tuple[str, str, str] | None = None
 
     def retry(self, attempt: int, error: BaseException | FailureCategory, policy: RetryPolicy) -> bool:
         if isinstance(error, BaseException):
@@ -329,14 +344,24 @@ class Execution:
             emit_model_event(PipelineLog(self.context.run_root), event_type=event, **fields, **details)
 
     def call(self, infer: Infer, request: ModelRequest | ReviewModelRequest, *,
-             timeout_seconds: int, retry_count: int = 0, retry_reason: str | None = None) -> ModelResult:
+             timeout_seconds: int, retry_count: int = 0, retry_reason: str | None = None,
+             step_down_on_timeout: bool = True) -> ModelResult:
         if not isinstance(request, (ModelRequest, ReviewModelRequest)):
             raise ExecutionContractError("unsupported inference request contract")
         if type(retry_count) is not int or retry_count < 0:
             raise ExecutionContractError("retry_count must be a non-negative integer")
         if retry_reason is not None and retry_reason not in {value.value for value in FailureCategory}:
             raise ExecutionContractError("retry_reason must be a closed failure category")
-        if retry_count >= 1 and retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}:
+        if retry_count == 0:
+            self._retry_origin = (request.provider, request.model, request.reasoning)
+        elif (
+            step_down_on_timeout
+            and retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}
+            and (
+                self._retry_origin is None
+                or (request.provider, request.model, request.reasoning) == self._retry_origin
+            )
+        ):
             prior_error = self._last_error
             if prior_error is None:
                 prior_error = (
