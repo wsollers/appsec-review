@@ -112,10 +112,17 @@ def _publish_completed_instance(run_root: Path, job_id: str, *, outputs: Mapping
 
 
 def test_tool_has_granted_index_matches_capability_authorize_semantics() -> None:
-    for non_fixed in ("expand", "find", "search", "coverage", "read_excerpt", "trace", "resolve_evidence"):
+    for non_fixed in ("expand", "find", "search", "coverage", "read_excerpt", "trace"):
         assert non_fixed not in TOOL_INDEXES
         assert tool_has_granted_index(non_fixed, ("source",), scanner_blind=True) is True
         assert tool_has_granted_index(non_fixed, (), scanner_blind=False) is True
+
+    assert "resolve_evidence" not in TOOL_INDEXES
+    assert tool_has_granted_index("resolve_evidence", ("source", "graph"), scanner_blind=True) is False
+    assert tool_has_granted_index("resolve_evidence", ("source", "observations"), scanner_blind=True) is False
+    assert tool_has_granted_index("resolve_evidence", ("source", "evidence"), scanner_blind=True) is True
+    assert tool_has_granted_index("resolve_evidence", ("observations",), scanner_blind=False) is True
+    assert tool_has_granted_index("resolve_evidence", (), scanner_blind=False) is False
 
     assert TOOL_INDEXES["query_doc_drift"] == frozenset({"observations"})
     assert tool_has_granted_index("query_doc_drift", ("source", "observations"), scanner_blind=True) is False
@@ -335,7 +342,8 @@ def test_dissection_issue_area_capability_filters_tools_to_admitted_indexes(tmp_
     assert "query_sanitizer_readiness" not in cap.tools
     assert "query_engineering_signals" not in cap.tools
     assert "query_threat_boundaries" not in cap.tools
-    assert {"coverage", "expand", "find", "read_excerpt", "resolve_evidence", "search", "trace"} <= set(cap.tools)
+    assert "resolve_evidence" not in cap.tools
+    assert {"coverage", "expand", "find", "read_excerpt", "search", "trace"} <= set(cap.tools)
     for tool_name in cap.tools:
         assert tool_has_granted_index(tool_name, cap.indexes, scanner_blind=True)
 

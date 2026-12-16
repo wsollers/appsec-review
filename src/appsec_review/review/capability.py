@@ -127,8 +127,14 @@ _ENGINEERING_SIGNAL_FAMILIES = frozenset({
 _SEARCH_WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
 
 
+_RESOLVE_EVIDENCE_INDEXES = frozenset({"evidence", "observations"})
+
+
 def tool_has_granted_index(tool: str, indexes: Iterable[str], *, scanner_blind: bool = False) -> bool:
     """Return True when ``tool`` is backed by at least one allowed index in ``indexes``."""
+    if tool == RESOLVE_EVIDENCE:
+        effective = _RESOLVE_EVIDENCE_INDEXES - (SCANNER_BLIND_FORBIDDEN_INDEXES if scanner_blind else frozenset())
+        return bool(effective & set(indexes))
     if tool not in TOOL_INDEXES:
         return True
     effective = TOOL_INDEXES[tool] - (SCANNER_BLIND_FORBIDDEN_INDEXES if scanner_blind else frozenset())
@@ -472,6 +478,17 @@ class CellCapability:
                     return deny("index_not_granted", f"{tool} reads the observations index, which is forbidden in scanner-blind cells")
                 if not (effective_tool_indexes & set(self.indexes)):
                     return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
+        if (
+            tool == RESOLVE_EVIDENCE
+            and isinstance(parameters.get("identity"), str)
+            and _LOGICAL_ID.fullmatch(parameters["identity"])
+            and not parameters["identity"].startswith(EVIDENCE_BEARING_PREFIXES)
+        ):
+            return deny(
+                "schema_violation",
+                "resolve_evidence requires an evidence_artifact, finding_package or tool_observation identity; "
+                "use find or trace for other entity kinds",
+            )
         error = _schema_error(parameters, schema)
         if error:
             return deny("schema_violation", error)

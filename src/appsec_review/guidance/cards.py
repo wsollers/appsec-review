@@ -192,6 +192,33 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
                     }}
                 elif name == "resolve_evidence":
                     description = description.replace("observation, evidence artifact,", "evidence artifact")
+                    id_prop = schema["properties"].get("identity", {})
+                    if "pattern" in id_prop and "|tool_observation" in id_prop["pattern"]:
+                        schema = {**schema, "properties": {
+                            **schema["properties"],
+                            "identity": {**id_prop, "pattern": id_prop["pattern"].replace("|tool_observation", "")},
+                        }}
+                props = schema.get("properties", {})
+                if "kind" in props and "enum" in props["kind"] and "tool_observation" in props["kind"]["enum"]:
+                    schema = {**schema, "properties": {
+                        **props,
+                        "kind": {**props["kind"], "enum": [k for k in props["kind"]["enum"] if k != "tool_observation"]},
+                    }}
+                    props = schema["properties"]
+                if (
+                    "kinds" in props
+                    and isinstance(props["kinds"].get("items"), Mapping)
+                    and "enum" in props["kinds"]["items"]
+                    and "tool_observation" in props["kinds"]["items"]["enum"]
+                ):
+                    items_prop = props["kinds"]["items"]
+                    schema = {**schema, "properties": {
+                        **props,
+                        "kinds": {**props["kinds"], "items": {
+                            **items_prop,
+                            "enum": [k for k in items_prop["enum"] if k != "tool_observation"],
+                        }},
+                    }}
             if name in LOCATOR_TOOLS:
                 schema = {**schema, "properties": {**schema["properties"], "locator": locator}}
                 description += (" Instead of a path, give locator {path, line} naming a file and line shown in the "

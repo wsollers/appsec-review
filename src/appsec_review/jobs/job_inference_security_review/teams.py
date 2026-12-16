@@ -31,6 +31,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor as Thread
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
 import json
 import os
+import re
 from itertools import zip_longest
 from pathlib import Path
 import threading
@@ -119,9 +120,9 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.review import admission as predicate_admission
 from appsec_review.review.models import (
-    Admissibility, BlueTask, CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, HuntStrategy,
-    IntegrityError, JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane, Predicate, RelationKind, Role,
-    SecurityPredicate, make_gap,
+    SECURITY_PREDICATE_CWE_ROLLUP, Admissibility, BlueTask, CellRecord, CellStatus, Claim, ClaimState,
+    EvidenceRelation, Gap, GapClass, HuntStrategy, IntegrityError, JudgePredicateVerdict, JudgeVerdict,
+    JudgeVerdictValue, Lane, Predicate, RelationKind, Role, SecurityPredicate, make_gap,
 )
 from appsec_review.review.numeric_reasoning import is_numeric_weakness
 from appsec_review.review.obligations import ADMISSIBILITY_RULES_VERSION, required_predicates_for
@@ -1698,6 +1699,225 @@ def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
     return routing
 
 
+_CRYPTO_PERSONA = "cryptography_data_protection"
+_CRYPTO_CWE_NUMBERS: frozenset[str] = frozenset({
+    "208", "256", "259", "261", "295", "296", "297", "310", "311", "312", "319",
+    "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330",
+    "331", "335", "338", "345", "347", "522", "759", "760", "798", "916", "1240",
+})
+_CRYPTO_TAG_PREFIXES: tuple[str, ...] = ("func:crypto:", "func:secrets:")
+_CRYPTO_EXACT_TAGS: frozenset[str] = frozenset({
+    "role:crypto", "asset:keys", "asset:credentials", "asset:session-tokens",
+})
+_NON_CRYPTO_GENERIC_TAGS: frozenset[str] = frozenset({"role:logging", "asset:pii"})
+_CRYPTO_EXACT_TOKENS: frozenset[str] = frozenset({
+    "crypt", "crypto", "cryptography", "encrypt", "encrypted", "encryption",
+    "decrypt", "decrypted", "decryption", "hmac", "sha", "sha1", "sha2", "sha3",
+    "sha224", "sha256", "sha384", "sha512", "md4", "md5", "aes", "aes128", "aes192",
+    "aes256", "des", "3des", "rc4", "chacha", "chacha20", "poly1305", "rsa", "dsa",
+    "ecdsa", "ecdh", "ed25519", "x25519", "jwt", "jwk", "jwks", "tls", "mtls", "dtls",
+    "ssl", "openssl", "boringssl", "mbedtls", "wolfssl", "libsodium", "evp", "x509",
+    "pkcs", "pkcs1", "pkcs7", "pkcs8", "pkcs11", "pkcs12", "cert", "certs",
+    "certificate", "certificates", "cipher", "ciphers", "ciphertext", "digest",
+    "digests", "nonce", "nonces", "iv", "ivs", "pbkdf", "pbkdf2", "hkdf", "kdf",
+    "bcrypt", "argon", "argon2", "argon2i", "argon2id", "scrypt", "rand", "srand",
+    "urandom", "getrandom", "random", "randint", "randbytes", "securerandom",
+    "csprng", "prng", "secret", "secrets", "key", "keys", "pubkey", "privkey",
+    "keypair", "keystore", "sign", "signed", "signer", "signing", "signature",
+    "signatures", "verify", "verified", "verifier", "verification", "token", "tokens",
+    "crc", "crc8", "crc16", "crc32", "crc64",
+})
+_CRYPTO_TOKEN_PREFIXES: tuple[str, ...] = (
+    "crypt", "encrypt", "decrypt", "hmac", "pbkdf", "bcrypt", "scrypt", "argon2",
+    "x509", "ecdsa", "ed25519",
+)
+_CAMEL_UPPER_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_LOWER_RE = re.compile(r"([a-z0-9])([A-Z])")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _cwe_is_crypto(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    cleaned = value.strip().upper()
+    for prefix in ("CWE-", "CWE:"):
+        if cleaned.startswith(prefix):
+            return cleaned[len(prefix):].lstrip("0") in _CRYPTO_CWE_NUMBERS
+    return False
+
+
+def _text_has_crypto_keyword(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    stripped = value.strip()
+    if stripped.startswith("asr:") or _HEX64_RE.fullmatch(stripped):
+        return False
+    split_upper = _CAMEL_UPPER_RE.sub(r"\1_\2", stripped)
+    split_all = _CAMEL_LOWER_RE.sub(r"\1_\2", split_upper).lower()
+    words = [tok for tok in _NON_ALNUM_RE.split(split_all) if tok]
+    for idx, word in enumerate(words):
+        if word in _CRYPTO_EXACT_TOKENS or word.startswith(_CRYPTO_TOKEN_PREFIXES):
+            return True
+        if idx + 1 < len(words):
+            nxt = words[idx + 1]
+            if (word == "md" and nxt in {"4", "5"}) or (
+                word == "sha" and nxt in {"1", "2", "3", "224", "256", "384", "512"}
+            ):
+                return True
+    return False
+
+
+def _tag_is_crypto(tag: Any) -> bool:
+    if not isinstance(tag, str) or not tag:
+        return False
+    lowered = tag.strip().lower()
+    if lowered in _NON_CRYPTO_GENERIC_TAGS or lowered.startswith("func:telemetry:"):
+        return False
+    if lowered.startswith("cwe:"):
+        return _cwe_is_crypto(lowered)
+    if lowered in _CRYPTO_EXACT_TAGS or lowered.startswith(_CRYPTO_TAG_PREFIXES):
+        return True
+    if ":" in lowered:
+        ns, rest = lowered.split(":", 1)
+        return False if ns in {"lang", "exposure", "trust"} else _text_has_crypto_keyword(rest)
+    return _text_has_crypto_keyword(lowered)
+
+
+def _neighborhood_has_crypto_signal(nb: Any) -> bool:
+    if not isinstance(nb, Mapping):
+        return False
+    fn = nb.get("function")
+    if isinstance(fn, Mapping) and (
+        _text_has_crypto_keyword(fn.get("name")) or _text_has_crypto_keyword(fn.get("path"))
+    ):
+        return True
+    for section in ("sinks", "entries", "guards", "ranges", "callers", "callees", "flows"):
+        for row in nb.get(section) or ():
+            if not isinstance(row, Mapping):
+                continue
+            if _cwe_is_crypto(row.get("cwe_family")):
+                return True
+            for key in ("sink_class", "name", "symbol_name", "callee", "caller", "summary", "expression", "guard", "path"):
+                if _text_has_crypto_keyword(row.get(key)):
+                    return True
+    return False
+
+
+def _package_has_crypto_signal(
+    ctx: Any, work: PackageWork, routing: Mapping[str, Any], *, view: PackageView | None = None,
+) -> bool:
+    for tag_list_key in ("tags", "matched_tags", "facets"):
+        if any(_tag_is_crypto(t) for t in (routing.get(tag_list_key) or ())):
+            return True
+    for item in routing.get("panel") or ():
+        if isinstance(item, Mapping) and item.get("persona") == _CRYPTO_PERSONA:
+            if any(_tag_is_crypto(t) for t in (item.get("matched_tags") or ())):
+                return True
+    if routing.get("persona") == _CRYPTO_PERSONA and routing.get("persona_basis") == "lead_cwe":
+        return True
+    for seed in work.known_claims:
+        if isinstance(seed, Mapping) and (
+            seed.get("security_predicate") == SecurityPredicate.CRYPTO_WEAKNESS.value
+            or _cwe_is_crypto(seed.get("weakness_cwe"))
+        ):
+            return True
+    doc = work.document if isinstance(work.document, Mapping) else {}
+    unit_facets = doc.get("unit_facets")
+    if isinstance(unit_facets, Mapping):
+        for fvals in unit_facets.values():
+            if isinstance(fvals, (list, tuple)) and any(_tag_is_crypto(ft) for ft in fvals):
+                return True
+    cached_names = getattr(ctx, "_names", None) or {}
+    for entry in doc.get("context") or ():
+        if isinstance(entry, Mapping) and entry.get("kind") == "tag_assignment":
+            if _tag_is_crypto(entry.get("name") or cached_names.get(entry.get("id"))):
+                return True
+    for lead in doc.get("lead_menu") or ():
+        if isinstance(lead, Mapping):
+            if any(_cwe_is_crypto(c) for c in (lead.get("rule_cwe") or ())):
+                return True
+            if any(_text_has_crypto_keyword(lead.get(k)) for k in ("rule_id", "native_rule_id", "message", "lead_family")):
+                return True
+    scope = doc.get("scope")
+    if isinstance(scope, Mapping):
+        if any(_text_has_crypto_keyword(scope.get(k)) for k in ("path", "function_name", "symbol_name")):
+            return True
+        if any(_text_has_crypto_keyword(p) for p in (scope.get("paths") or ())):
+            return True
+        op = scope.get("operation")
+        if isinstance(op, Mapping) and any(_text_has_crypto_keyword(op.get(k)) for k in ("name", "path", "route", "summary")):
+            return True
+    if _neighborhood_has_crypto_signal(doc.get("neighborhood")):
+        return True
+    if view is not None:
+        if any(_text_has_crypto_keyword(p) for p in view.locator_paths):
+            return True
+        vdoc = view.document if isinstance(view.document, Mapping) else {}
+        if _neighborhood_has_crypto_signal(vdoc.get("neighborhood")):
+            return True
+        for lead in vdoc.get("leads") or ():
+            if isinstance(lead, Mapping):
+                if any(_cwe_is_crypto(c) for c in (lead.get("cwe") or ())):
+                    return True
+                if any(_text_has_crypto_keyword(lead.get(k)) for k in ("rule", "message", "family")):
+                    return True
+                for wk in lead.get("weaknesses") or ():
+                    if isinstance(wk, Mapping) and (_cwe_is_crypto(wk.get("cwe")) or _text_has_crypto_keyword(wk.get("name"))):
+                        return True
+        for tag_row in vdoc.get("tags") or ():
+            if isinstance(tag_row, Mapping) and (_tag_is_crypto(tag_row.get("tag")) or _tag_is_crypto(tag_row.get("name"))):
+                return True
+        source_rows = vdoc.get("source") or ()
+        for srow in source_rows:
+            if isinstance(srow, Mapping):
+                if _text_has_crypto_keyword(srow.get("path")):
+                    return True
+                for line in srow.get("text") or ():
+                    if isinstance(line, str) and _text_has_crypto_keyword(line.split("| ", 1)[-1] if "| " in line else line):
+                        return True
+        if not source_rows and isinstance(scope, Mapping):
+            src_ids = scope.get("source_ids") or ()
+            core = getattr(ctx, "core", None)
+            if src_ids and hasattr(core, "read_source_lines"):
+                for src_id in list(src_ids)[:8]:
+                    try:
+                        located, _ = core.read_source_lines(identity=src_id)
+                    except Exception:
+                        located = None
+                    if isinstance(located, Mapping):
+                        loc = located.get("location")
+                        if isinstance(loc, Mapping) and _text_has_crypto_keyword(loc.get("path")):
+                            return True
+                        if any(_text_has_crypto_keyword(ln) for ln in (located.get("lines") or ())[:200]):
+                            return True
+    return False
+
+
+def _select_hunt_panel_items(
+    ctx: Any, work: PackageWork, routing: Mapping[str, Any], *, view: PackageView | None = None,
+) -> list[Mapping[str, Any]]:
+    panel_all = list(routing.get("panel") or ())
+    limit = max(1, int(ctx.settings.teams.red_per_team))
+    panel_slice = panel_all[:limit]
+    if not any(item.get("persona") == _CRYPTO_PERSONA for item in panel_slice):
+        return panel_slice
+    if _package_has_crypto_signal(ctx, work, routing, view=view):
+        return panel_slice
+    kept = [item for item in panel_slice if item.get("persona") != _CRYPTO_PERSONA]
+    if kept:
+        return kept
+    for backup in panel_all[limit:]:
+        if backup.get("persona") != _CRYPTO_PERSONA:
+            return [{
+                **dict(panel_slice[0]),
+                "persona": backup["persona"],
+                "persona_basis": backup.get("persona_basis", panel_slice[0].get("persona_basis")),
+                "matched_tags": list(backup.get("matched_tags", ())),
+            }]
+    return panel_slice
+
+
 def _red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]) -> list[_Cell]:
     view = ctx.package_view(work)
     fulfilled_entities = {
@@ -1745,7 +1965,7 @@ def _red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                               "variant_seeds": [dict(seed) for seed in known
                                                 if seed["state"] == ClaimState.CONFIRMED.value],
                               **extra_input})
-            for item in routing["panel"][:ctx.settings.teams.red_per_team]]
+            for item in _select_hunt_panel_items(ctx, work, routing, view=view)]
 
 
 # ------------------------------------------------------------------------------------------------
@@ -2119,7 +2339,7 @@ def _unlaunched_red_cells(ctx: ReviewContext, work: PackageWork, routing: Mappin
             task=item["strategy"],
             strategy=item["strategy"],
         )
-        for item in routing["panel"][:ctx.settings.teams.red_per_team]
+        for item in _select_hunt_panel_items(ctx, work, routing, view=None)
     ]
 
 
@@ -2813,14 +3033,128 @@ def _judged(ctx: ReviewContext, plan: _JudgePlan, result: TeamResult) -> None:
     entry.update(verdict=verdict.verdict.value, judge_model_distinct=distinct, verdict_id=verdict.verdict_id)
 
 
+_CWE_EQUIVALENCE_FAMILIES: tuple[tuple[str, frozenset[str], int], ...] = (
+    ("mem_write", frozenset({"CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-787"}), 3),
+    ("numeric_conv", frozenset({"CWE-190", "CWE-191", "CWE-195", "CWE-681"}), 2),
+    ("path_traversal", frozenset({"CWE-22", "CWE-23"}), 1),
+    ("cmd_injection", frozenset({"CWE-74", "CWE-77", "CWE-78", "CWE-88"}), 2),
+    ("authn", frozenset({"CWE-287", "CWE-306"}), 1),
+    ("authz", frozenset({"CWE-284", "CWE-285", "CWE-862", "CWE-863"}), 2),
+)
+_CWE_FAMILY_BY_ID: Mapping[str, str] = {
+    cwe: f"cwe_fam:{family}"
+    for family, members, _max_rank in _CWE_EQUIVALENCE_FAMILIES
+    for cwe in members
+}
+_CWE_FAMILY_MAX_RANK: Mapping[str, int] = {
+    f"cwe_fam:{family}": max_rank
+    for family, _members, max_rank in _CWE_EQUIVALENCE_FAMILIES
+}
+_CWE_SPECIFICITY_RANK: Mapping[str, int] = {
+    "CWE-119": 0, "CWE-120": 1, "CWE-787": 2, "CWE-121": 3, "CWE-122": 3,
+    "CWE-681": 0, "CWE-190": 1, "CWE-191": 1, "CWE-195": 2,
+    "CWE-22": 0, "CWE-23": 1,
+    "CWE-74": 0, "CWE-77": 1, "CWE-78": 2, "CWE-88": 2,
+    "CWE-287": 0, "CWE-306": 1,
+    "CWE-284": 0, "CWE-285": 1, "CWE-862": 2, "CWE-863": 2,
+}
+
+
+def _primary_construct_key(ctx: Any, affected_entities: Sequence[str]) -> tuple[str, ...]:
+    enclosing_fn = getattr(ctx, "enclosing_symbol", None)
+    symbols: set[str] = set()
+    for entity_id in affected_entities:
+        if entity_id.startswith("asr:symbol:"):
+            symbols.add(entity_id)
+        elif callable(enclosing_fn):
+            resolved = enclosing_fn(entity_id)
+            if isinstance(resolved, str) and resolved.startswith("asr:symbol:"):
+                symbols.add(resolved)
+    return tuple(sorted(symbols)) if symbols else tuple(sorted(affected_entities))
+
+
+def _semantic_defect_key(ctx: Any, claim: Claim) -> tuple[tuple[str, ...], str | None, str]:
+    construct = _primary_construct_key(ctx, claim.affected_entities)
+    cwe = claim.weakness_cwe
+    cwe_family = _CWE_FAMILY_BY_ID.get(cwe, cwe) if cwe is not None else None
+    pred = claim.security_predicate
+    if pred is SecurityPredicate.OTHER and cwe is not None:
+        pred = SECURITY_PREDICATE_CWE_ROLLUP.get(cwe, pred)
+    if cwe_family == "cwe_fam:cmd_injection" and pred in {
+        SecurityPredicate.INJECTION,
+        SecurityPredicate.COMMAND_INJECTION,
+    }:
+        pred_group = "injection_cmd"
+    elif cwe_family == "cwe_fam:numeric_conv" and pred in {
+        SecurityPredicate.INTEGER_ERROR,
+        SecurityPredicate.MEMORY_CORRUPTION,
+    }:
+        pred_group = "numeric_or_memory"
+    elif cwe_family == "cwe_fam:authz" and pred in {
+        SecurityPredicate.AUTHZ_BYPASS,
+        SecurityPredicate.AUTHN_BYPASS,
+    }:
+        pred_group = "access_control"
+    else:
+        pred_group = pred.value
+    return (construct, cwe_family, pred_group)
+
+
+def _claim_preference_key(claim: Claim) -> tuple[int, int, int, int, int]:
+    cwe_rank = -1 if claim.weakness_cwe is None else _CWE_SPECIFICITY_RANK.get(claim.weakness_cwe, 2)
+    cwe_num = (
+        int(claim.weakness_cwe.split("-", 1)[1])
+        if claim.weakness_cwe and "-" in claim.weakness_cwe and claim.weakness_cwe.split("-", 1)[1].isdigit()
+        else 999999
+    )
+    pred_rank = (
+        0 if claim.security_predicate is SecurityPredicate.OTHER
+        else 1 if claim.security_predicate is SecurityPredicate.INJECTION
+        else 2
+    )
+    has_symbol = int(any(e.startswith("asr:symbol:") for e in claim.affected_entities))
+    return (cwe_rank, pred_rank, has_symbol, -len(claim.affected_entities), -cwe_num)
+
+
+def _cwe_can_be_outranked(cwe: str | None) -> bool:
+    if cwe is None or cwe not in _CWE_FAMILY_BY_ID:
+        return False
+    return _CWE_SPECIFICITY_RANK.get(cwe, 2) < _CWE_FAMILY_MAX_RANK[_CWE_FAMILY_BY_ID[cwe]]
+
+
+def _retarget_norm_gaps(gaps: Iterable[Gap], target_claim_id: str) -> list[Gap]:
+    return [
+        make_gap(gap.gap_class, target_claim_id, gap.reason, round=gap.round, predicate=gap.predicate)
+        if gap.subject_id != target_claim_id
+        else gap
+        for gap in gaps
+    ]
+
+
+def _remap_claim_references(result: TeamResult, old_claim_id: str, new_claim_id: str) -> None:
+    if old_claim_id == new_claim_id:
+        return
+    for entry in result.poc_basis:
+        if entry.get("claim_id") == old_claim_id:
+            entry["claim_id"] = new_claim_id
+    for seed_entry in result.chain_seeds:
+        mapping = seed_entry.get("proposal_claims")
+        if isinstance(mapping, dict):
+            for local_key, mapped_id in list(mapping.items()):
+                if mapped_id == old_claim_id:
+                    mapping[local_key] = new_claim_id
+
+
 def _normalize(ctx: ReviewContext, work: PackageWork, reds: list[_Cell], result: TeamResult) -> list[dict[str, Any]]:
-    """Package-local normalization of admitted red results: one group per claim identity.
+    """Package-local normalization of admitted red results: one group per semantic defect.
 
     Every succeeded red cell contributes its lead accounting, its named gaps and its chain seeds
-    (a run-owned artifact, never claims); every proposal becomes a claim through
-    ``normalize_claim``, merging exact duplicates across the package's red cells.
+    (a run-owned artifact, never claims); proposals sharing an exact claim_id or semantic defect key
+    within the package coalesce onto the most specific CWE claim before Blue/Verifier/Judge fanout.
     """
-    groups: dict[str, dict[str, Any]] = {}
+    semantic_groups: dict[tuple[tuple[str, ...], str | None, str], dict[str, Any]] = {}
+    pending_seeds: list[tuple[_Cell, Mapping[str, Any], dict[str, tuple[tuple[str, ...], str | None, str]]]] = []
+    pending_pocs: list[tuple[tuple[tuple[str, ...], str | None, str], _Cell, Mapping[str, Any]]] = []
     for cell in reds:
         if cell.record is None or cell.record.status is not CellStatus.SUCCEEDED or cell.outcome.result is None:
             continue
@@ -2829,7 +3163,7 @@ def _normalize(ctx: ReviewContext, work: PackageWork, reds: list[_Cell], result:
         result.lead_entries.extend((cell.cell_id, lead, outcome)
                                    for lead, outcome in sorted(red_discovery.lead_outcomes(red).items()))
         result.gaps.extend(_worker_gap(cell, item) for item in red_discovery.named_gaps(red))
-        local_claims: dict[str, str] = {}
+        local_sem_keys: dict[str, tuple[tuple[str, ...], str | None, str]] = {}
         for proposal in red["proposals"]:
             reference = str(proposal["local_id"])
             weakness = proposal["weakness"]
@@ -2849,25 +3183,50 @@ def _normalize(ctx: ReviewContext, work: PackageWork, reds: list[_Cell], result:
                 _audit_proposals(result, work, [(cell, proposal)], None, "rejected", "closed_vocabulary")
                 continue
             claim = normalized.claim
-            local_claims[reference] = claim.claim_id
+            sem_key = _semantic_defect_key(ctx, claim)
+            local_sem_keys[reference] = sem_key
             if proposal.get("poc_basis") is not None:
-                result.poc_basis.append({"claim_id": claim.claim_id, "package_id": work.package_id,
-                                         "lane": work.lane.value, "cell_id": cell.cell_id,
-                                         "poc_basis": dict(proposal["poc_basis"])})
-            group = groups.setdefault(claim.claim_id, {"claim": claim, "cells": [], "items": [],
-                                                       "gaps": [], "persona": cell.spec.persona})
-            if group["claim"].preconditions != claim.preconditions:
-                group["claim"] = replace(group["claim"],
-                                         preconditions=merge_preconditions(group["claim"], claim))
+                pending_pocs.append((sem_key, cell, dict(proposal["poc_basis"])))
+            group = semantic_groups.get(sem_key)
+            if group is None:
+                group = {"claim": claim, "cells": [], "items": [], "raw_gaps": [], "persona": cell.spec.persona}
+                semantic_groups[sem_key] = group
+            else:
+                upgrade = _claim_preference_key(claim) > _claim_preference_key(group["claim"])
+                preferred = claim if upgrade else group["claim"]
+                if upgrade:
+                    group["persona"] = cell.spec.persona
+                merged_pre = (
+                    merge_preconditions(group["claim"], claim)
+                    if group["claim"].preconditions != claim.preconditions
+                    else preferred.preconditions
+                )
+                group["claim"] = replace(preferred, preconditions=merged_pre)
             group["cells"].append(cell)
             group["items"].append((cell, proposal, red, seen))
-            group["gaps"].extend(normalized.gaps)
+            group["raw_gaps"].extend(normalized.gaps)
         for seed in red_discovery.chain_seeds(red):
-            steps = sorted({str(step["proposal_id"]) for step in seed["steps"] if step["proposal_id"]})
-            result.chain_seeds.append({"package_id": work.package_id, "lane": work.lane.value,
-                                       "cell_id": cell.cell_id, "seed_local_id": seed["local_id"],
-                                       "proposal_claims": {local: local_claims.get(local) for local in steps},
-                                       "seed": dict(seed)})
+            pending_seeds.append((cell, seed, local_sem_keys))
+    for sem_key, cell, poc_doc in pending_pocs:
+        result.poc_basis.append({"claim_id": semantic_groups[sem_key]["claim"].claim_id,
+                                 "package_id": work.package_id, "lane": work.lane.value,
+                                 "cell_id": cell.cell_id, "poc_basis": poc_doc})
+    for cell, seed, local_sem_keys in pending_seeds:
+        steps = sorted({str(step["proposal_id"]) for step in seed["steps"] if step["proposal_id"]})
+        result.chain_seeds.append({
+            "package_id": work.package_id, "lane": work.lane.value,
+            "cell_id": cell.cell_id, "seed_local_id": seed["local_id"],
+            "proposal_claims": {
+                local: (semantic_groups[local_sem_keys[local]]["claim"].claim_id if local in local_sem_keys else None)
+                for local in steps
+            },
+            "seed": dict(seed),
+        })
+    groups: dict[str, dict[str, Any]] = {}
+    for sem_group in semantic_groups.values():
+        cid = sem_group["claim"].claim_id
+        sem_group["gaps"] = _retarget_norm_gaps(sem_group["raw_gaps"], cid)
+        groups[cid] = sem_group
     ordered = []
     warrant_scope = _warrant_scope(work) if _warrants_enabled(ctx) else None
     for claim_id in sorted(groups):
@@ -3581,6 +3940,9 @@ class _StreamingClaimState:
     pass0_red_items: list[tuple[int, _Cell, Mapping[str, Any], Mapping[str, Any], set[str]]] = field(
         default_factory=list
     )
+    pass0_red_raw: list[
+        tuple[int, _Cell, Claim, tuple[Gap, ...], Mapping[str, Any], Mapping[str, Any], set[str], list[str]]
+    ] = field(default_factory=list)
     bounce_red_items: list[tuple[int, _Cell, Mapping[str, Any], Mapping[str, Any], set[str]]] = field(
         default_factory=list
     )
@@ -3689,6 +4051,9 @@ class _StreamingPackageState:
     cap: int = 1
     active_limit: int = 1
     claims_by_id: dict[str, _StreamingClaimState] = field(default_factory=dict)
+    semantic_claims: dict[tuple[tuple[str, ...], str | None, str], _StreamingClaimState] = field(
+        default_factory=dict
+    )
     admitted_claim_ids: set[str] = field(default_factory=set)
     proposed_claim_ids: set[str] = field(default_factory=set)
     buffered_claim_ids: set[str] = field(default_factory=set)
@@ -4325,17 +4690,29 @@ def _ingest_completed_red_cell(
                 result.audit_proposals.append(audit_row)
 
             for item in extracted["parsed_proposals"]:
-                claim: Claim = item["claim"]
-                claim_id = claim.claim_id
+                raw_claim: Claim = item["claim"]
+                sem_key = _semantic_defect_key(pkg_state.ctx, raw_claim)
                 if item["poc_entry"] is not None:
                     result.poc_basis.append(item["poc_entry"])
 
-                cs = pkg_state.claims_by_id.get(claim_id)
+                cs = pkg_state.claims_by_id.get(raw_claim.claim_id) or pkg_state.semantic_claims.get(sem_key)
                 primary_red = pkg_state.reds[0] if pkg_state.reds else cell
-                routed_persona = str(pkg_state.routing.get("persona") or cell.spec.persona)
+                raw_routed = pkg_state.routing.get("persona")
+                if work.lane is Lane.HUNT and raw_routed == _CRYPTO_PERSONA and primary_red.spec.persona != _CRYPTO_PERSONA:
+                    routed_persona = str(primary_red.spec.persona)
+                else:
+                    routed_persona = str(raw_routed or cell.spec.persona)
+
+                rebound_relations = item["relations"]
+                rebound_warrants = item["warrants"]
+                rebound_rel_gaps = item["relation_gaps"]
+                rebound_requests = item["requests"]
+                rebound_norm_gaps = list(item["norm_gaps"])
+
                 if cs is None:
+                    claim_id = raw_claim.claim_id
                     cs = _StreamingClaimState(
-                        claim=claim,
+                        claim=raw_claim,
                         persona=routed_persona,
                         origin_red_cell=primary_red,
                         active_cap_gap=item["active_cap_gap"],
@@ -4345,37 +4722,121 @@ def _ingest_completed_red_cell(
                     cs.entities_by_bounce[0] = pkg_state.initial_work.entities
                     cs.extra_widened_by_bounce[0] = ()
                     pkg_state.claims_by_id[claim_id] = cs
+                    pkg_state.semantic_claims[sem_key] = cs
                 else:
-                    if cs.unresolvable_gap is None and item["unresolvable_gap"] is not None:
-                        cs.unresolvable_gap = item["unresolvable_gap"]
-                    merged_origins = tuple(sorted({*cs.claim.origin_cell_ids, *claim.origin_cell_ids}))
-                    merged_pre = (
-                        merge_preconditions(cs.claim, claim)
-                        if cs.claim.preconditions != claim.preconditions
-                        else cs.claim.preconditions
+                    old_claim_id = cs.claim.claim_id
+                    can_upgrade = (
+                        not cs.admitted
+                        and not cs.rejected
+                        and not cs.over_cap
+                        and _claim_preference_key(raw_claim) > _claim_preference_key(cs.claim)
                     )
-                    all_items = sorted(
-                        [*cs.pass0_red_items, (red_idx, cell, item["proposal"], item["red"], item["seen"])],
+                    merged_origins = tuple(sorted({*cs.claim.origin_cell_ids, *raw_claim.origin_cell_ids}))
+                    merged_pre = (
+                        merge_preconditions(cs.claim, raw_claim)
+                        if cs.claim.preconditions != raw_claim.preconditions
+                        else (raw_claim.preconditions if can_upgrade else cs.claim.preconditions)
+                    )
+                    all_raw = sorted(
+                        [
+                            *cs.pass0_red_raw,
+                            (
+                                red_idx, cell, raw_claim, tuple(item["norm_gaps"]),
+                                item["proposal"], item["red"], item["seen"], list(item["unresolved"]),
+                            ),
+                        ],
                         key=lambda row: row[0],
                     )
                     cs.origin_red_cell = primary_red
                     cs.persona = routed_persona
-                    cs.claim = replace(
-                        cs.claim,
-                        statement=all_items[0][2]["statement"],
-                        preconditions=merged_pre,
-                        origin_cell_ids=merged_origins,
-                    )
+                    if can_upgrade:
+                        claim_id = raw_claim.claim_id
+                        same_cwe_stmts = [row[4]["statement"] for row in all_raw if row[2].claim_id == claim_id]
+                        cs.claim = replace(
+                            raw_claim,
+                            statement=" ".join(str(same_cwe_stmts[0]).split()) if same_cwe_stmts else raw_claim.statement,
+                            preconditions=merged_pre,
+                            origin_cell_ids=merged_origins,
+                        )
+                        if old_claim_id != claim_id:
+                            pkg_state.claims_by_id.pop(old_claim_id, None)
+                            pkg_state.claims_by_id[claim_id] = cs
+                            pkg_state.buffered_claim_ids.discard(old_claim_id)
+                            if old_claim_id in pkg_state.proposed_claim_ids:
+                                pkg_state.proposed_claim_ids.discard(old_claim_id)
+                                pkg_state.proposed_claim_ids.add(claim_id)
+                                for idx_c, existing in enumerate(result.claims):
+                                    if existing.claim_id == old_claim_id:
+                                        result.claims[idx_c] = cs.claim
+                                        break
+                            _remap_claim_references(result, old_claim_id, claim_id)
+                        pkg_state.semantic_claims[sem_key] = cs
+                        cs.active_cap_gap = item["active_cap_gap"]
+                        cs.package_cap_gap = item["package_cap_gap"]
+                        merged_unres = sorted({u for row in all_raw for u in row[7]})
+                        cs.unresolvable_gap = (
+                            make_gap(GapClass.EVIDENCE_GAP, claim_id, f"gate:unresolvable_citation ({len(merged_unres)} identities)")
+                            if merged_unres else None
+                        )
+                        cs.norm_gaps.clear()
+                        cs.red_relations.clear()
+                        cs.red_warrants.clear()
+                        cs.red_relation_gaps.clear()
+                        cs.red_requests.clear()
+                        for _pi, p_cell, _pc, p_ng, p_prop, p_red, p_seen, _pu in cs.pass0_red_raw:
+                            for ng in _retarget_norm_gaps(p_ng, claim_id):
+                                cs.norm_gaps.setdefault(ng.gap_id, ng)
+                            p_war: dict[str, PredicateWarrant] = {}
+                            p_rels, p_rg = _red_relations(
+                                pkg_state.ctx, p_cell, claim_id, p_red, p_prop, p_seen,
+                                claim=cs.claim, scope=pkg_state.warrant_scope,
+                                warrants=p_war if _warrants_enabled(pkg_state.ctx) else None,
+                            )
+                            for prel in p_rels:
+                                cs.red_relations[prel.relation_id] = prel
+                            cs.red_warrants.update(p_war)
+                            cs.red_relation_gaps.extend(p_rg)
+                            cs.red_requests.extend(
+                                _requests(p_cell, claim_id, red_discovery.proposal_requests(p_red, p_prop["local_id"]))
+                            )
+                        rebound_norm_gaps = _retarget_norm_gaps(item["norm_gaps"], claim_id)
+                    else:
+                        claim_id = cs.claim.claim_id
+                        _remap_claim_references(result, raw_claim.claim_id, claim_id)
+                        same_cwe_stmts = [row[4]["statement"] for row in all_raw if row[2].claim_id == claim_id]
+                        cs.claim = replace(
+                            cs.claim,
+                            statement=" ".join(str(same_cwe_stmts[0]).split()) if same_cwe_stmts else cs.claim.statement,
+                            preconditions=merged_pre,
+                            origin_cell_ids=merged_origins,
+                        )
+                        if cs.unresolvable_gap is None and item["unresolvable_gap"] is not None:
+                            cs.unresolvable_gap = make_gap(GapClass.EVIDENCE_GAP, claim_id, item["unresolvable_gap"].reason)
+                        if raw_claim.claim_id != claim_id:
+                            rebound_norm_gaps = _retarget_norm_gaps(item["norm_gaps"], claim_id)
+                            rebound_warrants = {}
+                            rebound_relations, rebound_rel_gaps = _red_relations(
+                                pkg_state.ctx, cell, claim_id, item["red"], item["proposal"], item["seen"],
+                                claim=cs.claim, scope=pkg_state.warrant_scope,
+                                warrants=rebound_warrants if _warrants_enabled(pkg_state.ctx) else None,
+                            )
+                            rebound_requests = _requests(
+                                cell, claim_id, red_discovery.proposal_requests(item["red"], item["proposal"]["local_id"]),
+                            )
 
                 cs.pass0_red_entries.append((red_idx, cell))
                 cs.pass0_red_items.append((red_idx, cell, item["proposal"], item["red"], item["seen"]))
-                for gap in item["norm_gaps"]:
+                cs.pass0_red_raw.append((
+                    red_idx, cell, raw_claim, tuple(item["norm_gaps"]),
+                    item["proposal"], item["red"], item["seen"], list(item["unresolved"]),
+                ))
+                for gap in rebound_norm_gaps:
                     cs.norm_gaps.setdefault(gap.gap_id, gap)
-                for rel in item["relations"]:
+                for rel in rebound_relations:
                     cs.red_relations[rel.relation_id] = rel
-                cs.red_warrants.update(item["warrants"])
-                cs.red_relation_gaps.extend(item["relation_gaps"])
-                cs.red_requests.extend(item["requests"])
+                cs.red_warrants.update(rebound_warrants)
+                cs.red_relation_gaps.extend(rebound_rel_gaps)
+                cs.red_requests.extend(rebound_requests)
                 for narr in item["narratives"]:
                     cs.round_narratives.append((0, narr))
                 cs.support = _recompute_claim_support(cs.red_relations)
@@ -4385,14 +4846,14 @@ def _ingest_completed_red_cell(
                         if existing.claim_id == claim_id:
                             result.claims[idx_c] = cs.claim
                             break
-                    for rel in item["relations"]:
+                    for rel in rebound_relations:
                         cs.all_relations[rel.relation_id] = rel
                         result.relations.append(rel)
-                    cs.all_warrants.update(item["warrants"])
-                    result.warrants.update(item["warrants"])
-                    result.gaps.extend(item["norm_gaps"])
-                    result.gaps.extend(item["relation_gaps"])
-                    for req in item["requests"]:
+                    cs.all_warrants.update(rebound_warrants)
+                    result.warrants.update(rebound_warrants)
+                    result.gaps.extend(rebound_norm_gaps)
+                    result.gaps.extend(rebound_rel_gaps)
+                    for req in rebound_requests:
                         cs.all_requests[req["request_id"]] = req
                         result.requests.append(req)
                     for row in result.triage:
@@ -4416,7 +4877,7 @@ def _ingest_completed_red_cell(
                             result.claims[idx_c] = cs.claim
                             break
                     if cs.over_cap_reason != "max_active_claims":
-                        for req in item["requests"]:
+                        for req in rebound_requests:
                             cs.all_requests[req["request_id"]] = req
                             result.requests.append(req)
                     result.audit_proposals.append({
@@ -4431,29 +4892,31 @@ def _ingest_completed_red_cell(
                     })
                     continue
 
-                if item["unresolved"]:
+                if item["unresolved"] or cs.unresolvable_gap is not None:
                     if claim_id not in pkg_state.proposed_claim_ids:
                         if len(pkg_state.proposed_claim_ids) >= pkg_state.active_limit:
                             cs.over_cap = True
                             cs.over_cap_reason = "max_active_claims"
                             pkg_state.buffered_claim_ids.discard(claim_id)
-                            result.gaps.append(item["active_cap_gap"])
+                            if cs.active_cap_gap is not None:
+                                result.gaps.append(cs.active_cap_gap)
                             result.triage.append({
                                 "claim_id": claim_id,
                                 "decision": "over_cap",
                                 "reason": "max_active_claims",
                                 "support": cs.support,
                             })
-                            result.audit_proposals.append({
-                                "package_id": work.package_id,
-                                "cell_id": cell.cell_id,
-                                "round": 0,
-                                "proposal_ref": item["proposal"]["local_id"],
-                                "claim_id": None,
-                                "decision": "over_cap",
-                                "reason": "max_active_claims",
-                                "receipt_sha256": cell.record.receipt_sha256 if cell.record else None,
-                            })
+                            for _ridx, c_cell, prop, _rdoc, _seen in cs.pass0_red_items:
+                                result.audit_proposals.append({
+                                    "package_id": work.package_id,
+                                    "cell_id": c_cell.cell_id,
+                                    "round": 0,
+                                    "proposal_ref": prop["local_id"],
+                                    "claim_id": None,
+                                    "decision": "over_cap",
+                                    "reason": "max_active_claims",
+                                    "receipt_sha256": c_cell.record.receipt_sha256 if c_cell.record else None,
+                                })
                             continue
                         pkg_state.proposed_claim_ids.add(claim_id)
                         result.claims.append(cs.claim)
@@ -4461,8 +4924,8 @@ def _ingest_completed_red_cell(
                     pkg_state.buffered_claim_ids.discard(claim_id)
                     result.gaps.extend(cs.norm_gaps.values())
                     result.gaps.extend(cs.red_relation_gaps)
-                    if item["unresolvable_gap"] is not None:
-                        result.gaps.append(item["unresolvable_gap"])
+                    if cs.unresolvable_gap is not None:
+                        result.gaps.append(cs.unresolvable_gap)
                     result.triage.append({
                         "claim_id": claim_id,
                         "decision": "rejected",
@@ -4493,6 +4956,7 @@ def _ingest_completed_red_cell(
                         or len(pkg_state.proposed_claim_ids) < pkg_state.active_limit
                     )
                     and (pkg_state.red_cells_total == 1 or cs.support >= 1)
+                    and (all_done or not _cwe_can_be_outranked(cs.claim.weakness_cwe))
                 )
                 if can_admit_immediately:
                     to_dispatch.append(_admit_claim_under_lock(pkg_state, cs, round_index=0))
@@ -5779,19 +6243,34 @@ def _on_streaming_reanalysis(
 
                 for item in extracted["parsed_proposals"]:
                     prop_claim: Claim = item["claim"]
-                    if prop_claim.claim_id != claim_id:
+                    if prop_claim.claim_id != claim_id and (
+                        _semantic_defect_key(ctx, prop_claim) != _semantic_defect_key(ctx, cs.claim)
+                    ):
                         continue
+                    b_relations = item["relations"]
+                    b_warrants = item["warrants"]
+                    b_rel_gaps = item["relation_gaps"]
+                    b_requests = item["requests"]
+                    b_norm_gaps = _retarget_norm_gaps(item["norm_gaps"], claim_id)
+                    if prop_claim.claim_id != claim_id:
+                        _remap_claim_references(result, prop_claim.claim_id, claim_id)
+                        b_warrants = {}
+                        b_relations, b_rel_gaps = _red_relations(
+                            ctx, red_reanalysis_cell, claim_id, item["red"], item["proposal"], item["seen"],
+                            claim=cs.claim, scope=pkg_state.warrant_scope,
+                            warrants=b_warrants if _warrants_enabled(ctx) else None,
+                        )
+                        b_requests = _requests(
+                            red_reanalysis_cell, claim_id,
+                            red_discovery.proposal_requests(item["red"], item["proposal"]["local_id"]),
+                        )
                     merged_origins = tuple(sorted({*cs.claim.origin_cell_ids, red_reanalysis_cell.cell_id}))
                     merged_pre = (
                         merge_preconditions(cs.claim, prop_claim)
                         if cs.claim.preconditions != prop_claim.preconditions
                         else cs.claim.preconditions
                     )
-                    cs.claim = replace(
-                        cs.claim,
-                        preconditions=merged_pre,
-                        origin_cell_ids=merged_origins,
-                    )
+                    cs.claim = replace(cs.claim, preconditions=merged_pre, origin_cell_ids=merged_origins)
                     for idx_c, existing in enumerate(result.claims):
                         if existing.claim_id == claim_id:
                             result.claims[idx_c] = cs.claim
@@ -5801,19 +6280,20 @@ def _on_streaming_reanalysis(
                     )
                     for narr in item["narratives"]:
                         cs.round_narratives.append((next_b, narr))
-                    for rel in item["relations"]:
+                    for rel in b_relations:
                         cs.red_relations[rel.relation_id] = rel
                         cs.all_relations[rel.relation_id] = rel
                         result.relations.append(rel)
-                    cs.red_warrants.update(item["warrants"])
-                    cs.all_warrants.update(item["warrants"])
-                    result.warrants.update(item["warrants"])
-                    result.gaps.extend(item["norm_gaps"])
-                    result.gaps.extend(item["relation_gaps"])
-                    for req in item["requests"]:
+                    cs.red_warrants.update(b_warrants)
+                    cs.all_warrants.update(b_warrants)
+                    result.warrants.update(b_warrants)
+                    result.gaps.extend(b_norm_gaps)
+                    result.gaps.extend(b_rel_gaps)
+                    for req in b_requests:
                         cs.all_requests[req["request_id"]] = req
                         result.requests.append(req)
                     if item["poc_entry"] is not None:
+                        item["poc_entry"]["claim_id"] = claim_id
                         result.poc_basis.append(item["poc_entry"])
                     result.audit_proposals.append({
                         "package_id": reanalysis_work.package_id,
