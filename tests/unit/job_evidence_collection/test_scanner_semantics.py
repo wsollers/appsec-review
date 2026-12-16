@@ -273,18 +273,22 @@ def test_corroboration_recovers_late_agreement_before_per_tool_cap(tmp_path):
     unit, catalog, _ = make_unit_context(
         tmp_path, unit_id="source_sast.semgrep_scan",
         target_files={"a.c": "int a;\n"}, settings_override={"tool_retries": 0})
-    findings = [{"check_id": f"low-{index}", "path": "/target/a.c",
+    findings = [{"check_id": f"med-{index}", "path": "/target/a.c",
                  "start": {"line": index + 10}, "end": {"line": index + 10},
-                 "extra": {"message": "low priority", "severity": "INFO"}} for index in range(2)]
-    critical = {"check_id": "critical", "path": "/target/a.c",
-                "start": {"line": 6000}, "end": {"line": 6000},
-                "extra": {"message": "important", "severity": "CRITICAL",
-                          "metadata": {"cwe": "CWE-119"}}}
+                 "extra": {"message": "medium uncorroborated", "severity": "WARNING"}} for index in range(2)]
+    semgrep_late = {"check_id": "critical", "path": "/target/a.c",
+                    "start": {"line": 6000}, "end": {"line": 6000},
+                    "extra": {"message": "important", "severity": "INFO",
+                              "metadata": {"cwe": "CWE-119"}}}
+    opengrep_late = {"check_id": "critical", "path": "/target/a.c",
+                     "start": {"line": 6000}, "end": {"line": 6000},
+                     "extra": {"message": "important", "severity": "CRITICAL",
+                               "metadata": {"cwe": "CWE-119"}}}
 
     class ReportExecutor(FakeExecutor):
         def execute(self, request):
             result = super().execute(request)
-            rows = [*findings, critical] if request.tool_id == "tool-semgrep" else [critical]
+            rows = [*findings, semgrep_late] if request.tool_id == "tool-semgrep" else [opengrep_late]
             (request.scratch_root / "output.json").write_bytes(canonical_json(
                 {"results": rows, "errors": [], "paths": {"scanned": ["/target/a.c"]}}))
             return result
@@ -309,7 +313,7 @@ def test_corroboration_recovers_late_agreement_before_per_tool_cap(tmp_path):
                     run_root=unit.job.run_root, bounds=EvidenceBounds(max_records=2)),
                     "native_observation_sources": evidence["native_observation_sources"]}
                 assert evidence["record_count"] == 2
-                assert all(row["severity"] != "CRITICAL" for row in evidence["records"])
+                assert all(row["location"]["start_line"] != 6000 for row in evidence["records"])
                 assert evidence["telemetry"]["omitted_record_count"] == 1
             envelopes[tool_id] = ec_job._corroboration_envelope(unit, ADAPTERS[tool_id], catalog, evidence)
             # Each tool must own its evidence bytes; do not overwrite the preceding tool's artifact.

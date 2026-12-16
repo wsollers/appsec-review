@@ -5,6 +5,7 @@ import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -12,6 +13,7 @@ import subprocess
 import time
 from types import MappingProxyType
 from typing import Any
+import uuid
 import xml.etree.ElementTree as ET
 
 from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount, load_catalog
@@ -362,6 +364,30 @@ def _rule_pack_identity(unit: UnitContext, adapter: ToolAdapter) -> dict[str, An
         "assurance": "supplied_platform_excluded"}}}
 
 
+def _write_tool_text(destination: Path, content: str) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = destination.parent / f".tmp-{uuid.uuid4().hex}"
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        tmp_path.chmod(0o644)
+        os.replace(tmp_path, destination)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _stage_tool_file(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = destination.parent / f".tmp-{uuid.uuid4().hex}"
+    try:
+        shutil.copyfile(source, tmp_path)
+        tmp_path.chmod(0o644)
+        os.replace(tmp_path, destination)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
 def _prerequisites(unit: UnitContext, adapter: ToolAdapter, selection: Applicability) -> tuple[Applicability, tuple[Mount, ...], dict[str, str], str | None]:
     if not selection.applicable:
         return selection, (), {}, None
@@ -392,8 +418,7 @@ def _prerequisites(unit: UnitContext, adapter: ToolAdapter, selection: Applicabi
             return selection, (), {}, "supplied PMD security rules are unavailable"
         mounts.append(Mount(rules, "/rules", True, supplied_platform=True))
         file_list = unit.unit_root / "inputs" / "pmd-files.txt"
-        file_list.parent.mkdir(parents=True, exist_ok=True)
-        file_list.write_text("".join(f"/target/{path}\n" for path in selection.files), encoding="utf-8")
+        _write_tool_text(file_list, "".join(f"/target/{path}\n" for path in selection.files))
         mounts.append(Mount(file_list, "/inputs/pmd-files.txt", True))
     if adapter.tool_id == "tool-cppcheck" and selection.families.get("compile_database"):
         if unit.job.target_root is None:
@@ -592,13 +617,12 @@ def _write_evidence(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
         envelope["source_inventory"] = _artifact(unit.job.run_root, source_inventory)
         if envelope["source_inventory"] not in envelope["raw_artifacts"]:
             raise ValueError("source inventory is not an exact raw artifact")
-    atomic_json(destination, envelope)
     if envelope["records"]:
         provenance_receipt = validate_observation_provenance(
             unit.job.run_root, envelope["records"], parser_identity=adapter.parser_identity,
             events=unit.job.events, unit_id=unit.unit_id)
         envelope["provenance_receipt"] = provenance_receipt
-        atomic_json(destination, envelope)
+    atomic_json(destination, envelope)
     return envelope, destination
 
 
@@ -820,8 +844,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
             for relative in selection.files:
                 source = (unit.job.target_root or Path()) / relative
                 destination = staged / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, destination)
+                _stage_tool_file(source, destination)
         execution_target = unit.job.target_root or Path()
         if adapter.tool_id in {"tool-gitleaks", "tool-syft"} or (
                 swift_present and not unit.job.tools.enable_swift and adapter.tool_id not in {
@@ -850,12 +873,15 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                 if destination.exists():
                     destination_digest = file_sha256(destination)
                 else:
-                    shutil.copyfile(source, destination)
+                    _stage_tool_file(source, destination)
                     destination_digest = file_sha256(destination)
                 if destination_digest != hashes[relative]:
                     raise ValueError(f"staged scanner input identity changed: {relative}")
-            staged_files = {path.relative_to(staged_target).as_posix()
-                            for path in staged_target.rglob("*") if path.is_file() or path.is_symlink()}
+            staged_files = {
+                path.relative_to(staged_target).as_posix()
+                for path in staged_target.rglob("*")
+                if (path.is_file() or path.is_symlink()) and not path.name.startswith(".tmp-")
+            }
             if staged_files != set(selection.files):
                 raise ValueError("staged scanner inputs differ from the accepted selection")
             execution_target = staged_target

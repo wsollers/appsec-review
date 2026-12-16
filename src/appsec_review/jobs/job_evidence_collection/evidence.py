@@ -274,6 +274,30 @@ def _record_order(record: Mapping[str, Any]) -> tuple[Any, ...]:
             canonical_json({key: value for key, value in record.items() if key != "common"}))
 
 
+def _representative_rank(
+    record: Mapping[str, Any], tool_id: str, extra_tie: bytes = b"",
+) -> tuple[Any, ...]:
+    return (
+        -_SEVERITY_RANK.get(str(record.get("severity") or "UNKNOWN"), 0),
+        -(1 if record.get("dataflow_trace") is not None else 0),
+        -(1 if isinstance(record.get("rule_mapping"), Mapping) and bool(record.get("rule_mapping")) else 0),
+        _record_order(record),
+        tool_id,
+        extra_tie,
+    )
+
+
+def _cluster_priority(entry: Mapping[str, Any]) -> tuple[Any, ...]:
+    rec = entry["record"]
+    return (
+        -len(entry["scanners"]),
+        -(1 if rec.get("dataflow_trace") is not None else 0),
+        -_SEVERITY_RANK.get(str(rec.get("severity") or "UNKNOWN"), 0),
+        -len(entry["rule_ids"]),
+        _record_order(rec),
+    )
+
+
 def build_envelope(
     *, tool: Mapping[str, Any], target_fingerprint: str, applicability: Mapping[str, Any],
     coverage_scope: Mapping[str, Any], gaps: Iterable[object], raw_artifacts: Iterable[Path],
@@ -289,19 +313,20 @@ def build_envelope(
     exact_by_id: dict[str, dict[str, Any]] = {}
     corroborable_by_path_cwe: dict[tuple[str, str], list[dict[str, Any]]] = {}
     raw_scanner_findings = 0
-    normalized = []
+    normalized: list[tuple[dict[str, Any], list[dict[str, Any]], str, tuple[str, ...], tuple[str, ...]]] = []
 
     for observation in observations:
         raw_scanner_findings += 1
+        obs_gaps: list[str] = []
         obs_tool_id = str(observation.get("tool_id") or observation.get("scanner_id") or default_tool_id)
         references = merge_native_references(observation.get("_native_refs", ()))
         if not references:
-            bounded_gaps.append("provenance_unavailable: observation has no retained native result")
+            obs_gaps.append("provenance_unavailable: observation has no retained native result")
         native = redact_structure({key: value for key, value in observation.items()
                                    if key not in {"_native_refs", "_native_selector", "tool_id", "scanner_id"}})
         message, truncated = _text(native.get("message", ""), bounds.max_field_bytes)
         if truncated:
-            bounded_gaps.append("one or more normalized fields were truncated")
+            obs_gaps.append("one or more normalized fields were truncated")
         location = safe_location(native.get("path"), native.get("start_line"), native.get("end_line"), paths)
         if location is not None and source_hashes and source_hashes.get(location["path"]):
             location["source_sha256"] = source_hashes[location["path"]]
@@ -318,7 +343,7 @@ def build_envelope(
             if native.get(field) is not None:
                 rendered, field_truncated = _text(native[field], bounds.max_field_bytes)
                 if field_truncated:
-                    bounded_gaps.append(f"normalized {field} exceeded its field bound")
+                    obs_gaps.append(f"normalized {field} exceeded its field bound")
                 else:
                     record[field] = rendered
         rule_mapping = _rule_mapping(native.get("rule_mapping"))
@@ -331,26 +356,25 @@ def build_envelope(
             record["artifact_evidence"] = True
         location_gaps: tuple[str, ...] = ()
         if location is None and native.get("path"):
-            bounded_gaps.append("location_unresolved: native source path is not in the accepted catalog")
+            obs_gaps.append("location_unresolved: native source path is not in the accepted catalog")
             location_gaps = ("location_unresolved",)
         record["evidence_id"] = "evidence-" + hashlib.sha256(canonical_json(record)).hexdigest()[:24]
-        normalized.append((record, references, obs_tool_id, location_gaps))
+        normalized.append((record, references, obs_tool_id, location_gaps, tuple(obs_gaps)))
 
     # Ascending intervals form connected components, including a late bridge between buckets.
-    for record, references, obs_tool_id, location_gaps in sorted(
-            normalized, key=lambda item: (_record_order(item[0]), item[2], canonical_json(item[1]))):
-        location, trace = record["location"], record.get("dataflow_trace")
+    for record, references, obs_tool_id, location_gaps, obs_gaps in sorted(
+            normalized,
+            key=lambda item: (_record_order(item[0]), item[2], item[3], canonical_json(item[1]), item[4])):
+        bounded_gaps.extend(obs_gaps)
+        location = record["location"]
         rule_tag = f"{obs_tool_id}:{record['native_rule_id']}"
         cwe_family = extract_cwe_family(record) if record["category"] == "source_sast" else None
 
         if record["evidence_id"] in exact_by_id:
             entry = exact_by_id[record["evidence_id"]]
-            entry["ref_batches"].append(references)
+            entry["members"].append((record, references, obs_tool_id, location_gaps))
             entry["scanners"].add(obs_tool_id)
             entry["rule_ids"].add(rule_tag)
-            merged_trace = _prefer_trace(entry["record"].get("dataflow_trace"), trace)
-            if merged_trace is not None:
-                entry["record"]["dataflow_trace"] = merged_trace
             continue
 
         matched_cluster: dict[str, Any] | None = None
@@ -361,25 +385,19 @@ def build_envelope(
                     break
 
         if matched_cluster is not None:
-            matched_cluster["ref_batches"].append(references)
+            matched_cluster["members"].append((record, references, obs_tool_id, location_gaps))
             matched_cluster["scanners"].add(obs_tool_id)
             matched_cluster["rule_ids"].add(rule_tag)
-            existing_rec = matched_cluster["record"]
-            if _SEVERITY_RANK.get(record["severity"], 0) > _SEVERITY_RANK.get(existing_rec["severity"], 0):
-                existing_rec["severity"] = record["severity"]
-            merged_trace = _prefer_trace(existing_rec.get("dataflow_trace"), trace)
-            if merged_trace is not None:
-                existing_rec["dataflow_trace"] = merged_trace
-            existing_loc = existing_rec["location"]
-            existing_loc["start_line"] = min(int(existing_loc["start_line"]), int(location["start_line"]))
-            existing_loc["end_line"] = max(int(existing_loc["end_line"]), int(location["end_line"]))
-            matched_cluster["match_location"] = {**location, "end_line": existing_loc["end_line"]}
+            new_end = max(int(matched_cluster["match_location"]["end_line"]), int(location["end_line"]))
+            matched_cluster["match_location"] = {**location, "end_line": new_end}
             exact_by_id[record["evidence_id"]] = matched_cluster
             continue
 
         entry = {
-            "record": record, "ref_batches": [references], "scanners": {obs_tool_id},
-            "rule_ids": {rule_tag}, "cwe_family": cwe_family, "location_gaps": location_gaps,
+            "members": [(record, references, obs_tool_id, location_gaps)],
+            "scanners": {obs_tool_id},
+            "rule_ids": {rule_tag},
+            "cwe_family": cwe_family,
             "match_location": dict(location) if location is not None else None,
         }
         clusters.append(entry)
@@ -387,12 +405,41 @@ def build_envelope(
         if location is not None and cwe_family is not None:
             corroborable_by_path_cwe.setdefault((location["path"], cwe_family), []).append(entry)
 
-    records: list[dict[str, Any]] = []
-    total = 0
+    finalized_clusters: list[dict[str, Any]] = []
     corroborated_clusters = 0
 
     for entry in clusters:
-        record = entry["record"]
+        ranked_members = sorted(
+            entry["members"],
+            key=lambda m: _representative_rank(m[0], m[2], canonical_json(m[1])),
+        )
+        best_rec = ranked_members[0][0]
+        record = dict(best_rec)
+        if record.get("location") is not None:
+            min_start = min(
+                int(m[0]["location"]["start_line"]) for m in ranked_members if m[0].get("location") is not None
+            )
+            max_end = max(
+                int(m[0]["location"]["end_line"]) for m in ranked_members if m[0].get("location") is not None
+            )
+            record["location"] = {**record["location"], "start_line": min_start, "end_line": max_end}
+        merged_trace: dict[str, Any] | None = None
+        for member_rec, _, _, _ in ranked_members:
+            merged_trace = _prefer_trace(merged_trace, member_rec.get("dataflow_trace"))
+        if merged_trace is not None:
+            record["dataflow_trace"] = merged_trace
+        if "rule_mapping" not in record:
+            fallback_mapping = next(
+                (dict(m[0]["rule_mapping"]) for m in ranked_members if isinstance(m[0].get("rule_mapping"), Mapping)),
+                None,
+            )
+            if fallback_mapping is not None:
+                record["rule_mapping"] = fallback_mapping
+        if record.get("language") is None:
+            record["language"] = next(
+                (m[0]["language"] for m in ranked_members if m[0].get("language") is not None),
+                None,
+            )
         scanners_sorted = sorted(entry["scanners"])
         rules_sorted = sorted(entry["rule_ids"])
         if len(rules_sorted) > 1 or len(scanners_sorted) > 1:
@@ -402,18 +449,33 @@ def build_envelope(
             if entry["cwe_family"] is not None:
                 record["cwe_family"] = entry["cwe_family"]
             corroborated_clusters += 1
-            record["evidence_id"] = "evidence-" + hashlib.sha256(canonical_json(record)).hexdigest()[:24]
+            without_id = {k: v for k, v in record.items() if k != "evidence_id"}
+            record["evidence_id"] = "evidence-" + hashlib.sha256(canonical_json(without_id)).hexdigest()[:24]
 
-        first_refs = entry["ref_batches"][0] if entry["ref_batches"] else []
+        finalized_clusters.append({
+            "record": record,
+            "ref_batches": [m[1] for m in ranked_members],
+            "scanners": entry["scanners"],
+            "rule_ids": entry["rule_ids"],
+            "location_gaps": tuple(sorted({gap for m in ranked_members for gap in m[3]})),
+        })
+
+    records: list[dict[str, Any]] = []
+    total = 0
+
+    for finalized in sorted(finalized_clusters, key=_cluster_priority):
+        record = finalized["record"]
+        ref_batches = finalized["ref_batches"]
+        first_refs = ref_batches[0] if ref_batches else []
         common = common_metadata(
             {"tool_id": default_tool_id, **record},
             evidence_refs=first_refs, payload_schema="appsec-review/static-tool-evidence/2",
             record_kind="observation" if record["category"] == "software_inventory" else "finding",
-            gaps=entry["location_gaps"],
+            gaps=finalized["location_gaps"],
         )
         if pre_cap_sink is not None:
             pre_cap_sink({**record, "common": {
-                **common, "evidence_refs": merge_native_references(*entry["ref_batches"])}})
+                **common, "evidence_refs": merge_native_references(*ref_batches)}})
         if len(records) >= bounds.max_records:
             bounded_gaps.append("normalized record count bound reached")
             continue
@@ -423,7 +485,7 @@ def build_envelope(
             bounded_gaps.append("normalized total byte bound reached")
             continue
         total += len(encoded)
-        for extra_refs in entry["ref_batches"][1:]:
+        for extra_refs in ref_batches[1:]:
             merged = merge_native_references(record["common"]["evidence_refs"], extra_refs)
             delta = len(canonical_json(merged)) - len(canonical_json(record["common"]["evidence_refs"]))
             if total + delta > bounds.max_total_bytes:
@@ -462,18 +524,21 @@ def corroborate_sast_records(
 ) -> dict[str, Any]:
     if type(max_findings_per_scope) is not int or not 1 <= max_findings_per_scope <= 1_000_000:
         raise ValueError("max_findings_per_scope must be an integer in [1, 1000000]")
-    clusters: list[dict[str, Any]] = []
+    raw_clusters: list[dict[str, Any]] = []
     by_path_cwe: dict[tuple[str, str], list[dict[str, Any]]] = {}
     exact_fallback: dict[tuple[str, str, int, str], dict[str, Any]] = {}
     raw_scanner_findings = 0
-    inputs = []
+    inputs: list[tuple[str, Mapping[str, Any]]] = []
     for tool_id in sorted(tool_envelopes):
         envelope = tool_envelopes[tool_id]
         env_records = list(envelope.get("records") or ())
         env_telemetry = envelope.get("telemetry") if isinstance(envelope.get("telemetry"), Mapping) else {}
         raw_scanner_findings += max(len(env_records), int(env_telemetry.get("raw_scanner_findings", len(env_records))))
         inputs.extend((tool_id, rec) for rec in env_records if isinstance(rec, Mapping))
-    for tool_id, rec in sorted(inputs, key=lambda item: (_record_order(item[1]), item[0])):
+    for tool_id, rec in sorted(
+        inputs,
+        key=lambda item: (_record_order(item[1]), item[0], canonical_json(item[1].get("common"))),
+    ):
         if rec.get("category") != "source_sast":
             continue
         loc = rec.get("location") if isinstance(rec.get("location"), Mapping) else None
@@ -483,8 +548,6 @@ def corroborate_sast_records(
         scanners.add(tool_id)
         rule_ids = set(rec.get("scanner_rule_ids") or [f"{tool_id}:{rule_id}"])
         rule_ids.add(f"{tool_id}:{rule_id}")
-        trace = rec.get("dataflow_trace") if isinstance(rec.get("dataflow_trace"), Mapping) else None
-        refs = list((rec.get("common") or {}).get("evidence_refs") or ())
 
         if loc is not None and cwe_family is not None:
             path_str = str(loc.get("path") or "")
@@ -494,27 +557,20 @@ def corroborate_sast_records(
                     matched = candidate
                     break
             if matched is not None:
+                matched["members"].append((tool_id, rec))
                 matched["scanners"].update(scanners)
                 matched["rule_ids"].update(rule_ids)
-                if _SEVERITY_RANK.get(str(rec.get("severity")), 0) > _SEVERITY_RANK.get(matched["severity"], 0):
-                    matched["severity"] = str(rec.get("severity"))
-                matched["dataflow_trace"] = _prefer_trace(matched["dataflow_trace"], dict(trace) if trace else None)
-                matched["location"]["start_line"] = min(int(matched["location"]["start_line"]), int(loc.get("start_line") or 1))
-                matched["location"]["end_line"] = max(int(matched["location"]["end_line"]), int(loc.get("end_line") or 1))
-                matched["match_location"] = {**loc, "end_line": matched["location"]["end_line"]}
-                matched["evidence_refs"] = merge_native_references(matched["evidence_refs"], refs)
+                new_end = max(int(matched["match_location"].get("end_line") or 1), int(loc.get("end_line") or 1))
+                matched["match_location"] = {**dict(loc), "end_line": new_end}
                 continue
             cluster = {
-                "cwe_family": cwe_family, "severity": str(rec.get("severity") or "UNKNOWN"),
-                "category": "source_sast", "message": str(rec.get("message") or ""),
-                "location": dict(loc), "language": rec.get("language"),
+                "cwe_family": cwe_family,
                 "match_location": dict(loc),
-                "rule_mapping": dict(rec["rule_mapping"]) if isinstance(rec.get("rule_mapping"), Mapping) else None,
-                "scanners": scanners, "rule_ids": rule_ids,
-                "dataflow_trace": dict(trace) if trace is not None else None,
-                "evidence_refs": merge_native_references(refs),
+                "members": [(tool_id, rec)],
+                "scanners": scanners,
+                "rule_ids": rule_ids,
             }
-            clusters.append(cluster)
+            raw_clusters.append(cluster)
             by_path_cwe.setdefault((path_str, cwe_family), []).append(cluster)
         else:
             path_str = str(loc.get("path") or "") if loc is not None else ""
@@ -522,24 +578,75 @@ def corroborate_sast_records(
             fb_key = (path_str, rule_id, start_line, str(rec.get("message") or ""))
             if fb_key in exact_fallback:
                 existing = exact_fallback[fb_key]
+                existing["members"].append((tool_id, rec))
                 existing["scanners"].update(scanners)
                 existing["rule_ids"].update(rule_ids)
-                if _SEVERITY_RANK.get(str(rec.get("severity")), 0) > _SEVERITY_RANK.get(existing["severity"], 0):
-                    existing["severity"] = str(rec["severity"])
-                existing["dataflow_trace"] = _prefer_trace(existing["dataflow_trace"], dict(trace) if trace else None)
-                existing["evidence_refs"] = merge_native_references(existing["evidence_refs"], refs)
                 continue
             cluster = {
-                "cwe_family": cwe_family, "severity": str(rec.get("severity") or "UNKNOWN"),
-                "category": "source_sast", "message": str(rec.get("message") or ""),
-                "location": dict(loc) if loc is not None else None, "language": rec.get("language"),
-                "rule_mapping": dict(rec["rule_mapping"]) if isinstance(rec.get("rule_mapping"), Mapping) else None,
-                "scanners": scanners, "rule_ids": rule_ids,
-                "dataflow_trace": dict(trace) if trace is not None else None,
-                "evidence_refs": merge_native_references(refs),
+                "cwe_family": cwe_family,
+                "match_location": dict(loc) if loc is not None else None,
+                "members": [(tool_id, rec)],
+                "scanners": scanners,
+                "rule_ids": rule_ids,
             }
-            clusters.append(cluster)
+            raw_clusters.append(cluster)
             exact_fallback[fb_key] = cluster
+
+    clusters: list[dict[str, Any]] = []
+    for raw in raw_clusters:
+        ranked_members = sorted(
+            raw["members"],
+            key=lambda m: _representative_rank(m[1], m[0], canonical_json(m[1].get("common"))),
+        )
+        _, best_rec = ranked_members[0]
+        merged_trace: dict[str, Any] | None = None
+        for _, m_rec in ranked_members:
+            trace = m_rec.get("dataflow_trace")
+            if isinstance(trace, Mapping):
+                merged_trace = _prefer_trace(merged_trace, dict(trace))
+        best_loc = best_rec.get("location") if isinstance(best_rec.get("location"), Mapping) else None
+        if best_loc is not None:
+            loc_members = [
+                m_rec["location"] for _, m_rec in ranked_members
+                if isinstance(m_rec.get("location"), Mapping)
+            ]
+            min_start = min(int(item.get("start_line") or 1) for item in loc_members)
+            max_end = max(int(item.get("end_line") or 1) for item in loc_members)
+            merged_loc: dict[str, Any] | None = {**dict(best_loc), "start_line": min_start, "end_line": max_end}
+            if not merged_loc.get("source_sha256"):
+                sha = next((item.get("source_sha256") for item in loc_members if item.get("source_sha256")), None)
+                if sha is not None:
+                    merged_loc["source_sha256"] = sha
+        else:
+            merged_loc = None
+        merged_lang = next(
+            (m_rec.get("language") for _, m_rec in ranked_members if m_rec.get("language") is not None),
+            None,
+        )
+        merged_mapping = next(
+            (
+                dict(m_rec["rule_mapping"])
+                for _, m_rec in ranked_members
+                if isinstance(m_rec.get("rule_mapping"), Mapping) and m_rec["rule_mapping"]
+            ),
+            None,
+        )
+        merged_refs = merge_native_references(
+            *(list((m_rec.get("common") or {}).get("evidence_refs") or ()) for _, m_rec in ranked_members)
+        )
+        clusters.append({
+            "cwe_family": raw["cwe_family"],
+            "severity": str(best_rec.get("severity") or "UNKNOWN"),
+            "category": "source_sast",
+            "message": str(best_rec.get("message") or ""),
+            "location": merged_loc,
+            "language": merged_lang,
+            "rule_mapping": merged_mapping,
+            "scanners": raw["scanners"],
+            "rule_ids": raw["rule_ids"],
+            "dataflow_trace": merged_trace,
+            "evidence_refs": merged_refs,
+        })
 
     by_scope: dict[str, list[dict[str, Any]]] = {}
     for cluster in clusters:
@@ -562,7 +669,11 @@ def corroborate_sast_records(
                 -_SEVERITY_RANK.get(item["severity"], 0),
                 str((item["location"] or {}).get("path") or ""),
                 int((item["location"] or {}).get("start_line") or 0),
+                int((item["location"] or {}).get("end_line") or 0),
                 sorted(item["rule_ids"])[0],
+                str(item.get("cwe_family") or ""),
+                str(item.get("message") or ""),
+                tuple(sorted(item["rule_ids"])),
             ),
         )
         for item in ranked[:cap]:
