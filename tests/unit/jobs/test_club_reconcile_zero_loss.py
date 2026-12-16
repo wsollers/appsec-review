@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
+import sqlite3
 import json
 from pathlib import Path
 import tomllib
@@ -457,7 +458,8 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
     core, scope = _build_two_area_club_fixture(run_root)
     assert len(scope.board_items) == 2
 
-    reconcile_models_seen: list[tuple[str, str, str]] = []
+    reconcile_models_seen: list[tuple[str, bool, str, str]] = []
+    primary_cell_by_area: dict[str, str] = {}
 
     def _rescue_infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         del timeout_seconds
@@ -512,7 +514,9 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
             }
         elif req.role == "club_team_lead" and task_name == "reconcile_readings":
             area_id = str((inner.get("area") or {}).get("area_id") or "")
-            reconcile_models_seen.append((area_id, req.model, req.reasoning))
+            first_cell_id = primary_cell_by_area.setdefault(area_id, req.cell_id)
+            is_rescue_cell = req.cell_id != first_cell_id
+            reconcile_models_seen.append((area_id, is_rescue_cell, req.model, req.reasoning))
             assert req.task_input["capability"]["max_turns"] == 1
             assert req.task_input["capability"]["max_queries"] == 0
             assert req.task_input["capability"]["tools"] == []
@@ -520,7 +524,7 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
             assert "inside_out_observation" in inner
             assert "module_source_excerpts" in inner
 
-            if str(req.model).startswith("gemini-"):
+            if not is_rescue_cell:
                 if failure_mode == "timeout":
                     raise TimeoutError("Copilot RPC query timed out after 1200s")
                 raise ProviderError(
@@ -529,7 +533,7 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
                     code="session_error",
                 )
 
-            assert req.model == "gpt-6.3-astra"
+            assert req.model == "gemini-4-hydrogen"
             assert req.reasoning == "high"
             if "identity" in area_id:
                 prop = {
@@ -543,7 +547,7 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
                     "citations": [sym_lbl, sink_lbl],
                     "lead_position": "disagrees_proceed",
                 }
-                summary = "Astra rescue synthesis private narrative for identity area."
+                summary = "Hydrogen rescue synthesis private narrative for identity area."
             else:
                 prop = {
                     "neutral_predicate": (
@@ -556,7 +560,7 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
                     "citations": [sym_lbl, sink_lbl],
                     "lead_position": "disagrees_proceed",
                 }
-                summary = "Astra rescue synthesis private narrative for storage area."
+                summary = "Hydrogen rescue synthesis private narrative for storage area."
             payload = {
                 "schema": "appsec-review/club-lead-reconciliation/1",
                 "outcome": "propositions_emitted",
@@ -607,19 +611,20 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
     assert result.accounting.propositions_emitted == 2
     assert result.accounting.verifier_handoffs_emitted == 2
 
-    # Primary gemini-4-neon ran 3-step ladder (medium -> low -> gemini-4-hydrogen high), then astra rescued in 1 turn per area
-    gemini_reconciles = [item for item in reconcile_models_seen if item[1].startswith("gemini-")]
-    astra_reconciles = [item for item in reconcile_models_seen if item[1] == "gpt-6.3-astra"]
-    assert len(gemini_reconciles) == 6
+    # Primary gemini-4-neon ran 3-step ladder (medium -> low -> gemini-4-hydrogen high), then hydrogen rescued in 1 turn per area
+    primary_reconciles = [item for item in reconcile_models_seen if not item[1]]
+    hydrogen_rescues = [item for item in reconcile_models_seen if item[1]]
+    assert len(primary_reconciles) == 6
     for area_key in ("area:identity", "area:storage"):
-        area_ladder = [(m, r) for a, m, r in gemini_reconciles if a == area_key]
+        area_ladder = [(m, r) for a, _pkg, m, r in primary_reconciles if a == area_key]
         assert area_ladder == [
             ("gemini-4-neon", "medium"),
             ("gemini-4-neon", "low"),
             ("gemini-4-hydrogen", "high"),
         ]
-    assert len(astra_reconciles) == 2
-    assert all(r == "high" for _, _, r in astra_reconciles)
+    assert len(hydrogen_rescues) == 2
+    assert all(m == "gemini-4-hydrogen" and r == "high" for _, _, m, r in hydrogen_rescues)
+    assert not any(m == "gpt-6.3-astra" for _, _, m, _ in reconcile_models_seen)
 
     # Primary failure is honestly recorded in producer_gaps, metrics, and accounting
     primary_fail_gaps = [
@@ -638,8 +643,8 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
     assert by_area["area:storage"].security_predicate is SecurityPredicate.SQL_INJECTION
 
     for area_key, narrative_snip in (
-        ("area:identity", "Astra rescue synthesis private narrative for identity area."),
-        ("area:storage", "Astra rescue synthesis private narrative for storage area."),
+        ("area:identity", "Hydrogen rescue synthesis private narrative for identity area."),
+        ("area:storage", "Hydrogen rescue synthesis private narrative for storage area."),
     ):
         prop = by_area[area_key]
         assert narrative_snip in prop.forbidden_markers
@@ -647,9 +652,11 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
 
         origin_actors = [ActorRecord(**rec) for rec in prop.origin_actor_records]
         astra_actors = [act for act in origin_actors if act.model == "gpt-6.3-astra"]
-        # Selection lead, outside_in reviewer, rescued reconcile lead, and blue challenger all used astra
-        assert len(astra_actors) == 4
-        rescue_lead_actor = astra_actors[2]
+        hydrogen_actors = [act for act in origin_actors if act.model == "gemini-4-hydrogen"]
+        # Selection lead, outside_in reviewer, and blue challenger used astra; rescued reconcile lead used hydrogen
+        assert len(astra_actors) == 3
+        assert len(hydrogen_actors) == 1
+        rescue_lead_actor = hydrogen_actors[0]
         assert rescue_lead_actor.actor_id in prop.forbidden_markers
 
         blind_verifier = ActorRecord(
@@ -741,6 +748,9 @@ def test_club_manager_cross_model_astra_rescue_recovers_propositions_and_preserv
     assert vh_disk["count"] == 2
     assert acct_disk["schema"] == COHORT_ACCOUNTING_SCHEMA
     assert acct_disk["areas_closed"] == 2
+    with sqlite3.connect(attempt_root / "coordination" / "club_board.sqlite3") as _conn:
+        _lkeys = [r[0] for r in _conn.execute("SELECT logical_key FROM assignments").fetchall()]
+    assert sum(1 for k in _lkeys if str(k).endswith("|rescue:hydrogen")) == 2
 
 
 def test_club_manager_skips_duplicate_rescue_when_astra_absent_or_already_primary(
