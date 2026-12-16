@@ -27,6 +27,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import math
+from pathlib import PurePosixPath
 import re
 from typing import Any
 
@@ -66,6 +67,48 @@ FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/3"
 FAMILY_RULES["artifact_scanner"] = "appsec-review/lead-family/artifact_scanner/3"
 FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/2"
 ADVISORY_FAMILIES = frozenset({"artifact_scanner", "dependency_advisory"})
+MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"config_scanner", "ci_rule"})
+DEPENDENCY_MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"dependency_advisory"})
+_EXACT_MANIFEST_NAMES = frozenset({
+    "cmakelists.txt", "makefile", "gnumakefile", "cargo.toml", "cargo.lock",
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+    "pnpm-lock.yaml", "bun.lock", "bun.lockb", "pyproject.toml", "poetry.lock",
+    "pdm.lock", "uv.lock", "pipfile", "pipfile.lock", "setup.py", "setup.cfg",
+    "go.mod", "go.sum", "go.work", "go.work.sum", "pom.xml", "gradle.lockfile",
+    "gradle.properties", "gemfile", "gemfile.lock", "composer.json", "composer.lock",
+    "packages.config", "packages.lock.json", "directory.packages.props",
+    "directory.build.props", "vcpkg.json", "vcpkg-configuration.json",
+    "conanfile.txt", "conanfile.py", "conan.lock", "workspace", "workspace.bazel",
+    "module.bazel", "build", "build.bazel", "pubspec.yaml", "pubspec.lock",
+    "mix.exs", "mix.lock", "rebar.config", "rebar.lock", "package.resolved",
+    "podfile", "podfile.lock", "renv.lock", "environment.yml", "conda-lock.yml",
+})
+_MANIFEST_PREFIXES = (
+    "dockerfile", "containerfile", "requirements", "constraints",
+    "build.gradle", "settings.gradle", "gemfile", "pipfile", "cartfile",
+)
+_MANIFEST_SUFFIXES = frozenset({
+    ".cmake", ".lock", ".toml", ".json", ".yaml", ".yml", ".xml", ".gradle",
+    ".csproj", ".fsproj", ".vbproj", ".vcxproj", ".props", ".targets",
+    ".gemspec", ".podspec", ".tf", ".tfvars", ".hcl", ".ini", ".cfg", ".conf",
+})
+
+
+def is_dependency_manifest_path(path: str | None) -> bool:
+    """True when ``path`` names a dependency manifest, lockfile, IaC, or build configuration file."""
+    if not path:
+        return False
+    norm = str(path).replace("\\", "/").strip("/")
+    if not norm:
+        return False
+    p = PurePosixPath(norm)
+    name = p.name.lower()
+    suffix = p.suffix.lower()
+    if name in _EXACT_MANIFEST_NAMES or name.startswith(_MANIFEST_PREFIXES):
+        return True
+    if suffix in _MANIFEST_SUFFIXES:
+        return True
+    return "lock" in name or "sbom" in name or "manifest" in name
 # Producer whose accepted shard must exist for the family to have coverage.
 FAMILY_PRODUCERS = {
     "source_sast": ("source_sast",), "codeql": ("codeql",), "artifact_scanner": ("artifact_scanner",),
@@ -257,6 +300,7 @@ class Lead:
     coverage_gaps: tuple[ScopeGap, ...] = ()
     control_assessment: Mapping[str, Any] | None = field(default=None, compare=False, hash=False)
     build_unit_hint: str | None = None
+    package_hint: str | None = field(default=None, compare=False, hash=False)
 
     @property
     def effective_severity(self) -> str:
@@ -735,7 +779,19 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
                 related=related, advisory=context,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
-                                    for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap)))
+                                    for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
+                package_hint=(
+                    str(pkg_val)[:256]
+                    if family in ADVISORY_FAMILIES
+                    and (
+                        pkg_val := _first(payload, ("package", "package_name"))
+                        or _first(
+                            payload.get("observation") if isinstance(payload.get("observation"), Mapping) else {},
+                            ("package", "package_name"),
+                        )
+                    ) is not None
+                    else None
+                )))
 
     post_build_shards = scope.producer("post_build_hardening").shards
     post_build_relations = _relations(scope, post_build_shards)
@@ -879,3 +935,13 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
             continue
         kept.append(lead)
     return tuple(kept), tuple(excluded)
+
+
+
+def lead_manifest_group_key(lead: Lead) -> tuple[str, str] | None:
+    """Return ``(family, path)`` when ``lead`` consolidates with sibling findings on the same manifest/config file."""
+    if lead.family in MANIFEST_CONSOLIDATION_FAMILIES and lead.path:
+        return (lead.family, str(lead.path))
+    if lead.family in DEPENDENCY_MANIFEST_CONSOLIDATION_FAMILIES and is_dependency_manifest_path(lead.path):
+        return (lead.family, str(lead.path))
+    return None
