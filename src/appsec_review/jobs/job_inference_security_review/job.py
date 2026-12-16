@@ -112,7 +112,13 @@ from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json
 from . import audit, bounded_publication, chains, stages
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
-    WARRANTS_SCHEMA, PackageWork, ReviewContext, lane_failure, run_lane, validated_lead_severity,
+    WARRANTS_SCHEMA,
+    CrossLaneTeamSemaphore,
+    PackageWork,
+    ReviewContext,
+    lane_failure,
+    run_lane,
+    validated_lead_severity,
 )
 
 PRODUCES: tuple[Artifact, ...] = (
@@ -470,7 +476,9 @@ def review_index_names(indexes: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
 def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repository_root: Path,
                    settings: InferenceSecurityReviewSettings, infer: Callable[..., Any], manifest_sha256: str,
                    packages_doc: Mapping[str, Any], scope_out: Mapping[str, Any],
-                   manifest_path: Path | None = None) -> ReviewContext:
+                   manifest_path: Path | None = None,
+                   semaphore: ReviewTeamSemaphore | None = None,
+                   lane_events: Mapping[Lane, threading.Event] | None = None) -> ReviewContext:
     """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy."""
     root = Path(repository_root)
     vocabulary, crosswalk = _taxonomy(root)
@@ -480,13 +488,24 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     core.warm_shard_digests()
     index_names = review_index_names(core.manifest["indexes"])
     query_sets = set(_read(Path(run_root), scope_out["artifact"])["query_sets"])
+    resolved_semaphore = (
+        semaphore
+        if semaphore is not None
+        else CrossLaneTeamSemaphore.for_run(
+            Path(run_root),
+            settings.teams.review_teams,
+            attempt_root=Path(attempt_root),
+            lane_events=lane_events,
+        )
+    )
     ctx = ReviewContext(
         run_root=Path(run_root), run_id=run_id, repository_root=root, settings=settings, core=core, infer=infer,
         attempt_id=Path(attempt_root).name,
+        attempt_root=Path(attempt_root),
         result_cache=cache_from_settings(settings.result_cache, sha256_hex({"run_id": run_id, "attempt_id": Path(attempt_root).name})),
         receipts_root=Path(attempt_root) / "cells",
         budget=JobBudget(Path(attempt_root) / "budget", settings.budgets, _new_timing_mode="active_v2"),
-        semaphore=ReviewTeamSemaphore.for_run(Path(run_root), settings.teams.review_teams),
+        semaphore=resolved_semaphore,
         vocabulary=vocabulary, crosswalk=crosswalk, covers=load_persona_covers(root, registry),
         role_tools={name: tuple(value.get("tools", ())) for name, value in registry["roles"].items()},
         schemas=SchemaSet(root / SCHEMA_DIRECTORY),
@@ -517,6 +536,25 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     club_preverify_lock = threading.Lock()
     club_preverify_futures: dict[Path, tuple[PublicationThreadPoolExecutor, Any]] = {}
+    cross_lane_sem_lock = threading.Lock()
+    cross_lane_semaphores: dict[Path, CrossLaneTeamSemaphore] = {}
+
+    def _attempt_cross_lane_semaphore(
+        run_root: Path, attempt_root: Path, review_teams: int
+    ) -> CrossLaneTeamSemaphore:
+        attempt_key = Path(attempt_root).resolve()
+        with cross_lane_sem_lock:
+            sem = cross_lane_semaphores.get(attempt_key)
+            if sem is None or sem.base_slots != int(review_teams):
+                sem = CrossLaneTeamSemaphore.for_run(
+                    Path(run_root), int(review_teams), attempt_root=Path(attempt_root)
+                )
+                cross_lane_semaphores[attempt_key] = sem
+            return sem
+
+    def _cleanup_cross_lane_semaphore(attempt_root: Path) -> None:
+        with cross_lane_sem_lock:
+            cross_lane_semaphores.pop(Path(attempt_root).resolve(), None)
 
     def _cleanup_club_preverify(attempt_root: Path) -> None:
         with club_preverify_lock:
@@ -986,13 +1024,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             works = package_works(run_root, packages_doc)
             ledger_path = unit.unit_root / "ledger.jsonl"
             other = Lane.HUNT if lane is Lane.LEAD else Lane.LEAD
+            shared_sem = _attempt_cross_lane_semaphore(
+                run_root, unit.job.attempt_root, settings.teams.review_teams
+            )
             try:
                 ctx = review_context(
                     run_root=run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
                     repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
                     manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                     manifest_path=(run_root / unit.output("scope.accept_manifest")["manifest_path"]),
-                    packages_doc=packages_doc, scope_out=scope_out)
+                    packages_doc=packages_doc, scope_out=scope_out,
+                    semaphore=shared_sem)
                 # The lanes run in parallel (review protocol v3; run 0006 paid lead plus hunt serially), so lane A's
                 # sealed claims are not supplied to lane B here: same-defect proposals fold at merge through claim/3.
                 # ``teams.lead_seeds`` stays for a consumer that runs after both lanes.
@@ -1000,8 +1042,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                     ledger_path=ledger_path, stream=unit.unit_id,
                                     signal_dir=unit.job.attempt_root / "lanes")
             except IntegrityError:
+                shared_sem.mark_lane_completed(lane, status="FAILED")
                 raise
             except Exception as exc:  # an entire lane failing is an ordinary, accounted gap
+                shared_sem.mark_lane_completed(lane, status="FAILED")
                 from appsec_review.runtime import execution_safety as safety
                 safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
                 safety.fail(f"review lane failed: {type(exc).__name__}", action=f"review.lane.{lane.value}")
@@ -1010,6 +1054,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 document = lane_failure(lane, works, f"{type(exc).__name__}", ledger_path, unit.unit_id,
                                         warrants_enabled=settings.warrant_policy.enabled)
                 unit.job.events.write("INFERENCE_REVIEW_LANE_FAILED", lane=lane.value, error_type=type(exc).__name__)
+            else:
+                if not shared_sem.is_lane_completed(lane):
+                    shared_sem.mark_lane_completed(lane, status="COMPLETED")
             document["ledger_shard"]["path"] = _artifact(run_root, ledger_path)["path"]
             document["chain_seeds"]["path"] = _artifact(run_root, Path(document["chain_seeds"]["path"]))["path"]
             if document.get("poc_basis"):
@@ -1605,6 +1652,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             return unit_executor.execute(context)
         finally:
             _cleanup_club_preverify(context.attempt_root)
+            _cleanup_cross_lane_semaphore(context.attempt_root)
 
     return Job(
         JOB_ID,

@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
+import threading
 from typing import Any, Literal
 
 from appsec_review.storage import canonical_json
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .discovery import _MACRO_PREFIX_ALIASES, _domain, _reference, _relative, _text, _within
 from .native_inference_contracts import (
@@ -1092,9 +1095,116 @@ class _Curation:
         }
 
 
+DEFAULT_CURATION_WORKERS = 4
+
+
+@dataclass
+class _CurationBatchOutcome:
+    kind: Literal["apply", "preserve"]
+    identifiers: list[str]
+    validated: dict[str, Any] | None = None
+    over_cap: NativeInferenceOverCap | None = None
+    reason: str = ""
+    bound: bool = False
+    child_proposer: Any = None
+    fatal_error: BaseException | None = None
+
+
+def _prepare_parallel_proposer_bundles(propose: Any) -> dict[str, tuple[str, str]]:
+    from .native_inference_runtime import NativeProposer
+
+    if not isinstance(propose, NativeProposer):
+        return {}
+    try:
+        from appsec_review.guidance.compose import pin_bundle, render_prompt
+        from appsec_review.guidance.workers import worker_bundle
+
+        propose._check_model()
+        curation_bundle = (
+            propose._bundles["native_curation"]
+            if "native_curation" in propose._bundles
+            else worker_bundle(propose.repository_root, "native_curation")
+        )
+        digest = pin_bundle(propose.run_root, curation_bundle)["bundle_sha256"]
+        return {"curate": (render_prompt(curation_bundle), digest)}
+    except Exception:
+        return {}
+
+
+def _fork_batch_proposer(propose: Any, pinned_guidance: Mapping[str, tuple[str, str]]) -> tuple[Propose, Any]:
+    from .native_inference_runtime import NativeProposer
+
+    if not isinstance(propose, NativeProposer):
+        return propose, None
+
+    class _BatchNativeProposer(NativeProposer):
+        def _guidance(self, task: str, *, stage: str | None = None) -> tuple[str, str]:
+            key = stage or ("curate" if task == "native_component_curation" else "plan")
+            cached = pinned_guidance.get(key)
+            if cached is not None:
+                prompt_text, digest = cached
+                if digest not in self.guidance_hashes:
+                    self.guidance_hashes.append(digest)
+                return prompt_text, digest
+            return super()._guidance(task, stage=stage)
+
+    child = _BatchNativeProposer(
+        repository_root=propose.repository_root,
+        run_root=propose.run_root,
+        model=propose.model,
+        infer=propose.infer,
+        bounds=propose.bounds,
+        events=propose.events,
+        unit_id=propose.unit_id,
+        output_dir=propose.output_dir,
+    )
+    return child, child
+
+
+def _merge_batch_proposer(parent: Any, child: Any) -> None:
+    if parent is None or child is None:
+        return
+    for digest in child.guidance_hashes:
+        if digest not in parent.guidance_hashes:
+            parent.guidance_hashes.append(digest)
+    parent.artifacts.extend(child.artifacts)
+    parent._usage.extend(child._usage)
+    for key, value in child.metrics.items():
+        parent.metrics[key] += value
+
+
+def _partition_curation_leaf_batches(
+    curation: _Curation,
+    eligible: list[str],
+    *,
+    batch_size: int,
+    propose: Propose | None,
+) -> list[tuple[Literal["oversize_payload", "call"], list[str], dict[str, Any] | None]]:
+    budget_fn = getattr(propose, "payload_byte_limit", None)
+    steps: list[tuple[Literal["oversize_payload", "call"], list[str], dict[str, Any] | None]] = []
+
+    def visit(identifiers: list[str]) -> None:
+        payload = curation.payload(identifiers)
+        payload_limit = int(budget_fn("curate")) if callable(budget_fn) else curation.bounds.max_payload_bytes
+        if len(canonical_json(payload)) > payload_limit:
+            if len(identifiers) > 1:
+                middle = len(identifiers) // 2
+                visit(identifiers[:middle])
+                visit(identifiers[middle:])
+            else:
+                steps.append(("oversize_payload", identifiers, None))
+            return
+        steps.append(("call", identifiers, payload))
+
+    for offset in range(0, len(eligible), batch_size):
+        visit(eligible[offset:offset + batch_size])
+    return steps
+
+
 def curate_native_components(
     discovery: DiscoveryResult, files: Sequence[NativeFile], *,
     propose: Propose | None, bounds: NativeInferenceBounds, max_output_tokens: int | None = None,
+    max_workers: int = DEFAULT_CURATION_WORKERS,
 ) -> CurationResult:
     """Curate names and inferred SDK families without I/O or transport.
 
@@ -1104,9 +1214,14 @@ def curate_native_components(
     inference, never the retention of conservative originals and corroborated claims. With the
     configured ``max_output_tokens`` each batch is also sized so one reply's decisions fit the cap
     (``curation_batch_size``); a validated reply that still exceeds it is kept under a budget gap.
+    Independent batches execute across ``PublicationThreadPoolExecutor(max_workers=max_workers)``
+    and reassemble in canonical ``0..N-1`` batch order on the main thread before locality
+    reconciliation so outputs remain byte-identical to ``max_workers=1``.
     """
     if not isinstance(bounds, NativeInferenceBounds) or (propose is not None and not callable(propose)):
         raise ValueError("NativeInferenceBounds and a callable proposer (or None) are required")
+    if type(max_workers) is not int or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
     batch_size = curation_batch_size(bounds, max_output_tokens)
     curation = _Curation(discovery, files, bounds)
     identifiers = sorted(curation.sources)
@@ -1117,9 +1232,131 @@ def curate_native_components(
             curation.preserve(identifier, "field_bytes omitted oversized input context", bound=True)
         else:
             eligible.append(identifier)
-    for offset in range(0, len(eligible), batch_size):
-        curation.batch(eligible[offset:offset + batch_size], propose)
+
+    if propose is None or max_workers == 1:
+        for offset in range(0, len(eligible), batch_size):
+            curation.batch(eligible[offset:offset + batch_size], propose)
+        return curation.finish()
+
+    leaf_steps = _partition_curation_leaf_batches(
+        curation, eligible, batch_size=batch_size, propose=propose
+    )
+    admitted_indices: list[int] = []
+    budget_lock = threading.Lock()
+    reserved_calls = 0
+    completed_calls = 0
+    step_dispositions: list[Literal["oversize_payload", "max_calls", "call"]] = []
+    for step_kind, _chunk_ids, _payload in leaf_steps:
+        if step_kind == "oversize_payload":
+            step_dispositions.append("oversize_payload")
+        else:
+            with budget_lock:
+                if reserved_calls >= bounds.max_calls:
+                    step_dispositions.append("max_calls")
+                else:
+                    reserved_calls += 1
+                    step_dispositions.append("call")
+                    admitted_indices.append(len(step_dispositions) - 1)
+
+    if len(admitted_indices) <= 1:
+        for offset in range(0, len(eligible), batch_size):
+            curation.batch(eligible[offset:offset + batch_size], propose)
+        return curation.finish()
+
+    bundles = _prepare_parallel_proposer_bundles(propose)
+
+    def _execute_batch(step_index: int) -> _CurationBatchOutcome:
+        nonlocal completed_calls
+        _kind, batch_ids, batch_payload = leaf_steps[step_index]
+        assert batch_payload is not None
+        batch_propose, child_proposer = _fork_batch_proposer(propose, bundles)
+        over_cap: NativeInferenceOverCap | None = None
+        try:
+            proposal = batch_propose("curate", batch_payload)
+        except NativeInferenceOverCap as exc:
+            over_cap, proposal = exc, exc.proposal
+        except NativeInferenceError as exc:
+            with budget_lock:
+                completed_calls += 1
+            return _CurationBatchOutcome(
+                kind="preserve",
+                identifiers=batch_ids,
+                reason=f"proposal failed ({exc.kind}): {exc}",
+                child_proposer=child_proposer,
+            )
+        except BaseException as exc:
+            with budget_lock:
+                completed_calls += 1
+            return _CurationBatchOutcome(
+                kind="preserve",
+                identifiers=batch_ids,
+                child_proposer=child_proposer,
+                fatal_error=exc,
+            )
+
+        with budget_lock:
+            completed_calls += 1
+        try:
+            validated = curation.validate(proposal, batch_ids)
+        except _InvalidProposal as exc:
+            suffix = f"; {over_cap}" if over_cap is not None else ""
+            return _CurationBatchOutcome(
+                kind="preserve",
+                identifiers=batch_ids,
+                reason=f"invalid proposal: {exc}{suffix}",
+                child_proposer=child_proposer,
+            )
+        except BaseException as exc:
+            return _CurationBatchOutcome(
+                kind="preserve",
+                identifiers=batch_ids,
+                child_proposer=child_proposer,
+                fatal_error=exc,
+            )
+        return _CurationBatchOutcome(
+            kind="apply",
+            identifiers=batch_ids,
+            validated=validated,
+            over_cap=over_cap,
+            child_proposer=child_proposer,
+        )
+
+    worker_count = min(max_workers, len(admitted_indices))
+    outcomes_by_step: dict[int, _CurationBatchOutcome] = {}
+    with PublicationThreadPoolExecutor(
+        max_workers=worker_count, thread_name_prefix="dep-curate"
+    ) as pool:
+        futures = {
+            step_idx: pool.submit(_execute_batch, step_idx)
+            for step_idx in admitted_indices
+        }
+        for step_idx in admitted_indices:
+            outcomes_by_step[step_idx] = futures[step_idx].result()
+
+    for step_idx, (_step_kind, batch_ids, _payload) in enumerate(leaf_steps):
+        disp = step_dispositions[step_idx]
+        if disp == "oversize_payload":
+            curation.preserve(batch_ids[0], "max_payload_bytes omitted input context", bound=True)
+            continue
+        if disp == "max_calls":
+            for identifier in batch_ids:
+                curation.preserve(identifier, "max_calls omitted input batch", bound=True)
+            continue
+        outcome = outcomes_by_step[step_idx]
+        _merge_batch_proposer(propose, outcome.child_proposer)
+        curation.calls += 1
+        if outcome.fatal_error is not None:
+            raise outcome.fatal_error
+        if outcome.kind == "preserve":
+            for identifier in batch_ids:
+                curation.preserve(identifier, outcome.reason, bound=outcome.bound)
+        else:
+            assert outcome.validated is not None
+            if outcome.over_cap is not None:
+                curation.budget_gap(batch_ids, outcome.over_cap)
+            curation.apply(outcome.validated, batch_ids)
+
     return curation.finish()
 
 
-__all__ = ["curate_native_components", "curation_batch_size"]
+__all__ = ["DEFAULT_CURATION_WORKERS", "curate_native_components", "curation_batch_size"]

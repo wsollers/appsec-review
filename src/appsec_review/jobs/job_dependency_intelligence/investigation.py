@@ -10,12 +10,14 @@ import hashlib
 import json
 from pathlib import PurePosixPath
 import re
+import threading
 import tomllib
 from typing import Any, Literal
 from urllib.parse import quote, unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 from appsec_review.storage import canonical_json
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .discovery import (
     _Discovery, _domain, _normalized_name, _physical_lines, _reference, _relative, _text, _within,
@@ -494,17 +496,109 @@ def _combine(left: Claim, right: Claim) -> Claim:
     return merged
 
 
+DEFAULT_INVESTIGATION_WORKERS = 4
+
+
+@dataclass
+class _InvestigationBudget:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    calls: int = 0
+    bytes_read: int = 0
+
+
+@dataclass
+class _RootInvestigationOutcome:
+    candidates: list[NativeCandidate]
+    metrics: dict[str, int]
+    new_evidence: dict[str, NativeEvidence]
+    gaps: dict[bytes, CoverageGap]
+    findings: list[dict[str, Any]]
+    child_proposer: Any = None
+    fatal_error: BaseException | None = None
+
+
+def _prepare_investigation_proposer_bundles(propose: Any) -> dict[str, tuple[str, str]]:
+    from .native_inference_runtime import NativeProposer
+
+    if not isinstance(propose, NativeProposer):
+        return {}
+    try:
+        from appsec_review.guidance.compose import pin_bundle, render_prompt
+        from appsec_review.guidance.workers import worker_bundle
+
+        propose._check_model()
+        pinned: dict[str, tuple[str, str]] = {}
+        for stage_key, worker_name in (("plan", "native_plan"), ("metadata", "native_metadata")):
+            bundle = (
+                propose._bundles[worker_name]
+                if worker_name in propose._bundles
+                else worker_bundle(propose.repository_root, worker_name)
+            )
+            digest = pin_bundle(propose.run_root, bundle)["bundle_sha256"]
+            pinned[stage_key] = (render_prompt(bundle), digest)
+        return pinned
+    except Exception:
+        return {}
+
+
+def _fork_investigation_proposer(
+    propose: Any, pinned_guidance: Mapping[str, tuple[str, str]]
+) -> tuple[Propose | None, Any]:
+    from .native_inference_runtime import NativeProposer
+
+    if not isinstance(propose, NativeProposer):
+        return propose, None
+
+    class _BatchNativeProposer(NativeProposer):
+        def _guidance(self, task: str, *, stage: str | None = None) -> tuple[str, str]:
+            key = stage or ("curate" if task == "native_component_curation" else "plan")
+            cached = pinned_guidance.get(key)
+            if cached is not None and task in {"native_component_curation", "native_metadata_investigation"}:
+                prompt_text, digest = cached
+                if digest not in self.guidance_hashes:
+                    self.guidance_hashes.append(digest)
+                return prompt_text, digest
+            return super()._guidance(task, stage=stage)
+
+    child = _BatchNativeProposer(
+        repository_root=propose.repository_root,
+        run_root=propose.run_root,
+        model=propose.model,
+        infer=propose.infer,
+        bounds=propose.bounds,
+        events=propose.events,
+        unit_id=propose.unit_id,
+        output_dir=propose.output_dir,
+    )
+    return child, child
+
+
+def _merge_investigation_proposer(parent: Any, child: Any) -> None:
+    if parent is None or child is None:
+        return
+    for digest in child.guidance_hashes:
+        if digest not in parent.guidance_hashes:
+            parent.guidance_hashes.append(digest)
+    parent.artifacts.extend(child.artifacts)
+    parent._usage.extend(child._usage)
+    for key, value in child.metrics.items():
+        parent.metrics[key] += value
+
+
 class _Investigation:
     def __init__(self, discovery: DiscoveryResult, files: Sequence[NativeFile], *,
                  read_file: Callable[[NativeFile, int], bytes], propose: Propose | None,
-                 bounds: NativeInferenceBounds) -> None:
+                 bounds: NativeInferenceBounds, max_workers: int = DEFAULT_INVESTIGATION_WORKERS) -> None:
         self.discovery = deepcopy(discovery)
         self.read_file, self.propose, self.bounds = read_file, propose, bounds
+        self.max_workers = max_workers
         self.metrics = dict.fromkeys(_COUNTERS, 0)
-        self.calls = 0
+        self._budget = _InvestigationBudget()
+        self.last_failure_kind: str | None = None
         self.gaps: dict[bytes, CoverageGap] = {}
         self.findings: list[dict[str, Any]] = []
         self.evidence = {item["evidence_id"]: item for item in self.discovery["evidence"]}
+        self._new_evidence: dict[str, NativeEvidence] = {}
         self.domains: dict[int, str] = {}
         self.files: dict[tuple[str, str, str], NativeFile] = {}
         for source in files:
@@ -540,23 +634,59 @@ class _Investigation:
         }
         self.gaps[canonical_json(gap)] = gap
 
+    @property
+    def calls(self) -> int:
+        with self._budget.lock:
+            return self._budget.calls
+
+    def _fork_root_worker(self, batch_propose: Propose | None) -> "_Investigation":
+        worker = _Investigation.__new__(_Investigation)
+        worker.discovery = self.discovery
+        worker.read_file = self.read_file
+        worker.propose = batch_propose
+        worker.bounds = self.bounds
+        worker.max_workers = 1
+        worker.fingerprint = self.fingerprint
+        worker.metrics = dict.fromkeys(_COUNTERS, 0)
+        worker._budget = self._budget
+        worker.last_failure_kind = None
+        worker.gaps = {}
+        worker.findings = []
+        worker.evidence = dict(self.evidence)
+        worker._new_evidence = {}
+        worker.domains = self.domains
+        worker.files = self.files
+        return worker
+
     def _payload_limit(self, stage: Literal["plan", "metadata"]) -> int:
         budget_fn = getattr(self.propose, "payload_byte_limit", None)
         return int(budget_fn(stage)) if callable(budget_fn) else self.bounds.max_payload_bytes
 
     def request(self, stage: Literal["plan", "metadata"], payload: dict[str, Any]) -> Mapping[str, Any] | None:
         scope = payload["candidate_id"]
-        self.last_failure_kind: str | None = None
+        self.last_failure_kind = None
         if self.propose is None:
             self.gap("input_missing", scope, "metadata investigation model is unavailable")
             return None
-        if self.calls >= self.bounds.max_calls:
+        payload_bytes = canonical_json(payload)
+        payload_limit = self._payload_limit(stage)
+        with self._budget.lock:
+            if self._budget.calls >= self.bounds.max_calls:
+                over_calls = True
+                over_payload = False
+            elif len(payload_bytes) > payload_limit:
+                over_calls = False
+                over_payload = True
+            else:
+                over_calls = False
+                over_payload = False
+                self._budget.calls += 1
+        if over_calls:
             self.gap("bounds", scope, f"max_calls: {stage} request omitted")
             return None
-        if len(canonical_json(payload)) > self._payload_limit(stage):
+        if over_payload:
             self.gap("bounds", scope, f"max_payload_bytes: {stage} request omitted")
             return None
-        self.calls += 1
         try:
             result = self.propose(stage, deepcopy(payload))
         except NativeInferenceError as exc:
@@ -595,12 +725,19 @@ class _Investigation:
         return next(iter(domains))
 
     def read(self, record: NativeFile) -> _Read | None:
+        record = deepcopy(record)
         path, size = record["path"], record["size_bytes"]
         if size > self.bounds.bytes_per_file:
             self.gap("bounds", path, "bytes_per_file: selected file omitted")
             self.metrics["omitted_files"] += 1
             return None
-        if size > self.bounds.source_bytes_limit - self.metrics["bytes_read"]:
+        with self._budget.lock:
+            if size > self.bounds.source_bytes_limit - self._budget.bytes_read:
+                over_source_limit = True
+            else:
+                over_source_limit = False
+                self._budget.bytes_read += size
+        if over_source_limit:
             self.gap("bounds", path, "source_bytes_limit: selected file omitted")
             self.metrics["omitted_files"] += 1
             return None
@@ -608,10 +745,16 @@ class _Investigation:
         try:
             data = self.read_file(record, self.bounds.bytes_per_file)
         except OSError as exc:
+            with self._budget.lock:
+                self._budget.bytes_read = max(0, self._budget.bytes_read - size)
             if identity != canonical_json({key: value for key, value in record.items() if key != "backing"}):
                 raise NativeInputIntegrityError("failed reader changed accepted file identity") from exc
             self.gap("read_failed", path, f"authenticated read failed: {type(exc).__name__}")
             return None
+        except BaseException:
+            with self._budget.lock:
+                self._budget.bytes_read = max(0, self._budget.bytes_read - size)
+            raise
         if identity != canonical_json({key: value for key, value in record.items() if key != "backing"}):
             raise NativeInputIntegrityError("authenticated reader changed accepted file identity")
         if not isinstance(data, bytes):
@@ -646,6 +789,7 @@ class _Investigation:
         }
         record["evidence_id"] = evidence_identity(record)
         self.evidence[record["evidence_id"]] = record
+        self._new_evidence[record["evidence_id"]] = record
         return record["evidence_id"]
 
     def citation(self, value: Any, reads: Mapping[str, _Read]) -> tuple[str, int, int, str] | None:
@@ -672,6 +816,7 @@ class _Investigation:
         domain: str,
         *,
         allowed_paths: set[str] | None = None,
+        other_roots: set[str] | None = None,
     ) -> None:
         candidate = candidates[0]
         scope, root, name = (candidate["candidate_id"], candidate["package_root"], candidate["native_name"])
@@ -680,9 +825,13 @@ class _Investigation:
             return
         self.metrics["roots_investigated"] += 1
         owner = _owner(root, name)
-        other_roots = {item["package_root"] for item in self.discovery["candidates"]
-                       if item["root_id"] == candidate["root_id"] and item not in candidates
-                       and self.domains.get(id(item)) == domain}
+        if other_roots is None:
+            group_ids = {id(c) for c in candidates}
+            other_roots = {
+                item["package_root"] for item in self.discovery["candidates"]
+                if item["root_id"] == candidate["root_id"] and id(item) not in group_ids
+                and self.domains.get(id(item)) == domain
+            }
         catalog = [file for (file_domain, root_id, path), file in sorted(self.files.items())
                    if file_domain == domain and root_id == candidate["root_id"]
                    and _local(path, owner, root, other_roots) and _eligible(path)
@@ -1068,12 +1217,80 @@ class _Investigation:
                 (domain, sub_group, allowed_paths)
                 for sub_group, allowed_paths in _split_curated_group(group)
             )
-        for index, (domain, group, allowed_paths) in enumerate(work_items):
-            if index >= self.bounds.component_limit:
-                self.metrics["omitted_candidates"] += len(group)
-                self.gap("bounds", group[0]["candidate_id"], "component_limit: investigation omitted")
-            else:
+        active_items = work_items[:self.bounds.component_limit]
+        overflow_items = work_items[self.bounds.component_limit:]
+        if self.propose is None or self.max_workers == 1 or len(active_items) <= 1:
+            for domain, group, allowed_paths in active_items:
                 self.root(group, domain, allowed_paths=allowed_paths)
+        else:
+            bundles = _prepare_investigation_proposer_bundles(self.propose)
+            other_roots_by_index: list[set[str]] = []
+            for domain, group, _allowed_paths in active_items:
+                group_ids = {id(c) for c in group}
+                root_id = group[0]["root_id"]
+                other_roots_by_index.append({
+                    item["package_root"]
+                    for item in self.discovery["candidates"]
+                    if item["root_id"] == root_id
+                    and id(item) not in group_ids
+                    and self.domains.get(id(item)) == domain
+                })
+
+            def _run_root_batch(item_idx: int) -> _RootInvestigationOutcome:
+                domain, group, allowed_paths = active_items[item_idx]
+                batch_propose, child_proposer = _fork_investigation_proposer(self.propose, bundles)
+                worker = self._fork_root_worker(batch_propose)
+                local_candidates = deepcopy(group)
+                try:
+                    worker.root(
+                        local_candidates,
+                        domain,
+                        allowed_paths=allowed_paths,
+                        other_roots=other_roots_by_index[item_idx],
+                    )
+                except BaseException as exc:
+                    return _RootInvestigationOutcome(
+                        candidates=local_candidates,
+                        metrics=worker.metrics,
+                        new_evidence=worker._new_evidence,
+                        gaps=worker.gaps,
+                        findings=worker.findings,
+                        child_proposer=child_proposer,
+                        fatal_error=exc,
+                    )
+                return _RootInvestigationOutcome(
+                    candidates=local_candidates,
+                    metrics=worker.metrics,
+                    new_evidence=worker._new_evidence,
+                    gaps=worker.gaps,
+                    findings=worker.findings,
+                    child_proposer=child_proposer,
+                )
+
+            worker_count = min(self.max_workers, len(active_items))
+            outcomes: list[_RootInvestigationOutcome] = []
+            with PublicationThreadPoolExecutor(
+                max_workers=worker_count, thread_name_prefix="dep-investigate"
+            ) as pool:
+                futures = [pool.submit(_run_root_batch, idx) for idx in range(len(active_items))]
+                outcomes = [fut.result() for fut in futures]
+
+            for (_domain, group, _allowed_paths), outcome in zip(active_items, outcomes, strict=True):
+                _merge_investigation_proposer(self.propose, outcome.child_proposer)
+                if outcome.fatal_error is not None:
+                    raise outcome.fatal_error
+                for dst, src in zip(group, outcome.candidates, strict=True):
+                    dst.clear()
+                    dst.update(src)
+                for key, value in outcome.metrics.items():
+                    self.metrics[key] += value
+                self.evidence.update(outcome.new_evidence)
+                self.gaps.update(outcome.gaps)
+                self.findings.extend(outcome.findings)
+
+        for _domain, group, _allowed_paths in overflow_items:
+            self.metrics["omitted_candidates"] += len(group)
+            self.gap("bounds", group[0]["candidate_id"], "component_limit: investigation omitted")
         for candidate in candidates:
             purl = candidate.get("purl")
             if purl is None:
@@ -1128,7 +1345,7 @@ class _Investigation:
 def investigate_native_metadata(
     discovery: DiscoveryResult, files: Sequence[NativeFile], *,
     read_file: Callable[[NativeFile, int], bytes], propose: Propose | None,
-    bounds: NativeInferenceBounds,
+    bounds: NativeInferenceBounds, max_workers: int = DEFAULT_INVESTIGATION_WORKERS,
 ) -> InvestigationResult:
     """Investigate each physical root once; callback retries and usage belong to transport.
 
@@ -1140,12 +1357,18 @@ def investigate_native_metadata(
     release but no package-manager coordinate of any kind publishes
     ``pkg:generic/<name>@<release>`` as an inferred, evidence-bound PURL
     (basis ``derived_generic_purl``). Reader custody/integrity errors propagate.
+    Independent roots execute across ``PublicationThreadPoolExecutor(max_workers=max_workers)``
+    and reassemble in canonical ``0..N-1`` root order on the main thread.
     """
     if not isinstance(bounds, NativeInferenceBounds) or not callable(read_file):
         raise ValueError("NativeInferenceBounds and read_file are required")
+    if type(max_workers) is not int or max_workers < 1:
+        raise ValueError("max_workers must be a positive integer")
     if not isinstance(files, Sequence) or isinstance(files, (str, bytes)):
         raise ValueError("native files must be a finite sequence")
-    return _Investigation(discovery, files, read_file=read_file, propose=propose, bounds=bounds).run()
+    return _Investigation(
+        discovery, files, read_file=read_file, propose=propose, bounds=bounds, max_workers=max_workers
+    ).run()
 
 
-__all__ = ["investigate_native_metadata"]
+__all__ = ["DEFAULT_INVESTIGATION_WORKERS", "investigate_native_metadata"]

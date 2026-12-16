@@ -145,9 +145,19 @@ from appsec_review.review.streaming_pipeline import (
     evaluate_reanalysis_eligibility,
     sanitize_reanalysis_questions,
 )
-from appsec_review.review.teams import FairShareScheduler, QueuedPackage, ReviewTeamSemaphore, TeamUnavailable
+from contextlib import contextmanager
+from appsec_review.review.teams import (
+    MAX_TEAMS,
+    TEAM_DIRECTORY,
+    FairShareScheduler,
+    QueuedPackage,
+    ReviewTeamSemaphore,
+    TeamSlot,
+    TeamUnavailable,
+)
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, WarrantScope, warrant_json
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage.lock import FileLock, LockUnavailable
 
 from .schemas import SchemaSet
 from .evidence_fulfillment import (
@@ -156,6 +166,211 @@ from .evidence_fulfillment import (
 )
 
 LANE_SCHEMA = "appsec-review/inference-review-lane/1"
+LANE_COMPLETED_SCHEMA = "appsec-review/inference-review-lane-completed/1"
+MAX_CROSS_LANE_REVIEW_TEAMS = 12
+
+
+def boosted_review_teams(review_teams: int) -> int:
+    """Dynamic team ceiling once the sibling lane finishes: ``min(2 * review_teams, 12)`` (never below base)."""
+    base = max(1, int(review_teams))
+    return max(base, min(2 * base, MAX_CROSS_LANE_REVIEW_TEAMS))
+
+
+def lane_completed_marker_path(attempt_root: Path, lane: Lane | str) -> Path:
+    """Path to the atomic sibling-completion marker inside ``attempt_root``."""
+    return Path(attempt_root) / f"lane_{Lane(lane).value}_completed.json"
+
+
+def write_lane_completed_marker(
+    attempt_root: Path, lane: Lane | str, *, status: str = "COMPLETED"
+) -> Path:
+    """Atomically publish ``<attempt_root>/lane_<lane>_completed.json`` via ``.tmp-<uuid> -> os.replace``."""
+    selected = Lane(lane)
+    target = lane_completed_marker_path(attempt_root, selected)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.tmp-{uuid4().hex}"
+    payload = canonical_json({
+        "schema": LANE_COMPLETED_SCHEMA,
+        "lane": selected.value,
+        "status": status,
+    })
+    try:
+        with tmp.open("wb") as stream:
+            stream.write(payload)
+            stream.flush()
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return target
+
+
+def is_lane_completed_on_disk(attempt_root: Path | None, lane: Lane | str) -> bool:
+    """Return True when a valid JSON object completion marker exists on disk for ``lane``."""
+    if attempt_root is None:
+        return False
+    marker = lane_completed_marker_path(attempt_root, lane)
+    if not marker.is_file():
+        return False
+    try:
+        doc = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, Mapping)
+
+
+class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
+    """Run-wide kernel file-lock semaphore that dynamically reclaims finished sibling-lane team slots.
+
+    While both ``lead`` and ``hunt`` are active, each lane acquires only from ``0 .. base_slots - 1``
+    (``review_teams``). Once the sibling lane finishes ? observed either via a shared in-process
+    ``threading.Event`` or via ``<attempt_root>/lane_<sibling>_completed.json`` in Dagster multiprocess ?
+    ``effective_slots(lane)`` latches up to ``boosted_review_teams(base_slots)`` (``min(2 * review_teams, 12)``)
+    without altering ``ctx.settings.teams.review_teams``, package routing, or ``cell_fingerprint``.
+    """
+
+    def __init__(
+        self,
+        root: Path,
+        slots: int,
+        *,
+        attempt_root: Path | None = None,
+        lane_events: Mapping[Lane, threading.Event] | None = None,
+        boosted_slots: int | None = None,
+        wait_seconds: float = 3600.0,
+        poll_seconds: float = 0.05,
+    ) -> None:
+        super().__init__(root, slots, wait_seconds=wait_seconds, poll_seconds=poll_seconds)
+        self.base_slots = slots
+        resolved_boosted = boosted_review_teams(slots) if boosted_slots is None else int(boosted_slots)
+        if type(resolved_boosted) is not int or not self.base_slots <= resolved_boosted <= MAX_TEAMS:
+            raise ValueError(
+                f"boosted review team slots must be an integer between {self.base_slots} and {MAX_TEAMS}"
+            )
+        self.boosted_slots = resolved_boosted
+        self.attempt_root = Path(attempt_root) if attempt_root is not None else None
+        self._events: dict[Lane, threading.Event] = {
+            Lane.LEAD: (
+                lane_events[Lane.LEAD]
+                if lane_events is not None and Lane.LEAD in lane_events
+                else threading.Event()
+            ),
+            Lane.HUNT: (
+                lane_events[Lane.HUNT]
+                if lane_events is not None and Lane.HUNT in lane_events
+                else threading.Event()
+            ),
+        }
+        self._latched_completed: dict[Lane, bool] = {Lane.LEAD: False, Lane.HUNT: False}
+        self._listeners_lock = threading.Lock()
+        self._listeners: list[Callable[[], None]] = []
+
+    @classmethod
+    def for_run(
+        cls,
+        run_root: Path,
+        slots: int,
+        *,
+        attempt_root: Path | None = None,
+        lane_events: Mapping[Lane, threading.Event] | None = None,
+        boosted_slots: int | None = None,
+        **kwargs: float,
+    ) -> "CrossLaneTeamSemaphore":
+        return cls(
+            Path(run_root) / TEAM_DIRECTORY,
+            slots,
+            attempt_root=attempt_root,
+            lane_events=lane_events,
+            boosted_slots=boosted_slots,
+            **kwargs,
+        )
+
+    @staticmethod
+    def sibling_lane(lane: Lane | str) -> Lane:
+        return Lane.HUNT if Lane(lane) is Lane.LEAD else Lane.LEAD
+
+    def sibling_event(self, lane: Lane | str) -> threading.Event:
+        return self._events[self.sibling_lane(lane)]
+
+    def add_listener(self, callback: Callable[[], None]) -> None:
+        with self._listeners_lock:
+            self._listeners.append(callback)
+
+    def _notify_listeners(self) -> None:
+        with self._listeners_lock:
+            callbacks = list(self._listeners)
+        for cb in callbacks:
+            cb()
+
+    def is_lane_completed(self, lane: Lane | str) -> bool:
+        selected = Lane(lane)
+        if self._latched_completed[selected]:
+            return True
+        if self._events[selected].is_set():
+            self._latched_completed[selected] = True
+            return True
+        if is_lane_completed_on_disk(self.attempt_root, selected):
+            self._latched_completed[selected] = True
+            self._events[selected].set()
+            self._notify_listeners()
+            return True
+        return False
+
+    def is_sibling_completed(self, lane: Lane | str) -> bool:
+        return self.is_lane_completed(self.sibling_lane(lane))
+
+    def effective_slots(self, lane: Lane | str) -> int:
+        return self.boosted_slots if self.is_sibling_completed(lane) else self.base_slots
+
+    def mark_lane_completed(
+        self,
+        lane: Lane | str,
+        *,
+        status: str = "COMPLETED",
+        write_marker: bool = True,
+    ) -> Path | None:
+        selected = Lane(lane)
+        marker: Path | None = None
+        if write_marker and self.attempt_root is not None:
+            marker = write_lane_completed_marker(self.attempt_root, selected, status=status)
+        self._latched_completed[selected] = True
+        self._events[selected].set()
+        self._notify_listeners()
+        return marker
+
+    def _try_any_for(self, lane: Lane) -> tuple[int, FileLock] | None:
+        limit = self.effective_slots(lane)
+        for slot in range(limit):
+            lock = FileLock(self.slot_path(slot))
+            try:
+                lock.__enter__()
+            except LockUnavailable:
+                continue
+            return slot, lock
+        return None
+
+    @contextmanager
+    def acquire(self, lane: Lane | str, *, wait_seconds: float | None = None) -> Iterator[TeamSlot]:
+        selected_lane = Lane(lane)
+        other_event = self.sibling_event(selected_lane)
+        deadline = time.monotonic() + (self.wait_seconds if wait_seconds is None else wait_seconds)
+        while (acquired := self._try_any_for(selected_lane)) is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TeamUnavailable(f"no review team became free within the wait bound: {self.root}")
+            wait_step = min(self.poll_seconds, remaining)
+            if not other_event.is_set():
+                other_event.wait(timeout=wait_step)
+            else:
+                time.sleep(wait_step)
+        slot, lock = acquired
+        try:
+            yield TeamSlot(selected_lane, slot, self.slot_path(slot))
+        finally:
+            lock.__exit__(None, None, None)
 VALIDATOR_VERSION = "inference-review-results/4"
 CHAIN_SEEDS_SCHEMA = "appsec-review/red-chain-seeds/1"
 POC_BASIS_SCHEMA = "appsec-review/red-poc-basis/1"
@@ -381,6 +596,7 @@ class ReviewContext:
     # loaded once from the run when ``attack_chains.derived_continuity`` names ``same_native_executable``.
     native_continuity: Any = None
     _native_continuity_loaded: bool = False
+    attempt_root: Path | None = None
     _bundles: dict[str, dict[str, Any]] = field(default_factory=dict)
     _populations: dict[_PopulationKey, dict[str, Any]] = field(default_factory=dict)
     _population_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -3499,23 +3715,77 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
                for index, work in enumerate(ordered)]
     if lane is Lane.HUNT and getattr(ctx, "cross_lane_seeds", None) is not None:
         ordered = [seeded_work(work, ctx.cross_lane_seeds) for work in ordered]
-    if _use_streaming_pipeline(ctx):
-        teams = _run_packages_streaming(
-            ctx,
-            lane,
-            ordered,
-            launches=launches,
-            package_allocation_lane=package_allocation[lane],
-            spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
+    inferred_attempt_root = (
+        Path(ctx.attempt_root)
+        if getattr(ctx, "attempt_root", None) is not None
+        else Path(signal_dir).parent
+    )
+    if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+        if ctx.semaphore.attempt_root is None:
+            ctx.semaphore.attempt_root = inferred_attempt_root
+    elif type(ctx.semaphore) is ReviewTeamSemaphore:
+        ctx.semaphore = CrossLaneTeamSemaphore(
+            ctx.semaphore.root,
+            ctx.semaphore.slots,
+            attempt_root=inferred_attempt_root,
+            wait_seconds=ctx.semaphore.wait_seconds,
+            poll_seconds=ctx.semaphore.poll_seconds,
         )
-    else:
-        with ThreadPoolExecutor(max_workers=max(1, ctx.settings.teams.review_teams), thread_name_prefix=lane.value) as pool:
-            futures = []
-            for index, work in enumerate(ordered):
-                limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
-                futures.append(pool.submit(run_team, ctx, work, launch=index < launches,
-                                           not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})"))
-            teams = _await_ordered(futures, ctx=ctx)
+    lane_completed_status = "COMPLETED"
+    try:
+        if _use_streaming_pipeline(ctx):
+            teams = _run_packages_streaming(
+                ctx,
+                lane,
+                ordered,
+                launches=launches,
+                package_allocation_lane=package_allocation[lane],
+                spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
+            )
+        else:
+            base_workers = max(1, int(ctx.settings.teams.review_teams))
+            boosted_workers = (
+                ctx.semaphore.boosted_slots
+                if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+                else base_workers
+            )
+            limiter = _DynamicStageLimiter(
+                base_limit=base_workers,
+                boosted_limit=boosted_workers,
+                is_boosted=(
+                    (lambda: ctx.semaphore.is_sibling_completed(lane))
+                    if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+                    else (lambda: False)
+                ),
+            )
+            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+                ctx.semaphore.add_listener(limiter.notify)
+
+            def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
+                if not launch:
+                    return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
+                with limiter.slot(should_abort=lambda: _is_aborted(ctx)):
+                    return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
+
+            with ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value) as pool:
+                futures = []
+                for index, work in enumerate(ordered):
+                    limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
+                    futures.append(
+                        pool.submit(
+                            _run_team_gated,
+                            work,
+                            launch=index < launches,
+                            not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})",
+                        )
+                    )
+                teams = _await_ordered(futures, ctx=ctx)
+    except BaseException:
+        lane_completed_status = "FAILED"
+        raise
+    finally:
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+            ctx.semaphore.mark_lane_completed(lane, status=lane_completed_status)
     _signal(signal_dir, lane, ordered, allocation, queue_empty=True)
     return _seal(ctx, lane, teams, allocation, ledger_path, stream)
 
@@ -4067,13 +4337,98 @@ class _StreamingPackageState:
     failed_early: bool = False
 
 
-class _StreamingCoordinator:
-    """Lane- or team-scoped cooperating coordinator tracking near-ceiling budget pressure."""
+class _DynamicStageLimiter:
+    """Zero-contention dynamic concurrency cap expanding from ``base_limit`` to ``boosted_limit``
+    as soon as the sibling lane completes."""
 
-    def __init__(self, ctx: Any, lane: Lane, spool: AtomicMaildirSpool | None) -> None:
+    def __init__(
+        self,
+        *,
+        base_limit: int,
+        boosted_limit: int,
+        is_boosted: Callable[[], bool],
+        poll_seconds: float = 0.02,
+    ) -> None:
+        self.base_limit = max(1, int(base_limit))
+        self.boosted_limit = max(self.base_limit, int(boosted_limit))
+        self._is_boosted = is_boosted
+        self._poll_seconds = max(0.001, float(poll_seconds))
+        self._cond = threading.Condition(threading.RLock())
+        self._active = 0
+        self.peak_active = 0
+        self._latched_boost = self.base_limit == self.boosted_limit
+
+    def current_limit(self) -> int:
+        if not self._latched_boost and self._is_boosted():
+            self._latched_boost = True
+            self._cond.notify_all()
+        return self.boosted_limit if self._latched_boost else self.base_limit
+
+    def notify(self) -> None:
+        with self._cond:
+            if not self._latched_boost and self._is_boosted():
+                self._latched_boost = True
+            self._cond.notify_all()
+
+    @contextmanager
+    def slot(self, *, should_abort: Callable[[], bool] | None = None) -> Iterator[None]:
+        with self._cond:
+            while self._active >= self.current_limit():
+                if should_abort is not None and should_abort():
+                    break
+                self._cond.wait(timeout=self._poll_seconds)
+            self._active += 1
+            if self._active > self.peak_active:
+                self.peak_active = self._active
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active = max(0, self._active - 1)
+                self._cond.notify_all()
+
+    def try_acquire_or_yield_reanalysis(
+        self,
+        *,
+        should_abort: Callable[[], bool],
+        has_reanalysis: Callable[[], bool],
+    ) -> bool:
+        with self._cond:
+            while self._active >= self.current_limit():
+                if should_abort():
+                    break
+                if has_reanalysis():
+                    return False
+                self._cond.wait(timeout=self._poll_seconds)
+            self._active += 1
+            if self._active > self.peak_active:
+                self.peak_active = self._active
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            self._active = max(0, self._active - 1)
+            self._cond.notify_all()
+
+
+class _StreamingCoordinator:
+    """Lane- or team-scoped cooperating coordinator tracking near-ceiling budget pressure
+    and dynamic cross-lane stage capacity."""
+
+    def __init__(
+        self,
+        ctx: Any,
+        lane: Lane,
+        spool: AtomicMaildirSpool | None,
+        *,
+        analysis_limiter: _DynamicStageLimiter | None = None,
+        judging_limiter: _DynamicStageLimiter | None = None,
+    ) -> None:
         self.ctx = ctx
         self.lane = lane
         self.spool = spool
+        self.analysis_limiter = analysis_limiter
+        self.judging_limiter = judging_limiter
         self._cond = threading.Condition(threading.Lock())
         self._inflight_claims = 0
         self._queued_reanalysis = 0
@@ -4111,10 +4466,63 @@ class _StreamingCoordinator:
             if self._inflight_claims == 0:
                 self._cond.notify_all()
 
+    def has_queued_reanalysis(self) -> bool:
+        with self._cond:
+            return self._queued_reanalysis > 0
+
+    def notify_capacity_boost(self) -> None:
+        if self.analysis_limiter is not None:
+            self.analysis_limiter.notify()
+        if self.judging_limiter is not None:
+            self.judging_limiter.notify()
+
+    def acquire_discovery_slot_or_yield(
+        self, pkg_state: _StreamingPackageState, handle: PipelineHandle
+    ) -> bool:
+        if self.analysis_limiter is None:
+            return True
+        acquired = self.analysis_limiter.try_acquire_or_yield_reanalysis(
+            should_abort=lambda: _is_aborted(self.ctx),
+            has_reanalysis=self.has_queued_reanalysis,
+        )
+        if not acquired:
+            handle.submit_discovery(
+                pkg_state,
+                spool_payload={
+                    "kind": "discovery",
+                    "package_id": pkg_state.work.package_id,
+                    "lane": pkg_state.work.lane.value,
+                } if self.spool is not None else None,
+            )
+            return False
+        return True
+
+    def release_analysis_slot(self) -> None:
+        if self.analysis_limiter is not None:
+            self.analysis_limiter.release()
+
+    @contextmanager
+    def analysis_slot(self) -> Iterator[None]:
+        if self.analysis_limiter is None:
+            yield
+            return
+        with self.analysis_limiter.slot(should_abort=lambda: _is_aborted(self.ctx)):
+            yield
+
+    @contextmanager
+    def judging_slot(self) -> Iterator[None]:
+        if self.judging_limiter is None:
+            yield
+            return
+        with self.judging_limiter.slot(should_abort=lambda: _is_aborted(self.ctx)):
+            yield
+
     def inc_reanalysis(self) -> None:
         with self._cond:
             self._queued_reanalysis += 1
             self._cond.notify_all()
+        if self.analysis_limiter is not None:
+            self.analysis_limiter.notify()
 
     def dec_reanalysis(self) -> None:
         with self._cond:
@@ -4986,9 +5394,22 @@ def _on_streaming_discovery(
     pkg_state: _StreamingPackageState,
     handle: PipelineHandle,
 ) -> None:
+    try:
+        if _fast_resolve_unlaunched_package(pkg_state):
+            return
+    except IntegrityError:
+        _mark_aborted(pkg_state.ctx)
+        raise
+    except Exception as exc:
+        _record_streaming_team_failure(pkg_state, exc)
+        return
     if coord.wait_if_near_ceiling_or_yield(pkg_state, handle):
         return
+    if not coord.acquire_discovery_slot_or_yield(pkg_state, handle):
+        return
     try:
+        if coord.wait_if_near_ceiling_or_yield(pkg_state, handle):
+            return
         if _fast_resolve_unlaunched_package(pkg_state):
             return
         ctx = pkg_state.ctx
@@ -5119,6 +5540,8 @@ def _on_streaming_discovery(
         raise
     except Exception as exc:
         _record_streaming_team_failure(pkg_state, exc)
+    finally:
+        coord.release_analysis_slot()
 
 
 def _claim_view_for_bounce(
@@ -5179,6 +5602,15 @@ def _provisional_verifier_bytes(ctx: ReviewContext, verifier: _Cell) -> bytes | 
 
 
 def _on_streaming_verify_refute(
+    coord: _StreamingCoordinator,
+    payload: tuple[_StreamingPackageState, str, int],
+    handle: PipelineHandle,
+) -> None:
+    with coord.judging_slot():
+        _on_streaming_verify_refute_inner(coord, payload, handle)
+
+
+def _on_streaming_verify_refute_inner(
     coord: _StreamingCoordinator,
     payload: tuple[_StreamingPackageState, str, int],
     handle: PipelineHandle,
@@ -5464,6 +5896,15 @@ def _synthesize_missing_predicate_requests(
 
 
 def _on_streaming_judge_settle(
+    coord: _StreamingCoordinator,
+    payload: tuple[_StreamingPackageState, str, int],
+    handle: PipelineHandle,
+) -> None:
+    with coord.judging_slot():
+        _on_streaming_judge_settle_inner(coord, payload, handle)
+
+
+def _on_streaming_judge_settle_inner(
     coord: _StreamingCoordinator,
     payload: tuple[_StreamingPackageState, str, int],
     handle: PipelineHandle,
@@ -5987,6 +6428,15 @@ def _on_streaming_reanalysis(
     handle: PipelineHandle,
 ) -> None:
     coord.dec_reanalysis()
+    with coord.analysis_slot():
+        _on_streaming_reanalysis_inner(coord, payload, handle)
+
+
+def _on_streaming_reanalysis_inner(
+    coord: _StreamingCoordinator,
+    payload: tuple[_StreamingPackageState, str, ReanalysisTicket, tuple[str, ...]],
+    handle: PipelineHandle,
+) -> None:
     pkg_state, claim_id, ticket, clean_extra = payload
     next_b = ticket.bounce_index
     ctx = pkg_state.ctx
@@ -6795,13 +7245,49 @@ def _run_packages_streaming(
     if to_seed:
         if spool_root is not None:
             spool = AtomicMaildirSpool(spool_root, fsync=False)
-        coord = _StreamingCoordinator(ctx, lane, spool)
         teams_cfg = ctx.settings.teams
-        analysis_workers = max(1, int(teams_cfg.review_teams))
-        judging_workers = max(
-            2,
-            int(teams_cfg.review_teams) * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
+        base_teams = max(1, int(teams_cfg.review_teams))
+        boosted_teams = (
+            ctx.semaphore.boosted_slots
+            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+            else base_teams
         )
+        per_team_judges = max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team))
+        base_judging = max(2, base_teams * per_team_judges)
+        boosted_judging = max(2, boosted_teams * per_team_judges)
+        is_boosted_fn = (
+            (lambda: ctx.semaphore.is_sibling_completed(lane))
+            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+            else (lambda: False)
+        )
+        poll_sec = getattr(ctx.semaphore, "poll_seconds", 0.02)
+        analysis_limiter = _DynamicStageLimiter(
+            base_limit=base_teams,
+            boosted_limit=boosted_teams,
+            is_boosted=is_boosted_fn,
+            poll_seconds=poll_sec,
+        )
+        judging_limiter = _DynamicStageLimiter(
+            base_limit=base_judging,
+            boosted_limit=boosted_judging,
+            is_boosted=is_boosted_fn,
+            poll_seconds=poll_sec,
+        )
+        coord = _StreamingCoordinator(
+            ctx,
+            lane,
+            spool,
+            analysis_limiter=analysis_limiter,
+            judging_limiter=judging_limiter,
+        )
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+            ctx.semaphore.add_listener(coord.notify_capacity_boost)
+        try:
+            ctx._last_streaming_coordinator = coord
+        except AttributeError:
+            pass
+        analysis_workers = boosted_teams
+        judging_workers = boosted_judging
         pipeline = CooperatingStagePipeline(
             analysis_workers=analysis_workers,
             judging_workers=judging_workers,
