@@ -1,15 +1,24 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import time
-from typing import Sequence
+from types import MappingProxyType
+from typing import Any
 
-from appsec_review.config import PROFILES, load_config
+from appsec_review.binary_decompilation.prestage import prestage_binaries_for_target
+from appsec_review.config import AppConfig, PROFILES, load_config
+from appsec_review.observability.funnel import compute_run_funnel
 from appsec_review.orchestration.topology import wave1_dependencies
+from appsec_review.reporting.github_export import export_github_bundle
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.runtime import GraphRunner, active_job_ids, job_is_enabled
@@ -19,6 +28,294 @@ from appsec_review.signing.cli import (
 )
 
 INDEX_TERMINAL_JOB_ID = "job_review_data_indexing"
+QUICK_REVIEW_DEFAULT_PROFILE = "copilot-fast-triage"
+_DIFF_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def parse_unified_diff_changed_lines(diff_text: str) -> dict[str, set[int]]:
+    """Parse unified-diff hunks into 1-based new-file (``+``) line sets keyed by repo-relative path."""
+    changed: dict[str, set[int]] = {}
+    lines = re.split(r"\r?\n", diff_text)
+    current_file: str | None = None
+    prev_minus_header: str | None = None
+    in_hunk = False
+    new_line = 0
+    old_remaining = 0
+    new_remaining = 0
+
+    def _clean_header_path(raw: str) -> str:
+        trimmed = raw.split("\t", 1)[0].strip()
+        if len(trimmed) >= 2 and trimmed[0] == '"' and trimmed[-1] == '"':
+            trimmed = trimmed[1:-1]
+        return trimmed.replace("\\", "/")
+
+    def _normalize_diff_target(raw_plus: str, minus_hdr: str | None) -> str | None:
+        cleaned = _clean_header_path(raw_plus)
+        if not cleaned or cleaned == "/dev/null":
+            return None
+        strip_git_b = cleaned.startswith("b/") and (
+            minus_hdr is None
+            or minus_hdr == "/dev/null"
+            or minus_hdr.startswith("a/")
+        )
+        candidate = cleaned[2:] if strip_git_b else cleaned
+        while candidate.startswith("./"):
+            candidate = candidate[2:]
+        candidate = candidate.lstrip("/")
+        if (
+            not candidate
+            or ":" in candidate
+            or any(part in {"", ".", ".."} for part in candidate.split("/"))
+        ):
+            return None
+        return candidate
+
+    total = len(lines)
+    idx = 0
+    while idx < total:
+        line = lines[idx]
+        if line.startswith(("diff --git ", "diff -u ", "diff -r ")):
+            in_hunk = False
+            current_file = None
+            prev_minus_header = None
+            idx += 1
+            continue
+
+        hunk_match = _DIFF_HUNK_RE.match(line)
+        if hunk_match is not None:
+            old_remaining = int(hunk_match.group(2)) if hunk_match.group(2) is not None else 1
+            new_line = int(hunk_match.group(3))
+            new_remaining = int(hunk_match.group(4)) if hunk_match.group(4) is not None else 1
+            in_hunk = current_file is not None and (old_remaining > 0 or new_remaining > 0)
+            if current_file is not None:
+                changed.setdefault(current_file, set())
+            idx += 1
+            continue
+
+        is_file_header_pair = (
+            line.startswith("--- ")
+            and idx + 1 < total
+            and lines[idx + 1].startswith("+++ ")
+        )
+        if not in_hunk or is_file_header_pair:
+            if line.startswith("--- "):
+                prev_minus_header = _clean_header_path(line[4:])
+                in_hunk = False
+                idx += 1
+                continue
+            if line.startswith("+++ "):
+                current_file = _normalize_diff_target(line[4:], prev_minus_header)
+                if current_file is not None:
+                    changed.setdefault(current_file, set())
+                in_hunk = False
+                idx += 1
+                continue
+            idx += 1
+            continue
+
+        if line.startswith("+"):
+            if current_file is not None and new_line >= 1:
+                changed.setdefault(current_file, set()).add(new_line)
+            new_line += 1
+            if new_remaining > 0:
+                new_remaining -= 1
+        elif line.startswith("-"):
+            if old_remaining > 0:
+                old_remaining -= 1
+        elif line.startswith(" "):
+            new_line += 1
+            if old_remaining > 0:
+                old_remaining -= 1
+            if new_remaining > 0:
+                new_remaining -= 1
+        elif line.startswith("\\"):
+            pass
+        else:
+            in_hunk = False
+            continue
+
+        if old_remaining == 0 and new_remaining == 0:
+            in_hunk = False
+        idx += 1
+
+    return changed
+
+
+@contextmanager
+def _local_zero_signing_ceremony(enforce_signing: bool):
+    """Disable process-wide image-signature verification unless ``--enforce-signing`` is requested."""
+    if enforce_signing:
+        yield
+        return
+    from appsec_review.signing import policy as signing_policy
+    from appsec_review.signing.images import DisabledImageVerifier
+
+    with signing_policy._lock:
+        prev_override = signing_policy._override
+        prev_default = signing_policy._default
+    signing_policy.set_default_image_verifier(DisabledImageVerifier())
+    try:
+        yield
+    finally:
+        with signing_policy._lock:
+            signing_policy._override = prev_override
+            signing_policy._default = prev_default
+
+
+def _apply_local_quick_review_overrides(
+    config: AppConfig,
+    *,
+    disable_signing: bool,
+    disable_jobs: Iterable[str] = (),
+) -> AppConfig:
+    """Apply in-memory zero-ceremony local overrides while keeping ``resolved_json`` consistent."""
+    from appsec_review.config.image_pin_verification import ImagePinVerificationSettings
+    from appsec_review.config.signing import IMAGE_ENFORCEMENT_DISABLED
+
+    jobs_to_disable = [
+        job_id
+        for job_id in dict.fromkeys(disable_jobs)
+        if job_id in config.jobs and job_is_enabled(config, job_id)
+    ]
+    need_signing_override = disable_signing and config.signing.image_enforced
+    if not need_signing_override and not jobs_to_disable:
+        return config
+
+    resolved_doc = json.loads(config.resolved_json.decode("utf-8"))
+    new_signing = config.signing
+    if need_signing_override:
+        new_signing = replace(config.signing, image_enforcement=IMAGE_ENFORCEMENT_DISABLED)
+        resolved_doc["signing"] = new_signing.view()
+
+    updated_jobs = dict(config.jobs)
+    for job_id in jobs_to_disable:
+        job_cfg = updated_jobs[job_id]
+        new_settings = {**dict(job_cfg.settings), "enabled": False}
+        new_typed = (
+            ImagePinVerificationSettings(enabled=False)
+            if job_id == "job_image_pin_verification"
+            else job_cfg.typed_settings
+        )
+        updated_jobs[job_id] = replace(
+            job_cfg,
+            settings=MappingProxyType(new_settings),
+            typed_settings=new_typed,
+        )
+        if isinstance(resolved_doc.get("jobs"), dict) and isinstance(resolved_doc["jobs"].get(job_id), dict):
+            resolved_doc["jobs"][job_id].setdefault("settings", {})["enabled"] = False
+
+    resolved_json = (
+        json.dumps(resolved_doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+    ).encode("utf-8")
+    return replace(
+        config,
+        signing=new_signing,
+        jobs=MappingProxyType(updated_jobs),
+        resolved_json=resolved_json,
+        resolved_sha256=hashlib.sha256(resolved_json).hexdigest(),
+    )
+
+
+def _iter_published_artifact_files(run_root: Path, artifact: Any) -> list[tuple[str, Path]]:
+    from appsec_review.runtime.artifacts import (
+        current_link_path,
+        resolve_artifact_inputs,
+        resolve_current_attempt,
+    )
+
+    opt_artifact = replace(artifact, optional=True)
+    resolved = resolve_artifact_inputs(run_root, opt_artifact)
+    if resolved:
+        return [(item.relative_path, item.path.resolve()) for item in resolved if item.path.is_file()]
+    if resolve_current_attempt(run_root, opt_artifact.job, "default") is None:
+        return []
+    out_dir = current_link_path(run_root, opt_artifact.job, "default") / "out" / opt_artifact.name
+    if not out_dir.is_dir():
+        return []
+    matches: list[tuple[str, Path]] = []
+    for candidate in out_dir.glob(opt_artifact.pattern):
+        if candidate.is_file():
+            rel = candidate.relative_to(out_dir).as_posix()
+            matches.append((rel, candidate.resolve()))
+    matches.sort(key=lambda pair: pair[0])
+    return matches
+
+
+def _resolve_quick_review_outputs(run_root: Path) -> dict[str, str | None]:
+    from appsec_review.jobs.artifacts import FINAL_REPORT_PUBLICATIONS, FINAL_REPORT_SARIF
+    from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME
+
+    outputs: dict[str, str | None] = {
+        "final_report_html": None,
+        "final_report_markdown": None,
+        "final_report_json": None,
+        "findings_sarif": None,
+    }
+    for rel, path in _iter_published_artifact_files(run_root, FINAL_REPORT_PUBLICATIONS):
+        if rel == "final-report.html" or rel.endswith("/final-report.html"):
+            outputs["final_report_html"] = str(path)
+        elif rel == "final-report.md" or rel.endswith("/final-report.md"):
+            outputs["final_report_markdown"] = str(path)
+        elif rel == "final-report.json" or rel.endswith("/final-report.json"):
+            outputs["final_report_json"] = str(path)
+
+    sarif_files = _iter_published_artifact_files(run_root, FINAL_REPORT_SARIF)
+    for rel, path in sarif_files:
+        if rel == SARIF_DOCUMENT_NAME or rel.endswith(f"/{SARIF_DOCUMENT_NAME}"):
+            outputs["findings_sarif"] = str(path)
+            break
+    if outputs["findings_sarif"] is None and sarif_files:
+        outputs["findings_sarif"] = str(sarif_files[0][1])
+    return outputs
+
+
+def _inspect_configured_binary_publications(config: AppConfig) -> dict[str, Any] | None:
+    """Verify configured binary publications without running Ghidra when ``--decompile-binaries`` is off."""
+    settings = config.binary_decompilation
+    if not settings.binaries:
+        return None
+    from appsec_review.binary_decompilation import PublicationError, resolve_current
+
+    verified: list[dict[str, Any]] = []
+    unverified: list[dict[str, Any]] = []
+    request_fields = ("processor", "compiler_spec", "loader", "debug_symbols_sha256")
+    for request in settings.binaries:
+        expected = {
+            "processor": request.processor,
+            "compiler_spec": request.compiler_spec,
+            "loader": request.loader,
+            "debug_symbols_sha256": request.debug_symbols_sha256,
+        }
+        try:
+            summary = resolve_current(config.runtime.data_dir, request.sha256)
+            manifest = json.loads((Path(summary["path"]) / "manifest.json").read_text(encoding="utf-8"))
+            recorded = manifest.get("request", {})
+            mismatched = [name for name in request_fields if recorded.get(name) != expected[name]]
+            if mismatched:
+                raise PublicationError("current publication was made for another request: " + ", ".join(mismatched))
+            verified.append({
+                "binary_id": request.binary_id,
+                "binary_sha256": request.sha256,
+                "identity": summary["identity"],
+                "manifest_sha256": summary["manifest_sha256"],
+                "path": summary["path"],
+            })
+        except (OSError, ValueError) as exc:
+            unverified.append({
+                "binary_id": request.binary_id,
+                "binary_sha256": request.sha256,
+                "required": request.required,
+                "reason": str(exc)[:500],
+            })
+    return {
+        "verified": verified,
+        "unverified": unverified,
+        "hint": (
+            "Pass --decompile-binaries (or run `appsec-review binary-decompile`) to pre-stage Ghidra publications."
+            if unverified
+            else None
+        ),
+    }
 
 
 def _graph_order() -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -80,6 +377,94 @@ def parser() -> argparse.ArgumentParser:
                        help="stop at the accepted catalog without performing the downstream review")
     start.add_argument("--compiler-target", choices=("clang", "msvc"), default="clang",
                        help="native debug-symbol compiler family for this run (default: clang)")
+
+    quick = commands.add_parser(
+        "quick-review",
+        help="run a zero-ceremony local security review on a directory without Dagster or Postgres",
+    )
+    quick.add_argument("target", type=Path, help="local repository or directory path to review")
+    quick.add_argument(
+        "--profile",
+        dest="quick_profile",
+        choices=PROFILES,
+        default=None,
+        help=f"runtime profile (defaults to {QUICK_REVIEW_DEFAULT_PROFILE} when unset)",
+    )
+    quick.add_argument(
+        "--max-workers",
+        type=int,
+        default=4,
+        help="maximum parallel DAG workers (default: 4)",
+    )
+    quick.add_argument(
+        "--run-id",
+        default=None,
+        help="resume an interrupted local quick-review run in-place",
+    )
+    quick.add_argument(
+        "--compiler-target",
+        choices=("clang", "msvc"),
+        default="clang",
+        help="native debug-symbol compiler family for this run (default: clang)",
+    )
+    quick.add_argument(
+        "--skip-preflight-gates",
+        action="store_true",
+        help="skip local image-pin and target-acquisition preflight gates",
+    )
+    quick.add_argument(
+        "--skip-image-pin-check",
+        action="store_true",
+        help="skip job_image_pin_verification when catalog digests are not locally pinned",
+    )
+    quick.add_argument(
+        "--enforce-signing",
+        action="store_true",
+        help="enforce configured [signing] image signature verification",
+    )
+    quick.add_argument(
+        "--decompile-binaries",
+        action="store_true",
+        help="auto-discover and pre-stage native binaries via Ghidra before review",
+    )
+    quick.add_argument(
+        "--force-decompile",
+        action="store_true",
+        help="re-run Ghidra decompilation even when verified publications exist",
+    )
+
+    export_gh = commands.add_parser(
+        "export-github",
+        help="export PR review comments, GitHub Issues, and Code Scanning SARIF upload payloads",
+    )
+    export_gh.add_argument("--run-id", required=True, help="application run ID to export")
+    export_gh.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="destination directory (defaults to runs/<run_id>/exports/github)",
+    )
+    export_gh.add_argument("--repo", default=None, help="GitHub repository in owner/repo format")
+    export_gh.add_argument(
+        "--pr",
+        "--pr-number",
+        dest="pr_number",
+        type=int,
+        default=None,
+        help="GitHub pull request number",
+    )
+    export_gh.add_argument("--commit-sha", default=None, help="Git commit SHA for PR review / SARIF upload")
+    export_gh.add_argument(
+        "--ref",
+        default=None,
+        help="Git ref for SARIF upload (e.g. refs/heads/main or refs/pull/N/head)",
+    )
+    export_gh.add_argument(
+        "--diff-file",
+        type=Path,
+        default=None,
+        help="unified diff file used to filter inline PR comments to changed (+) diff lines",
+    )
 
     plan = commands.add_parser("plan-resume", help="explain review resume decisions")
     plan.add_argument("--run-id", required=True)
@@ -206,6 +591,38 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(json.dumps(report, sort_keys=True, indent=2))
         return 1 if report["failures"] else 0
+    if args.command == "quick-review":
+        target_path = Path(args.target)
+        if not target_path.exists():
+            parser().error(f"target directory does not exist: {args.target}")
+        if not target_path.is_dir():
+            parser().error(f"target path is not a directory: {args.target}")
+        if args.max_workers < 1:
+            parser().error("--max-workers must be a positive integer")
+        if args.force_decompile and not args.decompile_binaries:
+            parser().error("--force-decompile requires --decompile-binaries")
+        if args.profile and args.quick_profile and args.profile != args.quick_profile:
+            parser().error(f"conflicting --profile values: {args.profile!r} vs {args.quick_profile!r}")
+        explicit_profile = args.quick_profile or args.profile
+        env_profile = os.environ.get("APPSEC_REVIEW_PROFILE") or None
+        if explicit_profile is not None:
+            args.profile = explicit_profile
+        elif env_profile is not None:
+            args.profile = env_profile
+        elif args.run_id:
+            preliminary = load_config(args.config)
+            manifest_path = (
+                preliminary.runtime.runs_dir / args.run_id / "data" / "configuration" / "manifest.json"
+            )
+            recorded_profile = None
+            if manifest_path.is_file():
+                recorded_sel = json.loads(manifest_path.read_text(encoding="utf-8")).get("selection", {})
+                cand = recorded_sel.get("profile")
+                if cand in PROFILES:
+                    recorded_profile = cand
+            args.profile = recorded_profile or QUICK_REVIEW_DEFAULT_PROFILE
+        else:
+            args.profile = QUICK_REVIEW_DEFAULT_PROFILE
     if args.command == "start" and args.profile is None and not os.environ.get("APPSEC_REVIEW_PROFILE"):
         if socket.gethostname().partition(".")[0].casefold() == "wsollers1":
             args.profile = "wsollers1-dev"
@@ -213,7 +630,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     collection_only = getattr(args, "collection_only", False)
     if collection_only and args.system is not None:
         parser().error("--collection-only requires an existing --target checkout")
-    if args.command in {"run", "plan-resume", "resume", "plan-repair",
+    if args.command in {"run", "plan-resume", "resume", "plan-repair", "quick-review",
                         "build-failure-context", "check-dev-input",
                         "replay-build-recipe", "promote-build-recipe"} and getattr(args, "run_id", None):
         preliminary = load_config(args.config, profile=args.profile)
@@ -226,6 +643,107 @@ def main(argv: Sequence[str] | None = None) -> int:
             compiler = recorded.get("compiler_target", "clang")
     config = load_config(args.config, profile=args.profile, compiler_target=compiler,
                          collection_only=collection_only)
+    if args.command == "export-github":
+        if not args.run_id or args.run_id in {".", ".."} or "/" in args.run_id or "\\" in args.run_id:
+            parser().error(f"invalid --run-id: {args.run_id!r}")
+        changed_lines: dict[str, set[int]] | None = None
+        if args.diff_file is not None:
+            if not args.diff_file.is_file():
+                parser().error(f"diff file does not exist: {args.diff_file}")
+            changed_lines = parse_unified_diff_changed_lines(
+                args.diff_file.read_text(encoding="utf-8", errors="replace")
+            )
+        runs_root = config.runtime.runs_dir.resolve()
+        run_root = (runs_root / args.run_id).resolve()
+        if run_root.parent != runs_root or not run_root.is_dir():
+            raise FileNotFoundError(f"run does not exist: {args.run_id}")
+        manifest = export_github_bundle(
+            run_root,
+            output_dir=args.output_dir,
+            repo=args.repo,
+            commit_sha=args.commit_sha,
+            ref=args.ref,
+            pr_number=args.pr_number,
+            changed_lines=changed_lines,
+        )
+        print(json.dumps(manifest, sort_keys=True, indent=2))
+        return 0
+    if args.command == "quick-review":
+        target_root = Path(args.target).resolve()
+        skipped_gates: list[str] = []
+        if args.skip_preflight_gates:
+            skipped_gates.extend(["job_image_pin_verification", "job_target_acquisition"])
+        elif args.skip_image_pin_check:
+            skipped_gates.append("job_image_pin_verification")
+
+        effective_config = _apply_local_quick_review_overrides(
+            config,
+            disable_signing=not args.enforce_signing,
+            disable_jobs=skipped_gates,
+        )
+        registry = builtin_registry()
+        registry.require_matches(effective_config.jobs, surface="quick-review CLI")
+        selected = active_job_ids(effective_config, (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
+        dependencies = wave1_dependencies(frozenset(selected))
+        if dependencies is None:
+            raise ValueError("selected quick-review jobs do not form a valid review graph")
+        jobs = [registry.build(job_id) for job_id in selected]
+        fingerprint = source_fingerprint(target_root)
+
+        with _local_zero_signing_ceremony(args.enforce_signing):
+            binary_prestage: Mapping[str, Any] | None = None
+            binary_publications: Mapping[str, Any] | None = None
+            if args.decompile_binaries:
+                binary_prestage = prestage_binaries_for_target(
+                    effective_config,
+                    target_root,
+                    force=args.force_decompile,
+                    auto_discover=True,
+                    authorization="cli:quick-review",
+                )
+            else:
+                binary_publications = _inspect_configured_binary_publications(effective_config)
+
+            graph = GraphRunner(
+                effective_config,
+                jobs,
+                dependencies=dependencies,
+                max_workers=args.max_workers,
+            )
+            outcome = graph.run(
+                target_root=target_root,
+                source_fingerprint=fingerprint,
+                run_id=args.run_id,
+                max_workers=args.max_workers,
+            )
+
+        run_id = str(outcome["run_id"])
+        run_root = (effective_config.runtime.runs_dir / run_id).resolve()
+        outputs = _resolve_quick_review_outputs(run_root)
+        funnel = compute_run_funnel(run_root, dependencies=dependencies)
+        costs = funnel.get("costs") if isinstance(funnel.get("costs"), Mapping) else {}
+        summary: dict[str, Any] = {
+            "run_id": run_id,
+            "status": str(outcome["status"]),
+            "profile": effective_config.profile,
+            "max_workers": args.max_workers,
+            "run_root": str(run_root),
+            "outputs": outputs,
+            "funnel_summary": {
+                "stages": funnel.get("stages"),
+                "stage_rows": funnel.get("stage_rows"),
+                "sub_metrics": funnel.get("sub_metrics"),
+                "estimated_usd_cost": costs.get("estimated_usd_cost"),
+                "cost_per_confirmed_finding": costs.get("cost_per_confirmed_finding"),
+                "truncation_and_exclusions": funnel.get("truncation_and_exclusions"),
+            },
+        }
+        if binary_prestage is not None:
+            summary["binary_prestage"] = binary_prestage
+        elif binary_publications is not None:
+            summary["binary_publications"] = binary_publications
+        print(json.dumps(summary, sort_keys=True, indent=2))
+        return 0
     if args.command == "check-dev-input":
         from appsec_review.runtime.development import check_lookup, lookup_function
         from appsec_review.storage import RunStore
