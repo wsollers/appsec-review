@@ -3460,6 +3460,26 @@ class ClubManager:
                 self._gaps.append(gap)
         return gap
 
+    def _has_binary_evidence(self) -> bool:
+        cached = getattr(self, "_binary_evidence_cached", None)
+        if isinstance(cached, bool):
+            return cached
+        present = bool(self._scope.binary_evidence_present)
+        if not present and self._core is not None:
+            indexes = getattr(self._core, "indexes", None) or {}
+            if "binary" in indexes:
+                present = True
+            elif "build_security" in indexes:
+                with retrieval_caller(job_id=JOB_ID, caller_kind="admission_population", if_unset=True):
+                    try:
+                        resp = self._core.find(kind="binary_function", indexes=("build_security",), limit=1)
+                        present = bool((resp or {}).get("results"))
+                    except Exception:
+                        present = False
+        with self._lock:
+            self._binary_evidence_cached = present
+        return present
+
     def _compose_and_pin_bundle(
         self,
         *,
@@ -3475,13 +3495,14 @@ class ClubManager:
             "max_turns": capability.max_turns,
             "page_size": capability.page_size,
         }
+        binary_ev = self._has_binary_evidence()
         cache_key = sha256_hex({
             "role": role.value,
             "persona": persona,
             "stack": stack,
             "task": task,
             "receipt": receipt,
-            "binary_evidence": self._scope.binary_evidence_present,
+            "binary_evidence": binary_ev,
         })
         with self._lock:
             cached = self._bundles.get(cache_key)
@@ -3498,7 +3519,7 @@ class ClubManager:
             vocabulary=self._vocabulary,
             crosswalk=self._crosswalk,
             job=GUIDANCE_JOB,
-            binary_evidence=self._scope.binary_evidence_present,
+            binary_evidence=binary_ev,
         )
         text = render_prompt(bundle)
         bsha = str(bundle["sha256"])

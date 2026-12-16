@@ -1752,6 +1752,7 @@ def _assemble_dissection_board_impl(
 
     # 3. Inspect all admitted dissection shards for availability, entities, graph scopes, boundaries, and binary fallback.
     run_available_families: set[str] = set()
+    binary_functions_present = False
     area_graph_direct: dict[str, list[str]] = defaultdict(list)
     area_graph_guards: dict[str, list[str]] = defaultdict(list)
     area_symbols: dict[str, list[str]] = defaultdict(list)
@@ -1784,6 +1785,8 @@ def _assemble_dissection_board_impl(
 
             shard_families = _classify_shard_dissection_families(shard, kind_counts, entity_total)
             run_available_families.update(shard_families)
+            if name in {"binary", "build_security"} and int(kind_counts.get("binary_function", 0) or 0) > 0:
+                binary_functions_present = True
 
             if name == "graph" and entity_total > 0:
                 g_rows = db.execute(
@@ -2173,7 +2176,7 @@ def _assemble_dissection_board_impl(
         run_available_families.add("behavior_tags")
 
     available_sources = tuple(src for src in EXPECTED_DISSECTION_SOURCES if src in run_available_families)
-    binary_evidence_present = "binary_decompilation" in run_available_families
+    binary_evidence_present = ("binary_decompilation" in run_available_families) or binary_functions_present
 
     # Emit producer-gap/1 records for every missing dissection source family without removing any component.
     for expected_src in EXPECTED_DISSECTION_SOURCES:
