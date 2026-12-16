@@ -128,9 +128,11 @@ IDENTIFIER_TYPES: frozenset[str] = frozenset({
 
 BLOCK_WRAPPER_TYPES: frozenset[str] = frozenset({
     "compound_statement", "block", "statement_block", "body_statement", "declaration_list",
-    "do_block", "then", "else", "else_clause", "consequence", "alternative",
+    "do_block", "block_body", "then", "else", "else_clause", "consequence", "alternative",
     "switch_body", "switch_block", "match_block", "enum_body", "program", "module",
-    "translation_unit", "source_file", "compilation_unit",
+    "translation_unit", "source_file", "compilation_unit", "statement_list",
+    "constructor_body", "function_body", "statements", "control_structure_body",
+    "unsafe_block", "let_else_block",
 })
 
 IF_TYPES: frozenset[str] = frozenset({
@@ -141,16 +143,17 @@ IF_TYPES: frozenset[str] = frozenset({
 SWITCH_TYPES: frozenset[str] = frozenset({
     "switch_statement", "switch_expression", "expression_switch_statement",
     "type_switch_statement", "match_statement", "match_expression", "case",
+    "when_expression",
 })
 
 CASE_CLAUSE_TYPES: frozenset[str] = frozenset({
     "case_statement", "switch_section", "switch_block_statement_group", "switch_rule",
     "switch_case", "switch_default", "expression_case", "default_case", "type_case",
-    "case_clause", "match_arm", "conditional_arm", "when",
+    "case_clause", "match_arm", "conditional_arm", "when", "when_entry",
 })
 
 LOOP_TYPES: frozenset[str] = frozenset({
-    "while_statement", "while_expression", "while", "until", "do_statement",
+    "while_statement", "while_expression", "while", "until", "do_statement", "do_while_statement",
     "for_statement", "for_in_statement", "for_range_loop", "enhanced_for_statement",
     "foreach_statement", "for_expression", "loop_expression", "for",
 })
@@ -160,20 +163,27 @@ BREAK_TYPES: frozenset[str] = frozenset({"break_statement", "break_expression", 
 CONTINUE_TYPES: frozenset[str] = frozenset({"continue_statement", "continue_expression", "next"})
 THROW_TYPES: frozenset[str] = frozenset({"throw_statement", "throw_expression", "raise_statement"})
 TRY_TYPES: frozenset[str] = frozenset({"try_statement", "try_with_resources_statement", "begin"})
-CATCH_TYPES: frozenset[str] = frozenset({"catch_clause", "except_clause", "rescue"})
-FINALLY_TYPES: frozenset[str] = frozenset({"finally_clause", "ensure"})
+CATCH_TYPES: frozenset[str] = frozenset({"catch_clause", "except_clause", "except_group_clause", "rescue", "catch_block"})
+FINALLY_TYPES: frozenset[str] = frozenset({"finally_clause", "finally_block", "ensure"})
+TRY_ELSE_TYPES: frozenset[str] = frozenset({"else_clause", "else"})
+SCOPED_BLOCK_TYPES: frozenset[str] = frozenset({
+    "with_statement", "async_with_statement", "synchronized_statement",
+    "using_statement", "lock_statement", "checked_statement", "unchecked_statement",
+    "unsafe_statement", "fixed_statement",
+})
 FALLTHROUGH_STMT_TYPES: frozenset[str] = frozenset({"fallthrough_statement"})
 
 ASSIGNMENT_TYPES: frozenset[str] = frozenset({
     "assignment_expression", "assignment", "augmented_assignment", "augmented_assignment_expression",
     "variable_declarator", "init_declarator", "short_var_declaration", "var_spec",
-    "let_declaration", "local_variable_declaration", "parameter", "formal_parameter",
-    "required_parameter", "optional_parameter", "simple_parameter",
+    "let_declaration", "local_variable_declaration", "property_declaration", "for_expression",
+    "parameter", "formal_parameter", "required_parameter", "optional_parameter", "simple_parameter",
 })
 
 STATEMENT_IGNORE_TYPES: frozenset[str] = frozenset({
     "comment", "line_comment", "block_comment", "{", "}", "(", ")", ";", ":", ",",
     "modifiers", "annotation", "marker_annotation", "attribute_list",
+    "attribute_item", "inner_attribute_item", "loop_label",
 })
 
 MAX_STATEMENT_TEXT_CHARS = 240
@@ -261,6 +271,7 @@ _ERROR_GUARD_RE = re.compile(
     r"("
     r"\berr\s*(!=|==)\s*nil\b|\berror\s*(!=|==)\s*nil\b|"
     r"\.is_err\s*\(|\.is_ok\s*\(|"
+    r"\blet\s+(?:ok|err)\s*[\(\{]|"
     r"\bFAILED\s*\(|\bSUCCEEDED\s*\(|"
     r"\b(rc|ret|rv|status|err|errno|hr|res)\s*(!=\s*0|<\s*0|>=\s*0|==\s*0|!=\s*ok\b)|"
     r"!\s*ok\b"
@@ -1053,7 +1064,11 @@ def synthesize_file_cfg(
         truncated = False
 
         def note_unmodeled(root: tuple[int, ...], stop: set[tuple[int, ...]] | None = None) -> None:
-            control_types = IF_TYPES | LOOP_TYPES | SWITCH_TYPES | TRY_TYPES | RETURN_TYPES | BREAK_TYPES | CONTINUE_TYPES | THROW_TYPES
+            control_types = (
+                IF_TYPES | LOOP_TYPES | SWITCH_TYPES | TRY_TYPES
+                | RETURN_TYPES | BREAK_TYPES | CONTINUE_TYPES | THROW_TYPES
+                | (frozenset({"try_expression", "jump_expression"}) if grammar == "kotlin" else frozenset())
+            )
             for sub in subtree_ordinals(root, fn_ordinal_set | (stop or set())):
                 if not by_ordinal[sub].get("named", True):
                     continue
@@ -1075,11 +1090,12 @@ def synthesize_file_cfg(
             defs: tuple[str, ...] = (),
             uses: tuple[str, ...] = (),
             suffix: str = "",
+            synthetic: bool = False,
         ) -> CfgNode:
             idx = len(nodes_acc)
             if idx >= effective_max_blocks:
                 raise _CfgLimitReached
-            ord_t = tuple(int(v) for v in ast_node["ordinal_path"])
+            ord_t = () if synthetic else tuple(int(v) for v in ast_node["ordinal_path"])
             nid = f"{fn_id}:n{idx}{suffix}"
             sl = int(ast_node["start_point"][0]) + 1
             el = max(sl, int(ast_node["end_point"][0]) + 1)
@@ -1100,7 +1116,7 @@ def synthesize_file_cfg(
                 start_byte=sb,
                 end_byte=eb,
                 ordinal_path=ord_t,
-                ast_identity=ast_id_map.get(ord_t),
+                ast_identity=None if synthetic else ast_id_map.get(ord_t),
                 statement_text=stmt_text,
                 guard_expression=guard_expr,
                 guard_polarity=guard_pol,
@@ -1111,7 +1127,7 @@ def synthesize_file_cfg(
                 uses=uses,
             )
             nodes_acc.append(cnode)
-            if ord_t and kind not in {"entry", "exit"}:
+            if ord_t and not synthetic and kind not in {"entry", "exit"}:
                 ord_to_block.setdefault(ord_t, nid)
             return cnode
 
@@ -1173,33 +1189,229 @@ def synthesize_file_cfg(
             for target in targets:
                 transfer(source, "exception_edge", target, depth)
 
-        def executable_wrapper(ord_path: tuple[int, ...]) -> tuple[int, ...] | None:
-            if grammar != "rust" or by_ordinal[ord_path]["type"] != "expression_statement":
-                return None
-            named = [c for c in children.get(ord_path, ())
-                     if c.get("named", True) and str(c["type"]) not in STATEMENT_IGNORE_TYPES]
-            if len(named) == 1 and str(named[0]["type"]) in (
-                IF_TYPES | LOOP_TYPES | SWITCH_TYPES | RETURN_TYPES | BREAK_TYPES | CONTINUE_TYPES | BLOCK_WRAPPER_TYPES
+        def emit_rust_try_escape(
+            src_node_id: str,
+            root_ord: tuple[int, ...],
+            stop_ords: set[tuple[int, ...]] | None = None,
+        ) -> None:
+            if grammar == "rust" and any(
+                str(by_ordinal[sub]["type"]) == "try_expression"
+                for sub in subtree_ordinals(root_ord, fn_ordinal_set | (stop_ords or set()))
             ):
-                return tuple(int(v) for v in named[0]["ordinal_path"])
+                exceptional(src_node_id)
+
+        def named_exec_children(ord_path: tuple[int, ...]) -> list[dict[str, Any]]:
+            return [
+                c for c in children.get(ord_path, ())
+                if c.get("named", True) and str(c["type"]) not in STATEMENT_IGNORE_TYPES
+            ]
+
+        def unwrap_parens(ord_path: tuple[int, ...]) -> tuple[int, ...]:
+            cur = ord_path
+            for _ in range(16):
+                if str(by_ordinal[cur]["type"]) != "parenthesized_expression":
+                    break
+                named = named_exec_children(cur)
+                if len(named) != 1:
+                    break
+                nxt = tuple(int(v) for v in named[0]["ordinal_path"])
+                if nxt != fn_ord and nxt in fn_ordinal_set:
+                    break
+                cur = nxt
+            return cur
+
+        def kotlin_jump_kind(ord_path: tuple[int, ...]) -> tuple[str | None, bool]:
+            if grammar != "kotlin" or str(by_ordinal[ord_path]["type"]) != "jump_expression":
+                return None, False
+            ch_list = children.get(ord_path, ())
+            labeled = any(
+                c.get("field") == "label" or str(c["type"]) == "label" or "@" in str(c["type"])
+                for c in ch_list
+            )
+            raw_txt = slice_text(by_ordinal[ord_path], 48).lstrip()
+            for kw in ("return", "throw", "break", "continue"):
+                if any(str(c["type"]) in {kw, f"{kw}@"} for c in ch_list) or re.match(rf"^{kw}(?:\b|@)", raw_txt):
+                    if raw_txt.startswith(f"{kw}@"):
+                        labeled = True
+                    return kw, labeled
+            return None, False
+
+        def is_rust_lowerable_expr(ord_path: tuple[int, ...]) -> bool:
+            if grammar != "rust":
+                return False
+            cur = unwrap_parens(ord_path)
+            if cur != fn_ord and cur in fn_ordinal_set:
+                return False
+            ctype = str(by_ordinal[cur]["type"])
+            if ctype in (
+                IF_TYPES | LOOP_TYPES | SWITCH_TYPES | RETURN_TYPES | BREAK_TYPES | CONTINUE_TYPES | THROW_TYPES
+            ):
+                return True
+            if ctype == "try_expression":
+                named = named_exec_children(cur)
+                return len(named) == 1 and is_rust_lowerable_expr(tuple(int(v) for v in named[0]["ordinal_path"]))
+            if ctype in {"block", "unsafe_block"}:
+                blk_ord = cur
+                if ctype == "unsafe_block":
+                    bnamed = named_exec_children(cur)
+                    if len(bnamed) == 1 and str(bnamed[0]["type"]) == "block":
+                        blk_ord = tuple(int(v) for v in bnamed[0]["ordinal_path"])
+                stmts = named_exec_children(blk_ord)
+                if len(stmts) >= 2:
+                    return True
+                ctrl = IF_TYPES | LOOP_TYPES | SWITCH_TYPES | TRY_TYPES | RETURN_TYPES | BREAK_TYPES | CONTINUE_TYPES | THROW_TYPES
+                return any(
+                    str(by_ordinal[sub]["type"]) in ctrl
+                    for sub in subtree_ordinals(blk_ord, fn_ordinal_set)
+                )
+            return False
+
+        def executable_wrapper(ord_path: tuple[int, ...]) -> tuple[int, ...] | None:
+            ntype_cur = str(by_ordinal[ord_path]["type"])
+            if ntype_cur == "expression_statement":
+                named = named_exec_children(ord_path)
+                if len(named) != 1:
+                    return None
+                inner_ord = unwrap_parens(tuple(int(v) for v in named[0]["ordinal_path"]))
+            elif ntype_cur == "parenthesized_expression":
+                inner_ord = unwrap_parens(ord_path)
+                if inner_ord == ord_path:
+                    return None
+            else:
+                return None
+            if inner_ord != fn_ord and inner_ord in fn_ordinal_set:
+                return None
+            itype = str(by_ordinal[inner_ord]["type"])
+            if itype in THROW_TYPES:
+                return inner_ord
+            if grammar == "kotlin" and (
+                itype in {"try_expression", "if_expression", "when_expression"}
+                or kotlin_jump_kind(inner_ord)[0] is not None
+            ):
+                return inner_ord
+            if grammar == "rust":
+                if itype in (
+                    IF_TYPES | LOOP_TYPES | SWITCH_TYPES | RETURN_TYPES
+                    | BREAK_TYPES | CONTINUE_TYPES | THROW_TYPES | BLOCK_WRAPPER_TYPES
+                ):
+                    return inner_ord
+                if itype == "try_expression" and is_rust_lowerable_expr(inner_ord):
+                    return inner_ord
+                if ntype_cur == "expression_statement" and itype == "assignment_expression":
+                    rhs = next((c for c in children.get(inner_ord, ()) if c.get("field") == "right"), None)
+                    if rhs is not None and is_rust_lowerable_expr(tuple(int(v) for v in rhs["ordinal_path"])):
+                        return inner_ord
             return None
 
-        def subtree_has_always_exit(target_ord: tuple[int, ...]) -> bool:
+        _THROW_CALL_NAMES = frozenset({
+            "raise", "panic", "panic!", "unreachable", "unreachable!",
+            "todo", "todo!", "unimplemented", "unimplemented!", "abort", "throw",
+        })
+
+        def subtree_has_always_exit(
+            target_ord: tuple[int, ...],
+            *,
+            switch_binds_break: bool = False,
+        ) -> bool:
             wrapped = executable_wrapper(target_ord)
             if wrapped is not None:
-                return subtree_has_always_exit(wrapped)
+                return subtree_has_always_exit(wrapped, switch_binds_break=switch_binds_break)
             node = by_ordinal[target_ord]
             ntype = str(node["type"])
-            if ntype in RETURN_TYPES | THROW_TYPES | BREAK_TYPES | CONTINUE_TYPES:
+            if ntype in RETURN_TYPES | THROW_TYPES | CONTINUE_TYPES:
                 return True
-            if ntype in BLOCK_WRAPPER_TYPES:
-                named_stmts = [
-                    c for c in children.get(target_ord, ())
-                    if c.get("named", True) and str(c["type"]) not in STATEMENT_IGNORE_TYPES
-                ]
-                if named_stmts:
-                    last_ord = tuple(int(v) for v in named_stmts[-1]["ordinal_path"])
-                    return subtree_has_always_exit(last_ord)
+            if ntype in BREAK_TYPES:
+                return not switch_binds_break
+            if grammar == "kotlin":
+                kt_k, _ = kotlin_jump_kind(target_ord)
+                if kt_k in {"return", "throw", "continue"}:
+                    return True
+                if kt_k == "break":
+                    return not switch_binds_break
+            if ntype in BLOCK_WRAPPER_TYPES and not (
+                ntype == "body_statement"
+                and any(str(c["type"]) in CATCH_TYPES | FINALLY_TYPES for c in children.get(target_ord, ()))
+            ):
+                named_stmts = named_exec_children(target_ord)
+                return any(
+                    subtree_has_always_exit(
+                        tuple(int(v) for v in st["ordinal_path"]),
+                        switch_binds_break=switch_binds_break,
+                    )
+                    for st in named_stmts
+                )
+            if ntype in SCOPED_BLOCK_TYPES:
+                ch_list = children.get(target_ord, ())
+                body_c = next((c for c in ch_list if c.get("field") == "body"), None)
+                if body_c is None:
+                    b_candidates = [c for c in ch_list if str(c["type"]) in BLOCK_WRAPPER_TYPES]
+                    body_c = b_candidates[-1] if b_candidates else None
+                if body_c is not None:
+                    return subtree_has_always_exit(
+                        tuple(int(v) for v in body_c["ordinal_path"]),
+                        switch_binds_break=switch_binds_break,
+                    )
+                return False
+            if ntype in IF_TYPES:
+                ch_list = children.get(target_ord, ())
+                cond_node = condition_child_of(target_ord)
+                cons = next((c for f in ("consequence", "body", "then") for c in ch_list if c.get("field") == f), None)
+                alt = next((c for f in ("alternative", "else") for c in ch_list if c.get("field") == f), None)
+                if cons is None:
+                    blocks = [
+                        c for c in ch_list
+                        if c is not cond_node and c.get("named", True) and str(c["type"]) not in STATEMENT_IGNORE_TYPES
+                    ]
+                    if blocks:
+                        cons = blocks[0]
+                    if len(blocks) > 1 and alt is None:
+                        alt = blocks[1]
+                if cons is not None and alt is not None:
+                    return (
+                        subtree_has_always_exit(
+                            tuple(int(v) for v in cons["ordinal_path"]),
+                            switch_binds_break=switch_binds_break,
+                        )
+                        and subtree_has_always_exit(
+                            tuple(int(v) for v in alt["ordinal_path"]),
+                            switch_binds_break=switch_binds_break,
+                        )
+                    )
+                return False
+            if ntype in SWITCH_TYPES and grammar == "rust":
+                arms: list[dict[str, Any]] = []
+                for ch in children.get(target_ord, ()):
+                    ct = str(ch["type"])
+                    if ct in CASE_CLAUSE_TYPES:
+                        arms.append(ch)
+                    elif ct in BLOCK_WRAPPER_TYPES:
+                        for gch in children.get(tuple(int(v) for v in ch["ordinal_path"]), ()):
+                            if str(gch["type"]) in CASE_CLAUSE_TYPES:
+                                arms.append(gch)
+                if arms:
+                    return all(
+                        any(
+                            subtree_has_always_exit(
+                                tuple(int(v) for v in sc["ordinal_path"]),
+                                switch_binds_break=switch_binds_break,
+                            )
+                            for sc in children.get(tuple(int(v) for v in arm["ordinal_path"]), ())
+                            if sc.get("field") == "value"
+                        )
+                        for arm in arms
+                    )
+                return False
+            if grammar == "rust" and ntype == "let_declaration":
+                val_c = next((c for c in children.get(target_ord, ()) if c.get("field") == "value"), None)
+                if val_c is not None and subtree_has_always_exit(
+                    tuple(int(v) for v in val_c["ordinal_path"]),
+                    switch_binds_break=switch_binds_break,
+                ):
+                    return True
+            if ntype in {"expression_statement", "macro_invocation"} | CALL_NODE_TYPES:
+                scalls, _, _ = extract_calls_defs_uses(target_ord, set())
+                if any(c in _THROW_CALL_NAMES for c in scalls):
+                    return True
             return False
 
         def build_seq(
@@ -1240,6 +1452,14 @@ def synthesize_file_cfg(
                     return c
             return None
 
+        def is_labeled_jump(ord_path: tuple[int, ...]) -> bool:
+            for c in children.get(ord_path, ()):
+                if c.get("field") == "label" or str(c["type"]) in {"label", "loop_label", "statement_identifier"}:
+                    return True
+                if grammar in {"java", "go"} and str(c["type"]) == "identifier":
+                    return True
+            return False
+
         def build_stmt(
             stmt_ord: tuple[int, ...],
             incoming: list[tuple[str, str, str | None, str | None]],
@@ -1254,12 +1474,116 @@ def synthesize_file_cfg(
             if wrapped is not None:
                 return build_stmt(wrapped, incoming)
 
-            if ntype in BLOCK_WRAPPER_TYPES:
-                inner = [
-                    c for c in children.get(stmt_ord, ())
-                    if c.get("named", True) and str(c["type"]) not in STATEMENT_IGNORE_TYPES
-                ]
+            is_ruby_body_try = (
+                ntype == "body_statement"
+                and any(str(c["type"]) in CATCH_TYPES | FINALLY_TYPES for c in children.get(stmt_ord, ()))
+            )
+            if ntype in BLOCK_WRAPPER_TYPES and not is_ruby_body_try:
+                inner = named_exec_children(stmt_ord)
                 return build_seq(inner, incoming)
+
+            if ntype in SCOPED_BLOCK_TYPES:
+                ch_list = children.get(stmt_ord, ())
+                body_c = next((c for c in ch_list if c.get("field") == "body"), None)
+                if body_c is None:
+                    b_candidates = [c for c in ch_list if str(c["type"]) in BLOCK_WRAPPER_TYPES]
+                    body_c = b_candidates[-1] if b_candidates else None
+                if body_c is not None:
+                    body_c_ord = tuple(int(v) for v in body_c["ordinal_path"])
+                    stop_scoped = {body_c_ord}
+                    hcalls, hdefs, huses = extract_calls_defs_uses(stmt_ord, stop_scoped)
+                    note_unmodeled(stmt_ord, stop_scoped)
+                    if hcalls or hdefs or huses:
+                        hdr = make_node(
+                            "statement", node, stmt_text=slice_text(node, 120),
+                            calls=hcalls, defs=hdefs, uses=huses,
+                        )
+                        connect_incoming(incoming, hdr.node_id)
+                        if (catch_targets or finalizers) and hcalls:
+                            exceptional(hdr.node_id)
+                        return build_stmt(body_c_ord, [(hdr.node_id, "unconditional", None, None)])
+                    return build_stmt(body_c_ord, incoming)
+
+            if grammar == "rust" and ntype == "try_expression" and is_rust_lowerable_expr(stmt_ord):
+                named = named_exec_children(stmt_ord)
+                op_ord = tuple(int(v) for v in named[0]["ordinal_path"])
+                op_tails = build_stmt(op_ord, incoming)
+                if not op_tails:
+                    return []
+                qnode = make_node("statement", node, stmt_text=slice_text(node))
+                connect_incoming(op_tails, qnode.node_id)
+                exceptional(qnode.node_id)
+                return [(qnode.node_id, "unconditional", None, None)]
+
+            if grammar == "rust" and ntype == "let_declaration":
+                ch_list = children.get(stmt_ord, ())
+                pat_child = next((c for c in ch_list if c.get("field") == "pattern"), None)
+                val_child = next((c for c in ch_list if c.get("field") == "value"), None)
+                alt_child = next((c for c in ch_list if c.get("field") == "alternative"), None)
+                val_ord = tuple(int(v) for v in val_child["ordinal_path"]) if val_child is not None else None
+                val_lowerable = val_ord is not None and is_rust_lowerable_expr(val_ord)
+                if alt_child is not None:
+                    alt_ord = tuple(int(v) for v in alt_child["ordinal_path"])
+                    cur_in = build_stmt(val_ord, incoming) if (val_ord is not None and val_lowerable) else incoming
+                    if not cur_in:
+                        return []
+                    pat_txt = slice_text(pat_child, 100) if pat_child is not None else "_"
+                    val_txt = slice_text(val_child, 120) if val_child is not None else ""
+                    cond_text = f"let {pat_txt} = {val_txt}".strip()
+                    early_exit = subtree_has_always_exit(alt_ord)
+                    polarity, norm_expr, guarded_ids = classify_guard_polarity(
+                        cond_text, early_exit=early_exit, language=canonical_lang
+                    )
+                    stop_let = {alt_ord} | ({val_ord} if (val_ord is not None and val_lowerable) else set())
+                    lcalls, ldefs, luses = extract_calls_defs_uses(stmt_ord, stop_let)
+                    note_unmodeled(stmt_ord, stop_let)
+                    b_node = make_node(
+                        "branch",
+                        node,
+                        stmt_text=f"if ({norm_expr})",
+                        guard_expr=norm_expr,
+                        guard_pol=polarity,
+                        guarded_ids=tuple(guarded_ids),
+                        early_exit=early_exit,
+                        calls=lcalls,
+                        defs=ldefs,
+                        uses=luses,
+                    )
+                    connect_incoming(cur_in, b_node.node_id)
+                    emit_rust_try_escape(b_node.node_id, stmt_ord, stop_let)
+                    alt_tails = build_stmt(alt_ord, [(b_node.node_id, "false_branch", norm_expr, polarity)])
+                    return [(b_node.node_id, "true_branch", norm_expr, polarity), *alt_tails]
+                if val_ord is not None and val_lowerable:
+                    val_tails = build_stmt(val_ord, incoming)
+                    if not val_tails:
+                        return []
+                    stop_let = {val_ord}
+                    lcalls, ldefs, luses = extract_calls_defs_uses(stmt_ord, stop_let)
+                    note_unmodeled(stmt_ord, stop_let)
+                    let_node = make_node(
+                        "statement", node, stmt_text=slice_text(node), calls=lcalls, defs=ldefs, uses=luses
+                    )
+                    connect_incoming(val_tails, let_node.node_id)
+                    emit_rust_try_escape(let_node.node_id, stmt_ord, stop_let)
+                    return [(let_node.node_id, "unconditional", None, None)]
+
+            if grammar == "rust" and ntype == "assignment_expression":
+                rhs = next((c for c in children.get(stmt_ord, ()) if c.get("field") == "right"), None)
+                if rhs is not None:
+                    rhs_ord = tuple(int(v) for v in rhs["ordinal_path"])
+                    if is_rust_lowerable_expr(rhs_ord):
+                        rhs_tails = build_stmt(rhs_ord, incoming)
+                        if not rhs_tails:
+                            return []
+                        stop_assign = {rhs_ord}
+                        acalls, adefs, auses = extract_calls_defs_uses(stmt_ord, stop_assign)
+                        note_unmodeled(stmt_ord, stop_assign)
+                        asgn_node = make_node(
+                            "statement", node, stmt_text=slice_text(node), calls=acalls, defs=adefs, uses=auses
+                        )
+                        connect_incoming(rhs_tails, asgn_node.node_id)
+                        emit_rust_try_escape(asgn_node.node_id, stmt_ord, stop_assign)
+                        return [(asgn_node.node_id, "unconditional", None, None)]
 
             if ntype in IF_TYPES:
                 ch_list = children.get(stmt_ord, ())
@@ -1278,7 +1602,11 @@ def synthesize_file_cfg(
                         alt = blocks[1]
 
                 cons_ord = tuple(int(v) for v in cons["ordinal_path"]) if cons is not None else None
-                early_exit = subtree_has_always_exit(cons_ord) if cons_ord is not None else False
+                alt_ord_opt = tuple(int(v) for v in alt["ordinal_path"]) if alt is not None else None
+                early_exit = (
+                    (subtree_has_always_exit(cons_ord) if cons_ord is not None else False)
+                    or (subtree_has_always_exit(alt_ord_opt) if alt_ord_opt is not None else False)
+                )
                 if cond_text is None:
                     cfg_gaps.add(f"cfg_missing_condition:{ntype}")
                     polarity, norm_expr, guarded_ids = None, None, []
@@ -1289,8 +1617,8 @@ def synthesize_file_cfg(
                 stop_sub: set[tuple[int, ...]] = set()
                 if cons_ord is not None:
                     stop_sub.add(cons_ord)
-                if alt is not None:
-                    stop_sub.add(tuple(int(v) for v in alt["ordinal_path"]))
+                if alt_ord_opt is not None:
+                    stop_sub.add(alt_ord_opt)
                 b_calls, b_defs, b_uses = extract_calls_defs_uses(stmt_ord, stop_sub)
                 note_unmodeled(stmt_ord, stop_sub)
                 b_node = make_node(
@@ -1308,6 +1636,7 @@ def synthesize_file_cfg(
                 connect_incoming(incoming, b_node.node_id)
                 if (catch_targets or finalizers) and b_calls:
                     exceptional(b_node.node_id)
+                emit_rust_try_escape(b_node.node_id, stmt_ord, stop_sub)
 
                 is_unless = ntype == "unless"
                 cons_edge = "false_branch" if is_unless else "true_branch"
@@ -1320,69 +1649,35 @@ def synthesize_file_cfg(
                 else:
                     out_tails.append((b_node.node_id, cons_edge, norm_expr, polarity))
 
-                if alt is not None:
-                    alt_ord = tuple(int(v) for v in alt["ordinal_path"])
-                    alt_tails = build_stmt(alt_ord, [(b_node.node_id, alt_edge, norm_expr, polarity)])
+                if alt_ord_opt is not None:
+                    alt_tails = build_stmt(alt_ord_opt, [(b_node.node_id, alt_edge, norm_expr, polarity)])
                     out_tails.extend(alt_tails)
                 else:
                     out_tails.append((b_node.node_id, alt_edge, norm_expr, polarity))
                 return out_tails
 
             if ntype in SWITCH_TYPES:
-                cond_node = condition_child_of(stmt_ord)
-                if cond_node is None:
-                    cfg_gaps.add(f"cfg_missing_condition:{ntype}")
-                    polarity, norm_expr, guarded_ids = None, None, []
-                else:
-                    cond_text = slice_text(cond_node, MAX_GUARD_EXPR_CHARS)
-                    polarity, norm_expr, guarded_ids = classify_guard_polarity(cond_text, language=canonical_lang)
-                sw_node = make_node(
-                    "switch",
-                    node,
-                    stmt_text=f"switch ({norm_expr})",
-                    guard_expr=norm_expr,
-                    guard_pol=polarity,
-                    guarded_ids=tuple(guarded_ids),
-                )
-                connect_incoming(incoming, sw_node.node_id)
-
                 case_nodes: list[dict[str, Any]] = []
+                stop_sw: set[tuple[int, ...]] = set()
                 for ch in children.get(stmt_ord, ()):
                     ctype = str(ch["type"])
+                    ch_ord = tuple(int(v) for v in ch["ordinal_path"])
                     if ctype in CASE_CLAUSE_TYPES:
                         case_nodes.append(ch)
+                        stop_sw.add(ch_ord)
                     elif ctype in BLOCK_WRAPPER_TYPES:
-                        for gch in children.get(tuple(int(v) for v in ch["ordinal_path"]), ()):
+                        stop_sw.add(ch_ord)
+                        for gch in children.get(ch_ord, ()):
                             if str(gch["type"]) in CASE_CLAUSE_TYPES:
                                 case_nodes.append(gch)
 
-                break_fixups_here: list[str] = []
                 # Rust match does not bind break; it targets an enclosing loop.
                 binds_break = grammar != "rust"
-                if binds_break:
-                    break_fixups.append((break_fixups_here, len(finalizers)))
-                out_tails = []
-                allows_implicit_fallthrough = canonical_lang in {"cpp", "java", "javascript", "typescript", "php"}
-                prev_fallthrough_sources: list[str] = []
-                has_default = False
-
+                has_default = grammar == "rust" and bool(case_nodes)
+                prepared_cases: list[tuple[dict[str, Any], tuple[int, ...], str, list[dict[str, Any]], bool]] = []
                 for case_item in case_nodes:
                     c_ord = tuple(int(v) for v in case_item["ordinal_path"])
                     c_txt = slice_text(case_item, 120)
-                    is_default = (
-                        "default" in str(case_item["type"])
-                        or c_txt.startswith("default")
-                        or c_txt.startswith("_ =>")
-                        or c_txt.startswith("case _")
-                    )
-                    if is_default:
-                        has_default = True
-                    arm_edge = "false_branch" if is_default else "true_branch"
-                    case_in: list[tuple[str, str, str | None, str | None]] = [(sw_node.node_id, arm_edge, norm_expr, polarity)]
-                    for ft_src in prev_fallthrough_sources:
-                        case_in.append((ft_src, "fallthrough", None, None))
-                    prev_fallthrough_sources = []
-
                     case_stmts = [
                         c for c in children.get(c_ord, ())
                         if c.get("named", True)
@@ -1390,6 +1685,106 @@ def synthesize_file_cfg(
                         and (c.get("field") == "value" if grammar == "rust"
                              else c.get("field") not in {"value", "pattern"})
                     ]
+                    if grammar == "rust":
+                        pat_child = next(
+                            (c for c in children.get(c_ord, ()) if c.get("field") == "pattern" or str(c["type"]) == "match_pattern"),
+                            None,
+                        )
+                        pat_txt = slice_text(pat_child, 80).strip() if pat_child is not None else ""
+                        is_default = (
+                            pat_txt == "_"
+                            or c_txt.startswith("_ =>")
+                            or bool(re.match(r"^(?:Err\s*[\(\{]|None\b|false\b)", pat_txt))
+                        )
+                    else:
+                        is_default = (
+                            "default" in str(case_item["type"])
+                            or c_txt.startswith("default")
+                            or c_txt.startswith("_ =>")
+                            or c_txt.startswith("case _")
+                            or (grammar == "kotlin" and c_txt.startswith("else"))
+                        )
+                    if is_default:
+                        has_default = True
+                    prepared_cases.append((case_item, c_ord, c_txt, case_stmts, is_default))
+
+                sw_early_exit = any(
+                    bool(stmts) and any(
+                        subtree_has_always_exit(
+                            tuple(int(v) for v in st["ordinal_path"]),
+                            switch_binds_break=binds_break,
+                        )
+                        for st in stmts
+                    )
+                    for _, _, _, stmts, _ in prepared_cases
+                )
+
+                cond_node = condition_child_of(stmt_ord)
+                if cond_node is None and grammar == "kotlin" and ntype == "when_expression":
+                    polarity, norm_expr, guarded_ids = "general_condition", "when", []
+                elif cond_node is None:
+                    cfg_gaps.add(f"cfg_missing_condition:{ntype}")
+                    polarity, norm_expr, guarded_ids = None, None, []
+                else:
+                    cond_text = slice_text(cond_node, MAX_GUARD_EXPR_CHARS)
+                    polarity, norm_expr, guarded_ids = classify_guard_polarity(
+                        cond_text, early_exit=sw_early_exit, language=canonical_lang
+                    )
+                sw_calls, sw_defs, sw_uses = extract_calls_defs_uses(stmt_ord, stop_sw)
+                note_unmodeled(stmt_ord, stop_sw)
+                sw_node = make_node(
+                    "switch",
+                    node,
+                    stmt_text=f"switch ({norm_expr})",
+                    guard_expr=norm_expr,
+                    guard_pol=polarity,
+                    guarded_ids=tuple(guarded_ids),
+                    early_exit=sw_early_exit,
+                    calls=sw_calls,
+                    defs=sw_defs,
+                    uses=sw_uses,
+                )
+                connect_incoming(incoming, sw_node.node_id)
+                if (catch_targets or finalizers) and sw_calls:
+                    exceptional(sw_node.node_id)
+                emit_rust_try_escape(sw_node.node_id, stmt_ord, stop_sw)
+
+                break_fixups_here: list[str] = []
+                if binds_break:
+                    break_fixups.append((break_fixups_here, len(finalizers)))
+                out_tails = []
+                allows_implicit_fallthrough = canonical_lang in {"cpp", "java", "javascript", "typescript", "php"}
+                prev_fallthrough_sources: list[str] = []
+
+                arm_edges: list[str]
+                if grammar == "rust" and len(prepared_cases) == 1:
+                    arm_edges = ["unconditional"]
+                else:
+                    arm_edges = ["false_branch" if is_def else "true_branch" for _, _, _, _, is_def in prepared_cases]
+                    if grammar == "rust" and len(prepared_cases) >= 2:
+                        if all(edge == "true_branch" for edge in arm_edges):
+                            arm_exits = [
+                                bool(stmts) and all(
+                                    subtree_has_always_exit(tuple(int(v) for v in st["ordinal_path"]))
+                                    for st in stmts
+                                )
+                                for _, _, _, stmts, _ in prepared_cases
+                            ]
+                            if any(arm_exits) and not all(arm_exits):
+                                arm_edges = ["false_branch" if ex else "true_branch" for ex in arm_exits]
+                            else:
+                                arm_edges[-1] = "false_branch"
+                        elif all(edge == "false_branch" for edge in arm_edges):
+                            arm_edges[0] = "true_branch"
+
+                for (case_item, c_ord, c_txt, case_stmts, _), arm_edge in zip(prepared_cases, arm_edges):
+                    case_in: list[tuple[str, str, str | None, str | None]] = [
+                        (sw_node.node_id, arm_edge, norm_expr if arm_edge != "unconditional" else None, polarity if arm_edge != "unconditional" else None)
+                    ]
+                    for ft_src in prev_fallthrough_sources:
+                        case_in.append((ft_src, "fallthrough", None, None))
+                    prev_fallthrough_sources = []
+
                     if grammar == "rust":
                         for sub in subtree_ordinals(c_ord, fn_ordinal_set):
                             if by_ordinal[sub].get("field") == "condition":
@@ -1424,7 +1819,7 @@ def synthesize_file_cfg(
             if ntype in LOOP_TYPES:
                 cond_node = condition_child_of(stmt_ord)
                 is_unconditional_loop = ntype == "loop_expression"
-                is_post_test = ntype == "do_statement"
+                is_post_test = ntype in {"do_statement", "do_while_statement"}
                 cond_text = "" if is_unconditional_loop else (
                     slice_text(cond_node, MAX_GUARD_EXPR_CHARS) if cond_node is not None else None
                 )
@@ -1461,6 +1856,7 @@ def synthesize_file_cfg(
                     connect_incoming(incoming, loop_node.node_id)
                 if (catch_targets or finalizers) and l_calls:
                     exceptional(loop_node.node_id)
+                emit_rust_try_escape(loop_node.node_id, stmt_ord, stop_loop)
 
                 loop_breaks: list[str] = []
                 break_fixups.append((loop_breaks, len(finalizers)))
@@ -1468,54 +1864,88 @@ def synthesize_file_cfg(
 
                 enter_edge = "unconditional" if is_unconditional_loop else ("false_branch" if ntype == "until" else "true_branch")
                 exit_edge = "true_branch" if ntype == "until" else "false_branch"
+                body_tails: list[tuple[str, str, str | None, str | None]] = []
                 if body_child_loop is not None:
                     b_ord = tuple(int(v) for v in body_child_loop["ordinal_path"])
-                    body_in = [(loop_node.node_id, enter_edge, norm_expr, polarity)]
                     if is_post_test:
-                        body_entry = make_node("statement", body_child_loop, stmt_text="do body")
+                        body_entry = make_node("statement", body_child_loop, stmt_text="do body", synthetic=True)
                         connect_incoming(incoming, body_entry.node_id)
-                        connect_incoming(body_in, body_entry.node_id)
-                        body_in = [(body_entry.node_id, "unconditional", None, None)]
-                    body_tails = build_stmt(b_ord, body_in)
-                    if not is_post_test and any(tail[1] in {"true_branch", "false_branch"} for tail in body_tails):
-                        latch = make_node("statement", body_child_loop, stmt_text="loop latch")
-                        connect_incoming(body_tails, latch.node_id)
-                        add_edge(latch.node_id, loop_node.node_id, "loop_back")
-                    else:
-                        connect_incoming(
-                            [(src, ekind if is_post_test else "loop_back", expr, pol)
-                             for src, ekind, expr, pol in body_tails],
+                        add_edge(
                             loop_node.node_id,
+                            body_entry.node_id,
+                            "loop_back",
+                            guard_expr=norm_expr,
+                            guard_pol=polarity,
                         )
+                        body_tails = build_stmt(b_ord, [(body_entry.node_id, "unconditional", None, None)])
+                        connect_incoming(body_tails, loop_node.node_id)
+                    else:
+                        body_in = [(loop_node.node_id, enter_edge, norm_expr, polarity)]
+                        body_tails = build_stmt(b_ord, body_in)
+                        if any(tail[1] in {"true_branch", "false_branch"} for tail in body_tails):
+                            latch = make_node("statement", body_child_loop, stmt_text="loop latch", synthetic=True)
+                            connect_incoming(body_tails, latch.node_id)
+                            add_edge(latch.node_id, loop_node.node_id, "loop_back")
+                        else:
+                            connect_incoming(
+                                [(src, "loop_back", expr, pol) for src, _, expr, pol in body_tails],
+                                loop_node.node_id,
+                            )
                 else:
                     if is_post_test:
                         connect_incoming(incoming, loop_node.node_id)
-                    add_edge(loop_node.node_id, loop_node.node_id, "loop_back")
+                    add_edge(
+                        loop_node.node_id,
+                        loop_node.node_id,
+                        "loop_back",
+                        guard_expr=norm_expr if is_post_test else None,
+                        guard_pol=polarity if is_post_test else None,
+                    )
 
                 loop_headers.pop()
                 break_fixups.pop()
 
+                loop_cond_reachable = (
+                    not is_post_test
+                    or bool(body_tails)
+                    or any(e.target_node_id == loop_node.node_id for e in edges_acc)
+                )
                 out_tails = []
-                if not is_unconditional_loop:
+                if not is_unconditional_loop and loop_cond_reachable:
                     out_tails.append((loop_node.node_id, exit_edge, norm_expr, polarity))
                 for brk_src in loop_breaks:
                     out_tails.append((brk_src, "break_edge", None, None))
                 return out_tails
 
-            if ntype in TRY_TYPES:
+            if ntype in TRY_TYPES or (grammar == "kotlin" and ntype == "try_expression") or is_ruby_body_try:
                 ch_list = children.get(stmt_ord, ())
-                try_body = next((c for c in ch_list if c.get("field") == "body"), None)
                 catches = [c for c in ch_list if str(c["type"]) in CATCH_TYPES]
                 finallies = [c for c in ch_list if str(c["type"]) in FINALLY_TYPES]
-                if try_body is None:
-                    non_handlers = [
+                else_clauses = [c for c in ch_list if str(c["type"]) in TRY_ELSE_TYPES]
+                try_body = next(
+                    (
                         c for c in ch_list
-                        if c.get("named", True)
-                        and str(c["type"]) not in CATCH_TYPES | FINALLY_TYPES | STATEMENT_IGNORE_TYPES
-                    ]
-                    try_body = non_handlers[0] if non_handlers else None
+                        if c.get("field") == "body"
+                        and str(c["type"]) not in CATCH_TYPES | FINALLY_TYPES | TRY_ELSE_TYPES
+                    ),
+                    None,
+                )
+                try_stmts = [
+                    c for c in ch_list
+                    if c.get("named", True)
+                    and str(c["type"]) not in CATCH_TYPES | FINALLY_TYPES | TRY_ELSE_TYPES | STATEMENT_IGNORE_TYPES
+                    and c.get("field") != "resources"
+                ]
+                if try_body is None and len(try_stmts) == 1 and str(try_stmts[0]["type"]) in BLOCK_WRAPPER_TYPES:
+                    try_body = try_stmts[0]
 
-                try_hdr = make_node("try_header", node, stmt_text="try")
+                stop_try_hdr = {
+                    tuple(int(v) for v in c["ordinal_path"])
+                    for c in (([try_body] if try_body is not None else try_stmts) + catches + else_clauses + finallies)
+                }
+                t_calls, t_defs, t_uses = extract_calls_defs_uses(stmt_ord, stop_try_hdr)
+                note_unmodeled(stmt_ord, stop_try_hdr)
+                try_hdr = make_node("try_header", node, stmt_text="try", calls=t_calls, defs=t_defs, uses=t_uses)
                 connect_incoming(incoming, try_hdr.node_id)
 
                 catch_hdr_nodes: list[tuple[CfgNode, dict[str, Any]]] = []
@@ -1533,33 +1963,60 @@ def synthesize_file_cfg(
                 # division, etc.). Preserve the region's conservative escape.
                 exceptional(try_hdr.node_id)
 
-                normal_tails: list[tuple[str, str, str | None, str | None]] = []
-                if try_body is not None:
-                    if isinstance(try_body, Mapping) and str(try_body["type"]) in BLOCK_WRAPPER_TYPES:
-                        normal_tails.extend(
-                            build_stmt(
-                                tuple(int(v) for v in try_body["ordinal_path"]),
-                                [(try_hdr.node_id, "unconditional", None, None)],
-                            )
+                try_tails: list[tuple[str, str, str | None, str | None]] = []
+                if try_body is not None and str(try_body["type"]) in BLOCK_WRAPPER_TYPES:
+                    try_tails.extend(
+                        build_stmt(
+                            tuple(int(v) for v in try_body["ordinal_path"]),
+                            [(try_hdr.node_id, "unconditional", None, None)],
                         )
-                    else:
-                        try_stmts = [
-                            c for c in ch_list
-                            if c.get("named", True)
-                            and str(c["type"]) not in CATCH_TYPES | FINALLY_TYPES | STATEMENT_IGNORE_TYPES
-                        ]
-                        normal_tails.extend(build_seq(try_stmts, [(try_hdr.node_id, "unconditional", None, None)]))
+                    )
+                elif try_stmts:
+                    try_tails.extend(build_seq(try_stmts, [(try_hdr.node_id, "unconditional", None, None)]))
                 else:
-                    normal_tails.append((try_hdr.node_id, "unconditional", None, None))
+                    try_tails.append((try_hdr.node_id, "unconditional", None, None))
                 if handler_ids:
                     catch_targets.pop()
 
+                if else_clauses and try_tails:
+                    cur_else = try_tails
+                    for e_item in else_clauses:
+                        if not cur_else:
+                            break
+                        e_ord = tuple(int(v) for v in e_item["ordinal_path"])
+                        e_body = next(
+                            (
+                                c for c in children.get(e_ord, ())
+                                if c.get("field") == "body" or str(c["type"]) in BLOCK_WRAPPER_TYPES
+                            ),
+                            None,
+                        )
+                        if e_body is not None:
+                            cur_else = build_stmt(tuple(int(v) for v in e_body["ordinal_path"]), cur_else)
+                        else:
+                            e_stmts = named_exec_children(e_ord)
+                            cur_else = build_seq(e_stmts, cur_else) if e_stmts else cur_else
+                    try_tails = cur_else
+
+                normal_tails: list[tuple[str, str, str | None, str | None]] = list(try_tails)
+                has_catch_all = canonical_lang in {"javascript", "typescript"}
+                typed_catch_headers: list[str] = []
                 for chdr, c_item in catch_hdr_nodes:
                     c_ord = tuple(int(v) for v in c_item["ordinal_path"])
+                    c_children = children.get(c_ord, ())
                     c_body = next(
-                        (c for c in children.get(c_ord, ()) if c.get("field") == "body" or str(c["type"]) in BLOCK_WRAPPER_TYPES),
+                        (c for c in c_children if c.get("field") == "body" or str(c["type"]) in BLOCK_WRAPPER_TYPES),
                         None,
                     )
+                    if not has_catch_all:
+                        specifiers = [
+                            c for c in c_children
+                            if c is not c_body and c.get("named", True) and str(c["type"]) not in STATEMENT_IGNORE_TYPES
+                        ]
+                        if not specifiers:
+                            has_catch_all = True
+                        else:
+                            typed_catch_headers.append(chdr.node_id)
                     if c_body is not None:
                         normal_tails.extend(
                             build_stmt(
@@ -1569,12 +2026,22 @@ def synthesize_file_cfg(
                         )
                     else:
                         normal_tails.append((chdr.node_id, "unconditional", None, None))
+                if not has_catch_all:
+                    for chdr_id in typed_catch_headers:
+                        exceptional(chdr_id)
 
                 if finallies:
                     finalizers.pop()
                     fin_item = finallies[0]
                     fin_ord = tuple(int(v) for v in fin_item["ordinal_path"])
-                    fin_body = next((c for c in children.get(fin_ord, ()) if str(c["type"]) in BLOCK_WRAPPER_TYPES), None)
+                    fin_body = next(
+                        (
+                            c for c in children.get(fin_ord, ())
+                            if c.get("field") == "body" or str(c["type"]) in BLOCK_WRAPPER_TYPES
+                        ),
+                        None,
+                    )
+                    fin_direct_stmts = named_exec_children(fin_ord) if fin_body is None else []
 
                     def cleanup(tails: list[tuple[str, str, str | None, str | None]]) -> list[tuple[str, str, str | None, str | None]]:
                         if not tails:
@@ -1584,6 +2051,8 @@ def synthesize_file_cfg(
                         fin_in = [(fin_hdr.node_id, "unconditional", None, None)]
                         if fin_body is not None:
                             return build_stmt(tuple(int(v) for v in fin_body["ordinal_path"]), fin_in)
+                        if fin_direct_stmts:
+                            return build_seq(fin_direct_stmts, fin_in)
                         cfg_gaps.add("cfg_missing_finally_body")
                         return fin_in
 
@@ -1595,14 +2064,41 @@ def synthesize_file_cfg(
                         resumed = cleanup([(completion.source, incoming_kind, None, None)])
                         for src, ekind, expr, pol in resumed:
                             if ekind in {"true_branch", "false_branch"}:
-                                resume_node = make_node("statement", fin_item, stmt_text="resume completion")
+                                resume_node = make_node(
+                                    "statement", fin_item, stmt_text="resume completion", synthetic=True
+                                )
                                 connect_incoming([(src, ekind, expr, pol)], resume_node.node_id)
                                 src = resume_node.node_id
                             transfer(src, completion.kind, completion.target, completion.finally_depth)
                     return resumed_normal
                 return normal_tails
 
-            if ntype in RETURN_TYPES:
+            kt_jump, kt_labeled = kotlin_jump_kind(stmt_ord)
+            if ntype in RETURN_TYPES or kt_jump == "return":
+                if kt_jump == "return" and kt_labeled:
+                    note_unmodeled(stmt_ord)
+                    unmodeled.add("labeled_return")
+                    cfg_gaps.add("cfg_unmodeled_construct:labeled_return")
+                    rnode = make_node("return", node, stmt_text=slice_text(node))
+                    connect_incoming(incoming, rnode.node_id)
+                    return []
+                if grammar == "rust":
+                    ret_children = named_exec_children(stmt_ord)
+                    if len(ret_children) == 1:
+                        ret_val_ord = tuple(int(v) for v in ret_children[0]["ordinal_path"])
+                        if is_rust_lowerable_expr(ret_val_ord):
+                            ret_tails = build_stmt(ret_val_ord, incoming)
+                            if not ret_tails:
+                                return []
+                            stop_ret = {ret_val_ord}
+                            rcalls, rdefs, ruses = extract_calls_defs_uses(stmt_ord, stop_ret)
+                            note_unmodeled(stmt_ord, stop_ret)
+                            rnode = make_node(
+                                "return", node, stmt_text=slice_text(node), calls=rcalls, defs=rdefs, uses=ruses
+                            )
+                            connect_incoming(ret_tails, rnode.node_id)
+                            transfer(rnode.node_id, "return_exit", exit_node.node_id, 0)
+                            return []
                 note_unmodeled(stmt_ord)
                 rcalls, rdefs, ruses = extract_calls_defs_uses(stmt_ord, set())
                 rnode = make_node("return", node, stmt_text=slice_text(node), calls=rcalls, defs=rdefs, uses=ruses)
@@ -1612,15 +2108,18 @@ def synthesize_file_cfg(
                 transfer(rnode.node_id, "return_exit", exit_node.node_id, 0)
                 return []
 
-            if ntype in BREAK_TYPES:
+            if ntype in BREAK_TYPES or kt_jump == "break":
                 note_unmodeled(stmt_ord)
-                labeled = any(c.get("field") == "label" or c["type"] == "label"
-                              for c in children.get(stmt_ord, ()))
+                labeled = kt_labeled if kt_jump == "break" else is_labeled_jump(stmt_ord)
+                bcalls, bdefs, buses = extract_calls_defs_uses(stmt_ord, set())
                 if labeled:
                     unmodeled.add("labeled_break")
                     cfg_gaps.add("cfg_unmodeled_construct:labeled_break")
-                bnode = make_node("jump", node, stmt_text=slice_text(node))
+                bnode = make_node("jump", node, stmt_text=slice_text(node), calls=bcalls, defs=bdefs, uses=buses)
                 connect_incoming(incoming, bnode.node_id)
+                if (catch_targets or finalizers) and bcalls:
+                    exceptional(bnode.node_id)
+                emit_rust_try_escape(bnode.node_id, stmt_ord)
                 if labeled:
                     return []
                 if break_fixups:
@@ -1630,8 +2129,10 @@ def synthesize_file_cfg(
                     transfer(bnode.node_id, "break_edge", exit_node.node_id, 0)
                 return []
 
-            if ntype in CONTINUE_TYPES:
-                if any(c.get("field") == "label" or c["type"] == "label" for c in children.get(stmt_ord, ())):
+            if ntype in CONTINUE_TYPES or kt_jump == "continue":
+                note_unmodeled(stmt_ord)
+                labeled = kt_labeled if kt_jump == "continue" else is_labeled_jump(stmt_ord)
+                if labeled:
                     unmodeled.add("labeled_continue")
                     cfg_gaps.add("cfg_unmodeled_construct:labeled_continue")
                     cnode = make_node("jump", node, stmt_text=slice_text(node))
@@ -1653,8 +2154,8 @@ def synthesize_file_cfg(
 
             note_unmodeled(stmt_ord)
             scalls, sdefs, suses = extract_calls_defs_uses(stmt_ord, set())
-            is_throw_call = any(c in {"raise", "panic", "panic!", "abort", "throw"} for c in scalls)
-            if ntype in THROW_TYPES or is_throw_call:
+            is_throw_call = any(c in _THROW_CALL_NAMES for c in scalls)
+            if ntype in THROW_TYPES or kt_jump == "throw" or is_throw_call:
                 tnode = make_node("throw", node, stmt_text=slice_text(node), calls=scalls, defs=sdefs, uses=suses)
                 connect_incoming(incoming, tnode.node_id)
                 exceptional(tnode.node_id)
@@ -1664,12 +2165,7 @@ def synthesize_file_cfg(
             connect_incoming(incoming, snode.node_id)
             if (catch_targets or finalizers) and scalls:
                 exceptional(snode.node_id)
-            has_rust_try = grammar == "rust" and any(
-                str(by_ordinal[sub]["type"]) == "try_expression"
-                for sub in subtree_ordinals(stmt_ord, fn_ordinal_set)
-            )
-            if has_rust_try:
-                add_edge(snode.node_id, exit_node.node_id, "exception_edge")
+            emit_rust_try_escape(snode.node_id, stmt_ord)
             return [(snode.node_id, "unconditional", None, None)]
 
         try:
@@ -1700,16 +2196,34 @@ def synthesize_file_cfg(
 
         # A repeated finally ordinal has several execution contexts. Only common
         # guards may be attributed to the source occurrence, never one copy's arm.
-        ordinal_guards: dict[tuple[int, ...], set[GuardDominator]] = {}
+        branch_source_key_by_id = {
+            bn.node_id: (bn.ast_identity or bn.ordinal_path or bn.node_id)
+            for bn in nodes_acc
+        }
+
+        def guard_occurrence_key(g: GuardDominator) -> tuple[Any, ...]:
+            return (
+                g.branch_ast_identity or branch_source_key_by_id.get(g.branch_node_id, g.branch_node_id),
+                g.branch_arm,
+                g.guard_expression,
+                g.guard_polarity,
+                g.guarded_identifiers,
+                g.start_line,
+                g.end_line,
+                g.early_exit,
+            )
+
+        ordinal_guards: dict[tuple[int, ...], set[tuple[Any, ...]]] = {}
         contextual_ordinals: set[tuple[int, ...]] = set()
         for n in nodes_acc:
-            if n.kind in {"entry", "exit"}:
+            if n.kind in {"entry", "exit"} or not n.ordinal_path:
                 continue
+            gkeys = {guard_occurrence_key(g) for g in n.guard_dominators}
             if n.ordinal_path in ordinal_guards:
                 contextual_ordinals.add(n.ordinal_path)
-                ordinal_guards[n.ordinal_path].intersection_update(n.guard_dominators)
+                ordinal_guards[n.ordinal_path].intersection_update(gkeys)
             else:
-                ordinal_guards[n.ordinal_path] = set(n.guard_dominators)
+                ordinal_guards[n.ordinal_path] = gkeys
         fn_sub_ords = subtree_ordinals(fn_ord, fn_ordinal_set)
         ord_guards: dict[tuple[int, ...], tuple[GuardDominator, ...]] = {}
         ord_blocks_full: dict[tuple[int, ...], str] = {}
@@ -1726,8 +2240,11 @@ def synthesize_file_cfg(
             if matched_block is not None:
                 if probe not in contextual_ordinals:
                     ord_blocks_full[sub_ord] = matched_block
-                ord_guards[sub_ord] = tuple(g for g in guard_dom_map.get(matched_block, ())
-                                            if g in ordinal_guards.get(probe, set()))
+                allowed_keys = ordinal_guards.get(probe, set())
+                ord_guards[sub_ord] = tuple(
+                    g for g in guard_dom_map.get(matched_block, ())
+                    if guard_occurrence_key(g) in allowed_keys
+                )
 
         functions_out.append(
             FunctionCfg(
