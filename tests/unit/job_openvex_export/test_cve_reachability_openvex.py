@@ -31,6 +31,21 @@ def test_cve_osv_identity_and_purl_binding_validates_against_openvex_v020() -> N
     assert construct_purl({"ecosystem": "python", "package_name": "cryptography", "version": "41.0.1"}) == (
         "pkg:pypi/cryptography@41.0.1"
     )
+    assert construct_purl({"ecosystem": "crates.io", "package_name": "smallvec", "version": "1.6.1"}) == (
+        "pkg:cargo/smallvec@1.6.1"
+    )
+    assert construct_purl({"ecosystem": "RubyGems", "package_name": "rack", "version": "2.2.8"}) == (
+        "pkg:gem/rack@2.2.8"
+    )
+    assert construct_purl({"ecosystem": "Packagist", "package_name": "symfony/http-kernel", "version": "6.3.0"}) == (
+        "pkg:composer/symfony/http-kernel@6.3.0"
+    )
+    assert construct_purl({"ecosystem": "GitHub Actions", "package_name": "actions/checkout", "version": "v3.0.0"}) == (
+        "pkg:github/actions/checkout@v3.0.0"
+    )
+    assert construct_purl({"ecosystem": "c_cpp", "package_name": "zlib", "version": "1.2.11"}) == (
+        "pkg:generic/zlib@1.2.11"
+    )
 
     advisories = [
         {

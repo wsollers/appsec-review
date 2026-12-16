@@ -169,10 +169,14 @@ def _source(row: Mapping[str, Any]) -> None:
 
 
 def _eligible(path: str) -> bool:
-    name = PurePosixPath(path).name.casefold()
-    return (PurePosixPath(name).suffix in _HEADERS or name.endswith((".pc", "config.cmake",
-                                                                  "-config.cmake"))
-            or name.startswith(("license", "copying", "notice", "readme", "version")))
+    pure = PurePosixPath(path)
+    name = pure.name.casefold()
+    suffix = pure.suffix.casefold()
+    if suffix in _HEADERS or name.endswith((".pc", "config.cmake", "-config.cmake")):
+        return True
+    if suffix in _IMPL_SUFFIXES:
+        return False
+    return name.startswith(("license", "copying", "notice", "readme", "version"))
 
 
 def _within(path: str, root: str) -> bool:
@@ -240,6 +244,20 @@ def _physical_lines(text: str) -> list[str]:
     return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_cpp_digit_separator(line: str, index: int) -> bool:
+    if index <= 0 or index + 1 >= len(line):
+        return False
+    if line[index - 1] not in _HEX_DIGITS or line[index + 1] not in _HEX_DIGITS:
+        return False
+    if index >= 2 and line[index - 2:index] in {"u8", "U8"}:
+        if index == 2 or not (line[index - 3].isalnum() or line[index - 3] == "_"):
+            return False
+    return True
+
+
 def _header_lines(lines: Sequence[tuple[str, tuple[int, int, int, int]]]
                   ) -> tuple[list[tuple[str, str, tuple[int, int, int, int]]], bool]:
     """Mask comments after line splicing, retaining original bytes' text and physical spans."""
@@ -284,7 +302,7 @@ def _header_lines(lines: Sequence[tuple[str, tuple[int, int, int, int]]]
                 elif char == quoted:
                     quoted = None
             elif line.startswith("//", index):
-                chars.extend("\n" if value == "\n" else " " for value in line[index:])
+                chars.extend(value if value in "\r\n" else " " for value in line[index:])
                 break
             elif line.startswith("/*", index):
                 chars.extend("  ")
@@ -293,7 +311,9 @@ def _header_lines(lines: Sequence[tuple[str, tuple[int, int, int, int]]]
                 continue
             else:
                 chars.append(char)
-                if char in "\"'":
+                if char == '"':
+                    quoted = char
+                elif char == "'" and not _is_cpp_digit_separator(line, index):
                     quoted = char
             index += 1
         malformed |= quoted is not None or line.endswith("\\")

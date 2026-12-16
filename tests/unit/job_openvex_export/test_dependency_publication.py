@@ -100,8 +100,12 @@ def produced_reachability(disk, *, scenario="reachable"):
         "purl": "pkg:pypi/example@1.0", "ecosystem": "pypi",
         "affected_symbols": ["example.parse"], "affected_modules": ["example"],
     }
-    if scenario in {"null", "null-version", "no-purl", "invalid-purl"}:
-        observation["purl"] = "not-a-package-url" if scenario == "invalid-purl" else None
+    if scenario in {"null", "null-version", "no-purl", "invalid-purl", "malformed-pkg-purl"}:
+        observation["purl"] = (
+            "pkg:pypi/bad space@1.0"
+            if scenario == "malformed-pkg-purl"
+            else ("not-a-package-url" if scenario == "invalid-purl" else None)
+        )
         if scenario == "null":
             observation["ecosystem"] = None
         if scenario == "null-version":
@@ -333,7 +337,7 @@ def test_dependency_preserves_producer_gaps_independent_of_statement_status(tmp_
         assert vex["statements"][0]["status_notes"].count("source_file_limit_exceeded") == 1
 
 
-@pytest.mark.parametrize("scenario", ["null", "null-version", "no-purl", "invalid-purl"])
+@pytest.mark.parametrize("scenario", ["null", "null-version", "no-purl", "invalid-purl", "malformed-pkg-purl"])
 def test_unprojectable_producer_coordinates_are_accounted_without_breaking_primary_export(
         tmp_path, monkeypatch, scenario):
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
@@ -526,3 +530,221 @@ def test_dependency_telemetry_is_separate_and_only_emitted_after_output_reproof(
             units.execute("acceptance.publish_handoff")
     events = [json.loads(row) for row in units.context.events.path.read_text().splitlines()]
     assert sum(row["event"] == "OPENVEX_EXPORT_COMPLETED" for row in events) == 1
+
+
+@pytest.mark.parametrize("with_result_json", [True, False], ids=["with-result-json", "pure-t5275-out-only"])
+def test_di05_real_dependency_intelligence_t5275_output_loads_end_to_end_in_openvex(
+    tmp_path, monkeypatch, with_result_json,
+):
+    from appsec_review.config import load_config
+    from appsec_review.indexing.store import _HANDOFF_MEMO, accepted_handoff
+    from appsec_review.jobs.accepted_review import accepted_handoff_binding
+    from appsec_review.jobs.job_dependency_intelligence.job import (
+        CONSUMES as DEP_CONSUMES,
+        JOB_ID as DEP_JOB_ID,
+        PRODUCES as DEP_PRODUCES,
+        build_job as build_dep_job,
+    )
+    from appsec_review.jobs.job_openvex_export.reporting import (
+        read_accepted_dependency_export,
+        read_accepted_export,
+    )
+    from appsec_review.observability import EventLog, PipelineLog
+    from appsec_review.runtime import JobContext
+    from appsec_review.runtime.artifacts import (
+        flip_current_symlink,
+        seal_tree,
+        write_instance_status,
+    )
+    from appsec_review.storage import atomic_json
+    from tests.unit.job_dependency_intelligence.test_job_graph import (
+        SNAPSHOT as GRAPH_SNAPSHOT,
+        _framework,
+        _manifest,
+        _owner_scope,
+        _seed_upstreams,
+    )
+    from tests.unit.job_dependency_intelligence.test_sca_reachability import _build_osv_sqlite, _pin
+
+    disk = AcceptedInputDisk(tmp_path, monkeypatch, snapshot=GRAPH_SNAPSHOT)
+    target = tmp_path / "target"
+    target.mkdir()
+    _seed_upstreams(
+        disk.root,
+        target,
+        files={"src/app.py": b"import demo\ndemo.unsafe('payload')\n"},
+        declared_dependencies=[
+            {
+                "name": "demo",
+                "version": "1.0.0",
+                "purl": "pkg:pypi/demo@1.0.0",
+                "ecosystem": "pypi",
+                "path": "requirements.txt",
+            }
+        ],
+        observations=[],
+        source_syft=False,
+        language_gaps=["native build skipped"],
+    )
+    # Seed a dedicated tool-grype scanner observations shard (separate from tool-syft inventory):
+    ev_out = disk.root / "jobs" / "job_evidence_collection" / "default" / "attempt_0001" / "out" / "static_tool_observations"
+    grype_manifest, grype_members = _manifest(
+        disk.root,
+        target,
+        "observations-grype",
+        observations=[
+            {"package": "unpinned-lib", "advisory": "CVE-2026-9090", "severity": "MEDIUM", "tool_id": "tool-grype"},
+            {
+                "package": "demo",
+                "version": "1.0.0",
+                "purl": "pkg:pypi/demo@1.0.0",
+                "advisory": "CVE-2026-8080",
+                "severity": "HIGH",
+                "tool_id": "tool-grype",
+            },
+        ],
+        producer="tool-grype",
+        out_dir=ev_out,
+    )
+    _framework(
+        disk.root,
+        "job_evidence_collection",
+        {"evidence_publication.publish_handoff": {"index_manifest": grype_manifest}},
+        grype_members,
+        attempt="attempt_0002",
+    )
+    _HANDOFF_MEMO.clear()
+
+    osv_db = tmp_path / "osv.sqlite"
+    _build_osv_sqlite(
+        osv_db,
+        [
+            {
+                "id": "GHSA-demo-8080",
+                "aliases": ["CVE-2026-8080"],
+                "database_specific": {"severity": "CRITICAL"},
+                "affected": [
+                    {
+                        "package": {"ecosystem": "PyPI", "name": "demo"},
+                        "versions": ["1.0.0"],
+                        "ecosystem_specific": {"imports": [{"path": "demo", "symbols": ["unsafe"]}]},
+                    }
+                ],
+            }
+        ],
+    )
+    osv_pin = _pin(tmp_path / "osv-feed", osv_db)
+
+    cfg = load_config(ROOT / "appsec-review.toml", profile="dev", overlay="")
+    dep_job_cfg = replace(
+        cfg.job(DEP_JOB_ID),
+        settings={
+            **cfg.job(DEP_JOB_ID).settings,
+            "model": {**cfg.job(DEP_JOB_ID).settings["model"], "enabled": False},
+            "native_inference": {**cfg.job(DEP_JOB_ID).settings["native_inference"], "enabled": False},
+        },
+    )
+    dep_attempt = disk.root / "jobs" / DEP_JOB_ID / "default" / "attempt_0001"
+    dep_attempt.mkdir(parents=True, exist_ok=True)
+    (dep_attempt / "out").mkdir(exist_ok=True)
+    dep_ctx = JobContext(
+        run_id=disk.root.name,
+        attempt_id="attempt_0001",
+        trigger="manual",
+        repository_root=ROOT,
+        run_root=disk.root,
+        attempt_root=dep_attempt,
+        metadata_root=disk.root / "metadata",
+        orchestration={},
+        config=dep_job_cfg,
+        tools=replace(cfg.tools, enable_native_advisory_lookup=False),
+        events=EventLog(dep_attempt / "logs" / "events.jsonl", PipelineLog(disk.root)),
+        target_root=target,
+        source_fingerprint=disk.snapshot,
+        evidence_target_snapshot=disk.snapshot,
+        resolved_config_sha256=disk.config_ref["sha256"],
+        produces=DEP_PRODUCES,
+        consumes=DEP_CONSUMES,
+    )
+    atomic_json(
+        dep_attempt / "claim.json",
+        {
+            "run_id": disk.root.name,
+            "job_id": DEP_JOB_ID,
+            "attempt_id": "attempt_0001",
+            "source_fingerprint": disk.snapshot,
+            "evidence_target_snapshot": disk.snapshot,
+            "resolved_config_sha256": disk.config_ref["sha256"],
+            "started_at": "2026-10-28T09:59:00+00:00",
+        },
+    )
+
+    built_dep = build_dep_job(osv_snapshot=osv_pin)
+    dep_outputs = {}
+    for unit in built_dep.units:
+        step, task = unit.unit_id.split(".")
+        u_root = dep_attempt / task / step
+        u_root.mkdir(parents=True, exist_ok=True)
+        uctx = UnitContext(dep_ctx, unit.unit_id, step, task, u_root, dep_outputs)
+        if unit.unit_id in {"publication.publish_context", "acceptance.publish_handoff"}:
+            dep_outputs[unit.unit_id] = dict(unit.handler(uctx))
+        else:
+            with _owner_scope(dep_ctx):
+                dep_outputs[unit.unit_id] = dict(unit.handler(uctx))
+
+    if with_result_json:
+        atomic_json(
+            dep_attempt / "result.json",
+            {"status": dep_outputs["acceptance.publish_handoff"]["terminal_status"], "outputs": dep_outputs},
+        )
+    seal_tree(dep_attempt / "out")
+    write_instance_status(
+        dep_attempt,
+        run_id=disk.root.name,
+        job_id=DEP_JOB_ID,
+        instance="default",
+        attempt_id="attempt_0001",
+        terminal_status=dep_outputs["acceptance.publish_handoff"]["terminal_status"],
+        started_at="2026-10-28T09:59:00+00:00",
+        completed_at="2026-10-28T09:59:30+00:00",
+        duration_ms=30000,
+        gap_count=len(dep_outputs["acceptance.publish_handoff"]["gaps"]),
+        source_fingerprint=disk.snapshot,
+        resolved_config_sha256=disk.config_ref["sha256"],
+    )
+    flip_current_symlink(dep_attempt.parent, "attempt_0001")
+    _HANDOFF_MEMO.clear()
+
+    assert accepted_handoff(disk.root, DEP_JOB_ID) is not None
+    bound_dep = accepted_handoff_binding(disk.root, DEP_JOB_ID)
+    assert bound_dep is not None
+    _, dep_ref = bound_dep
+
+    units = ExportUnits(disk)
+    pins = {
+        inputs.GATE_JOB: disk.gate_job_ref["sha256"],
+        inputs.REVIEW_JOB: disk.review_job_ref["sha256"],
+        DEPENDENCY_JOB: dep_ref["sha256"],
+    }
+    with pinned_upstream_scope(pins):
+        assembled = units.assemble()
+        published = units.execute("acceptance.publish_handoff")
+
+    companion = published["dependencies"]
+    assert companion is not None
+    assert companion["statements_by_status"] == {"affected": 1, "not_affected": 0, "under_investigation": 0}
+    vex_doc = json.loads((disk.root / companion["document"]["path"]).read_bytes())
+    assert len(vex_doc["statements"]) == 1
+    stmt = vex_doc["statements"][0]
+    assert stmt["vulnerability"]["name"] == "CVE-2026-8080"
+    assert "GHSA-demo-8080" in stmt["vulnerability"].get("aliases", [])
+    assert stmt["status"] == "affected"
+    assert stmt["products"][0]["subcomponents"] == [{"identifiers": {"purl": "pkg:pypi/demo@1.0.0"}}]
+    assert any("CVE-2026-9090" in g["reason"] and "coordinate" in g["reason"] for g in companion["gaps"])
+    assert assembled["dependencies"] == companion
+
+    export_ref = publish_export(disk, units, dep_ref)
+    read_accepted_export(disk.root, export_ref, disk.settings, ROOT)
+    dep_acc = read_accepted_dependency_export(disk.root, export_ref, disk.settings, ROOT)
+    assert dep_acc is not None
+    assert dep_acc["statements_by_status"] == {"affected": 1, "not_affected": 0, "under_investigation": 0}

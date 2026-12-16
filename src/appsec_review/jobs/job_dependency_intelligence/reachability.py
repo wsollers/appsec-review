@@ -31,22 +31,31 @@ REACHABILITY_UNKNOWN = "unknown"
 
 PURL_TO_OSV_ECOSYSTEM: Mapping[str, str] = {
     "cargo": "crates.io",
+    "cocoapods": "CocoaPods",
     "composer": "Packagist",
+    "cran": "CRAN",
     "gem": "RubyGems",
     "github": "GitHub Actions",
     "golang": "Go",
+    "hackage": "Hackage",
+    "hex": "Hex",
     "maven": "Maven",
     "npm": "npm",
     "nuget": "NuGet",
+    "pub": "Pub",
     "pypi": "PyPI",
+    "swift": "SwiftURL",
 }
 DECLARED_TO_OSV_ECOSYSTEM: Mapping[str, str] = {
     "cargo": "crates.io",
+    "crates": "crates.io",
     "crates.io": "crates.io",
     "rust": "crates.io",
+    "cocoapods": "CocoaPods",
     "composer": "Packagist",
     "packagist": "Packagist",
     "php": "Packagist",
+    "cran": "CRAN",
     "gem": "RubyGems",
     "rubygems": "RubyGems",
     "ruby": "RubyGems",
@@ -56,19 +65,80 @@ DECLARED_TO_OSV_ECOSYSTEM: Mapping[str, str] = {
     "go": "Go",
     "golang": "Go",
     "gomod": "Go",
+    "hackage": "Hackage",
+    "hex": "Hex",
+    "elixir": "Hex",
+    "erlang": "Hex",
     "maven": "Maven",
     "gradle": "Maven",
     "java": "Maven",
     "npm": "npm",
     "node": "npm",
+    "nodejs": "npm",
     "javascript": "npm",
     "typescript": "npm",
     "nuget": "NuGet",
     "dotnet": "NuGet",
     "csharp": "NuGet",
+    "c#": "NuGet",
+    "pub": "Pub",
+    "dart": "Pub",
+    "flutter": "Pub",
     "pypi": "PyPI",
     "pip": "PyPI",
     "python": "PyPI",
+    "swift": "SwiftURL",
+    "swifturl": "SwiftURL",
+}
+_NATIVE_DECLARED_ECOSYSTEMS = frozenset({
+    "native", "c", "cpp", "c++", "c_cpp", "c/c++", "conan", "vcpkg",
+})
+_NATIVE_PURL_TYPES = frozenset({"generic", "conan", "vcpkg"})
+_SEMVER_ECOSYSTEMS = frozenset({
+    "npm", "crates.io", "Go", "GitHub Actions", "Hex", "Pub", "SwiftURL", "CocoaPods",
+})
+_DOTTED_QUALIFIER_ECOSYSTEMS = frozenset({"Maven", "NuGet", "RubyGems", "Packagist", "CRAN", "Hackage"})
+_UNKNOWN_VERSION_TOKENS = frozenset({
+    "unknown", "unspecified", "none", "null", "n/a", "na",
+    "latest", "any", "head", "main", "master", "trunk", "dev", "devel",
+})
+_DISTRO_PATCH_RE = re.compile(
+    r"(?:\+dfsg|\+deb\d*|-ubuntu\d*|-deb\d+|-el\d+|-fc\d+|-r\d+)\b",
+    re.IGNORECASE,
+)
+_FLEX_SEMVER_RE = re.compile(
+    r"^[vV]?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$",
+    re.ASCII,
+)
+_PEP440_RE = re.compile(
+    r"^[vV]?(?:(?P<epoch>\d+)!)?"
+    r"(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre_l>a|alpha|b|beta|c|rc|pre|preview)[-_.]?(?P<pre_n>\d+)?)?"
+    r"(?:(?:-(?P<post_n1>\d+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>\d+)?))?"
+    r"(?:[-_.]?dev[-_.]?(?P<dev_n>\d+)?)?"
+    r"(?:\+(?P<local>[A-Za-z0-9][A-Za-z0-9._-]*))?$",
+    re.IGNORECASE | re.ASCII,
+)
+_QUALIFIED_DOTTED_RE = re.compile(
+    r"^[vV]?(\d+(?:\.\d+){0,3})"
+    r"(?:[-_.]?(alpha|a|beta|b|milestone|m|rc|cr|pre|snapshot|final|ga|release|sp)[-_.]?(\d+)?)?$",
+    re.IGNORECASE | re.ASCII,
+)
+_QUALIFIER_RANK: Mapping[str | None, int] = {
+    "alpha": -5, "a": -5,
+    "beta": -4, "b": -4,
+    "milestone": -3, "m": -3,
+    "rc": -2, "cr": -2, "pre": -2,
+    "snapshot": -1,
+    None: 0, "final": 0, "ga": 0, "release": 0,
+    "sp": 1,
+}
+_PEP440_PRE_RANK: Mapping[str, int] = {
+    "a": -3, "alpha": -3,
+    "b": -2, "beta": -2,
+    "c": -1, "rc": -1, "pre": -1, "preview": -1,
 }
 
 _VENDOR_SEGMENTS = frozenset({
@@ -279,9 +349,16 @@ def _python_symbol_uses(
                     continue
                 qualified = f"{module}.{alias.name}" if isinstance(node, ast.ImportFrom) else (
                     alias.name if alias.asname else local)
-                if not top_level or local_module or local in bindings:
+                if not top_level or local_module or (
+                    local in bindings and bindings[local][0] != qualified
+                ):
                     invalid.add(local)
-                bindings[local] = (qualified, node.lineno)
+                prior_line = (
+                    bindings[local][1]
+                    if local in bindings and bindings[local][0] == qualified
+                    else node.lineno
+                )
+                bindings[local] = (qualified, min(prior_line, node.lineno))
         elif isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(
             node.ctx, (ast.Store, ast.Del)
         ):
@@ -291,6 +368,10 @@ def _python_symbol_uses(
         elif isinstance(node, ast.arg):
             invalid.add(node.arg)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            invalid.add(node.name)
+        elif type(node).__name__ in {"TypeVar", "ParamSpec", "TypeVarTuple"} and isinstance(
+            getattr(node, "name", None), str
+        ):
             invalid.add(node.name)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             invalid.add(node.name)
@@ -635,6 +716,382 @@ def _coordinate_name(ecosystem: str, name: str) -> str:
     return name.lower() if ecosystem == "NuGet" else name
 
 
+def _normalize_declared_ecosystem(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    lowered = raw.strip().casefold()
+    if not lowered:
+        return None
+    if lowered in _NATIVE_DECLARED_ECOSYSTEMS:
+        return "native"
+    return DECLARED_TO_OSV_ECOSYSTEM.get(lowered)
+
+
+def _strip_leading_v(version: str) -> str:
+    stripped = version.strip()
+    if len(stripped) >= 2 and stripped[0] in {"v", "V"} and stripped[1].isdigit():
+        return stripped[1:]
+    return stripped
+
+
+def _is_concrete_version(version: str) -> bool:
+    if not isinstance(version, str):
+        return False
+    text = version.strip()
+    if not text or len(text) > 256 or any(ord(ch) <= 32 for ch in text):
+        return False
+    if text.casefold() in _UNKNOWN_VERSION_TOKENS:
+        return False
+    if any(op in text for op in (">=", "<=", "!=", "~=", "==", ">", "<", "^", "~", "*", "|")):
+        return False
+    if re.fullmatch(r"[vV]?\d+(?:\.(?:\d+|[xX]))*\.[xX]", text) is not None:
+        return False
+    return any(ch.isdigit() for ch in text)
+
+
+def _trim_trailing_zeros(parts: Sequence[int]) -> tuple[int, ...]:
+    trimmed = list(parts)
+    while len(trimmed) > 1 and trimmed[-1] == 0:
+        trimmed.pop()
+    return tuple(trimmed)
+
+
+def _semver_key_extended(text: str) -> tuple[tuple[Any, ...], bool] | None:
+    match = _FLEX_SEMVER_RE.fullmatch(text.strip())
+    if match is None:
+        return None
+    core = (int(match.group(1)), int(match.group(2) or 0), int(match.group(3) or 0))
+    pre_raw = match.group(4)
+    has_distro = bool(_DISTRO_PATCH_RE.search(text))
+    if pre_raw is None:
+        return (*core, 1, ()), has_distro
+    pre_parts: list[tuple[int, int, str]] = []
+    for token in pre_raw.split("."):
+        if token.isdigit():
+            if len(token) > 1 and token.startswith("0"):
+                return None
+            pre_parts.append((0, int(token), ""))
+        else:
+            pre_parts.append((1, 0, token))
+    return (*core, 0, tuple(pre_parts)), has_distro
+
+
+def _pep440_key(text: str) -> tuple[tuple[Any, ...], bool] | None:
+    match = _PEP440_RE.fullmatch(text.strip())
+    if match is None:
+        return None
+    epoch = int(match.group("epoch") or 0)
+    release = _trim_trailing_zeros([int(p) for p in match.group("release").split(".")])
+    pre_l = match.group("pre_l")
+    pre_n = int(match.group("pre_n") or 0)
+    post_n_raw = match.group("post_n1") or match.group("post_n2")
+    has_post = bool(match.group("post_n1") is not None or match.group("post_l") is not None)
+    post_n = int(post_n_raw or 0)
+    has_dev = match.group("dev_n") is not None or bool(re.search(r"[-_.]?dev", text, re.I) and "dev" in match.group(0).lower().split("+")[0])
+    dev_n = int(match.group("dev_n") or 0)
+
+    if pre_l is None and not has_post and has_dev:
+        phase: tuple[Any, ...] = (-2, dev_n)
+    elif pre_l is not None:
+        pre_rank = _PEP440_PRE_RANK[pre_l.lower()]
+        sub = -1 if (has_dev and not has_post) else (1 if has_post else 0)
+        sub_dev = -1 if (has_post and has_dev) else 0
+        phase = (-1, pre_rank, pre_n, sub, post_n if has_post else dev_n, sub_dev, dev_n if (has_post and has_dev) else 0)
+    elif has_post:
+        phase = (1, post_n, -1 if has_dev else 0, dev_n)
+    else:
+        phase = (0,)
+    has_local = match.group("local") is not None or bool(_DISTRO_PATCH_RE.search(text))
+    return (epoch, release, phase), has_local
+
+
+def _qualified_dotted_key(text: str) -> tuple[tuple[Any, ...], bool] | None:
+    if _DISTRO_PATCH_RE.search(text):
+        return None
+    match = _QUALIFIED_DOTTED_RE.fullmatch(text.strip())
+    if match is None:
+        return None
+    core = _trim_trailing_zeros([int(p) for p in match.group(1).split(".")])
+    qual = match.group(2).lower() if match.group(2) is not None else None
+    if qual not in _QUALIFIER_RANK:
+        return None
+    qrank = _QUALIFIER_RANK[qual]
+    qnum = int(match.group(3) or 0)
+    return (core, qrank, qnum if qrank != 0 else 0), False
+
+
+def _compare_ecosystem_versions(left: str, right: str, ecosystem: str | None) -> int | None:
+    """Conservatively compare two concrete versions within ``ecosystem``, or ``None`` if uncomparable."""
+    if not isinstance(left, str) or not isinstance(right, str) or not ecosystem:
+        return None
+    if len(left) > 256 or len(right) > 256:
+        return None
+    base_eco = ecosystem.split(":", 1)[0]
+    if base_eco == "native":
+        from .native_advisories import compare_versions as compare_native_versions
+        return compare_native_versions(left, right)
+    if base_eco == "PyPI":
+        parsed_l, parsed_r = _pep440_key(left), _pep440_key(right)
+    elif base_eco in _SEMVER_ECOSYSTEMS:
+        parsed_l, parsed_r = _semver_key_extended(left), _semver_key_extended(right)
+    elif base_eco in _DOTTED_QUALIFIER_ECOSYSTEMS:
+        parsed_l, parsed_r = _qualified_dotted_key(left), _qualified_dotted_key(right)
+        if parsed_l is None or parsed_r is None:
+            parsed_l, parsed_r = _semver_key_extended(left), _semver_key_extended(right)
+    else:
+        return None
+    if parsed_l is None or parsed_r is None:
+        return None
+    key_l, local_l = parsed_l
+    key_r, local_r = parsed_r
+    if key_l < key_r:
+        return -1
+    if key_l > key_r:
+        return 1
+    if local_l or local_r:
+        return None
+    return 0
+
+
+def _evaluate_osv_range_events(
+    range_obj: Mapping[str, Any], version: str, ecosystem: str | None,
+) -> tuple[bool | None, str | None]:
+    kind = str(range_obj.get("type") or "")
+    if kind == "GIT":
+        return None, "range_type_unsupported:GIT"
+    if kind not in {"SEMVER", "ECOSYSTEM"}:
+        return None, f"range_type_unsupported:{kind[:32]}"
+    eff_eco = "npm" if kind == "SEMVER" else ecosystem
+    if not eff_eco:
+        return None, "range_ordering_unsupported:unknown"
+    events = range_obj.get("events")
+    if not isinstance(events, list) or not events:
+        return None, "malformed_range:events"
+    if not _is_concrete_version(version):
+        return None, f"version_unparseable:{eff_eco}"
+    # Validate version parses in eff_eco before evaluating bounds.
+    if _compare_ecosystem_versions(version, version, eff_eco) is None and not bool(_DISTRO_PATCH_RE.search(version)):
+        return None, f"version_unparseable:{eff_eco}"
+
+    parsed_events: list[tuple[str, str]] = []
+    limits: list[str] = []
+    saw_introduced = False
+    for ev in events:
+        if not isinstance(ev, Mapping) or len(ev) != 1:
+            return None, "malformed_range:event"
+        (ev_kind, ev_val), = ev.items()
+        if ev_kind not in {"introduced", "fixed", "last_affected", "limit"} or not isinstance(ev_val, str) or not ev_val.strip():
+            return None, "malformed_range:event"
+        ev_text = ev_val.strip()
+        if ev_kind == "introduced":
+            saw_introduced = True
+            if ev_text != "0" and _compare_ecosystem_versions("0.0.0", ev_text, "npm" if kind == "SEMVER" else eff_eco) is None:
+                return None, f"range_event_unparseable:{eff_eco}"
+            parsed_events.append((ev_kind, ev_text))
+        elif ev_kind == "limit":
+            if ev_text != "*":
+                if _compare_ecosystem_versions("0.0.0", ev_text, "npm" if kind == "SEMVER" else eff_eco) is None:
+                    return None, f"range_event_unparseable:{eff_eco}"
+                limits.append(ev_text)
+        else:
+            if _compare_ecosystem_versions("0.0.0", ev_text, "npm" if kind == "SEMVER" else eff_eco) is None:
+                return None, f"range_event_unparseable:{eff_eco}"
+            parsed_events.append((ev_kind, ev_text))
+    if not saw_introduced:
+        return None, "malformed_range:no_introduced_event"
+
+    if limits:
+        under_any_limit = False
+        has_unknown_limit = False
+        for lim in limits:
+            cmp_lim = _compare_ecosystem_versions(version, lim, eff_eco)
+            if cmp_lim is None:
+                has_unknown_limit = True
+            elif cmp_lim < 0:
+                under_any_limit = True
+        if not under_any_limit:
+            return (None, f"version_unparseable:{eff_eco}") if has_unknown_limit else (False, None)
+
+    # Sort events deterministically by version precedence: fixed (0) closes before introduced (1) reopens,
+    # and last_affected (2) closes after introduced (1) opened at the same version.
+    order_rank = {"fixed": 0, "introduced": 1, "last_affected": 2}
+    non_zero: list[tuple[str, str]] = []
+    zero_introduced = False
+    for ev_kind, ev_text in parsed_events:
+        if ev_kind == "introduced" and ev_text == "0":
+            zero_introduced = True
+        else:
+            non_zero.append((ev_kind, ev_text))
+
+    # Insertion sort using _compare_ecosystem_versions (pairwise total order for validated bounds).
+    sorted_evs: list[tuple[str, str]] = []
+    for item in non_zero:
+        inserted = False
+        for idx, existing in enumerate(sorted_evs):
+            cmp_ev = _compare_ecosystem_versions(item[1], existing[1], eff_eco)
+            if cmp_ev is None:
+                return None, f"range_event_unparseable:{eff_eco}"
+            if cmp_ev < 0 or (cmp_ev == 0 and order_rank[item[0]] < order_rank[existing[0]]):
+                sorted_evs.insert(idx, item)
+                inserted = True
+                break
+        if not inserted:
+            sorted_evs.append(item)
+    if zero_introduced:
+        sorted_evs.insert(0, ("introduced", "0"))
+
+    contains = False
+    for ev_kind, ev_text in sorted_evs:
+        if ev_kind == "introduced":
+            if ev_text == "0":
+                contains = True
+            else:
+                cmp_v = _compare_ecosystem_versions(version, ev_text, eff_eco)
+                if cmp_v is None:
+                    return None, f"version_unparseable:{eff_eco}"
+                if cmp_v >= 0:
+                    contains = True
+        elif ev_kind == "fixed":
+            cmp_v = _compare_ecosystem_versions(version, ev_text, eff_eco)
+            if cmp_v is None:
+                return None, f"version_unparseable:{eff_eco}"
+            if cmp_v >= 0:
+                contains = False
+        elif ev_kind == "last_affected":
+            cmp_v = _compare_ecosystem_versions(version, ev_text, eff_eco)
+            if cmp_v is None:
+                return None, f"version_unparseable:{eff_eco}"
+            if cmp_v > 0:
+                contains = False
+    return contains, None
+
+
+def _evaluate_advisory_version_bounds(
+    version: str | None,
+    ecosystem: str | None,
+    *,
+    fixed_versions: Sequence[str] = (),
+    introduced_version: str | None = None,
+    last_affected_version: str | None = None,
+    affected_versions: Sequence[str] = (),
+    ranges: Sequence[Mapping[str, Any]] = (),
+) -> tuple[str, list[str]]:
+    """Decide whether ``version`` falls inside supplied advisory bounds.
+
+    Returns ``("no_bounds" | "affected" | "not_affected" | "undetermined", gaps)``.
+    """
+    clean_fixed = [v.strip() for v in fixed_versions if isinstance(v, str) and v.strip()]
+    clean_intro = introduced_version.strip() if isinstance(introduced_version, str) and introduced_version.strip() else None
+    clean_last = last_affected_version.strip() if isinstance(last_affected_version, str) and last_affected_version.strip() else None
+    clean_affected = [v.strip() for v in affected_versions if isinstance(v, str) and v.strip()]
+    clean_ranges = [r for r in ranges if isinstance(r, Mapping)]
+
+    if not (clean_fixed or clean_intro or clean_last or clean_affected or clean_ranges):
+        return "no_bounds", []
+    if not version or not _is_concrete_version(version):
+        return "undetermined", [f"version_unparseable:{ecosystem or 'unknown'}"]
+
+    reasons: list[str] = []
+    for listed in clean_affected:
+        if listed == version or _strip_leading_v(listed) == _strip_leading_v(version):
+            return "affected", []
+        if ecosystem:
+            cmp_eq = _compare_ecosystem_versions(version, listed, ecosystem)
+            if cmp_eq == 0:
+                return "affected", []
+
+    evaluated_any = False
+    for rng in clean_ranges:
+        contains, gap = _evaluate_osv_range_events(rng, version, ecosystem)
+        if contains is True:
+            return "affected", []
+        if gap is not None:
+            reasons.append(gap)
+        else:
+            evaluated_any = True
+
+    if clean_fixed or clean_intro or clean_last:
+        if not ecosystem:
+            reasons.append("range_ordering_unsupported:unknown")
+        else:
+            synth_events: list[dict[str, str]] = [{"introduced": clean_intro or "0"}]
+            for fv in clean_fixed:
+                synth_events.append({"fixed": fv})
+            if clean_last:
+                synth_events.append({"last_affected": clean_last})
+            contains, gap = _evaluate_osv_range_events(
+                {"type": "ECOSYSTEM", "events": synth_events}, version, ecosystem
+            )
+            if contains is True:
+                return "affected", []
+            if gap is not None:
+                reasons.append(gap)
+            else:
+                evaluated_any = True
+
+    if clean_affected and not evaluated_any and not reasons:
+        if not ecosystem or _compare_ecosystem_versions(version, version, ecosystem) is None:
+            reasons.append(f"version_unparseable:{ecosystem or 'unknown'}")
+        else:
+            evaluated_any = True
+
+    if reasons:
+        return "undetermined", sorted(set(reasons))
+    return "not_affected", []
+
+
+def _evaluate_osv_record_fallback(
+    raw_json: object, withdrawn: object, ecosystem: str, name: str, version: str,
+) -> tuple[str, int | None, list[str]]:
+    """Evaluate an OSV advisory record left undetermined by strict SemVer-only matching."""
+    if withdrawn is not None and str(withdrawn).strip():
+        return "withdrawn", None, []
+    if not isinstance(raw_json, str) or not raw_json:
+        return "undetermined", None, ["advisory_record_missing"]
+    try:
+        doc = json.loads(raw_json)
+    except (ValueError, RecursionError):
+        return "undetermined", None, ["malformed_advisory_record"]
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("affected", []), list):
+        return "undetermined", None, ["malformed_advisory_record"]
+    if isinstance(doc.get("withdrawn"), str) and doc["withdrawn"].strip():
+        return "withdrawn", None, []
+    wanted = name.casefold()
+    gaps: list[str] = []
+    seen = False
+    for index, entry in enumerate(doc.get("affected", [])):
+        if not isinstance(entry, Mapping):
+            gaps.append("malformed_affected_entry")
+            continue
+        pkg = entry.get("package")
+        if not isinstance(pkg, Mapping):
+            gaps.append("malformed_affected_entry")
+            continue
+        if pkg.get("ecosystem") != ecosystem or str(pkg.get("name", "")).casefold() != wanted:
+            continue
+        seen = True
+        versions = entry.get("versions", [])
+        ranges = entry.get("ranges", [])
+        if not isinstance(versions, list) or not isinstance(ranges, list):
+            gaps.append("malformed_affected_entry")
+            continue
+        if not versions and not ranges:
+            gaps.append("affected_entry_has_no_version_data")
+            continue
+        verdict, entry_gaps = _evaluate_advisory_version_bounds(
+            version,
+            ecosystem,
+            affected_versions=[v for v in versions if isinstance(v, str)],
+            ranges=[r for r in ranges if isinstance(r, Mapping)],
+        )
+        if verdict == "affected":
+            return "affected", index, []
+        gaps.extend(entry_gaps)
+    if not seen:
+        gaps.append("affected_entry_missing")
+    return ("undetermined", None, sorted(set(gaps))) if gaps else ("not_affected", None, [])
+
+
 def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | None:
     """Keep namespace, release and instance qualifiers; reject conflicting supplied identity."""
     purl = dep.get("purl") if isinstance(dep.get("purl"), str) else None
@@ -649,10 +1106,17 @@ def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | N
         version, grade = claimed, release_grade
     version = version or ""
     name = str(dep.get("name") or "").strip()
-    declared = str(dep.get("ecosystem") or "").strip().casefold()
-    eco = DECLARED_TO_OSV_ECOSYSTEM.get(declared)
-    if declared == "native":
-        eco = "native"
+    raw_eco = dep.get("ecosystem")
+    raw_pm = dep.get("package_manager")
+    has_eco = isinstance(raw_eco, str) and bool(raw_eco.strip())
+    has_pm = isinstance(raw_pm, str) and bool(raw_pm.strip())
+    eco = _normalize_declared_ecosystem(raw_eco) if has_eco else None
+    pm_eco = _normalize_declared_ecosystem(raw_pm) if has_pm else None
+    if (has_eco and eco is None) or (has_pm and pm_eco is None):
+        return None
+    if has_eco and has_pm and eco != pm_eco:
+        return None
+    eco = eco or pm_eco
     instance = ""
     if purl:
         if (not purl.startswith("pkg:") or len(purl) > 4096
@@ -661,8 +1125,9 @@ def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | N
         body, _, subpath = purl[4:].partition("#")
         body, _, query = body.partition("?")
         kind, slash, path = body.partition("/")
-        purl_eco = "native" if kind == "generic" else PURL_TO_OSV_ECOSYSTEM.get(kind)
-        if not slash or not purl_eco or (declared and eco != purl_eco):
+        kind_lower = kind.casefold()
+        purl_eco = "native" if kind_lower in _NATIVE_PURL_TYPES else PURL_TO_OSV_ECOSYSTEM.get(kind_lower)
+        if not slash or not purl_eco or (eco is not None and eco != purl_eco):
             return None
         head, at, release = path.rpartition("@")
         if at and head and "/" not in release:
@@ -673,9 +1138,9 @@ def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | N
         parts = [unquote(part) for part in path.split("/")]
         if any(not part or part in {".", ".."} or "/" in part for part in parts):
             return None
-        if kind == "github" and len(parts) < 2:
+        if kind_lower == "github" and len(parts) < 2:
             return None
-        full_name = ":".join(parts) if kind == "maven" else "/".join(parts)
+        full_name = ":".join(parts) if kind_lower == "maven" else "/".join(parts)
         allowed_names = {
             _coordinate_name(purl_eco, full_name),
             _coordinate_name(purl_eco, parts[-1]),
@@ -694,7 +1159,7 @@ def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | N
             return None
         name, eco = full_name, purl_eco
         instance = json.dumps([sorted(qualifiers), unquote(subpath)]) if query or subpath else ""
-    if not eco or not name or not version:
+    if not eco or not name or not version or not _is_concrete_version(version):
         return None
     return eco, _coordinate_name(eco, name), version, instance
 
@@ -717,15 +1182,19 @@ def _is_direct_dependency(dep: Mapping[str, Any]) -> bool:
 
 
 def _is_native_dependency(dep: Mapping[str, Any]) -> bool:
-    declared = str(dep.get("ecosystem") or "").strip().casefold()
+    declared = _normalize_declared_ecosystem(dep.get("ecosystem") or dep.get("package_manager"))
     if declared == "native":
         return True
-    if declared:
+    if declared is not None:
+        return False
+    raw_declared = str(dep.get("ecosystem") or dep.get("package_manager") or "").strip()
+    if raw_declared:
         return False
     purl = str(dep.get("purl") or "").strip()
-    if purl.startswith("pkg:generic/"):
-        return True
-    if purl:
+    if purl.startswith("pkg:"):
+        kind, slash, _ = purl[4:].partition("/")
+        if slash and kind.casefold() in _NATIVE_PURL_TYPES:
+            return True
         return False
     return bool(dep.get("native_candidates") or dep.get("native_candidate"))
 
@@ -777,8 +1246,38 @@ def _match_osv_indexed(
                 conn, eco, pkg_name, version, bounds=bounds,
                 manifest_ecosystems=manifest_ecosystems,
             )
-            gaps.extend(f"osv:{dep_id}:{gap}" for gap in result["gaps"])
-            for match in result["matches"]:
+            effective_matches = list(result["matches"])
+            if not exact and result["undetermined"]:
+                persistent_gaps = [
+                    gap for gap in result["gaps"]
+                    if gap == "snapshot_ecosystems_unrecorded"
+                    or gap.startswith(("ecosystem_not_in_snapshot:", "truncated:"))
+                    or gap == "version_unusable"
+                ]
+                unresolved_gaps: list[str] = []
+                for undet in result["undetermined"]:
+                    adv_id = str(undet["advisory_id"])
+                    rec_row = conn.execute(
+                        "SELECT withdrawn, raw_json FROM advisory WHERE id = ?", (adv_id,)
+                    ).fetchone()
+                    if rec_row is None:
+                        unresolved_gaps.append("advisory_record_missing")
+                        continue
+                    fb_status, fb_idx, fb_gaps = _evaluate_osv_record_fallback(
+                        rec_row[1], rec_row[0], eco, pkg_name, version,
+                    )
+                    if fb_status == "affected" and fb_idx is not None:
+                        effective_matches.append({
+                            "advisory_id": adv_id,
+                            "evidence": {"kind": "range", "affected_index": fb_idx},
+                        })
+                    elif fb_status == "undetermined":
+                        unresolved_gaps.extend(fb_gaps or undet.get("gaps", ()))
+                effective_matches.sort(key=lambda m: str(m["advisory_id"]))
+                gaps.extend(f"osv:{dep_id}:{gap}" for gap in sorted(set([*persistent_gaps, *unresolved_gaps])))
+            else:
+                gaps.extend(f"osv:{dep_id}:{gap}" for gap in result["gaps"])
+            for match in effective_matches:
                 if exact and match["evidence"]["kind"] != "versions":
                     gaps.append(f"osv_exact_range_not_evaluated:{dep_id}:{match['advisory_id']}")
                     continue
@@ -953,13 +1452,33 @@ def evaluate_sca_reachability(
         gaps.append("osv_matching_disabled")
 
     deps_by_coordinate: dict[tuple[str, str, str, str], list[Mapping[str, Any]]] = {}
-    unresolved_names: set[str] = set()
+    deps_by_v_stripped: dict[tuple[str, str, str, str], list[tuple[tuple[str, str, str, str], Mapping[str, Any]]]] = {}
+    deps_by_eco_name: dict[tuple[str, str], list[tuple[tuple[str, str, str, str] | None, Mapping[str, Any]]]] = {}
+    unresolved_names_global: set[str] = set()
+    unresolved_names_by_eco: dict[str, set[str]] = {}
     for dep in dependencies:
         coordinate = _package_coordinate(dep)
         if coordinate is not None:
             deps_by_coordinate.setdefault(coordinate, []).append(dep)
+            v_key = (coordinate[0], coordinate[1], _strip_leading_v(coordinate[2]), coordinate[3])
+            deps_by_v_stripped.setdefault(v_key, []).append((coordinate, dep))
+            deps_by_eco_name.setdefault((coordinate[0], coordinate[1]), []).append((coordinate, dep))
         else:
-            unresolved_names.add(_normalize_pkg_token(str(dep.get("name") or "")))
+            norm_tok = _normalize_pkg_token(str(dep.get("name") or ""))
+            dep_eco = "native" if _is_native_dependency(dep) else _normalize_declared_ecosystem(
+                dep.get("ecosystem") or dep.get("package_manager")
+            )
+            if dep_eco is None and isinstance(dep.get("purl"), str) and dep["purl"].startswith("pkg:"):
+                kind, slash, _ = dep["purl"][4:].partition("/")
+                if slash:
+                    dep_eco = "native" if kind.casefold() in _NATIVE_PURL_TYPES else PURL_TO_OSV_ECOSYSTEM.get(kind.casefold())
+            if dep_eco is not None:
+                unresolved_names_by_eco.setdefault(dep_eco, set()).add(norm_tok)
+                raw_name = str(dep.get("name") or "").strip()
+                if raw_name:
+                    deps_by_eco_name.setdefault((dep_eco, _coordinate_name(dep_eco, raw_name)), []).append((None, dep))
+            else:
+                unresolved_names_global.add(norm_tok)
 
     merged: dict[tuple[str, ...], dict[str, Any]] = {}
 
@@ -973,26 +1492,46 @@ def evaluate_sca_reachability(
             "name": pkg_name, "version": pkg_ver, "purl": cand.get("purl"),
             "ecosystem": cand.get("ecosystem"),
         })
-        matching_deps = deps_by_coordinate.get(coordinate, []) if coordinate else []
+        matching_deps = list(deps_by_coordinate.get(coordinate, [])) if coordinate else []
+        matched_coord = coordinate
+        if coordinate and not matching_deps:
+            v_key = (coordinate[0], coordinate[1], _strip_leading_v(coordinate[2]), coordinate[3])
+            v_hits = deps_by_v_stripped.get(v_key, [])
+            if v_hits:
+                distinct_coords = {c for c, _ in v_hits}
+                if len(distinct_coords) == 1:
+                    matched_coord = next(iter(distinct_coords))
+                matching_deps = [d for _, d in v_hits]
         matching_deps = [dep for dep in matching_deps if isinstance(dep.get("dependency_id"), str)
                          and dep["dependency_id"]]
-        supplied_ids = cand.get("dependency_ids")
-        if supplied_ids:
-            matching_deps = [dep for dep in matching_deps
-                             if dep["dependency_id"] in supplied_ids]
+        if cand.get("_force_unresolved"):
+            matching_deps = []
+        else:
+            supplied_ids = cand.get("dependency_ids")
+            if supplied_ids:
+                matching_deps = [dep for dep in matching_deps
+                                 if dep["dependency_id"] in supplied_ids]
         resolved = bool(coordinate and matching_deps)
         if coordinate:
             eco, pkg_name, pkg_ver, _ = coordinate
             key = (adv_id, *coordinate, "resolved" if resolved else "unresolved")
         else:
-            eco = cand.get("ecosystem") if isinstance(cand.get("ecosystem"), str) else None
+            eco = _normalize_declared_ecosystem(cand.get("ecosystem")) or (
+                cand.get("ecosystem") if isinstance(cand.get("ecosystem"), str) else None
+            )
             key = (adv_id, eco or "", pkg_name, pkg_ver or "", str(cand.get("purl") or ""), "unresolved")
         if not resolved:
             gaps.append(f"sca_dependency_binding_unresolved:{adv_id}:{pkg_name}")
         competing = [coord for coord in deps_by_coordinate if coordinate and coord[:2] == coordinate[:2]]
+        norm_pkg_tok = _normalize_pkg_token(pkg_name)
+        has_unresolved = (
+            norm_pkg_tok in unresolved_names_global
+            or (bool(eco) and norm_pkg_tok in unresolved_names_by_eco.get(eco, ()))
+        )
+        coord_bucket = deps_by_coordinate.get(matched_coord, matching_deps) if matched_coord else matching_deps
         symbol_binding_allowed = (
-            resolved and len(competing) == 1 and len(deps_by_coordinate[coordinate]) == 1
-            and _normalize_pkg_token(pkg_name) not in unresolved_names
+            resolved and len(competing) == 1 and len(coord_bucket) == 1
+            and not has_unresolved
         )
         if resolved and not symbol_binding_allowed:
             gaps.append(f"reachability_package_binding_ambiguous:{adv_id}:{pkg_name}")
@@ -1047,6 +1586,131 @@ def evaluate_sca_reachability(
 
     for obs in scanner_advisories:
         purl = obs.get("purl") if isinstance(obs.get("purl"), str) else None
+        adv_id = str(obs.get("advisory") or "").strip()
+        pkg_name = str(obs.get("package") or "").strip()
+        raw_ver = str(obs.get("version") or "").strip() or None
+        fixed_list: list[str] = []
+        for fkey in ("fixed_version", "fixed"):
+            fval = obs.get(fkey)
+            if isinstance(fval, str) and fval.strip():
+                fixed_list.append(fval.strip())
+        for flist_key in ("fixed_versions",):
+            fseq = obs.get(flist_key)
+            if isinstance(fseq, Sequence) and not isinstance(fseq, (str, bytes)):
+                fixed_list.extend(v.strip() for v in fseq if isinstance(v, str) and v.strip())
+        fix_obj = obs.get("fix")
+        if isinstance(fix_obj, Mapping):
+            fseq = fix_obj.get("versions")
+            if isinstance(fseq, Sequence) and not isinstance(fseq, (str, bytes)):
+                fixed_list.extend(v.strip() for v in fseq if isinstance(v, str) and v.strip())
+        intro_ver = obs.get("introduced_version") or obs.get("introduced")
+        last_aff_ver = obs.get("last_affected_version") or obs.get("last_affected")
+        aff_vers = obs.get("affected_versions") or obs.get("versions") or ()
+        obs_ranges = obs.get("ranges") or ()
+        has_bounds = bool(
+            fixed_list
+            or (isinstance(intro_ver, str) and intro_ver.strip())
+            or (isinstance(last_aff_ver, str) and last_aff_ver.strip())
+            or (isinstance(aff_vers, Sequence) and not isinstance(aff_vers, (str, bytes)) and aff_vers)
+            or (isinstance(obs_ranges, Sequence) and not isinstance(obs_ranges, (str, bytes)) and obs_ranges)
+        )
+        if has_bounds and adv_id and pkg_name:
+            obs_eco = _normalize_declared_ecosystem(obs.get("ecosystem"))
+            purl_ver: str | None = None
+            purl_pkg_name: str | None = None
+            if purl and purl.startswith("pkg:"):
+                parsed_p = purl_parts(purl)
+                if parsed_p is not None:
+                    p_eco = "native" if parsed_p[0] in _NATIVE_PURL_TYPES else PURL_TO_OSV_ECOSYSTEM.get(parsed_p[0])
+                    if obs_eco is None:
+                        obs_eco = p_eco
+                    elif p_eco != obs_eco:
+                        obs_eco = None
+                    purl_ver = parsed_p[2]
+                coord_try = _package_coordinate({
+                    "name": pkg_name, "version": raw_ver or purl_ver or "0.0.0",
+                    "purl": purl if (raw_ver or purl_ver) else f"{purl}@0.0.0",
+                    "ecosystem": obs.get("ecosystem"),
+                })
+                if coord_try is not None:
+                    purl_pkg_name = coord_try[1]
+
+            eff_ver = raw_ver or purl_ver
+            bound_kwargs = dict(
+                fixed_versions=fixed_list,
+                introduced_version=intro_ver if isinstance(intro_ver, str) else None,
+                last_affected_version=last_aff_ver if isinstance(last_aff_ver, str) else None,
+                affected_versions=[v for v in aff_vers if isinstance(v, str)]
+                if isinstance(aff_vers, Sequence) and not isinstance(aff_vers, (str, bytes)) else (),
+                ranges=[r for r in obs_ranges if isinstance(r, Mapping)]
+                if isinstance(obs_ranges, Sequence) and not isinstance(obs_ranges, (str, bytes)) else (),
+            )
+            if eff_ver is not None:
+                b_verdict, b_gaps = _evaluate_advisory_version_bounds(eff_ver, obs_eco, **bound_kwargs)
+                if b_verdict == "not_affected":
+                    continue
+                if b_verdict == "undetermined":
+                    for bg in b_gaps:
+                        gaps.append(f"sca_version_uncomparable:{adv_id}:{pkg_name}:{bg}")
+                    _merge_candidate({
+                        "advisory_id": adv_id,
+                        "package_name": pkg_name,
+                        "package_version": raw_ver,
+                        "purl": purl,
+                        "ecosystem": obs.get("ecosystem"),
+                        "severity": obs.get("severity"),
+                        "match_source": obs.get("scanner") or "scanner",
+                        "affected_symbols": obs.get("affected_symbols") or [],
+                        "affected_modules": obs.get("affected_modules") or [],
+                        "_force_unresolved": True,
+                    })
+                    continue
+            elif obs_eco is not None:
+                coord_pkg = purl_pkg_name or _coordinate_name(obs_eco, pkg_name)
+                candidates_in_eco = deps_by_eco_name.get((obs_eco, coord_pkg), [])
+                if candidates_in_eco:
+                    saw_undetermined = False
+                    for dep_coord, dep_obj in candidates_in_eco:
+                        if dep_coord is None:
+                            saw_undetermined = True
+                            gaps.append(f"sca_version_uncomparable:{adv_id}:{pkg_name}:version_missing")
+                            continue
+                        b_verdict, b_gaps = _evaluate_advisory_version_bounds(
+                            dep_coord[2], obs_eco, **bound_kwargs
+                        )
+                        if b_verdict == "affected":
+                            dep_id = dep_obj.get("dependency_id")
+                            _merge_candidate({
+                                "advisory_id": adv_id,
+                                "package_name": dep_coord[1],
+                                "package_version": dep_coord[2],
+                                "purl": dep_obj.get("purl") if isinstance(dep_obj.get("purl"), str) else purl,
+                                "ecosystem": obs_eco,
+                                "severity": obs.get("severity"),
+                                "match_source": obs.get("scanner") or "scanner",
+                                "affected_symbols": obs.get("affected_symbols") or [],
+                                "affected_modules": obs.get("affected_modules") or [],
+                                "dependency_ids": [str(dep_id)] if isinstance(dep_id, str) and dep_id else None,
+                            })
+                        elif b_verdict == "undetermined":
+                            saw_undetermined = True
+                            for bg in b_gaps:
+                                gaps.append(f"sca_version_uncomparable:{adv_id}:{pkg_name}:{bg}")
+                    if saw_undetermined:
+                        _merge_candidate({
+                            "advisory_id": adv_id,
+                            "package_name": coord_pkg,
+                            "package_version": None,
+                            "purl": purl,
+                            "ecosystem": obs_eco,
+                            "severity": obs.get("severity"),
+                            "match_source": obs.get("scanner") or "scanner",
+                            "affected_symbols": obs.get("affected_symbols") or [],
+                            "affected_modules": obs.get("affected_modules") or [],
+                            "_force_unresolved": True,
+                        })
+                    continue
+
         _merge_candidate({
             "advisory_id": obs.get("advisory"),
             "package_name": obs.get("package"),

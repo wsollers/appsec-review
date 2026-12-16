@@ -117,11 +117,18 @@ def _literal(value: object, limit: int, *, multiline: bool = False) -> bool:
 
 
 def _eligible(path: str) -> bool:
-    name = PurePosixPath(path).name.casefold()
-    return (PurePosixPath(path).suffix.casefold() in {".h", ".hh", ".hpp", ".hxx", ".inc", ".pc"}
-            or name in {"info.plist", "package.json", "cargo.toml", "pyproject.toml"}
-            or name.endswith(("config.cmake", "-config.cmake"))
-            or name.startswith(("readme", "version", "license", "copying", "notice")))
+    pure = PurePosixPath(path)
+    name = pure.name.casefold()
+    suffix = pure.suffix.casefold()
+    if suffix in {".h", ".hh", ".hpp", ".hxx", ".inc", ".pc"}:
+        return True
+    if name in {"info.plist", "package.json", "cargo.toml", "pyproject.toml"} or name.endswith(
+        ("config.cmake", "-config.cmake")
+    ):
+        return True
+    if suffix in {".c", ".cc", ".cpp", ".cxx", ".m", ".mm"}:
+        return False
+    return name.startswith(("readme", "version", "license", "copying", "notice"))
 
 
 _SERIES_SUFFIX = re.compile(r"^([a-z0-9-]+?)-(\d+(?:\.\d+)*)$")
