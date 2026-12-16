@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_image_pin_verification"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Container packaging
 
@@ -32,6 +32,11 @@ consumer is enabled or provides complete coverage. For example, `tool-report-lat
 [`tool-cbmc`](tools/cbmc/README.md) is a reusable C/C++ bounded model-checking image.
 [`job_cbmc_analysis`](../docs/operations/job_cbmc_analysis.md) consumes it for automatic,
 bounded analysis of eligible accepted scanner seeds; this does not change the Lean proof lane.
+
+[`tool-exe-viewer`](tools/exe-viewer/README.md) packages `peelf_viewer` v1.1.0 from
+`https://github.com/wsollers/exe_viewer` (release archive pinned in
+[`tools/exe-viewer/assets.lock.json`](tools/exe-viewer/assets.lock.json)) for offline binary
+dissection and call-fanout/CFG graph extraction.
 
 CodeQL is the exception: its licensed source image is operator-provided and its derived
 `appsec-review-codeql:*` analysis images are built by the CodeQL job

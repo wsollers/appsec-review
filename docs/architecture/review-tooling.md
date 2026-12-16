@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_security_analysis", "job_cbmc_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_dependency_intelligence", "job_evidence_collection", "job_review_data_indexing", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_test_coverage", "job_tree_sitter_ast"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Review tools: purpose, expected output and model use
 

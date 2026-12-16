@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Code intelligence
 
@@ -24,9 +24,9 @@ the dated designs below explain decisions, not additional implemented capability
 | Compile and symbol relationships | Accepted compiled catalogs, clangd, Clang AST and LLVM IR | Build/source/output identities; located symbols and supported call/reference/control-flow facts | Complete dynamic dispatch or a vulnerability verdict |
 | CodeQL observations | Database/query execution and SARIF normalization | Scanner judgment with exact native-result references and located flow support where resolvable | An adjudicated finding or an exhaustive graph export |
 | Bounded CBMC analysis | Accepted original translation units and exact scanner seeds | Conditional function-entry judgments, bounded witness previews, source/image/receipt identities and explicit omissions | Unbounded safety, attacker reachability, native reproduction, automatic confirmation or dismissal |
-| Graph facts | CodeQL exports normalized by the graph job; separate admitted Alternate CPG composition | Calls, sinks, entry points, summaries, paths, guards and ranges with producer/resolution tiers and bounds | Whole-program coverage outside a seeded neighborhood, or automatic independent corroboration |
+| Graph facts | CodeQL exports and deterministic C/C++ + Python syntactic/AST HTTP, UDP, crypto and sink models (`syntactic_models.py`) normalized by the graph job; separate admitted Alternate CPG composition | Calls, sinks, entry points, summaries, paths, guards and ranges with producer/resolution tiers and bounds | Whole-program coverage outside a seeded neighborhood, or automatic independent corroboration |
 | Alias cross-check | SVF module planning and normalization | Points-to, indirect targets and memory-object accessors over accepted bitcode | A safe negative when the module/site is open-world, incomplete or truncated |
-| Binary-derived context | Frozen decompilation publication indexing | Functions, calls, imports and strings; native pseudo-C backing when permitted | Original-source equivalence; located native pseudo-C for managed code |
+| Binary-derived context | Frozen decompilation publication indexing (`cfg.py` virtual-address interval resolution, P-code `CALLS`, and basic-block CFG summaries) | Functions, calls, imports, CFG summaries and strings; native pseudo-C backing when permitted | Original-source equivalence; located native pseudo-C for managed code |
 | Optional CPG context | Enabled Joern generation and seeded export | Retained CPG bytes and, when exported, bounded per-function context | General usable CPG/PDG coverage merely because a binary was retained |
 
 Tree-sitter is an independent source lane. Its

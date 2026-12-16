@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "testing and operations"
 status: "historical"
 jobs: ["job_project_build", "job_review_prioritization"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Smoke targets: one minimal buildable repository per language, plus the guide
 

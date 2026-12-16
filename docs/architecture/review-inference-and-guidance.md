@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_document_issue_analysis", "job_inference_security_review", "job_owasp_control_assessment", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_package_assembly", "job_review_prioritization", "job_security_tagging", "job_threat_model_generation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Review inference and guidance
 
@@ -131,17 +131,23 @@ called by the current project-build unit path.
 ### Model turns cannot grant themselves tools
 
 [ModelRequest and ReviewModelRequest](../../src/appsec_review/inference/request.py) carry the
-application-selected guidance and bounded task input. At the Python transport seam,
+application-selected guidance and bounded task input, wrapping untrusted target text in sanitized
+`<untrusted_target_data_...>` envelopes ([`untrusted_boundary.py`](../../src/appsec_review/inference/untrusted_boundary.py),
+`appsec-review/untrusted-target-boundary/1`) while [`observability/events.py`](../../src/appsec_review/observability/events.py)
+redacts literal bearer/API-key/password/token values before writing `pipeline.jsonl`. At the Python transport seam,
 [`wire_codec.py`](../../src/appsec_review/inference/wire_codec.py) (`WireCodec`) compacts 64-hex
 digests, typed citation envelopes and routing metadata into short aliases (`R*`/`O*`/`E*`/`X*` for
 OWASP, `L*` for lead triage, `A*`/`CU*`/`B*`/`S*` for post-build assessment, and `E*` plus
 line-numbered sources or unified diffs for remediation) and reconstitutes exact canonical
-structures in Python before schema and integrity validation. On retry after a Gemini deliberation
-timeout or retryable session error, [`execution.py`](../../src/appsec_review/inference/execution.py)
-steps reasoning down (`high`/`xhigh`/`max` -> `medium`), while [`usage.py`](../../src/appsec_review/inference/usage.py)
-records per-subcall `peak_input_tokens` and `peak_output_tokens`. Review transports grant the model
+structures in Python before schema and integrity validation. On Gemini deliberation timeout or
+cyber-safety refusal, [`execution.py`](../../src/appsec_review/inference/execution.py) applies a
+3-tier ladder (`Attempt 2` `medium` step-down -> `Attempt 3` / cyber-refusal failover from
+`gemini-4-neon` or `gemini-4-carbon` to `gemini-4-hydrogen` at `high`), while
+[`usage.py`](../../src/appsec_review/inference/usage.py) records per-subcall `peak_input_tokens` and
+`peak_output_tokens`. Review transports grant the model
 no tools: the application interprets retrieval requests between turns and checks the issued
-[cell capability](../../src/appsec_review/review/capability.py).
+[cell capability](../../src/appsec_review/review/capability.py) (closing MCP tool enums and
+pooling read-only SQLite shard FDs to prevent `EMFILE`).
 Cells are not general MCP clients. An MCP-only workbench route does not become a cell operation
 merely because it appears in the same repository.
 
@@ -165,13 +171,18 @@ instead of continuing through an ordinary failure branch; cancellation is not su
 ### Independent decisions have different owners
 
 The [review team handler](../../src/appsec_review/jobs/job_inference_security_review/teams.py)
-implements two parallel lanes streaming candidate claims through
+implements two parallel lanes—reclaiming idle team slots across lanes when one finishes early and
+deduplicating pre-fanout claims before Blue/Verifier dispatch—streaming candidate claims through
 [`streaming_pipeline.py`](../../src/appsec_review/review/streaming_pipeline.py)
 (`CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` `.tmp-<uuid>.json -> os.replace`),
 while `club_verification.verify_propositions` streams SAST-blind Club proposition verification
-concurrently alongside `lead_review` and `hunt_review`. When `rounds.max_reanalysis_bounces > 0`
-(`2` in `copilot-prod-hybrid`), unresolved/challenged claims emit priority-0 `reanalysis-ticket/1`
-bounces for 1-hop evidence expansion and fresh blinded re-verification. The checked-in recipe uses one red cell, one verifier and one
+concurrently alongside `lead_review` and `hunt_review`. Blind `independent_verifier` cells enforce
+fail-closed R6 blindness receipts (`appsec-review/verifier-request-check/1` and
+`appsec-review/verifier-structure-capture/1`), receive bounded `search` plus Turn-1 query guards,
+and wire promoted novel Club findings (`appsec-review/independent-club-promoted-downstream/1`)
+through Dossier, Final Gate, and OpenVEX. When `rounds.max_reanalysis_bounces > 0`
+(`2` in `copilot-prod-neon` / `copilot-prod-hybrid`), unresolved/challenged claims emit priority-0
+`reanalysis-ticket/1` bounces for 1-hop evidence expansion and fresh blinded re-verification. The checked-in recipe uses one red cell, one verifier and one
 round; a positive `blue_per_team` (currently `1`) enables both control and reachability refutation
 tasks. `0` disables those refuters. Hunt teams use the configured prefix of selected
 strategy/persona pairs over consolidated sibling-operation packages (`max_operations_per_hunt_package = 10`,

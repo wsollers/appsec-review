@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "historical"
 jobs: ["job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis", "job_svf_alias_analysis"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Alias, slice, and type-layout graph modes (design)
 

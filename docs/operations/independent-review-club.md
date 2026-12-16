@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Independent Review Club operations
 
@@ -24,23 +24,23 @@ explicit configuration fields, never inferred from model names.
 
 | Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All nine `copilot-*` profiles | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `enabled` | `bool` | `true` / `false` | `true` | `true` | Controls scheduling in `wave1_review` and direct `start` / `resume` |
+| `enabled` | `bool` | `true` / `false` | `true` (`false` in `fast-triage`) | `true` (`false` in `copilot-fast-triage`) | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
-| `teams` | `int` (teams) | `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-hybrid`; `4` (`17` participants) in the other eight `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
+| `teams` | `int` (teams) | `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon` & `copilot-prod-hybrid`; `4` (`17` participants) in the eight single-family/legacy `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
 | `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team (Turn-0 `select_and_frame_area` routes to `models.astra` when configured) |
 | `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
 | `team_composition.managers_per_club` | `int` | `1..1` | `1` | `1` | Deterministic Python `ClubManager` (zero LLM calls) |
 | `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `28800` | Monotonic whole-attempt club wall-clock ceiling (`30m` base, `8h` Copilot) |
 | `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..3600` (`<= club_deadline_seconds`) | `900` | `900` (`1200` in `copilot-prod-hybrid`) | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
-| `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | `4` | `4` (`14` in `copilot-prod-hybrid`, split across per-model Carbon `8` / Astra `6` semaphores acquired before the global semaphore) | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
+| `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | `4` | `4` (`14` in `copilot-prod-neon` / `copilot-prod-hybrid`, split across per-model Neon `8` / Astra `6` semaphores acquired before the global semaphore) | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
 | `coordination.max_areas_per_run` | `int` (areas) | `1..1024` | explicit area cap | explicit area cap | Maximum `ComponentBoardItem` areas claimable across the club |
 | `coordination.max_peer_exchanges_per_area` | `int` (rounds) | `0..4` | post-seal peer cap | post-seal peer cap | Bounded `team_inbox` exchanges per area after both readings seal |
 | `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded SAST-blind `cross_team_inbox` boundary questions and settled replies per team |
 | `coordination.max_autonomous_followups_per_team` | `int` (follow-ups) | `0..4` | depth-1 quota | depth-1 quota | Per-`(team_id, area_id)` autonomous cross-scope follow-up quota so early areas cannot starve later areas |
 | `coordination.max_followup_depth` | `int` (hops) | `0..1` | `1` | `1` | Hard depth-1 ceiling; parser rejects values `> 1` |
-| `coordination.max_reanalysis_bounces` | `int` (bounces) | `0..4` | `0` | `0` (`2` in `copilot-prod-hybrid`) | Bounded `CooperatingStagePipeline` / `AtomicMaildirSpool` SAST-blind re-analysis bounces after Embedded Blue challenge |
-| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..3600`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output on single-family prod; `160000`/`32768` `600s` `gemini-4-carbon` `default` + `256000`/`128000` `300s` `gpt-6.3-astra` `astra` in `copilot-prod-hybrid`) | Named profiles inherit omitted fields from `models.default` |
+| `coordination.max_reanalysis_bounces` | `int` (bounces) | `0..4` | `0` | `0` (`2` in `copilot-prod-neon` / `copilot-prod-hybrid`) | Bounded `CooperatingStagePipeline` / `AtomicMaildirSpool` SAST-blind re-analysis bounces after Embedded Blue challenge |
+| `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..3600`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output on single-family prod; `200000`/`32768` `360s` `gemini-4-neon` `default` + `256000`/`128000` `300s` `gpt-6.3-astra` `astra` in `copilot-prod-neon` and `copilot-prod-hybrid`) | Named profiles inherit omitted fields from `models.default` |
 | `roles.<role>.model_profile` | `str` | `<role>` in `club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger` | `"default"` | `"default"` (or named profile) | Must reference a defined entry in `models` |
 | `budgets.max_model_turns` | `int` (turns) | `1..1000000` | job turn ceiling | Copilot high ceiling | Whole-job model turn cap across all teams |
 | `budgets.max_input_tokens` | `int` (tokens) | `1024..1000000000000` | job input ceiling | Copilot high ceiling | Whole-job input token ceiling |

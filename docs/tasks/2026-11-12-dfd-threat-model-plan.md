@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_review_data_indexing", "job_threat_model_generation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # PLAN - GENERATE A DFD AND THREAT MODEL FROM ACCEPTED RUN EVIDENCE
 

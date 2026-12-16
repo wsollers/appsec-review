@@ -4,7 +4,7 @@ kind: "history"
 subsystem: "target acquisition and build"
 status: "historical"
 jobs: ["job_project_build", "job_target_catalog"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Build discovery: contract and test program
 

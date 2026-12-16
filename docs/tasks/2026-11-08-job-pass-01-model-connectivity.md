@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_image_pin_verification", "job_model_connectivity", "job_owasp_control_assessment", "job_post_build_security_assessment", "job_review_intake"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Job pass 01 — `job_model_connectivity`
 

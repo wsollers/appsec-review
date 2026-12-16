@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_language_build", "job_poc_generation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Operating proof-of-concept generation
 
@@ -38,12 +38,16 @@ It is the second half of the design in
 took where that document left a choice open are in its section 8.
 
 - The function has **no `main`**, takes no arguments and uses only in-memory fixtures. A second function, the
-  **negative control**, makes the same call with a safe input so the difference is visible.
-- The pipeline **never executes it**. It runs `static_compile_check.py` (`appsec-review/poc-compile-check/2`, including
+  **negative control**, makes the same call with a safe input so the difference is visible, and packaging also emits a
+  portable slim reproducer record (`appsec-review/poc-slim-reproducer/1`).
+- By default (`execute_in_sandbox = false`), the pipeline **never executes generated PoCs**
+  (`PocExecutionBlockedByPolicyError`). It runs `static_compile_check.py` (`appsec-review/poc-compile-check/2`, including
   Python `ast` syntax parsing and 9-language prohibited-primitive checks) and, on C/C++ units, deterministic validators
   on the Clang AST. When `build.compile_check` is enabled (the shipped default), it also compiles C/C++ plain and
-  sanitizer objects and checks that the symbols the object needs resolve. Nothing is linked
-  into an executable and nothing is run.
+  sanitizer objects and checks that the symbols the object needs resolve without linking or running. Only when an
+  operator explicitly sets `execute_in_sandbox = true` (`sandbox_timeout_seconds = 30` in `sandbox.py`) does an isolated
+  container (`--network none`, `--cap-drop ALL`, `no-new-privileges`, read-only rootfs and `/workspace`, ASan/UBSan
+  flags from `job_sanitizer_build`) record bounded trigger/control execution (`appsec-review/poc-sandbox-execution/1`).
 - The job is enabled for new configurations; a frozen older configuration can still require
   explicit manual production and gate admission.
 
