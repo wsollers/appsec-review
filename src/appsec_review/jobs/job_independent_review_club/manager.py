@@ -426,6 +426,242 @@ def _is_declarative_config_path(path: Any) -> bool:
     )
 
 
+_BLIND_SOURCE_MAX_LINES = 3_000
+_BLIND_SOURCE_MAX_CHARS = 120_000
+_INLINE_EXCERPT_DEFAULT_FILE_CHARS = 24_000
+_INLINE_EXCERPT_DEFAULT_TOTAL_CHARS = 64_000
+_RECONCILE_EXCERPT_MAX_FILE_CHARS = 24_000
+_RECONCILE_EXCERPT_MAX_TOTAL_CHARS = 48_000
+_ENTITY_WINDOW_CONTEXT_LINES = 18
+_ENTITY_WINDOW_ANCHOR_KINDS: frozenset[str] = frozenset({
+    "symbol",
+    "sink_site",
+    "guard_fact",
+    "range_fact",
+    "ast_node",
+    "binary_function",
+})
+_ENTITY_WINDOW_KIND_PRIORITY: dict[str, int] = {
+    "sink_site": 0,
+    "guard_fact": 1,
+    "range_fact": 1,
+    "symbol": 2,
+    "binary_function": 2,
+    "ast_node": 3,
+}
+_OMITTED_RANGE_MARKER_RE = re.compile(
+    r"/\* \.\.\. \[lines (\d+)-(\d+) omitted(?:; entity window lines (\d+)-(\d+))?\] \.\.\. \*/"
+)
+_FOLLOWUP_LINE_RANGE_RE = re.compile(
+    r"\blines?\s+(\d+)(?:\s*(?:[-??]|\.\.+|to|through)\s*(\d+))?\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_entity_line_span(ent: Mapping[str, Any]) -> tuple[int, int] | None:
+    """Extract 1-based inclusive (start_line, end_line) from labelled entity metadata."""
+    s_val = ent.get("start_line")
+    if not isinstance(s_val, int):
+        s_val = ent.get("line")
+    e_val = ent.get("end_line")
+    loc = ent.get("location")
+    if isinstance(loc, Mapping):
+        if not isinstance(s_val, int) and isinstance(loc.get("start_line"), int):
+            s_val = int(loc["start_line"])
+        if not isinstance(e_val, int) and isinstance(loc.get("end_line"), int):
+            e_val = int(loc["end_line"])
+    if isinstance(s_val, int) and s_val >= 1:
+        end_ln = int(e_val) if isinstance(e_val, int) and e_val >= s_val else int(s_val)
+        return int(s_val), end_ln
+    lines_str = ent.get("lines")
+    if isinstance(lines_str, str) and lines_str.strip():
+        parts = lines_str.strip().split("-", 1)
+        if parts[0].isdigit():
+            s_parsed = int(parts[0])
+            e_parsed = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else s_parsed
+            if s_parsed >= 1:
+                return s_parsed, max(s_parsed, e_parsed)
+    return None
+
+
+def _complete_prefix_line_count(shown_lines: Sequence[str], full_lines: Sequence[str]) -> int:
+    count = 0
+    limit = min(len(shown_lines), len(full_lines))
+    while count < limit and shown_lines[count] == full_lines[count]:
+        count += 1
+    return count
+
+
+def _compute_omitted_line_intervals(
+    shown_excerpt: str,
+    full_lines: Sequence[str],
+    *,
+    was_truncated: bool,
+) -> list[tuple[int, int]]:
+    """Return 1-based inclusive (start_line, end_line) intervals of full_lines omitted from shown_excerpt."""
+    total_lines = len(full_lines)
+    if total_lines == 0:
+        return []
+    if not shown_excerpt:
+        return [(1, total_lines)]
+    if not was_truncated and len(shown_excerpt.splitlines()) >= total_lines:
+        return []
+    matches = list(_OMITTED_RANGE_MARKER_RE.finditer(shown_excerpt))
+    if matches:
+        intervals: list[tuple[int, int]] = []
+        last_covered = 0
+        for m in matches:
+            om_s, om_e = int(m.group(1)), int(m.group(2))
+            if om_s <= om_e:
+                intervals.append((max(1, om_s), min(total_lines, om_e)))
+            if m.group(4) is not None:
+                last_covered = max(last_covered, int(m.group(4)))
+            else:
+                last_covered = max(last_covered, om_e)
+        if last_covered < total_lines:
+            intervals.append((last_covered + 1, total_lines))
+        return intervals
+    shown_lines = shown_excerpt.splitlines()
+    prefix_cnt = _complete_prefix_line_count(shown_lines, full_lines)
+    if prefix_cnt < total_lines:
+        return [(prefix_cnt + 1, total_lines)]
+    return []
+
+
+def _clip_excerpt_with_entity_windows(
+    raw_ex: str,
+    budget: int,
+    *,
+    eff_path: str | None,
+    labelled_entities: Sequence[Mapping[str, Any]],
+    fallback_meta: Mapping[str, Mapping[str, Any]],
+) -> tuple[str, bool]:
+    """Slice raw_ex to <= budget chars, preserving ~45% merged +-18-line entity windows past the prefix."""
+    if len(raw_ex) <= budget:
+        return raw_ex, False
+    if budget < 256 or not eff_path:
+        return raw_ex[:budget], True
+    file_lines = raw_ex.splitlines()
+    total_lines = len(file_lines)
+    if total_lines <= 1:
+        return raw_ex[:budget], True
+
+    naive_full_lines = _complete_prefix_line_count(raw_ex[:budget].splitlines(), file_lines)
+    target_variants = set(_norm_area_path_variants(eff_path))
+
+    entity_spans: list[tuple[int, int, int]] = []
+    for ent in labelled_entities:
+        kind = str(ent.get("kind") or "")
+        if kind not in _ENTITY_WINDOW_ANCHOR_KINDS:
+            continue
+        eid = str(ent.get("entity_id") or "")
+        fb = fallback_meta.get(eid, {})
+        ent_path = ent.get("path") if isinstance(ent.get("path"), str) else None
+        if not ent_path and isinstance(ent.get("location"), Mapping):
+            loc_p = ent["location"].get("path")
+            if isinstance(loc_p, str):
+                ent_path = loc_p
+        if not ent_path and isinstance(fb.get("path"), str):
+            ent_path = str(fb["path"])
+        if not ent_path or not (set(_norm_area_path_variants(ent_path)) & target_variants):
+            continue
+        span = _extract_entity_line_span(ent) or _extract_entity_line_span(fb)
+        if span is None:
+            continue
+        s_ln = max(1, min(total_lines, span[0]))
+        e_ln = max(s_ln, min(total_lines, span[1]))
+        entity_spans.append((_ENTITY_WINDOW_KIND_PRIORITY.get(kind, 3), s_ln, e_ln))
+
+    has_beyond_naive = any(
+        s_ln > naive_full_lines or (s_ln > 1 and min(e_ln, s_ln + 80) > naive_full_lines)
+        for _prio, s_ln, e_ln in entity_spans
+    )
+    if not has_beyond_naive:
+        return raw_ex[:budget], True
+
+    prefix_budget = max(1, int(budget * 0.55))
+    k_lines = 0
+    acc_chars = 0
+    for ln in file_lines:
+        add_len = len(ln) if k_lines == 0 else len(ln) + 1
+        if acc_chars + add_len > prefix_budget:
+            break
+        acc_chars += add_len
+        k_lines += 1
+    if k_lines == 0:
+        return raw_ex[:budget], True
+    prefix_text = "\n".join(file_lines[:k_lines])
+
+    def _render_windows(chosen: Sequence[tuple[int, int]]) -> str:
+        if not chosen:
+            return ""
+        ordered = sorted(chosen)
+        coalesced: list[tuple[int, int]] = []
+        for w_s, w_e in ordered:
+            if coalesced and w_s <= coalesced[-1][1] + 1:
+                coalesced[-1] = (coalesced[-1][0], max(coalesced[-1][1], w_e))
+            else:
+                coalesced.append((w_s, w_e))
+        parts: list[str] = [prefix_text]
+        prev_end = k_lines
+        for w_s, w_e in coalesced:
+            eff_s = max(prev_end + 1, w_s)
+            if eff_s > w_e:
+                continue
+            body = "\n".join(file_lines[eff_s - 1 : w_e])
+            if eff_s == prev_end + 1:
+                parts.append("\n" + body)
+            else:
+                parts.append(
+                    f"\n/* ... [lines {prev_end + 1}-{eff_s - 1} omitted; entity window lines {eff_s}-{w_e}] ... */\n"
+                    + body
+                )
+            prev_end = w_e
+        rendered_core = "".join(parts)
+        if prev_end < total_lines:
+            tail_marker = f"\n/* ... [lines {prev_end + 1}-{total_lines} omitted] ... */"
+            if len(rendered_core) + len(tail_marker) <= budget:
+                rendered_core += tail_marker
+        return rendered_core
+
+    for ctx_radius in (_ENTITY_WINDOW_CONTEXT_LINES, 8, 3, 0):
+        raw_windows: list[tuple[int, int, int]] = []
+        for prio, s_ln, e_ln in entity_spans:
+            if s_ln == 1 and e_ln >= total_lines:
+                continue
+            anchor_end = min(e_ln, s_ln + 60)
+            if anchor_end <= k_lines and s_ln <= k_lines:
+                continue
+            w_s = max(k_lines + 1, s_ln - ctx_radius)
+            w_e = min(total_lines, max(w_s, anchor_end + ctx_radius))
+            if w_s <= total_lines:
+                raw_windows.append((w_s, w_e, prio))
+        if not raw_windows:
+            break
+        raw_windows.sort(key=lambda item: (item[0], item[1], item[2]))
+        merged_windows: list[tuple[int, int, int]] = []
+        for w_s, w_e, prio in raw_windows:
+            if merged_windows and w_s <= merged_windows[-1][1] + 4:
+                prev_s, prev_e, prev_p = merged_windows[-1]
+                merged_windows[-1] = (prev_s, max(prev_e, w_e), min(prev_p, prio))
+            else:
+                merged_windows.append((w_s, w_e, prio))
+
+        by_priority = sorted(merged_windows, key=lambda item: (item[2], -item[0]))
+        selected: list[tuple[int, int]] = []
+        for w_s, w_e, _prio in by_priority:
+            cand = [*selected, (w_s, w_e)]
+            rendered_cand = _render_windows(cand)
+            if rendered_cand and len(rendered_cand) <= budget:
+                selected.append((w_s, w_e))
+        if selected:
+            final_text = _render_windows(selected)
+            if final_text and len(final_text) <= budget:
+                return final_text, True
+
+    return raw_ex[:budget], True
+
+
 def _read_blind_source_text(
     blind: Any,
     eid: str,
@@ -433,7 +669,7 @@ def _read_blind_source_text(
     path_hint: str | None = None,
     caller_kind: str = "club_inline_excerpt",
 ) -> tuple[str, bool, str | None, int]:
-    """Read SAST-blind verified source text, upgrading line-1/20-line config anchors to full file lines."""
+    """Read SAST-blind verified source text, reading full verified source lines up to bounded caps."""
     if not eid or eid.startswith(TOOL_OBSERVATION_PREFIX):
         return "", False, None, 0
     if path_hint is not None and _is_excluded_guidance_or_eval_path(path_hint):
@@ -444,6 +680,7 @@ def _read_blind_source_text(
     resolved_path = _normalize_rel_path(path_hint) if path_hint else None
     ex_end: int | None = None
     loc_end: int | None = None
+    row_kind: str | None = None
 
     with contextlib.suppress(Exception):
         with retrieval_caller(job_id=JOB_ID, caller_kind=caller_kind, if_unset=True):
@@ -451,8 +688,10 @@ def _read_blind_source_text(
         rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
         if rows and isinstance(rows[0], Mapping):
             row0 = rows[0]
+            if isinstance(row0.get("kind"), str):
+                row_kind = str(row0["kind"])
             loc = row0.get("location") if isinstance(row0.get("location"), Mapping) else {}
-            cand_p = loc.get("path") or (row0.get("name") if row0.get("kind") == "source_file" else None) or path_hint
+            cand_p = loc.get("path") or (row0.get("name") if row_kind == "source_file" else None) or path_hint
             if cand_p is not None and _is_excluded_guidance_or_eval_path(cand_p):
                 return "", False, None, 0
             norm_cand = _normalize_rel_path(cand_p) if cand_p else None
@@ -465,12 +704,17 @@ def _read_blind_source_text(
             if isinstance(loc.get("end_line"), int):
                 loc_end = int(loc["end_line"])
 
+    is_source_file = eid.startswith("asr:source_file:") or row_kind == "source_file"
     needs_full_lines = (
-        not raw_ex
+        is_source_file
+        or not raw_ex
         or ex_trunc
         or _is_declarative_config_path(resolved_path)
+        or loc_end is None
+        or (ex_end is not None and loc_end > ex_end)
         or (ex_end is not None and ex_end <= 20)
         or (loc_end is not None and loc_end <= 20)
+        or len(raw_ex) < 64_000
     )
     if needs_full_lines and hasattr(blind, "read_source_lines"):
         with contextlib.suppress(Exception):
@@ -484,10 +728,16 @@ def _read_blind_source_text(
                 norm_p2 = _normalize_rel_path(cand_p2) if cand_p2 else None
                 if norm_p2 and norm_p2 != ".":
                     resolved_path = norm_p2
-                full_lines = [str(ln) for ln in located["lines"]]
-                full_text = "\n".join(full_lines)
+                all_lines = [str(ln) for ln in located["lines"]]
+                capped_lines = len(all_lines) > _BLIND_SOURCE_MAX_LINES
+                bounded_lines = all_lines[:_BLIND_SOURCE_MAX_LINES]
+                full_text = "\n".join(bounded_lines)
+                capped_chars = len(full_text) > _BLIND_SOURCE_MAX_CHARS
+                if capped_chars:
+                    full_text = full_text[:_BLIND_SOURCE_MAX_CHARS]
                 if len(full_text) >= len(raw_ex):
-                    return full_text, False, resolved_path, len(full_lines)
+                    out_line_count = len(full_text.splitlines()) if full_text else 0
+                    return full_text, (capped_lines or capped_chars), resolved_path, out_line_count
 
     line_count = len(raw_ex.splitlines()) if raw_ex else 0
     return raw_ex, ex_trunc, resolved_path, line_count
@@ -497,8 +747,8 @@ def build_inline_module_excerpts(
     raw_core: Any,
     labelled_entities: Sequence[Mapping[str, Any]],
     *,
-    max_file_chars: int = 12_000,
-    max_total_chars: int = 42_000,
+    max_file_chars: int = _INLINE_EXCERPT_DEFAULT_FILE_CHARS,
+    max_total_chars: int = _INLINE_EXCERPT_DEFAULT_TOTAL_CHARS,
     area_paths: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read bounded SAST-blind inline source excerpts for source_file labels in the module slice."""
@@ -552,6 +802,7 @@ def build_inline_module_excerpts(
         )
         loaded.append((ent, raw_ex, ex_trunc, eff_path, is_small_declarative))
 
+    fallback_meta: dict[str, dict[str, Any]] | None = None
     remaining_reserved = min(
         max_total_chars,
         sum(len(raw_ex) for _, raw_ex, _, _, is_decl in loaded if is_decl),
@@ -573,12 +824,31 @@ def build_inline_module_excerpts(
         budget = min(per_cap, avail)
         if budget <= 0:
             continue
-        clipped = raw_ex[:budget]
+        if len(raw_ex) > budget:
+            if fallback_meta is None:
+                missing_span_eids = [
+                    str(item.get("entity_id"))
+                    for item in labelled_entities
+                    if str(item.get("kind") or "") in _ENTITY_WINDOW_ANCHOR_KINDS
+                    and isinstance(item.get("entity_id"), str)
+                    and (_extract_entity_line_span(item) is None or not isinstance(item.get("path"), str))
+                ]
+                fallback_meta = lookup_sast_blind_entity_meta(raw_core, missing_span_eids) if missing_span_eids else {}
+            clipped, clipped_trunc = _clip_excerpt_with_entity_windows(
+                raw_ex,
+                budget,
+                eff_path=eff_path,
+                labelled_entities=labelled_entities,
+                fallback_meta=fallback_meta,
+            )
+        else:
+            clipped = raw_ex
+            clipped_trunc = False
         total_chars += len(clipped)
         excerpts.append({
             "label": str(ent["label"]),
             "path": eff_path,
-            "truncated": len(raw_ex) > len(clipped) or ex_trunc,
+            "truncated": clipped_trunc or ex_trunc,
             "excerpt": clipped,
         })
     return excerpts
@@ -3880,8 +4150,8 @@ class ClubManager:
             elif task == TASK_RECONCILE:
                 inline_excerpts = self._cached_module_excerpts(
                     labelled_entities,
-                    max_file_chars=6_000,
-                    max_total_chars=18_000,
+                    max_file_chars=_RECONCILE_EXCERPT_MAX_FILE_CHARS,
+                    max_total_chars=_RECONCILE_EXCERPT_MAX_TOTAL_CHARS,
                     area_paths=all_paths,
                 )
             else:
@@ -4543,6 +4813,362 @@ class ClubManager:
                 return by_area_id.get(resolved.area_id, resolved)
         return None
 
+    def _try_recover_truncated_in_origin_followup(
+        self,
+        *,
+        team: TeamRegistration,
+        origin_area: ComponentBoardItem,
+        followup_id: str,
+        anchor: str,
+        norm_anchor_path: str | None,
+        question: str,
+        examined: tuple[str, ...],
+        missing_desc: str,
+        supplier: str,
+        matched_ids: Sequence[str],
+        reconcile_extra_entities: Sequence[str],
+    ) -> tuple[AutonomousFollowupRecord, list[dict[str, Any]]] | None:
+        """When an in-origin follow-up targets a file/entity truncated in TASK_RECONCILE, recover missing lines."""
+        if self._core is None:
+            return None
+        origin_eids = frozenset(origin_area.entity_ids)
+        referenced_eids = tuple(dict.fromkeys(
+            eid
+            for eid in (anchor, *matched_ids, *examined)
+            if LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+        ))
+        all_origin_entities = tuple(sorted({
+            *origin_area.entity_ids,
+            *reconcile_extra_entities,
+        }))
+        meta_map = lookup_sast_blind_entity_meta(
+            self._core,
+            (*all_origin_entities, *referenced_eids),
+            cache=self._entity_meta_cache,
+            lock=self._lock,
+        )
+        src_eid_by_path: dict[str, str] = {}
+        for eid in origin_area.entity_ids:
+            if not eid.startswith("asr:source_file:"):
+                continue
+            p_norm = _normalize_rel_path(meta_map.get(eid, {}).get("path"))
+            if p_norm and p_norm != "." and not _is_excluded_guidance_or_eval_path(p_norm):
+                src_eid_by_path[p_norm] = eid
+        if not src_eid_by_path:
+            return None
+
+        _, origin_labelled = _build_area_view(
+            all_origin_entities,
+            origin_area.source_paths,
+            entity_meta=meta_map,
+        )
+        reconcile_excerpts = self._cached_module_excerpts(
+            origin_labelled,
+            max_file_chars=_RECONCILE_EXCERPT_MAX_FILE_CHARS,
+            max_total_chars=_RECONCILE_EXCERPT_MAX_TOTAL_CHARS,
+            area_paths=tuple(origin_area.source_paths),
+        )
+        rec_by_path: dict[str, Mapping[str, Any]] = {}
+        for ex in reconcile_excerpts:
+            ex_p = _normalize_rel_path(ex.get("path"))
+            if ex_p and ex_p != ".":
+                rec_by_path[ex_p] = ex
+
+        explicit_paths: list[str] = []
+        if norm_anchor_path is not None:
+            for pv in _norm_area_path_variants(norm_anchor_path):
+                if pv in src_eid_by_path and pv not in explicit_paths:
+                    explicit_paths.append(pv)
+        for cand_eid in (anchor, *matched_ids):
+            if LOGICAL_ID_RE.fullmatch(cand_eid) and cand_eid in meta_map:
+                cp = _normalize_rel_path(meta_map[cand_eid].get("path"))
+                if cp and cp in src_eid_by_path and cp not in explicit_paths:
+                    explicit_paths.append(cp)
+        if not explicit_paths:
+            q_hay = f"{question} {missing_desc}".lower()
+            for sp in src_eid_by_path:
+                if sp.lower() in q_hay or PurePosixPath(sp).name.lower() in q_hay:
+                    explicit_paths.append(sp)
+
+        requested_ranges: list[tuple[int, int]] = []
+        for m in _FOLLOWUP_LINE_RANGE_RE.finditer(f"{question} {missing_desc}"):
+            r_s = int(m.group(1))
+            r_e = int(m.group(2)) if m.group(2) else r_s
+            if r_s >= 1 and r_e >= 1:
+                requested_ranges.append((min(r_s, r_e), max(r_s, r_e)))
+
+        candidate_paths = list(explicit_paths) if explicit_paths else list(src_eid_by_path)
+        for ref_eid in referenced_eids:
+            if ref_eid in origin_eids and not ref_eid.startswith("asr:source_file:"):
+                rp = _normalize_rel_path(meta_map.get(ref_eid, {}).get("path"))
+                if rp and rp in src_eid_by_path and rp not in candidate_paths:
+                    candidate_paths.append(rp)
+
+        blind_lookup = bind_cell_core(self._core, scanner_blind=True)
+        truncated_targets: list[tuple[str, str, list[str], list[tuple[int, int]]]] = []
+        for cp in candidate_paths:
+            rec_ex = rec_by_path.get(cp)
+            if rec_ex is not None and not bool(rec_ex.get("truncated")):
+                continue
+            src_eid = src_eid_by_path[cp]
+            full_text, _was_cap, _res_p, _lc = _read_blind_source_text(
+                blind_lookup,
+                src_eid,
+                path_hint=cp,
+                caller_kind="club_depth1_followup",
+            )
+            if not full_text or TOOL_OBSERVATION_PREFIX in full_text:
+                continue
+            full_lines = full_text.splitlines()
+            shown_text = str(rec_ex.get("excerpt") or "") if rec_ex is not None else ""
+            omitted = _compute_omitted_line_intervals(
+                shown_text,
+                full_lines,
+                was_truncated=True if rec_ex is None else bool(rec_ex.get("truncated")),
+            )
+            if not omitted:
+                continue
+            is_direct_target = (not explicit_paths) or (cp in explicit_paths)
+            has_omitted_entity = False
+            for ref_eid in referenced_eids:
+                if ref_eid not in origin_eids or ref_eid.startswith("asr:source_file:"):
+                    continue
+                ref_meta = meta_map.get(ref_eid, {})
+                if _normalize_rel_path(ref_meta.get("path")) != cp:
+                    continue
+                span = _extract_entity_line_span(ref_meta)
+                if span is not None and any(span[0] <= om_e and span[1] >= om_s for om_s, om_e in omitted):
+                    has_omitted_entity = True
+                    break
+            if is_direct_target or has_omitted_entity:
+                truncated_targets.append((src_eid, cp, full_lines, omitted))
+
+        if not truncated_targets:
+            return None
+
+        quota_key = (team.team_id, origin_area.area_id)
+        quota_diag = (
+            f"{missing_desc} [quota_exhausted: max_autonomous_followups_per_team="
+            f"{self._settings.max_autonomous_followups_per_team} on {origin_area.area_id}]"
+        )[:1000]
+        with self._lock:
+            if self._team_followups_used[quota_key] >= self._settings.max_autonomous_followups_per_team:
+                return (
+                    AutonomousFollowupRecord(
+                        followup_id=followup_id,
+                        team_id=team.team_id,
+                        origin_area_id=origin_area.area_id,
+                        origin_participant_id=team.lead.participant_id,
+                        subject_anchor=anchor,
+                        deciding_question=question,
+                        evidence_already_examined=examined,
+                        missing_evidence_description=quota_diag,
+                        appropriate_supplier=supplier,
+                        depth=1,
+                        resolution=FollowupResolution.DENIED_OUT_OF_SCOPE,
+                        resolved_citations=(),
+                        gap_id=None,
+                    ),
+                    [],
+                )
+
+        lead_cfg = self._settings.model_for_role(Role.CLUB_TEAM_LEAD)
+        extra_grant = tuple(dict.fromkeys([
+            *matched_ids,
+            *referenced_eids,
+            *(t_eid for t_eid, _p, _fl, _om in truncated_targets),
+        ]))
+        depth1_cap = self._issue_capability(
+            origin_area,
+            role=Role.CLUB_TEAM_LEAD,
+            round_num=1,
+            model_cfg=lead_cfg,
+            extra_entities=extra_grant,
+            package_id=f"followup:{followup_id}",
+            package_sha256=canonical_digest({"followup_id": followup_id, "target_area": origin_area.area_id}),
+        )
+        scoped_core = _ClubCellCore(self._core, scope=self._scope, capability=depth1_cap)
+
+        retrieved_rows: list[dict[str, Any]] = []
+        char_budget_left = 48_000
+
+        def _append_segment_row(
+            src_eid: str,
+            rel_path: str,
+            v_lines: Sequence[str],
+            seg_s: int,
+            seg_e: int,
+        ) -> None:
+            nonlocal char_budget_left
+            if char_budget_left <= 0 or seg_s > seg_e:
+                return
+            seg_lines = v_lines[seg_s - 1 : seg_e]
+            seg_text = "\n".join(seg_lines)
+            if not seg_text or TOOL_OBSERVATION_PREFIX in seg_text:
+                return
+            if len(seg_text) <= char_budget_left:
+                char_budget_left -= len(seg_text)
+                retrieved_rows.append({
+                    "identity": src_eid,
+                    "kind": "source_file",
+                    "index": "source",
+                    "name": rel_path,
+                    "location": {"path": rel_path, "start_line": seg_s, "end_line": seg_e},
+                    "excerpt": seg_text,
+                    "excerpt_start_line": seg_s,
+                    "excerpt_end_line": seg_e,
+                    "excerpt_truncated": False,
+                })
+                return
+            half_budget = max(1, char_budget_left // 2)
+            head_cnt = 0
+            head_chars = 0
+            for ln in seg_lines:
+                add_c = len(ln) if head_cnt == 0 else len(ln) + 1
+                if head_chars + add_c > half_budget:
+                    break
+                head_chars += add_c
+                head_cnt += 1
+            tail_cnt = 0
+            tail_chars = 0
+            for ln in reversed(seg_lines[head_cnt:]):
+                add_c = len(ln) if tail_cnt == 0 else len(ln) + 1
+                if tail_chars + add_c > (char_budget_left - head_chars):
+                    break
+                tail_chars += add_c
+                tail_cnt += 1
+            if head_cnt > 0:
+                h_end = seg_s + head_cnt - 1
+                h_txt = "\n".join(v_lines[seg_s - 1 : h_end])
+                char_budget_left -= len(h_txt)
+                retrieved_rows.append({
+                    "identity": src_eid,
+                    "kind": "source_file",
+                    "index": "source",
+                    "name": rel_path,
+                    "location": {"path": rel_path, "start_line": seg_s, "end_line": h_end},
+                    "excerpt": h_txt,
+                    "excerpt_start_line": seg_s,
+                    "excerpt_end_line": h_end,
+                    "excerpt_truncated": True,
+                })
+            if tail_cnt > 0 and char_budget_left > 0:
+                t_start = seg_e - tail_cnt + 1
+                t_txt = "\n".join(v_lines[t_start - 1 : seg_e])[:char_budget_left]
+                char_budget_left -= len(t_txt)
+                retrieved_rows.append({
+                    "identity": src_eid,
+                    "kind": "source_file",
+                    "index": "source",
+                    "name": rel_path,
+                    "location": {"path": rel_path, "start_line": t_start, "end_line": seg_e},
+                    "excerpt": t_txt,
+                    "excerpt_start_line": t_start,
+                    "excerpt_end_line": seg_e,
+                    "excerpt_truncated": (head_cnt + tail_cnt) < len(seg_lines),
+                })
+
+        with retrieval_caller(job_id=JOB_ID, caller_kind="club_depth1_followup", if_unset=True):
+            for src_eid, rel_path, fallback_lines, omitted in truncated_targets:
+                if char_budget_left <= 0:
+                    break
+                verified_lines = fallback_lines
+                with contextlib.suppress(Exception):
+                    if hasattr(scoped_core, "read_source_lines"):
+                        located, err = scoped_core.read_source_lines(identity=src_eid)
+                        if err is None and isinstance(located, Mapping) and isinstance(located.get("lines"), Sequence):
+                            loc_p = (located.get("location") or {}).get("path") if isinstance(located.get("location"), Mapping) else None
+                            if loc_p and _is_excluded_guidance_or_eval_path(loc_p):
+                                continue
+                            verified_lines = [str(ln) for ln in located["lines"][:_BLIND_SOURCE_MAX_LINES]]
+                total_n = len(verified_lines)
+                if total_n == 0:
+                    continue
+                priority_req_spans: list[tuple[int, int]] = []
+                for r_s, r_e in sorted(requested_ranges):
+                    if r_s <= total_n:
+                        c_s, c_e = max(1, r_s - 15), min(total_n, r_e + 15)
+                        if priority_req_spans and c_s <= priority_req_spans[-1][1] + 2:
+                            priority_req_spans[-1] = (priority_req_spans[-1][0], max(priority_req_spans[-1][1], c_e))
+                        else:
+                            priority_req_spans.append((c_s, c_e))
+                for p_s, p_e in priority_req_spans:
+                    _append_segment_row(src_eid, rel_path, verified_lines, p_s, p_e)
+
+                omitted_spans: list[tuple[int, int]] = []
+                for om_s, om_e in sorted(omitted):
+                    c_s, c_e = max(1, om_s - 3), min(total_n, om_e)
+                    if any(p_s <= c_s and p_e >= c_e for p_s, p_e in priority_req_spans):
+                        continue
+                    if omitted_spans and c_s <= omitted_spans[-1][1] + 2:
+                        omitted_spans[-1] = (omitted_spans[-1][0], max(omitted_spans[-1][1], c_e))
+                    else:
+                        omitted_spans.append((c_s, c_e))
+                for seg_s, seg_e in omitted_spans:
+                    _append_segment_row(src_eid, rel_path, verified_lines, seg_s, seg_e)
+
+            for ref_eid in referenced_eids[:6]:
+                if ref_eid.startswith("asr:source_file:") or ref_eid not in origin_eids:
+                    continue
+                with contextlib.suppress(Exception):
+                    r_exc = scoped_core.read_excerpt(identity=ref_eid, context_lines=20)
+                    for row in r_exc.get("results", ()) or ():
+                        if isinstance(row, Mapping) and not _row_has_sast_marker(row):
+                            retrieved_rows.append(dict(row))
+
+        retrieved_rows = [r for r in retrieved_rows if not _row_has_sast_marker(r)]
+        if not retrieved_rows:
+            return None
+
+        resolved_cites = tuple(dict.fromkeys([
+            *_extract_response_identities(retrieved_rows),
+            *(t_eid for t_eid, _p, _fl, _om in truncated_targets),
+        ]))
+        if not resolved_cites:
+            return None
+
+        with self._lock:
+            if self._team_followups_used[quota_key] >= self._settings.max_autonomous_followups_per_team:
+                return (
+                    AutonomousFollowupRecord(
+                        followup_id=followup_id,
+                        team_id=team.team_id,
+                        origin_area_id=origin_area.area_id,
+                        origin_participant_id=team.lead.participant_id,
+                        subject_anchor=anchor,
+                        deciding_question=question,
+                        evidence_already_examined=examined,
+                        missing_evidence_description=quota_diag,
+                        appropriate_supplier=supplier,
+                        depth=1,
+                        resolution=FollowupResolution.DENIED_OUT_OF_SCOPE,
+                        resolved_citations=(),
+                        gap_id=None,
+                    ),
+                    [],
+                )
+            self._team_followups_used[quota_key] += 1
+
+        self._budget.charge_queries(1, 0, role=Role.CLUB_TEAM_LEAD, team_id=team.team_id)
+        return (
+            AutonomousFollowupRecord(
+                followup_id=followup_id,
+                team_id=team.team_id,
+                origin_area_id=origin_area.area_id,
+                origin_participant_id=team.lead.participant_id,
+                subject_anchor=anchor,
+                deciding_question=question,
+                evidence_already_examined=examined,
+                missing_evidence_description=missing_desc,
+                appropriate_supplier=supplier,
+                depth=1,
+                resolution=FollowupResolution.DISPATCHED_DEPTH1,
+                resolved_citations=resolved_cites,
+                gap_id=None,
+            ),
+            retrieved_rows[:24],
+        )
+
     def _resolve_depth1_followup(
         self,
         *,
@@ -4551,6 +5177,7 @@ class ClubManager:
         req: Mapping[str, Any],
         current_depth: int,
         seq_idx: int,
+        reconcile_extra_entities: Sequence[str] = (),
     ) -> tuple[AutonomousFollowupRecord, list[dict[str, Any]]]:
         anchor = str(req["subject_anchor"]).strip()
         question = str(req["deciding_question"]).strip()
@@ -4639,6 +5266,21 @@ class ClubManager:
                 direct_in_origin = True
 
         if direct_in_origin:
+            recovered = self._try_recover_truncated_in_origin_followup(
+                team=team,
+                origin_area=origin_area,
+                followup_id=followup_id,
+                anchor=anchor,
+                norm_anchor_path=norm_anchor_path,
+                question=question,
+                examined=examined,
+                missing_desc=missing_desc,
+                supplier=supplier,
+                matched_ids=(),
+                reconcile_extra_entities=reconcile_extra_entities,
+            )
+            if recovered is not None:
+                return recovered
             in_area_cites = (
                 (anchor,)
                 if LOGICAL_ID_RE.fullmatch(anchor) and not anchor.startswith(TOOL_OBSERVATION_PREFIX)
@@ -4681,6 +5323,21 @@ class ClubManager:
                 and all(mid in origin_eids for mid in matched_ids)
                 and (target_area is None or target_area.area_id == origin_area.area_id)
             ):
+                recovered = self._try_recover_truncated_in_origin_followup(
+                    team=team,
+                    origin_area=origin_area,
+                    followup_id=followup_id,
+                    anchor=anchor,
+                    norm_anchor_path=norm_anchor_path,
+                    question=question,
+                    examined=examined,
+                    missing_desc=missing_desc,
+                    supplier=supplier,
+                    matched_ids=matched_ids,
+                    reconcile_extra_entities=reconcile_extra_entities,
+                )
+                if recovered is not None:
+                    return recovered
                 cites = tuple(dict.fromkeys(matched_ids[:8])) or default_origin_cites
                 return _rec(FollowupResolution.SETTLED, cites=cites), []
             if target_area is None and matched_ids:
@@ -5347,6 +6004,7 @@ class ClubManager:
                 req=f_req,
                 current_depth=0,
                 seq_idx=f_idx,
+                reconcile_extra_entities=rec_extra_entities,
             )
             with self._lock:
                 self._followups.append(f_rec)
@@ -5603,6 +6261,7 @@ class ClubManager:
         )
 
     def _compute_area_propositions_digest(self, props_list: Sequence[Mapping[str, Any]]) -> str:
+        """Compute prose-invariant canonical structural digest of propositions (claim_id, affected, citations)."""
         per_prop: list[str] = []
         for prop in props_list:
             raw_cwe = prop.get("cwe_id")
@@ -5614,16 +6273,21 @@ class ClubManager:
             )
             norm_entities = normalize_entities(prop["affected_entities"], self._enclosing_symbol)
             cid = claim_identity(norm_entities, norm_cwe, sec_pred)
+            clean_cites = sorted({
+                str(c)
+                for c in prop.get("citations", ())
+                if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
+            })
             per_prop.append(
                 compute_proposition_digest(
                     claim_id=cid,
-                    neutral_predicate=str(prop["neutral_predicate"]),
-                    affected_entities=prop["affected_entities"],
-                    citations=prop["citations"],
-                    lead_position=str(prop.get("lead_position") or ""),
+                    neutral_predicate="",
+                    affected_entities=norm_entities,
+                    citations=clean_cites,
+                    lead_position="",
                 )
             )
-        return sha256_hex(per_prop)
+        return sha256_hex(sorted(per_prop))
 
     def _process_new_reanalysis_followups(
         self,
@@ -5667,6 +6331,7 @@ class ClubManager:
                 req=req_doc,
                 current_depth=state.followup_depth_used,
                 seq_idx=seq_base + idx,
+                reconcile_extra_entities=state.rec_extra_entities,
             )
             with self._lock:
                 self._followups.append(f_rec)
@@ -6123,14 +6788,36 @@ class ClubManager:
 
         # Enabled (max_reanalysis_bounces >= 1): cooperating bounded re-push loop.
         current_digest = self._compute_area_propositions_digest(props_list)
+
+        def _is_actionable_blue_challenge(pidx: int, ch: BlueChallengeRecord) -> bool:
+            if ch.disposition in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}:
+                return True
+            if ch.disposition is not BlueChallengeDisposition.UNRESOLVED:
+                return False
+            if not (ch.scope_critique.strip() or ch.alternative_explanation.strip()):
+                return False
+            prop_item = props_list[pidx] if 0 <= pidx < len(props_list) else {}
+            prop_known_cites = {
+                str(eid)
+                for eid in (
+                    *prop_item.get("affected_entities", ()),
+                    *prop_item.get("citations", ()),
+                )
+                if LOGICAL_ID_RE.fullmatch(str(eid)) and not str(eid).startswith(TOOL_OBSERVATION_PREFIX)
+            }
+            blue_novel_cites = {
+                str(bc)
+                for bc in ch.citations
+                if LOGICAL_ID_RE.fullmatch(str(bc))
+                and not str(bc).startswith(TOOL_OBSERVATION_PREFIX)
+                and str(bc) not in prop_known_cites
+            }
+            return bool(blue_novel_cites)
+
         actionable_challenges = [
             (pidx, ch)
             for pidx, ch in sorted(blue_by_idx.items())
-            if ch.disposition in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}
-            or (
-                ch.disposition is BlueChallengeDisposition.UNRESOLVED
-                and bool(ch.scope_critique.strip() or ch.alternative_explanation.strip())
-            )
+            if _is_actionable_blue_challenge(pidx, ch)
         ]
         if not actionable_challenges:
             self._finalize_area_settlement(state, handle, detail="no_actionable_blue_challenge")
