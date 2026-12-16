@@ -30,6 +30,7 @@ from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, T
 from .technical_evidence import attack_path, citations, provider_scores, source_location, standards
 from .text import clean, metric_text
 from .tokens import BoxKind, STATUS_TONES
+from .workbench_html import render_workbench_html
 
 # The schema's renderer-family identifier is unchanged; the measured source/template hashes
 # distinguish this presentation from historical renders without rewriting historical contracts.
@@ -679,18 +680,27 @@ def _reference_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier
             Box(BoxKind.PROVENANCE, "Accepted artifact bindings", items=tuple(items))]
 
 
-def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossier] = (),
-                       *, source_date_epoch: int = 0) -> Document:
+def _normalize_dossiers(
+    report: Mapping[str, Any],
+    dossiers: Sequence[BoundDossier] = (),
+) -> tuple[BoundDossier, ...]:
     loaded_ids = {row.dossier_id for row in dossiers}
-    dossiers = tuple(sorted((*dossiers, *(
+    dossier_items = ((report.get("dossiers") or {}).get("items") or ()) if isinstance(report.get("dossiers"), Mapping) else ()
+    normalized = tuple(sorted((*dossiers, *(
         BoundDossier(row["dossier_id"], row["kind"], row["finding"], None,
                      f"executive_dossier_not_loaded: {row['dossier_id']}: certified protected document "
                      "not loaded into this rendering; see its certified reference.")
-        for row in report["dossiers"]["items"] if row["dossier_id"] not in loaded_ids
+        for row in dossier_items if row["dossier_id"] not in loaded_ids
     )), key=lambda row: row.dossier_id))
-    for row in dossiers:
+    for row in normalized:
         if row.document is not None and row.document.get("schema") != DOSSIER_SCHEMA:
             raise ValueError(f"unsupported dossier model for {row.dossier_id}")
+    return normalized
+
+
+def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossier] = (),
+                       *, source_date_epoch: int = 0) -> Document:
+    dossiers = _normalize_dossiers(report, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in dossiers if row.kind == "confirmed_finding"}
     ordered_rows = _ordered_findings(report, by_claim)
     blocks = _summary_blocks(report, ordered_rows)
@@ -711,9 +721,39 @@ def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossie
                     tuple(sorted(row.gap for row in dossiers if row.gap)), RENDERER)
 
 
-def render_executive_html(report: Mapping[str, Any], dossiers: Sequence[BoundDossier] = (),
-                          *, source_date_epoch: int = 0) -> str:
-    return render_html(executive_document(report, dossiers, source_date_epoch=source_date_epoch))
+def render_executive_html(
+    report: Mapping[str, Any],
+    dossiers: Sequence[BoundDossier] = (),
+    *,
+    source_date_epoch: int = 0,
+    poc_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    remediation_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+) -> str:
+    _ = source_date_epoch  # HTML rendering is pure and reads no clock or epoch formatting
+    normalized_dossiers = _normalize_dossiers(report, dossiers)
+    by_claim = {row.finding["claim_id"]: row for row in normalized_dossiers if row.kind == "confirmed_finding"}
+    ordered_rows = _ordered_findings(report, by_claim)
+    return render_workbench_html(
+        report,
+        normalized_dossiers,
+        title=TITLE,
+        subtitle=SUBTITLE,
+        renderer=RENDERER,
+        not_clean_notice=NOT_CLEAN,
+        ordered_confirmed=ordered_rows,
+        summary_blocks=_summary_blocks(report, ordered_rows),
+        backlog_blocks=_backlog_blocks(report),
+        attachment_blocks=_attachment_blocks(report),
+        coverage_blocks=_coverage_blocks(report, normalized_dossiers),
+        reference_blocks=_reference_blocks(report, normalized_dossiers),
+        verification_fn=_verification,
+        classify_fix_fn=_classify_fix_status,
+        poc_interp_fn=_poc_interpretation,
+        fix_interp_fn=_fix_interpretation,
+        status_tones=STATUS_TONES,
+        poc_metadata=poc_metadata,
+        remediation_metadata=remediation_metadata,
+    )
 
 
 __all__ = ["BoundDossier", "RENDERER", "executive_document", "render_executive_html", "words"]

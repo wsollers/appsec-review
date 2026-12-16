@@ -28,9 +28,10 @@
           "properties": {
             "name": {
               "enum": [
-                "dev", "prod", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
+                "dev", "prod", "fast-triage", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
                 "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid",
-                "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev"
+                "copilot-fast-triage", "copilot-dev-astra-6.2", "copilot-dev-gemini",
+                "copilot-dev-opus-5.5", "wsollers1-dev"
               ]
             },
             "sha256": {
@@ -109,9 +110,250 @@
       "if": {"properties": {"reachable_supply_chain_advisories_count": {"type": "null"}}},
       "then": {"properties": {"reachable_supply_chain_gap_reasons": {"minItems": 1}}},
       "else": {"properties": {"reachable_supply_chain_gap_reasons": {"maxItems": 0}}}
-    }
+    },
+    "effectiveness_funnel": {"$ref": "#/$defs/effectiveness_funnel"}
     },
   "$defs": {
+    "effectiveness_funnel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "run_id", "timing", "costs", "scanner_matrix", "stages",
+        "stage_rows", "sub_metrics", "conversions", "truncation_and_exclusions"
+      ],
+      "properties": {
+        "schema": {"const": "appsec-review/effectiveness-funnel/1"},
+        "run_id": {"type": ["string", "null"]},
+        "timing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total_wall_clock_seconds", "critical_path_seconds", "critical_path_jobs", "jobs"],
+          "properties": {
+            "total_wall_clock_seconds": {"type": ["number", "null"], "minimum": 0},
+            "critical_path_seconds": {"type": ["number", "null"], "minimum": 0},
+            "critical_path_jobs": {
+              "type": "array", "maxItems": 512,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "jobs": {
+              "type": "array", "maxItems": 512,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "job_id", "status", "started_at", "completed_at", "duration_seconds",
+                  "on_critical_path", "critical_path_share", "wall_clock_share"
+                ],
+                "properties": {
+                  "job_id": {"type": "string", "minLength": 1},
+                  "status": {"type": "string", "minLength": 1},
+                  "started_at": {"type": ["string", "null"]},
+                  "completed_at": {"type": ["string", "null"]},
+                  "duration_seconds": {"type": ["number", "null"], "minimum": 0},
+                  "on_critical_path": {"type": "boolean"},
+                  "critical_path_share": {"type": "number", "minimum": 0, "maximum": 1},
+                  "wall_clock_share": {"type": "number", "minimum": 0, "maximum": 1}
+                }
+              }
+            }
+          }
+        },
+        "costs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cost_basis", "rate_card_version", "dispatched_calls", "reused_calls",
+            "input_tokens", "output_tokens", "cache_tokens", "estimated_usd_cost",
+            "confirmed_findings", "cost_per_confirmed_finding", "unpriced_models",
+            "pricing_complete", "missing_usage_calls", "by_model", "by_job"
+          ],
+          "properties": {
+            "cost_basis": {"const": "rate_card_estimate_not_billing"},
+            "rate_card_version": {"type": "string", "minLength": 1},
+            "dispatched_calls": {"type": "integer", "minimum": 0},
+            "reused_calls": {"type": "integer", "minimum": 0},
+            "input_tokens": {"type": "integer", "minimum": 0},
+            "output_tokens": {"type": "integer", "minimum": 0},
+            "cache_tokens": {"type": "integer", "minimum": 0},
+            "estimated_usd_cost": {"type": "number", "minimum": 0},
+            "confirmed_findings": {"type": ["integer", "null"], "minimum": 0},
+            "cost_per_confirmed_finding": {"type": ["number", "null"], "minimum": 0},
+            "unpriced_models": {
+              "type": "array", "maxItems": 256,
+              "items": {"type": "string", "minLength": 1}
+            },
+            "pricing_complete": {"type": "boolean"},
+            "missing_usage_calls": {"type": "integer", "minimum": 0},
+            "by_model": {
+              "type": "array", "maxItems": 256,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "provider", "model", "dispatched_calls", "input_tokens",
+                  "output_tokens", "cache_tokens", "estimated_usd_cost", "priced"
+                ],
+                "properties": {
+                  "provider": {"type": "string", "minLength": 1},
+                  "model": {"type": "string", "minLength": 1},
+                  "dispatched_calls": {"type": "integer", "minimum": 0},
+                  "input_tokens": {"type": "integer", "minimum": 0},
+                  "output_tokens": {"type": "integer", "minimum": 0},
+                  "cache_tokens": {"type": "integer", "minimum": 0},
+                  "estimated_usd_cost": {"type": ["number", "null"], "minimum": 0},
+                  "priced": {"type": "boolean"}
+                }
+              }
+            },
+            "by_job": {
+              "type": "array", "maxItems": 256,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "job_id", "dispatched_calls", "input_tokens", "output_tokens",
+                  "cache_tokens", "estimated_usd_cost", "unpriced_models"
+                ],
+                "properties": {
+                  "job_id": {"type": "string", "minLength": 1},
+                  "dispatched_calls": {"type": "integer", "minimum": 0},
+                  "input_tokens": {"type": "integer", "minimum": 0},
+                  "output_tokens": {"type": "integer", "minimum": 0},
+                  "cache_tokens": {"type": "integer", "minimum": 0},
+                  "estimated_usd_cost": {"type": "number", "minimum": 0},
+                  "unpriced_models": {
+                    "type": "array", "maxItems": 256,
+                    "items": {"type": "string", "minLength": 1}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "scanner_matrix": {
+          "type": "array", "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scanner", "job_id", "status", "raw_findings", "gap_count", "detail"],
+            "properties": {
+              "scanner": {"type": "string", "minLength": 1},
+              "job_id": {"type": "string", "minLength": 1},
+              "status": {"type": "string", "minLength": 1},
+              "raw_findings": {"type": "integer", "minimum": 0},
+              "gap_count": {"type": "integer", "minimum": 0},
+              "detail": {"type": ["string", "null"]}
+            }
+          }
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "raw_sast_observations", "in_scope_leads", "triaged_admitted", "review_packages",
+            "analyzed_claims", "verified_claims", "confirmed_findings", "poc_compiled",
+            "remediation_generated", "remediation_validated"
+          ],
+          "properties": {
+            "raw_sast_observations": {"type": ["integer", "null"], "minimum": 0},
+            "in_scope_leads": {"type": ["integer", "null"], "minimum": 0},
+            "triaged_admitted": {"type": ["integer", "null"], "minimum": 0},
+            "review_packages": {"type": ["integer", "null"], "minimum": 0},
+            "analyzed_claims": {"type": ["integer", "null"], "minimum": 0},
+            "verified_claims": {"type": ["integer", "null"], "minimum": 0},
+            "confirmed_findings": {"type": ["integer", "null"], "minimum": 0},
+            "poc_compiled": {"type": ["integer", "null"], "minimum": 0},
+            "remediation_generated": {"type": ["integer", "null"], "minimum": 0},
+            "remediation_validated": {"type": ["integer", "null"], "minimum": 0}
+          }
+        },
+        "stage_rows": {
+          "type": "array", "minItems": 10, "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "index", "stage", "label", "count",
+              "retention_from_previous", "conversion_from_raw", "sub_metric"
+            ],
+            "properties": {
+              "index": {"type": "integer", "minimum": 1, "maximum": 10},
+              "stage": {
+                "enum": [
+                  "raw_sast_observations", "in_scope_leads", "triaged_admitted", "review_packages",
+                  "analyzed_claims", "verified_claims", "confirmed_findings", "poc_compiled",
+                  "remediation_generated", "remediation_validated"
+                ]
+              },
+              "label": {"type": "string", "minLength": 1},
+              "count": {"type": ["integer", "null"], "minimum": 0},
+              "retention_from_previous": {"type": ["number", "null"], "minimum": 0},
+              "conversion_from_raw": {"type": ["number", "null"], "minimum": 0},
+              "sub_metric": {
+                "oneOf": [
+                  {"type": "null"},
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "count"],
+                    "properties": {
+                      "name": {"type": "string", "minLength": 1},
+                      "count": {"type": ["integer", "null"], "minimum": 0}
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "sub_metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["poc_sandbox_reproduced", "remediation_patch_stops_repro"],
+          "properties": {
+            "poc_sandbox_reproduced": {"type": ["integer", "null"], "minimum": 0},
+            "remediation_patch_stops_repro": {"type": ["integer", "null"], "minimum": 0}
+          }
+        },
+        "conversions": {
+          "type": "array", "minItems": 9, "maxItems": 9,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from_stage", "to_stage", "numerator", "denominator", "ratio", "reason"],
+            "properties": {
+              "from_stage": {"type": "string", "minLength": 1},
+              "to_stage": {"type": "string", "minLength": 1},
+              "numerator": {"type": ["integer", "null"], "minimum": 0},
+              "denominator": {"type": ["integer", "null"], "minimum": 0},
+              "ratio": {"type": ["number", "null"], "minimum": 0},
+              "reason": {"type": ["string", "null"]}
+            }
+          }
+        },
+        "truncation_and_exclusions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profile", "club_enabled", "judge_mode", "skipped_medium_leads",
+            "skipped_low_leads", "skipped_severity_policy_total", "excluded_observations_total",
+            "truncated_packages_count", "capped_remediation_candidates", "has_truncations_or_skips"
+          ],
+          "properties": {
+            "profile": {"type": ["string", "null"]},
+            "club_enabled": {"type": ["boolean", "null"]},
+            "judge_mode": {"type": ["string", "null"]},
+            "skipped_medium_leads": {"type": ["integer", "null"], "minimum": 0},
+            "skipped_low_leads": {"type": ["integer", "null"], "minimum": 0},
+            "skipped_severity_policy_total": {"type": ["integer", "null"], "minimum": 0},
+            "excluded_observations_total": {"type": ["integer", "null"], "minimum": 0},
+            "truncated_packages_count": {"type": ["integer", "null"], "minimum": 0},
+            "capped_remediation_candidates": {"type": ["integer", "null"], "minimum": 0},
+            "has_truncations_or_skips": {"type": "boolean"}
+          }
+        }
+      }
+    },
     "attack_chain_card": {
       "type": "object",
       "additionalProperties": false,

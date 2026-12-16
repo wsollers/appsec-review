@@ -16,7 +16,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.container_runtime.executor import ContainerExecutor
@@ -94,15 +94,272 @@ CONSUMES: tuple[Artifact, ...] = (
 )
 
 
-def _configuration_profile(run_root: Path, resolved_config_sha256: str | None = None) -> Mapping[str, Any]:
-    """The runtime profile (name and layer hash) the attempt was configured with, from its verified snapshot."""
+def _resolved_configuration_record(run_root: Path, resolved_config_sha256: str | None = None) -> Mapping[str, Any]:
     base_sha = resolved_configuration_identity(run_root)
     if resolved_config_sha256 is not None and resolved_config_sha256 != base_sha:
-        record = configuration_snapshot(run_root, resolved_config_sha256).document
-    else:
-        record = json.loads((run_root / "data" / "configuration" / "resolved.json").read_text(encoding="utf-8"))
+        return configuration_snapshot(run_root, resolved_config_sha256).document
+    return json.loads((run_root / "data" / "configuration" / "resolved.json").read_text(encoding="utf-8"))
+
+
+def _configuration_profile(run_root: Path, resolved_config_sha256: str | None = None) -> Mapping[str, Any]:
+    """The runtime profile (name and layer hash) the attempt was configured with, from its verified snapshot."""
+    record = _resolved_configuration_record(run_root, resolved_config_sha256)
     profile = record.get("configuration_profile") or {"name": "dev", "sha256": None}
     return {"name": profile["name"], "sha256": profile.get("sha256")}
+
+
+def _nonneg_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _bound_json_if_admitted(
+    run_root: Path,
+    ref: Any,
+    bound_set: set[tuple[str, str]],
+) -> Mapping[str, Any] | None:
+    if not isinstance(ref, Mapping):
+        return None
+    p, s = ref.get("path"), ref.get("sha256")
+    if not isinstance(p, str) or not isinstance(s, str) or (p, s) not in bound_set:
+        return None
+    doc = read_bound_json(run_root, {"path": p, "sha256": s})
+    return doc if isinstance(doc, Mapping) else None
+
+
+def _gate_bound_funnel_context(
+    run_root: Path,
+    gate: Mapping[str, Any],
+    resolved_config_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Extract deterministic funnel metadata strictly from gate-bound artifacts and resolved config."""
+    bound_set = {
+        (str(row["path"]), str(row["sha256"]))
+        for row in (gate.get("bindings") or ())
+        if isinstance(row, Mapping) and "path" in row and "sha256" in row
+    }
+    cfg_record = _resolved_configuration_record(run_root, resolved_config_sha256)
+    jobs_cfg = cfg_record.get("jobs") if isinstance(cfg_record, Mapping) and isinstance(cfg_record.get("jobs"), Mapping) else {}
+
+    club_enabled: bool | None = None
+    irc_cfg = jobs_cfg.get("job_independent_review_club")
+    if isinstance(irc_cfg, Mapping) and isinstance(irc_cfg.get("settings"), Mapping):
+        raw_en = irc_cfg["settings"].get("enabled")
+        if isinstance(raw_en, bool):
+            club_enabled = raw_en
+
+    judge_mode: str | None = None
+    isr_cfg = jobs_cfg.get("job_inference_security_review")
+    if isinstance(isr_cfg, Mapping) and isinstance(isr_cfg.get("settings"), Mapping):
+        isr_settings = isr_cfg["settings"]
+        roles_cfg = isr_settings.get("roles")
+        if isinstance(roles_cfg, Mapping) and isinstance(roles_cfg.get("adjudication_judge"), Mapping):
+            when_val = roles_cfg["adjudication_judge"].get("when")
+            if isinstance(when_val, str) and when_val:
+                judge_mode = when_val
+        if judge_mode is None and isinstance(isr_settings.get("adjudication"), Mapping):
+            jm_val = isr_settings["adjudication"].get("judge_mode")
+            if isinstance(jm_val, str) and jm_val:
+                judge_mode = jm_val
+
+    stages: dict[str, int | None] = {}
+    trunc: dict[str, Any] = {
+        "club_enabled": club_enabled,
+        "judge_mode": judge_mode,
+    }
+    scanner_matrix: list[dict[str, Any]] = []
+    sub_metrics: dict[str, int | None] = {}
+
+    review_ref = (gate.get("inputs") or {}).get("review_handoff") if isinstance(gate.get("inputs"), Mapping) else None
+    review_doc = _bound_json_if_admitted(run_root, review_ref, bound_set)
+    if review_doc is not None and review_doc.get("schema") == "appsec-review/inference-review-handoff/3":
+        acc = review_doc.get("accounting") if isinstance(review_doc.get("accounting"), Mapping) else {}
+        lanes = acc.get("lanes") if isinstance(acc.get("lanes"), Sequence) else ()
+        if lanes:
+            stages["review_packages"] = sum(
+                _nonneg_int(ln.get("packages_expected")) or 0
+                for ln in lanes
+                if isinstance(ln, Mapping)
+            )
+            trunc["truncated_packages_count"] = sum(
+                _nonneg_int(ln.get("gapped_packages")) or 0
+                for ln in lanes
+                if isinstance(ln, Mapping)
+            )
+        sast_doc = _bound_json_if_admitted(run_root, review_doc.get("sast_alert_accounting"), bound_set)
+        if sast_doc is not None:
+            elig = _nonneg_int(sast_doc.get("eligible_total"))
+            excl = _nonneg_int(sast_doc.get("excluded_out_of_scope_total"))
+            if elig is not None:
+                stages["in_scope_leads"] = elig
+            if excl is not None:
+                trunc["excluded_observations_total"] = excl
+            if elig is not None and excl is not None:
+                stages["raw_sast_observations"] = elig + excl
+            by_sc = sast_doc.get("by_scanner")
+            if isinstance(by_sc, Mapping):
+                stages["triaged_admitted"] = sum(
+                    _nonneg_int(entry.get("admitted")) or 0
+                    for entry in by_sc.values()
+                    if isinstance(entry, Mapping)
+                )
+                for sc_name, sc_entry in sorted(by_sc.items()):
+                    if not isinstance(sc_name, str) or sc_name in {"(unlinked)", "(unknown)"} or not isinstance(sc_entry, Mapping):
+                        continue
+                    owner_job = "job_codeql_analysis" if "codeql" in sc_name.lower() else "job_evidence_collection"
+                    scanner_matrix.append({
+                        "scanner": sc_name,
+                        "job_id": owner_job,
+                        "status": "ran",
+                        "raw_findings": _nonneg_int(sc_entry.get("eligible")) or 0,
+                        "gap_count": 0,
+                        "detail": "gate_bound_sast_accounting",
+                    })
+            by_sev = sast_doc.get("by_severity")
+            if isinstance(by_sev, Mapping):
+                med_e = by_sev.get("medium") if isinstance(by_sev.get("medium"), Mapping) else {}
+                low_e = by_sev.get("low") if isinstance(by_sev.get("low"), Mapping) else {}
+                trunc["skipped_medium_leads"] = max(
+                    0, (_nonneg_int(med_e.get("eligible")) or 0) - (_nonneg_int(med_e.get("admitted")) or 0)
+                )
+                trunc["skipped_low_leads"] = max(
+                    0, (_nonneg_int(low_e.get("eligible")) or 0) - (_nonneg_int(low_e.get("admitted")) or 0)
+                )
+            by_disp = sast_doc.get("by_disposition")
+            if isinstance(by_disp, Mapping):
+                trunc["skipped_severity_policy_total"] = (
+                    (_nonneg_int(by_disp.get("incomplete:severity_policy")) or 0)
+                    + (_nonneg_int(by_disp.get("incomplete:exploration_cutoff")) or 0)
+                )
+                b_def = _nonneg_int(by_disp.get("incomplete:budget_deferred"))
+                if b_def is not None:
+                    trunc["truncated_packages_count"] = b_def
+
+    attachments = gate.get("attachments") if isinstance(gate.get("attachments"), Mapping) else {}
+    sbx_executed = 0
+    sbx_repro = 0
+    for poc_row in attachments.get("poc_generation") or ():
+        if not isinstance(poc_row, Mapping) or not isinstance(poc_row.get("files"), Mapping):
+            continue
+        comp_doc = _bound_json_if_admitted(run_root, poc_row["files"].get("compile"), bound_set)
+        if comp_doc is not None and isinstance(comp_doc.get("sandbox_execution"), Mapping):
+            sbx = comp_doc["sandbox_execution"]
+            if sbx.get("status") not in {None, "not_executed", "disabled", "policy_denied"}:
+                sbx_executed += 1
+                if sbx.get("crash_reproduced") is True:
+                    sbx_repro += 1
+    if sbx_executed > 0:
+        sub_metrics["poc_sandbox_reproduced"] = sbx_repro
+
+    repro_checked = 0
+    repro_stopped = 0
+    for val_row in attachments.get("remediation_validation") or ():
+        if not isinstance(val_row, Mapping):
+            continue
+        val_doc = _bound_json_if_admitted(run_root, val_row.get("validation"), bound_set)
+        if val_doc is not None and isinstance(val_doc.get("checks"), Mapping):
+            for chk_key in ("regression_compile", "runtime_regression"):
+                chk = val_doc["checks"].get(chk_key)
+                if isinstance(chk, Mapping):
+                    repro_doc = _bound_json_if_admitted(run_root, chk.get("artifact"), bound_set)
+                    if (
+                        repro_doc is not None
+                        and isinstance(repro_doc.get("patch_stops_repro"), bool)
+                        and repro_doc.get("status") not in {None, "unavailable", "not_executed", "disabled"}
+                    ):
+                        repro_checked += 1
+                        if repro_doc["patch_stops_repro"] is True:
+                            repro_stopped += 1
+                        break
+    if repro_checked > 0:
+        sub_metrics["remediation_patch_stops_repro"] = repro_stopped
+
+    return {
+        "stages": stages,
+        "sub_metrics": sub_metrics,
+        "scanner_matrix": scanner_matrix,
+        "truncation_and_exclusions": trunc,
+    }
+
+
+def _bind_workbench_metadata(
+    run_root: Path,
+    report: Mapping[str, Any],
+    bindings: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Read gate-bound PoC reproducer and remediation validation sidecars for the HTML workbench."""
+    bound_set = {
+        (str(row["path"]), str(row["sha256"]))
+        for row in bindings
+        if isinstance(row, Mapping) and "path" in row and "sha256" in row
+    }
+    poc_meta: dict[str, dict[str, Any]] = {}
+    rem_meta: dict[str, dict[str, Any]] = {}
+
+    for poc_row in ((report.get("poc_outcomes") or {}).get("items") or ()):
+        if not isinstance(poc_row, Mapping):
+            continue
+        files = poc_row.get("files") if isinstance(poc_row.get("files"), Mapping) else {}
+        comp_doc = _bound_json_if_admitted(run_root, files.get("compile"), bound_set)
+        prov_doc = _bound_json_if_admitted(run_root, files.get("provenance"), bound_set)
+        entry: dict[str, Any] = {"status": poc_row.get("status")}
+        for doc in (comp_doc, prov_doc):
+            if doc is None:
+                continue
+            if "slim_reproducer" not in entry and isinstance(doc.get("slim_reproducer"), Mapping):
+                entry["slim_reproducer"] = dict(doc["slim_reproducer"])
+            if "sandbox_execution" not in entry and isinstance(doc.get("sandbox_execution"), Mapping):
+                entry["sandbox_execution"] = dict(doc["sandbox_execution"])
+        for k in (poc_row.get("finding_package_id"), poc_row.get("claim_id")):
+            if isinstance(k, str) and k:
+                poc_meta[k] = entry
+
+    for plan_row in ((report.get("remediation_planning") or {}).get("items") or ()):
+        if not isinstance(plan_row, Mapping):
+            continue
+        binding = plan_row.get("finding") if isinstance(plan_row.get("finding"), Mapping) else {}
+        plan_doc = _bound_json_if_admitted(run_root, plan_row.get("plan"), bound_set)
+        entry = {"planning_status": plan_row.get("status")}
+        if plan_doc is not None:
+            if isinstance(plan_doc.get("violated_invariant"), str):
+                entry["violated_invariant"] = plan_doc["violated_invariant"]
+            if isinstance(plan_doc.get("corrected_invariant"), str):
+                entry["corrected_invariant"] = plan_doc["corrected_invariant"]
+            patch_doc = _bound_json_if_admitted(run_root, plan_doc.get("patch"), bound_set)
+            if patch_doc is not None:
+                entry["exact_patch"] = patch_doc
+        for k in (binding.get("finding_package_id"), binding.get("claim_id")):
+            if isinstance(k, str) and k:
+                rem_meta.setdefault(k, {}).update(entry)
+
+    for val_row in ((report.get("remediation_validation") or {}).get("items") or ()):
+        if not isinstance(val_row, Mapping):
+            continue
+        binding = val_row.get("finding") if isinstance(val_row.get("finding"), Mapping) else {}
+        val_doc = _bound_json_if_admitted(run_root, val_row.get("validation"), bound_set)
+        entry = {"validation_status": val_row.get("status")}
+        if val_doc is not None:
+            patch_doc = _bound_json_if_admitted(run_root, val_doc.get("patch"), bound_set)
+            if patch_doc is not None:
+                entry["exact_patch"] = patch_doc
+            checks = val_doc.get("checks")
+            if isinstance(checks, Mapping):
+                for chk_key in ("regression_compile", "runtime_regression"):
+                    chk = checks.get(chk_key)
+                    if isinstance(chk, Mapping):
+                        repro_doc = _bound_json_if_admitted(run_root, chk.get("artifact"), bound_set)
+                        if repro_doc is not None:
+                            if isinstance(repro_doc.get("patch_stops_repro"), bool):
+                                entry["patch_stops_repro"] = repro_doc["patch_stops_repro"]
+                            if isinstance(repro_doc.get("status"), str):
+                                entry["repro_validation_status"] = repro_doc["status"]
+                            break
+        for k in (binding.get("finding_package_id"), binding.get("claim_id")):
+            if isinstance(k, str) and k:
+                rem_meta.setdefault(k, {}).update(entry)
+
+    return poc_meta, rem_meta
 
 
 def _settings(unit: UnitContext) -> FinalReportSettings:
@@ -174,10 +431,14 @@ def build_job(*, repository_root: Path | None = None,
         started = time.monotonic()
         loaded = unit.output("load.accepted_gate")
         gate = read_bound_json(unit.job.run_root, loaded["gate_document"])
-        report = build_report(gate, gate_handoff=loaded["gate_handoff"], gate_document=loaded["gate_document"],
-                              configuration_profile=_configuration_profile(
-                                  unit.job.run_root, unit.job.resolved_config_sha256),
-                              chain_manifest_items=chain_manifest_items(unit.job.run_root, gate))
+        report = build_report(
+            gate,
+            gate_handoff=loaded["gate_handoff"],
+            gate_document=loaded["gate_document"],
+            configuration_profile=_configuration_profile(unit.job.run_root, unit.job.resolved_config_sha256),
+            chain_manifest_items=chain_manifest_items(unit.job.run_root, gate),
+            run_funnel=_gate_bound_funnel_context(unit.job.run_root, gate, unit.job.resolved_config_sha256),
+        )
         _check(_schemas(unit), report_schema_name(report), report)
         pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
         path = pub_dir / REPORT_JSON
@@ -233,14 +494,15 @@ def build_job(*, repository_root: Path | None = None,
         report = read_bound_json(root, unit.output("report.assemble")["artifact"])
         gate = read_bound_json(root, unit.output("load.accepted_gate")["gate_document"])
         dossiers = bind_dossiers(root, report, gate["bindings"])
+        poc_meta, rem_meta = _bind_workbench_metadata(root, report, gate["bindings"])
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         text = render_markdown(report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats)
         if text != render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats):
             raise IntegrityError("report rendering is not deterministic")
-        html_text = render_executive_html(report, dossiers)
-        if html_text != render_executive_html(report, dossiers):
+        html_text = render_executive_html(report, dossiers, poc_metadata=poc_meta, remediation_metadata=rem_meta)
+        if html_text != render_executive_html(report, dossiers, poc_metadata=poc_meta, remediation_metadata=rem_meta):
             raise IntegrityError("executive HTML rendering is not deterministic")
         path = pub_dir / REPORT_MARKDOWN
         html_path = pub_dir / REPORT_HTML
@@ -378,9 +640,13 @@ def build_job(*, repository_root: Path | None = None,
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
             raise IntegrityError("final report is not bound to the accepted gate handoff")
         expected_report = build_report(
-            gate, gate_handoff=loaded["gate_handoff"], gate_document=loaded["gate_document"],
+            gate,
+            gate_handoff=loaded["gate_handoff"],
+            gate_document=loaded["gate_document"],
             configuration_profile=_configuration_profile(run_root, unit.job.resolved_config_sha256),
-            chain_manifest_items=chain_manifest_items(run_root, gate))
+            chain_manifest_items=chain_manifest_items(run_root, gate),
+            run_funnel=_gate_bound_funnel_context(run_root, gate, unit.job.resolved_config_sha256),
+        )
         if report != expected_report:
             raise IntegrityError("final-report.json is not the projection of the accepted gate")
         sarif = gate_sarif(run_root, gate, report)
@@ -389,6 +655,7 @@ def build_job(*, repository_root: Path | None = None,
                 or read_bound_json(run_root, assembled["sarif_result"]) != sarif.result):
             raise IntegrityError("SARIF does not match the accepted gate projection")
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
+        poc_meta, rem_meta = _bind_workbench_metadata(run_root, report, gate["bindings"])
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         expected = render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats).encode("utf-8")
@@ -396,7 +663,9 @@ def build_job(*, repository_root: Path | None = None,
             raise IntegrityError("final-report.md is not the rendering of final-report.json")
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
             raise IntegrityError("final report is not bound to the accepted gate handoff")
-        expected_html = render_executive_html(report, dossiers).encode("utf-8")
+        expected_html = render_executive_html(
+            report, dossiers, poc_metadata=poc_meta, remediation_metadata=rem_meta
+        ).encode("utf-8")
         if read_bound(run_root, rendered["html"]) != expected_html:
             raise IntegrityError("final-report.html is not the rendering of final-report.json")
         files = pdf["files"]

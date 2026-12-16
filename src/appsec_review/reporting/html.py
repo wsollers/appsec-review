@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html as _stdlib_html
 import json
 import math
 
@@ -166,6 +167,19 @@ details.inner>summary{cursor:pointer;font:.75rem/1.3 var(--mono);color:var(--mut
 
 _OPEN_ON_PRINT = ("window.addEventListener('beforeprint',function(){document.querySelectorAll('details').forEach("
                   "function(d){d.setAttribute('open','')})});")
+
+
+def csp_header_for_script(script_body: str) -> str:
+    """Deterministic Content-Security-Policy header pinning ``script_body`` by SHA-256."""
+    digest_b64 = base64.b64encode(hashlib.sha256(script_body.encode("utf-8")).digest()).decode("ascii")
+    return (
+        "default-src 'none'; "
+        "style-src 'unsafe-inline'; "
+        "img-src data:; "
+        f"script-src 'sha256-{digest_b64}'; "
+        "form-action 'none'; "
+        "base-uri 'none'"
+    )
 
 
 def _cut(cut: Truncation | None) -> str:
@@ -675,8 +689,10 @@ def render_html(document: Document) -> str:
             toc.append(f'<li class="l{block.level}"><a href="#{esc_line(block.anchor)}">{esc_line(block.text)}</a></li>')
     body = "\n".join(filter(None, (_block(block) for block in document.blocks)))
     title = f"{document.title} {document.run_id}"
+    csp_attr = _stdlib_html.escape(clean(csp_header_for_script(_OPEN_ON_PRINT)), quote=False).replace('"', "&quot;")
     return "\n".join([
         "<!doctype html>", '<html lang="en">', "<head>", '<meta charset="utf-8">',
+        f'<meta http-equiv="Content-Security-Policy" content="{csp_attr}">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         '<meta name="generator" content="' + esc_line(document.renderer) + '">',
         f"<title>{esc_line(title)}</title>", f"<style>{css()}</style>", "</head>",

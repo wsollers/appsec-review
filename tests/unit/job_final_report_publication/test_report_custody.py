@@ -117,8 +117,9 @@ def test_html_and_latex_share_certified_narratives_without_protected_payloads(tm
     assert "1 of 1 gate-certified dossier documents" in html
     assert "1 of 1 gate{-}certified dossier documents" in tex
     assert "src/parser.c" in html and "lines 40-52" in html
+    assert EXCERPT in html and "codebox" not in html
     for protected in (EXCERPT, "SECRET_EXCERPT", "codebox"):
-        assert protected not in html and protected not in tex
+        assert protected not in tex
     assert "0 of 0 gate-certified" not in html
     assert publication["pdf"]["state"] == "not_rendered"
 

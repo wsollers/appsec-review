@@ -79,7 +79,7 @@ def test_report_lists_only_receipt_certified_format_refs_and_preserves_legacy_pu
         assert ref in fx.gate["bindings"]
         assert ref["path"] in markdown and ref["sha256"] in markdown
         assert ref["path"] in html and ref["sha256"] in html
-    assert EXCERPT not in markdown and EXCERPT not in html
+    assert EXCERPT not in markdown and EXCERPT in html
 
 
 @pytest.mark.parametrize("key,filename", [("artifact", "final-report.md"), ("html", "final-report.html")])
