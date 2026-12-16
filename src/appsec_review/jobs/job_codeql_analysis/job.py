@@ -1765,7 +1765,11 @@ def publication_status(processing_decisions: Sequence[Mapping[str, Any]],
     or an incomplete graph export leaves coverage missing; empty results are not clean analysis.
     """
     uncovered = (bool(gaps)
-                 or any(item.get("disposition") == ProcessingDisposition.GAP.value for item in processing_decisions)
+                 or any(
+                     item.get("disposition") == ProcessingDisposition.GAP.value
+                     or (item.get("action") == ApplicabilityAction.RUN.value and item.get("disposition") is None)
+                     for item in processing_decisions
+                 )
                  or any(item.get("terminal_status") != "SUCCEEDED" for item in scopes)
                  or any(item.get("export_status") not in {"SUCCEEDED", "NOT_APPLICABLE"}
                         or bool(_export_completeness_gaps(item))

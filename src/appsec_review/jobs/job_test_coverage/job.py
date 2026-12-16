@@ -830,6 +830,7 @@ def bind_coverage_paths(
     if not document.files:
         return [], []
     rows: list[dict[str, Any]] = []
+    bound_by_path: dict[str, tuple[int, Any]] = {}
     gaps: list[str] = []
     index: CatalogPathIndex | None = (
         catalog_index if catalog_index is not None and catalog_index.hashes is catalog_hashes else None
@@ -873,15 +874,36 @@ def bind_coverage_paths(
             "totals": item.totals.as_dict(),
         }
         if total_matches == 1:
-            rows.append(
-                {
-                    **row,
-                    "path": matches[0],
-                    "file_sha256": catalog_hashes[matches[0]],
-                    "binding": "exact" if exact else "unique-suffix",
-                    "binding_candidates": matches,
-                }
-            )
+            matched_path = matches[0]
+            existing = bound_by_path.get(matched_path)
+            if existing is not None:
+                row_idx, prev_state = existing
+                if (
+                    prev_state is None
+                    or item._merge_state is None
+                    or type(prev_state) is not type(item._merge_state)
+                ):
+                    raise ValueError(
+                        f"overlapping source summaries cannot be unioned: {matched_path}"
+                    )
+                merged_state = prev_state.merge(item._merge_state)
+                rows[row_idx]["totals"] = merged_state.totals().as_dict()
+                if exact and rows[row_idx]["binding"] != "exact":
+                    rows[row_idx]["binding"] = "exact"
+                    rows[row_idx]["producer_path"] = item.source_path
+                    rows[row_idx]["normalized_path"] = normalized
+                bound_by_path[matched_path] = (row_idx, merged_state)
+            else:
+                bound_by_path[matched_path] = (len(rows), item._merge_state)
+                rows.append(
+                    {
+                        **row,
+                        "path": matched_path,
+                        "file_sha256": catalog_hashes[matched_path],
+                        "binding": "exact" if exact else "unique-suffix",
+                        "binding_candidates": matches,
+                    }
+                )
         elif total_matches == 0:
             rows.append(
                 {
@@ -1053,13 +1075,19 @@ def ingest_coverage_artifacts(
                         document.files[: bounds.max_files_per_artifact],
                         document.gaps,
                     )
-                bound, binding_gaps = bind_coverage_paths(
-                    document,
-                    catalog_hashes,
-                    build_root=str(receipt.get("root", ".")),
-                    max_path_candidates=bounds.max_path_candidates,
-                    catalog_index=catalog_index,
-                )
+                try:
+                    bound, binding_gaps = bind_coverage_paths(
+                        document,
+                        catalog_hashes,
+                        build_root=str(receipt.get("root", ".")),
+                        max_path_candidates=bounds.max_path_candidates,
+                        catalog_index=catalog_index,
+                    )
+                except CoverageIntegrityError:
+                    raise
+                except ValueError as exc:
+                    unit_gaps.append(f"malformed_coverage: {label}: {exc}")
+                    continue
                 for row in bound:
                     if row.get("path") and row["path"] in seen_paths:
                         unit_gaps.append(

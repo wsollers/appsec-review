@@ -614,3 +614,43 @@ def test_suffix_binding_indexes_catalog_once_and_skips_unrelated_candidates_on_m
     assert bind_coverage_paths(
         ambig_one_doc, plain_catalog, max_path_candidates=1
     ) == _reference_bind_coverage_paths(ambig_one_doc, plain_catalog, max_path_candidates=1)
+
+
+def test_single_artifact_workspace_and_relative_paths_for_same_file_union_to_one_line(tmp_path: Path) -> None:
+    lcov = _artifact(
+        tmp_path,
+        "data/build/u/coverage/lcov.info",
+        b"SF:/workspace/src/a.c\nDA:1,1\nend_of_record\nSF:src/a.c\nDA:1,0\nend_of_record\n",
+    )
+    result = ingest_coverage_artifacts(
+        tmp_path,
+        [{"build_unit_id": "u", "family": "native", "root": ".", "terminal_status": "SUCCEEDED", "artifacts": [lcov]}],
+        {"src/a.c": "a" * 64},
+    )
+    unit = result["units"][0]
+    assert unit["coverage_state"] == "complete"
+    assert unit["gaps"] == []
+    assert len(unit["files"]) == 1
+    assert unit["totals"]["lines_total"] == 1 and unit["totals"]["lines_covered"] == 1
+    assert unit["totals"]["lines_rate"] == 1.0
+
+    bad_llvm = _artifact(
+        tmp_path,
+        "data/build/u/coverage/llvm.json",
+        json.dumps({
+            "type": "llvm.coverage.json.export",
+            "data": [{
+                "files": [
+                    {"filename": "/workspace/src/a.c", "summary": {"lines": {"count": 1, "covered": 1}}},
+                    {"filename": "src/a.c", "summary": {"lines": {"count": 1, "covered": 0}}},
+                ]
+            }],
+        }).encode(),
+    )
+    bad_res = ingest_coverage_artifacts(
+        tmp_path,
+        [{"build_unit_id": "u", "family": "native", "root": ".", "terminal_status": "SUCCEEDED", "artifacts": [bad_llvm]}],
+        {"src/a.c": "a" * 64},
+    )["units"][0]
+    assert bad_res["coverage_state"] == "unavailable"
+    assert any("overlapping source summaries cannot be unioned" in gap for gap in bad_res["gaps"])

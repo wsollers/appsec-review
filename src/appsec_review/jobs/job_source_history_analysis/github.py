@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import hashlib
+import http.client
 import json
 import re
 import urllib.error
@@ -42,7 +43,8 @@ def default_transport(url: str, headers: Mapping[str, str], timeout: int) -> tup
         with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
             return response.status, dict(response.headers), response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:
-        return exc.code, dict(exc.headers or {}), exc.read(MAX_RESPONSE_BYTES + 1)
+        body = exc.read(MAX_RESPONSE_BYTES + 1) if exc.fp is not None else b""
+        return exc.code, dict(exc.headers or {}), body
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,19 +111,22 @@ class GitHubClient:
             headers["Authorization"] = f"Bearer {self.settings.token}"
         try:
             status, response_headers, body = self.transport(url, headers, self.settings.timeout_seconds)
-        except OSError as exc:
+        except (OSError, urllib.error.URLError, http.client.HTTPException) as exc:
             raise ValueError(f"github_transport_unavailable:{type(exc).__name__}") from exc
+        if type(status) is not int or not isinstance(response_headers, Mapping) or not isinstance(body, (bytes, bytearray)):
+            raise ValueError("github_response_malformed")
+        body_bytes = bytes(body)
         bucket = str(status)
         self.statuses[bucket] = self.statuses.get(bucket, 0) + 1
-        if len(body) > MAX_RESPONSE_BYTES:
+        if len(body_bytes) > MAX_RESPONSE_BYTES:
             raise ValueError("github response exceeds its bound")
         lowered = {str(key).lower(): str(value) for key, value in response_headers.items()}
         if status in {403, 429} and (lowered.get("x-ratelimit-remaining") == "0" or status == 429):
             raise BudgetExhausted("github_rate_limited")
-        digest = hashlib.sha256(body).hexdigest()
+        digest = hashlib.sha256(body_bytes).hexdigest()
         try:
-            return Response(status, lowered, json.loads(body.decode("utf-8")) if body else None, digest)
-        except (UnicodeError, json.JSONDecodeError):
+            return Response(status, lowered, json.loads(body_bytes.decode("utf-8")) if body_bytes else None, digest)
+        except (UnicodeError, json.JSONDecodeError, RecursionError):
             return Response(status, lowered, None, digest)
 
 
@@ -385,6 +390,13 @@ def _pull_facts(client: GitHubClient, repository: str, number: int, summary: Map
                 labels=labels, approved_by_other=None, approval_stale=None, self_merged=self_merged,
                 head_sha=head, head_committed_at=None)
         evidence["head_commit"] = {"status": status}
+        if status >= 500 or (
+            status == 200 and (not isinstance(commit, Mapping) or not isinstance(commit.get("commit"), Mapping))
+        ):
+            return _indeterminate(
+                "github_head_commit_unavailable", {**evidence, "head_commit": {"status": status}},
+                labels=labels, approved_by_other=None, approval_stale=None, self_merged=self_merged,
+                head_sha=head, head_committed_at=None)
         if status == 200 and isinstance(commit, Mapping) and isinstance(commit.get("commit"), Mapping):
             committer = commit["commit"].get("committer")
             head_committed_at = _timestamp(committer.get("date")) if isinstance(committer, Mapping) else None

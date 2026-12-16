@@ -417,3 +417,43 @@ def test_lcov_fn_versions_union_across_source_records():
         totals = _totals(parse_coverage(payload, "lcov"))
         assert (totals["functions_total"], totals["functions_covered"], totals["functions_rate"]) == (2, 1, 0.5)
         assert (totals["lines_total"], totals["lines_covered"]) == (1, 1)
+
+
+def test_equivalent_relative_paths_and_jacoco_line_records_deduplicate_to_exact_denominators() -> None:
+    lcov = (
+        b"TN:first\nSF:./src/a.c\nDA:10,2\nend_of_record\n"
+        b"TN:second\nSF:src\\a.c\nDA:10,0\nend_of_record\n"
+    )
+    lcov_doc = parse_coverage(lcov, "lcov")
+    assert len(lcov_doc.files) == 1 and lcov_doc.files[0].source_path == "src/a.c"
+    assert (_totals(lcov_doc)["lines_total"], _totals(lcov_doc)["lines_covered"]) == (1, 1)
+
+    cobertura = (
+        b'<coverage><class name="A" filename="./src/a.c"><line number="10" hits="0"/></class>'
+        b'<class name="B" filename="src\\a.c"><line number="10" hits="3"/></class></coverage>'
+    )
+    cob_doc = parse_coverage(cobertura, "cobertura")
+    assert len(cob_doc.files) == 1 and cob_doc.files[0].source_path == "src/a.c"
+    assert (_totals(cob_doc)["lines_total"], _totals(cob_doc)["lines_covered"]) == (1, 1)
+
+    jacoco_lines = (
+        b'<report name="fixture"><package name="p">'
+        b'<sourcefile name="A.java">'
+        b'<line nr="7" mi="2" ci="0" mb="2" cb="0"/>'
+        b'<line nr="7" mi="0" ci="2" mb="0" cb="2"/>'
+        b'<counter type="LINE" missed="1" covered="1"/>'
+        b'</sourcefile></package></report>'
+    )
+    jac_doc = parse_coverage(jacoco_lines, "jacoco")
+    assert len(jac_doc.files) == 1 and jac_doc.files[0].source_path == "p/A.java"
+    assert (_totals(jac_doc)["lines_total"], _totals(jac_doc)["lines_covered"]) == (1, 1)
+    assert (_totals(jac_doc)["branches_total"], _totals(jac_doc)["branches_covered"]) == (2, 2)
+
+    dup_counter = (
+        b'<report name="fixture"><package name="p"><sourcefile name="A.java">'
+        b'<counter type="LINE" missed="0" covered="1"/>'
+        b'<counter type="LINE" missed="1" covered="0"/>'
+        b'</sourcefile></package></report>'
+    )
+    with pytest.raises(ValueError, match="duplicate JaCoCo LINE counter"):
+        parse_coverage(dup_counter, "jacoco")

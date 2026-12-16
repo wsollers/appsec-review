@@ -338,3 +338,52 @@ def test_unsupported_routing_or_identity_is_rejected_at_admission(tmp_path, sett
 def test_analysis_bounds_require_actual_integers(field, value) -> None:
     with pytest.raises(ValueError):
         analysis_bounds({field: value})
+
+
+@pytest.mark.parametrize(("spec", "payload"), [
+    ("github_checkov", b'{"results":{"failed_checks":[]},"summary":{"failed":2,"parsing_errors":0}}'),
+    ("github_checkov", b'{"results":{"failed_checks":[],"parsing_errors":false}}'),
+    ("github_checkov", b'{"results":{"failed_checks":[]},"error":false}'),
+    ("github_actionlint", b'{"kind":"syntax-check","message":"diag","location":"bad"}'),
+    ("github_actionlint", b'{"kind":"syntax-check","message":"diag","line":true}'),
+    ("github_actionlint", b'{"kind":"syntax-check","message":"diag","line":[]}'),
+    ("github_actionlint", b'{"kind":"syntax-check","message":"diag","line":0}'),
+    ("github_actionlint", b'{"kind":"syntax-check","message":"diag","line":5,"end_line":2}'),
+    ("github_actionlint", b'{"kind":"syntax-check","message":"diag","line":2,"column":8,"end_column":3}'),
+], ids=[
+    "checkov-summary-failed-mismatch",
+    "checkov-boolean-parsing-errors",
+    "checkov-boolean-error",
+    "actionlint-scalar-location",
+    "actionlint-bool-line",
+    "actionlint-list-line",
+    "actionlint-zero-line",
+    "actionlint-reversed-lines",
+    "actionlint-reversed-columns",
+])
+def test_malformed_nested_scanner_fields_emit_parser_gap(tmp_path, spec, payload) -> None:
+    unit, _ = _unit(tmp_path, spec=spec)
+    with attempt_scope(unit):
+        scan = _scan(
+            unit,
+            SPECS_BY_KEY[spec],
+            lambda u: ReportExecutor(ROOT, u.job.run_root, [], stdout=payload, exit_code=0),
+            None,
+        )
+    assert scan["terminal_status"] == "FAILED"
+    assert scan["record_count"] == 0
+    assert [gap["code"] for gap in scan["gaps"]] == ["parser_error"]
+
+
+def test_zizmor_exit_one_with_empty_array_emits_parser_gap(tmp_path) -> None:
+    unit, _ = _unit(tmp_path, spec="github_zizmor")
+    with attempt_scope(unit):
+        scan = _scan(
+            unit,
+            SPECS_BY_KEY["github_zizmor"],
+            lambda u: ReportExecutor(ROOT, u.job.run_root, [], stdout=b"[]", exit_code=1),
+            None,
+        )
+    assert scan["terminal_status"] == "FAILED"
+    assert scan["record_count"] == 0
+    assert [gap["code"] for gap in scan["gaps"]] == ["parser_error"]
