@@ -827,7 +827,7 @@ PROFILE_LAYER = "runtime_profile"
 DEFAULT_PROFILE = "dev"
 PROFILES: tuple[str, ...] = ("dev", "prod", "fast-triage", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
                             "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
-                            "copilot-prod-neon-hydrogen",
+                            "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build",
                             "copilot-fast-triage",
                             "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 PROFILE_DIRECTORY = "profiles"
@@ -896,6 +896,7 @@ class AppConfig:
     collection_only: bool = False
     collection_graph: Mapping[str, tuple[str, ...]] | None = None
     compiler_target: CompilerTarget = CompilerTarget.CLANG
+    no_build: bool = False
     telemetry_report: TelemetryReportSettings = TelemetryReportSettings()
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
     signing: SigningConfig = SigningConfig()
@@ -952,11 +953,18 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs"})
-    jobs = table(root["jobs"], "jobs", {
-        *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
-        JOB_ID, "job_independent_review_club"})
+    root = table(document, "", {"jobs", "build_capture"})
     keys: list[str] = []
+    if "build_capture" in root:
+        bc_table = table(root["build_capture"], "build_capture", {"mode"})
+        _processing_mode(bc_table["mode"], "configuration profile build_capture.mode")
+        keys.append("build_capture.mode")
+    jobs = (
+        table(root["jobs"], "jobs", {
+            *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
+            JOB_ID, "job_independent_review_club"})
+        if "jobs" in root else {}
+    )
     for job_id in sorted(jobs):
         field = f"jobs.{job_id}"
         job = table(jobs[job_id], field, {"settings"})
@@ -1164,7 +1172,10 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
             raise ValueError(f"configuration profile sets {'.'.join(path)} but the base configuration has no such table")
         return node
 
-    for job_id, job in profile["jobs"].items():
+    if "build_capture" in profile:
+        bc_mode = _processing_mode(profile["build_capture"]["mode"], "configuration profile build_capture.mode")
+        base_table(("build_capture",))["mode"] = bc_mode.value
+    for job_id, job in profile.get("jobs", {}).items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:
             for key in ("review_flow", *PROFILE_OWASP_LIMIT_KEYS):
@@ -1497,6 +1508,7 @@ def _config_source(path: str | Path) -> Path:
 
 def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path | None = None,
                 profile: str | None = None, compiler_target: str | None = None, collection_only: bool = False,
+                no_build: bool = False,
                 host_pins: str | Path | HostPins | None = None,
                 _snapshot: Any | None = None) -> AppConfig:
     """Load the explicit (or repository default) configuration, a runtime profile and an optional capacity overlay.
@@ -1523,6 +1535,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                     (_snapshot.directory / "appsec-review.toml").read_bytes())
     document = tomllib.loads(source_bytes.decode("utf-8"))
     reject_development(document, "the base configuration")
+    if "no_build" in document:
+        raise ValueError("no_build selection is determined at launch, not by a base configuration setting")
     profile_name = resolve_profile_name(profile if _snapshot is None else _snapshot.manifest["selection"]["profile"])
     profile_source: Path | None = None
     profile_sha256: str | None = None
@@ -1582,10 +1596,46 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                           if layer.get("layer") == HOST_PINS_LAYER), None)
         pins = (HostPins(Path(pin_layer["path"]), (_snapshot.directory / "host-pins.toml").read_bytes())
                 if pin_layer is not None else None)
+    if _snapshot is not None:
+        no_build = bool(
+            _snapshot.manifest.get("selection", {}).get("no_build", False)
+            or _snapshot.document.get("no_build", False)
+        )
+    if type(no_build) is not bool:
+        raise ValueError("no_build must be a boolean")
+    effective_no_build = bool(
+        no_build
+        or (
+            isinstance(document.get("build_capture"), Mapping)
+            and document["build_capture"].get("mode") == ProcessingMode.DISABLED.value
+        )
+    )
+    if effective_no_build:
+        if isinstance(document.get("build_capture"), dict):
+            document["build_capture"]["mode"] = ProcessingMode.DISABLED.value
+        jobs_doc = document.get("jobs")
+        if isinstance(jobs_doc, dict):
+            for build_job_id in ("job_project_build", "job_language_build"):
+                bj = jobs_doc.get(build_job_id)
+                if isinstance(bj, dict) and isinstance(bj.get("settings"), dict):
+                    bjs = bj["settings"]
+                    if isinstance(bjs.get("build_capture"), dict) and "mode" in bjs["build_capture"]:
+                        bjs["build_capture"]["mode"] = ProcessingMode.DISABLED.value
+            lb_job = jobs_doc.get("job_language_build")
+            if isinstance(lb_job, dict) and isinstance(lb_job.get("settings"), dict):
+                lb_settings = lb_job["settings"]
+                lb_settings["compiler_artifact_collection_mode"] = ProcessingMode.DISABLED.value
+                if isinstance(lb_settings.get("compiler_artifact_collection_overrides"), dict):
+                    lb_settings["compiler_artifact_collection_overrides"] = {
+                        str(k): ProcessingMode.DISABLED.value
+                        for k in lb_settings["compiler_artifact_collection_overrides"]
+                    }
     apply_host_pins(document, pins)
     release_sources = _resolve_release_defaults(
         document, pins, overlay_record["document"] if overlay_record is not None else None)
     resolved_document = copy.deepcopy(document)
+    if effective_no_build:
+        resolved_document["no_build"] = True
     resolved_document[RELEASE_SOURCES_KEY] = release_sources
     selected_compiler = parse_compiler_target(
         ("clang" if compiler_target is None else compiler_target) if _snapshot is None else
@@ -2204,6 +2254,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         collection_only=collection_only,
         collection_graph=MappingProxyType(collection_graph) if collection_graph is not None else None,
         compiler_target=selected_compiler,
+        no_build=effective_no_build,
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,
         signing=signing,

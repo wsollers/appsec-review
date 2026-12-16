@@ -426,9 +426,21 @@ def _summary_blocks(
     club = _extract_independent_club_summary(report)
     complete = ("It may be presented as complete." if status["review_complete"] else
                 "It may not be presented as complete. See Coverage and limitations for the recorded gaps.")
+    ef_meta = report.get("effectiveness_funnel") if isinstance(report.get("effectiveness_funnel"), Mapping) else {}
+    prof_meta = ((report.get("provenance") or {}).get("configuration_profile") or {}) if isinstance(report.get("provenance"), Mapping) else {}
+    is_no_build = (
+        ef_meta.get("build_mode") == "disabled"
+        or (isinstance(prof_meta, Mapping) and str(prof_meta.get("name") or "").endswith("-no-build"))
+    )
     scope_items: list[Any] = [
         Para(f"Run {clean(report['run_id'])}. Accepted review status: {words(status['review'])}; "
              f"publication status: {words(status['publication'])}. {complete}"),
+        *(
+            [Para("Build mode: disabled (source_only / --no-build). Target builds and compiled artifact "
+                  "synthesis were disabled by configuration; findings reflect source-only analysis.")]
+            if is_no_build
+            else []
+        ),
         Para("This report uses the accepted final gate and its hash-bound dossier summaries. "
              "The retained bindings identify the reviewed scope; no additional target or deployment "
              "inspection was performed by this renderer."),

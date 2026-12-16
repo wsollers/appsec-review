@@ -51,12 +51,12 @@ def compose_environment(environ: dict[str, str] | None = None) -> dict[str, str]
 
 COPILOT_PROFILES = {"copilot-dev", "copilot-prod", "copilot-carbon-prod",
                    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
-                   "copilot-prod-neon-hydrogen",
+                   "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build",
                    "copilot-fast-triage",
                    "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
 RUNTIME_PROFILES = ("dev", "prod", "fast-triage", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
                    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
-                   "copilot-prod-neon-hydrogen",
+                   "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build",
                    "copilot-fast-triage",
                    "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 # Compose launches the application services only by this exact, host-verified image ID.

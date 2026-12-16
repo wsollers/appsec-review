@@ -100,16 +100,21 @@ def default_profile_funnel_hints(
         if isinstance(configuration_profile, Mapping) and isinstance(configuration_profile.get("name"), str)
         else None
     )
-    if prof_name not in FAST_TRIAGE_PROFILES:
+    is_no_build_profile = isinstance(prof_name, str) and prof_name.endswith("-no-build")
+    if prof_name not in FAST_TRIAGE_PROFILES and not is_no_build_profile:
         return run_funnel
     merged: dict[str, Any] = dict(run_funnel) if isinstance(run_funnel, Mapping) else {}
     raw_trunc = merged.get("truncation_and_exclusions")
     trunc: dict[str, Any] = dict(raw_trunc) if isinstance(raw_trunc, Mapping) else {}
     trunc.setdefault("profile", prof_name)
-    if trunc.get("club_enabled") is None:
-        trunc["club_enabled"] = False
-    if trunc.get("judge_mode") is None:
-        trunc["judge_mode"] = "conflict"
+    if prof_name in FAST_TRIAGE_PROFILES:
+        if trunc.get("club_enabled") is None:
+            trunc["club_enabled"] = False
+        if trunc.get("judge_mode") is None:
+            trunc["judge_mode"] = "conflict"
+    if is_no_build_profile:
+        merged.setdefault("build_mode", "disabled")
+        merged.setdefault("context_condition", "source_only")
     merged["truncation_and_exclusions"] = trunc
     return merged
 
@@ -189,7 +194,13 @@ def build_report(gate: Mapping[str, Any], *, gate_handoff: Mapping[str, str],
     report["named_coverage_gaps"] = build_named_coverage_gaps(report, radar)
     if run_funnel is not None or (
         isinstance(configuration_profile, Mapping)
-        and configuration_profile.get("name") in FAST_TRIAGE_PROFILES
+        and (
+            configuration_profile.get("name") in FAST_TRIAGE_PROFILES
+            or (
+                isinstance(configuration_profile.get("name"), str)
+                and str(configuration_profile["name"]).endswith("-no-build")
+            )
+        )
     ):
         report["effectiveness_funnel"] = compute_report_funnel(
             report,

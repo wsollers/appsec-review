@@ -652,6 +652,7 @@ class JobRunner:
                     "compiler_target": self.config.compiler_target.value,
                     "source": self.config.selection_source,
                     **({"collection_only": True} if self.config.collection_only else {}),
+                    **({"no_build": True} if self.config.no_build else {}),
                 },
             },
         )

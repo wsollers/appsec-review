@@ -23,6 +23,7 @@ import shutil
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from appsec_review.config import ProcessingMode
 from appsec_review.config.build_outputs import BuildOutputPolicy
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile, derived_base_image_id
 from appsec_review.jobs.build_bookkeeping import BookkeepingExclusions, bookkeeping_reason
@@ -499,7 +500,7 @@ def _validate(context: Any, _result: Any) -> None:
     SanitizerBuildSettings.from_mapping(context.config.settings)
 
 
-def _skip_reason(item: Mapping[str, Any]) -> str:
+def _skip_reason(item: Mapping[str, Any], *, policy_disabled: bool = False) -> str:
     code = str(item.get("reason_code") or "").strip()
     detail = str(item.get("reason") or "").strip()
     if not code:
@@ -507,6 +508,19 @@ def _skip_reason(item: Mapping[str, Any]) -> str:
             if isinstance(decision, Mapping) and decision.get("reason_code"):
                 code = str(decision["reason_code"]).strip()
                 break
+    is_policy = (
+        policy_disabled
+        or str(item.get("terminal_status") or "").upper() == "SKIPPED_POLICY"
+        or code == "POLICY_DISABLED"
+    )
+    if is_policy:
+        if code and detail and code not in detail:
+            return f"accepted native build disabled by policy ({code}: {detail})"
+        if detail:
+            return detail
+        if code:
+            return f"accepted native build disabled by policy ({code})"
+        return "accepted native build disabled by policy (POLICY_DISABLED)"
     if code and detail and code not in detail:
         return f"accepted native build skipped as not applicable ({code}: {detail})"
     if detail:
@@ -519,6 +533,10 @@ def _skip_reason(item: Mapping[str, Any]) -> str:
 def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | None = None) -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
         _settings(unit)
+        build_capture = getattr(unit.job.config, "build_capture", None)
+        build_capture_disabled = bool(
+            build_capture is not None and build_capture.mode is ProcessingMode.DISABLED
+        )
         accepted = load_accepted_language_build(unit.job.run_root)
         if accepted.get("source_fingerprint") != unit.job.source_fingerprint:
             raise FrameworkIntegrityError("sanitizer-build target snapshot differs from the accepted language build")
@@ -526,24 +544,55 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
         ids = [str(item.get("build_unit_id")) for item in receipts]
         if len(ids) != len(set(ids)):
             raise FrameworkIntegrityError("accepted language build contains duplicate build units")
-        skipped_na = lambda item: str(item.get("terminal_status") or "").upper() == "SKIPPED_NA"
-        native = sorted((item for item in receipts if item.get("family") == "native" and not skipped_na(item)),
-                        key=lambda item: str(item["build_unit_id"]))
+
+        def _skip_disposition(item: Mapping[str, Any]) -> str | None:
+            if build_capture_disabled:
+                return "SKIPPED_POLICY"
+            st = str(item.get("terminal_status") or "").upper()
+            if st in {"SKIPPED_NA", "SKIPPED_POLICY"}:
+                return st
+            return None
+
+        native = sorted(
+            (item for item in receipts if item.get("family") == "native" and _skip_disposition(item) is None),
+            key=lambda item: str(item["build_unit_id"]),
+        )
         row = lambda item: {"build_unit_id": item["build_unit_id"], "family": item.get("family"),
                             "root": item.get("root"), "build_system": item.get("build_system"),
                             "receipt_fingerprint": item.get("fingerprint")}
         planned = [row(item) for item in native]
         omitted: list[dict[str, Any]] = []
-        not_applicable = [
-            {**row(item),
-             "reason": (f"family {item.get('family')!r} has no native sanitizer rebuild"
-                        if item.get("family") != "native" else _skip_reason(item)),
-             "disposition": "SKIPPED_NA"}
-            for item in receipts if item.get("family") != "native" or skipped_na(item)
-        ]
+        not_applicable: list[dict[str, Any]] = []
+        for item in receipts:
+            if item.get("family") != "native":
+                not_applicable.append({
+                    **row(item),
+                    "reason": f"family {item.get('family')!r} has no native sanitizer rebuild",
+                    "disposition": "SKIPPED_NA",
+                })
+            else:
+                disp = _skip_disposition(item)
+                if disp is not None:
+                    entry = {
+                        **row(item),
+                        "reason": _skip_reason(item, policy_disabled=(disp == "SKIPPED_POLICY")),
+                        "disposition": disp,
+                    }
+                    if disp == "SKIPPED_POLICY":
+                        entry["terminal_status"] = "SKIPPED_POLICY"
+                    not_applicable.append(entry)
+        all_policy_skipped = not planned and not omitted and (
+            build_capture_disabled
+            or any(item.get("disposition") == "SKIPPED_POLICY" for item in not_applicable)
+        )
+        load_status = (
+            "SKIPPED_POLICY" if all_policy_skipped
+            else "NOT_APPLICABLE" if not planned and not omitted
+            else "SUCCEEDED"
+        )
         return {"upstream": {"language_build_handoff_sha256": accepted["language_build_handoff_sha256"]},
                 "planned": planned, "omitted": omitted, "not_applicable": not_applicable,
-                "terminal_status": "NOT_APPLICABLE" if not planned and not omitted else "SUCCEEDED"}
+                "terminal_status": load_status}
 
     def build(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
@@ -553,12 +602,20 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
             raise FrameworkIntegrityError("accepted language build changed between load and build")
         receipts = {str(item["build_unit_id"]): item for item in accepted["receipts"]}
         planned = [receipts[item["build_unit_id"]] for item in loaded["planned"]]
-        with ThreadPoolExecutor(max_workers=max(1, settings.workers)) as pool:
-            units = list(pool.map(lambda receipt: _build_unit(unit, receipt, settings, executor_factory), planned))
+        if planned:
+            with ThreadPoolExecutor(max_workers=max(1, settings.workers)) as pool:
+                units = list(pool.map(lambda receipt: _build_unit(unit, receipt, settings, executor_factory), planned))
+        else:
+            units = []
         gaps = [f"{item['build_unit_id']}: {gap}" for item in units for gap in item["gaps"]]
         incomplete = [item for item in units if not item["instrumented"]]
-        status = ("NOT_APPLICABLE" if not units and not loaded["omitted"] else
-                  "SUCCEEDED" if not incomplete and not loaded["omitted"] else "COMPLETED_WITH_GAPS")
+        status = (
+            "SKIPPED_POLICY"
+            if not units and not loaded["omitted"] and loaded.get("terminal_status") == "SKIPPED_POLICY"
+            else "NOT_APPLICABLE" if not units and not loaded["omitted"]
+            else "SUCCEEDED" if not incomplete and not loaded["omitted"]
+            else "COMPLETED_WITH_GAPS"
+        )
         return {"units": units, "gaps": gaps, "terminal_status": status}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
@@ -574,6 +631,11 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
             if SANITIZER_BUILD_SUMMARY in unit.job.produces
             else unit.unit_root / "sanitizer-build-summary.json"
         )
+        pub_status = (
+            built["terminal_status"]
+            if built["terminal_status"] in {"NOT_APPLICABLE", "SKIPPED_POLICY"}
+            else "SUCCEEDED"
+        )
         atomic_json(summary, {
             "schema": SANITIZER_BUILD_HANDOFF_SCHEMA, "run_id": unit.job.run_root.name,
             "attempt_id": unit.job.attempt_id, "source_fingerprint": unit.job.source_fingerprint,
@@ -581,11 +643,12 @@ def build_job(*, executor_factory: Callable[[UnitContext, BuildProfile], Any] | 
             "execution_policy": "build tools only; no produced binary was loaded or executed",
             "flags": list(settings.flags), "settings": settings.identity(),
             "build_outputs_policy": _build_output_policy(unit).identity, "counts": counts,
+            **({"disposition": "SKIPPED_POLICY"} if pub_status == "SKIPPED_POLICY" else {}),
             "units": built["units"], "not_applicable_units": loaded["not_applicable"],
             "omitted_units": loaded["omitted"], "gaps": built["gaps"]})
         return {"schema": SANITIZER_BUILD_HANDOFF_SCHEMA, "artifact": _artifact(unit.job.run_root, summary),
                 "item_count": counts["instrumented_outputs"], "counts": counts, "gaps": [],
-                "terminal_status": "NOT_APPLICABLE" if built["terminal_status"] == "NOT_APPLICABLE" else "SUCCEEDED"}
+                "terminal_status": pub_status}
 
     units = (
         Unit("load.accepted_native", load),

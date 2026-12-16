@@ -275,7 +275,19 @@ def _gate_bound_funnel_context(
     if repro_checked > 0:
         sub_metrics["remediation_patch_stops_repro"] = repro_stopped
 
+    no_build_cfg = bool(
+        isinstance(cfg_record, Mapping)
+        and (
+            cfg_record.get("no_build") is True
+            or (
+                isinstance(cfg_record.get("build_capture"), Mapping)
+                and str(cfg_record["build_capture"].get("mode") or "").lower() == "disabled"
+            )
+        )
+    )
     return {
+        "build_mode": "disabled" if no_build_cfg else "enabled",
+        "context_condition": "source_only" if no_build_cfg else "build_context",
         "stages": stages,
         "sub_metrics": sub_metrics,
         "scanner_matrix": scanner_matrix,

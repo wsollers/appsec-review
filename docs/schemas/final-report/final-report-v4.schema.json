@@ -30,7 +30,7 @@
               "enum": [
                 "dev", "prod", "fast-triage", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
                 "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
-                "copilot-prod-neon-hydrogen",
+                "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build",
                 "copilot-fast-triage", "copilot-dev-astra-6.2", "copilot-dev-gemini",
                 "copilot-dev-opus-5.5", "wsollers1-dev"
               ]
@@ -125,6 +125,8 @@
       "properties": {
         "schema": {"const": "appsec-review/effectiveness-funnel/1"},
         "run_id": {"type": ["string", "null"]},
+        "build_mode": {"enum": ["enabled", "disabled"]},
+        "context_condition": {"enum": ["build_context", "source_only"]},
         "timing": {
           "type": "object",
           "additionalProperties": false,

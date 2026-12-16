@@ -53,12 +53,13 @@ RECORDING_VARIABLE = "APPSEC_REVIEW_MODEL_RECORDING"
 PROFILE_VARIABLE = "APPSEC_REVIEW_PROFILE"
 DEFAULT_PROFILE = "dev"
 PROFILES = RUNTIME_PROFILES
-PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon", "copilot-prod-neon-hydrogen"}
+PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon", "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build"}
 COPILOT_DEV_PROFILES = {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
 FAST_TRIAGE_PROFILES = {"fast-triage", "copilot-fast-triage"}
 PROFILE_TAG = "appsec/profile"
 OVERLAY_TAG = "appsec/overlay"
 COMPILER_TARGET_TAG = "appsec/compiler_target"
+NO_BUILD_TAG = "appsec/no_build"
 NO_OVERLAY = "none"
 DEPLOY_VARIABLES = (TARGET_VARIABLE, OVERLAY_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE)
 PROFILE_NOTICE = ("profile {profile} uses the more capable models ({models}) and larger token limits; "
@@ -71,6 +72,7 @@ PROFILE_NOTICE_MODELS = {
     "copilot-prod-opus-5.5": "Claude Opus 5.5 high across all roles",
     "copilot-prod-neon": "Gemini 4 Neon discovery/synthesis + Claude Sonnet 5.5 verifier + GPT 6.3 Astra triage/blue",
     "copilot-prod-neon-hydrogen": "Gemini 4 Neon across all roles with Gemini 4 Hydrogen failover",
+    "copilot-prod-neon-no-build": "Gemini 4 Neon discovery/synthesis + Claude Sonnet 5.5 verifier + GPT 6.3 Astra triage/blue; source-only (--no-build)",
     "copilot-prod-hybrid": "Gemini 4 Carbon high discovery/verification + GPT 6.3 Astra high planning/triage/blue",
     "copilot-dev-astra-6.2": "GPT 6.2 Astra high across all roles",
     "copilot-dev-gemini": "Gemini 4 Carbon high across all roles",
@@ -848,7 +850,25 @@ def run_compiler_target(args: argparse.Namespace) -> str:
     return target
 
 
-def host_budget(profile: str, overlay: str, *, collection_only: bool = False, compiler_target: str | None = None):
+def run_no_build(args: argparse.Namespace, profile: str) -> bool:
+    requested = bool(getattr(args, "no_build", False))
+    if args.run_id:
+        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        if manifest.is_file():
+            try:
+                recorded = bool(json.loads(manifest.read_text(encoding="utf-8")).get(
+                    "selection", {}).get("no_build", False))
+            except (OSError, ValueError, AttributeError) as error:
+                raise OpsError("cannot read the resumed run's build mode", REFUSED) from error
+            if requested and not recorded:
+                raise OpsError("a resumed run cannot change its build mode to --no-build; start a fresh run", REFUSED)
+            if recorded:
+                return True
+    return requested or profile == "copilot-prod-neon-no-build"
+
+
+def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
+                compiler_target: str | None = None, no_build: bool = False):
     """Resolve the run's configuration on the host (container overlay path mapped to test/acceptance)."""
     from appsec_review.config import load_config
 
@@ -856,7 +876,8 @@ def host_budget(profile: str, overlay: str, *, collection_only: bool = False, co
                     if overlay else "")
     try:
         return load_config(ROOT / "appsec-review.toml", profile=profile, overlay=host_overlay,
-                           collection_only=collection_only, compiler_target=compiler_target)
+                           collection_only=collection_only, compiler_target=compiler_target,
+                           no_build=no_build)
     except (OSError, ValueError, KeyError, TypeError) as error:
         if collection_only:
             raise OpsError(f"collection refused for profile {profile}, overlay {overlay or 'none'}: {error}",
@@ -961,8 +982,10 @@ def _review_start(args: argparse.Namespace) -> int:
             raise OpsError("a collection-only run cannot be resumed as a review; start a fresh run", REFUSED)
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
     compiler_target = run_compiler_target(args)
+    no_build = run_no_build(args, profile)
     if collection_only:
-        config = host_budget(profile, overlay, collection_only=True, compiler_target=compiler_target)
+        config = host_budget(profile, overlay, collection_only=True,
+                             compiler_target=compiler_target, no_build=no_build)
         selected = config.collection_graph
         deployed = running_value(code, PROFILE_VARIABLE), code.settings.get(OVERLAY_VARIABLE, "")
         if deployed != (profile, overlay) and host_budget(*deployed, collection_only=True).collection_graph != selected:
@@ -974,10 +997,14 @@ def _review_start(args: argparse.Namespace) -> int:
     if configuration.is_file():
         import review_run  # the documented helper: the image pin preflight stepwise.py also runs
         try:
-            document = review_run.effective_configuration(configuration)
-            review_run.verify_build_profile_images(document)
+            document = review_run.effective_configuration(configuration, profile=profile, no_build=no_build)
+            if document.get("build_capture", {}).get("mode") == "disabled":
+                no_build = True
+            if not no_build:
+                review_run.verify_build_profile_images(document)
             codeql_warnings = review_run.verify_codeql_runtimes(
-                json.loads(config.resolved_json) if collection_only else document)
+                json.loads(config.resolved_json) if collection_only else document,
+                no_build=no_build)
         except (RuntimeError, ValueError, OSError) as error:
             raise OpsError(str(error), REFUSED) from error
         for line in codeql_warnings:
@@ -992,7 +1019,7 @@ def _review_start(args: argparse.Namespace) -> int:
         profile=profile, overlay=overlay,
         recording=code.settings.get(RECORDING_VARIABLE, ""), image_id=code.image_id,
         project=project, url=args.url, application_run_id=args.run_id,
-        compiler_target=compiler_target, collection_only=collection_only)
+        compiler_target=compiler_target, collection_only=collection_only, no_build=no_build)
     reexecution = None
     if parent_run_id:
         import reexecute_run
@@ -1001,7 +1028,8 @@ def _review_start(args: argparse.Namespace) -> int:
             "action": "preview", "application_run_id": args.run_id,
             "parent_run_id": parent_run_id, "from_job": restart_from_job,
             "tags": {PROFILE_TAG: profile, OVERLAY_TAG: overlay or NO_OVERLAY,
-                     COMPILER_TARGET_TAG: compiler_target},
+                     COMPILER_TARGET_TAG: compiler_target,
+                     **({NO_BUILD_TAG: "true"} if no_build else {})},
         }
         if len(restart_jobs) > 1:
             request["additional_jobs"] = restart_jobs[1:]
@@ -1046,6 +1074,8 @@ def _review_start(args: argparse.Namespace) -> int:
     tags[PROFILE_TAG] = profile
     tags[OVERLAY_TAG] = overlay or NO_OVERLAY
     tags[COMPILER_TARGET_TAG] = compiler_target
+    if no_build:
+        tags[NO_BUILD_TAG] = "true"
     if reexecution is not None:
         tags["appsec/parent_reexecution_plan"] = reexecution["sha256"]
     if safety_policy is not None:
@@ -1066,6 +1096,8 @@ def _review_start(args: argparse.Namespace) -> int:
     say(f"target:    {code.settings.get(TARGET_VARIABLE) or '(default)'}")
     say(f"overlay:   {overlay or '(none)'} ({overlay_source})")
     say(f"compiler:  {compiler_target}")
+    if no_build:
+        say("build:     disabled (--no-build; source-only)")
     say(f"recording: {code.settings.get(RECORDING_VARIABLE) or 'off'}")
     if reexecution is not None:
         say(f"parent:    {parent_run_id}; restart from {', '.join(restart_jobs)}")
@@ -1418,11 +1450,13 @@ def confirmed(question: str) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def fresh_start_command(selection: tuple[str | None, str | None]) -> str:
+def fresh_start_command(selection: tuple[str | None, str | None], *, no_build: bool = False) -> str:
     profile, overlay = selection
     command = ["scripts/review-start.sh", *(["--profile", profile] if profile else [])]
     if overlay is not None:
         command += ["--overlay", overlay.removeprefix(CONTAINER_ACCEPTANCE + "/") or NO_OVERLAY]
+    if no_build and profile != "copilot-prod-neon-no-build":
+        command.append("--no-build")
     return shlex.join(command)
 
 
@@ -1473,14 +1507,16 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     repair = ["exec", *selection_environment(selection), code.id, "python", "-m", "appsec_review"]
     plan_command = [*repair, "plan-repair", "--run-id", run_id, "--target", target]
     plan_directory = ROOT / "runs" / "metadata" / "review-recover" / run_id
+    dispatch_no_build = any(tag_map(run).get(NO_BUILD_TAG) in {"true", "1"} for run in dispatches)
     resume = ["review-start", "--url", args.url, "--run-id", run_id, "--id-wait", str(args.id_wait),
+              *(["--no-build"] if dispatch_no_build else []),
               *(["--force"] if args.force else []), *(["--no-probe"] if args.no_probe else [])]
     resume_shown = "scripts/review-start.sh " + shlex.join(resume[1:])
 
     def nothing_accepted() -> int:
         say(f"no job of {run_id} has an accepted handoff: a repair would reuse nothing, so none is planned.")
         say("start a fresh review instead (not launched here; it runs every launch guard):")
-        say(f"  {fresh_start_command(selection)}")
+        say(f"  {fresh_start_command(selection, no_build=dispatch_no_build)}")
         return OK
 
     if args.dry_run:
@@ -1605,6 +1641,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_review_options(review)
     review.add_argument("--collection-only", action="store_true",
                         help="finish normally at catalog publication instead of running the downstream review")
+    review.add_argument("--no-build", action="store_true",
+                        help="run a source-only review without executing target builds (sets appsec/no_build=true)")
     review.add_argument("--run-id", help="resume this existing application run (adds the appsec/application_run_id tag)")
     review.add_argument("--parent-run-id", help="terminal Dagster parent whose successful outputs are retained")
     review.add_argument("--restart-from-job", action="append",

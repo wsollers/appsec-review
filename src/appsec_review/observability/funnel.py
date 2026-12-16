@@ -1192,6 +1192,30 @@ def _load_resolved_config_and_profile(run_root: Path) -> tuple[dict[str, Any] | 
     return resolved, profile
 
 
+def _extract_build_mode_and_condition(
+    resolved_config: Mapping[str, Any] | None,
+    *,
+    profile: str | None = None,
+    manifest: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    disabled = False
+    if isinstance(resolved_config, Mapping):
+        if resolved_config.get("no_build") is True:
+            disabled = True
+        bc = resolved_config.get("build_capture")
+        if isinstance(bc, Mapping) and str(bc.get("mode") or "").lower() == "disabled":
+            disabled = True
+    if not disabled and isinstance(manifest, Mapping):
+        sel = manifest.get("selection")
+        if isinstance(sel, Mapping) and sel.get("no_build") is True:
+            disabled = True
+    if not disabled and isinstance(profile, str) and profile.endswith("-no-build"):
+        disabled = True
+    if disabled:
+        return "disabled", "source_only"
+    return "enabled", "build_context"
+
+
 def _extract_config_triage_flags(
     resolved_config: Mapping[str, Any] | None,
 ) -> tuple[bool | None, str | None]:
@@ -1349,6 +1373,17 @@ def compute_run_funnel(
         cfg_prof = (final_report.get("provenance") or {}).get("configuration_profile")
         if isinstance(cfg_prof, Mapping) and isinstance(cfg_prof.get("name"), str):
             profile = label(cfg_prof["name"])
+
+    manifest_doc = (
+        _read_json_safe(run_root, run_root / "data" / "configuration" / "manifest.json", limit=262144)
+        if run_root.is_dir()
+        else None
+    )
+    build_mode, context_condition = _extract_build_mode_and_condition(
+        resolved_config,
+        profile=profile,
+        manifest=manifest_doc,
+    )
 
     scanner_matrix = _build_scanner_matrix(run_root, events, resolved_config, sast_doc)
 
@@ -1791,6 +1826,8 @@ def compute_run_funnel(
     return {
         "schema": SCHEMA,
         "run_id": label(run_root.name) if run_root.name else None,
+        "build_mode": build_mode,
+        "context_condition": context_condition,
         "timing": timing,
         "costs": costs,
         "scanner_matrix": scanner_matrix,
@@ -2030,10 +2067,20 @@ def compute_report_funnel(
 
     stage_rows, conversions = _build_conversions_and_rows(base_stages, base_sub)
     run_id_val = report.get("run_id") or ((run_funnel or {}).get("run_id") if isinstance(run_funnel, Mapping) else None)
+    rf_bmode = (run_funnel or {}).get("build_mode") if isinstance(run_funnel, Mapping) else None
+    if rf_bmode in {"enabled", "disabled"}:
+        rep_build_mode = str(rf_bmode)
+    elif isinstance(prof_name, str) and prof_name.endswith("-no-build"):
+        rep_build_mode = "disabled"
+    else:
+        rep_build_mode = "enabled"
+    rep_context_condition = "source_only" if rep_build_mode == "disabled" else "build_context"
 
     return {
         "schema": SCHEMA,
         "run_id": label(run_id_val) if isinstance(run_id_val, str) and run_id_val else None,
+        "build_mode": rep_build_mode,
+        "context_condition": rep_context_condition,
         "timing": timing,
         "costs": costs,
         "scanner_matrix": scanner_matrix,
@@ -2057,6 +2104,8 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
 
     lines: list[str] = ["## Pipeline Effectiveness Funnel", ""]
 
+    bmode = str(funnel.get("build_mode") or "enabled")
+    ccond = str(funnel.get("context_condition") or ("source_only" if bmode == "disabled" else "build_context"))
     trunc = funnel.get("truncation_and_exclusions")
     if isinstance(trunc, Mapping):
         prof = trunc.get("profile") or "N/A"
@@ -2067,6 +2116,7 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
         if trunc.get("has_truncations_or_skips"):
             parts = [
                 f"profile `{prof}`",
+                f"build mode `{bmode}` (`{ccond}`)",
                 f"Independent Review Club `{club}`",
                 f"judge mode `{jmode}`",
                 f"skipped medium leads `{_fmt_int(trunc.get('skipped_medium_leads'))}`",
@@ -2080,8 +2130,8 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
             lines.append("")
         else:
             lines.append(
-                f"Scope configuration: profile `{prof}`, Independent Review Club `{club}`, "
-                f"judge mode `{jmode}`; no truncations or policy skips recorded."
+                f"Scope configuration: profile `{prof}`, build mode `{bmode}` (`{ccond}`), "
+                f"Independent Review Club `{club}`, judge mode `{jmode}`; no truncations or policy skips recorded."
             )
             lines.append("")
 

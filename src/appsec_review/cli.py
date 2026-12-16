@@ -362,6 +362,8 @@ def parser() -> argparse.ArgumentParser:
                      help="bind the run's accepted handoffs of the upstream jobs wave1_review would pass")
     run.add_argument("--admit-manual-poc", action="store_true",
                      help="explicitly bind a manually run, disabled PoC job when rerunning the final gate")
+    run.add_argument("--no-build", action="store_true",
+                     help="run a source-only review without executing target builds (sets build_capture.mode=disabled)")
 
     def target_choice(command: argparse.ArgumentParser) -> None:
         choice = command.add_mutually_exclusive_group(required=True)
@@ -377,6 +379,8 @@ def parser() -> argparse.ArgumentParser:
                        help="stop at the accepted catalog without performing the downstream review")
     start.add_argument("--compiler-target", choices=("clang", "msvc"), default="clang",
                        help="native debug-symbol compiler family for this run (default: clang)")
+    start.add_argument("--no-build", action="store_true",
+                       help="run a source-only review without executing target builds (sets build_capture.mode=disabled)")
 
     quick = commands.add_parser(
         "quick-review",
@@ -431,6 +435,11 @@ def parser() -> argparse.ArgumentParser:
         "--force-decompile",
         action="store_true",
         help="re-run Ghidra decompilation even when verified publications exist",
+    )
+    quick.add_argument(
+        "--no-build",
+        action="store_true",
+        help="run a source-only review without executing target builds (sets build_capture.mode=disabled)",
     )
 
     export_gh = commands.add_parser(
@@ -628,6 +637,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.profile = "wsollers1-dev"
     compiler = getattr(args, "compiler_target", None)
     collection_only = getattr(args, "collection_only", False)
+    no_build = bool(getattr(args, "no_build", False))
     if collection_only and args.system is not None:
         parser().error("--collection-only requires an existing --target checkout")
     if args.command in {"run", "plan-resume", "resume", "plan-repair", "quick-review",
@@ -641,8 +651,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if recorded.get("collection_only"):
                 raise ValueError("collection-only runs do not admit re-execution or standalone jobs; start a fresh run")
             compiler = recorded.get("compiler_target", "clang")
+            recorded_no_build = bool(recorded.get("no_build", False))
+            if no_build and not recorded_no_build:
+                raise ValueError("cannot enable --no-build when resuming a build-enabled run; start a fresh run")
+            no_build = recorded_no_build
     config = load_config(args.config, profile=args.profile, compiler_target=compiler,
-                         collection_only=collection_only)
+                         collection_only=collection_only, no_build=no_build)
     if args.command == "export-github":
         if not args.run_id or args.run_id in {".", ".."} or "/" in args.run_id or "\\" in args.run_id:
             parser().error(f"invalid --run-id: {args.run_id!r}")
@@ -726,10 +740,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             "run_id": run_id,
             "status": str(outcome["status"]),
             "profile": effective_config.profile,
+            "no_build": effective_config.no_build,
             "max_workers": args.max_workers,
             "run_root": str(run_root),
             "outputs": outputs,
             "funnel_summary": {
+                "build_mode": funnel.get("build_mode"),
+                "context_condition": funnel.get("context_condition"),
                 "stages": funnel.get("stages"),
                 "stage_rows": funnel.get("stage_rows"),
                 "sub_metrics": funnel.get("sub_metrics"),

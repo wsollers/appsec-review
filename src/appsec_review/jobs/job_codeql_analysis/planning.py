@@ -281,7 +281,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                       projects: Sequence[Mapping[str, Any]] = (),
                       language_modes: Mapping[str, str] | None = None,
                       configuration_sha256: str = "0" * 64,
-                      enable_swift: bool = False) -> CodeQLPlan:
+                      enable_swift: bool = False,
+                      build_capture_disabled: bool = False) -> CodeQLPlan:
     """Map accepted scopes using the extractor inventory reported by the pinned CLI."""
     inventory = tuple(sorted(set(str(value) for value in supported_extractors)))
     if not source_fingerprint:
@@ -309,13 +310,55 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
             raise ValueError("language-build handoff contains a duplicate CodeQL build unit")
         seen_build_units.add(build_unit)
         language = _COMPILED_FAMILIES.get(family) or _SOURCE_FAMILIES[family]
-        if str(receipt.get("terminal_status") or "").upper() == "SKIPPED_NA":
+        receipt_status = str(receipt.get("terminal_status") or "").upper()
+        if receipt_status == "SKIPPED_NA":
             non_applicable.append({
                 "language": language,
                 "status": "SKIPPED_NA",
                 "reason": _skipped_receipt_reason(receipt),
             })
             continue
+        if receipt_status == "SKIPPED_POLICY" or (
+            build_capture_disabled and receipt_status not in _USABLE_BUILD_STATUSES
+        ):
+            root = _path(receipt.get("root"))
+            if family in _NATIVE_COMPONENT_FAMILIES:
+                native_files = _files_for(normalized_files, root, _LANGUAGE_SUFFIXES["cpp"])
+                if native_files and str(modes.get("cpp", "build")) != "source":
+                    native_decision = _decide(
+                        project_id=build_unit, language="cpp", family="native", root=root,
+                        files=native_files, material=True, capabilities=("codeql-build",),
+                        language_modes={**modes, "cpp": "disabled"},
+                        configuration_sha256=configuration_sha256)
+                    decisions.append(native_decision.as_dict())
+                    non_applicable.append({
+                        "language": "cpp",
+                        "status": "SKIPPED_POLICY",
+                        "reason": (_skipped_receipt_reason(receipt)
+                                   if receipt_status == "SKIPPED_POLICY"
+                                   else native_decision.reason_code.value),
+                    })
+                    covered_paths.update(item["path"] for item in native_files)
+            if family in _COMPILED_FAMILIES and str(modes.get(language, "auto")) != "source":
+                selected_comp = _language_files(normalized_files, root, language)
+                if selected_comp:
+                    comp_decision = _decide(
+                        project_id=build_unit, language=language, family=family, root=root,
+                        files=selected_comp, material=True, capabilities=("codeql-build",),
+                        language_modes={**modes, language: "disabled"},
+                        configuration_sha256=configuration_sha256)
+                    decisions.append(comp_decision.as_dict())
+                    covered_paths.update(item["path"] for item in selected_comp)
+                non_applicable.append({
+                    "language": language,
+                    "status": "SKIPPED_POLICY",
+                    "reason": (_skipped_receipt_reason(receipt)
+                               if receipt_status == "SKIPPED_POLICY"
+                               else "POLICY_DISABLED"),
+                })
+                continue
+            if family in _SOURCE_FAMILIES or str(modes.get(language, "auto")) == "source":
+                continue
         from appsec_review.jobs.job_project_build.enforcement import gap_text
         gaps.extend(f"{build_unit}: {gap_text(gap)}" for gap in receipt.get("gaps", ()))
         root = _path(receipt.get("root"))
@@ -402,8 +445,14 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                           if item["path"] not in covered_paths)
         if not remaining:
             continue
+        raw_mode = str(modes.get(language, "auto"))
+        effective_policy = (
+            "disabled"
+            if build_capture_disabled and raw_mode not in {"disabled", "source"}
+            else raw_mode
+        )
         decision = evaluate_applicability(
-            feature=ProcessingFeature.CODEQL, policy=str(modes.get(language, "auto")),
+            feature=ProcessingFeature.CODEQL, policy=effective_policy,
             facts=ProjectProcessingFacts(
                 FACTS_SCHEMA, f"unbuilt:{language}", language, family, ".", "unmatched-build-receipt",
                 False, (), (), (), (),

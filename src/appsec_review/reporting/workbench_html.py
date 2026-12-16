@@ -381,6 +381,15 @@ def _resolve_workbench_funnel(report: Mapping[str, Any]) -> dict[str, Any]:
             if trunc.get("judge_mode") is None:
                 trunc["judge_mode"] = "conflict"
             trunc["has_truncations_or_skips"] = True
+        if out.get("build_mode") not in {"enabled", "disabled"}:
+            out["build_mode"] = (
+                "disabled"
+                if isinstance(prof_name, str) and prof_name.endswith("-no-build")
+                else "enabled"
+            )
+        out["context_condition"] = (
+            "source_only" if out["build_mode"] == "disabled" else "build_context"
+        )
         out["truncation_and_exclusions"] = trunc
         return out
 
@@ -1101,12 +1110,17 @@ def _render_funnel_dashboard_html(funnel: Mapping[str, Any]) -> str:
     crit_disp = f"{float(crit_s):.1f}s" if isinstance(crit_s, (int, float)) and not isinstance(crit_s, bool) else "N/A"
     timing_disp = f"{wall_disp} wall / {crit_disp} crit" if (wall_disp != "N/A" or crit_disp != "N/A") else "N/A"
 
+    bmode_str = clean(funnel.get("build_mode") or "enabled")
+    ccond_str = clean(
+        funnel.get("context_condition")
+        or ("source_only" if bmode_str == "disabled" else "build_context")
+    )
     kpi_cards = [
         ("Rate-Card Est. Cost", usd_disp),
         ("Cost / Confirmed Finding", cpf_disp),
         ("Model Tokens & Calls", tok_disp),
         ("Wall / Critical Path", timing_disp),
-        ("Profile & Club / Judge", f"{prof_str} | Club: {club_str} | Judge: {jmode_str}"),
+        ("Profile & Build / Club / Judge", f"{prof_str} | Build: {ccond_str} | Club: {club_str} | Judge: {jmode_str}"),
     ]
     kpi_html = "".join(
         f'<div class="stat"><div class="k">{esc_line(k)}</div><div class="v">{esc_line(v)}</div></div>'
@@ -1671,6 +1685,18 @@ def render_workbench_html(
     status_tone = status_tones.get(rev_status, "unresolved")
     ledger_head = clean((report.get("provenance") or {}).get("ledger_head_sha256") or "unavailable")
     release_readiness = clean(posture.get("release_readiness") or "UNKNOWN")
+    wb_build_mode = clean(funnel.get("build_mode") or "enabled")
+    wb_context_cond = clean(
+        funnel.get("context_condition")
+        or ("source_only" if wb_build_mode == "disabled" else "build_context")
+    )
+    build_mode_dd = (
+        f'<span class="fc-pill warn" data-build-mode="disabled">Build Mode: Source-Only (--no-build)</span> '
+        f'<span class="muted">(<code>{esc_line(wb_context_cond)}</code>)</span>'
+        if wb_build_mode == "disabled"
+        else f'<span class="fc-pill ok" data-build-mode="enabled">Build Mode: Enabled</span> '
+             f'<span class="muted">(<code>{esc_line(wb_context_cond)}</code>)</span>'
+    )
 
     toc_items = [
         ("effectiveness-funnel", "Effectiveness, cost & loss funnel"),
@@ -1732,6 +1758,7 @@ def render_workbench_html(
         f"<dt>Run</dt><dd><code>{esc_line(run_id)}</code></dd>",
         f"<dt>Status</dt><dd>{_badge(status_tone, rev_status.upper().replace('_', ' '))} "
         f'<span class="muted">({esc_line(pub_status)} &middot; {esc_line(release_readiness)})</span></dd>',
+        f"<dt>Build Mode</dt><dd>{build_mode_dd}</dd>",
         f"<dt>Renderer</dt><dd><code>{esc_line(renderer)}</code></dd>",
         f'<dt>Ledger head</dt><dd><details class="inner"><summary>Show ledger SHA-256</summary>'
         f"<code>{esc_line(ledger_head)}</code></details></dd>",
