@@ -43,7 +43,16 @@ from appsec_review.jobs.artifacts import (
     SOURCE_FILES,
 )
 from appsec_review.jobs.cpp_index_scopes import artifact, checkpoint_identity
-from appsec_review.jobs.job_binary_evidence_indexing.call_locations import call_line as _line_of
+from appsec_review.jobs.job_binary_evidence_indexing.call_locations import (
+    call_line as _line_of,
+    extract_lexical_calls,
+)
+from appsec_review.jobs.job_binary_evidence_indexing.cfg import (
+    FunctionIntervalIndex,
+    build_function_cfg_summary,
+    canonical_va,
+    parse_pcode_target_va,
+)
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -82,8 +91,9 @@ CONSUMES = (
 )
 SCHEMA = "appsec-review/binary-evidence-index/1"
 INTAKE_SCHEMA = "appsec-review/binary-evidence-intake/1"
-NORMALIZER = "binary-evidence-normalizer/3"
+NORMALIZER = "binary-evidence-normalizer/4"
 MAPPING = "ghidra-pseudo-c-lines/3"
+LEXICAL_CALL_AMBIGUITY = "lexical pseudo-C fallback without P-code or address call target"
 TOPOLOGY = {"load": ("accepted_publications",), "index": ("binaries",), "acceptance": ("publish_handoff",)}
 SETTINGS = ("max_functions_per_binary", "max_call_sites_per_binary", "max_imports_per_binary",
             "max_strings_per_binary", "max_string_xrefs", "max_entity_text_bytes", "max_string_chars")
@@ -213,6 +223,22 @@ class _Binary:
         self.snapshot = _target_snapshot(unit.job)
         self.sha = str(entry["binary_sha256"])
         self.tables = {name: load_table(root, name) for name in ("functions", "calls", "imports", "strings", "gaps")}
+        self.tables["exports"] = load_table(root, "exports") if (root / "exports.jsonl").is_file() else []
+        program_path = root / "program.json"
+        self.program: Mapping[str, Any] = (
+            json.loads(program_path.read_text(encoding="utf-8")) if program_path.is_file() else {}
+        )
+        extra_symbols: list[Mapping[str, Any]] = []
+        for container in (self.program, self.manifest):
+            if isinstance(container, Mapping):
+                for key in ("symbol_intervals", "dwarf_functions", "debug_symbols"):
+                    seq = container.get(key)
+                    if isinstance(seq, list):
+                        extra_symbols.extend(item for item in seq if isinstance(item, Mapping))
+        self.va_index = FunctionIntervalIndex(
+            self.tables["functions"],
+            extra_symbol_rows=[*extra_symbols, *self.tables["exports"]],
+        )
         self.gaps: list[str] = []
         self.counts = {key: 0 for key in ("functions", "located_functions", "call_sites", "located_call_sites",
                                           "imports", "strings", "relations")}
@@ -220,10 +246,37 @@ class _Binary:
         self.names: dict[str, str] = {}
         self.texts: dict[str, str] = {}
         self.locations: dict[str, SourceLocation] = {}
+        self.function_pcode_ops: dict[str, list[Mapping[str, Any]]] = {}
+        self.function_callees: dict[str, list[Any]] = {}
+        self.function_names: dict[str, set[str]] = {}
+        self.internal_thunks: dict[str, str] = {}
         self.imports: dict[tuple[str, str], str] = {}
         self.import_names: dict[str, set[tuple[str, str]]] = {}
         self.thunk_candidates: dict[str, set[tuple[str, str]]] = {}
         self.thunk_imports: dict[str, str] = {}
+        self._caller_indirect_sites: dict[str, list[str]] = {}
+        for call_row in self.tables["calls"]:
+            raw_from = call_row.get("from_function")
+            caller_va = self._resolve_caller_address(raw_from)
+            site_va = canonical_va(call_row.get("call_site"))
+            if caller_va is not None and site_va is not None and call_row.get("computed"):
+                self._caller_indirect_sites.setdefault(caller_va, []).append(site_va)
+        for fn_row in self.tables["functions"]:
+            fn_addr = str(fn_row.get("address") or "")
+            if not fn_addr or fn_row.get("is_thunk"):
+                continue
+            for nm in (fn_row.get("name"), fn_row.get("qualified_name"), _short(fn_row.get("qualified_name"))):
+                if isinstance(nm, str) and nm:
+                    self.function_names.setdefault(nm, set()).add(fn_addr)
+
+    def _resolve_caller_address(self, raw_caller: Any) -> str | None:
+        if isinstance(raw_caller, str):
+            exact_fn, ambig = self.va_index.resolve(raw_caller)
+            if exact_fn is not None and not ambig:
+                return exact_fn
+            if _ADDRESS.fullmatch(raw_caller):
+                return raw_caller
+        return None
 
     def _identity(self, kind: EntityKind, native: Mapping[str, Any]) -> str:
         return LogicalIdentity.derive(kind, self.snapshot, {"binary_sha256": self.sha, **native}).value
@@ -235,9 +288,23 @@ class _Binary:
             value["function_address"] = address
         return value
 
-    def _relation(self, kind: RelationKind, source: str, target: str, **payload: Any) -> None:
-        self.builder.add_relation(RelationRecord(kind, source, target, True, 1.0, None,
-                                                 {"producer": "ghidra", **payload}))
+    def _relation(
+        self,
+        kind: RelationKind,
+        source: str,
+        target: str,
+        *,
+        exact: bool = True,
+        confidence: float = 1.0,
+        ambiguity: str | None = None,
+        **payload: Any,
+    ) -> None:
+        self.builder.add_relation(
+            RelationRecord(
+                kind, source, target, exact, confidence, ambiguity,
+                {"producer": "ghidra", **payload},
+            )
+        )
 
     def publish(self) -> str:
         sha, _ = self.builder.build_or_reuse()
@@ -274,15 +341,44 @@ class _Binary:
         # bare name unique by hiding the same symbol from another library.
         for row in self.tables["imports"]:
             key = (str(row.get("library", "")), str(row.get("name", "")))
-            for name in (key[1], "::".join(key)):
-                self.import_names.setdefault(name, set()).add(key)
-            for thunk in row.get("thunks") or ():
-                if isinstance(thunk, str) and _ADDRESS.fullmatch(thunk):
-                    self.thunk_candidates.setdefault(thunk, set()).add(key)
+            aliases = {key[1], "::".join(key)}
+            orig = row.get("original_name")
+            if isinstance(orig, str) and orig:
+                aliases.add(orig)
+                aliases.add(f"{key[0]}::{orig}")
+            for alias in aliases:
+                self.import_names.setdefault(alias, set()).add(key)
+            stub_addrs = list(row.get("thunks") or ())
+            for stub_key in ("plt_address", "iat_address", "stub_address", "thunk"):
+                if row.get(stub_key) is not None:
+                    stub_addrs.append(row.get(stub_key))
+            for thunk in stub_addrs:
+                norm_thunk = canonical_va(thunk)
+                if norm_thunk is not None:
+                    self.thunk_candidates.setdefault(norm_thunk, set()).add(key)
+        for fn_row in self.tables["functions"]:
+            if not fn_row.get("is_thunk"):
+                continue
+            fn_addr = canonical_va(fn_row.get("address"))
+            if fn_addr is None:
+                continue
+            if fn_row.get("thunk_target_external") and isinstance(fn_row.get("thunk_target"), str):
+                if fn_addr not in self.thunk_candidates:
+                    target_sym = str(fn_row["thunk_target"])
+                    matched_keys = self.import_names.get(target_sym, set())
+                    if matched_keys:
+                        self.thunk_candidates[fn_addr] = set(matched_keys)
+            elif not fn_row.get("thunk_target_external"):
+                t_addr = canonical_va(fn_row.get("thunk_target_address"))
+                if t_addr is not None and t_addr != fn_addr:
+                    self.internal_thunks[fn_addr] = t_addr
         for row in self._bounded("imports", self.tables["imports"], "max_imports_per_binary"):
             name, library = str(row.get("name", "")), str(row.get("library", ""))
             identity = self._identity(EntityKind.BINARY_IMPORT, {"library": library, "name": name})
-            thunks = [item for item in row.get("thunks") or () if isinstance(item, str) and _ADDRESS.fullmatch(item)]
+            thunks = [
+                norm for item in (row.get("thunks") or ())
+                if (norm := canonical_va(item)) is not None
+            ]
             self.builder.add_entity(EntityRecord(
                 LogicalIdentity.parse(identity), f"{self.sha}:{library}::{name}", name, f"{library} {name}",
                 {**self._common(), "name": name, "library": library, "kind": row.get("kind"), "thunks": thunks}))
@@ -292,6 +388,28 @@ class _Binary:
             if len(candidates) == 1 and (identity := self.imports.get(next(iter(candidates)))) is not None:
                 self.thunk_imports[thunk] = identity
 
+    def _load_pcode_ops(self, address: str, row: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]] | None, bool]:
+        pcode_meta = row.get("pcode") if isinstance(row.get("pcode"), Mapping) else None
+        if pcode_meta is not None:
+            rel_path = str(pcode_meta.get("path") or "")
+            pcode_file = self.root / rel_path
+            if pcode_file.is_file():
+                raw = pcode_file.read_bytes()
+                if pcode_meta.get("sha256") and hashlib.sha256(raw).hexdigest() != pcode_meta.get("sha256"):
+                    raise ValueError(f"binary {self.entry['binary_id']}: P-code {address} changed after verification")
+                ops = [
+                    item
+                    for line in raw.decode("utf-8", errors="replace").splitlines()
+                    if line.strip()
+                    for item in (json.loads(line),)
+                    if isinstance(item, Mapping)
+                ]
+                return ops, bool(pcode_meta.get("truncated"))
+        inline_ops = row.get("pcode_ops")
+        if isinstance(inline_ops, list):
+            return [item for item in inline_ops if isinstance(item, Mapping)], bool(row.get("pcode_truncated"))
+        return None, False
+
     def _function(self, row: Mapping[str, Any], *, located: bool) -> None:
         address = str(row["address"])
         identity = self._identity(EntityKind.BINARY_FUNCTION, {"address": address})
@@ -299,10 +417,32 @@ class _Binary:
         name = str(row.get("qualified_name") or row.get("name") or address)
         self.names[address] = name
         pseudo_c = row.get("pseudo_c") if isinstance(row.get("pseudo_c"), Mapping) else None
-        payload = {**self._common(address), "name": name, "signature": row.get("signature"),
-                   "name_source": row.get("name_source"), "is_thunk": bool(row.get("is_thunk")),
-                   "thunk_target": row.get("thunk_target"), "is_export": bool(row.get("is_export")),
-                   "decompile_status": row.get("decompile_status")}
+        pcode_meta = row.get("pcode") if isinstance(row.get("pcode"), Mapping) else None
+        pcode_ops, pcode_truncated = self._load_pcode_ops(address, row)
+        if pcode_ops is not None:
+            self.function_pcode_ops[address] = pcode_ops
+        if isinstance(row.get("callees"), list):
+            self.function_callees[address] = list(row["callees"])
+        payload: dict[str, Any] = {
+            **self._common(address), "name": name, "signature": row.get("signature"),
+            "name_source": row.get("name_source"), "is_thunk": bool(row.get("is_thunk")),
+            "thunk_target": row.get("thunk_target"), "is_export": bool(row.get("is_export")),
+            "decompile_status": row.get("decompile_status"),
+        }
+        if isinstance(pcode_meta, Mapping):
+            payload["pcode"] = {
+                key: pcode_meta.get(key) for key in ("sha256", "bytes", "operations", "truncated")
+            }
+            if pcode_truncated and f"publication_gap: pcode_truncated at {address}" not in self.gaps:
+                self.gaps.append(f"pcode_truncated: {address}")
+        cfg_summary = build_function_cfg_summary(
+            row,
+            pcode_ops,
+            pcode_truncated=pcode_truncated,
+            extra_indirect_sites=self._caller_indirect_sites.get(address, ()),
+        )
+        if cfg_summary is not None:
+            payload["cfg_summary"] = cfg_summary
         location, text = None, name
         if pseudo_c is not None:
             payload["pseudo_c"] = {key: pseudo_c.get(key) for key in ("sha256", "bytes", "lines", "truncated")}
@@ -334,39 +474,204 @@ class _Binary:
         if thunk is not None:
             self._relation(RelationKind.REFERENCES, identity, thunk, role="import_thunk")
 
-    def _callee(self, row: Mapping[str, Any]) -> str | None:
-        target = row.get("to")
+    def _resolve_callee(self, row: Mapping[str, Any]) -> tuple[str | None, str, bool]:
+        raw_target = row.get("to") if row.get("to") is not None else (row.get("target_va") or row.get("callee_address"))
+        target = canonical_va(raw_target) if raw_target is not None else None
+        if target is None and isinstance(raw_target, str):
+            target = raw_target
         known_thunk = isinstance(target, str) and target in self.thunk_candidates
         thunk = self.thunk_imports.get(target) if isinstance(target, str) else None
-        if row.get("resolved_external"):
-            name = str(row.get("resolved_name", ""))
-            if "resolved_library" in row:
-                candidates = {(str(row["resolved_library"]), name)}
+        if row.get("resolved_external") or row.get("external"):
+            name = str(row.get("resolved_name") or row.get("import_symbol") or "")
+            if "resolved_library" in row and row.get("resolved_library") is not None:
+                lib = str(row["resolved_library"])
+                bare = name.removeprefix(f"{lib}::") if name else name
+                candidates = {(lib, name), (lib, bare)} & {
+                    cand for alias in (name, bare, f"{lib}::{bare}") for cand in self.import_names.get(alias, set())
+                }
+                if not candidates:
+                    candidates = {(lib, bare or name)}
             else:
                 candidates = self.import_names.get(name, set())
             if known_thunk:
-                if not name and "resolved_library" not in row:
-                    return thunk
-                return thunk if thunk is not None and any(
-                    self.imports.get(key) == thunk for key in candidates
-                ) else None
+                if not name and ("resolved_library" not in row or row.get("resolved_library") is None):
+                    return (thunk, "import_thunk", True) if thunk is not None else (None, "unresolved", False)
+                matched_thunk = (
+                    thunk
+                    if thunk is not None and any(self.imports.get(key) == thunk for key in candidates)
+                    else None
+                )
+                return (matched_thunk, "import_thunk", True) if matched_thunk is not None else (None, "unresolved", False)
             if len(candidates) == 1:
-                return self.imports.get(next(iter(candidates)))
-            return None
+                resolved_imp = self.imports.get(next(iter(candidates)))
+                if resolved_imp is not None:
+                    return resolved_imp, "import_thunk", True
+            return None, "unresolved", False
+
         if known_thunk:
-            return thunk
-        return self.functions.get(target) if isinstance(target, str) else None
+            return (thunk, "import_thunk", True) if thunk is not None else (None, "unresolved", False)
+
+        if isinstance(target, str) and target in self.internal_thunks:
+            cur = target
+            visited = {cur}
+            for _ in range(8):
+                nxt = self.internal_thunks.get(cur)
+                if nxt is None or nxt in visited:
+                    break
+                visited.add(nxt)
+                cur = nxt
+            if cur in self.thunk_candidates:
+                imp = self.thunk_imports.get(cur)
+                return (imp, "import_thunk", True) if imp is not None else (None, "unresolved", False)
+            if cur in self.functions:
+                return self.functions[cur], "import_thunk", True
+
+        if isinstance(target, str):
+            if target in self.functions:
+                return self.functions[target], "address", True
+            resolved_fn, ambiguous = self.va_index.resolve(target)
+            if resolved_fn is not None and not ambiguous:
+                fn_id = self.functions.get(resolved_fn)
+                if fn_id is not None:
+                    return fn_id, "address", True
+        return None, "unresolved", False
+
+    def _callee(self, row: Mapping[str, Any]) -> str | None:
+        callee, _resolution, _exact = self._resolve_callee(row)
+        return callee
+
+    def _merged_address_call_rows(self) -> tuple[list[Mapping[str, Any]], set[str]]:
+        """Combine calls.jsonl with P-code CALL/CALLIND operations and inline callees."""
+        merged: list[dict[str, Any]] = []
+        by_caller_site: dict[tuple[str, str], dict[str, Any]] = {}
+        callers_with_address_data: set[str] = set()
+
+        for raw_row in self.tables["calls"]:
+            raw_from = raw_row.get("from_function")
+            caller = (
+                str(raw_from)
+                if raw_from in self.functions
+                else self._resolve_caller_address(raw_from)
+            )
+            if caller not in self.functions:
+                continue
+            callers_with_address_data.add(caller)
+            row_copy = {**raw_row, "from_function": caller}
+            site = str(row_copy.get("call_site", ""))
+            norm_site = canonical_va(site)
+            if norm_site is not None:
+                row_copy["call_site"] = norm_site
+                by_caller_site.setdefault((caller, norm_site), row_copy)
+            merged.append(row_copy)
+
+        for caller in sorted(self.functions):
+            for op in self.function_pcode_ops.get(caller, ()):
+                mnemonic = str(op.get("mnemonic") or "").upper()
+                if mnemonic not in {"CALL", "CALLIND"}:
+                    continue
+                callers_with_address_data.add(caller)
+                site = canonical_va(op.get("address"))
+                if site is None:
+                    continue
+                target_va = parse_pcode_target_va(op) if mnemonic == "CALL" else None
+                callee_label = op.get("callee") if isinstance(op.get("callee"), str) else None
+                existing = by_caller_site.get((caller, site))
+                if existing is not None:
+                    if (
+                        existing.get("to") is None
+                        and not existing.get("resolved_external")
+                        and target_va is not None
+                    ):
+                        existing["to"] = target_va
+                        existing["computed"] = False
+                        existing.pop("unresolved", None)
+                        if callee_label and not existing.get("to_name"):
+                            existing["to_name"] = callee_label
+                            existing["resolved_name"] = callee_label
+                    continue
+                is_ext = bool(callee_label and callee_label.startswith("<EXTERNAL>::"))
+                synth: dict[str, Any] = {
+                    "from_function": caller,
+                    "call_site": site,
+                    "to": target_va,
+                    "to_name": callee_label,
+                    "resolved_name": callee_label.removeprefix("<EXTERNAL>::") if is_ext and callee_label else callee_label,
+                    "resolved_external": is_ext,
+                    "kind": "call",
+                    "computed": mnemonic == "CALLIND" or (target_va is None and not is_ext),
+                }
+                if is_ext:
+                    synth["resolved_library"] = "<EXTERNAL>"
+                by_caller_site[(caller, site)] = synth
+                merged.append(synth)
+
+            for idx, raw_callee in enumerate(self.function_callees.get(caller, ()), start=1):
+                callers_with_address_data.add(caller)
+                if isinstance(raw_callee, str):
+                    target_va = canonical_va(raw_callee)
+                    if target_va is None:
+                        continue
+                    caller_va = int(caller, 16) if _ADDRESS.fullmatch(caller) else 0
+                    synth_site = f"0x{caller_va + idx:x}"
+                    if (caller, synth_site) not in by_caller_site:
+                        synth_row = {
+                            "from_function": caller,
+                            "call_site": synth_site,
+                            "to": target_va,
+                            "kind": "call",
+                            "computed": False,
+                        }
+                        by_caller_site[(caller, synth_site)] = synth_row
+                        merged.append(synth_row)
+                elif isinstance(raw_callee, Mapping):
+                    site = canonical_va(raw_callee.get("call_site") or raw_callee.get("site_va"))
+                    target_va = canonical_va(raw_callee.get("target_va") or raw_callee.get("to") or raw_callee.get("address"))
+                    if site is None:
+                        caller_va = int(caller, 16) if _ADDRESS.fullmatch(caller) else 0
+                        site = f"0x{caller_va + idx:x}"
+                    if (caller, site) not in by_caller_site:
+                        synth_row = {
+                            **raw_callee,
+                            "from_function": caller,
+                            "call_site": site,
+                            "to": target_va,
+                            "kind": str(raw_callee.get("kind") or "call"),
+                            "computed": bool(raw_callee.get("computed", False)),
+                        }
+                        by_caller_site[(caller, site)] = synth_row
+                        merged.append(synth_row)
+
+        return merged, callers_with_address_data
+
+    def _resolve_lexical_callee(self, short_name: str, qualified_name: str) -> str | None:
+        for candidate_name in (qualified_name, short_name):
+            fn_addrs = self.function_names.get(candidate_name, set())
+            imp_keys = self.import_names.get(candidate_name, set())
+            total = len(fn_addrs) + len(imp_keys)
+            if total == 1:
+                if fn_addrs:
+                    return self.functions.get(next(iter(fn_addrs)))
+                imp_key = next(iter(imp_keys))
+                return self.imports.get(imp_key)
+        return None
 
     def _calls(self) -> None:
-        rows = [row for row in self.tables["calls"] if row.get("from_function") in self.functions]
-        for row in self._bounded("call_sites", rows, "max_call_sites_per_binary"):
+        rows, callers_with_address_data = self._merged_address_call_rows()
+        bounded_rows = self._bounded("call_sites", rows, "max_call_sites_per_binary")
+        for row in bounded_rows:
             caller, site = str(row["from_function"]), str(row.get("call_site", ""))
             if not _ADDRESS.fullmatch(site):
                 self.gaps.append(f"call_site_unaddressed: {caller}")
                 continue
-            callee = self._callee(row)
-            name = _short(row.get("resolved_name") or row.get("to_name"))
-            native = {"call_site": site, "caller": caller, "to": row.get("to")}
+            callee, resolution, exact = self._resolve_callee(row)
+            raw_target = row.get("to") if row.get("to") is not None else row.get("target_va")
+            resolved_fn_name = None
+            if callee is not None and resolution == "address" and isinstance(raw_target, str):
+                fn_entry, _ = self.va_index.resolve(raw_target)
+                if fn_entry is not None:
+                    resolved_fn_name = self.names.get(fn_entry)
+            name = _short(row.get("resolved_name") or row.get("to_name") or resolved_fn_name)
+            native: dict[str, Any] = {"call_site": site, "caller": caller, "to": row.get("to")}
             if row.get("resolved_external"):
                 native.update(resolved_library=row.get("resolved_library"), resolved_name=row.get("resolved_name"))
             identity = self._identity(EntityKind.BINARY_CALL_SITE, native)
@@ -380,21 +685,108 @@ class _Binary:
                     location = SourceLocation(self.snapshot, base.path, base.file_sha256, start, end, number, number,
                                               1, columns, base.producer_location, MAPPING, 0.9)
                     self.counts["located_call_sites"] += 1
-            payload = {**self._common(caller), "call_site": site, "callee_name": name, "callee_address": row.get("to"),
-                       "resolved_library": row.get("resolved_library"), "resolved_name": row.get("resolved_name"),
-                       "external": bool(row.get("resolved_external")), "computed": bool(row.get("computed")),
-                       "call_kind": row.get("kind"), "line_match": "ambiguous" if ambiguous else
-                       "unique" if location is not None else "unlocated"}
+            payload = {
+                **self._common(caller), "call_site": site, "callee_name": name,
+                "callee_address": row.get("to"),
+                "resolved_library": row.get("resolved_library"), "resolved_name": row.get("resolved_name"),
+                "external": bool(row.get("resolved_external")), "computed": bool(row.get("computed")),
+                "call_kind": row.get("kind"),
+                "resolution": resolution,
+                "exact": bool(callee is not None and exact),
+                "line_match": "ambiguous" if ambiguous else "unique" if location is not None else "unlocated",
+            }
             self.builder.add_entity(EntityRecord(LogicalIdentity.parse(identity), f"{self.sha}@{site}",
                                                  f"{_short(self.names[caller])} -> {name}",
                                                  f"call {name}", payload, location))
             self.counts["call_sites"] += 1
             self._relation(RelationKind.CONTAINS, self.functions[caller], identity)
             if callee is not None:
-                self._relation(RelationKind.CALLS, identity, callee)
-                self._relation(RelationKind.CALLS, self.functions[caller], callee, call_site=site)
+                self._relation(RelationKind.CALLS, identity, callee, resolution=resolution)
+                self._relation(RelationKind.CALLS, self.functions[caller], callee,
+                               call_site=site, resolution=resolution)
             elif row.get("to") is None or row.get("computed") or row.get("resolved_external"):
                 self.gaps.append(f"unresolved_call: {site}")
+
+        # Stripped / P-code-absent lexical fallback: run ONLY for functions with zero
+        # address/P-code call entries so address-resolved evidence is never contaminated.
+        remaining_budget = self.limits["max_call_sites_per_binary"] - self.counts["call_sites"]
+        if remaining_budget <= 0:
+            return
+        lexical_candidates: list[tuple[str, Any, str]] = []
+        for caller in sorted(self.functions):
+            if caller in callers_with_address_data:
+                continue
+            text = self.texts.get(caller)
+            if not text:
+                continue
+            for lex_site in extract_lexical_calls(text):
+                callee_id = self._resolve_lexical_callee(lex_site.callee, lex_site.qualified_callee)
+                if callee_id is not None:
+                    lexical_candidates.append((caller, lex_site, callee_id))
+
+        if len(lexical_candidates) > remaining_budget:
+            total_sites = self.counts["call_sites"] + len(lexical_candidates)
+            self.gaps.append(
+                f"call_sites_truncated: indexed {self.limits['max_call_sites_per_binary']} of {total_sites}"
+            )
+            lexical_candidates = lexical_candidates[:remaining_budget]
+
+        for caller, lex_site, callee_id in lexical_candidates:
+            synth_ref = f"{caller}:lexical:{lex_site.ordinal}"
+            native = {
+                "caller": caller,
+                "lexical_ordinal": lex_site.ordinal,
+                "callee": lex_site.qualified_callee,
+            }
+            identity = self._identity(EntityKind.BINARY_CALL_SITE, native)
+            location = None
+            if not lex_site.ambiguous_line and caller in self.locations:
+                base = self.locations[caller]
+                location = SourceLocation(
+                    self.snapshot, base.path, base.file_sha256,
+                    lex_site.start_byte, lex_site.end_byte,
+                    lex_site.line, lex_site.line, 1, lex_site.end_column,
+                    base.producer_location, MAPPING, 0.6,
+                )
+                self.counts["located_call_sites"] += 1
+            payload = {
+                **self._common(caller),
+                "call_site": synth_ref,
+                "callee_name": lex_site.callee,
+                "callee_address": None,
+                "resolved_library": None,
+                "resolved_name": lex_site.qualified_callee,
+                "external": callee_id.startswith(f"asr:{EntityKind.BINARY_IMPORT.value}:"),
+                "computed": False,
+                "call_kind": "lexical_call",
+                "resolution": "lexical_fallback",
+                "exact": False,
+                "line_match": (
+                    "ambiguous" if lex_site.ambiguous_line else "unique" if location is not None else "unlocated"
+                ),
+            }
+            self.builder.add_entity(
+                EntityRecord(
+                    LogicalIdentity.parse(identity),
+                    f"{self.sha}@{synth_ref}",
+                    f"{_short(self.names[caller])} -> {lex_site.callee}",
+                    f"call {lex_site.callee}",
+                    payload,
+                    location,
+                )
+            )
+            self.counts["call_sites"] += 1
+            self._relation(RelationKind.CONTAINS, self.functions[caller], identity)
+            self._relation(
+                RelationKind.CALLS, identity, callee_id,
+                exact=False, confidence=0.6, ambiguity=LEXICAL_CALL_AMBIGUITY,
+                resolution="lexical_fallback",
+            )
+            self._relation(
+                RelationKind.CALLS, self.functions[caller], callee_id,
+                exact=False, confidence=0.6, ambiguity=LEXICAL_CALL_AMBIGUITY,
+                call_site=synth_ref, resolution="lexical_fallback",
+            )
 
     def _strings(self) -> None:
         for row in self._bounded("strings", self.tables["strings"], "max_strings_per_binary"):

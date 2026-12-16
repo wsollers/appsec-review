@@ -305,9 +305,15 @@ def decompile_binary(*, repository_root: Path, data_dir: Path, settings: BinaryD
         for name in ("stdout.bin", "stderr.bin"):
             shutil.copyfile(scratch / "raw" / name, execution_root / name)
         final.parent.mkdir(parents=True, exist_ok=True)
+        old_backup = None
         if final.exists():
-            shutil.rmtree(final)
-        _replace_directory(publication, final)
+            old_backup = final.parent / f".tmp-old-{uuid.uuid4().hex}"
+            _replace_directory(final, old_backup)
+        try:
+            _replace_directory(publication, final)
+        finally:
+            if old_backup is not None:
+                shutil.rmtree(old_backup, ignore_errors=True)
     except DecompilationError as exc:
         # Keep the receipt and logs of a failed attempt; they are the evidence for the gap.
         failed = store / ".failed" / f"{identity[:16]}-{staging.name}"
@@ -323,3 +329,29 @@ def decompile_binary(*, repository_root: Path, data_dir: Path, settings: BinaryD
     shutil.rmtree(staging, ignore_errors=True)
     _point_current(final, manifest)
     return _summary(manifest, final, reused=False)
+
+
+def prestage_binaries_for_target(
+    config: Any,
+    target_root: Path,
+    *,
+    force: bool = False,
+    runner: Any = None,
+    auto_discover: bool = False,
+    authorization: str | None = None,
+    max_discovered_binaries: int = 16,
+    max_scan_files: int = 10_000,
+) -> dict[str, Any]:
+    """Delegate to ``prestage.prestage_binaries_for_target``."""
+    from .prestage import prestage_binaries_for_target as _prestage
+
+    return _prestage(
+        config,
+        target_root,
+        force=force,
+        runner=runner,
+        auto_discover=auto_discover,
+        authorization=authorization,
+        max_discovered_binaries=max_discovered_binaries,
+        max_scan_files=max_scan_files,
+    )
