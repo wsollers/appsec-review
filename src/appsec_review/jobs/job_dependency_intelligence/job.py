@@ -111,7 +111,12 @@ from .native_advisories import (
     verified_snapshot,
 )
 from .native_inference_integration import inference_bounds, run_native_inference
-from .reachability import DependencyIntelligenceSettings, OsvSnapshotSource, evaluate_sca_reachability
+from .reachability import (
+    DependencyIntelligenceSettings,
+    OsvSnapshotSource,
+    _normalize_declared_ecosystem,
+    evaluate_sca_reachability,
+)
 from .resolution import deduplicate_repositories, normalize_dependencies
 from .scorecard import ScorecardClient, ScorecardError, Transport, https_get
 
@@ -347,6 +352,8 @@ def _evidence_packages(run_root: Path) -> tuple[list[dict[str, Any]], str]:
                 payload = json.loads(payload_json)
                 if not manifest_filtered and payload.get("tool_id") not in {None, "tool-syft", "syft"}:
                     continue
+                if payload.get("advisory") and payload.get("category") != "software_inventory":
+                    continue
                 package = payload.get("package")
                 if package:
                     records.append({
@@ -384,31 +391,63 @@ def _evidence_advisories(run_root: Path) -> list[dict[str, Any]]:
                 (EntityKind.TOOL_OBSERVATION.value,),
             ):
                 payload = json.loads(payload_json)
-                if payload.get("package") and payload.get("advisory"):
-                    advisories.append({
-                        "package": str(payload["package"]),
-                        "version": payload.get("version"),
-                        "purl": payload.get("purl"),
-                        "advisory": str(payload["advisory"]),
-                        "severity": payload.get("severity"),
-                        "scanner": payload.get("tool_id") or "scanner",
-                    })
                 obs = payload.get("observation")
                 matches = obs.get("matches") if isinstance(obs, Mapping) else None
+                emitted_from_matches = False
                 if isinstance(matches, list):
                     for match in matches:
                         if not isinstance(match, Mapping):
                             continue
                         vuln, art = match.get("vulnerability"), match.get("artifact")
                         if isinstance(vuln, Mapping) and isinstance(art, Mapping) and art.get("name") and vuln.get("id"):
-                            advisories.append({
+                            art_purl = art.get("purl")
+                            raw_eco = art.get("ecosystem")
+                            if raw_eco is None and not art_purl:
+                                cand_eco = _normalize_declared_ecosystem(art.get("type") or art.get("language"))
+                                raw_eco = cand_eco
+                            fix_obj = vuln.get("fix") if isinstance(vuln.get("fix"), Mapping) else None
+                            entry: dict[str, Any] = {
                                 "package": str(art["name"]),
                                 "version": art.get("version"),
-                                "purl": art.get("purl"),
+                                "purl": art_purl,
                                 "advisory": str(vuln["id"]),
                                 "severity": vuln.get("severity"),
                                 "scanner": payload.get("scanner_identity") or payload.get("tool_id") or "scanner",
-                            })
+                            }
+                            if raw_eco is not None:
+                                entry["ecosystem"] = raw_eco
+                            if fix_obj is not None and isinstance(fix_obj.get("versions"), list):
+                                entry["fixed_versions"] = [str(v) for v in fix_obj["versions"] if isinstance(v, str) and v.strip()]
+                            elif isinstance(vuln.get("fixed_version"), str) and vuln["fixed_version"].strip():
+                                entry["fixed_version"] = vuln["fixed_version"].strip()
+                            if isinstance(vuln.get("ranges"), list):
+                                entry["ranges"] = vuln["ranges"]
+                            advisories.append(entry)
+                            emitted_from_matches = True
+                if not emitted_from_matches and payload.get("package") and payload.get("advisory"):
+                    top_purl = payload.get("purl")
+                    top_eco = payload.get("ecosystem")
+                    if top_eco is None and not top_purl:
+                        top_eco = _normalize_declared_ecosystem(payload.get("language"))
+                    top_entry: dict[str, Any] = {
+                        "package": str(payload["package"]),
+                        "version": payload.get("version"),
+                        "purl": top_purl,
+                        "advisory": str(payload["advisory"]),
+                        "severity": payload.get("severity"),
+                        "scanner": payload.get("tool_id") or "scanner",
+                    }
+                    if top_eco is not None:
+                        top_entry["ecosystem"] = top_eco
+                    if isinstance(payload.get("fixed_version"), str) and payload["fixed_version"].strip():
+                        top_entry["fixed_version"] = payload["fixed_version"].strip()
+                    if isinstance(payload.get("fixed_versions"), list):
+                        top_entry["fixed_versions"] = [
+                            str(v) for v in payload["fixed_versions"] if isinstance(v, str) and v.strip()
+                        ]
+                    if isinstance(payload.get("ranges"), list):
+                        top_entry["ranges"] = payload["ranges"]
+                    advisories.append(top_entry)
     return advisories
 
 

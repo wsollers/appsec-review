@@ -11,6 +11,13 @@ import re
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
+from appsec_review.observability.funnel import (
+    COST_BASIS as FUNNEL_COST_BASIS,
+    FUNNEL_STAGE_ORDER,
+    RATE_CARD_VERSION as FUNNEL_RATE_CARD_VERSION,
+    SCHEMA as FUNNEL_SCHEMA,
+    compute_run_funnel,
+)
 from appsec_review.observability.model_metrics import aggregate_model_calls, label, USAGE_FIELDS
 from appsec_review.observability.monitor_inputs import frozen_inputs, read_json
 from appsec_review.observability.monitor_scope import event_dispatch, observation_epoch, owns_event
@@ -558,6 +565,63 @@ def snapshot_delta(current: Mapping[str, Any], previous: Mapping[str, Any] | Non
             "completed_jobs": completed, "usage": usage, "usage_null_reason": "incomplete_or_unreported_usage"}
 
 
+def _safe_effectiveness_funnel(
+    run_root: Path,
+    *,
+    dependencies: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, Any]:
+    try:
+        return compute_run_funnel(run_root, dependencies=dependencies)
+    except Exception:
+        return {
+            "schema": FUNNEL_SCHEMA,
+            "run_id": label(run_root.name) if run_root.name else None,
+            "timing": {
+                "total_wall_clock_seconds": None,
+                "critical_path_seconds": None,
+                "critical_path_jobs": [],
+                "jobs": [],
+            },
+            "costs": {
+                "cost_basis": FUNNEL_COST_BASIS,
+                "rate_card_version": FUNNEL_RATE_CARD_VERSION,
+                "dispatched_calls": 0,
+                "reused_calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_tokens": 0,
+                "estimated_usd_cost": 0.0,
+                "confirmed_findings": None,
+                "cost_per_confirmed_finding": None,
+                "unpriced_models": [],
+                "pricing_complete": False,
+                "missing_usage_calls": 0,
+                "by_model": [],
+                "by_job": [],
+            },
+            "scanner_matrix": [],
+            "stages": dict.fromkeys(FUNNEL_STAGE_ORDER, None),
+            "stage_rows": [],
+            "sub_metrics": {
+                "poc_sandbox_reproduced": None,
+                "remediation_patch_stops_repro": None,
+            },
+            "conversions": [],
+            "truncation_and_exclusions": {
+                "profile": None,
+                "club_enabled": None,
+                "judge_mode": None,
+                "skipped_medium_leads": None,
+                "skipped_low_leads": None,
+                "skipped_severity_policy_total": None,
+                "excluded_observations_total": None,
+                "truncated_packages_count": None,
+                "capped_remediation_candidates": None,
+                "has_truncations_or_skips": False,
+            },
+        }
+
+
 def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = False,
              pages: int = 16, max_rows: int = 8, now: datetime | None = None) -> dict[str, Any]:
     if not 1 <= pages <= 100 or not 1 <= max_rows <= 30:
@@ -604,6 +668,9 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
         if (run_root / "jobs").is_dir() and not (run_root / "jobs").is_symlink()
         else None
     )
+    raw_graph = identities.get("graph")
+    funnel_deps = raw_graph["jobs"] if isinstance(raw_graph, Mapping) and isinstance(raw_graph.get("jobs"), Mapping) else None
+    effectiveness_funnel = _safe_effectiveness_funnel(run_root, dependencies=funnel_deps)
     # Sample wall clock after all run-file reads so concurrent writers during poll() remain <= now.
     if now is None:
         now = datetime.now(timezone.utc)
@@ -628,6 +695,7 @@ def poll_run(run_root: Path, *, dagster_run_id: str | None = None, save: bool = 
         "schema": SCHEMA, "run_id": run_root.name, "dagster_run_id": dagster_run_id,
         "observed_at": now.isoformat(), **identities, "state": state,
         "models": aggregate_model_calls(events, complete=complete, max_rows=max_rows),
+        "effectiveness_funnel": effectiveness_funnel,
         "coverage": {
             "status": follower.read_status, "complete": complete, "reset_reason": reset_reason,
             "sequence": follower.cursor.sequence, "offset": follower.cursor.offset,
@@ -722,6 +790,38 @@ def render_report(report: Mapping[str, Any]) -> str:
     for metric, rows in report["models"]["hotspots"].items():
         lines.append(f"Top {metric}: " + (", ".join(
             f"{row['job']}/{row['role']}={row['known_value']}" for row in rows) or "unknown"))
+    funnel = report.get("effectiveness_funnel")
+    if isinstance(funnel, Mapping):
+        f_stages = funnel.get("stages") if isinstance(funnel.get("stages"), Mapping) else {}
+        f_costs = funnel.get("costs") if isinstance(funnel.get("costs"), Mapping) else {}
+        f_timing = funnel.get("timing") if isinstance(funnel.get("timing"), Mapping) else {}
+        f_trunc = funnel.get("truncation_and_exclusions") if isinstance(funnel.get("truncation_and_exclusions"), Mapping) else {}
+        stage_summary = " -> ".join(
+            f"{name}={shown(f_stages.get(name))}"
+            for name in (
+                "raw_sast_observations",
+                "in_scope_leads",
+                "triaged_admitted",
+                "review_packages",
+                "analyzed_claims",
+                "verified_claims",
+                "confirmed_findings",
+                "poc_compiled",
+                "remediation_generated",
+                "remediation_validated",
+            )
+        )
+        est_usd = f_costs.get("estimated_usd_cost")
+        est_usd_txt = f"${float(est_usd):.4f}" if isinstance(est_usd, (int, float)) and not isinstance(est_usd, bool) else "unknown"
+        cpf = f_costs.get("cost_per_confirmed_finding")
+        cpf_txt = f"${float(cpf):.4f}" if isinstance(cpf, (int, float)) and not isinstance(cpf, bool) else "unknown"
+        crit_s = f_timing.get("critical_path_seconds")
+        crit_txt = f"{float(crit_s):.1f}s" if isinstance(crit_s, (int, float)) and not isinstance(crit_s, bool) else "unknown"
+        lines.append(
+            f"Funnel: {stage_summary} | rate-card est {est_usd_txt} ({f_costs.get('cost_basis', FUNNEL_COST_BASIS)}, "
+            f"per-confirmed {cpf_txt}) | critical path {crit_txt}"
+            + (" | truncations/skips active" if f_trunc.get("has_truncations_or_skips") else "")
+        )
     lines.append("Delta: " + json.dumps(report["delta"], sort_keys=True))
     gaps = sorted(set(list(report["gaps"]) + list(state["gaps"]) + list(report["models"]["gaps"])
                       + state["attempts"]["reuse_gaps"] + state["epoch_attempts"]["reuse_gaps"]))

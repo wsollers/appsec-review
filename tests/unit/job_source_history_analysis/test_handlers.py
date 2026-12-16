@@ -316,6 +316,38 @@ def test_optional_head_transport_failure_preserves_local_history_publication(tmp
     assert "private transport detail" not in json.dumps(doc)
 
 
+@pytest.mark.parametrize("kind", ["incomplete-read", "http-error-no-fp", "timeout"])
+def test_github_enrichment_handler_contains_http_and_transport_exceptions(tmp_path, monkeypatch, kind):
+    from appsec_review.jobs.job_source_history_analysis import github as gh_mod
+
+    unit = baseline(context(tmp_path, "acquire.github_enrichment"))
+    unit.outputs["resolve_sources.resolve_history_source"]["github"] = {"decision": "PENDING"}
+    monkeypatch.setenv("GITHUB_TOKEN", "offline-fixture")
+
+    def broken_transport(url, headers, timeout):
+        if kind == "incomplete-read":
+            raise job.http.client.IncompleteRead(b"cut")
+        if kind == "timeout":
+            raise TimeoutError("socket timed out")
+        return gh_mod.default_transport(url, headers, timeout)
+
+    if kind == "http-error-no-fp":
+        monkeypatch.setattr(
+            gh_mod.urllib.request,
+            "build_opener",
+            lambda *_a: SimpleNamespace(
+                open=lambda *_oa, **_okw: (_ for _ in ()).throw(
+                    job.urllib.error.HTTPError("https://api.github.com/x", 502, "Bad Gateway", {}, None)
+                )
+            ),
+        )
+    enriched = handler(unit, github_transport=broken_transport)(unit)
+    assert enriched["terminal_status"] == "PARTIAL"
+    assert enriched["gaps"]
+    assert enriched["dispositions"] == [{"disposition": "GAP", "reason": "github_enrichment_retriable"}]
+
+
+
 @pytest.mark.parametrize("kind", ["success", "missing-token", "policy", "no-history"])
 def test_github_handler_wires_bounded_client_and_preserves_gap_scope(tmp_path, monkeypatch, kind):
     unit = baseline(context(tmp_path, "acquire.github_enrichment"))

@@ -56,9 +56,9 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, canonical_json
 
-from . import buildcheck, inputs as review_inputs
+from . import buildcheck, inputs as review_inputs, sandbox
 from .brief import Brief, BriefTooLarge, build_brief, build_non_native_brief
-from .buildctx import AcceptedBuilds, BuildUnit, Headers, MissingBuild, declarations
+from .buildctx import AcceptedBuilds, BuildUnit, Headers, MissingBuild, WorkspaceSourceFile, declarations
 from .candidates import PocCandidate, parse_candidates
 from .package import describe, source_file_name, write_candidate
 from .policy import check_ast
@@ -170,9 +170,18 @@ class Services:
         if key not in cache:
             profile = BuildProfile("native", build.image_tag, build.image_id, build.image_user,
                                    derived_from_image_id=build.image_derived_from)
-            executor = (self.executor_factory(unit, profile) if self.executor_factory else
-                        BuildContainerExecutor(profile, timeout_seconds=settings.build.command_timeout_seconds,
-                                               output_bytes=settings.build.output_bytes, network="none"))
+            executor = (
+                self.executor_factory(unit, profile)
+                if self.executor_factory
+                else BuildContainerExecutor(
+                    profile,
+                    timeout_seconds=settings.build.command_timeout_seconds,
+                    output_bytes=settings.build.output_bytes,
+                    network="none",
+                    execution_evidence_root=unit.unit_root / "execution-evidence",
+                    expected_exit_codes=frozenset({0, 1}),
+                )
+            )
             executor.resolve()
             cache[key] = executor
         return cache[key]
@@ -376,11 +385,19 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         def one(claim: str) -> tuple[str, dict[str, Any]]:
             entry = validated[claim]
             if entry.get("terminal") is not None:
-                return claim, {"terminal": entry["terminal"], "record": None}
-            if not settings.build.compile_check:
+                if (
+                    settings.execute_in_sandbox
+                    and entry.get("non_native") is True
+                    and entry.get("policy_verdict") == "passed"
+                ):
+                    return claim, _compile_non_native_sandbox_candidate(
+                        unit, settings, services, builds, claim, planned[claim], entry
+                    )
+                return claim, {"terminal": entry["terminal"], "record": None, "sandbox": None}
+            if not settings.build.compile_check and not settings.execute_in_sandbox:
                 # Validation without compilation (build.compile_check = false): the validated text is published as
                 # generated, with the reason recorded; nothing touches the build image here.
-                return claim, {"terminal": _terminal(ARTIFACT_GENERATED, COMPILE_CHECK_DISABLED), "record": None}
+                return claim, {"terminal": _terminal(ARTIFACT_GENERATED, COMPILE_CHECK_DISABLED), "record": None, "sandbox": None}
             return claim, _compile_candidate(unit, settings, services, builds, executors, claim, planned[claim], entry)
 
         results = dict(_pool(settings, list(validated), one))
@@ -678,13 +695,114 @@ def _expectation(plan_entry: Mapping[str, Any], answer: WriterAnswer) -> Any:
                  tuple(expected["sink_names"]), ()).expectation(answer.functions)
 
 
+def _compile_non_native_sandbox_candidate(
+    unit: UnitContext,
+    settings: PocGenerationSettings,
+    services: Services,
+    builds: AcceptedBuilds,
+    claim: str,
+    plan_entry: Mapping[str, Any],
+    validated: Mapping[str, Any],
+) -> dict[str, Any]:
+    run_root = unit.job.run_root
+    ws_file: WorkspaceSourceFile | None = (
+        builds.locate_workspace_file(plan_entry["sink"]["path"])
+        if hasattr(builds, "locate_workspace_file")
+        else None
+    )
+    if ws_file is None:
+        return {"terminal": validated["terminal"], "record": None, "sandbox": None}
+    source = read_bound_json(run_root, validated["source"])
+    answer = WriterAnswer.from_result({**validated["answer"], "claim": claim})
+    sandbox_executor = None
+    try:
+        receipts = builds.accepted.get("receipts", ())
+    except MissingBuild:
+        receipts = ()
+    matched_receipt = next(
+        (r for r in receipts if isinstance(r, Mapping) and str(r.get("build_unit_id")) == ws_file.build_unit_id),
+        None,
+    )
+    image = matched_receipt.get("image") if isinstance(matched_receipt, Mapping) else None
+    if isinstance(image, Mapping) and image.get("image_tag") and image.get("image_id") and image.get("user"):
+        from appsec_review.container_runtime.project_images import derived_base_image_id
+
+        profile = BuildProfile(
+            str(matched_receipt.get("family") or "python"),
+            str(image["image_tag"]),
+            str(image["image_id"]),
+            str(image["user"]),
+            derived_from_image_id=derived_base_image_id(image),
+        )
+        sandbox_executor = (
+            services.executor_factory(unit, profile)
+            if services.executor_factory
+            else BuildContainerExecutor(
+                profile,
+                timeout_seconds=settings.sandbox_timeout_seconds,
+                output_bytes=settings.build.output_bytes,
+                network="none",
+                execution_evidence_root=unit.unit_root / "sandbox-evidence" / claim,
+            )
+        )
+    if sandbox_executor is None:
+        sandbox_doc = {
+            "schema": sandbox.SANDBOX_EXECUTION_SCHEMA,
+            "claim_id": claim,
+            "status": "unavailable",
+            "reason": "accepted non-native build has no pinned container image for sandbox execution",
+            "crash_reproduced": False,
+            "negative_control_passed": False,
+            "sanitizer_flags": [],
+            "isolation": {
+                "network": "none",
+                "cap_drop": ["ALL"],
+                "no_new_privileges": True,
+                "read_only_rootfs": True,
+                "read_only_workspace": True,
+                "scratch_tmpfs": "/tmp:rw,noexec,nosuid,size=256m",
+                "timeout_seconds": settings.sandbox_timeout_seconds,
+                "output_bytes": settings.build.output_bytes,
+                "host_execution": False,
+            },
+            "link_step": None,
+            "trigger": None,
+            "negative_control": None,
+        }
+    else:
+        sandbox_doc = sandbox.run_non_native_poc_sandbox(
+            sandbox_executor,
+            ws_file,
+            scratch_parent=unit.unit_root / "sandbox-scratch",
+            scratch_directory=settings.build.scratch_directory,
+            answer=answer,
+            poc_source_text=source["text"],
+            claim_id=claim,
+            evidence_root=unit.unit_root / "sandbox-evidence" / claim,
+            timeout_seconds=settings.sandbox_timeout_seconds,
+            output_bytes=settings.build.output_bytes,
+            byte_limit=settings.build.workspace_bytes_limit,
+            run_root=run_root,
+            execute_in_sandbox=settings.execute_in_sandbox,
+        )
+    sandbox_ref = _write_json(unit, f"sandbox/{claim}.json", sandbox_doc)
+    unit.job.events.write(
+        "POC_SANDBOX_EXECUTED",
+        claim_id=claim,
+        status=sandbox_doc["status"],
+        crash_reproduced=sandbox_doc["crash_reproduced"],
+        negative_control_passed=sandbox_doc["negative_control_passed"],
+    )
+    return {"terminal": validated["terminal"], "record": None, "sandbox": sandbox_ref}
+
+
 def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, services: Services,
                        builds: AcceptedBuilds, executors: dict[str, Any], claim: str,
                        plan_entry: Mapping[str, Any], validated: Mapping[str, Any]) -> dict[str, Any]:
     run_root = unit.job.run_root
     located = builds.locate(plan_entry["sink"]["path"])
     if located.unit is None:
-        return {"terminal": _terminal(NOT_APPLICABLE, located.reason), "record": None}
+        return {"terminal": _terminal(NOT_APPLICABLE, located.reason), "record": None, "sandbox": None}
     build = located.unit
     source = read_bound_json(run_root, validated["source"])
     scratch = None
@@ -702,13 +820,54 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
                   "build_unit": build.identity(), "steps": [], "objects": {}, "symbol_check": None,
                   "settings_sha256": settings.settings_sha256(), "gaps": [str(exc)[:200]]}
         return {"terminal": _terminal(ARTIFACT_GENERATED, record["reason"]),
-                "record": _write_json(unit, f"compile/{claim}.json", record)}
+                "record": _write_json(unit, f"compile/{claim}.json", record),
+                "sandbox": None}
     finally:
         if scratch is not None:
             shutil.rmtree(scratch.root, ignore_errors=True)
     unit.job.events.write("POC_COMPILE_CHECKED", claim_id=claim, status=outcome.status)
+    sandbox_ref = None
+    if settings.execute_in_sandbox and outcome.status == COMPILE_VERIFIED:
+        sandbox_ws = unit.unit_root / "sandbox-scratch" / claim
+        try:
+            builds.materialize(
+                build,
+                sandbox_ws,
+                byte_limit=settings.build.workspace_bytes_limit,
+                file_limit=settings.build.workspace_file_limit,
+            )
+            executor = services.executor(unit, settings, build, executors)
+            answer = WriterAnswer.from_result({**validated["answer"], "claim": claim})
+            sandbox_doc = sandbox.run_native_poc_sandbox(
+                executor,
+                build,
+                workspace_root=sandbox_ws,
+                scratch_directory=settings.build.scratch_directory,
+                answer=answer,
+                poc_source_text=source["text"],
+                claim_id=claim,
+                evidence_root=unit.unit_root / "sandbox-evidence" / claim,
+                timeout_seconds=settings.sandbox_timeout_seconds,
+                output_bytes=settings.build.output_bytes,
+                sanitizer_flags=settings.build.sanitizer_flags,
+                debug_flags=settings.build.debug_flags,
+                synthesized_header=plan_entry.get("synthesized_header"),
+                run_root=run_root,
+                execute_in_sandbox=settings.execute_in_sandbox,
+            )
+        finally:
+            shutil.rmtree(sandbox_ws, ignore_errors=True)
+        sandbox_ref = _write_json(unit, f"sandbox/{claim}.json", sandbox_doc)
+        unit.job.events.write(
+            "POC_SANDBOX_EXECUTED",
+            claim_id=claim,
+            status=sandbox_doc["status"],
+            crash_reproduced=sandbox_doc["crash_reproduced"],
+            negative_control_passed=sandbox_doc["negative_control_passed"],
+        )
     return {"terminal": _terminal(outcome.status, outcome.reason),
-            "record": _write_json(unit, f"compile/{claim}.json", outcome.record)}
+            "record": _write_json(unit, f"compile/{claim}.json", outcome.record),
+            "sandbox": sandbox_ref}
 
 
 def _package_candidate(run_root: Path, output_root: Path, settings: PocGenerationSettings, document: Mapping[str, Any],
@@ -752,6 +911,9 @@ def _package_candidate(run_root: Path, output_root: Path, settings: PocGeneratio
                       "unchecked_triggers": list(validated.get("unchecked_triggers", ()))}
     if validated.get("static_check") is not None:
         compile_record["static_check"] = validated["static_check"]
+    if plan_entry.get("synthesized_header"):
+        compile_record["synthesized_header"] = plan_entry["synthesized_header"]
+    sandbox_doc = read_bound_json(run_root, compiled["sandbox"]) if compiled.get("sandbox") else None
     facts = _facts(plan_entry)
     provenance = {
         "claim_id": candidate.claim_id, "package_id": candidate.package_id, "run_id": document["run_id"],
@@ -769,7 +931,7 @@ def _package_candidate(run_root: Path, output_root: Path, settings: PocGeneratio
         run_root, output_root=output_root, candidate=candidate, finding=item["finding"], answer=answer, status=status, reason=reason,
         source_text=source["text"], language=source["language"], compile_record=compile_record,
         violations=validated.get("violations", []), policy_verdict=validated.get("policy_verdict", "not_evaluated"),
-        provenance=provenance, facts=facts)
+        provenance=provenance, facts=facts, sandbox_execution=sandbox_doc)
     row.update(files=files, description=describe(status, answer, reason),
                functions={"test_function": answer.test_name, "negative_control": answer.control_name,
                           "expected_observation": answer.expected_observation[:240]})

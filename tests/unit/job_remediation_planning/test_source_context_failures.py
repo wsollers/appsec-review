@@ -182,7 +182,7 @@ def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tm
         if outcome == "timeout":
             raise TimeoutError("sensitive provider diagnostics must not be published")
         if outcome == "invalid-patch":
-            patch = support.patch(SOURCE, env.src_sha, start=0)
+            patch = support.patch("native/src/other.c", env.src_sha, start=0)
             return ModelResult({"action": "final", "result": support.answer(["evrel-1"], patch)})
         return writer(request, timeout_seconds=timeout_seconds)
 
@@ -198,6 +198,8 @@ def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tm
         assert plan["gaps"] == [SOURCE_GAP] and plan["assurance"]["runtime_verified"] is False
         assert read_bound_json(env.root, plan["patch"])["files"][0]["before_sha256"] == env.src_sha
     else:
+        if outcome == "timeout":
+            expected_gaps.append("remediation_planning:claim-1:incomplete_coverage:operational_deadline")
         expected_gaps.append("remediation_planning:claim-1:insufficient_evidence")
         assert row["status"] == "insufficient_evidence" and row["plan"] is None
         prefix = {"invalid-output": "invalid_output:", "timeout": "model_failure:TimeoutError",
@@ -206,7 +208,7 @@ def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tm
         assert "sensitive provider diagnostics" not in row["reason"]
         assert not list(context.attempt_root.rglob("patch.json"))
     assert row["gap_ids"] == expected_gaps and summary["gaps"] == sorted(expected_gaps)
-    assert len(requests) == 1
+    assert len(requests) == (2 if outcome == "timeout" else 1)
     task = requests[0].task_input["task"]
     assert task["source_gaps"] == [SOURCE_GAP] and task["accepted_evidence"] == relations
     assert task["source_files"][0]["sha256"] == env.src_sha
@@ -220,3 +222,73 @@ def test_source_gaps_survive_writer_and_patch_failures_into_published_summary(tm
     if outcome in {"invalid-output", "timeout"}:
         assert receipt["reason"] == row["reason"]
     assert env.src_file.read_bytes() == before
+
+
+def test_parallel_candidates_preserve_optional_build_absence_and_source_gaps(
+        tmp_path, monkeypatch):
+    """RMP-02 & RMP-03 under parallel candidate planning (max_workers=4)."""
+    # 1. Parallel RMP-02: optional native build absent across 3 concurrent candidates
+    env_nobuild = _seed_planning(tmp_path / "parallel-nobuild", monkeypatch, candidate_count=3)
+    writer_nb = support.Writer()
+    job_nb = build_job(infer=writer_nb, core_factory=lambda *_: env_nobuild.core,
+                       repository_root=support.ROOT, max_workers=4)
+    res_nb = job_nb.execute(_context(env_nobuild, job_nb))
+    assert not res_nb["failed_units"], res_nb
+    pub_nb = res_nb["outputs"]["acceptance.publish_handoff"]
+    assert pub_nb["terminal_status"] == "COMPLETED_WITH_GAPS"
+    summary_nb = read_bound_json(env_nobuild.root, pub_nb["artifact"])
+    assert len(summary_nb["items"]) == 3
+    for idx, row in enumerate(summary_nb["items"], start=1):
+        assert row["status"] == "manual_design_required"
+        assert row["gap_ids"] == [MISSING_BUILD, f"remediation_planning:claim-{idx}:manual_design_required"]
+
+    # 2. Parallel RMP-03: 4 concurrent candidates (proposal, invalid-output, timeout, invalid-patch)
+    # all retain their individual source_location_unavailable gap in canonical 0..3 order.
+    env_par = _seed_planning(tmp_path / "parallel-gaps", monkeypatch, candidate_count=4)
+    _publish_build(env_par)
+    rel_map = {}
+    for idx, pkg in enumerate(env_par.review_doc["packages"], start=1):
+        rels = [
+            {"relation_id": f"evrel-missing-{idx}", "entity_id": "entity-missing"},
+            {"relation_id": f"evrel-{idx}", "entity_id": f"entity-{idx}"},
+        ]
+        pkg["direct_evidence"] = [r["relation_id"] for r in rels]
+        rel_map[pkg["claim_id"]] = rels
+    env_par.review_doc["inputs"]["projection"] = _write(
+        env_par.root, "parallel-gapped-projection.json", {"relations": rel_map}
+    )
+    orig_find = env_par.core.find
+    monkeypatch.setattr(
+        env_par.core,
+        "find",
+        lambda *, identity, limit=1: {"results": []} if identity == "entity-missing" else orig_find(identity=identity, limit=limit),
+    )
+    base_writer = support.Writer()
+
+    def parallel_infer(request, *, timeout_seconds):
+        cid = request.cell_id.split(":")[-1]
+        if cid == "claim-1":
+            return base_writer(request, timeout_seconds=timeout_seconds)
+        if cid == "claim-2":
+            return ModelResult({"action": "final", "result": {}})
+        if cid == "claim-3":
+            raise TimeoutError("parallel timeout")
+        bad_patch = support.patch("native/src/other.c", env_par.src_sha, start=0)
+        return ModelResult({"action": "final", "result": support.answer(["evrel-4"], bad_patch)})
+
+    job_par = build_job(infer=parallel_infer, core_factory=lambda *_: env_par.core,
+                        repository_root=support.ROOT, max_workers=4)
+    res_par = job_par.execute(_context(env_par, job_par))
+    assert not res_par["failed_units"], res_par
+    pub_par = res_par["outputs"]["acceptance.publish_handoff"]
+    summary_par = read_bound_json(env_par.root, pub_par["artifact"])
+    assert [row["finding"]["claim_id"] for row in summary_par["items"]] == [
+        "claim-1", "claim-2", "claim-3", "claim-4",
+    ]
+    assert [row["status"] for row in summary_par["items"]] == [
+        "proposal_generated", "insufficient_evidence", "insufficient_evidence", "insufficient_evidence",
+    ]
+    for idx, row in enumerate(summary_par["items"], start=1):
+        expected_src_gap = f"source_location_unavailable:evrel-missing-{idx}"
+        assert expected_src_gap in row["gap_ids"]
+        assert expected_src_gap in summary_par["gaps"]

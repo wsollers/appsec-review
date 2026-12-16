@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
+from .untrusted_boundary import sanitize_transport_request
 from .errors import ExecutionContractError, ModelTimeout, ProviderError
 from .usage import Usage, reported_cache_write
 
@@ -31,12 +32,13 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int,
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         raise ProviderError("Anthropic API authentication is unavailable", code="authentication_missing")
-    if isinstance(request, ReviewModelRequest):
+    sanitized, _ = sanitize_transport_request(request)
+    if isinstance(sanitized, ReviewModelRequest):
         # Hash-pinned guidance is the trusted system channel; task input and the
         # application-mediated transcript are the untrusted user message.
-        prompt, system = review_user_text(request), request.guidance_text
+        prompt, system = review_user_text(sanitized), request.guidance_text
     else:
-        prompt, system = json.dumps(_plan_prompt(request), sort_keys=True), "\n\n".join(
+        prompt, system = json.dumps(_plan_prompt(sanitized), sort_keys=True), "\n\n".join(
             part for part in (request.persona, request.role) if part)
     budget = min(_THINKING_BUDGETS.get(request.reasoning, 2048),
                  max(1024, request.max_output_tokens - 1024))

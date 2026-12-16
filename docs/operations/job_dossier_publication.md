@@ -173,7 +173,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_poc_generation`, `job_remediation_validation`.
+Declared predecessors: `job_remediation_validation`.
 
 ### Declared dataflow
 

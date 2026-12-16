@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import threading
-from typing import Any, Literal, Mapping, Protocol
+from typing import Any, Iterator, Literal, Mapping, Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,8 +92,9 @@ class Infer(Protocol):
 def _parameter_type(schema: Mapping[str, Any]) -> str:
     """Compact rendering of the closed retrieval schema vocabulary (not used for validation)."""
     if "oneOf" in schema or "anyOf" in schema:
-        return " | ".join(_parameter_type(option) for option in schema.get("oneOf", schema.get("anyOf")))
-    kind = schema.get("type", "string")
+        options = schema.get("oneOf") if "oneOf" in schema else schema.get("anyOf")
+        return " | ".join(_parameter_type(option) for option in (options or ()))
+    kind = str(schema.get("type", "string"))
     if kind == "object":
         return "{" + ", ".join(f"{k}{'' if k in schema.get('required', ()) else '?'}:{_parameter_type(v)}"
                                 for k, v in schema["properties"].items()) + "}"
@@ -105,7 +106,7 @@ def _parameter_type(schema: Mapping[str, Any]) -> str:
         return f"{kind}/{schema['pattern']}/"
     if "minimum" in schema or "maximum" in schema:
         return f"{kind}[{schema.get('minimum', '')}..{schema.get('maximum', '')}]"
-    return str(kind)
+    return kind
 
 
 def _signature(operation: Mapping[str, Any]) -> dict[str, Any]:
@@ -226,7 +227,7 @@ def _render_review(request: ReviewModelRequest) -> tuple[str, dict[str, int | bo
     comma, colon = (",", ":") if compact else (", ", ": ")
     metrics = dict.fromkeys(_SECTIONS.values(), 0)
 
-    def encode(value, path=()):
+    def encode(value: Any, path: tuple[str, ...] = ()) -> str:
         if path in _COPILOT_ORDER and isinstance(value, dict):
             first = _COPILOT_ORDER[path] if compact else ()
             keys = [k for k in first if k in value] + sorted(value.keys() - set(first))
@@ -266,7 +267,7 @@ def review_prompt_metrics(request: ReviewModelRequest) -> dict[str, int | bool]:
 
 
 @contextmanager
-def prepared_prompt(request: ModelRequest | ReviewModelRequest):
+def prepared_prompt(request: ModelRequest | ReviewModelRequest) -> Iterator[dict[str, int | bool]]:
     """Share the exact render only within this synchronous dispatch, never in request identity."""
     if not isinstance(request, ReviewModelRequest):
         yield {}

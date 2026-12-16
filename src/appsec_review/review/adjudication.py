@@ -12,10 +12,13 @@ from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Sequence
 
 from appsec_review.review.evidence import satisfies
 from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.independence import blindness_receipt_passed
 from appsec_review.review.models import (
     CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass, JudgeVerdict,
     JudgeVerdictValue, Lane, Predicate, RelationKind, Role, make_gap,
 )
+
+_UNSET_BLINDNESS = object()
 from appsec_review.review import obligations
 from appsec_review.review.team_contracts import (
     BLUE_ADJUDICATION_SUMMARY_SCHEMA,
@@ -160,6 +163,7 @@ def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
     support: dict[Predicate, set[str]] = {item: set() for item in Predicate}
     contra: dict[Predicate, set[str]] = {item: set() for item in Predicate}
     verifier_ids = frozenset(verifier_cell_ids)
+    independent_ok = verifier_independent is True
     verifier_support: set[Predicate] = set()
     verifier_contra: set[Predicate] = set()
     for relation in relations:
@@ -169,6 +173,11 @@ def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
             # A relation derived from a judge's citations is recorded and published but never counted: the judge
             # proposes, the table decides (review-judge-and-poc.md section 3.4). Provenance is application-set.
             continue
+        has_verifier_receipt = (
+            relation.producing_cell_id in verifier_ids
+            and relation.retrieval_receipt_sha256 is not None
+            and bool(relation.retrieval_receipt_sha256)
+        )
         if warrants is not None:
             warrant = warrants.get(relation.relation_id)
             if warrant is None:
@@ -177,26 +186,26 @@ def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
                 raise ValueError("predicate warrant does not match evidence relation")
             if relation.kind is RelationKind.SUPPORTS and warrant_satisfies_support(warrant):
                 support[relation.predicate].add(relation.relation_id)
-                if relation.producing_cell_id in verifier_ids:
+                if has_verifier_receipt:
                     verifier_support.add(relation.predicate)
             elif relation.kind is RelationKind.CONTRADICTS and warrant_satisfies_contradiction(warrant):
                 contra[relation.predicate].add(relation.relation_id)
-                if relation.producing_cell_id in verifier_ids:
+                if has_verifier_receipt:
                     verifier_contra.add(relation.predicate)
             continue
         if relation.kind is RelationKind.SUPPORTS:
             support[relation.predicate].add(relation.relation_id)
-            if relation.producing_cell_id in verifier_ids:
+            if has_verifier_receipt:
                 verifier_support.add(relation.predicate)
         elif relation.kind is RelationKind.CONTRADICTS:
             contra[relation.predicate].add(relation.relation_id)
-            if relation.producing_cell_id in verifier_ids:
+            if has_verifier_receipt:
                 verifier_contra.add(relation.predicate)
     claim_verdicts = tuple(item for item in judge_verdicts if item.claim_id == claim.claim_id)
     statuses = []
     for predicate in sorted(Predicate, key=lambda item: item.value):
         if r3_tiebreak_enabled and support[predicate] and contra[predicate] and claim_verdicts:
-            if (verifier_independent
+            if (independent_ok
                     and predicate in verifier_support
                     and predicate not in verifier_contra
                     and all(_judge_supports_side(jv, predicate, JudgeVerdictValue.RED_CORRECT)
@@ -219,14 +228,15 @@ def _predicate_statuses(claim: Claim, relations: Iterable[EvidenceRelation],
     return tuple(statuses), tuple(counted)
 
 
-def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_independent: bool,
-               scope_entities: Collection[str], existing_claim_ids: Collection[str],
+def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_independent: bool = False,
+               scope_entities: Collection[str] = (), existing_claim_ids: Collection[str] = (),
                prior_state: ClaimState = ClaimState.PROPOSED, *, verifier_gap: Gap | None = None,
                round: int = 0, warrants: Iterable[PredicateWarrant] | None = None,
                warrant_policy_enabled: bool = False, rehomed_from: Iterable[str] = (),
                rehomed_to: str | None = None, verifier_cell_ids: Collection[str] = (),
                judge_verdicts: Sequence[JudgeVerdict] = (),
-               r3_tiebreak_enabled: bool = False) -> Adjudication:
+               r3_tiebreak_enabled: bool = False,
+               blindness_receipt: object = _UNSET_BLINDNESS) -> Adjudication:
     """Apply the R5 table to ``claim``; the first matching row wins.
 
     ``existing_claim_ids`` are canonical claims adjudicated earlier in canonical order.
@@ -243,13 +253,22 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         raise ValueError("a re-homed claim names both the proposing packages and the owning package")
     use_warrants = bool(warrant_policy_enabled or warrants is not None)
     use_tiebreak = bool(r3_tiebreak_enabled)
+    effective_independent = (
+        (verifier_independent is True)
+        and (blindness_receipt is _UNSET_BLINDNESS or blindness_receipt_passed(blindness_receipt))
+    )
+    effective_verifier_cells = (
+        ()
+        if (blindness_receipt is not _UNSET_BLINDNESS and not blindness_receipt_passed(blindness_receipt))
+        else verifier_cell_ids
+    )
     warrant_map = _warrant_index(claim, warrants or ()) if use_warrants else None
     active_policy = policy_sha256(warrant_policy_enabled=use_warrants, r3_tiebreak_enabled=use_tiebreak)
     required = obligations.required_predicates_for(claim)
     statuses, counted = _predicate_statuses(
         claim, relations, required, warrants=warrant_map,
-        verifier_independent=bool(verifier_independent),
-        verifier_cell_ids=verifier_cell_ids,
+        verifier_independent=effective_independent,
+        verifier_cell_ids=effective_verifier_cells,
         judge_verdicts=judge_verdicts,
         r3_tiebreak_enabled=use_tiebreak,
     )
@@ -279,7 +298,7 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
             if predicate in contradicted:
                 state = mapped
                 break
-    elif all(by_predicate[p].outcome is PredicateOutcome.SATISFIED for p in required) and verifier_independent:
+    elif all(by_predicate[p].outcome is PredicateOutcome.SATISFIED for p in required) and effective_independent:
         row, state = DecidingRow.CONFIRMED, ClaimState.CONFIRMED
     elif required_with(PredicateOutcome.SATISFIED):
         row, state = DecidingRow.SUPPORTED, ClaimState.SUPPORTED
@@ -292,7 +311,7 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     linked = (verifier_gap.gap_id,) if verifier_gap is not None else ()
     body = {
         "claim_id": claim.claim_id, "prior_state": ClaimState(prior_state).value, "state": state.value,
-        "deciding_row": row.value, "duplicate_of": duplicate_of, "verifier_independent": bool(verifier_independent),
+        "deciding_row": row.value, "duplicate_of": duplicate_of, "verifier_independent": effective_independent,
         "predicates": [{"predicate": s.predicate.value, "required": s.required, "outcome": s.outcome.value,
                         "supporting": list(s.supporting), "contradicting": list(s.contradicting)}
                        for s in statuses],
@@ -304,7 +323,7 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
     return Adjudication(
         adjudication_id=make_id("adjudication", 1, body), claim_id=claim.claim_id,
         prior_state=ClaimState(prior_state), state=state, deciding_row=row, predicates=statuses,
-        verifier_independent=bool(verifier_independent), duplicate_of=duplicate_of, gaps=tuple(gaps),
+        verifier_independent=effective_independent, duplicate_of=duplicate_of, gaps=tuple(gaps),
         counted_relation_ids=counted, policy_sha256=active_policy, linked_gap_ids=linked,
         rehomed_from=rehomed_from, rehomed_to=rehomed_to,
     )

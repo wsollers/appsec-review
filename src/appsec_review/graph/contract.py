@@ -276,9 +276,20 @@ def ineligibility_reasons(payload: Mapping[str, Any]) -> tuple[str, ...]:
         reasons.append("inexact_location")
     if payload.get("coverage_status") != Coverage.COMPLETE.value:
         reasons.append("incomplete_coverage")
-    state = (payload.get("cross_check") or {}).get("state")
+    cross_check = payload.get("cross_check") if isinstance(payload.get("cross_check"), Mapping) else {}
+    state = cross_check.get("state")
+    producers = cross_check.get("producers") if isinstance(cross_check.get("producers"), list) else ()
+    producer_states = {
+        item.get("state")
+        for item in producers
+        if isinstance(item, Mapping) and isinstance(item.get("state"), str)
+    }
     if state not in {CrossCheckState.AGREE.value, CrossCheckState.NOT_COVERED.value}:
         reasons.append(f"cross_check_{state or 'missing'}")
+    elif CrossCheckState.DISAGREE.value in producer_states:
+        reasons.append("cross_check_disagree")
+    elif CrossCheckState.PARTIAL.value in producer_states:
+        reasons.append("cross_check_partial")
     family = payload.get("family")
     result = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
     unclassified = SinkClass.UNCLASSIFIED.value
@@ -360,8 +371,16 @@ def validate_payload(payload: Mapping[str, Any]) -> None:
              "an incomplete graph fact must name its gaps")
     cross_check = payload["cross_check"]
     _require(isinstance(cross_check, Mapping) and set(cross_check) == {"rule", "state", "producers"}
-             and cross_check["rule"] == CROSS_CHECK_RULE, "graph fact cross_check is invalid")
+             and cross_check["rule"] == CROSS_CHECK_RULE
+             and isinstance(cross_check["producers"], list), "graph fact cross_check is invalid")
     CrossCheckState(cross_check["state"])
+    for entry in cross_check["producers"]:
+        _require(isinstance(entry, Mapping), "graph fact cross_check producer entry must be an object")
+        if "state" in entry:
+            CrossCheckState(entry["state"])
+            if entry["state"] == CrossCheckState.DISAGREE.value:
+                _require(cross_check["state"] == CrossCheckState.DISAGREE.value,
+                         "graph fact cross_check cannot erase producer disagreement")
     _require(isinstance(payload["result"], Mapping), "graph fact result must be an object")
     if payload["family"] == Family.GUARD_FACT.value and producer["name"] == Producer.CODEQL_EXPORT.value:
         validate_guard_result(payload["result"])

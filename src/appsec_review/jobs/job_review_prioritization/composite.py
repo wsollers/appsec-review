@@ -161,13 +161,37 @@ def _lead_id(source: str, *parts: Any) -> str:
     return f"lead-{source}-{digest}"
 
 
-def _norm_unit_score(raw: Any, *, bonus: float = 0.0) -> float:
+CHANGE_CONTEXT_PRIORITY_IDENTITY = "appsec-review/change-context-priority/1"
+_UNIT_SCALE_ALIASES = frozenset({"0..1", "unit", "[0,1]", "[0, 1]"})
+_PERCENT_SCALE_ALIASES = frozenset({"0..100", "percent", "percentage", "[0,100]", "[0, 100]"})
+
+
+def _explicit_score_scale(mapping: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(mapping, Mapping):
+        return None
+    for key in ("score_scale", "scale"):
+        raw = mapping.get(key)
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            if norm in _UNIT_SCALE_ALIASES:
+                return "0..1"
+            if norm in _PERCENT_SCALE_ALIASES:
+                return "0..100"
+    return None
+
+
+def _norm_unit_score(raw: Any, *, bonus: float = 0.0, scale: str | None = None) -> float:
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
         return _clamp01(bonus)
     val = float(raw)
-    if val <= 0.0:
+    if not math.isfinite(val) or val <= 0.0:
         return _clamp01(bonus)
-    scaled = val / 100.0 if val > 1.0 else val
+    if scale == "0..100":
+        scaled = val / 100.0
+    elif scale == "0..1":
+        scaled = val
+    else:
+        scaled = val / 100.0 if val > 1.0 else val
     return _clamp01(scaled + bonus)
 
 
@@ -204,6 +228,13 @@ def _load_change_context(run_root: Path, enabled: bool) -> tuple[
     if doc.get("schema") != "appsec-review/change-context-analysis/1":
         return "UNAVAILABLE", {}, {}, []
 
+    rules = doc.get("rules") if isinstance(doc.get("rules"), Mapping) else {}
+    doc_scale = (
+        "0..1"
+        if rules.get("priority") == CHANGE_CONTEXT_PRIORITY_IDENTITY
+        or doc.get("priority") == CHANGE_CONTEXT_PRIORITY_IDENTITY
+        else _explicit_score_scale(doc)
+    )
     file_scores: dict[str, float] = {}
     func_by_name: dict[tuple[str, str], float] = {}
     func_spans: list[tuple[str, int, int, int | None, int | None, float]] = []
@@ -218,7 +249,10 @@ def _load_change_context(run_root: Path, enabled: bool) -> tuple[
             raw_score = item["priority_score"]
         if raw_score is None:
             raw_score = 0.65
-        val = _norm_unit_score(raw_score, bonus=sec_bonus)
+            entry_scale: str | None = "0..1"
+        else:
+            entry_scale = _explicit_score_scale(item) or doc_scale
+        val = _norm_unit_score(raw_score, bonus=sec_bonus, scale=entry_scale)
         if val <= 0.0:
             return
         if scope == "file":
@@ -889,6 +923,8 @@ def apply_composite_prioritization(
         item["raw_score"] = round(math.fsum((base_score, *item["composite_modifiers"].values())), 6)
         # Do not round the quotient again: distinct raw priorities must not acquire artificial ties.
         item["score"] = item["raw_score"] / normalization["maximum"]
+        item["score_identity"] = COMPOSITE_SCORE_IDENTITY
+        item["score_normalization"] = dict(normalization)
         if total_boost > 0.0:
             boosted_units += 1
         if hunt_boost > 0.0:

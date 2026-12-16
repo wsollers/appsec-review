@@ -179,15 +179,43 @@ def construct_purl(record: Mapping[str, Any]) -> str | None:
         "rust": "cargo",
         "cargo": "cargo",
         "crates": "cargo",
+        "crates.io": "cargo",
         "go": "golang",
         "golang": "golang",
+        "gomod": "golang",
         "maven": "maven",
+        "gradle": "maven",
         "java": "maven",
         "nuget": "nuget",
         "dotnet": "nuget",
+        "csharp": "nuget",
+        "c#": "nuget",
+        "gem": "gem",
+        "rubygems": "gem",
+        "ruby": "gem",
+        "composer": "composer",
+        "packagist": "composer",
+        "php": "composer",
+        "github": "github",
+        "github actions": "github",
+        "github-actions": "github",
+        "hex": "hex",
+        "elixir": "hex",
+        "erlang": "hex",
+        "pub": "pub",
+        "dart": "pub",
+        "flutter": "pub",
+        "cocoapods": "cocoapods",
+        "swift": "swift",
+        "swifturl": "swift",
+        "cran": "cran",
+        "hackage": "hackage",
         "c": "generic",
         "cpp": "generic",
         "c++": "generic",
+        "c_cpp": "generic",
+        "c/c++": "generic",
+        "native": "generic",
         "conan": "conan",
         "vcpkg": "generic",
     }
@@ -380,7 +408,8 @@ def project_dependency_advisories_to_openvex(
     if product_id is not None:
         c.validate_repository_iri(product_id)
 
-    decisions_with_desc: list[tuple[CveReachabilityDecision, str]] = []
+    status_rank = {"affected": 2, "under_investigation": 1, "not_affected": 0}
+    merged_by_subject: dict[tuple[str, str, str], tuple[CveReachabilityDecision, str]] = {}
     for record in advisories:
         _, _, _, description = extract_vulnerability_identity(record)
         decision = classify_cve_reachability(
@@ -388,7 +417,52 @@ def project_dependency_advisories_to_openvex(
             default_action_statement=default_action_statement,
             run_has_coverage_gaps=run_has_coverage_gaps,
         )
-        decisions_with_desc.append((decision, description))
+        subject_key = (decision.vulnerability_name, decision.purl or "", decision.cpe23 or "")
+        existing = merged_by_subject.get(subject_key)
+        if existing is None:
+            merged_by_subject[subject_key] = (decision, description)
+            continue
+        prev_dec, prev_desc = existing
+        combined_aliases = tuple(sorted(
+            (set(prev_dec.aliases) | set(decision.aliases)) - {prev_dec.vulnerability_name}
+        ))
+        combined_gaps = tuple(dict.fromkeys((*prev_dec.gap_reasons, *decision.gap_reasons)))
+        combined_has_gap = prev_dec.has_coverage_gap or decision.has_coverage_gap
+        winner = (
+            decision
+            if status_rank.get(decision.status, 1) > status_rank.get(prev_dec.status, 1)
+            else prev_dec
+        )
+        effective_status = (
+            "under_investigation"
+            if winner.status == "not_affected" and combined_has_gap
+            else winner.status
+        )
+        effective_notes = winner.status_notes
+        if effective_status == "under_investigation" and winner.status == "not_affected":
+            reason_text = ", ".join(combined_gaps) if combined_gaps else "coverage_unverified"
+            effective_notes = (
+                f"Reachability for {winner.package_label} remains under_investigation ({reason_text}); "
+                "missing or partial coverage is never treated as not_affected."
+            )
+        merged_dec = CveReachabilityDecision(
+            vulnerability_name=winner.vulnerability_name,
+            vulnerability_iri=winner.vulnerability_iri,
+            aliases=combined_aliases,
+            purl=winner.purl,
+            cpe23=winner.cpe23,
+            package_label=winner.package_label,
+            status=effective_status,
+            justification=winner.justification if effective_status == "not_affected" else None,
+            impact_statement=winner.impact_statement if effective_status == "not_affected" else None,
+            action_statement=winner.action_statement if effective_status == "affected" else None,
+            status_notes=effective_notes,
+            has_coverage_gap=combined_has_gap,
+            gap_reasons=combined_gaps,
+        )
+        merged_by_subject[subject_key] = (merged_dec, prev_desc or description)
+
+    decisions_with_desc: list[tuple[CveReachabilityDecision, str]] = list(merged_by_subject.values())
 
     decisions_with_desc.sort(
         key=lambda pair: (

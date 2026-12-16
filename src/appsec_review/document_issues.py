@@ -992,11 +992,60 @@ def _parse_openapi_spec_operations(text: str, spec_path: str, spec_source_id: st
     return ops
 
 
+def _canonical_spec_format(payload: Mapping[str, Any], path: str | None = None) -> str | None:
+    """Resolve canonical job_target_catalog or legacy document record format."""
+    from appsec_review.indexing.target_documents import KINDS, classify_document_path
+
+    aliases = {
+        "openapi": "openapi",
+        "swagger": "openapi",
+        "openapi3": "openapi",
+        "swagger2": "openapi",
+        "graphql": "graphql",
+        "gql": "graphql",
+        "protobuf": "protobuf",
+        "proto": "protobuf",
+        "proto3": "protobuf",
+        "grpc": "protobuf",
+        "asyncapi": "asyncapi",
+        "postman": "postman",
+    }
+    saw_non_spec_kind = False
+    for key in ("document_kind", "kind", "doc_type", "category", "format", "document_class"):
+        raw = payload.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        token = raw.strip().lower()
+        if token in aliases:
+            return aliases[token]
+        if key in {"document_kind", "kind"} and token in KINDS:
+            saw_non_spec_kind = True
+    media_type = payload.get("media_type")
+    if isinstance(media_type, str) and media_type.strip():
+        lowered = media_type.strip().lower()
+        for needle, mapped in (
+            ("openapi", "openapi"),
+            ("swagger", "openapi"),
+            ("asyncapi", "asyncapi"),
+            ("graphql", "graphql"),
+            ("protobuf", "protobuf"),
+            ("x-proto", "protobuf"),
+            ("postman", "postman"),
+        ):
+            if needle in lowered:
+                return mapped
+    if not saw_non_spec_kind and isinstance(path, str) and path.strip():
+        inferred = classify_document_path(path.strip())
+        if inferred in {"openapi", "graphql", "protobuf", "asyncapi", "postman"}:
+            return inferred
+    return None
+
+
 def _parse_graphql_or_proto_operations(doc_payload: Mapping[str, Any], text: str | None,
                                        *, gaps: list[str] | None = None) -> list[dict[str, Any]]:
     """Retain the canonical root type/service context; these are not HTTP handlers."""
-    fmt = str(doc_payload.get("document_kind") or doc_payload.get("format") or "")
     spec_path = str(doc_payload.get("path") or "")
+    fmt = _canonical_spec_format(doc_payload, spec_path) or ""
     spec_source_id = str(doc_payload.get("source_file_id") or "") or None
     operations, limitations = interfaces.idl_operations(text or "", fmt, max_depth=64, max_nodes=200_000)
     if gaps is not None:
@@ -1073,22 +1122,27 @@ def analyze_api_spec_drift(
     ]
     doc_rows = [
         row
-        for row in sorted(view.entities(doc_shards, ("document_record", "target_document")), key=lambda row: row.identity)
-        if not _is_non_first_party((row.location or {}).get("path"), row, excluded_paths)
+        for row in sorted(
+            view.entities(doc_shards, ("document_record", "target_document", "document")),
+            key=lambda row: row.identity,
+        )
+        if not _is_non_first_party((row.location or {}).get("path") or row.payload.get("path"), row, excluded_paths)
     ]
     documents: dict[tuple[str, str, str], list[Any]] = {}
     locations: dict[str, Mapping[str, Any]] = {}
     sources: dict[str, Any] = {}
 
     def admit(row: Any) -> tuple[str, str] | None:
-        loc = row.location or {}
-        path, digest = loc.get("path"), loc.get("file_sha256")
-        if not path or not digest:
+        loc = dict(row.location) if isinstance(row.location, Mapping) else {}
+        path = loc.get("path") or row.payload.get("path")
+        digest = loc.get("file_sha256") or row.payload.get("file_sha256") or row.payload.get("sha256")
+        if not isinstance(path, str) or not path or not isinstance(digest, str) or not digest:
             gaps.append(f"drift input has no resolving path/hash: {row.identity}")
             return None
+        resolved_loc = {**loc, "path": path, "file_sha256": digest}
         if path in locations and locations[path]["file_sha256"] != digest:
             raise ValueError(f"accepted source/document hashes conflict: {path}")
-        locations.setdefault(path, loc)
+        locations.setdefault(path, resolved_loc)
         return path, digest
 
     for row in source_rows:
@@ -1096,7 +1150,8 @@ def analyze_api_spec_drift(
         if identity:
             sources.setdefault(identity[0], row)
     for row in doc_rows:
-        fmt = str(row.payload.get("document_kind") or row.payload.get("format") or "")
+        candidate_path = (row.location or {}).get("path") or row.payload.get("path")
+        fmt = _canonical_spec_format(row.payload, str(candidate_path) if isinstance(candidate_path, str) else None)
         if fmt not in {"openapi", "graphql", "protobuf", "asyncapi", "postman"}:
             continue
         identity = admit(row)
@@ -1166,9 +1221,12 @@ def analyze_api_spec_drift(
         operation_records = {}
         file_records = []
         for row in records:
-            fields = row.payload.get("fields", {})
-            operation_records.setdefault((fields.get("method"), fields.get("route")), row)
-            if row.payload.get("subtype") != "operation":
+            fields = row.payload.get("fields") if isinstance(row.payload.get("fields"), Mapping) else {}
+            op_method = fields.get("method") or row.payload.get("method")
+            op_route = fields.get("route") or row.payload.get("route")
+            if isinstance(op_method, str) and isinstance(op_route, str):
+                operation_records.setdefault((op_method.upper(), op_route), row)
+            if row.payload.get("subtype") not in {"operation", "rpc", "field", "request"}:
                 file_records.append(row)
         for operation in extracted:
             matching = operation_records.get((operation["method"], operation["route"]))

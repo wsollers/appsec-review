@@ -238,16 +238,23 @@ def test_prod_loads_the_exact_models_and_limits(monkeypatch) -> None:
             build["timeout_seconds"]) == ("claude-fable-5-2", "medium", 128000, 16000, 600)
     review = _review(config)
     default, strong = review.models["default"], review.models["strong"]
+    blue, verifier = review.models["blue"], review.models["verifier"]
     assert (default.model, default.reasoning, default.max_input_tokens, default.max_output_tokens, default.max_queries,
             default.max_turns, default.timeout_seconds) == ("claude-fable-5-2", "high", 200000, 64000, 60, 16, 1800)
     assert (strong.provider, strong.model, strong.reasoning, strong.max_input_tokens, strong.max_output_tokens,
             strong.max_queries, strong.max_turns, strong.timeout_seconds) == (
         "claude-cli", "claude-fable-5-2", "high", 200000, 64000, 60, 16, 2400)
-    assert {model.model for model in review.models.values()} == {"claude-fable-5-2"}
+    assert (blue.provider, blue.model, blue.reasoning) == ("claude-cli", "claude-sonnet-5-5", "high")
+    assert (verifier.provider, verifier.model, verifier.reasoning) == ("claude-cli", "claude-opus-5-5", "high")
+    assert {model.model for model in review.models.values()} == {
+        "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"}
     assert review.verification.require_distinct_model_for_ship_blocking is True
-    assert review.roles["independent_verifier"].model_profile == "strong"
+    assert review.verifier_distinctness()["distinct"] is True
+    assert review.verifier_distinctness()["warning"] is None
+    assert review.roles["independent_verifier"].model_profile == "verifier"
+    assert review.roles["blue_team_refuter"].model_profile == "blue"
     for role, settings in review.roles.items():
-        if role != "independent_verifier" and role != "adjudication_judge":
+        if role not in {"independent_verifier", "blue_team_refuter", "adjudication_judge"}:
             assert settings.model_profile == "default"
     budgets = review.budgets
     assert budgets.budget_team_packages == "all"
@@ -264,6 +271,9 @@ def test_prod_loads_the_exact_models_and_limits(monkeypatch) -> None:
 def test_the_real_prod_file_passes_the_allowlist() -> None:
     keys = profile_override_keys(tomllib.loads((ROOT / "profiles" / "prod.toml").read_text(encoding="utf-8")))
     assert f"jobs.{JOB}.settings.models.strong.model" in keys
+    assert f"jobs.{JOB}.settings.models.blue.model" in keys
+    assert f"jobs.{JOB}.settings.models.verifier.model" in keys
+    assert f"jobs.{JOB}.settings.roles.blue_team_refuter.model_profile" in keys
     assert f"jobs.{JOB}.settings.roles.independent_verifier.model_profile" in keys
     assert "jobs.job_poc_generation.settings.models.default.model" in keys
 
@@ -463,7 +473,10 @@ def _everything_available(calls: list):
 def test_model_preflight_and_connectivity_list_the_active_profiles_models(tmp_path: Path) -> None:
     path = _checkout(tmp_path)
     target = _target(tmp_path)
-    for name, expected in (("dev", ("claude-haiku-5-5", "claude-sonnet-5-5")), ("prod", ("claude-fable-5-2",))):
+    for name, expected in (
+        ("dev", ("claude-haiku-5-5", "claude-sonnet-5-5")),
+        ("prod", ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5")),
+    ):
         config = load_config(path, profile=name)
         calls: list = []
         check = _everything_available(calls)

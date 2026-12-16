@@ -604,10 +604,23 @@ def _blint_args(executable: str, selection: Applicability) -> tuple[str, ...]:
             "--src", *(_target(path) for path in selection.files))
 
 
+def _reject_json_constant(constant: str) -> Any:
+    raise ValueError(f"invalid JSON constant: {constant}")
+
+
 def _json(payload: bytes) -> Any:
     if not payload.strip():
         raise ValueError("scanner output is empty")
-    return json.loads(payload.decode("utf-8"))
+    return json.loads(payload.decode("utf-8"), parse_constant=_reject_json_constant)
+
+
+def _has_rule_id(item: Mapping[str, Any], keys: Iterable[str]) -> bool:
+    return any(
+        isinstance(item.get(key), (str, int))
+        and not isinstance(item.get(key), bool)
+        and str(item.get(key)).strip()
+        for key in keys
+    )
 
 
 def _collection(document: Any, key: str, expected: type, *, nullable: bool = False) -> Any:
@@ -619,6 +632,60 @@ def _collection(document: Any, key: str, expected: type, *, nullable: bool = Fal
     if not isinstance(value, expected):
         raise ValueError(f"native report has invalid {key}")
     return value
+
+
+def _extract_error_diagnostics(
+    tool_id: str,
+    document: Mapping[str, Any],
+    *,
+    prefix: tuple[str | int, ...] = (),
+) -> list[dict[str, Any]]:
+    diagnostics: list[dict[str, Any]] = []
+    keys = ["error"]
+    if tool_id not in {"tool-semgrep", "tool-opengrep"}:
+        keys.extend(("errors", "Errors", "processingErrors"))
+    if tool_id == "tool-gosec":
+        keys.extend(("Golang errors", "GolangErrors"))
+    for key in keys:
+        value = document.get(key)
+        if not value:
+            continue
+        entries = (list(enumerate(value)) if isinstance(value, list) else
+                   list(value.items()) if isinstance(value, Mapping) else [(None, value)])
+        for part, error in entries:
+            if not error:
+                continue
+            selector = (json_selector(*prefix, key, part)
+                        if part is not None else json_selector(*prefix, key))
+            detail = " ".join(str(error).split())[:300]
+            diagnostics.append({"gap_only": True, "_native_selector": selector.as_dict(),
+                                "coverage_gap": f"{tool_id} reported {key}: {detail}"})
+    totals = document.get("totals")
+    if tool_id == "tool-phpstan" and isinstance(totals, Mapping):
+        err_total = totals.get("errors")
+        if type(err_total) is int and err_total > 0 and not document.get("errors"):
+            diagnostics.append({
+                "gap_only": True,
+                "_native_selector": json_selector(*prefix, "totals", "errors").as_dict(),
+                "coverage_gap": f"tool-phpstan reported totals.errors={err_total} without error entries",
+            })
+        file_err_total = totals.get("file_errors")
+        if type(file_err_total) is int and file_err_total > 0 and not document.get("files"):
+            diagnostics.append({
+                "gap_only": True,
+                "_native_selector": json_selector(*prefix, "totals", "file_errors").as_dict(),
+                "coverage_gap": f"tool-phpstan reported totals.file_errors={file_err_total} with empty files",
+            })
+    elif tool_id == "tool-phpcs" and isinstance(totals, Mapping):
+        err_cnt = totals.get("errors") if type(totals.get("errors")) is int else 0
+        warn_cnt = totals.get("warnings") if type(totals.get("warnings")) is int else 0
+        if (err_cnt > 0 or warn_cnt > 0) and not document.get("files"):
+            diagnostics.append({
+                "gap_only": True,
+                "_native_selector": json_selector(*prefix, "totals").as_dict(),
+                "coverage_gap": f"tool-phpcs reported {err_cnt + warn_cnt} issue(s) in totals with empty files",
+            })
+    return diagnostics
 
 
 def _validate_report(tool_id: str, payload: bytes) -> list[dict[str, Any]]:
@@ -655,8 +722,11 @@ def _validate_report(tool_id: str, payload: bytes) -> list[dict[str, Any]]:
             for key in ("failed_checks", "passed_checks", "skipped_checks", "parsing_errors"):
                 if key in results:
                     _collection(results, key, list, nullable=True)
-    elif tool_id in {"tool-semgrep", "tool-opengrep"} and isinstance(document, Mapping) and "runs" in document:
-        for run in _collection(document, "runs", list):
+    elif tool_id in {"tool-semgrep", "tool-opengrep"} and isinstance(document, Mapping) and "runs" in document and "results" not in document:
+        runs = _collection(document, "runs", list)
+        if not runs:
+            raise ValueError("SARIF report requires at least one run")
+        for run in runs:
             _collection(run, "tool", dict)
             _collection(run, "results", list)
     else:
@@ -677,27 +747,22 @@ def _validate_report(tool_id: str, payload: bytes) -> list[dict[str, Any]]:
                            and isinstance(document, Mapping) and document.get("files") == [])
         if not empty_trivy and not empty_php_files:
             _collection(document, key, expected, nullable=tool_id in {"tool-gosec", "tool-osv-scanner", "tool-trivy"})
-    diagnostics = []
+        if tool_id in {"tool-semgrep", "tool-opengrep"} and isinstance(document, Mapping):
+            if "errors" in document and document["errors"] is not None:
+                _collection(document, "errors", list)
+            if "paths" in document and document["paths"] is not None:
+                paths = _collection(document, "paths", dict)
+                if "skipped" in paths and paths["skipped"] is not None:
+                    _collection(paths, "skipped", list)
     if isinstance(document, Mapping):
-        keys = ["error"]
-        if tool_id not in {"tool-semgrep", "tool-opengrep"}:
-            keys.extend(("errors", "Errors", "processingErrors"))
-        if tool_id == "tool-gosec":
-            keys.append("Golang errors")
-        for key in keys:
-            value = document.get(key)
-            if not value:
-                continue
-            entries = (list(enumerate(value)) if isinstance(value, list) else
-                       list(value.items()) if isinstance(value, Mapping) else [(None, value)])
-            for part, error in entries:
-                if not error:
-                    continue
-                selector = json_selector(key, part) if part is not None else json_selector(key)
-                detail = " ".join(str(error).split())[:300]
-                diagnostics.append({"gap_only": True, "_native_selector": selector.as_dict(),
-                                    "coverage_gap": f"{tool_id} reported {key}: {detail}"})
-    return diagnostics
+        return _extract_error_diagnostics(tool_id, document)
+    if tool_id == "tool-checkov" and isinstance(document, list):
+        diagnostics: list[dict[str, Any]] = []
+        for idx, item in enumerate(document):
+            if isinstance(item, Mapping):
+                diagnostics.extend(_extract_error_diagnostics(tool_id, item, prefix=(idx,)))
+        return diagnostics
+    return []
 
 
 def _record(item: Mapping[str, Any], *, rule: Iterable[str], message: Iterable[str],
@@ -734,20 +799,41 @@ CATEGORY_SECRET, CATEGORY_SHELL_LINT, CATEGORY_SOURCE_SAST = "secret_detection",
 CATEGORY_CONFIG_LINT, CATEGORY_CI_SECURITY = "config_lint", "ci_security"
 
 
-def _list_records(payload: bytes, category: str) -> list[dict[str, Any]]:
+def _list_records(
+    payload: bytes,
+    category: str,
+    *,
+    rule_keys: tuple[str, ...] = ("rule_id", "RuleID", "check_id", "id", "code"),
+    path_keys: tuple[str, ...] = ("path", "file", "filename", "File"),
+    line_keys: tuple[str, ...] = ("line", "start_line", "lineNumber", "StartLine"),
+    end_line_keys: tuple[str, ...] = ("end_line", "endLine", "EndLine"),
+) -> list[dict[str, Any]]:
     value = _json(payload)
     key = next((key for key in ("results", "findings", "comments")
                 if isinstance(value, Mapping) and key in value), "results")
     items = value if isinstance(value, list) else _collection(value, key, list)
     # Gitleaks reports File/StartLine/EndLine in capitalised keys; read them as well as the lowercase spellings.
     # The category is the scanner's class, never a field of the scanner output.
-    return [{**_record(item, rule=("rule_id", "RuleID", "check_id", "id", "code"),
-                       message=("message", "Description", "description", "text"),
-                       path_keys=("path", "file", "filename", "File"),
-                       line_keys=("line", "start_line", "lineNumber", "StartLine"), category=category),
-             "category": category,
-             "_native_selector": json_selector(*( () if isinstance(value, list) else (key,)), index).as_dict()}
-            for index, item in enumerate(items)]
+    records: list[dict[str, Any]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, Mapping) or not _has_rule_id(item, rule_keys):
+            raise ValueError(f"native list finding {index} requires a rule identifier")
+        rec = _record(
+            item,
+            rule=rule_keys,
+            message=("message", "Description", "description", "text"),
+            path_keys=path_keys,
+            line_keys=line_keys,
+            category=category,
+        )
+        for end_key in end_line_keys:
+            if item.get(end_key) is not None:
+                rec["end_line"] = item[end_key]
+                break
+        rec["category"] = category
+        rec["_native_selector"] = json_selector(*( () if isinstance(value, list) else (key,)), index).as_dict()
+        records.append(rec)
+    return records
 
 
 def _gitleaks_parser(payload: bytes) -> list[dict[str, Any]]:
@@ -756,7 +842,14 @@ def _gitleaks_parser(payload: bytes) -> list[dict[str, Any]]:
 
 def _psalm_parser(payload: bytes) -> list[dict[str, Any]]:
     """Psalm type and taint findings of PHP source: the category phpstan and phpcs also use."""
-    return _list_records(payload, CATEGORY_SOURCE_SAST)
+    return _list_records(
+        payload,
+        CATEGORY_SOURCE_SAST,
+        rule_keys=("rule_id", "RuleID", "check_id", "id", "code", "type"),
+        path_keys=("file_path", "path", "file", "filename", "File", "file_name"),
+        line_keys=("line", "start_line", "line_from", "lineNumber", "StartLine"),
+        end_line_keys=("end_line", "endLine", "EndLine", "line_to"),
+    )
 
 
 def _hadolint_parser(payload: bytes) -> list[dict[str, Any]]:
@@ -893,8 +986,18 @@ def _zizmor_parser(payload: bytes) -> list[dict[str, Any]]:
 def _mobsfscan_parser(payload: bytes) -> list[dict[str, Any]]:
     records = []
     for rule_id, result in _json(payload).get("results", {}).items():
-        metadata = result.get("metadata", {})
-        files = result.get("files") or [{}]
+        if not isinstance(rule_id, str) or not rule_id.strip() or not isinstance(result, Mapping):
+            raise ValueError("mobsfscan rule entry must be an object with non-empty rule id")
+        if "metadata" not in result and "files" not in result:
+            raise ValueError(f"mobsfscan rule {rule_id} requires metadata or files")
+        raw_meta = result.get("metadata")
+        if raw_meta is not None and not isinstance(raw_meta, Mapping):
+            raise ValueError(f"mobsfscan rule {rule_id} has invalid metadata")
+        metadata = raw_meta or {}
+        raw_files = result.get("files")
+        if raw_files is not None and (not isinstance(raw_files, list) or not all(isinstance(f, Mapping) for f in raw_files)):
+            raise ValueError(f"mobsfscan rule {rule_id} has invalid files")
+        files = raw_files or [{}]
         for index, item in enumerate(files):
             lines = item.get("match_lines") or [1, 1]
             records.append({
@@ -1107,9 +1210,9 @@ def _semgrep_sarif_records(document: Mapping[str, Any]) -> list[dict[str, Any]]:
             if cwes:
                 rule_meta[str(rule["id"])] = {"cwe": list(dict.fromkeys(cwes))}
         for res_index, result in enumerate(run.get("results") or []):
-            if not isinstance(result, Mapping):
-                continue
-            raw_rule_id = str(result.get("ruleId") or "unknown")
+            if not isinstance(result, Mapping) or not _has_rule_id(result, ("ruleId",)):
+                raise ValueError(f"SARIF result {res_index} requires a non-empty ruleId")
+            raw_rule_id = str(result["ruleId"]).strip()
             msg_obj = result.get("message") if isinstance(result.get("message"), Mapping) else {}
             locs = result.get("locations") or []
             first_loc = locs[0] if locs and isinstance(locs[0], Mapping) else {}
@@ -1141,6 +1244,26 @@ def _semgrep_sarif_records(document: Mapping[str, Any]) -> list[dict[str, Any]]:
             if trace is not None:
                 record["dataflow_trace"] = trace
             records.append(record)
+        for inv_index, inv in enumerate(run.get("invocations") or []):
+            if not isinstance(inv, Mapping):
+                continue
+            if inv.get("executionSuccessful") is False:
+                records.append({
+                    "gap_only": True,
+                    "_native_selector": json_selector("runs", run_index, "invocations", inv_index).as_dict(),
+                    "coverage_gap": "SARIF invocation reported executionSuccessful=false",
+                })
+            for notif_index, notif in enumerate(inv.get("toolExecutionNotifications") or []):
+                if isinstance(notif, Mapping) and str(notif.get("level") or "warning").lower() in {"error", "warning"}:
+                    msg = notif.get("message") if isinstance(notif.get("message"), Mapping) else {}
+                    detail = " ".join(str(msg.get("text") or notif.get("descriptor") or "notification").split())[:300]
+                    records.append({
+                        "gap_only": True,
+                        "_native_selector": json_selector(
+                            "runs", run_index, "invocations", inv_index, "toolExecutionNotifications", notif_index
+                        ).as_dict(),
+                        "coverage_gap": f"SARIF toolExecutionNotification: {detail}",
+                    })
     return records
 
 
@@ -1151,6 +1274,8 @@ def _semgrep_parser(payload: bytes) -> list[dict[str, Any]]:
         return _semgrep_sarif_records(document)
     records: list[dict[str, Any]] = []
     for index, item in enumerate(document.get("results", [])):
+        if not isinstance(item, Mapping) or not _has_rule_id(item, ("check_id",)):
+            raise ValueError(f"Semgrep result {index} requires a non-empty check_id")
         extra = item.get("extra", {}) if isinstance(item.get("extra"), Mapping) else {}
         metadata = extra.get("metadata", {}) if isinstance(extra.get("metadata"), Mapping) else {}
         rule_id = str(item.get("check_id"))
@@ -1181,13 +1306,20 @@ def _semgrep_parser(payload: bytes) -> list[dict[str, Any]]:
         if trace is not None:
             record["dataflow_trace"] = trace
         records.append(record)
-    for index, error in enumerate(document.get("errors", []) if isinstance(document, Mapping) else []):
+    for index, error in enumerate((document.get("errors") or []) if isinstance(document, Mapping) else []):
         if isinstance(error, Mapping):
             location = error.get("path") or error.get("rule_id") or "engine"
             text = " ".join(str(error.get("message") or error.get("type") or "error").split())[:300]
             records.append({"gap_only": True,
                             "_native_selector": json_selector("errors", index).as_dict(),
                             "coverage_gap": f"engine reported {error.get('level', 'error')} for {location}: {text}"})
+        elif isinstance(error, str) and error.strip():
+            text = " ".join(error.split())[:300]
+            records.append({"gap_only": True,
+                            "_native_selector": json_selector("errors", index).as_dict(),
+                            "coverage_gap": f"engine reported error: {text}"})
+        else:
+            raise ValueError(f"Semgrep error {index} must be an object or non-empty string")
     paths = document.get("paths", {}) if isinstance(document, Mapping) else {}
     for index, skipped in enumerate((paths.get("skipped") or []) if isinstance(paths, Mapping) else []):
         if isinstance(skipped, Mapping):
@@ -1277,15 +1409,20 @@ def _shellcheck_parser(payload: bytes) -> list[dict[str, Any]]:
     value = _json(payload)
     items = value if isinstance(value, list) else value.get("comments", [])
     records: list[dict[str, Any]] = []
+    rule_keys = ("rule_id", "RuleID", "check_id", "id", "code")
     for index, item in enumerate(items):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"ShellCheck finding {index} must be an object")
         selector = json_selector(*( () if isinstance(value, list) else ("comments",)), index).as_dict()
-        if isinstance(item, Mapping) and shellcheck_unsupported_dialect(item):
+        if shellcheck_unsupported_dialect(item):
             records.append({"gap_only": True, "not_applicable_input": str(item.get("file")),
                             "_native_selector": selector,
                             "not_applicable_reason": "tool-shellcheck reported SC1071: "
                             "ShellCheck only supports sh/bash/dash/ksh scripts"})
             continue
-        records.append({**_record(item, rule=("rule_id", "RuleID", "check_id", "id", "code"),
+        if not _has_rule_id(item, rule_keys):
+            raise ValueError(f"ShellCheck finding {index} requires a rule identifier")
+        records.append({**_record(item, rule=rule_keys,
                                   message=("message", "Description", "description", "text"),
                                   category=CATEGORY_SHELL_LINT), "category": CATEGORY_SHELL_LINT,
                         "_native_selector": selector})
@@ -1295,6 +1432,8 @@ def _shellcheck_parser(payload: bytes) -> list[dict[str, Any]]:
 def _gosec_parser(payload: bytes) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for index, item in enumerate(_json(payload).get("Issues") or []):
+        if not isinstance(item, Mapping) or not _has_rule_id(item, ("rule_id",)):
+            raise ValueError(f"gosec issue {index} requires a non-empty rule_id")
         rec = {
             **_record(item, rule=("rule_id",), message=("details",), path_keys=("file",),
                       line_keys=("line",), category=CATEGORY_SOURCE_SAST),
@@ -1366,7 +1505,9 @@ def _checkov_parser(payload: bytes) -> list[dict[str, Any]]:
         if _is_checkov_empty_summary(document):
             continue
         prefix = (document_index,) if isinstance(value, list) else ()
-        for index, item in enumerate(document.get("results", {}).get("failed_checks", [])):
+        for index, item in enumerate(document.get("results", {}).get("failed_checks") or []):
+            if not isinstance(item, Mapping) or not _has_rule_id(item, ("check_id",)):
+                raise ValueError(f"Checkov failed_check {index} requires a non-empty check_id")
             raw_range = item.get("file_line_range")
             if isinstance(raw_range, list) and raw_range:
                 first = raw_range[0] if type(raw_range[0]) is int else 1
@@ -1444,12 +1585,20 @@ def checkov_unreported_inputs(payload: bytes, inputs: Iterable[str]) -> list[str
 def _trivy_parser(payload: bytes) -> list[dict[str, Any]]:
     result = []
     for section_index, section in enumerate(_json(payload).get("Results") or []):
-        for index, item in enumerate(section.get("Misconfigurations") or []):
+        if not isinstance(section, Mapping):
+            raise ValueError(f"Trivy result section {section_index} must be an object")
+        misconfigs = section.get("Misconfigurations")
+        if misconfigs is not None and not isinstance(misconfigs, list):
+            raise ValueError(f"Trivy result section {section_index} has invalid Misconfigurations")
+        for index, item in enumerate(misconfigs or []):
+            if not isinstance(item, Mapping) or not _has_rule_id(item, ("ID",)):
+                raise ValueError(f"Trivy misconfiguration {index} requires a non-empty ID")
+            cause = item.get("CauseMetadata") if isinstance(item.get("CauseMetadata"), Mapping) else {}
             target = str(section.get("Target", "")).replace("/scratch/inputs/", "")
             result.append({"rule_id": item.get("ID"), "message": item.get("Message") or item.get("Title"),
                            "severity": item.get("Severity"), "category": "configuration",
-                           "path": target, "start_line": item.get("CauseMetadata", {}).get("StartLine"),
-                           "end_line": item.get("CauseMetadata", {}).get("EndLine"),
+                           "path": target, "start_line": cause.get("StartLine"),
+                           "end_line": cause.get("EndLine"),
                            "_native_selector": json_selector("Results", section_index, "Misconfigurations", index).as_dict()})
     return result
 
@@ -1457,7 +1606,12 @@ def _trivy_parser(payload: bytes) -> list[dict[str, Any]]:
 def _syft_parser(payload: bytes) -> list[dict[str, Any]]:
     records = []
     for index, item in enumerate(_json(payload).get("artifacts", [])):
+        if not isinstance(item, Mapping) or not _has_rule_id(item, ("name",)):
+            raise ValueError(f"Syft artifact {index} requires a non-empty name")
         metadata = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
+        locations = item.get("locations")
+        if locations is not None and not isinstance(locations, list):
+            raise ValueError(f"Syft artifact {index} has invalid locations")
         records.append({
             "rule_id": "software-component", "message": f"{item.get('name')} {item.get('version')}",
             "severity": "INFO", "category": "software_inventory", "package": item.get("name"),
@@ -1466,32 +1620,61 @@ def _syft_parser(payload: bytes) -> list[dict[str, Any]]:
                               or metadata.get("vcs_url"),
             "raw_selector": f"/artifacts/{index}",
             "_native_selector": json_selector("artifacts", index).as_dict(),
-            "path": next((loc.get("path") for loc in item.get("locations", [])
+            "path": next((loc.get("path") for loc in (locations or [])
                           if isinstance(loc, Mapping)), None), "start_line": 1,
         })
     return records
 
 
 def _grype_parser(payload: bytes) -> list[dict[str, Any]]:
-    return [{"rule_id": item.get("vulnerability", {}).get("id"),
-             "message": item.get("vulnerability", {}).get("description") or item.get("vulnerability", {}).get("id"),
-             "severity": item.get("vulnerability", {}).get("severity"), "category": "vulnerability_matching",
-             "package": item.get("artifact", {}).get("name"), "component": item.get("artifact", {}).get("id"),
-             "advisory": item.get("vulnerability", {}).get("id"),
-             "_native_selector": json_selector("matches", index).as_dict()}
-            for index, item in enumerate(_json(payload).get("matches", []))]
+    records = []
+    for index, item in enumerate(_json(payload).get("matches", [])):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Grype match {index} must be an object")
+        vuln = item.get("vulnerability")
+        if not isinstance(vuln, Mapping) or not _has_rule_id(vuln, ("id",)):
+            raise ValueError(f"Grype match {index} requires vulnerability.id")
+        artifact = item.get("artifact") if isinstance(item.get("artifact"), Mapping) else {}
+        records.append({
+            "rule_id": vuln.get("id"),
+            "message": vuln.get("description") or vuln.get("id"),
+            "severity": vuln.get("severity"), "category": "vulnerability_matching",
+            "package": artifact.get("name"), "component": artifact.get("id"),
+            "advisory": vuln.get("id"),
+            "_native_selector": json_selector("matches", index).as_dict(),
+        })
+    return records
 
 
 def _osv_parser(payload: bytes) -> list[dict[str, Any]]:
     records = []
     for result_index, result in enumerate(_json(payload).get("results") or []):
-        for package_index, package in enumerate(result.get("packages", [])):
-            for index, vulnerability in enumerate(package.get("vulnerabilities", [])):
-                records.append({"rule_id": vulnerability.get("id"), "message": vulnerability.get("summary") or vulnerability.get("id"),
-                    "severity": "UNKNOWN", "category": "vulnerability_matching", "package": package.get("package", {}).get("name"),
-                    "advisory": vulnerability.get("id"), "path": result.get("source", {}).get("path"), "start_line": 1,
+        if not isinstance(result, Mapping) or ("packages" not in result and "source" not in result):
+            raise ValueError(f"OSV result {result_index} requires packages or source")
+        packages = result.get("packages")
+        if packages is not None and not isinstance(packages, list):
+            raise ValueError(f"OSV result {result_index} has invalid packages")
+        source = result.get("source") if isinstance(result.get("source"), Mapping) else {}
+        for package_index, package in enumerate(packages or []):
+            if not isinstance(package, Mapping):
+                raise ValueError(f"OSV package {package_index} must be an object")
+            vulns = package.get("vulnerabilities")
+            if vulns is not None and not isinstance(vulns, list):
+                raise ValueError(f"OSV package {package_index} has invalid vulnerabilities")
+            pkg_meta = package.get("package") if isinstance(package.get("package"), Mapping) else {}
+            for index, vulnerability in enumerate(vulns or []):
+                if not isinstance(vulnerability, Mapping) or not _has_rule_id(vulnerability, ("id",)):
+                    raise ValueError(f"OSV vulnerability {index} requires a non-empty id")
+                records.append({
+                    "rule_id": vulnerability.get("id"),
+                    "message": vulnerability.get("summary") or vulnerability.get("id"),
+                    "severity": "UNKNOWN", "category": "vulnerability_matching",
+                    "package": pkg_meta.get("name"),
+                    "advisory": vulnerability.get("id"),
+                    "path": source.get("path"), "start_line": 1,
                     "_native_selector": json_selector("results", result_index, "packages", package_index,
-                                                       "vulnerabilities", index).as_dict()})
+                                                       "vulnerabilities", index).as_dict(),
+                })
     return records
 
 
@@ -1508,6 +1691,9 @@ def _spotbugs_parser(payload: bytes) -> list[dict[str, Any]]:
     root = ET.fromstring(payload.decode("utf-8"))
     records = []
     for bug, selector in _xml_results(root, "BugInstance"):
+        bug_type = (bug.get("type") or "").strip()
+        if not bug_type:
+            raise ValueError("SpotBugs BugInstance requires a non-empty type attribute")
         source = next((item for item in bug if item.tag.rsplit("}", 1)[-1] == "SourceLine"), None)
         records.append({"rule_id": bug.get("type"), "message": (bug.findtext("LongMessage") or bug.get("type")),
                         "severity": bug.get("priority"), "category": "source_sast",
@@ -1540,13 +1726,17 @@ def _collect_blint(scratch: Path) -> None:
 def _blint_parser(payload: bytes) -> list[dict[str, Any]]:
     """Assembled blint reports; no per-binary metadata at all means nothing was analyzed (a gap)."""
     document = _json(payload)
-    records: list[dict[str, Any]] = [
-        {"rule_id": item.get("id"), "message": item.get("title") or item.get("id"),
-         "severity": item.get("severity"), "category": "binary_hardening",
-         "path": item.get("filename") or item.get("exe_name"), "start_line": 1, "end_line": 1,
-         "_native_selector": item.get("_native_selector", json_selector("findings", index).as_dict()),
-         "_native_report": item.get("_native_report")}
-        for index, item in enumerate(document.get("findings", []))]
+    records: list[dict[str, Any]] = []
+    for index, item in enumerate(document.get("findings", [])):
+        if not isinstance(item, Mapping) or not _has_rule_id(item, ("id",)):
+            raise ValueError(f"blint finding {index} requires a non-empty id")
+        records.append({
+            "rule_id": item.get("id"), "message": item.get("title") or item.get("id"),
+            "severity": item.get("severity"), "category": "binary_hardening",
+            "path": item.get("filename") or item.get("exe_name"), "start_line": 1, "end_line": 1,
+            "_native_selector": item.get("_native_selector", json_selector("findings", index).as_dict()),
+            "_native_report": item.get("_native_report"),
+        })
     if document.get("truncated"):
         records.append({"gap_only": True, "coverage_gap": "blint report assembly was truncated"})
     if not document.get("analyzed"):
@@ -1568,9 +1758,11 @@ def _cppcheck_parser(payload: bytes) -> list[dict[str, Any]]:
     gap_ids = {"missingInclude", "missingIncludeSystem", "noValidConfiguration", "toomanyconfigs"}
     input_errors = {"missingFile": "input could not be opened", "syntaxError": "input could not be fully parsed"}
     for error, selector in _xml_results(root, "error"):
+        rule = (error.get("id") or "").strip()
+        if not rule:
+            raise ValueError("Cppcheck error element requires a non-empty id attribute")
         location = next((item for item in error if item.tag.rsplit("}", 1)[-1] == "location"), None)
         location_path = location.get("file") if location is not None else None
-        rule = error.get("id", "cppcheck")
         if rule in input_errors:
             input_file = error.get("file0")
             path = location_path or input_file
@@ -1601,12 +1793,21 @@ def _cppcheck_parser(payload: bytes) -> list[dict[str, Any]]:
 
 def _pmd_parser(payload: bytes) -> list[dict[str, Any]]:
     value = _json(payload)
+    if "configurationErrors" in value and value["configurationErrors"] is not None:
+        _collection(value, "configurationErrors", list)
     if value.get("configurationErrors"):
         raise ValueError("PMD reported a ruleset configuration error")
     records: list[dict[str, Any]] = []
     for file_index, document in enumerate(value.get("files", [])):
+        if not isinstance(document, Mapping):
+            raise ValueError(f"PMD file entry {file_index} must be an object")
         path = document.get("filename")
-        for index, item in enumerate(document.get("violations", [])):
+        violations = document.get("violations", [])
+        if not isinstance(violations, list):
+            raise ValueError(f"PMD file entry {file_index} has invalid violations")
+        for index, item in enumerate(violations):
+            if not isinstance(item, Mapping) or not _has_rule_id(item, ("rule",)):
+                raise ValueError(f"PMD violation {index} requires a non-empty rule")
             priority = item.get("priority")
             pmd_severity = {
                 1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW", 5: "LOW",
@@ -1619,7 +1820,12 @@ def _pmd_parser(payload: bytes) -> list[dict[str, Any]]:
                 "language": "Java",
                 "_native_selector": json_selector("files", file_index, "violations", index).as_dict(),
             })
-        for index, error in enumerate(document.get("processingErrors", [])):
+        proc_errors = document.get("processingErrors", [])
+        if not isinstance(proc_errors, list):
+            raise ValueError(f"PMD file entry {file_index} has invalid processingErrors")
+        for index, error in enumerate(proc_errors):
+            if not isinstance(error, Mapping):
+                raise ValueError(f"PMD processingError {index} must be an object")
             records.append({"rule_id": "pmd-processing-error", "message": error.get("msg", ""),
                             "severity": "ERROR", "category": "tool_diagnostic", "path": path,
                             "start_line": 1, "end_line": 1,
@@ -1631,7 +1837,10 @@ def _pmd_parser(payload: bytes) -> list[dict[str, Any]]:
 def _phpstan_parser(payload: bytes) -> list[dict[str, Any]]:
     records = []
     for path, value in (_json(payload).get("files") or {}).items():
-        for index, message in enumerate(value.get("messages", [])):
+        messages = _collection(value, "messages", list)
+        for index, message in enumerate(messages):
+            if not isinstance(message, Mapping) or "message" not in message:
+                raise ValueError(f"PHPStan message {index} for {path} requires a message field")
             records.append({"rule_id": message.get("identifier", "phpstan"), "message": message.get("message"),
                             "severity": "ERROR", "category": "source_sast", "path": path,
                             "start_line": message.get("line", 1),
@@ -1642,7 +1851,10 @@ def _phpstan_parser(payload: bytes) -> list[dict[str, Any]]:
 def _phpcs_parser(payload: bytes) -> list[dict[str, Any]]:
     records = []
     for path, value in (_json(payload).get("files") or {}).items():
-        for index, message in enumerate(value.get("messages", [])):
+        messages = _collection(value, "messages", list)
+        for index, message in enumerate(messages):
+            if not isinstance(message, Mapping) or "message" not in message:
+                raise ValueError(f"PHPCS message {index} for {path} requires a message field")
             records.append({"rule_id": message.get("source", "phpcs"), "message": message.get("message"),
                             "severity": message.get("type", "WARNING"), "category": "source_sast", "path": path,
                             "start_line": message.get("line", 1),
@@ -1721,7 +1933,7 @@ def _registry() -> dict[str, ToolAdapter]:
                     _checkov_args, _checkov_parser),
         ToolAdapter("tool-trivy", "configuration", frozenset({0}), "/scratch/output.json",
                     lambda catalog: Applicability(
-                        bool((files := tuple(sorted(set(dockerfiles(catalog).files + iac(catalog).files))))),
+                        bool(files := tuple(sorted(set(dockerfiles(catalog).files + iac(catalog).files)))),
                         f"catalog contains {len(files)} configuration input(s)" if files else "target catalog contains no Dockerfile or IaC inputs",
                         files, "configuration_files"),
                     lambda exe, sel: (exe, "config", "--skip-version-check", "--skip-check-update",

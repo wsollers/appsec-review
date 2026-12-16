@@ -11,6 +11,7 @@ from collections import Counter
 from typing import Any, Mapping, Sequence
 
 from appsec_review.jobs.engineering_contracts import FINAL_REPORT_SCHEMA
+from appsec_review.observability.funnel import compute_report_funnel
 from appsec_review.reporting.dimensions import build_radar_tracker
 from appsec_review.reporting.executive_posture import (
     build_attack_chain_cards,
@@ -86,9 +87,37 @@ def chain_reason(record: Mapping[str, Any], counts: Mapping[str, int]) -> str:
     return f"{lead}. Only confirmed and qualified_supported chains are listed. {record['reason']}"
 
 
+FAST_TRIAGE_PROFILES = frozenset({"fast-triage", "copilot-fast-triage"})
+
+
+def default_profile_funnel_hints(
+    configuration_profile: Mapping[str, Any] | None,
+    run_funnel: Mapping[str, Any] | None = None,
+) -> Mapping[str, Any] | None:
+    """Apply deterministic fast-triage defaults when resolved configuration flags were not supplied."""
+    prof_name = (
+        configuration_profile.get("name")
+        if isinstance(configuration_profile, Mapping) and isinstance(configuration_profile.get("name"), str)
+        else None
+    )
+    if prof_name not in FAST_TRIAGE_PROFILES:
+        return run_funnel
+    merged: dict[str, Any] = dict(run_funnel) if isinstance(run_funnel, Mapping) else {}
+    raw_trunc = merged.get("truncation_and_exclusions")
+    trunc: dict[str, Any] = dict(raw_trunc) if isinstance(raw_trunc, Mapping) else {}
+    trunc.setdefault("profile", prof_name)
+    if trunc.get("club_enabled") is None:
+        trunc["club_enabled"] = False
+    if trunc.get("judge_mode") is None:
+        trunc["judge_mode"] = "conflict"
+    merged["truncation_and_exclusions"] = trunc
+    return merged
+
+
 def build_report(gate: Mapping[str, Any], *, gate_handoff: Mapping[str, str],
                  gate_document: Mapping[str, str], configuration_profile: Mapping[str, Any] | None = None,
-                 chain_manifest_items: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+                 chain_manifest_items: Sequence[Mapping[str, Any]] = (),
+                 run_funnel: Mapping[str, Any] | None = None) -> dict[str, Any]:
     packages = gate["packages"]
 
     def bucket(name: str) -> list[Any]:
@@ -158,11 +187,20 @@ def build_report(gate: Mapping[str, Any], *, gate_handoff: Mapping[str, str],
     report["attack_chain_cards"] = build_attack_chain_cards(report, manifest_items=chain_manifest_items)
     report["remediation_roadmap"] = build_remediation_roadmap(report)
     report["named_coverage_gaps"] = build_named_coverage_gaps(report, radar)
+    if run_funnel is not None or (
+        isinstance(configuration_profile, Mapping)
+        and configuration_profile.get("name") in FAST_TRIAGE_PROFILES
+    ):
+        report["effectiveness_funnel"] = compute_report_funnel(
+            report,
+            run_funnel=default_profile_funnel_hints(configuration_profile, run_funnel),
+        )
     return report
 
 
 __all__ = [
     "CHAIN_STATUSES",
+    "FAST_TRIAGE_PROFILES",
     "HTML_RENDERER",
     "NOTICES",
     "PDF_REASON",
@@ -173,6 +211,7 @@ __all__ = [
     "build_named_coverage_gaps",
     "build_remediation_roadmap",
     "build_report",
+    "default_profile_funnel_hints",
     "report_schema_name",
     "chain_reason",
     "chain_status_counts",

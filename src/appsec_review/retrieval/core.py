@@ -53,7 +53,7 @@ _LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
 MAX_POOLED_SHARDS_PER_THREAD = 16
 _EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
-_CALLER: ContextVar[Mapping[str, Any]] = ContextVar("appsec_retrieval_caller", default={})
+_CALLER: ContextVar[Mapping[str, Any]] = ContextVar("appsec_retrieval_caller", default=MappingProxyType({}))
 _DEFAULT_SQLITE_CONNECT = sqlite3.connect
 _ACTIVE_THREAD_CORES = threading.local()
 

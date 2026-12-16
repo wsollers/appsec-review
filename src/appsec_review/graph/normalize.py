@@ -528,9 +528,23 @@ class _Normalizer:
             self.symbol_names[name].add(identity.value)
         return record.identity.value
 
-    def symbol_by_name(self, name: str) -> str | None:
+    def symbol_by_name(self, name: str, path: str | None = None, line: int | None = None) -> str | None:
         found = self.symbol_names.get(name, set())
-        return next(iter(found)) if len(found) == 1 else None
+        if len(found) == 1:
+            return next(iter(found))
+        if len(found) > 1 and path:
+            in_path = [
+                rec
+                for rec in self.symbols.values()
+                if rec.name == name and rec.location is not None and rec.location.path == path
+            ]
+            if len(in_path) == 1:
+                return in_path[0].identity.value
+            if len(in_path) > 1 and line is not None:
+                at_line = [rec for rec in in_path if rec.location is not None and rec.location.start_line == line]
+                if len(at_line) == 1:
+                    return at_line[0].identity.value
+        return None
 
     @staticmethod
     def key5(row: Mapping[str, Any], prefix: str) -> Key5:
@@ -1099,7 +1113,11 @@ class _Normalizer:
             elif step["edge"] == "return":
                 depth = max(0, depth - 1)
             rendered.append({"n": n, "location": _location_dict(mapped), "role": step["role"],
-                             "symbol": self.symbol_by_name(step["function"]) if step["function"] else None,
+                             "symbol": self.symbol_by_name(
+                                 step["function"],
+                                 mapped.location.path if mapped.location is not None else None,
+                                 mapped.location.start_line if mapped.location is not None else None,
+                             ) if step["function"] else None,
                              "display": step["display"]})
         entry = self.entries.get(candidate["source_key"])
         source_class = entry.payload["result"]["source_class"] if entry else SourceClass.UNCLASSIFIED.value

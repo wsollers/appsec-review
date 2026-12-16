@@ -63,7 +63,8 @@ def test_full_inspected_scope_does_not_clear_unresolved_packages(tmp_path, withh
     axis = _memory_axis(report)
     assert axis["coverage_status"] == "partial_coverage_gap"
     assert ("withheld_packages" if withheld else "verification_backlog_unconfirmed") in axis["gap_reasons"]
-    assert axis["series"]["verified_coverage"]["score"] == 100.0
+    assert 0.0 < axis["series"]["verified_coverage"]["score"] < 100.0
+    assert axis["series"]["verified_coverage"]["unit"] < 1.0
     assert axis["series"]["verified_coverage"]["is_gap"] is True
     assert axis["series"]["confirmed_high_critical"]["all_confirmed_count"] == 0
     assert before == (report["withheld"] if withheld else report["verification_backlog"])

@@ -20,6 +20,7 @@ from appsec_review.runtime import execution_safety as safety
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
+from .untrusted_boundary import sanitize_transport_request
 from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, ProviderError
 from ._copilot_worker import (
     ConnectionObservation,
@@ -462,10 +463,11 @@ def _classify_session_error(
 
 
 def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
-    if not isinstance(request, ReviewModelRequest):
-        return json.dumps(plan_prompt(request), sort_keys=True)
+    sanitized, _ = sanitize_transport_request(request)
+    if not isinstance(sanitized, ReviewModelRequest):
+        return json.dumps(plan_prompt(sanitized), sort_keys=True)
 
-    return review_user_text(request)
+    return review_user_text(sanitized)
 
 
 def _is_unrequested_model_error(exc: ProviderError) -> bool:

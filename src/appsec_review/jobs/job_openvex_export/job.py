@@ -257,6 +257,11 @@ def build_job(*, repository_root: Path | None = None) -> Job:
     def assemble(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
         verified = loaded(unit)
+        check_reader = BoundedInputReader(
+            unit.job.run_root, settings, phase=ExportPhase.ASSEMBLE,
+            seed_inventory=verified.input_inventory,
+        )
+        check_reader.reprove(skip_seeded=False)
         output_prefix = unit.job.output_dir(OPENVEX_DOCUMENTS).relative_to(unit.job.run_root).as_posix()
         bundle = assemble_export(verified, settings, _release(unit), output_prefix=output_prefix)
         with operation_span(unit.job.events, "openvex.validate", unit_id=unit.unit_id):

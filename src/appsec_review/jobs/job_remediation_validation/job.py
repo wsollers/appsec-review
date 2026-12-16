@@ -21,6 +21,8 @@ from appsec_review.jobs.artifacts import (
     LANGUAGE_BUILD_RECEIPTS,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
     LEAD_TRIAGE,
+    POC_GENERATION_SUMMARY,
+    POC_REPRODUCERS,
     REMEDIATION_PLANNING_SUMMARY,
     REMEDIATION_PROPOSALS,
     REMEDIATION_VALIDATION_RECEIPTS,
@@ -29,14 +31,20 @@ from appsec_review.jobs.artifacts import (
     REVIEW_CELLS,
     SCORES_AND_FINDINGS,
 )
+from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs.accepted_review import accepted_handoff_binding
 from appsec_review.jobs.bound_artifacts import read_bound_json, resolve_bound
 from appsec_review.jobs.completion_contracts import (
     NONEXECUTION_POLICY, REMEDIATION_VALIDATION_HANDOFF_SCHEMA, REMEDIATION_VALIDATION_JOB,
     REMEDIATION_VALIDATION_SCHEMA, REMEDIATION_VALIDATION_SUMMARY_SCHEMA,
     RemediationValidationStatus as Status, nonexecution_assurance,
 )
+from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
+from appsec_review.jobs.job_poc_generation.poc_execution_gate import SANDBOX_REPRO_VALIDATION_SCHEMA
+from appsec_review.jobs.job_poc_generation.sandbox import verify_patch_stops_repro
+from appsec_review.jobs.job_poc_generation.source import WriterAnswer
 from appsec_review.jobs.job_remediation_planning.contracts import texts, text, verify_patch_scope, verify_plan
 from appsec_review.jobs.job_remediation_planning.inputs import binding, confirmed_findings, evidence_relations, load_review
 from appsec_review.jobs.job_remediation_planning.job import SCHEMA_ROOT, write_json
@@ -55,6 +63,7 @@ from .inputs import load_planning, reviewer_task
 from .static_validator import validate_remediation_patch_set
 from .workspace import WorkspaceLimit, admit_source_context, cleanup, manifest, materialize
 
+POC_HARNESSES = POC_REPRODUCERS
 JOB_ID = REMEDIATION_VALIDATION_JOB
 PRODUCES = (
     REMEDIATION_VALIDATION_SUMMARY,
@@ -73,11 +82,14 @@ CONSUMES = dedup_artifacts(
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     BUILD_WORKSPACES,
+    POC_GENERATION_SUMMARY,
+    POC_HARNESSES,
     REMEDIATION_PLANNING_SUMMARY,
     REMEDIATION_PROPOSALS,
 )
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("validate",), "acceptance": ("publish_handoff",)}
 STATIC_SCHEMA_ROOT = Path("docs") / "schemas" / "remediation-validation"
+POC_SCHEMA_ROOT = Path("docs") / "schemas" / "poc-generation"
 ExecutorFactory = Callable[[UnitContext, BuildProfile], Any]
 
 
@@ -100,6 +112,95 @@ def _initial_checks() -> dict[str, Any]:
                                          "no generated regression function was commissioned")
     checks["runtime_regression"] = _check(NONEXECUTION_POLICY, "generated tests and PoCs are never linked or run")
     return checks
+
+
+def _load_accepted_poc_harnesses(
+    unit: UnitContext,
+    root: Path,
+    repo_root: Path,
+    review: Mapping[str, Any],
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Load verified PoC candidate harnesses via ``JobContext.inputs`` or accepted handoff."""
+    poc_summary: Mapping[str, Any] | None = None
+    if not unit.job.consumes or POC_GENERATION_SUMMARY in unit.job.consumes:
+        summary_inputs = unit.job.inputs(POC_GENERATION_SUMMARY)
+        if summary_inputs:
+            if POC_HARNESSES in unit.job.consumes or not unit.job.consumes:
+                unit.job.inputs(POC_HARNESSES)
+            loaded_doc = summary_inputs[0].read_json()
+            if isinstance(loaded_doc, Mapping):
+                poc_summary = loaded_doc
+    if poc_summary is None:
+        try:
+            bound = accepted_handoff_binding(root, "job_poc_generation", lookup=accepted_handoff)
+        except ValueError as exc:
+            raise IntegrityError(f"accepted PoC handoff cannot be verified: {exc}") from exc
+        if bound is not None:
+            accepted, _ref = bound
+            pub = (accepted.handoff.get("outputs") or {}).get("publish.publish_handoff")
+            if (accepted.handoff.get("job_id") != "job_poc_generation"
+                    or not isinstance(pub, Mapping)
+                    or pub.get("schema") != POC_GENERATION_HANDOFF_SCHEMA):
+                raise IntegrityError("accepted PoC handoff schema is unsupported")
+            poc_summary = read_bound_json(root, pub["artifact"])
+    if poc_summary is None:
+        return {}
+    poc_schemas = SchemaSet(repo_root / POC_SCHEMA_ROOT)
+    errors = poc_schemas.errors("poc-generation", poc_summary)
+    if errors or poc_summary.get("schema") != POC_GENERATION_SCHEMA:
+        raise IntegrityError("accepted PoC summary failed schema verification")
+    if (poc_summary.get("run_id") != root.name
+            or (poc_summary.get("upstream") or {}).get("review_handoff") != review["inputs"]["review_handoff"]):
+        raise IntegrityError("accepted PoC summary belongs to another run or review")
+
+    harnesses: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in poc_summary.get("candidates", ()):
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("status") not in {"compile_verified", "artifact_generated"}:
+            continue
+        files = row.get("files")
+        functions = row.get("functions")
+        fpkg = row.get("finding_package")
+        if not isinstance(files, Mapping) or not isinstance(functions, Mapping) or not isinstance(fpkg, Mapping):
+            continue
+        source_path = resolve_bound(root, files["source"])
+        resolve_bound(root, files["compile"])
+        resolve_bound(root, files["provenance"])
+        source_text = source_path.read_text(encoding="utf-8")
+        compile_doc = read_bound_json(root, files["compile"])
+        pre_patch_receipt: Mapping[str, Any] | None = None
+        raw_sbx = compile_doc.get("sandbox_execution")
+        if isinstance(raw_sbx, Mapping):
+            sbx_ref = raw_sbx.get("receipt")
+            if isinstance(sbx_ref, Mapping) and {"path", "sha256"} <= set(sbx_ref):
+                pre_patch_receipt = read_bound_json(root, sbx_ref)
+            else:
+                pre_patch_receipt = raw_sbx
+        answer = WriterAnswer(
+            test_name=str(functions["test_function"]),
+            test_source="",
+            includes=(),
+            control_name=str(functions["negative_control"]),
+            control_source="",
+            setup=(),
+            expected_observation=str(functions.get("expected_observation") or ""),
+            breakpoints=(),
+            notes="",
+        )
+        key = (
+            str(row["claim_id"]),
+            str(fpkg["finding_package_id"]),
+            str(fpkg["sha256"]),
+        )
+        harnesses[key] = {
+            "source_ref": dict(files["source"]),
+            "source_text": source_text,
+            "answer": answer,
+            "pre_patch_receipt": pre_patch_receipt,
+            "synthesized_header": compile_doc.get("synthesized_header"),
+        }
+    return harnesses
 
 
 def semantic_answer(value: Any, settings: RemediationValidationSettings, evidence_ids: set[str]) -> Mapping[str, Any]:
@@ -150,6 +251,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                      confirmed_list: list[Mapping[str, Any]],
                      resolve_static_schemas: Callable[[], SchemaSet],
                      resolve_reviewer_guidance: Callable[[], tuple[str, str]],
+                     poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
                      deferred_events: list[tuple[str, Any]]) -> dict[str, Any]:
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
@@ -182,6 +284,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 _validate_patch(unit, index, plan, finding, review, builds, configured, scratch, checks, result,
                                 receipts_dir, resolve_static_schemas=resolve_static_schemas,
                                 resolve_reviewer_guidance=resolve_reviewer_guidance,
+                                poc_harnesses=poc_harnesses,
                                 deferred_events=deferred_events)
         except PatchError as exc:
             result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
@@ -205,6 +308,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                         scratch: Path, checks: dict[str, Any], result: dict[str, Any],
                         receipts_dir: Path, *, resolve_static_schemas: Callable[[], SchemaSet],
                         resolve_reviewer_guidance: Callable[[], tuple[str, str]],
+                        poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
                         deferred_events: list[tuple[str, Any]]) -> None:
         root = unit.job.run_root
         patch = parse_patch(read_bound_json(root, plan["patch"]), configured.bounds)
@@ -372,6 +476,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             profile, timeout_seconds=configured.command_timeout_seconds, output_bytes=configured.output_bytes,
             network="none", execution_evidence_root=receipts_dir / str(index) / "compiler-execution",
             expected_exit_codes=frozenset({0, 1})))
+        if isinstance(executor, BuildContainerExecutor) and executor.execution_evidence_root is None:
+            executor.execution_evidence_root = receipts_dir / str(index) / "compiler-execution"
         adapter_started = time.monotonic()
         build_result = compare_build(build, scratch / "baseline", scratch / "patched", executor,
                                      output_bytes=configured.output_bytes, run_root=root)
@@ -398,12 +504,111 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                           reason="identical pinned native syntax checks passed before and after; no runtime proof")
         elif status == "baseline_failed":
             result.update(status=Status.INCONCLUSIVE.value, reason="baseline_build_failed")
+            return
         elif status == "patched_failed":
             result.update(status=Status.REJECTED.value, reason="patched_build_failed")
+            return
         elif status == "unsafe":
             result.update(status=Status.MANUAL_VALIDATION_REQUIRED.value, reason="accepted_build_replay_unsafe")
+            return
         else:
             result.update(status=Status.STATIC_CHECKED.value, reason="build_unavailable_static_checks_only")
+            return
+
+        if not configured.execute_in_sandbox:
+            return
+
+        binding_key = (
+            str(result["finding"]["claim_id"]),
+            str(result["finding"]["finding_package_id"]),
+            str(result["finding"]["sha256"]),
+        )
+        poc_entry = poc_harnesses.get(binding_key)
+        if poc_entry is None:
+            unavailable_doc = {
+                "schema": SANDBOX_REPRO_VALIDATION_SCHEMA,
+                "run_id": root.name,
+                "finding": dict(result["finding"]),
+                "poc_source": None,
+                "status": "unavailable",
+                "reason": "no_accepted_poc_harness_for_finding",
+                "patch_stops_repro": False,
+                "pre_patch_crash_reproduced": False,
+                "pre_patch_basis": None,
+                "pre_patch": None,
+                "post_patch": None,
+            }
+            repro_ref = write_json(unit, f"{index}/sandbox-repro-validation.json", unavailable_doc, root=receipts_dir)
+            checks["regression_compile"] = _check(
+                "unavailable",
+                "no accepted PoC harness available for sandbox post-patch re-verification",
+                repro_ref,
+            )
+            checks["runtime_regression"] = _check(
+                NONEXECUTION_POLICY,
+                "isolated sandbox PoC re-verification skipped: no accepted PoC harness for finding",
+                repro_ref,
+            )
+            return
+
+        sandbox_executor = (
+            executor_factory(unit, profile)
+            if executor_factory
+            else BuildContainerExecutor(
+                profile,
+                timeout_seconds=configured.sandbox_timeout_seconds,
+                output_bytes=configured.output_bytes,
+                network="none",
+                execution_evidence_root=receipts_dir / str(index) / "sandbox-execution",
+            )
+        )
+        repro_started = time.monotonic()
+        repro_doc = verify_patch_stops_repro(
+            run_root=root,
+            finding=result["finding"],
+            poc_source_ref=poc_entry["source_ref"],
+            poc_source_text=poc_entry["source_text"],
+            answer=poc_entry["answer"],
+            build=build,
+            baseline_tree=scratch / "baseline",
+            patched_tree=scratch / "patched",
+            sandbox_work_root=scratch / "sandbox_work",
+            evidence_root=receipts_dir / str(index) / "sandbox-execution",
+            executor=sandbox_executor,
+            timeout_seconds=configured.sandbox_timeout_seconds,
+            output_bytes=configured.output_bytes,
+            pre_patch_receipt=poc_entry["pre_patch_receipt"],
+            synthesized_header=poc_entry["synthesized_header"],
+            execute_in_sandbox=configured.execute_in_sandbox,
+        )
+        if (manifest(scratch / "baseline", configured.bounds) != baseline_manifest
+                or manifest(scratch / "patched", configured.bounds) != patched_manifest):
+            raise IntegrityError("sandbox PoC verification contaminated read-only source workspace")
+        repro_ref = write_json(unit, f"{index}/sandbox-repro-validation.json", repro_doc, root=receipts_dir)
+        deferred_events.append(("adapter", {
+            "claim_id": finding["claim_id"],
+            "adapter": "sandbox_poc_repro",
+            "outcome": repro_doc["status"],
+            "patch_stops_repro": repro_doc["patch_stops_repro"],
+            "duration_ms": max(0, int((time.monotonic() - repro_started) * 1000)),
+            "output_bytes": (root / repro_ref["path"]).stat().st_size,
+        }))
+        checks["runtime_regression"] = _check(
+            NONEXECUTION_POLICY,
+            f"isolated sandbox PoC re-verification recorded (patch_stops_repro={repro_doc['patch_stops_repro']})",
+            repro_ref,
+        )
+        if repro_doc["patch_stops_repro"]:
+            checks["regression_compile"] = _check("passed", repro_doc["reason"], repro_ref)
+            result.update(
+                status=Status.BUILD_CHECKED.value,
+                reason="pinned native syntax and isolated sandbox PoC re-verification passed; patch_stops_repro=true",
+            )
+        elif repro_doc["status"] in {"repro_persists", "negative_control_failed"}:
+            checks["regression_compile"] = _check("failed", repro_doc["reason"], repro_ref)
+            result.update(status=Status.REJECTED.value, reason=f"sandbox_{repro_doc['status']}")
+        else:
+            checks["regression_compile"] = _check("unavailable", repro_doc["reason"], repro_ref)
 
     def assess(unit: UnitContext) -> Mapping[str, Any]:
         configured, document = settings(unit), loaded(unit)
@@ -425,11 +630,14 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         confirmed_list: list[Mapping[str, Any]] = []
         static_schemas: SchemaSet | None = None
         reviewer_guidance: tuple[str, str] | None = None
+        poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]] = {}
         shared_lock = threading.Lock()
 
         if actionable_indices:
             remediation_schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
             confirmed_list = confirmed_findings(review)
+            if configured.execute_in_sandbox:
+                poc_harnesses = _load_accepted_poc_harnesses(unit, root, repo(unit), review)
         if proposal_indices:
             static_schemas = SchemaSet(repo(unit) / STATIC_SCHEMA_ROOT)
             reviewer_guidance = guidance(repo(unit), root, "remediation_reviewer",
@@ -465,6 +673,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 confirmed_list=confirmed_list,
                 resolve_static_schemas=_resolve_static_schemas,
                 resolve_reviewer_guidance=_resolve_reviewer_guidance,
+                poc_harnesses=poc_harnesses,
                 deferred_events=deferred_events,
             )
             cand_dir = receipts_dir / str(index)

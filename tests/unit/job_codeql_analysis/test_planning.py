@@ -400,3 +400,57 @@ def test_skipped_na_receipts_record_non_applicable_without_gaps_or_covering_file
         "cpp: 1 accepted source file(s) have no matching accepted build receipt; "
         "exact replay and materialized environment are unavailable",
     )
+
+
+def test_swift_vb_fsharp_and_compiled_rust_without_receipts_record_decisions_and_degraded_status() -> None:
+    from appsec_review.jobs.job_codeql_analysis.job import publication_status
+
+    swift_plan = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("ios/App.swift"),),
+        receipts=(),
+        supported_extractors=("swift",),
+        source_image_id=IMAGE,
+        enable_swift=True,
+    )
+    assert swift_plan.scopes == ()
+    assert len(swift_plan.decisions) == 1
+    assert swift_plan.decisions[0]["language"] == "swift"
+    assert swift_plan.decisions[0]["disposition"] == "GAP"
+    assert publication_status(swift_plan.decisions, []) == "COMPLETED_WITH_GAPS"
+
+    dotnet_plan = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("legacy/Mod.vb"), _file("legacy/Lib.fs")),
+        receipts=(),
+        supported_extractors=("csharp",),
+        source_image_id=IMAGE,
+    )
+    assert dotnet_plan.scopes == ()
+    assert [d["language"] for d in dotnet_plan.decisions] == ["fsharp", "vb"]
+    assert all(d["disposition"] == "GAP" for d in dotnet_plan.decisions)
+    assert publication_status(dotnet_plan.decisions, []) == "COMPLETED_WITH_GAPS"
+
+    rust_build_plan = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("src/lib.rs"),),
+        receipts=(),
+        supported_extractors=("rust",),
+        source_image_id=IMAGE,
+        language_modes={"rust": "build"},
+    )
+    assert rust_build_plan.scopes == ()
+    assert len(rust_build_plan.decisions) == 1
+    assert rust_build_plan.decisions[0]["disposition"] == "GAP"
+    assert rust_build_plan.gaps == ("rust: CAPABILITY_UNSUPPORTED",)
+    assert publication_status(rust_build_plan.decisions, []) == "COMPLETED_WITH_GAPS"
+
+    rust_missing_manifest = build_codeql_plan(
+        source_fingerprint="fp",
+        files=(_file("src/lib.rs"),),
+        receipts=(),
+        supported_extractors=("rust",),
+        source_image_id=IMAGE,
+    )
+    assert rust_missing_manifest.scopes == ()
+    assert publication_status(rust_missing_manifest.decisions, []) == "COMPLETED_WITH_GAPS"

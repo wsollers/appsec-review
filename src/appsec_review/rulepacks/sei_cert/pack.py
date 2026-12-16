@@ -79,30 +79,37 @@ def load_rule_yaml(path: Path) -> Mapping[str, Any]:
     yaml = _yaml_module()
     text = path.read_text(encoding="utf-8")
     try:
-        for event in yaml.parse(text):
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
             if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
                 raise PackError(f"{path.name}:{event.start_mark.line + 1}: YAML anchors and aliases are not portable")
             if isinstance(event, yaml.ScalarEvent) and event.value == "<<" and event.style is None:
                 raise PackError(f"{path.name}:{event.start_mark.line + 1}: YAML merge keys are not portable")
+        root_node = yaml.compose(text, Loader=yaml.SafeLoader)
     except yaml.YAMLError as exc:
         raise PackError(f"{path.name}: malformed YAML: {exc}") from exc
 
-    class StrictLoader(yaml.SafeLoader):
-        pass
+    if root_node is not None:
+        safe_loader = yaml.SafeLoader("")
+        stack = [root_node]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, yaml.MappingNode):
+                seen: set[Any] = set()
+                for key_node, _ in current.value:
+                    try:
+                        key = safe_loader.construct_object(key_node, deep=True)
+                    except (yaml.YAMLError, TypeError) as exc:
+                        raise PackError(f"{path.name}: malformed YAML: {exc}") from exc
+                    if key in seen:
+                        raise PackError(f"{path.name}:{key_node.start_mark.line + 1}: duplicate key {key!r}")
+                    seen.add(key)
+                for _, value_node in reversed(current.value):
+                    stack.append(value_node)
+            elif isinstance(current, yaml.SequenceNode):
+                stack.extend(reversed(current.value))
 
-    def construct_mapping(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
-        loader.flatten_mapping(node)
-        seen: set[Any] = set()
-        for key_node, _ in node.value:
-            key = loader.construct_object(key_node, deep=deep)
-            if key in seen:
-                raise PackError(f"{path.name}:{key_node.start_mark.line + 1}: duplicate key {key!r}")
-            seen.add(key)
-        return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
-
-    StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping)
     try:
-        document = yaml.load(text, Loader=StrictLoader)
+        document = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise PackError(f"{path.name}: malformed YAML: {exc}") from exc
     if not isinstance(document, Mapping) or not isinstance(document.get("rules"), list):

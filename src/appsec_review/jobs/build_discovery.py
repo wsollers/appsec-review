@@ -1856,6 +1856,8 @@ def native_build_capability_gap(unit: Mapping[str, Any]) -> str | None:
 
 def normalize_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Apply narrow descriptor-backed corrections before accepting inferred build argv."""
+    if not isinstance(recipe, Mapping):
+        return recipe  # type: ignore[return-value]
     value = dict(recipe)
     if (value.get("image_profile") == "native" and isinstance(unit, Mapping) and
             unit.get("build_system") == "autotools" and native_build_capability_gap(unit) is None):
@@ -1871,37 +1873,42 @@ def normalize_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any] | 
                 value["configure_commands"] = [*bootstrap, *configure]
                 value["build_commands"] = commands[len(bootstrap):]
     if value.get("image_profile") == "node" and isinstance(unit, Mapping):
-        dependencies = list(value.get("dependency_files", ()))
-        root = PurePosixPath(str(unit.get("root", ".")))
-        package = unit.get("descriptor_package", {})
-        workspace = package.get("workspace") if isinstance(package, Mapping) else None
-        if isinstance(workspace, Mapping):
-            # A workspace installs as one tree at its root: the root manifest and lockfile and
-            # every member manifest, whichever unit (root or member) the recipe builds.
-            lockfile = workspace.get("lockfile")
-            if lockfile:
-                dependencies = [path for path in dependencies
-                                if PurePosixPath(str(path)).name not in NODE_LOCKFILES or path == lockfile]
-            for item in package.get("inventory", ()):
-                path = str(item.get("path", "")) if isinstance(item, Mapping) else ""
-                if path and path not in dependencies:
-                    dependencies.append(path)
-            if lockfile and value.get("network_required") is False:
-                # Members' and root devDependencies (often the compiler itself) are hoisted
-                # into the workspace tree only by the locked workspace restore.
-                value["network_required"] = True
-        has_lock = any(PurePosixPath(str(path)).name in {
-            "package-lock.json", "pnpm-lock.yaml", "yarn.lock"} for path in dependencies)
-        for item in (*package.get("documents", ()), *package.get("inventory", ())):
-            path = PurePosixPath(str(item.get("path", "")))
-            is_lock = path.name in {"package-lock.json", "pnpm-lock.yaml", "yarn.lock"}
-            if (path.parent != root and
-                    (path.parent == PurePosixPath(".") or path.parent in root.parents) and
-                    _is_node_ancestor_context(path) and not (is_lock and has_lock) and
-                    path.as_posix() not in dependencies):
-                dependencies.append(path.as_posix())
-                has_lock = has_lock or is_lock
-        value["dependency_files"] = dependencies
+        raw_dependencies = value.get("dependency_files")
+        if isinstance(raw_dependencies, list):
+            dependencies = list(raw_dependencies)
+            root = PurePosixPath(str(unit.get("root", ".")))
+            package = unit.get("descriptor_package", {})
+            workspace = package.get("workspace") if isinstance(package, Mapping) else None
+            if isinstance(workspace, Mapping):
+                # A workspace installs as one tree at its root: the root manifest and lockfile and
+                # every member manifest, whichever unit (root or member) the recipe builds.
+                lockfile = workspace.get("lockfile")
+                if lockfile:
+                    dependencies = [path for path in dependencies
+                                    if PurePosixPath(str(path)).name not in NODE_LOCKFILES or path == lockfile]
+                for item in package.get("inventory", ()):
+                    path = str(item.get("path", "")) if isinstance(item, Mapping) else ""
+                    if path and path not in dependencies:
+                        dependencies.append(path)
+                if lockfile and value.get("network_required") is False:
+                    # Members' and root devDependencies (often the compiler itself) are hoisted
+                    # into the workspace tree only by the locked workspace restore.
+                    value["network_required"] = True
+            has_lock = any(PurePosixPath(str(path)).name in {
+                "package-lock.json", "pnpm-lock.yaml", "yarn.lock"} for path in dependencies)
+            if isinstance(package, Mapping):
+                for item in (*package.get("documents", ()), *package.get("inventory", ())):
+                    if not isinstance(item, Mapping):
+                        continue
+                    path = PurePosixPath(str(item.get("path", "")))
+                    is_lock = path.name in {"package-lock.json", "pnpm-lock.yaml", "yarn.lock"}
+                    if (path.parent != root and
+                            (path.parent == PurePosixPath(".") or path.parent in root.parents) and
+                            _is_node_ancestor_context(path) and not (is_lock and has_lock) and
+                            path.as_posix() not in dependencies):
+                        dependencies.append(path.as_posix())
+                        has_lock = has_lock or is_lock
+            value["dependency_files"] = dependencies
         if value.get("network_required") is False and node_manifest_declares_dependencies(unit):
             # Declared packages (including devDependencies such as typescript and @types/*) are
             # build inputs. Without a restore the build resolves whatever the image happens to
@@ -1972,7 +1979,7 @@ def normalize_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any] | 
             if authority is not None:
                 command, path = authority
                 value["build_commands"] = [command]
-                if path not in value["dependency_files"]:
+                if isinstance(value.get("dependency_files"), list) and path not in value["dependency_files"]:
                     value["dependency_files"].append(path)
                 value["reason"] = f"Accepted {path} declares the mandatory build-only command; installation or optional scripts are not build authority"
     return value
@@ -1993,9 +2000,13 @@ def _go_option_errors(values: Sequence[str]) -> list[str]:
 
 def go_recipe_errors(recipe: Mapping[str, Any]) -> tuple[str, ...]:
     """The Go build-only command contract: bounded subcommands, no toolchain or tree substitution."""
+    if not isinstance(recipe, Mapping):
+        return ("Go recipe must be an object",)
     errors: list[str] = []
     builds = 0
-    for argv in [*recipe.get("configure_commands", ()), *recipe.get("build_commands", ())]:
+    cfg_cmds = recipe["configure_commands"] if isinstance(recipe.get("configure_commands"), list) else ()
+    bld_cmds = recipe["build_commands"] if isinstance(recipe.get("build_commands"), list) else ()
+    for argv in [*cfg_cmds, *bld_cmds]:
         if not isinstance(argv, list) or len(argv) < 2 or argv[0] != "go":
             errors.append("Go recipes may execute go commands only")
             continue
@@ -2016,12 +2027,15 @@ def go_recipe_errors(recipe: Mapping[str, Any]) -> tuple[str, ...]:
     if builds < 1:
         errors.append("Go recipe must contain a go build command")
     environment = recipe.get("environment")
-    flags = str(environment.get("GOFLAGS", "")).split() if isinstance(environment, Mapping) else []
+    raw_goflags = environment.get("GOFLAGS", "") if isinstance(environment, Mapping) else ""
+    flags = raw_goflags.split() if isinstance(raw_goflags, str) else []
     errors.extend(_go_option_errors(flags))
     return tuple(dict.fromkeys(errors))
 
 
 def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) -> list[str]:
+    if not isinstance(recipe, Mapping):
+        return ["recipe fields or schema are unsupported"]
     errors: list[str] = []
     required = {"schema", "build_unit_id", "image_profile", "source_dir", "build_dir",
                 "system_packages", "environment", "dependency_files", "configure_commands",
@@ -2030,18 +2044,14 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
     if (set(recipe) - {"image_repairs", "execution_cwd"} != required or
             recipe.get("schema") != BUILD_RECIPE_SCHEMA):
         return ["recipe fields or schema are unsupported"]
-    if "image_repairs" in recipe:
-        from appsec_review.jobs.job_project_build.repair import image_repair_errors
-
-        errors.extend(image_repair_errors(recipe, str(unit.get("build_system", ""))))
-    if recipe.get("build_unit_id") != unit.get("build_unit_id"):
+    if not isinstance(recipe.get("build_unit_id"), str) or recipe.get("build_unit_id") != unit.get("build_unit_id"):
         errors.append("recipe build_unit_id does not match the accepted unit")
     capability_gap = native_build_capability_gap(unit)
     if capability_gap is not None:
         errors.append(capability_gap)
     profile = recipe.get("image_profile")
     required_profile = required_image_profile(unit)
-    if profile not in _PROFILE_COMMANDS or profile != required_profile:
+    if not isinstance(profile, str) or profile not in _PROFILE_COMMANDS or profile != required_profile:
         errors.append(f"recipe image_profile must equal required profile {required_profile}")
     root = str(unit.get("root", ""))
     for field in ("source_dir", "build_dir"):
@@ -2085,11 +2095,28 @@ def validate_build_recipe(recipe: Mapping[str, Any], unit: Mapping[str, Any]) ->
         locks = names & {"package-lock.json", "pnpm-lock.yaml", "yarn.lock"}
         if "package.json" not in names or len(locks) > 1:
             errors.append("Node recipes require package.json and at most one supported lockfile")
-        commands = [*recipe.get("configure_commands", ()), *recipe.get("build_commands", ())]
+        commands = [
+            *(recipe["configure_commands"] if isinstance(recipe.get("configure_commands"), list) else ()),
+            *(recipe["build_commands"] if isinstance(recipe.get("build_commands"), list) else ()),
+        ]
         if any(isinstance(argv, list) and len(argv) >= 2 and argv[:2] == ["npm", "ci"]
                for argv in commands) and "package-lock.json" not in locks:
             errors.append("Node recipes may use npm ci only when package-lock.json is accepted")
-    allowed = _PROFILE_COMMANDS.get(str(profile), frozenset())
+    if "image_repairs" in recipe:
+        from appsec_review.jobs.job_project_build.repair import image_repair_errors
+
+        safe_for_repair = {
+            **recipe,
+            "system_packages": packages if isinstance(packages, list) else [],
+            "dependency_files": [item for item in dependencies if isinstance(item, str)]
+            if isinstance(dependencies, list) else [],
+            "configure_commands": recipe["configure_commands"]
+            if isinstance(recipe.get("configure_commands"), list) else [],
+            "build_commands": recipe["build_commands"]
+            if isinstance(recipe.get("build_commands"), list) else [],
+        }
+        errors.extend(image_repair_errors(safe_for_repair, str(unit.get("build_system", ""))))
+    allowed = _PROFILE_COMMANDS.get(profile if isinstance(profile, str) else "", frozenset())
     for field in ("configure_commands", "build_commands"):
         commands = recipe.get(field)
         if not isinstance(commands, list) or len(commands) > 64:

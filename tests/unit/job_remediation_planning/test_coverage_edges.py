@@ -169,10 +169,11 @@ def test_contracts_text_texts_patch_scope_and_verify_plan_edges(tmp_path: Path, 
         }
     }
 
-    # Existing + valid new header in admitted parent directory
+    # Existing + valid new header and 9-language source file in admitted parent directory
     offset = env.src_file.read_bytes().index(b"strcpy(b, s);")
     combined = support.patch("native/src/parse.c", env.src_sha, start=offset)
     combined["files"].extend(support.patch("native/src/guard.h", None, old="", new="#pragma once\n")["files"])
+    combined["files"].extend(support.patch("native/src/helper.py", None, old="", new="# helper\n")["files"])
     parsed_ok = patches.parse_patch(combined, b)
     contracts.verify_patch_scope(parsed_ok, source_files, env.builds, b)
 
@@ -182,7 +183,7 @@ def test_contracts_text_texts_patch_scope_and_verify_plan_edges(tmp_path: Path, 
         contracts.verify_patch_scope(bad_existing, source_files, env.builds, b)
 
     # New file outside parent or disallowed suffix
-    for bad_new in ("other/guard.h", "native/src/script.py"):
+    for bad_new in ("other/guard.h", "native/src/script.sh"):
         bad_new_patch = patches.parse_patch(support.patch(bad_new, None, old="", new="// x\n"), b)
         with pytest.raises(patches.PatchError, match="outside the evidence-related source directory"):
             contracts.verify_patch_scope(bad_new_patch, source_files, env.builds, b)

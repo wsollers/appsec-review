@@ -230,7 +230,8 @@ def test_the_compile_record_and_provenance_written_by_the_job_satisfy_their_sche
     written = json.loads((run_root / files["compile"]["path"]).read_text(encoding="utf-8"))
     assert SCHEMAS.errors("compile-record", written) == [] and written["policy"]["verdict"] == "passed"
     assert sorted(path.name for path in (run_root / files["source"]["path"]).parent.iterdir()) == [
-        "README.md", "compile.json", "poc_parse_header_overlong_name.cpp", "provenance.json"]
+        "README.md", "compile.json", "poc_parse_header_overlong_name.cpp", "provenance.json",
+        "repro_standalone.cpp", "slim_reproducer.json"]
 
 
 # ------------------------------------------------------------------------------------- the skill's examples
@@ -335,8 +336,11 @@ def test_poc_precedes_the_gate_and_the_report_reads_only_the_gate() -> None:
     assert on["job_final_report_publication"] == ("job_final_publication_gate",)
     order = list(on)
     assert order.index(JOB_ID) < order.index("job_final_publication_gate") < order.index("job_final_report_publication")
-    # terminal leaf jobs in both graphs (final report + OpenVEX export when enabled)
-    expected_leaves = {"job_final_report_publication", *({j for j in ("job_openvex_export", "job_detailed_finding_report") if j in enabled})}
+    # terminal leaf jobs in both graphs (final report + async/export leaves when enabled)
+    expected_leaves = {
+        "job_final_report_publication",
+        *({j for j in ("job_openvex_export", "job_detailed_finding_report", "job_threat_model_report") if j in enabled}),
+    }
     for graph in (off, on):
         depended = {dependency for values in graph.values() for dependency in values}
         assert set(graph) - depended == expected_leaves

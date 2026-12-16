@@ -191,7 +191,7 @@ _TOOL_KINDS = {
     "objcopy": "post-link", "protoc": "code-generator", "bison": "code-generator",
     "flex": "code-generator",
     "compile": "compiler", "asm": "assembler", "link": "linker", "cgo": "cgo",
-    "pack": "package-builder", "go": "build-driver", "gcc": "compiler",
+    "pack": "package-builder", "go": "build-driver",
 }
 # Every family whose build can compile native code runs under the single execution capture.
 _CAPTURED_FAMILIES = frozenset({*CAPTURE_DESCRIPTORS, "go", "python", "php", "node"})

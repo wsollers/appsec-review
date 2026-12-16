@@ -8,9 +8,18 @@ document text can never become Markdown structure or HTML.
 """
 from __future__ import annotations
 
+from collections import Counter
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.observability.funnel import (
+    COST_BASIS,
+    FUNNEL_STAGE_ORDER,
+    RATE_CARD_VERSION,
+    SCHEMA as EFFECTIVENESS_FUNNEL_SCHEMA,
+    STAGE_LABELS,
+    compute_report_funnel,
+)
 from appsec_review.reporting.dimensions import build_radar_tracker
 from appsec_review.reporting.dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
 from appsec_review.reporting.text import metric_text
@@ -22,7 +31,7 @@ from appsec_review.reporting.executive_posture import (
     build_remediation_roadmap,
 )
 
-from .report import RENDERER
+from .report import FAST_TRIAGE_PROFILES, RENDERER, default_profile_funnel_hints
 
 DIMENSION_LABELS = (("technical_severity", "Technical severity"),
                     ("exploitability_confidence", "Exploitability confidence"),
@@ -207,6 +216,233 @@ def _roadmap(report: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def resolve_report_funnel(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a complete, deterministic 10-stage effectiveness funnel without mutating ``report``."""
+    cfg_prof = ((report.get("provenance") or {}).get("configuration_profile")
+                if isinstance(report.get("provenance"), Mapping) else None)
+    raw = report.get("effectiveness_funnel")
+    if (
+        isinstance(raw, Mapping)
+        and raw.get("schema") == EFFECTIVENESS_FUNNEL_SCHEMA
+        and isinstance(raw.get("stages"), Mapping)
+        and isinstance(raw.get("stage_rows"), Sequence)
+        and len(raw["stage_rows"]) == len(FUNNEL_STAGE_ORDER)
+        and isinstance(raw.get("truncation_and_exclusions"), Mapping)
+    ):
+        out = dict(raw)
+        trunc = dict(raw["truncation_and_exclusions"])
+        prof_name = (
+            cfg_prof.get("name")
+            if isinstance(cfg_prof, Mapping) and isinstance(cfg_prof.get("name"), str)
+            else trunc.get("profile")
+        )
+        if isinstance(prof_name, str) and not trunc.get("profile"):
+            trunc["profile"] = prof_name
+        if prof_name in FAST_TRIAGE_PROFILES:
+            if trunc.get("club_enabled") is None:
+                trunc["club_enabled"] = False
+            if trunc.get("judge_mode") is None:
+                trunc["judge_mode"] = "conflict"
+            trunc["has_truncations_or_skips"] = True
+        out["truncation_and_exclusions"] = trunc
+        return out
+    hints = default_profile_funnel_hints(cfg_prof, raw if isinstance(raw, Mapping) else None)
+    return compute_report_funnel(report, run_funnel=hints)
+
+
+def _fmt_funnel_int(val: Any) -> str:
+    if val is None or isinstance(val, bool) or not isinstance(val, int):
+        return "N/A"
+    return str(val)
+
+
+def _fmt_funnel_pct(val: Any) -> str:
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return "N/A"
+    return f"{float(val) * 100.0:.1f}%"
+
+
+def _truncation_banner_lines(funnel: Mapping[str, Any]) -> list[str]:
+    trunc = funnel.get("truncation_and_exclusions")
+    if not isinstance(trunc, Mapping):
+        return []
+    prof = trunc.get("profile")
+    prof_str = str(prof) if isinstance(prof, str) and prof else "N/A"
+    active = bool(trunc.get("has_truncations_or_skips")) or prof_str in FAST_TRIAGE_PROFILES
+    if not active:
+        return []
+    club_val = trunc.get("club_enabled")
+    club_str = "disabled" if club_val is False else ("enabled" if club_val is True else "N/A")
+    jmode_val = trunc.get("judge_mode")
+    jmode_str = str(jmode_val) if isinstance(jmode_val, str) and jmode_val else "N/A"
+    judge_suffix = " (non-conflict judging disabled)" if jmode_str == "conflict" else ""
+    fast_note = (
+        f" Fast-triage configuration {code(prof_str)} prioritizes rapid signal and is NOT an exhaustive full-corpus audit."
+        if prof_str in FAST_TRIAGE_PROFILES
+        else " Bounded triage exclusions or caps apply; this scan is NOT an exhaustive full-corpus audit."
+    )
+    return [
+        "> **TRUNCATION & EXCLUSION CALLOUT — BOUNDED SCAN SCOPE**",
+        f">{fast_note}",
+        f"> - Posture: configuration profile {code(prof_str)}; "
+        f"6-team SAST-blind Independent Review Club {code(club_str)}; "
+        f"adjudication judge mode {code(jmode_str)}{judge_suffix}.",
+        f"> - Skipped & capped counts: skipped medium leads {code(_fmt_funnel_int(trunc.get('skipped_medium_leads')))}, "
+        f"skipped low leads {code(_fmt_funnel_int(trunc.get('skipped_low_leads')))}, "
+        f"severity-policy skips {code(_fmt_funnel_int(trunc.get('skipped_severity_policy_total')))}, "
+        f"excluded out-of-scope observations {code(_fmt_funnel_int(trunc.get('excluded_observations_total')))}, "
+        f"budget-truncated packages {code(_fmt_funnel_int(trunc.get('truncated_packages_count')))}, "
+        f"capped remediation candidates {code(_fmt_funnel_int(trunc.get('capped_remediation_candidates')))}.",
+        "> - Skipped leads, excluded paths, and truncated packages are named scope limits, never evidence that unreviewed code is clean.",
+        "",
+    ]
+
+
+def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
+    stages = funnel.get("stages") if isinstance(funnel.get("stages"), Mapping) else {}
+    stage_rows = funnel.get("stage_rows") if isinstance(funnel.get("stage_rows"), Sequence) else ()
+    trunc = funnel.get("truncation_and_exclusions") if isinstance(funnel.get("truncation_and_exclusions"), Mapping) else {}
+    costs = funnel.get("costs") if isinstance(funnel.get("costs"), Mapping) else {}
+    timing = funnel.get("timing") if isinstance(funnel.get("timing"), Mapping) else {}
+    scanners = funnel.get("scanner_matrix") if isinstance(funnel.get("scanner_matrix"), Sequence) else ()
+
+    prof_val = trunc.get("profile")
+    prof_str = str(prof_val) if isinstance(prof_val, str) and prof_val else "N/A"
+    club_val = trunc.get("club_enabled")
+    club_str = "disabled" if club_val is False else ("enabled" if club_val is True else "N/A")
+    jmode_val = trunc.get("judge_mode")
+    jmode_str = str(jmode_val) if isinstance(jmode_val, str) and jmode_val else "N/A"
+
+    chain_parts = [
+        f"{code(st)} ({_fmt_funnel_int(stages.get(st))})"
+        for st in FUNNEL_STAGE_ORDER
+    ]
+    lines: list[str] = [
+        "## Effectiveness, cost, and loss funnel",
+        "",
+        f"- triage & verification posture: configuration profile {code(prof_str)}; "
+        f"6-team SAST-blind Independent Review Club {code(club_str)}; "
+        f"adjudication judge mode {code(jmode_str)}",
+    ]
+
+    basis = str(costs.get("cost_basis") or COST_BASIS)
+    rc_ver = str(costs.get("rate_card_version") or RATE_CARD_VERSION)
+    disp_calls = costs.get("dispatched_calls")
+    reused_calls = costs.get("reused_calls")
+    in_tok = costs.get("input_tokens")
+    out_tok = costs.get("output_tokens")
+    cache_tok = costs.get("cache_tokens")
+    by_model = [r for r in (costs.get("by_model") or ()) if isinstance(r, Mapping)]
+    has_cost_telemetry = bool(
+        (isinstance(disp_calls, int) and disp_calls > 0)
+        or (isinstance(reused_calls, int) and reused_calls > 0)
+        or (isinstance(in_tok, int) and in_tok > 0)
+        or (isinstance(out_tok, int) and out_tok > 0)
+        or by_model
+    )
+    if has_cost_telemetry:
+        usd = costs.get("estimated_usd_cost")
+        usd_txt = f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool) else "N/A"
+        cpf = costs.get("cost_per_confirmed_finding")
+        cpf_txt = f"${float(cpf):.4f}" if isinstance(cpf, (int, float)) and not isinstance(cpf, bool) else "N/A"
+        unpriced = [str(m) for m in (costs.get("unpriced_models") or ()) if m]
+        unpriced_note = (
+            "; unpriced models: " + ", ".join(code(m) for m in unpriced)
+            if unpriced
+            else ""
+        )
+        lines.append(
+            f"- rate-card model cost estimate ({code(basis)}, rate card {code(rc_ver)} — estimate, not billing): "
+            f"{code(usd_txt)} across {_fmt_funnel_int(disp_calls)} dispatched / {_fmt_funnel_int(reused_calls)} reused calls "
+            f"({_fmt_funnel_int(in_tok)} input / {_fmt_funnel_int(out_tok)} output / {_fmt_funnel_int(cache_tok)} cache tokens); "
+            f"cost per confirmed finding {code(cpf_txt)}{unpriced_note}"
+        )
+        for mrow in by_model:
+            m_usd = mrow.get("estimated_usd_cost")
+            m_usd_txt = f"${float(m_usd):.4f}" if isinstance(m_usd, (int, float)) and not isinstance(m_usd, bool) else "N/A (unpriced)"
+            lines.append(
+                f"  - model {code(str(mrow.get('provider') or 'unknown') + '/' + str(mrow.get('model') or 'unknown'))}: "
+                f"{code(m_usd_txt)} ({_fmt_funnel_int(mrow.get('dispatched_calls'))} calls; "
+                f"{_fmt_funnel_int(mrow.get('input_tokens'))} in / {_fmt_funnel_int(mrow.get('output_tokens'))} out / "
+                f"{_fmt_funnel_int(mrow.get('cache_tokens'))} cache)"
+            )
+    else:
+        lines.append(
+            f"- rate-card model cost estimate ({code(basis)}, rate card {code(rc_ver)} — estimate, not billing): "
+            "N/A (model invocation token logs are not bound into the gate projection)"
+        )
+
+    wall_s = timing.get("total_wall_clock_seconds")
+    crit_s = timing.get("critical_path_seconds")
+    crit_jobs = [str(j) for j in (timing.get("critical_path_jobs") or ()) if j]
+    if (isinstance(wall_s, (int, float)) and not isinstance(wall_s, bool)) or (
+        isinstance(crit_s, (int, float)) and not isinstance(crit_s, bool)
+    ):
+        wall_txt = f"{float(wall_s):.1f}s" if isinstance(wall_s, (int, float)) and not isinstance(wall_s, bool) else "N/A"
+        crit_txt = f"{float(crit_s):.1f}s" if isinstance(crit_s, (int, float)) and not isinstance(crit_s, bool) else "N/A"
+        crit_chain = " -> ".join(code(j) for j in crit_jobs) if crit_jobs else "N/A"
+        lines.append(
+            f"- execution timing: total wall-clock {code(wall_txt)}; critical path {code(crit_txt)} ({crit_chain})"
+        )
+    else:
+        lines.append("- execution timing: N/A (job timing logs are not bound into the gate projection)")
+
+    valid_scanners = [s for s in scanners if isinstance(s, Mapping)]
+    if valid_scanners:
+        st_counts = Counter(str(s.get("status") or "unknown") for s in valid_scanners)
+        tally = ", ".join(f"{code(k)}={v}" for k, v in sorted(st_counts.items()))
+        lines.append(f"- scanner execution summary: {tally}")
+    else:
+        lines.append("- scanner execution summary: N/A (scanner telemetry not bound into the gate projection)")
+
+    lines.extend([
+        "- 10-stage funnel progression: " + " -> ".join(chain_parts),
+        "",
+        "| # | Stage | Description | Count | Step retention | From raw | Sub-metrics / notes |",
+        "|---:|---|---|---:|---:|---:|---|",
+    ])
+
+    row_by_stage = {
+        str(r.get("stage")): r
+        for r in stage_rows
+        if isinstance(r, Mapping) and isinstance(r.get("stage"), str)
+    }
+    for idx, st_key in enumerate(FUNNEL_STAGE_ORDER, 1):
+        row = row_by_stage.get(st_key) or {}
+        cnt = row.get("count") if "count" in row else stages.get(st_key)
+        step_ret = "-" if idx == 1 else _fmt_funnel_pct(row.get("retention_from_previous"))
+        raw_conv = _fmt_funnel_pct(row.get("conversion_from_raw"))
+        sub = row.get("sub_metric")
+        if isinstance(sub, Mapping) and sub.get("name"):
+            note = f"{code(sub['name'])}: {_fmt_funnel_int(sub.get('count'))}"
+        elif cnt is None:
+            note = "stage not run or artifact not bound"
+        else:
+            note = "-"
+        desc = plain(row.get("label") or STAGE_LABELS.get(st_key, st_key))
+        lines.append(
+            f"| {idx} | {code(st_key)} | {desc} | {_fmt_funnel_int(cnt)} | {step_ret} | {raw_conv} | {note} |"
+        )
+    lines.append("")
+
+    if valid_scanners:
+        lines.extend([
+            "| Scanner | Producer job | Status | Raw findings | Gaps | Detail |",
+            "|---|---|---|---:|---:|---|",
+        ])
+        for sc in valid_scanners:
+            det_raw = sc.get("detail")
+            det_txt = plain(det_raw) if isinstance(det_raw, str) and det_raw.strip() else "-"
+            lines.append(
+                f"| {code(sc.get('scanner') or 'unknown')} | {code(sc.get('job_id') or 'unknown')} | "
+                f"{code(sc.get('status') or 'unknown')} | {_fmt_funnel_int(sc.get('raw_findings'))} | "
+                f"{_fmt_funnel_int(sc.get('gap_count'))} | {det_txt} |"
+            )
+        lines.append("")
+
+    return lines
+
+
 def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: int,
                     dossier_formats: Mapping[str, Mapping[str, Mapping[str, str]] | None] | None = None) -> str:
     settings = {"evidence": evidence_ids, "gaps": gap_ids}
@@ -215,6 +451,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     block = summary["ship_block"]
     radar = report.get("radar_tracker") or build_radar_tracker(report)
     posture = report.get("executive_posture") or build_executive_posture(report, radar)
+    funnel = resolve_report_funnel(report)
     sev = posture["confirmed_by_severity"]
     cci = posture["coverage_confidence_index"]
 
@@ -227,8 +464,10 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
         f"- report renderer {code(RENDERER)}; PDF: {plain(report['renderers']['pdf']['reason'])}", ""]
     if not status["review_complete"]:
         lines += ["> This review is not complete. The limitations section lists why; none of it is a clean verdict.", ""]
+    lines += _truncation_banner_lines(funnel)
     if radar.get("schema") == "appsec-review/security-radar-tracker/1":
         lines += ["> Legacy radar /1 estimates are retained as recorded, not certified exposure or inspection measurements.", ""]
+    lines += _effectiveness_funnel_lines(funnel)
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "
               f"medium {sev['medium']}, low {sev['low']}, unrated {sev['unrated']}; "

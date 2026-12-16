@@ -349,3 +349,28 @@ def test_review_record_bound_never_claims_approval():
     assert fact["approved_by_other"] is None and fact["review_bypass"] is None
     assert result["gaps"] == ["github_pagination_bound_reached", "github_review_history_incomplete"]
     assert fact["evidence"]["reviews"]["path"] == "/repos/acme/repo/pulls/7/reviews"
+
+
+@pytest.mark.parametrize("head_response", [
+    urllib.error.URLError("dns failure"),
+    github.http.client.IncompleteRead(b"partial"),
+    github.http.client.BadStatusLine("bad"),
+    (503, {}, b"unavailable"),
+    (200, {}, b"{malformed"),
+    (200, {}, []),
+], ids=["urlerror", "incomplete-read", "bad-status", "http-503", "malformed-200", "non-object-200"])
+def test_head_commit_http_and_malformed_failures_degrade_to_retryable_gap(head_response):
+    responses = {
+        f"/repos/acme/repo/commits/{HEAD}": (200, {}, {"sha": HEAD}),
+        PATH + "?per_page=2&page=1": (200, {}, [
+            {"number": 7, "merged_at": "2023-11-14T00:00:00Z", "head": {"sha": PARENT},
+             "user": {"login": "author"}}]),
+        "/repos/acme/repo/pulls/7": (200, {}, {"head": {"sha": PARENT}}),
+        "/repos/acme/repo/pulls/7/reviews?per_page=2&page=1": (200, {}, []),
+        f"/repos/acme/repo/commits/{PARENT}": head_response,
+    }
+    result = github.enrich(client(responses)[0], HEAD, [HEAD])
+    assert result["gaps"] == ["github_head_commit_unavailable", "github_review_history_incomplete"]
+    assert result["retriable"] is True
+    assert result["facts"][HEAD]["status"] == "indeterminate"
+    assert result["facts"][HEAD]["review_bypass"] is None

@@ -175,6 +175,13 @@ class RankedUnit:
                 "rule": RANK_RULE, "basis": [item.record() for item in self.unit.signals]}
 
 
+SII_SCORE_IDENTITY = "appsec-review/security-instability-index/1"
+HOTSPOT_ENTRY_SCHEMA = "appsec-review/history-hotspot/1"
+_UNIT_SCALES = frozenset({"0..1", "unit", "[0,1]", "[0, 1]"})
+_PERCENT_SCALES = frozenset({"0..100", "percent", "percentage", "[0,100]", "[0, 100]"})
+_COMPOSITE_KEYS = ("base_score", "raw_score", "composite_modifiers", "score_normalization")
+
+
 def _points(value: Any, scale: float, cap: int = MAX_SIGNAL_POINTS) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -187,33 +194,105 @@ def _points(value: Any, scale: float, cap: int = MAX_SIGNAL_POINTS) -> int | Non
     return min(cap, int(round(number * scale)))
 
 
-def _unit_score(value: Any, weight: int = MAX_SIGNAL_POINTS) -> int | None:
-    """Scores in [0, 1] scale to ``weight``; scores in (1, 100] are percentages of ``weight``."""
+def _declared_scale(payload: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(payload, Mapping):
+        return None
+    for key in ("score_scale", "scale"):
+        if key in payload and payload[key] is not None:
+            raw = payload[key]
+            if not isinstance(raw, str):
+                return "invalid"
+            norm = raw.strip().lower()
+            if norm in _UNIT_SCALES:
+                return "0..1"
+            if norm in _PERCENT_SCALES:
+                return "0..100"
+            return "invalid"
+    return None
+
+
+def _unit_score(value: Any, weight: int = MAX_SIGNAL_POINTS, *, scale: str = "0..1") -> int | None:
+    """Monotonic score-to-points conversion using explicit scale metadata (never guessing from ``value > 1``)."""
+    if isinstance(value, Mapping):
+        if "score_identity" in value or any(name in value for name in _COMPOSITE_KEYS):
+            return _priority_score(value, weight)
+        declared = _declared_scale(value)
+        if declared == "invalid":
+            return None
+        return _unit_score(value.get("score"), weight, scale=declared or scale)
     if value is None or isinstance(value, bool):
         return None
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return _points(number, float(weight) if number <= 1.0 else weight / 100, cap=weight)
+    if not math.isfinite(number) or number < 0:
+        return None
+    norm_scale = scale.strip().lower() if isinstance(scale, str) else ""
+    if norm_scale in _UNIT_SCALES:
+        return _points(number, float(weight), cap=weight)
+    if norm_scale in _PERCENT_SCALES:
+        if number > 100.0:
+            return None
+        return _points(number, weight / 100.0, cap=weight)
+    raise ValueError(f"unsupported review unit score scale: {scale!r}")
 
 
-def _priority_score(payload: Mapping[str, Any], weight: int) -> int | None:
-    # Unversioned legacy signals retain their existing conversion. Versioned composite artifacts
-    # must declare the normalized contract: a raw v1 composite cannot be inferred from its magnitude.
-    if "score_identity" not in payload and not any(
-            name in payload for name in ("base_score", "raw_score", "composite_modifiers", "score_normalization")):
-        return _unit_score(payload.get("score"), weight)
-    if payload.get("score_identity") != COMPOSITE_SCORE_IDENTITY:
+def _legacy_unversioned_score(value: Any, weight: int = MAX_SIGNAL_POINTS) -> int | None:
+    if value is None or isinstance(value, bool):
         return None
-    normalization = payload.get("score_normalization")
-    if not isinstance(normalization, Mapping) or normalization.get("rule") != COMPOSITE_SCORE_IDENTITY:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
         return None
-    configuration = normalization.get("configuration_sha256")
+    if not math.isfinite(number) or number < 0 or number > 100.0:
+        return None
+    return _points(number, float(weight) if number <= 1.0 else weight / 100.0, cap=weight)
+
+
+def _priority_score(
+    payload: Mapping[str, Any],
+    weight: int = MAX_SIGNAL_POINTS,
+    *,
+    normalization: Mapping[str, Any] | None = None,
+    shard: Mapping[str, Any] | None = None,
+) -> int | None:
+    # Real job_review_prioritization shards always carry the versioned composite contract.
+    # Unversioned legacy fixture rows are accepted only outside real publish.index_priority shards.
+    has_composite_fields = "score_identity" in payload or any(name in payload for name in _COMPOSITE_KEYS)
+    if not has_composite_fields:
+        producer = shard.get("producer") if isinstance(shard, Mapping) else None
+        if (isinstance(producer, Mapping) and producer.get("job") == "job_review_prioritization"
+                and producer.get("unit") == "publish.index_priority"):
+            return None
+        declared = _declared_scale(payload)
+        if declared == "invalid":
+            return None
+        if declared == "0..1":
+            raw_val = payload.get("score")
+            if type(raw_val) not in (int, float) or not 0.0 <= float(raw_val) <= 1.0:
+                return None
+            return _unit_score(raw_val, weight, scale="0..1")
+        if declared == "0..100":
+            return _unit_score(payload.get("score"), weight, scale="0..100")
+        return _legacy_unversioned_score(payload.get("score"), weight)
+
+    has_explicit_identity = "score_identity" in payload
+    if has_explicit_identity and payload.get("score_identity") != COMPOSITE_SCORE_IDENTITY:
+        return None
+    if "score_normalization" in payload:
+        effective_norm = payload.get("score_normalization")
+    elif not has_explicit_identity and normalization is not None:
+        effective_norm = normalization
+    else:
+        return None
+    if not isinstance(effective_norm, Mapping) or effective_norm.get("rule") != COMPOSITE_SCORE_IDENTITY:
+        return None
+    configuration = effective_norm.get("configuration_sha256")
     if (not isinstance(configuration, str) or len(configuration) != 64
             or any(char not in "0123456789abcdef" for char in configuration)):
         return None
-    maximum, raw = normalization.get("maximum"), payload.get("raw_score")
+    maximum, raw = effective_norm.get("maximum"), payload.get("raw_score")
     if type(maximum) not in (int, float) or type(raw) not in (int, float):
         return None
     try:
@@ -222,9 +301,44 @@ def _priority_score(payload: Mapping[str, Any], weight: int) -> int | None:
     except OverflowError:
         return None
     value = payload.get("score")
-    if type(value) not in (int, float) or not 0 <= value <= 1 or value != raw / maximum:
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
         return None
-    return _points(value, float(weight), cap=weight)
+    if not math.isclose(float(value), float(raw) / float(maximum), rel_tol=0.0, abs_tol=1e-12):
+        return None
+    return _unit_score(value, weight, scale="0..1")
+
+
+def _history_sii_score(payload: Mapping[str, Any], weight: int) -> int | None:
+    sii = payload.get("sii")
+    if not isinstance(sii, Mapping):
+        return None
+    declared = _declared_scale(sii) or _declared_scale(payload)
+    if declared == "invalid":
+        return None
+    if declared == "0..1":
+        raw_val = sii.get("score")
+        if type(raw_val) not in (int, float) or not 0.0 <= float(raw_val) <= 1.0:
+            return None
+        return _unit_score(raw_val, weight, scale="0..1")
+    if (declared == "0..100" or sii.get("identity") == SII_SCORE_IDENTITY
+            or "inputs" in sii or "weight_coverage" in sii):
+        return _unit_score(sii.get("score"), weight, scale="0..100")
+    return _legacy_unversioned_score(sii.get("score"), weight)
+
+
+def _history_hotspot_score(payload: Mapping[str, Any], weight: int) -> int | None:
+    declared = _declared_scale(payload)
+    if declared == "invalid":
+        return None
+    if declared == "0..1":
+        raw_val = payload.get("score")
+        if type(raw_val) not in (int, float) or not 0.0 <= float(raw_val) <= 1.0:
+            return None
+        return _unit_score(raw_val, weight, scale="0..1")
+    if (declared == "0..100" or payload.get("sii") == SII_SCORE_IDENTITY
+            or payload.get("schema") == HOTSPOT_ENTRY_SCHEMA or "inputs" in payload):
+        return _unit_score(payload.get("score"), weight, scale="0..100")
+    return _legacy_unversioned_score(payload.get("score"), weight)
 
 
 def _path(row: Mapping[str, Any]) -> str | None:
@@ -477,19 +591,18 @@ def _signal_rows(scope: AcceptedScope, weights: RankWeights = DEFAULT_RANK_WEIGH
     for shard in scope.producer("review_prioritization").shards:
         for row in store.entities((shard,), kinds=("priority_item",)):
             rows["lps"].append({"identity": row["identity"], "path": _path(row), "role": "priority",
-                                "value": _priority_score(row["payload"], weights.lps),
+                                "value": _priority_score(row["payload"], weights.lps, shard=shard),
                                 "shard_sha256": scope.shard_sha256(shard)})
     for shard in scope.producer("source_history").shards:
         for row in store.entities((shard,), kinds=("history_signal", "hotspot")):
             native = str(row["native_id"])
             if row["kind"] == "history_signal" and native.startswith("file:"):
-                sii = row["payload"].get("sii") if isinstance(row["payload"].get("sii"), Mapping) else {}
                 rows["sii"].append({"identity": row["identity"], "path": _path(row), "role": "history",
-                                    "value": _unit_score(sii.get("score"), weights.sii),
+                                    "value": _history_sii_score(row["payload"], weights.sii),
                                     "shard_sha256": scope.shard_sha256(shard)})
             elif row["kind"] == "hotspot":
                 rows["hotspot"].append({"identity": row["identity"], "path": _path(row), "role": "hotspot",
-                                        "value": _unit_score(row["payload"].get("score"), weights.hotspot),
+                                        "value": _history_hotspot_score(row["payload"], weights.hotspot),
                                         "shard_sha256": scope.shard_sha256(shard)})
     for shard in scope.producer("security_tagging").shards:
         for row in store.entities((shard,), kinds=("tag_assignment",)):

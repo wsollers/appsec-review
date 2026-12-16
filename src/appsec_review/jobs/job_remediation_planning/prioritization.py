@@ -7,31 +7,85 @@ items, with deterministic tie-breaking by ``finding_id`` and ``claim_id``.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
 from typing import Any
 
 PRIORITY_RANKING_SCHEMA = "appsec-review/remediation-priority-ranking/2"
 
 _VALID_SEVERITIES = frozenset({"critical", "high", "medium", "low", "informational"})
+_AUTHORITATIVE_SEVERITY_PROVIDERS = frozenset({"application_risk_matrix", "application_risk_matrix/3"})
+
+
+def _clean_severity(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm in _VALID_SEVERITIES:
+            return norm
+    return None
+
+
+def _scores_technical_severity(finding: Mapping[str, Any]) -> str | None:
+    scores = finding.get("scores")
+    if not isinstance(scores, Sequence) or isinstance(scores, (str, bytes)):
+        return None
+    authoritative: list[str] = []
+    fallback: list[str] = []
+    for entry in scores:
+        if not isinstance(entry, Mapping):
+            continue
+        dim = entry.get("technical_severity")
+        rating = _clean_severity(dim.get("rating") if isinstance(dim, Mapping) else dim)
+        if rating is None:
+            continue
+        provider = entry.get("provider")
+        if isinstance(provider, Mapping) and (
+            provider.get("implementation") in _AUTHORITATIVE_SEVERITY_PROVIDERS
+            or provider.get("id") in _AUTHORITATIVE_SEVERITY_PROVIDERS
+            or (isinstance(dim, Mapping) and dim.get("scale") in _AUTHORITATIVE_SEVERITY_PROVIDERS)
+        ):
+            authoritative.append(rating)
+        else:
+            fallback.append(rating)
+    if authoritative and len(set(authoritative)) == 1:
+        return authoritative[0]
+    if not authoritative and fallback and len(set(fallback)) == 1:
+        return fallback[0]
+    return None
 
 
 def _normalized_severity(finding: Mapping[str, Any]) -> str:
-    if "ship_block" in finding:
+    if "ship_block" in finding and finding["ship_block"] is not None:
         block = finding["ship_block"]
-        raw = block.get("technical_severity") if isinstance(block, Mapping) else None
+        if not isinstance(block, Mapping):
+            return "unknown"
+        rated = _clean_severity(block.get("technical_severity"))
+        if rated is not None:
+            return rated
+        missing_factors = block.get("missing_factors")
+        if (
+            block.get("technical_severity") is None
+            and isinstance(missing_factors, Sequence)
+            and not isinstance(missing_factors, (str, bytes))
+            and "unscored_independent_club_finding" in missing_factors
+        ):
+            scored = _scores_technical_severity(finding)
+            if scored is not None:
+                return scored
         # The accepted policy rating is authoritative, including when it is unrated.
-        return raw.strip().lower() if isinstance(raw, str) and raw.strip().lower() in _VALID_SEVERITIES else "unknown"
+        return "unknown"
+    if "scores" in finding:
+        scored = _scores_technical_severity(finding)
+        if scored is not None:
+            return scored
     for key in ("technical_severity", "severity", "standalone_severity"):
-        raw = finding.get(key)
-        if isinstance(raw, str) and raw.strip().lower() in _VALID_SEVERITIES:
-            return raw.strip().lower()
+        rated = _clean_severity(finding.get(key))
+        if rated is not None:
+            return rated
     return "unknown"
 
 
 def _composed_severity(finding: Mapping[str, Any]) -> str | None:
-    raw = finding.get("composed_severity")
-    if isinstance(raw, str) and raw.strip().lower() in _VALID_SEVERITIES:
-        return raw.strip().lower()
-    return None
+    return _clean_severity(finding.get("composed_severity"))
 
 
 def _is_chain_elevated(finding: Mapping[str, Any], standalone: str, composed: str | None) -> bool:
@@ -40,10 +94,11 @@ def _is_chain_elevated(finding: Mapping[str, Any], standalone: str, composed: st
     if composed in {"critical", "high"} and standalone not in {"critical"}:
         if composed == "critical" or standalone != "high":
             return True
-    chain_ids = finding.get("attack_chains", finding.get("chain_ids"))
-    if isinstance(chain_ids, Sequence) and not isinstance(chain_ids, (str, bytes)) and len(chain_ids) > 0:
-        if standalone in {"medium", "low"}:
-            return True
+    for key in ("attack_chains", "attack_chain_ids", "chain_ids"):
+        chain_ids = finding.get(key)
+        if isinstance(chain_ids, Sequence) and not isinstance(chain_ids, (str, bytes)) and len(chain_ids) > 0:
+            if standalone in {"medium", "low"}:
+                return True
     return False
 
 
@@ -61,18 +116,49 @@ def _is_reachable(finding: Mapping[str, Any]) -> bool | None:
 
 def _numeric_score(finding: Mapping[str, Any]) -> float:
     if "scores" in finding:
-        # Accepted scores have independent, provider-labelled scales, not a scalar risk score.
-        # Zero is the neutral tie weight, not a measured score or a substitute for missing evidence.
+        # Accepted score dimensions have independent, provider-labelled scales and are never combined.
+        # Only an explicit single-scale remediation_priority value in [0, 100] breaks same-tier ties.
+        scores = finding.get("scores")
+        if isinstance(scores, Sequence) and not isinstance(scores, (str, bytes)):
+            priority_values: list[tuple[str, float]] = []
+            saw_invalid_priority = False
+            for entry in scores:
+                if not isinstance(entry, Mapping):
+                    continue
+                rp = entry.get("remediation_priority")
+                if rp is None:
+                    continue
+                if not isinstance(rp, Mapping):
+                    saw_invalid_priority = True
+                    break
+                scale_name = rp.get("scale")
+                val = rp.get("value")
+                if not isinstance(scale_name, str) or not scale_name.strip():
+                    saw_invalid_priority = True
+                    break
+                if val is None:
+                    continue
+                if (
+                    not isinstance(val, (int, float))
+                    or isinstance(val, bool)
+                    or not math.isfinite(val)
+                    or not 0.0 <= float(val) <= 100.0
+                ):
+                    saw_invalid_priority = True
+                    break
+                priority_values.append((scale_name.strip(), float(val)))
+            if not saw_invalid_priority and priority_values and len({s for s, _ in priority_values}) == 1:
+                return max(v for _, v in priority_values)
         return 0.0
     for key in ("score", "risk_score", "priority_score", "cvss_score"):
         val = finding.get(key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
             return max(0.0, min(100.0, float(val)))
     scoring = finding.get("scoring")
     if isinstance(scoring, Mapping):
         for key in ("score", "risk_score", "composite_score"):
             val = scoring.get(key)
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                 return max(0.0, min(100.0, float(val)))
     return 0.0
 
@@ -121,6 +207,10 @@ def finding_risk_sort_key(finding: Mapping[str, Any]) -> tuple[int, float, str, 
         tier = 6
     else:
         tier = 7
+
+    raw_state = finding.get("state")
+    if isinstance(raw_state, str) and raw_state.strip().lower() not in {"", "confirmed"}:
+        tier += 8
 
     finding_id = _finding_identifier(finding)
     claim_id = str(finding.get("claim_id") or "")

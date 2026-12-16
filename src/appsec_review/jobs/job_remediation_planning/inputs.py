@@ -28,46 +28,30 @@ _MAX_LOCAL_BUFFERS = 8
 _MAX_DOMINATING_GUARDS = 6
 
 
-def merge_promoted_club_review(run_root: Path, verified: Mapping[str, Any]) -> dict[str, Any]:
+def merge_promoted_club_review(
+    run_root: Path,
+    verified: Mapping[str, Any],
+    *,
+    max_packages: int | None = None,
+) -> dict[str, Any]:
+    from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
     from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
         load_promoted_club_findings,
     )
 
-    promoted = load_promoted_club_findings(run_root)
-    if not promoted.findings:
-        return verified if isinstance(verified, dict) else dict(verified)
-    existing_fids = {item["finding_package_id"] for item in verified["packages"]}
-    existing_cids = {item["claim_id"] for item in verified["packages"]}
-    novel_confirmed = [
-        item for item in promoted.findings.values()
-        if item.get("state") == "confirmed"
-        and item["finding_package_id"] not in existing_fids
-        and item["claim_id"] not in existing_cids
-    ]
-    if not novel_confirmed:
-        return verified if isinstance(verified, dict) else dict(verified)
-    augmented = dict(verified)
-    augmented["packages"] = sorted(
-        [*verified["packages"], *novel_confirmed],
-        key=lambda row: str(row["finding_package_id"]),
+    augmented = merge_promoted_club_into_verified_review(
+        run_root,
+        verified,
+        max_packages=max_packages,
     )
-    partition = dict(verified["partition"])
-    partition["confirmed"] = sorted({
-        *partition["confirmed"],
-        *(item["finding_package_id"] for item in novel_confirmed),
-    })
-    augmented["partition"] = partition
-    bound_set = {(str(b["path"]), str(b["sha256"])) for b in verified.get("bindings", ())}
-    if promoted.manifest_ref is not None:
-        bound_set.add((str(promoted.manifest_ref["path"]), str(promoted.manifest_ref["sha256"])))
-    for item in novel_confirmed:
-        bound_set.add((str(item["path"]), str(item["sha256"])))
-    augmented["bindings"] = [{"path": p, "sha256": s} for p, s in sorted(bound_set)]
-    rel_map = dict(verified.get("_promoted_club_relations") or {})
-    for item in novel_confirmed:
-        cid = str(item["claim_id"])
-        if cid in promoted.relations_by_claim:
-            rel_map[cid] = list(promoted.relations_by_claim[cid])
+    promoted = load_promoted_club_findings(run_root)
+    if not promoted.relations_by_claim:
+        return augmented
+    rel_map = dict(augmented.get("_promoted_club_relations") or {})
+    merged_cids = {str(item.get("claim_id") or "") for item in augmented.get("packages", ())}
+    for cid, rows in sorted(promoted.relations_by_claim.items()):
+        if cid in merged_cids and cid not in rel_map:
+            rel_map[cid] = list(rows)
     if rel_map:
         augmented["_promoted_club_relations"] = rel_map
     return augmented
@@ -79,7 +63,7 @@ def load_review(run_root: Path, repository_root: Path, bounds: RemediationBounds
                                     max_packages=bounds.max_packages).document
     if verified["run_id"] != run_root.name:
         raise IntegrityError("remediation review run identity mismatch")
-    return merge_promoted_club_review(run_root, verified)
+    return merge_promoted_club_review(run_root, verified, max_packages=bounds.max_packages)
 
 
 def confirmed_findings(review: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -103,7 +87,7 @@ def evidence_relations(run_root: Path, review: Mapping[str, Any], finding: Mappi
         promoted_map = review.get("_promoted_club_relations")
         if isinstance(promoted_map, Mapping) and claim_id in promoted_map:
             raw_rows = promoted_map[claim_id]
-        elif finding.get("cohort") == "independent_review_club":
+        else:
             from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
                 load_promoted_club_findings,
             )

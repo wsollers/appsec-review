@@ -252,7 +252,7 @@ def shard_done() -> None:
         call.completed += 1
 
 
-def validation_lock(lock):
+def validation_lock(lock: Any) -> Any:
     return lock if _CURRENT.get() is None else _ObservedLock(lock)
 
 

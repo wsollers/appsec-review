@@ -3,7 +3,7 @@ title: "Review protocol v3: two intakes, one review"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_inference_security_review"]
+jobs: ["job_independent_review_club", "job_inference_security_review"]
 last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 ---
 # Review protocol v3: two intakes, one review
@@ -11,13 +11,34 @@ last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 Previously recorded page-specific revision: `fadb6c2e9f8e23a99a59bf3c26cab82db7060493`; the
 frontmatter watermark follows the repository-wide docs-sync record, not this individual revision.
 
-Status: design, decided with the user on 2026-11-16 from the evidence of application runs `2026-11-15-0005`
-and `2026-11-15-0006`; **partially implemented**. Defect-site clustering, `claim/3`,
-configurable refuters, the bounded campaign planner and one-round defaults have landed.
-The separate hunting producer, incremental campaign runtime and replacement of the two lanes
-remain proposals. The checked-in recipe still enables the blue pair and all-claim judge selection;
-their removal/escalation-only use below is a design decision, not the current default.
-[Review inference and guidance](review-inference-and-guidance.md) describes current dispatch.
+Status: design recorded with the user on 2026-11-16 from application runs `2026-11-15-0005`
+and `2026-11-15-0006`; **partially implemented and superseded in part by streaming cooperating pools
+and the Independent Review Club**. Implemented in the current codebase:
+
+- Defect-site clustering, `claim/3` identity, configurable refuters, the bounded campaign planner, and
+  one-round (`max_rounds = 1`) execution.
+- Streaming cooperating-pool execution (`CooperatingStagePipeline` + lock-free `AtomicMaildirSpool`)
+  with bounded sanitized re-analysis bounces (`rounds.max_reanalysis_bounces`, `selective_followup_enabled`)
+  across Lane A (`lead_review`) and Lane B (`hunt_review`).
+- Fail-closed R6 verifier blindness receipts (`appsec-review/verifier-request-check/1` and
+  `appsec-review/verifier-structure-capture/1`): missing, null, malformed, or unverified blindness
+  checks record `verifier_request_check_unavailable` and never yield `confirmed` (R5) or R3 tie-break
+  confirmation.
+- Conflict-gated judge selection (`when = "conflict"`) and opt-in R3 conflict tie-break
+  (`r3_tiebreak_enabled`, policy rule `r3-verifier-judge-tiebreak/1`): by default
+  (`r3_tiebreak_enabled = false`) the judge remains strictly advisory; when enabled, a contested
+  predicate resolves only when a blind independent verifier's own receipted evidence and every admitted
+  judge verdict agree on the winning side.
+- SAST-blind multi-team discovery in `job_independent_review_club`, bridged into
+  `job_inference_security_review` (`club_verification.verify_propositions`) for blind verification and
+  novel finding promotion (opt-out in `fast-triage` / `copilot-fast-triage` via `enabled = false`).
+
+The standalone `model_hypothesis` campaign producer described in section 4.1 and full retirement of
+Lane B remain unimplemented proposals (`appsec-review.toml` still defaults to `when = "all"` and
+`blue_per_team = 1` to preserve base semantic fingerprints, while runtime profiles specialize judge
+gating, model distinctness, and Club activation).
+[Review inference and guidance](review-inference-and-guidance.md) and
+[Independent Review Club](independent-review-club.md) describe current dispatch.
 Each migration step below is a TODO entry; nothing here authorises a
 review run, a model call or a job-boundary change outside the
 [add-a-job-contract](../../.claude/skills/add-a-job-contract/SKILL.md) checklist.

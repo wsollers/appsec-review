@@ -24,7 +24,7 @@ from appsec_review.config.native_dagster import native_execution_requested
 from appsec_review.runtime.resources import (
     bounded_execution, reserve_execution, review_resources_active, tracked_container,
 )
-from appsec_review.storage import atomic_json, canonical_json
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.signing.images import ImageSignatureVerifier
 from appsec_review.signing.core import SignatureVerificationError
@@ -561,6 +561,135 @@ class BuildContainerExecutor:
             execution_receipt=(retained / "outcome.json"
                                if execution_root is not None and retained is not None else None),
             cleanup_complete=(install_dir is not None or execution_root is not None) and not self._cleanup_failed,
+        )
+
+    @bounded_execution(cpu="1", memory="1g", action="build.sandbox")
+    def execute_sandbox(
+        self,
+        argv: Sequence[str],
+        *,
+        workspace: Path,
+        working_directory: str,
+        environment: Mapping[str, str],
+        timeout_seconds: int | None = None,
+        evidence_root: Path | None = None,
+        read_only_workspace: bool = True,
+    ) -> BuildCommandResult:
+        """Execute an opt-in PoC compile/run command inside a locked-down offline container.
+
+        Receipts are always written to ``evidence_root`` outside ``workspace`` so post-execution
+        workspace tamper checks stay completely uncontaminated.
+        """
+        from appsec_review.jobs.job_poc_generation.poc_execution_gate import validate_sandbox_docker_command
+
+        if self.network != "none":
+            raise ValueError("sandbox execution requires network none")
+        eff_timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
+        if type(eff_timeout) is not int or not 1 <= eff_timeout <= 600:
+            raise ValueError("sandbox timeout_seconds must be an integer in [1, 600]")
+        if not argv or any(not isinstance(value, str) or not value or "\0" in value for value in argv):
+            raise ValueError("sandbox command argv is invalid")
+        for key, value in environment.items():
+            if not isinstance(key, str) or not isinstance(value, str) or "\0" in key or "\0" in value:
+                raise ValueError("sandbox environment entry is invalid")
+        root = workspace.resolve(strict=True)
+        if workspace.is_symlink() or working_directory.startswith("/") or ".." in working_directory.split("/"):
+            raise ValueError("sandbox working directory is not a contained workspace directory")
+        relative_workdir = Path(*working_directory.split("/"))
+        current = root
+        for component in relative_workdir.parts:
+            current = current / component
+            if current.is_symlink():
+                raise ValueError("sandbox working directory traverses a symlink")
+        resolved_workdir = (root / relative_workdir).resolve(strict=True)
+        if not resolved_workdir.is_dir() or root != resolved_workdir and root not in resolved_workdir.parents:
+            raise ValueError("sandbox working directory escaped the run-owned workspace")
+
+        execution_root = evidence_root if evidence_root is not None else self.execution_evidence_root
+        if execution_root is None:
+            raise ValueError("sandbox execution requires a separate host-owned evidence_root outside workspace")
+        if (any(path.is_symlink() for path in (execution_root, *execution_root.parents))
+                or execution_root.resolve().is_relative_to(root)
+                or root.is_relative_to(execution_root.resolve())):
+            raise ValueError("execution evidence requires a separate host-owned directory outside all mounts")
+        execution_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        self._verify_profile_image()
+        started_at, started = datetime.now(timezone.utc).isoformat(), time.monotonic()
+        if not read_only_workspace:
+            self._make_workspace_writable(root)
+        bind_source = self._bind_source(root)
+        runtime_user = application_runtime_user(self.profile.user)
+        mount_spec = f"type=bind,src={bind_source},dst=/workspace" + (",readonly" if read_only_workspace else "")
+        command = [
+            "docker", "run", "--rm", *(("--pull", "never") if self.network_offline else ()),
+            "--name", _container_name(), "--network", "none", "--read-only",
+            "--user", runtime_user, "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges",
+            "--cpus", "1", "--memory", "1g",
+            "--pids-limit", "128",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
+            "--workdir", f"/workspace/{working_directory}",
+            "--mount", mount_spec,
+            "--env", "HOME=/tmp", "--env", "LANG=C.UTF-8", "--env", "LC_ALL=C.UTF-8", "--env", "TZ=UTC",
+        ]
+        for key, value in sorted(environment.items()):
+            command.extend(("--env", f"{key}={value}"))
+        command.extend(("--entrypoint", argv[0], self.profile.image_id, *argv[1:]))
+        isolation = validate_sandbox_docker_command(
+            command,
+            timeout_seconds=eff_timeout,
+            output_bytes=self.output_bytes,
+            require_read_only_workspace=read_only_workspace,
+        )
+
+        retained = None
+        execution_record: dict[str, Any] = {}
+        try:
+            self._register_lease(command, root, None)
+            with tracked_container(command[command.index("--name") + 1], self.runner, label="Sandbox"):
+                code, stdout, stderr, timed_out = self.runner(command, eff_timeout)
+                retained = execution_root / command[command.index("--name") + 1]
+                retained.mkdir(mode=0o700, parents=True)
+                atomic_bytes(retained / "stdout", stdout[:self.output_bytes])
+                atomic_bytes(retained / "stderr", stderr[:self.output_bytes])
+                execution_record = {
+                    "exit_code": code,
+                    "timed_out": timed_out,
+                    "started_at": started_at,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+                    "isolation": isolation,
+                    "cleanup": "PENDING",
+                }
+                atomic_json(retained / "outcome.json", execution_record)
+                if safety.active():
+                    safety.check_running()
+                    safety.failed_result(
+                        code in {125, 126, 127},
+                        f"sandbox container failed to launch; evidence: {retained}",
+                        action="build.sandbox",
+                    )
+                self._stop_on_timeout(command, timed_out)
+        finally:
+            if "command" in locals():
+                self._confirm_cleanup(command)
+            if not read_only_workspace:
+                self._restrict_workspace(root)
+        if retained is not None:
+            atomic_json(retained / "outcome.json", {**execution_record, "cleanup": "SUCCEEDED"})
+        stdout_truncated, stderr_truncated = len(stdout) > self.output_bytes, len(stderr) > self.output_bytes
+        tail_bytes = min(32768, self.output_bytes)
+        return BuildCommandResult(
+            tuple(argv), code, stdout[:self.output_bytes], stderr[:self.output_bytes], timed_out,
+            stdout_bytes=len(stdout), stderr_bytes=len(stderr),
+            stdout_truncated=stdout_truncated, stderr_truncated=stderr_truncated,
+            stdout_tail=stdout[-tail_bytes:] if stdout_truncated else b"",
+            stderr_tail=stderr[-tail_bytes:] if stderr_truncated else b"",
+            stdout_file=retained / "stdout" if retained is not None else None,
+            stderr_file=retained / "stderr" if retained is not None else None,
+            execution_receipt=retained / "outcome.json" if retained is not None else None,
+            cleanup_complete=not self._cleanup_failed,
         )
 
     def _container(self, command: Sequence[str]):

@@ -37,9 +37,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L539) |
-| `assess` | `assess.validate` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L408) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L135) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L748) |
+| `assess` | `assess.validate` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L613) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_validation/job.py#L236) |
 
 ### Accepted input declarations
 
@@ -57,6 +57,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_language_build` | `jvm_build_actions` | `appsec-review/retrieval-index/2` | current_out | optional | gap |
 | `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
 | `job_language_build` | `build_workspaces` | `application/octet-stream` | current_out | optional | gap |
+| `job_poc_generation` | `poc_generation_summary` | `appsec-review/poc-generation-handoff/2` | current_out | required | reject |
+| `job_poc_generation` | `poc_reproducers` | `appsec-review/poc-provenance/2` | current_out | optional | gap |
 | `job_remediation_planning` | `remediation_planning_summary` | `appsec-review/remediation-planning/1` | current_out | required | reject |
 | `job_remediation_planning` | `remediation_proposals` | `appsec-review/remediation-plan/1` | current_out | optional | gap |
 
@@ -94,7 +96,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_remediation_planning`.
+Declared predecessors: `job_remediation_planning`, `job_poc_generation`.
 
 ### Declared dataflow
 
@@ -161,16 +163,26 @@ flowchart LR
   input_schema11["application/octet-stream"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_remediation_planning"]
-  input12["remediation_planning_summary"]
-  input_schema12["appsec-review/remediation-planning/1"]
+  producer12["job_poc_generation"]
+  input12["poc_generation_summary"]
+  input_schema12["appsec-review/poc-generation-handoff/2"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
-  producer13["job_remediation_planning"]
-  input13["remediation_proposals"]
-  input_schema13["appsec-review/remediation-plan/1"]
+  producer13["job_poc_generation"]
+  input13["poc_reproducers"]
+  input_schema13["appsec-review/poc-provenance/2"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
+  producer14["job_remediation_planning"]
+  input14["remediation_planning_summary"]
+  input_schema14["appsec-review/remediation-planning/1"]
+  producer14 --> input14 --> job
+  input14 -. schema .-> input_schema14
+  producer15["job_remediation_planning"]
+  input15["remediation_proposals"]
+  input_schema15["appsec-review/remediation-plan/1"]
+  producer15 --> input15 --> job
+  input15 -. schema .-> input_schema15
   output0["remediation_validation_receipts"]
   output_schema0["appsec-review/remediation-validation/1"]
   job --> output0

@@ -156,16 +156,24 @@ class RemediationValidationSettings:
     max_requests_per_turn: int = 8
     max_window_lines: int = 240
     max_source_files: int = 32
+    execute_in_sandbox: bool = False
+    sandbox_timeout_seconds: int = 30
 
     def __post_init__(self) -> None:
         for key, (low, high) in _VALIDATION_OPTIONAL_LIMITS.items():
             integer(getattr(self, key), key, high, low=low)
         if self.min_requests_per_turn > self.max_requests_per_turn:
             raise ValueError("min_requests_per_turn cannot exceed max_requests_per_turn")
+        boolean(self.execute_in_sandbox, "execute_in_sandbox")
+        integer(self.sandbox_timeout_seconds, "sandbox_timeout_seconds", 600, low=1)
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RemediationValidationSettings:
-        allowed = _VALIDATION_REQUIRED_KEYS | set(_VALIDATION_OPTIONAL_LIMITS)
+        allowed = (
+            _VALIDATION_REQUIRED_KEYS
+            | set(_VALIDATION_OPTIONAL_LIMITS)
+            | {"execute_in_sandbox", "sandbox_timeout_seconds"}
+        )
         if not isinstance(value, Mapping) or not (_VALIDATION_REQUIRED_KEYS <= set(value) <= allowed):
             raise ValueError(f"remediation validation settings must contain {sorted(_VALIDATION_REQUIRED_KEYS)} "
                              f"and only {sorted(allowed)}")
@@ -177,11 +185,27 @@ class RemediationValidationSettings:
         for key, (low, high) in _VALIDATION_OPTIONAL_LIMITS.items():
             optional[key] = (integer(value[key], key, high, low=low)
                              if key in value else getattr(bounds, key))
+        execute_in_sandbox = (
+            boolean(value["execute_in_sandbox"], "execute_in_sandbox")
+            if "execute_in_sandbox" in value
+            else False
+        )
+        sandbox_timeout_seconds = (
+            integer(value["sandbox_timeout_seconds"], "sandbox_timeout_seconds", 600, low=1)
+            if "sandbox_timeout_seconds" in value
+            else 30
+        )
         return cls(boolean(value["enabled"], "enabled"), bounds,
                    RemediationModel.from_mapping(value["reviewer"]), tuple(adapters),
                    integer(value["command_timeout_seconds"], "command_timeout_seconds", 7200),
                    integer(value["output_bytes"], "output_bytes", 2**20),
-                   **optional)
+                   **optional,
+                   execute_in_sandbox=execute_in_sandbox,
+                   sandbox_timeout_seconds=sandbox_timeout_seconds)
 
     def settings_sha256(self) -> str:
-        return hashlib.sha256(canonical_json(asdict(self))).hexdigest()
+        payload = asdict(self)
+        if not self.execute_in_sandbox:
+            payload.pop("execute_in_sandbox", None)
+            payload.pop("sandbox_timeout_seconds", None)
+        return hashlib.sha256(canonical_json(payload)).hexdigest()

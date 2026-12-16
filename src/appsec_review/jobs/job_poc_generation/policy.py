@@ -46,7 +46,7 @@ ALLOWED_KINDS = frozenset({
     "ForStmt", "IfStmt", "ReturnStmt", "BreakStmt", "ContinueStmt", "NullStmt", "SwitchStmt", "CaseStmt",
     "DefaultStmt", "CXXTryStmt", "CXXCatchStmt", "StaticAssertDecl", "TypeAliasDecl", "TypedefDecl",
     "CompoundLiteralExpr", "DesignatedInitExpr", "DesignatedInitUpdateExpr", "SubstNonTypeTemplateParmExpr",
-    "CXXScalarValueInitExpr", "PredefinedExpr", "ImplicitValueInitExpr", "OpaqueValueExpr", "FunctionDecl",
+    "CXXScalarValueInitExpr", "PredefinedExpr", "OpaqueValueExpr", "FunctionDecl",
     "ParmVarDecl",
 })
 SPECIFIC_KINDS = {
