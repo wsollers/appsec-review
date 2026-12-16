@@ -75,33 +75,46 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
         text = fenced.group(1).strip()
     decoder = json.JSONDecoder()
     candidates: list[Mapping[str, Any]] = []
+    bare_verifier_candidates: list[Mapping[str, Any]] = []
     objects = 0
+    accepted_end = -1
     for index, character in enumerate(text):
-        if character != "{":
+        if character != "{" or index < accepted_end:
             continue
         try:
-            value, _ = decoder.raw_decode(text[index:])
+            value, end_offset = decoder.raw_decode(text[index:])
         except json.JSONDecodeError:
             continue
         objects += 1
+        matched: Mapping[str, Any] | None = None
         if isinstance(value, Mapping) and value.get("schema") == schema:
-            candidates.append(value)
+            matched = value
         elif (schema == _NATIVE_RESOLUTION_SCHEMA and isinstance(value, Mapping) and
               set(value) == _NATIVE_RESOLUTION_FIELDS):
-            candidates.append({"schema": schema, **value})
+            matched = {"schema": schema, **value}
         elif (schema == "appsec-review/target-analysis-proposal/2" and
               isinstance(value, Mapping) and "schema" not in value and
               set(value) == {"component_proposals", "build_recipes"}):
             # The expected schema is already fixed by the authenticated request.  Accept
             # only this exact, unambiguous omission; conflicting or extra fields remain
             # invalid and the ordinary proposal validators still authorize every value.
-            candidates.append({"schema": schema, **value})
+            matched = {"schema": schema, **value}
         elif (schema in {_WORKER_TURN_SCHEMA, _OWASP_TURN_SCHEMA} and isinstance(value, Mapping) and
               "schema" not in value and value.get("action") in {"retrieve", "final"}):
             # Same rule for a review cell's or OWASP worker's turn: the authenticated request fixes the schema,
             # the model often leaves the field out of an otherwise valid turn, and the turn validators still check
             # every other field.
-            candidates.append({"schema": schema, **value})
+            matched = {"schema": schema, **value}
+        elif (schema == _WORKER_TURN_SCHEMA and isinstance(value, Mapping) and
+              "schema" not in value and "action" not in value and
+              "disposition" in value and "per_predicate" in value and
+              set(value) <= {"claim", "disposition", "per_predicate", "evidence_requests"}):
+            bare_verifier_candidates.append({"schema": schema, "action": "final", "result": value})
+        if matched is not None:
+            candidates.append(matched)
+            accepted_end = index + end_offset
+    if not candidates and len(bare_verifier_candidates) == 1:
+        candidates = bare_verifier_candidates
     unique = {json.dumps(value, sort_keys=True, separators=(",", ":")): value for value in candidates}
     if len(unique) != 1:
         failure_class = ("several_objects" if len(unique) > 1 else "empty_reply" if not text

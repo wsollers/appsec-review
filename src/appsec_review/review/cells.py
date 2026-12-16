@@ -1166,7 +1166,12 @@ def _next_turn_transcript_budgets(
         hard_turn = hard_total - prior_transcript_bytes
         if type(reported_input_tokens) is int and 0 < reported_input_tokens <= spec.max_input_tokens:
             rem_tokens = max(0, int(spec.max_input_tokens) - reported_input_tokens)
-            rem_bytes = rem_tokens * _BYTES_PER_TOKEN_ESTIMATE
+            empirical_bpt = (
+                min(float(_BYTES_PER_TOKEN_ESTIMATE), max(1.6, (turn_prompt_bytes / reported_input_tokens) * 0.85))
+                if turn_prompt_bytes >= reported_input_tokens
+                else float(_BYTES_PER_TOKEN_ESTIMATE)
+            )
+            rem_bytes = int(rem_tokens * empirical_bpt)
             soft_turn = min(soft_turn, int(rem_bytes * _SAFE_TRANSCRIPT_HEADROOM_RATIO))
             hard_turn = min(hard_turn, int(rem_bytes * _HARD_TRANSCRIPT_HEADROOM_RATIO))
         return soft_turn, hard_turn
@@ -1271,7 +1276,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             file_candidate = expand_params.get("files")
             if (
                 isinstance(file_candidate, str)
-                and (view is None or file_candidate not in view.files)
+                and (view is None or file_candidate not in getattr(view, "files", ()))
                 and file_candidate in attempt.labels.labels
             ):
                 request = {
@@ -1292,7 +1297,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         not isinstance(decision, AuthorityDenied)
         and decision.tool == EXPAND_TOOL
         and "files" in decision.parameters
-        and (view is None or str(decision.parameters["files"]) not in view.files)
+        and (view is None or str(decision.parameters["files"]) not in getattr(view, "files", ()))
     ):
         decision = AuthorityDenied("unknown_label", _missing_expand_file_reason, decision.filter_sha256)
     elif (
@@ -1302,7 +1307,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         and request.get("tool") == EXPAND_TOOL
         and isinstance(request.get("parameters"), Mapping)
         and set(request["parameters"]) - {"offset"} == {"files"}
-        and (view is None or not view.files)
+        and (view is None or not getattr(view, "files", ()))
     ):
         raw_files = request["parameters"]["files"]
         if (isinstance(raw_files, str) and bool(raw_files)) or (

@@ -1061,7 +1061,10 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                     },
                 )
             continue
-        settings = table(job["settings"], f"{field}.settings", {"models", "roles", "budgets", "lanes", "teams", "rounds"})
+        settings = table(job["settings"], f"{field}.settings", {"models", "roles", "budgets", "lanes", "teams", "rounds", "red_output"})
+        if "red_output" in settings:
+            from appsec_review.review.red_discovery import _CEILINGS as _RED_CEILINGS
+            keys += typed(settings["red_output"], f"{field}.settings.red_output", {k: int for k in _RED_CEILINGS})
         if "teams" in settings:
             keys += typed(settings["teams"], f"{field}.settings.teams", {"review_teams": int})
         if "rounds" in settings:
@@ -1171,7 +1174,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 roles.setdefault(name, {}).update(values)
             continue
         review = ("jobs", job_id, "settings")
-        for section in ("lanes", "teams", "rounds"):
+        for section in ("lanes", "teams", "rounds", "red_output"):
             if section in settings:
                 base_table((*review, section)).update(settings[section])
         for name, values in settings.get("models", {}).items():

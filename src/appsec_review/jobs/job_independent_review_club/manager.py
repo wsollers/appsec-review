@@ -282,12 +282,44 @@ class _ClubAreaView:
     locator_paths: frozenset[str]
     packaged_refs: frozenset[str]
     document: Mapping[str, Any] = field(default_factory=lambda: {"material_gaps": [], "omitted": {}})
+    files: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
+    lead_refs: tuple[str, ...] = ()
+    texts: Mapping[str, str] = field(default_factory=dict)
 
     def table(self, extra_known: Iterable[str] = ()) -> LabelTable:
-        return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known))
+        return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known), texts=self.texts)
 
-    def file_page(self, _name: str, _offset: int, _limit: int) -> dict[str, Any] | None:
-        return None
+    def with_extra(self, refs: Iterable[str], *, prefix: str = "A") -> tuple["_ClubAreaView", dict[str, str]]:
+        labels = dict(self.labels)
+        by_ref: dict[str, str] = {}
+        for label, ref in labels.items():
+            by_ref.setdefault(ref, label)
+        added: dict[str, str] = {}
+        count = sum(1 for label in labels if label.startswith(prefix))
+        for ref in refs:
+            if ref not in by_ref:
+                count += 1
+                labels[f"{prefix}{count}"] = ref
+                by_ref[ref] = f"{prefix}{count}"
+            added[ref] = by_ref[ref]
+        return replace(self, labels=labels, packaged_refs=self.packaged_refs | frozenset(added)), added
+
+    @property
+    def view_sha256(self) -> str:
+        return sha256_hex(dict(self.document))
+
+    def file_page(self, name: str, offset: int, limit: int) -> dict[str, Any] | None:
+        rows = self.files.get(name)
+        if rows is None:
+            return None
+        page = rows[offset : offset + limit]
+        return {
+            "file": name,
+            "offset": offset,
+            "count": len(rows),
+            "rows": list(page),
+            "next_offset": offset + len(page) if offset + len(page) < len(rows) else None,
+        }
 
 
 _FILE_OR_INDIRECT_CONSTRUCT_KINDS: frozenset[str] = frozenset({
