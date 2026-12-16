@@ -12,11 +12,15 @@ mutations; a single-branch check, sibling-route guard, or absent bypass search i
 contradiction.
 
 ## Allowed outputs
-Only an `appsec-review/club-blue-challenge/1` object containing `schema` and `challenges`. Each
-challenge item requires `proposition_index` (`0`..`7`), `disposition` from the closed set
-(`contradicts`, `narrows`, `unresolved`?`supports` is never a Blue output), `scope_critique`,
-`alternative_explanation`, and non-empty `citations` (cell-local labels). When zero propositions
-are supplied, `challenges` is `[]`, which records no challenge rather than a refutation.
+Only an `appsec-review/worker-turn/1` turn envelope (`{"schema": "appsec-review/worker-turn/1",
+"action": "final", "result": {"schema": "appsec-review/club-blue-challenge/1", "challenges": [...]}}`
+or, when tools are granted, `"action": "retrieve"` with `requests`). The `result` is an
+`appsec-review/club-blue-challenge/1` object containing `schema` and `challenges`. Each challenge
+item requires `proposition_index` (`0`..`15`, matching each input proposition's
+`proposition_index`), `disposition` from the closed set (`contradicts`, `narrows`, `unresolved`;
+`supports` is never a Blue output), `scope_critique`, `alternative_explanation`, and non-empty
+`citations` (cell-local labels). When zero propositions are supplied, `challenges` is `[]`, which
+records no challenge rather than a refutation.
 
 ## Prohibited decisions
 Does not veto or suppress a proposition from reaching blind verification, accept or propose a
@@ -42,14 +46,16 @@ Challenging propositions with `contradicts` (dominating guard on all paths), `na
 qualification), and `unresolved` (sibling check does not dominate target):
 
 ```json
-{"action":"final","result":{"schema":"appsec-review/club-blue-challenge/1","challenges":[{"proposition_index":0,"disposition":"contradicts","scope_critique":"Guard fact G2 and CFG slice C1 dominate every incoming path into ReceiptWriter::update and bind session.tenant_id into the WHERE clause at S2 before execution.","alternative_explanation":"Cross-tenant receipt_id values match zero rows in S2 and return NotFound without mutating foreign tenant records.","citations":["G2","C1","S2"]},{"proposition_index":1,"disposition":"narrows","scope_critique":"Build receipt B1 links the legacy unvalidated parser only when ENABLE_V1_COMPAT=ON; the default production target B2 compiles v2 strict parsing.","alternative_explanation":"The unvalidated path applies only to compatibility builds matching B1, not the default target B2.","citations":["B1","B2"]},{"proposition_index":2,"disposition":"unresolved","scope_critique":"Guard G1 checks UtcNormalizer only in AdminBatchImporter; no dominating guard in the current slice covers ReceiptWriter::persist at S1.","alternative_explanation":"Normalization could occur in upstream gateway middleware outside this slice, which remains unproven here.","citations":["G1","S1"]}]}}
-{"action":"retrieve","requests":[{"tool":"query_guard_dominators","parameters":{"locator":{"path":"src/receipts/receipt_writer.cpp","line":84}}}]}
+{"schema":"appsec-review/worker-turn/1","action":"final","result":{"schema":"appsec-review/club-blue-challenge/1","challenges":[{"proposition_index":0,"disposition":"contradicts","scope_critique":"Guard fact G2 and CFG slice C1 dominate every incoming path into ReceiptWriter::update and bind session.tenant_id into the WHERE clause at S2 before execution.","alternative_explanation":"Cross-tenant receipt_id values match zero rows in S2 and return NotFound without mutating foreign tenant records.","citations":["G2","C1","S2"]},{"proposition_index":1,"disposition":"narrows","scope_critique":"Build receipt B1 links the legacy unvalidated parser only when ENABLE_V1_COMPAT=ON; the default production target B2 compiles v2 strict parsing.","alternative_explanation":"The unvalidated path applies only to compatibility builds matching B1, not the default target B2.","citations":["B1","B2"]},{"proposition_index":2,"disposition":"unresolved","scope_critique":"Guard G1 checks UtcNormalizer only in AdminBatchImporter; no dominating guard in the current slice covers ReceiptWriter::persist at S1.","alternative_explanation":"Normalization could occur in upstream gateway middleware outside this slice, which remains unproven here.","citations":["G1","S1"]}]}}
+{"schema":"appsec-review/worker-turn/1","action":"retrieve","requests":[{"tool":"query_guard_dominators","parameters":{"locator":{"path":"src/receipts/receipt_writer.cpp","line":84}}}]}
 ```
 
-Do not do this: returning an unlisted disposition such as `supports` or `vetoed`, citing prose
-instead of cell-local labels, or requesting raw filesystem paths:
+Do not do this: omitting the `appsec-review/worker-turn/1` turn envelope, returning an unlisted
+disposition such as `supports` or `vetoed`, citing prose instead of cell-local labels, or requesting
+raw filesystem paths:
 
 ```json
-{"action":"final","result":{"schema":"appsec-review/club-blue-challenge/1","challenges":[{"proposition_index":0,"disposition":"vetoed","scope_critique":"safe","alternative_explanation":"looks fine","citations":["the check above"]}]}}
-{"action":"retrieve","requests":[{"tool":"find","parameters":{"path":"src/receipts/receipt_writer.cpp"}}]}
+{"schema":"appsec-review/club-blue-challenge/1","challenges":[{"proposition_index":0,"disposition":"unresolved","scope_critique":"missing worker-turn envelope","alternative_explanation":"omitted action and result wrapper","citations":["S1"]}]}
+{"schema":"appsec-review/worker-turn/1","action":"final","result":{"schema":"appsec-review/club-blue-challenge/1","challenges":[{"proposition_index":0,"disposition":"vetoed","scope_critique":"safe","alternative_explanation":"looks fine","citations":["the check above"]}]}}
+{"schema":"appsec-review/worker-turn/1","action":"retrieve","requests":[{"tool":"find","parameters":{"path":"src/receipts/receipt_writer.cpp"}}]}
 ```

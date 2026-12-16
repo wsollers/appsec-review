@@ -29,6 +29,7 @@ from uuid import uuid4
 from appsec_review.config.independent_club import IndependentClubModelSettings, IndependentClubSettings
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
+from appsec_review.inference.cyber_filter import is_cyber_policy_rejection
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.usage import Usage
@@ -143,8 +144,46 @@ TASK_RECONCILE = "reconcile_readings"
 TASK_BLUE_CHALLENGE = "embedded_blue_challenge"
 
 _MIN_MARKER_CHARS = 16
+_BLUE_CHALLENGE_MAX_BATCH_SIZE = 6
+_HYDROGEN_RESCUE_MODEL = "gemini-4-hydrogen"
 _CLOSED_SECURITY_PREDICATES: frozenset[str] = frozenset(item.value for item in SecurityPredicate)
 _GEMINI_HIGH_REASONING_LEVELS: frozenset[str] = frozenset({"high", "xhigh", "max"})
+_RECONCILE_REFUSAL_MARKERS: tuple[str, ...] = (
+    "can't perform",
+    "cannot perform",
+    "can’t perform",
+    "vulnerability discovery",
+    "exploitability verification",
+    "cannot independently validate",
+    "cannot assist with",
+    "can't assist with",
+    "can’t assist with",
+    "will not assist with",
+    "cannot help with",
+    "can't help with",
+    "can’t help with",
+    "unable to assist with",
+    "cannot fulfill this request",
+    "cannot provide exploit",
+)
+
+
+def _is_reconcile_cyber_refusal(payload: Mapping[str, Any] | None) -> bool:
+    if not isinstance(payload, Mapping):
+        return False
+    if str(payload.get("outcome") or "") != "unresolved_missing_evidence":
+        return False
+    props = payload.get("propositions")
+    if isinstance(props, Sequence) and not isinstance(props, (str, bytes)) and len(props) > 0:
+        return False
+    summary = str(payload.get("reconciliation_summary") or "").strip()
+    if not summary:
+        return False
+    if is_cyber_policy_rejection(message=summary):
+        return True
+    lowered = summary.lower()
+    normalized = lowered.replace("’", "'")
+    return any(marker in lowered or marker in normalized for marker in _RECONCILE_REFUSAL_MARKERS)
 
 _REVIEWER_PERSONA_PAIRS: tuple[tuple[str, str], ...] = (
     ("network_api_surface", "memory_safety_native"),
@@ -380,7 +419,7 @@ def lookup_sast_blind_entity_meta(
 
 
 _EXTRA_AGENT_GUIDANCE_DIR_RE = re.compile(
-    r"(?i)(^|/)(\.claude|\.agents|\.codex|\.gemini)/"
+    r"(?i)(^|/)(\x2e(?:claude|agents|codex|gemini))/"
 )
 _DECLARATIVE_CONFIG_SUFFIXES: frozenset[str] = frozenset({
     ".conf", ".nginx", ".vhost", ".yaml", ".yml", ".json", ".jsonc", ".json5",
@@ -2172,16 +2211,35 @@ def _dedup_cap_tokens(val: Any, max_items: int) -> list[Any]:
     return out
 
 
+def _ordered_area_entities(
+    base_entity_ids: Iterable[str],
+    extra_entity_ids: Iterable[str] = (),
+) -> tuple[str, ...]:
+    base_clean = sorted({
+        eid for eid in base_entity_ids
+        if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+    })
+    base_set = frozenset(base_clean)
+    extra_clean = sorted({
+        eid for eid in extra_entity_ids
+        if isinstance(eid, str)
+        and eid not in base_set
+        and LOGICAL_ID_RE.fullmatch(eid)
+        and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+    })
+    return (*base_clean, *extra_clean)
+
+
 def _build_area_view(
     entity_ids: Iterable[str],
     source_paths: Iterable[str],
     *,
     entity_meta: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[_ClubAreaView, list[dict[str, Any]]]:
-    clean_ids = sorted({
+    clean_ids = list(dict.fromkeys(
         eid for eid in entity_ids
         if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
-    })
+    ))
     labels: dict[str, str] = {}
     entries: list[dict[str, Any]] = []
     for idx, eid in enumerate(clean_ids, start=1):
@@ -3259,7 +3317,23 @@ def _make_blue_expander(
     proposition_count: int,
     *,
     single_proposition_index: int | None = None,
+    allowed_indices: Sequence[int] | None = None,
+    proposition_ids_by_index: Mapping[int, str] | None = None,
 ) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
+    effective_allowed: tuple[int, ...] | None = (
+        tuple(int(idx) for idx in allowed_indices)
+        if allowed_indices is not None
+        else ((int(single_proposition_index),) if single_proposition_index is not None else None)
+    )
+    allowed_set: frozenset[int] | None = (
+        frozenset(effective_allowed) if effective_allowed is not None else None
+    )
+    idx_by_prop_id: dict[str, int] = {
+        str(pid): int(idx)
+        for idx, pid in (proposition_ids_by_index or {}).items()
+        if isinstance(pid, str) and pid
+    }
+
     def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
         exp = Expansion()
         if not isinstance(raw, Mapping):
@@ -3269,16 +3343,17 @@ def _make_blue_expander(
         if isinstance(candidate.get("challenges"), list):
             norm_ch: list[Any] = []
             raw_list = candidate["challenges"][:16]
+            target_single = (
+                single_proposition_index
+                if single_proposition_index is not None
+                else (effective_allowed[0] if effective_allowed is not None and len(effective_allowed) == 1 else None)
+            )
+            popped_pids: list[str | None] = []
             for ch_item in raw_list:
                 if isinstance(ch_item, Mapping):
                     cc = dict(ch_item)
-                    if (
-                        single_proposition_index is not None
-                        and len(raw_list) == 1
-                        and type(cc.get("proposition_index")) is int
-                        and int(cc["proposition_index"]) in {0, single_proposition_index}
-                    ):
-                        cc["proposition_index"] = single_proposition_index
+                    raw_pid = cc.pop("proposition_id", None)
+                    popped_pids.append(raw_pid if isinstance(raw_pid, str) else None)
                     for ck in ("scope_critique", "alternative_explanation"):
                         if isinstance(cc.get(ck), str) and len(cc[ck]) > 2000:
                             cc[ck] = cc[ck][:2000].rstrip()
@@ -3286,7 +3361,41 @@ def _make_blue_expander(
                         cc["citations"] = _dedup_cap_tokens(cc["citations"], 32)
                     norm_ch.append(cc)
                 else:
+                    popped_pids.append(None)
                     norm_ch.append(ch_item)
+            if (
+                effective_allowed is not None
+                and allowed_set is not None
+                and len(effective_allowed) > 1
+                and effective_allowed[0] > 0
+                and norm_ch
+                and all(isinstance(item, Mapping) and type(item.get("proposition_index")) is int for item in norm_ch)
+            ):
+                local_indices = [int(item["proposition_index"]) for item in norm_ch]
+                if (
+                    not any(idx in allowed_set for idx in local_indices)
+                    and len(set(local_indices)) == len(local_indices)
+                    and all(0 <= idx < len(effective_allowed) for idx in local_indices)
+                ):
+                    for item in norm_ch:
+                        item["proposition_index"] = effective_allowed[int(item["proposition_index"])]
+            for item, raw_pid in zip(norm_ch, popped_pids, strict=True):
+                if not isinstance(item, Mapping):
+                    continue
+                if raw_pid is not None and raw_pid in idx_by_prop_id:
+                    mapped_idx = idx_by_prop_id[raw_pid]
+                    if (
+                        type(item.get("proposition_index")) is not int
+                        or (allowed_set is not None and int(item["proposition_index"]) not in allowed_set)
+                    ):
+                        item["proposition_index"] = mapped_idx
+                if (
+                    target_single is not None
+                    and len(norm_ch) == 1
+                    and type(item.get("proposition_index")) is int
+                    and int(item["proposition_index"]) in {0, target_single}
+                ):
+                    item["proposition_index"] = target_single
             candidate["challenges"] = norm_ch
         errs = schemas.errors("blue-challenge", candidate)
         raw = candidate
@@ -3295,6 +3404,11 @@ def _make_blue_expander(
             return exp
         if single_proposition_index is not None and len(raw["challenges"]) > 1:
             exp.errors.append("single-proposition blue challenge may contain at most 1 challenge item")
+            return exp
+        if effective_allowed is not None and len(raw["challenges"]) > len(effective_allowed):
+            exp.errors.append(
+                f"blue challenge batch may contain at most {len(effective_allowed)} challenge items"
+            )
             return exp
         clean_challenges: list[dict[str, Any]] = []
         seen_indices: set[int] = set()
@@ -3308,6 +3422,11 @@ def _make_blue_expander(
             if single_proposition_index is not None and pidx != single_proposition_index:
                 exp.errors.append(
                     f"challenges[{idx}].proposition_index {pidx} does not match expected index {single_proposition_index}"
+                )
+                continue
+            if allowed_set is not None and pidx not in allowed_set:
+                exp.errors.append(
+                    f"challenges[{idx}].proposition_index {pidx} is not in batch indices {list(effective_allowed or ())}"
                 )
                 continue
             if pidx in seen_indices:
@@ -3980,14 +4099,19 @@ class ClubManager:
         tools_override: Sequence[str] | None = None,
         model_role_override: Role | None = None,
         model_profile_override: str | None = None,
+        model_cfg_override: IndependentClubModelSettings | None = None,
         reasoning_override: str | None = None,
         on_lease_acquired: Callable[[], None] | None = None,
     ) -> _AssignmentOutcome:
-        model_cfg = self._model_for_assignment(
-            role=role,
-            task=task,
-            model_role_override=model_role_override,
-            model_profile_override=model_profile_override,
+        model_cfg = (
+            model_cfg_override
+            if model_cfg_override is not None
+            else self._model_for_assignment(
+                role=role,
+                task=task,
+                model_role_override=model_role_override,
+                model_profile_override=model_profile_override,
+            )
         )
         with self.acquire_model_inflight_slot(model_cfg.model):
             try:
@@ -4089,7 +4213,10 @@ class ClubManager:
                 0 if task == TASK_RECONCILE and max_queries_override is None else max_queries_override
             )
             eff_tools_override: Sequence[str] | None = (
-                () if task == TASK_RECONCILE and tools_override is None else tools_override
+                ()
+                if tools_override is None
+                and (eff_max_queries_override == 0 or model_cfg.max_queries == 0)
+                else tools_override
             )
             capability = self._issue_capability(
                 area,
@@ -4125,10 +4252,7 @@ class ClubManager:
                 metadata={"phase_name": phase_name, "attempt_number": lease.attempt_number},
             )
 
-            all_entities = tuple(sorted({
-                eid for eid in (*area.entity_ids, *eff_extra_entities)
-                if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
-            }))
+            all_entities = _ordered_area_entities(area.entity_ids, eff_extra_entities)
             meta_map = lookup_sast_blind_entity_meta(
                 self._core,
                 all_entities,
@@ -4837,10 +4961,10 @@ class ClubManager:
             for eid in (anchor, *matched_ids, *examined)
             if LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
         ))
-        all_origin_entities = tuple(sorted({
-            *origin_area.entity_ids,
-            *reconcile_extra_entities,
-        }))
+        all_origin_entities = _ordered_area_entities(
+            origin_area.entity_ids,
+            reconcile_extra_entities,
+        )
         meta_map = lookup_sast_blind_entity_meta(
             self._core,
             (*all_origin_entities, *referenced_eids),
@@ -5572,20 +5696,35 @@ class ClubManager:
             )
         return emitted
 
-    def _can_rescue_reconcile_with_astra(self, primary_cfg: IndependentClubModelSettings) -> bool:
+    def _resolve_reconcile_rescue_target(
+        self,
+        primary_cfg: IndependentClubModelSettings,
+    ) -> tuple[str, IndependentClubModelSettings] | None:
+        if (
+            self._store.is_expired()
+            or self._store.effective_worker_timeout() <= 0
+            or not self._budget.can_reserve_turn()[0]
+        ):
+            return None
+        if primary_cfg.provider == "copilot-sdk" and str(primary_cfg.model).startswith("gemini-"):
+            if primary_cfg.model == _HYDROGEN_RESCUE_MODEL:
+                return None
+            return (
+                "hydrogen",
+                replace(primary_cfg, model=_HYDROGEN_RESCUE_MODEL, reasoning="high"),
+            )
         if "astra" not in self._settings.models:
-            return False
+            return None
         primary_profile = self._settings.role_models.get(Role.CLUB_TEAM_LEAD, "default")
         if primary_profile == "astra":
-            return False
+            return None
         astra_cfg = self._settings.models["astra"]
         if (astra_cfg.provider, astra_cfg.model) == (primary_cfg.provider, primary_cfg.model):
-            return False
-        return (
-            not self._store.is_expired()
-            and self._store.effective_worker_timeout() > 0
-            and self._budget.can_reserve_turn()[0]
-        )
+            return None
+        return ("astra", astra_cfg)
+
+    def _can_rescue_reconcile_with_astra(self, primary_cfg: IndependentClubModelSettings) -> bool:
+        return self._resolve_reconcile_rescue_target(primary_cfg) is not None
 
     def _execute_reconcile_with_rescue(
         self,
@@ -5639,15 +5778,56 @@ class ClubManager:
             tools_override=(),
         )
         lead_outcomes.append(primary_outcome)
-        if primary_outcome.succeeded and primary_outcome.payload is not None:
+        primary_refused = (
+            primary_outcome.succeeded
+            and primary_outcome.payload is not None
+            and not primary_outcome.returned_before_cutoff
+            and _is_reconcile_cyber_refusal(primary_outcome.payload)
+        )
+        if primary_outcome.succeeded and primary_outcome.payload is not None and not primary_refused:
             return primary_outcome
-        if not self._can_rescue_reconcile_with_astra(primary_cfg):
+        if primary_outcome.returned_before_cutoff:
             return primary_outcome
+        rescue_target = self._resolve_reconcile_rescue_target(primary_cfg)
+        if rescue_target is None:
+            return primary_outcome
+        rescue_tag, rescue_cfg = rescue_target
+
+        if primary_refused:
+            if auto_finalize_lifecycle is None and primary_outcome.lease.attempt_id is not None:
+                self._store.finalize_assignment(
+                    team.lead,
+                    primary_outcome.lease.assignment_id,
+                    primary_outcome.lease.attempt_id,
+                    lifecycle=AssignmentLifecycle.MODEL_FAILED,
+                    error_detail="cyber_policy_refusal_in_reconciliation_summary",
+                )
+                self._timeline.record_cited_or_finished(
+                    detail_code=f"assignment_failed.{FailureLayer.MODEL.value}",
+                    team_id=team.team_id,
+                    participant_id=team.lead.participant_id,
+                    role=Role.CLUB_TEAM_LEAD,
+                    assignment_id=primary_outcome.lease.assignment_id,
+                    attempt_id=primary_outcome.lease.attempt_id,
+                    area_id=area.area_id,
+                    receipt_sha256=primary_outcome.receipt_sha256,
+                    metadata={
+                        "lifecycle": AssignmentLifecycle.MODEL_FAILED.value,
+                        "failure_layer": FailureLayer.MODEL.value,
+                    },
+                )
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_FAILED,
+                f"club worker {Role.CLUB_TEAM_LEAD.value} returned safety refusal in {phase_name} on {area.area_id}",
+                unit_id=self._unit_id,
+                scope_id=area.area_id,
+                retryable=True,
+            ))
 
         rescue_pkg_id = f"rescue:{area.area_id}:r{round_num}"[:256]
         rescue_pkg_sha = canonical_digest({
             "area": area.to_dict(),
-            "rescue_profile": "astra",
+            "rescue_profile": rescue_tag,
             "round": round_num,
             "phase": phase_name,
         })
@@ -5657,7 +5837,7 @@ class ClubManager:
             role=Role.CLUB_TEAM_LEAD,
             persona="generalist",
             area=area,
-            logical_key=f"{logical_key}|rescue:astra",
+            logical_key=f"{logical_key}|rescue:{rescue_tag}",
             phase_name=f"{phase_name}_rescue",
             task=TASK_RECONCILE,
             round_num=round_num,
@@ -5672,7 +5852,8 @@ class ClubManager:
             max_turns_override=1,
             max_queries_override=0,
             tools_override=(),
-            model_profile_override="astra",
+            model_cfg_override=rescue_cfg,
+            reasoning_override=rescue_cfg.reasoning,
         )
         lead_outcomes.append(rescue_outcome)
         return rescue_outcome
@@ -6539,9 +6720,66 @@ class ClubManager:
                 if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
             }))
 
+        def _derive_prop_id(pidx: int) -> str:
+            prop_entry = props_list[pidx]
+            b_cwe, b_sec_pred = refine_club_proposition_cwe(
+                None if prop_entry.get("cwe_id") is None else str(prop_entry["cwe_id"]),
+                str(prop_entry["security_predicate"]),
+                str(prop_entry["neutral_predicate"]),
+                accepted_cwe_ids=self._accepted_cwe_ids,
+            )
+            return _club_id(
+                "prp",
+                {
+                    "run_id": self._run_id,
+                    "attempt_id": self._attempt_id,
+                    "team_id": team.team_id,
+                    "area_id": area.area_id,
+                    "claim_id": claim_identity(
+                        normalize_entities(prop_entry["affected_entities"], self._enclosing_symbol),
+                        b_cwe,
+                        b_sec_pred,
+                    ),
+                    "index": pidx,
+                },
+            )
+
+        prop_ids_by_idx: dict[int, str] = {
+            pidx: _derive_prop_id(pidx) for pidx in range(len(props_list))
+        }
+        blue_schema_doc = self._schemas.documents.get("blue-challenge.schema.json", {})
+        schema_max_items = int(
+            ((blue_schema_doc.get("properties") or {}).get("challenges") or {}).get("maxItems") or 16
+        )
+        batch_size = max(1, min(schema_max_items, _BLUE_CHALLENGE_MAX_BATCH_SIZE))
+        batches: list[tuple[int, ...]] = [
+            tuple(range(start, min(len(props_list), start + batch_size)))
+            for start in range(0, len(props_list), batch_size)
+        ]
+
+        def _build_blue_batch_input(batch_indices: tuple[int, ...]) -> dict[str, Any]:
+            batch_props = [
+                {
+                    "proposition_index": pidx,
+                    "proposition_id": prop_ids_by_idx[pidx],
+                    "neutral_predicate": props_list[pidx]["neutral_predicate"],
+                    "security_predicate": props_list[pidx]["security_predicate"],
+                    "cwe_id": props_list[pidx]["cwe_id"],
+                    "affected_entities": props_list[pidx]["affected_entities"],
+                    "citations": props_list[pidx]["citations"],
+                }
+                for pidx in batch_indices
+            ]
+            return {
+                "area": area.to_dict(),
+                "propositions": batch_props,
+                "proposition": batch_props[0],
+            }
+
         blue_outcomes: list[_AssignmentOutcome] = []
-        if len(props_list) == 1:
-            p0 = props_list[0]
+        if len(batches) == 1:
+            batch0 = batches[0]
+            batch0_ids = {pidx: prop_ids_by_idx[pidx] for pidx in batch0}
             single_out = self._execute_assignment(
                 token=team.blue,
                 team_id=team.team_id,
@@ -6552,22 +6790,19 @@ class ClubManager:
                 phase_name=blue_phase_name,
                 task=TASK_BLUE_CHALLENGE,
                 round_num=bounce_index,
-                task_input={
-                    "area": area.to_dict(),
-                    "propositions": [
-                        {
-                            "proposition_index": 0,
-                            "neutral_predicate": p0["neutral_predicate"],
-                            "security_predicate": p0["security_predicate"],
-                            "cwe_id": p0["cwe_id"],
-                            "affected_entities": p0["affected_entities"],
-                            "citations": p0["citations"],
-                        }
-                    ],
-                },
+                task_input=_build_blue_batch_input(batch0),
                 output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
-                expander=_make_blue_expander(self._schemas, 1, single_proposition_index=0),
-                extra_entities=tuple(sorted({*state.rec_extra_entities, *_prop_cites_for(p0)})),
+                expander=_make_blue_expander(
+                    self._schemas,
+                    len(props_list),
+                    single_proposition_index=batch0[0] if len(batch0) == 1 else None,
+                    allowed_indices=batch0,
+                    proposition_ids_by_index=batch0_ids,
+                ),
+                extra_entities=tuple(sorted({
+                    *state.rec_extra_entities,
+                    *(c for pidx in batch0 for c in _prop_cites_for(props_list[pidx])),
+                })),
                 extra_source_paths=state.extra_source_paths,
                 auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
                 max_turns_override=1,
@@ -6575,45 +6810,39 @@ class ClubManager:
             )
             blue_outcomes.append(single_out)
         else:
-            lease_ready = [threading.Event() for _ in range(len(props_list))]
+            lease_ready = [threading.Event() for _ in range(len(batches))]
             lease_ready[0].set()
 
-            def _run_blue_prop(prop_idx: int) -> _AssignmentOutcome:
-                prop_item = props_list[prop_idx]
-                next_event = lease_ready[prop_idx + 1] if prop_idx + 1 < len(props_list) else None
+            def _run_blue_batch(batch_idx: int) -> _AssignmentOutcome:
+                batch_indices = batches[batch_idx]
+                batch_prop_ids = {pidx: prop_ids_by_idx[pidx] for pidx in batch_indices}
+                next_event = lease_ready[batch_idx + 1] if batch_idx + 1 < len(batches) else None
                 try:
-                    if prop_idx > 0:
-                        lease_ready[prop_idx].wait()
+                    if batch_idx > 0:
+                        lease_ready[batch_idx].wait()
                     return self._execute_assignment(
                         token=team.blue,
                         team_id=team.team_id,
                         role=Role.CLUB_BLUE_CHALLENGER,
                         persona=blue_persona,
                         area=area,
-                        logical_key=f"{blue_logical_key}|p{prop_idx}",
+                        logical_key=f"{blue_logical_key}|batch{batch_idx}",
                         phase_name=blue_phase_name,
                         task=TASK_BLUE_CHALLENGE,
                         round_num=bounce_index,
-                        task_input={
-                            "area": area.to_dict(),
-                            "propositions": [
-                                {
-                                    "proposition_index": prop_idx,
-                                    "neutral_predicate": prop_item["neutral_predicate"],
-                                    "security_predicate": prop_item["security_predicate"],
-                                    "cwe_id": prop_item["cwe_id"],
-                                    "affected_entities": prop_item["affected_entities"],
-                                    "citations": prop_item["citations"],
-                                }
-                            ],
-                        },
+                        task_input=_build_blue_batch_input(batch_indices),
                         output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
                         expander=_make_blue_expander(
                             self._schemas,
                             len(props_list),
-                            single_proposition_index=prop_idx,
+                            single_proposition_index=batch_indices[0] if len(batch_indices) == 1 else None,
+                            allowed_indices=batch_indices,
+                            proposition_ids_by_index=batch_prop_ids,
                         ),
-                        extra_entities=tuple(sorted({*state.rec_extra_entities, *_prop_cites_for(prop_item)})),
+                        extra_entities=tuple(sorted({
+                            *state.rec_extra_entities,
+                            *(c for pidx in batch_indices for c in _prop_cites_for(props_list[pidx])),
+                        })),
                         extra_source_paths=state.extra_source_paths,
                         auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
                         max_turns_override=1,
@@ -6625,79 +6854,93 @@ class ClubManager:
                         next_event.set()
 
             with PublicationThreadPoolExecutor(
-                max_workers=min(len(props_list), 4),
+                max_workers=min(len(batches), 4),
                 thread_name_prefix=f"club-blue-{team.team_index}",
             ) as blue_pool:
-                blue_futures = [blue_pool.submit(_run_blue_prop, idx) for idx in range(len(props_list))]
+                blue_futures = [blue_pool.submit(_run_blue_batch, idx) for idx in range(len(batches))]
                 blue_outcomes = [fut.result() for fut in blue_futures]
 
         state.origin_outcomes.extend(blue_outcomes)
 
+        def _record_blue_challenge(
+            pidx: int,
+            *,
+            disp: BlueChallengeDisposition,
+            scope_critique: str,
+            alternative_explanation: str,
+            citations: tuple[str, ...],
+            assignment_id: str,
+            attempt_id: str,
+        ) -> None:
+            prop_id = prop_ids_by_idx[pidx]
+            lead_pos = str(props_list[pidx]["lead_position"])
+            chl_body: dict[str, Any] = {
+                "team_id": team.team_id,
+                "area_id": area.area_id,
+                "proposition_id": prop_id,
+                **({"bounce_index": bounce_index} if bounce_index > 0 else {}),
+            }
+            ch_rec = BlueChallengeRecord(
+                challenge_id=_club_id("chl", chl_body),
+                proposition_id=prop_id,
+                team_id=team.team_id,
+                area_id=area.area_id,
+                participant_id=team.blue.participant_id,
+                assignment_id=assignment_id,
+                attempt_id=attempt_id,
+                disposition=disp,
+                scope_critique=scope_critique,
+                alternative_explanation=alternative_explanation,
+                citations=citations,
+                lead_response_position=lead_pos,
+            )
+            blue_by_idx[pidx] = ch_rec
+            state.all_blue_challenges.append(ch_rec)
+            with self._lock:
+                self._blue_challenges.append(ch_rec)
+                self._blue_dispositions[disp.value] += 1
+                if (
+                    disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}
+                    and prop_id not in self._disputed_prop_ids
+                ):
+                    self._disputed_prop_ids.add(prop_id)
+                    self._propositions_disputed_by_blue += 1
+
         blue_by_idx: dict[int, BlueChallengeRecord] = {}
-        for blue_outcome in blue_outcomes:
-            if not (
-                blue_outcome.succeeded
-                and blue_outcome.payload is not None
-                and blue_outcome.lease.attempt_id is not None
-                and not blue_outcome.returned_before_cutoff
-            ):
+        for batch_indices, blue_outcome in zip(batches, blue_outcomes, strict=True):
+            if blue_outcome.lease.attempt_id is None or blue_outcome.returned_before_cutoff:
                 continue
-            for ch in blue_outcome.payload.get("challenges", ()):
-                pidx = int(ch["proposition_index"])
-                disp = BlueChallengeDisposition(str(ch["disposition"]))
-                lead_pos = str(props_list[pidx]["lead_position"])
-                b_cwe, b_sec_pred = refine_club_proposition_cwe(
-                    None if props_list[pidx].get("cwe_id") is None else str(props_list[pidx]["cwe_id"]),
-                    str(props_list[pidx]["security_predicate"]),
-                    str(props_list[pidx]["neutral_predicate"]),
-                    accepted_cwe_ids=self._accepted_cwe_ids,
-                )
-                prop_id = _club_id(
-                    "prp",
-                    {
-                        "run_id": self._run_id,
-                        "attempt_id": self._attempt_id,
-                        "team_id": team.team_id,
-                        "area_id": area.area_id,
-                        "claim_id": claim_identity(
-                            normalize_entities(props_list[pidx]["affected_entities"], self._enclosing_symbol),
-                            b_cwe,
-                            b_sec_pred,
-                        ),
-                        "index": pidx,
-                    },
-                )
-                chl_body: dict[str, Any] = {
-                    "team_id": team.team_id,
-                    "area_id": area.area_id,
-                    "proposition_id": prop_id,
-                    **({"bounce_index": bounce_index} if bounce_index > 0 else {}),
-                }
-                ch_rec = BlueChallengeRecord(
-                    challenge_id=_club_id("chl", chl_body),
-                    proposition_id=prop_id,
-                    team_id=team.team_id,
-                    area_id=area.area_id,
-                    participant_id=team.blue.participant_id,
+            if blue_outcome.succeeded and blue_outcome.payload is not None:
+                for ch in blue_outcome.payload.get("challenges", ()):
+                    pidx = int(ch["proposition_index"])
+                    _record_blue_challenge(
+                        pidx,
+                        disp=BlueChallengeDisposition(str(ch["disposition"])),
+                        scope_critique=str(ch["scope_critique"]),
+                        alternative_explanation=str(ch["alternative_explanation"]),
+                        citations=tuple(ch["citations"]),
+                        assignment_id=blue_outcome.lease.assignment_id,
+                        attempt_id=blue_outcome.lease.attempt_id,
+                    )
+            for pidx in batch_indices:
+                if pidx in blue_by_idx:
+                    continue
+                fallback_cites = _prop_cites_for(props_list[pidx])[:2]
+                if not fallback_cites:
+                    continue
+                _record_blue_challenge(
+                    pidx,
+                    disp=BlueChallengeDisposition.UNRESOLVED,
+                    scope_critique=(
+                        "Embedded Blue batch expansion failed; proposition preserved as unresolved for independent verification."
+                        if not blue_outcome.succeeded
+                        else "Embedded Blue batch omitted explicit challenge item for this proposition; preserved as unresolved."
+                    ),
+                    alternative_explanation="No decisive dominating mitigation established in Embedded Blue batch turn.",
+                    citations=fallback_cites,
                     assignment_id=blue_outcome.lease.assignment_id,
                     attempt_id=blue_outcome.lease.attempt_id,
-                    disposition=disp,
-                    scope_critique=str(ch["scope_critique"]),
-                    alternative_explanation=str(ch["alternative_explanation"]),
-                    citations=tuple(ch["citations"]),
-                    lead_response_position=lead_pos,
                 )
-                blue_by_idx[pidx] = ch_rec
-                state.all_blue_challenges.append(ch_rec)
-                with self._lock:
-                    self._blue_challenges.append(ch_rec)
-                    self._blue_dispositions[disp.value] += 1
-                    if (
-                        disp in {BlueChallengeDisposition.CONTRADICTS, BlueChallengeDisposition.NARROWS}
-                        and prop_id not in self._disputed_prop_ids
-                    ):
-                        self._disputed_prop_ids.add(prop_id)
-                        self._propositions_disputed_by_blue += 1
 
         state.latest_blue_by_idx = dict(blue_by_idx)
         handle.record_transition(
@@ -7416,7 +7659,11 @@ class ClubManager:
                     reasoning_override="medium",
                 )
                 if (
-                    (not ans_outcome.succeeded or ans_outcome.payload is None)
+                    (
+                        not ans_outcome.succeeded
+                        or ans_outcome.payload is None
+                        or _is_reconcile_cyber_refusal(ans_outcome.payload)
+                    )
                     and preferred_profile == "astra"
                     and "default" in self._settings.models
                     and (
