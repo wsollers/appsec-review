@@ -286,24 +286,29 @@ def _runtime_reason(stderr: bytes, stdout: bytes = b"") -> str | None:
 
 
 def _prepare_source(unit: UnitContext, receipt: Mapping[str, Any], workspace: Path) -> list[str]:
-    """Reset only CMake/Meson configure state at the accepted build directory, never a directory named build."""
+    """Reset only configure/build cache state at the accepted build directory, never a directory named build."""
     _copy_source(unit, receipt, workspace)
     build_system = receipt.get("build_system")
-    if build_system not in {"cmake", "meson"}:
+    if build_system not in {"cmake", "meson", "autotools"}:
         return []
     recipe = receipt.get("recipe", {})
     build_dir = recipe.get("build_dir")
     if not isinstance(build_dir, str) or not build_dir:
         if build_system == "cmake":
             raise ValueError("the accepted CMake build directory is unavailable")
-        return []
+        if build_system == "autotools":
+            source_dir = recipe.get("source_dir")
+            build_dir = source_dir if isinstance(source_dir, str) and source_dir else "."
+        else:
+            return []
     build = workspace if build_dir == "." else safe_path(workspace, build_dir)
-    state_names = (
-        ("CMakeCache.txt", "CMakeFiles", ".ninja_deps", ".ninja_log")
-        if build_system == "cmake"
-        else ("meson-private", "meson-info", "meson-logs", "build.ninja",
-              "compile_commands.json", ".ninja_deps", ".ninja_log")
-    )
+    if build_system == "cmake":
+        state_names: tuple[str, ...] = ("CMakeCache.txt", "CMakeFiles", ".ninja_deps", ".ninja_log")
+    elif build_system == "meson":
+        state_names = ("meson-private", "meson-info", "meson-logs", "build.ninja",
+                       "compile_commands.json", ".ninja_deps", ".ninja_log")
+    else:
+        state_names = ("config.cache", "config.status", "config.log", "autom4te.cache")
     removed = []
     # These caches also need resetting for in-source builds. Keep all other accepted source
     # and dependency bytes, including source files that happen to live in the build directory.
@@ -319,13 +324,21 @@ def _prepare_source(unit: UnitContext, receipt: Mapping[str, Any], workspace: Pa
     return removed
 
 
+def _instance_slug_for_unit(build_unit_id: str) -> str:
+    slug = sanitize_instance_slug(build_unit_id)
+    if slug == "default" or slug != build_unit_id:
+        digest = hashlib.sha256(build_unit_id.encode("utf-8")).hexdigest()[:8]
+        slug = sanitize_instance_slug(f"{slug[:96]}_{digest}")
+    return slug
+
+
 def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: SanitizerBuildSettings,
                 executor_factory: Callable[[UnitContext, BuildProfile], Any] | None) -> dict[str, Any]:
     run_root = unit.job.run_root
     build_unit_id = str(receipt["build_unit_id"])
     recipe = receipt.get("recipe") if isinstance(receipt.get("recipe"), Mapping) else {}
     image = receipt.get("image") if isinstance(receipt.get("image"), Mapping) else {}
-    slug = sanitize_instance_slug(build_unit_id)
+    slug = _instance_slug_for_unit(build_unit_id)
     base = (
         unit.job.output_dir(SANITIZER_BUILD_WORKSPACES, instance=slug)
         if SANITIZER_BUILD_WORKSPACES in unit.job.produces
@@ -411,7 +424,7 @@ def _build_unit(unit: UnitContext, receipt: Mapping[str, Any], settings: Sanitiz
         )
         executor = executor_factory(unit, profile) if executor_factory else BuildContainerExecutor(
             profile, timeout_seconds=settings.command_timeout_seconds, output_bytes=settings.output_bytes,
-            network=network_mode)
+            network=network_mode, execution_evidence_root=root / "execution-evidence")
         executor.resolve()
     except (KeyError, RuntimeError, ValueError, TimeoutError) as exc:
         return gap(f"the accepted build image is unavailable or changed ({type(exc).__name__}: {exc})", "FAILED")

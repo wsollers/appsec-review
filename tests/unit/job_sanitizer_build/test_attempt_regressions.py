@@ -232,3 +232,94 @@ def test_cmake_masking_assignment_is_rejected_before_build(tmp_path: Path, split
     assert result["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert "command 1 sets a CMake compiler flags cache entry" in result["gaps"][0]
     assert result["workspace"] is None
+
+
+def test_safety_active_sanitizer_build_keeps_receipts_outside_workspace_and_isolates_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from appsec_review.container_runtime import build_executor
+    from appsec_review.runtime import execution_safety as safety
+
+    _, _, _, root, receipt, ctx = _synthetic_fixture(tmp_path)
+    upstream = _publish_input(ctx, [receipt])
+    monkeypatch.setattr(
+        build_executor, "default_image_verifier", lambda: SimpleNamespace(verify=lambda *_a, **_kw: None)
+    )
+
+    envelope = safety.policy(str(uuid4()), {
+        "source_commit": "a" * 40, "target_commit": "b" * 40, "configuration": {"fixture": True},
+    })
+    guardian = safety.AdmissionGuardian(envelope, root / "metadata", resolved_config_sha256="c" * 64)
+    guardian.root.mkdir(parents=True, exist_ok=True)
+
+    def _request(client, command, **fields):
+        response = guardian._dispatch({"policy_sha256": client.digest, "command": command, **fields})
+        if response.get("ok") is not True:
+            raise safety.ReviewStopped(response["reason"])
+        return response
+
+    monkeypatch.setattr(safety.SafetyClient, "request", _request)
+
+    class SafetyDockerFake(DockerFake):
+        def __call__(self, argv, timeout):
+            argv_t = tuple(argv)
+            if argv_t[:3] == ("docker", "container", "inspect"):
+                return 1, b"", f"No such container: {argv_t[3]}".encode(), False
+            return super().__call__(argv_t, timeout)
+
+    fake1 = SafetyDockerFake(build_executor.BuildProfile("native", receipt["image"]["image_tag"],
+                                                         receipt["image"]["image_id"], receipt["image"]["user"]))
+    monkeypatch.setattr(build_executor, "_run", fake1)
+
+    with safety.safety_scope(envelope):
+        out1, pub1, sum1 = _run_handlers(ctx, upstream, None, attempt="attempt_0001")
+    assert out1["build.units"]["terminal_status"] == "SUCCEEDED"
+    ws1 = root / sum1["units"][0]["workspace"]
+    manifest1 = json.loads((root / sum1["units"][0]["workspace_manifest"]["path"]).read_bytes())
+    assert not (ws1 / ".appsec-execution").exists()
+    assert not any(k.startswith(".appsec-execution") for k in manifest1["files"])
+    ev1 = list((ws1.parent / "execution-evidence").rglob("outcome.json"))
+    assert len(ev1) == 2
+    refs1 = collect_artifacts(root, pub1, sum1)
+    bytes1 = {r["path"]: (root / r["path"]).read_bytes() for r in refs1}
+
+    fake2 = SafetyDockerFake(build_executor.BuildProfile("native", receipt["image"]["image_tag"],
+                                                         receipt["image"]["image_id"], receipt["image"]["user"]))
+    monkeypatch.setattr(build_executor, "_run", fake2)
+    with safety.safety_scope(envelope):
+        out2, _pub2, sum2 = _run_handlers(ctx, upstream, None, attempt="attempt_0002")
+    assert out2["build.units"]["terminal_status"] == "SUCCEEDED"
+    assert sum1["units"][0]["workspace"] != sum2["units"][0]["workspace"]
+    assert {r["path"]: (root / r["path"]).read_bytes() for r in refs1} == bytes1
+
+
+def test_fresh_copy_strips_autotools_caches_and_disambiguates_colliding_unit_slugs(tmp_path: Path) -> None:
+    _, target, _, root, receipt, ctx = _synthetic_fixture(tmp_path)
+    receipt["build_system"] = "autotools"
+    receipt["recipe"]["build_dir"] = "native"
+    configure = ["./configure"]
+    build_cmd = ["make", "-j2"]
+    for index, argv in enumerate((configure, build_cmd)):
+        receipt = _doctored(root, receipt, index, lambda doc, argv=argv: doc.update(
+            argv=argv, working_directory="native"))
+        receipt["commands"][index]["working_directory"] = "native"
+    receipt["recipe"].update(configure_commands=[configure], build_commands=[build_cmd])
+
+    for stale in ("config.cache", "config.status", "config.log", "autom4te.cache/requests"):
+        p = target / "native" / stale
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"stale autotools state\n")
+    kept_src = target / "native" / "configure.ac"
+    kept_src.write_text("AC_INIT([demo], [1.0])\n", encoding="utf-8")
+    ctx.job.source_fingerprint = source_fingerprint(target)
+
+    res = sanitizer_job._build_unit(ctx, receipt, _settings(), lambda _u, p: DockerFake(p).executor())
+    ws = root / res["workspace"]
+    for stale in ("config.cache", "config.status", "config.log", "autom4te.cache"):
+        assert not (ws / "native" / stale).exists()
+    assert (ws / "native" / "configure.ac").is_file()
+
+    assert sanitizer_job._instance_slug_for_unit("native/a") != sanitizer_job._instance_slug_for_unit("native_a")
+    assert sanitizer_job._instance_slug_for_unit("default") != "default"

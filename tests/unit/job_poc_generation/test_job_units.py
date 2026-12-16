@@ -33,7 +33,11 @@ from appsec_review.runtime.job import JobContext
 
 @dataclass(frozen=True)
 class _PinnedJobContext(JobContext):
-    upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
+    _pinned_upstream_handoffs: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def upstream_handoffs(self) -> Mapping[str, str]:
+        return self._pinned_upstream_handoffs
 from appsec_review.storage import atomic_json, canonical_json
 from tests.fixtures.poc_generation import relay
 from tests.poc_support import FIXTURES, ROOT, FakeExecutor, ast_document, builds, manifest_of, relay_unit
@@ -73,7 +77,7 @@ def _job_context(tmp_path: Path, *, config=None, upstream: dict[str, str] | None
         evidence_target_snapshot="snap-1",
         source_fingerprint="fp-1",
         input_manifest_sha256="scope-1",
-        upstream_handoffs=MappingProxyType(
+        _pinned_upstream_handoffs=MappingProxyType(
             upstream
             if upstream is not None
             else {
