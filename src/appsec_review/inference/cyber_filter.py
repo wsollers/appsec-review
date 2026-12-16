@@ -166,6 +166,17 @@ _JSON_REFUSAL_NARRATIVE_KEYS: frozenset[str] = frozenset({
     "counterevidence_summary",
     "statement",
     "argument",
+    "scope_critique",
+    "alternative_explanation",
+    "reason",
+    "notes",
+    "limitations",
+    "expected_observation",
+    "mission",
+    "violated_invariant",
+    "corrected_invariant",
+    "scope_limitations",
+    "detail",
 })
 
 _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES: tuple[str, ...] = (
@@ -258,7 +269,7 @@ def build_policy_detail(
 
 def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]] | None:
     if isinstance(error, ProviderError):
-        if error.code != "content_filter" and error.policy_detail is None:
+        if error.code not in {"content_filter", "content_filter_json"} and error.policy_detail is None:
             return None
         detail = dict(error.policy_detail) if isinstance(error.policy_detail, Mapping) else {}
         return "provider_content_filter", error.code, detail

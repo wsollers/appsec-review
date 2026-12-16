@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from appsec_review.guidance.fragments import GuidanceError
 from appsec_review.inference import Infer, ModelRequest, ModelResult
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
     failure_category,
@@ -279,7 +280,11 @@ class NativeProposer:
         except NativeInferenceError as exc:
             self._failure(exc, stage=stage)
             raise
-        policy = RetryPolicy(self.model["retries"] + 1, on_timeout=False,
+        can_failover_timeout = (
+            str(self.model.get("provider") or "").strip().lower() == "copilot-sdk"
+            and str(self.model.get("model") or "").strip().lower() in {"gemini-4-neon", "gemini-4-carbon"}
+        )
+        policy = RetryPolicy(self.model["retries"] + 1, on_timeout=can_failover_timeout,
                              on_provider_error=True, on_invalid_output=True)
         engine = Execution(
             timeout_seconds=max(1, policy.attempts) * self.model["timeout_seconds"],
@@ -345,6 +350,14 @@ class NativeProposer:
                         "schema": "appsec-review/native-inference-response/1", **response, "usage": usage,
                         "over_cap": cap_record,
                     })
+                    if is_json_embedded_cyber_refusal(proposal):
+                        refusal_err = ProviderError(
+                            "Model emitted JSON-embedded cyber policy refusal",
+                            retryable=True,
+                            code="content_filter_json",
+                        )
+                        retry_error = refusal_err
+                        raise NativeInferenceError("model_failure", f"ProviderError: {refusal_err}") from refusal_err
                     if proposal.get("schema") != request.schema:
                         raise NativeInferenceError("invalid_output", "native model output schema does not match stage")
                 except UnicodeError as exc:

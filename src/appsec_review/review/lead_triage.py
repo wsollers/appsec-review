@@ -43,11 +43,18 @@ import threading
 from typing import Any, Callable, Collection, Mapping, Sequence
 from uuid import uuid4
 
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
 )
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
+from appsec_review.inference.execution import (
+    CallAccounting,
+    CallContext,
+    Execution,
+    RetryPolicy,
+    step_down_gemini_reasoning_on_timeout,
+)
 from appsec_review.inference.request import ModelResult
 from appsec_review.inference.usage import Usage
 from appsec_review.retrieval.core import RetrievalIntegrityError
@@ -977,7 +984,9 @@ def _catalog_record(reference: CweReference | None, impact: ImpactCatalog | None
 def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any, infer: Callable[..., Any],
                read_excerpt: ExcerptReader, reference: CweReference | None, guidance: TriageGuidance,
                schemas: Any, cache_dir: Path | None = None, shared: SharedArtifacts | None = None,
-               budget: JobBudget | None = None, max_workers: int = 4) -> TriageOutcome:
+               budget: JobBudget | None = None, max_workers: int = 4,
+               max_attempts: int = 2, retry_on_timeout: bool = False,
+               retry_on_provider_error: bool = False) -> TriageOutcome:
     """Assess every lead of ``leads``: table and CWE catalog for all, then batched model turns for the unknown.
 
     The deterministic steps run for every lead, whatever its reported severity, so a lead the scanner labelled
@@ -1113,7 +1122,8 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
             items, attempts, gap, used = _converse(
                 sub_req, sub_group, infer=infer, profile=profile, settings=settings, guidance=guidance,
                 name=settings.model_profile, catalog=catalog, schemas=schemas, batch_id=sub_id,
-                accounting=accounting)
+                accounting=accounting, max_attempts=max_attempts,
+                retry_on_timeout=retry_on_timeout, retry_on_provider_error=retry_on_provider_error)
             over_cap_failed = items is None and bool(
                 attempts and ("over_cap" in attempts[-1] or attempts[-1].get("error") == "input_byte_bound")
             )
@@ -1256,31 +1266,60 @@ def _batch_record(batch_id: str, request: Any, settings: TriageSettings, profile
 def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., Any], profile: Any,
               settings: TriageSettings, guidance: TriageGuidance, name: str, catalog: Mapping[str, Any],
               schemas: Any, batch_id: str,
-              accounting: CallAccounting | None = None
+              accounting: CallAccounting | None = None,
+              max_attempts: int = 2, retry_on_timeout: bool = False,
+              retry_on_provider_error: bool = False
               ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], str | None, int]:
-    """One model turn, then at most one repair turn carrying the validation errors."""
+    """One model turn, then bounded repair or timeout/provider failover turns."""
     attempts: list[dict[str, Any]] = []
     if not profile.enabled:
         return None, attempts, "triage_failed:model_profile_disabled", 0
     expected = [entry.lead.observation_id for entry in group]
-    current, prior = request, None
-    policy = RetryPolicy(2, on_invalid_output=True)
+    base_request = request
+    current, prior = base_request, None
+    policy = RetryPolicy(
+        max_attempts,
+        on_timeout=retry_on_timeout,
+        on_provider_error=retry_on_provider_error,
+        on_invalid_output=True,
+    )
     base_context = CallContext.current()
     call_context = replace(base_context, batch_id=batch_id) if base_context is not None else None
     execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts,
                           context=call_context, accounting=accounting)
+    retry_reason: str | None = None
+    last_error: BaseException | None = None
     for turn in range(1, policy.attempts + 1):
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
+        req_model = getattr(current, "model", None)
+        if req_model is not None and req_model != getattr(profile, "model", None):
+            attempt["model"] = req_model
+        req_reasoning = getattr(current, "reasoning", None)
+        if req_reasoning is not None and req_reasoning != getattr(profile, "reasoning", None):
+            attempt["reasoning"] = req_reasoning
         attempts.append(attempt)
         over_cap: ModelTokenCapExceeded | None = None
         result = None
+        category = FailureCategory.SCHEMA
+        candidate_gap: str | None = None
+        errors: list[str] = []
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
-                                    retry_count=turn - 1, retry_reason="schema" if turn > 1 else None)
+                                    retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
+            if is_json_embedded_cyber_refusal(result.proposal):
+                result = None
+                raise ProviderError(
+                    "Model emitted JSON-embedded cyber policy refusal",
+                    retryable=True,
+                    code="content_filter_json",
+                )
+            last_error = None
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            last_error = exc
             attempt["error"] = f"{type(exc).__name__}"
-            return None, attempts, "triage_failed:timeout", execution.calls
+            category, candidate_gap = FailureCategory.TIMEOUT, "triage_failed:timeout"
         except ModelTokenCapExceeded as exc:
+            last_error = None
             over_cap = exc
             result = exc.result if isinstance(exc.result, ModelResult) else None
         except ExecutionLimit as exc:
@@ -1292,12 +1331,17 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             attempt["error"] = exc.code
             return None, attempts, f"triage_failed:{exc.code}", execution.calls
         except ProviderError as exc:
-            attempt["error"] = type(exc).__name__
-            return None, attempts, "triage_failed:provider_error", execution.calls
+            last_error = exc
+            attempt["error"] = (
+                "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__
+            )
+            category, candidate_gap = FailureCategory.PROVIDER, "triage_failed:provider_error"
         except ModelOutputError:
+            last_error = None
             attempt["error"] = "ModelOutputError"
             errors, prior = [f"the reply was not one bounded {RESULT_SCHEMA} JSON object"], None
             attempt["errors"] = errors
+            category, candidate_gap = FailureCategory.SCHEMA, None
         if over_cap is not None and result is None:
             if execution.receipts:
                 usage = execution.receipts[-1].usage
@@ -1340,15 +1384,26 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 attempt["error"] = over_cap.code
                 return None, attempts, "triage_failed:budget", execution.calls
             prior = json.dumps(result.proposal, sort_keys=True, default=str)
+            category, candidate_gap = FailureCategory.SCHEMA, None
+        retry_target: BaseException | FailureCategory = (
+            last_error if last_error is not None and category is not FailureCategory.SCHEMA else category
+        )
         try:
-            retry = execution.retry(turn, FailureCategory.SCHEMA, policy)
+            retry = execution.retry(turn, retry_target, policy)
         except ExecutionLimit:
             return None, attempts, "triage_failed:budget", execution.calls
         if not retry:
+            if candidate_gap is not None:
+                return None, attempts, candidate_gap, execution.calls
             break
-        current = build_request([entry.item for entry in group], guidance=guidance, profile=profile, name=name,
-                                catalog=catalog, settings=settings, batch_id=batch_id, repair_errors=errors,
-                                prior=prior)
+        retry_reason = category.value
+        if category is FailureCategory.SCHEMA:
+            current = build_request([entry.item for entry in group], guidance=guidance, profile=profile, name=name,
+                                    catalog=catalog, settings=settings, batch_id=batch_id, repair_errors=errors,
+                                    prior=prior)
+        else:
+            effective_err = execution._last_error if isinstance(execution._last_error, BaseException) else last_error
+            current = step_down_gemini_reasoning_on_timeout(base_request, turn + 1, effective_err)
     return None, attempts, "triage_failed:invalid_output", execution.calls
 
 

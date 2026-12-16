@@ -668,7 +668,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 profile=settings.models[settings.triage.model_profile],
                 infer=infer or _default_infer(), read_excerpt=read_excerpt, reference=reference, guidance=guidance,
                 schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), cache_dir=job_data(unit) / "triage-cache",
-                shared=SharedArtifacts.for_job(unit.job))
+                shared=SharedArtifacts.for_job(unit.job),
+                max_attempts=settings.retry.max_attempts,
+                retry_on_timeout=settings.retry.retry_on_timeout,
+                retry_on_provider_error=settings.retry.retry_on_provider_error)
         finally:
             core.close()
         document = {**outcome.document, "run_id": unit.job.run_id,
@@ -744,7 +747,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             brief, settings=settings.hunting,
             profile=settings.models[settings.hunting.planner_profile],
             infer=infer or _default_infer(), guidance=guidance, schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY),
-            cell_id=f"hunt-planner-{unit.job.run_id}")
+            cell_id=f"hunt-planner-{unit.job.run_id}",
+            max_attempts=settings.retry.max_attempts)
         document = {**outcome.document, "run_id": unit.job.run_id, "manifest_sha256": scope.manifest_sha256,
                     "brief_artifact": brief_artifact}
         gaps = [document["gap"]] if document["gap"] else []

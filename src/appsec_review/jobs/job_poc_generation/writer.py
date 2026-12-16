@@ -24,6 +24,7 @@ import subprocess
 from typing import Any, Protocol
 
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
 )
@@ -394,6 +395,14 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
         entry["action"] = turn["action"]
         if turn["action"] == "final":
             result = turn["result"]
+            if is_json_embedded_cyber_refusal(result):
+                attempt.status, attempt.reason = "failed", "cyber_policy_refusal"
+                attempt.failure = ProviderError(
+                    "Model emitted JSON-embedded cyber policy refusal",
+                    retryable=True,
+                    code="content_filter_json",
+                )
+                return attempt
             errors = [*schemas.errors(ANSWER_NAME, result), *answer_errors(result)]
             if not isinstance(result.get("decline"), Mapping) and len(canonical_json(result)) > eff_harness_bytes:
                 errors.append(f"harness answer exceeds {eff_harness_bytes} bytes")

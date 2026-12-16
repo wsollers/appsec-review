@@ -827,6 +827,7 @@ PROFILE_LAYER = "runtime_profile"
 DEFAULT_PROFILE = "dev"
 PROFILES: tuple[str, ...] = ("dev", "prod", "fast-triage", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
                             "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
+                            "copilot-prod-neon-hydrogen",
                             "copilot-fast-triage",
                             "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 PROFILE_DIRECTORY = "profiles"
@@ -989,12 +990,26 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                         )
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            settings = table(job["settings"], f"{field}.settings", {"models"})
-            models = table(settings["models"], f"{field}.settings.models")
-            for name in sorted(models):
-                if not _NAME.fullmatch(str(name)):
-                    raise ValueError(f"configuration profile model profile name is invalid: {name}")
-                keys += typed(models[name], f"{field}.settings.models.{name}", PROFILE_REVIEW_MODEL_KEYS)
+            settings = table(job["settings"], f"{field}.settings", {"models", "retry"})
+            if "models" in settings:
+                models = table(settings["models"], f"{field}.settings.models")
+                for name in sorted(models):
+                    if not _NAME.fullmatch(str(name)):
+                        raise ValueError(f"configuration profile model profile name is invalid: {name}")
+                    keys += typed(models[name], f"{field}.settings.models.{name}", PROFILE_REVIEW_MODEL_KEYS)
+            if "retry" in settings:
+                keys += typed(
+                    settings["retry"],
+                    f"{field}.settings.retry",
+                    {
+                        "max_attempts": int,
+                        "retry_on_timeout": bool,
+                        "retry_on_provider_error": bool,
+                        "retry_on_invalid_output": bool,
+                    },
+                )
+                if settings["retry"].get("max_attempts") == 0:
+                    raise ValueError(f"configuration profile {field}.settings.retry.max_attempts must be >= 1")
             continue
         if job_id in PROFILE_COMPLETION_MODEL_JOBS:
             model_field = PROFILE_COMPLETION_MODEL_JOBS[job_id]
@@ -1061,7 +1076,30 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                     },
                 )
             continue
-        settings = table(job["settings"], f"{field}.settings", {"models", "roles", "budgets", "lanes", "teams", "rounds", "red_output"})
+        settings = table(
+            job["settings"],
+            f"{field}.settings",
+            {"models", "roles", "budgets", "lanes", "teams", "rounds", "red_output", "retry", "verification"},
+        )
+        if "retry" in settings:
+            keys += typed(
+                settings["retry"],
+                f"{field}.settings.retry",
+                {
+                    "max_attempts": int,
+                    "retry_on_timeout": bool,
+                    "retry_on_provider_error": bool,
+                    "retry_on_invalid_output": bool,
+                },
+            )
+            if settings["retry"].get("max_attempts") == 0:
+                raise ValueError(f"configuration profile {field}.settings.retry.max_attempts must be >= 1")
+        if "verification" in settings:
+            keys += typed(
+                settings["verification"],
+                f"{field}.settings.verification",
+                {"require_distinct_model_for_ship_blocking": bool},
+            )
         if "red_output" in settings:
             from appsec_review.review.red_discovery import _CEILINGS as _RED_CEILINGS
             keys += typed(settings["red_output"], f"{field}.settings.red_output", {k: int for k in _RED_CEILINGS})
@@ -1148,9 +1186,12 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 target.update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            named = ("jobs", job_id, "settings", "models")
-            for name, values in settings["models"].items():
-                base_table((*named, name)).update(values)
+            if "models" in settings:
+                named = ("jobs", job_id, "settings", "models")
+                for name, values in settings["models"].items():
+                    base_table((*named, name)).update(values)
+            if "retry" in settings:
+                base_table(("jobs", job_id, "settings", "retry")).update(settings["retry"])
             continue
         if job_id in PROFILE_COMPLETION_MODEL_JOBS:
             model_field = PROFILE_COMPLETION_MODEL_JOBS[job_id]
@@ -1174,7 +1215,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 roles.setdefault(name, {}).update(values)
             continue
         review = ("jobs", job_id, "settings")
-        for section in ("lanes", "teams", "rounds", "red_output"):
+        for section in ("lanes", "teams", "rounds", "red_output", "retry", "verification"):
             if section in settings:
                 base_table((*review, section)).update(settings[section])
         for name, values in settings.get("models", {}).items():

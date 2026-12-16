@@ -36,6 +36,7 @@ import re
 import subprocess
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
 )
@@ -813,17 +814,19 @@ def _compact_prior_proposal(proposal: Any) -> str:
 
 
 def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer: Callable[..., Any],
-                guidance: PlannerGuidance, schemas: Any, cell_id: str = "hunt-planner") -> PlannerOutcome:
-    """One model turn, then at most one repair or timeout/provider retry turn; salvage on the last turn.
+                guidance: PlannerGuidance, schemas: Any, cell_id: str = "hunt-planner",
+                max_attempts: int = 2) -> PlannerOutcome:
+    """One model turn, then bounded repair or timeout/provider retry turns; salvage on the last turn.
 
     A model problem never fails the run: the outcome falls back to the rank selection with a named gap.
     Programming errors propagate.
     """
     fingerprint = plan_fingerprint(brief, settings=settings, profile=profile, guidance=guidance)
     attempts: list[dict[str, Any]] = []
-    policy = RetryPolicy(2, on_timeout=True, on_provider_error=True, on_invalid_output=True)
+    policy = RetryPolicy(max_attempts, on_timeout=True, on_provider_error=True, on_invalid_output=True)
     execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts)
-    current, prior = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id), None
+    base_request = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id)
+    current, prior = base_request, None
     errors: list[str] = []
     retry_reason: str | None = None
     last_error: BaseException | None = None
@@ -832,6 +835,9 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     turn = 0
     for turn in range(1, policy.attempts + 1) if profile.enabled else ():
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
+        req_model = getattr(current, "model", None)
+        if req_model is not None and req_model != getattr(profile, "model", None):
+            attempt["model"] = req_model
         req_reasoning = getattr(current, "reasoning", None)
         if req_reasoning is not None and req_reasoning != getattr(profile, "reasoning", None):
             attempt["reasoning"] = req_reasoning
@@ -841,6 +847,13 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
                                     retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
+            if is_json_embedded_cyber_refusal(result.proposal):
+                result = None
+                raise ProviderError(
+                    "Model emitted JSON-embedded cyber policy refusal",
+                    retryable=True,
+                    code="content_filter_json",
+                )
             last_error = None
         except (subprocess.TimeoutExpired, TimeoutError) as exc:
             last_error = exc
@@ -861,10 +874,9 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
             break
         except ProviderError as exc:
             last_error = exc
-            attempt["error"] = type(exc).__name__
-            if not exc.retryable:
-                gap = f"{FALLBACK_GAP}:provider_error"
-                break
+            attempt["error"] = (
+                "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__
+            )
             category, candidate_gap = FailureCategory.PROVIDER, f"{FALLBACK_GAP}:provider_error"
         except ModelOutputError as exc:
             last_error = exc
@@ -894,8 +906,11 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
                 break
             prior = _compact_prior_proposal(result.proposal)
             category, candidate_gap = FailureCategory.SCHEMA, None
+        retry_target: BaseException | FailureCategory = (
+            last_error if last_error is not None and category is not FailureCategory.SCHEMA else category
+        )
         try:
-            retry = execution.retry(turn, category, policy)
+            retry = execution.retry(turn, retry_target, policy)
         except ExecutionLimit:
             gap = f"{FALLBACK_GAP}:budget"
             break
@@ -908,7 +923,8 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
             current = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id,
                                     repair_errors=errors, prior=prior)
         else:
-            current = _step_down_planner_request(current, turn + 1, last_error)
+            effective_err = execution._last_error if isinstance(execution._last_error, BaseException) else last_error
+            current = _step_down_planner_request(base_request, turn + 1, effective_err)
     if plan is None and gap is None:
         gap = f"{FALLBACK_GAP}:{'empty_plan' if any('assigns nothing' in error for attempt in attempts for error in attempt.get('errors', ())) else 'invalid_output'}"
     plan_id = f"plan-{sha256_hex({'fingerprint': fingerprint, 'plan': plan.record()})}" if plan is not None else None

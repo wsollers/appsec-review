@@ -1816,6 +1816,7 @@ def build_job(
                               "refuted_count": 0, "unvalidated_count": 0}
                     calls = 0
                 else:
+                    from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
                     from appsec_review.inference.errors import (
                         CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
                     )
@@ -1853,6 +1854,12 @@ def build_job(
                         try:
                             proposal = engine.call(infer, model_request, timeout_seconds=int(settings["timeout_seconds"]),
                                                    retry_count=attempt - 1, retry_reason=retry_reason)
+                            if is_json_embedded_cyber_refusal(proposal.proposal):
+                                raise ProviderError(
+                                    "Model emitted JSON-embedded cyber policy refusal",
+                                    retryable=True,
+                                    code="content_filter_json",
+                                )
                             try:
                                 result = validate_inference(
                                     proposal.proposal,

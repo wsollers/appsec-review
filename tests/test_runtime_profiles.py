@@ -335,8 +335,10 @@ BAD = [
     ("[jobs.job_review_intake.settings.model_preflight]\ntimeout_seconds = 1\n", "rejected: jobs.job_review_intake"),
     (f"[jobs.{JOB}.settings.teams]\nred_per_team = 1\n", f"rejected: jobs.{JOB}.settings.teams.red_per_team"),
     (f"[jobs.{JOB}.settings.rounds]\nmax_rounds = 4\n", f"rejected: jobs.{JOB}.settings.rounds.max_rounds"),
-    (f"[jobs.{JOB}.settings.verification]\nrequire_distinct_model_for_ship_blocking = false\n",
-     "settings.verification"),
+    (f"[jobs.{JOB}.settings.ship_block]\ncritical_requires_verifier = false\n", "settings.ship_block"),
+    (f"[jobs.{JOB}.settings.verification]\nunknown_key = false\n", "settings.verification.unknown_key"),
+    (f"[jobs.{JOB}.settings.retry]\nmax_attempts = 0\n", "settings.retry.max_attempts must be >= 1"),
+    ("[jobs.job_poc_generation.settings.retry]\nmax_attempts = 0\n", "settings.retry.max_attempts must be >= 1"),
     (f"[jobs.{JOB}.settings.budgets]\nbudget_team_packages = 'unlimited'\n", "budgets.budget_team_packages"),
     (f"[jobs.{JOB}.workers]\n", "rejected: jobs.job_inference_security_review.workers"),
     ("[jobs.job_target_analysis_plan.settings.model]\nenabled = false\n", "model.enabled"),
@@ -579,6 +581,7 @@ def test_run_profile_reads_the_frozen_configuration(tmp_path: Path) -> None:
     "dev", "prod", "wsollers1-dev",
     "copilot-dev", "copilot-prod", "copilot-carbon-prod",
     "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
+    "copilot-prod-neon-hydrogen",
     "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5",
 ])
 def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
