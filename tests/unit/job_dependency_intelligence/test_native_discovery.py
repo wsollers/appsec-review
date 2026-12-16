@@ -989,3 +989,98 @@ def test_meson_path_hint_flood_preserves_corroborated_vendored_releases_and_filt
     luasql_cand = next(c for c in result["candidates"] if c["package_root"] == "dependencies/luasql")
     assert sum(1 for eid in luasql_cand["evidence_ids"] if evidence_by_id[eid]["kind"] == "path_hint") == 1
     assert not any("luasql" in g["detail"] for g in result["gaps"])
+
+
+def test_di01_commented_single_and_split_macros_ignored_with_exact_active_line_numbers():
+    from appsec_review.jobs.job_dependency_intelligence.curation import curate_native_components
+    from appsec_review.jobs.job_dependency_intelligence.investigation import investigate_native_metadata
+    from appsec_review.jobs.job_dependency_intelligence.native_inference_contracts import NativeInferenceBounds
+    from appsec_review.jobs.job_dependency_intelligence.native_sbom_contracts import SbomBounds
+    from appsec_review.jobs.job_dependency_intelligence.sbom import build_spdx
+
+    # 1. Commented-only single, split, and C source comments never produce a release or SPDX versionInfo.
+    comment_only_sources = {
+        "vendor/foo/foo.h": (
+            "/* Changelog:\n"
+            '#define FOO_VERSION "0.9.0"\n'
+            "#define FOO_VERSION_MAJOR 0\n"
+            "#define FOO_VERSION_MINOR 9\n"
+            "#define FOO_VERSION_PATCH 0\n"
+            "*/\n"
+            '// #define FOO_VERSION "0.9.1"\n'
+            "// #define FOO_VERSION_MAJOR 0\n"
+            "// #define FOO_VERSION_MINOR 9\n"
+            "// #define FOO_VERSION_PATCH 1\n"
+        ),
+        "vendor/foo/version.c": "/*\nfoo 0.9.2\nThis is foo 0.9.2\n*/\nint foo_ver(void) { return 0; }\n",
+    }
+    comment_disc, _ = discover(comment_only_sources)
+    foo_cand = named(comment_disc, "foo")
+    assert foo_cand["release"]["value"] is None
+    assert foo_cand["release"]["status"] == "unknown"
+    assert comment_disc["gaps"] == []
+
+    # 2. Commented single + split macros and C++14 digit separators before active split XXH_VERSION_*
+    # and active single ZLIB_VERSION preserve exact physical line numbers through investigation & SPDX.
+    active_sources = {
+        "vendor/zlib/zlib.h": (
+            "/* Historical release:\n"
+            '#define ZLIB_VERSION "1.2.11"\n'
+            "*/\n"
+            '// #define ZLIB_VERSION "1.2.12"\n'
+            'constexpr int ZLIB_BUF = 4\'096; /* #define ZLIB_VERSION "0.9.0" */\n'
+            '#define ZLIB_NOTE "/* not a comment */ // still string"\n'
+            '#define ZLIB_VERSION "1.3.1"\n'
+        ),
+        "vendor/xxhash/xxhash.h": (
+            "#ifndef XXHASH_H\n"
+            "#define XXHASH_H 1\n"
+            "/*\n"
+            '#define XXH_VERSION "0.5.0"\n'
+            "#define XXH_VERSION_MAJOR 0\n"
+            "#define XXH_VERSION_MINOR 6\n"
+            "#define XXH_VERSION_RELEASE 0\n"
+            "*/\n"
+            "// #define XXH_VERSION_MAJOR 9\n"
+            "#define XXH_VERSION_MAJOR (0)\n"
+            "#define XXH_VERSION_MINOR (8)\n"
+            "#define XXH_VERSION_RELEASE (2)\n"
+            "#endif\n"
+        ),
+    }
+    files, reader, _ = catalog(active_sources)
+    disc = discover_native_dependencies(
+        source_fingerprint="f" * 64,
+        files=files,
+        invocations=[],
+        artifacts=[],
+        read_file=reader,
+        bounds=BOUNDS,
+    )
+    assert disc["gaps"] == []
+    zlib_cand = named(disc, "zlib")
+    xxh_cand = named(disc, "xxhash")
+    assert zlib_cand["release"]["value"] == "1.3.1"
+    assert zlib_cand["release"]["status"] == "corroborated"
+    assert xxh_cand["release"]["value"] == "0.8.2"
+
+    ev_by_id = {e["evidence_id"]: e for e in disc["evidence"]}
+    zlib_ev = ev_by_id[zlib_cand["release"]["evidence_ids"][0]]
+    assert (zlib_ev["selector"]["start_line"], zlib_ev["selector"]["end_line"]) == (7, 7)
+    xxh_ev = ev_by_id[xxh_cand["release"]["evidence_ids"][0]]
+    assert (xxh_ev["selector"]["start_line"], xxh_ev["selector"]["end_line"]) == (10, 12)
+
+    curated = curate_native_components(disc, files, propose=None, bounds=NativeInferenceBounds())
+    investigated = investigate_native_metadata(
+        curated["discovery"], files, read_file=reader, propose=None, bounds=NativeInferenceBounds()
+    )
+    spdx = build_spdx(
+        source_fingerprint="f" * 64,
+        created="2026-12-16T00:00:00Z",
+        baselines=[],
+        discovery=investigated["discovery"],
+        input_identities=[dict(REF)],
+        bounds=SbomBounds(65536, 100, 262144, 16384),
+    )
+    spdx_versions = {p["name"]: p.get("versionInfo") for p in spdx["document"]["packages"]}
+    assert spdx_versions["zlib"] == "1.3.1"

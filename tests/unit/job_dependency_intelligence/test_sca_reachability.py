@@ -943,3 +943,189 @@ def test_github_actions_purl_resolves_to_osv_github_actions_ecosystem(tmp_path: 
     )
     assert [adv["advisory_id"] for adv in doc["advisories"]] == ["GHSA-gha-checkout"]
     assert not any("osv_dependency_identity_incomplete" in g for g in doc["gaps"])
+
+
+def test_di02_bare_import_and_local_same_short_name_call_distinct_from_qualified_calls(
+    tmp_path: Path,
+) -> None:
+    db_src = tmp_path / "raw-di02" / "osv.sqlite"
+    _build_osv_sqlite(
+        db_src,
+        [
+            {
+                "id": "PYSEC-di02-pkg",
+                "affected": [
+                    {
+                        "package": {"ecosystem": "PyPI", "name": "pkg"},
+                        "versions": ["1.0.0"],
+                        "ecosystem_specific": {
+                            "imports": [
+                                {"path": "pkg", "symbols": ["parse"]},
+                                {"path": "pkg.sub", "symbols": ["decode"]},
+                            ]
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    pinned = _pin(tmp_path / "feed-di02", db_src)
+    deps = [{"dependency_id": "dep-pkg", "name": "pkg", "version": "1.0.0", "purl": "pkg:pypi/pkg@1.0.0"}]
+
+    # Case 1: local function parse() without importing pkg at all -> unknown (not symbol_reachable, not imported)
+    t_no_import = tmp_path / "t_no_import"
+    t_no_import.mkdir()
+    (t_no_import / "app.py").write_text("def parse(x):\n    return x\n\nparse('safe')\n", encoding="utf-8")
+    doc_no_imp = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / "r1",
+        target_root=t_no_import, partition_files=_files(t_no_import, ["app.py"]),
+        dependencies=deps, osv_snapshot=pinned,
+    )
+    assert doc_no_imp["advisories"][0]["reachability"] == REACHABILITY_UNKNOWN
+    assert doc_no_imp["advisories"][0]["call_sites"] == []
+
+    # Case 2: bare module import + local function parse() call -> package_imported ONLY
+    t_bare = tmp_path / "t_bare"
+    t_bare.mkdir()
+    (t_bare / "app.py").write_text(
+        "import pkg\ndef parse(x):\n    return x\n\nparse('local')\n",
+        encoding="utf-8",
+    )
+    doc_bare = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / "r2",
+        target_root=t_bare, partition_files=_files(t_bare, ["app.py"]),
+        dependencies=deps, osv_snapshot=pinned,
+    )
+    assert doc_bare["advisories"][0]["reachability"] == REACHABILITY_IMPORTED
+    assert [s["kind"] for s in doc_bare["advisories"][0]["call_sites"]] == ["package_import"]
+
+    # Case 3: qualified pkg.parse() and multi-submodule pkg.sub.decode() calls -> symbol_reachable
+    t_qual = tmp_path / "t_qual"
+    t_qual.mkdir()
+    (t_qual / "app.py").write_text(
+        "import pkg.sub\nimport pkg.other\nfrom pkg import parse\n\nparse('a')\npkg.sub.decode('b')\n",
+        encoding="utf-8",
+    )
+    doc_qual = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / "r3",
+        target_root=t_qual, partition_files=_files(t_qual, ["app.py"]),
+        dependencies=deps, osv_snapshot=pinned,
+    )
+    adv_qual = doc_qual["advisories"][0]
+    assert adv_qual["reachability"] == REACHABILITY_SYMBOL
+    assert [(s["line"], s["symbol"], s["kind"]) for s in adv_qual["call_sites"]] == [
+        (5, "parse", "symbol_call"),
+        (6, "decode", "symbol_call"),
+    ]
+
+
+def test_di03_ecosystem_isolation_and_fixed_version_upper_bounds(tmp_path: Path) -> None:
+    db_src = tmp_path / "raw-di03" / "osv.sqlite"
+    _build_osv_sqlite(
+        db_src,
+        [
+            {
+                "id": "GHSA-npm-debug",
+                "aliases": ["CVE-2026-3001"],
+                "affected": [
+                    {
+                        "package": {"ecosystem": "npm", "name": "debug"},
+                        "ranges": [
+                            {
+                                "type": "SEMVER",
+                                "events": [{"introduced": "4.0.0"}, {"fixed": "4.3.4"}],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "id": "PYSEC-pypi-jinja2",
+                "aliases": ["CVE-2026-3002"],
+                "affected": [
+                    {
+                        "package": {"ecosystem": "PyPI", "name": "jinja2"},
+                        "ranges": [
+                            {
+                                "type": "ECOSYSTEM",
+                                "events": [{"introduced": "3.0.0"}, {"fixed": "3.1.3"}],
+                            }
+                        ],
+                    }
+                ],
+            },
+        ],
+    )
+    feed_root = tmp_path / "feed-di03"
+    published = publish_snapshot(
+        feed_root,
+        feed_id="osv",
+        schema="appsec-review/osv-snapshot/1",
+        files={"index/osv.sqlite": db_src},
+        manifest_fields={"ecosystems": ["npm", "PyPI", "crates.io"]},
+    )
+    pinned = {
+        "feed_id": "osv",
+        "snapshot_id": published["snapshot_id"],
+        "manifest_sha256": published["manifest_sha256"],
+        "directory": str(feed_root / "snapshots" / published["snapshot_id"]),
+    }
+
+    dependencies = [
+        # Foreign ecosystems sharing package name "debug" must NEVER bind to npm GHSA-npm-debug:
+        {"dependency_id": "cargo-debug", "name": "debug", "version": "4.3.1", "purl": "pkg:cargo/debug@4.3.1"},
+        {"dependency_id": "pypi-debug", "name": "debug", "version": "4.3.1", "purl": "pkg:pypi/debug@4.3.1"},
+        {"dependency_id": "cpp-debug", "name": "debug", "version": "4.3.1", "ecosystem": "c_cpp"},
+        # Fixed/patched npm & PyPI versions (>= fixed, with and without v-prefix) must NOT match:
+        {"dependency_id": "npm-fixed-exact", "name": "debug", "version": "4.3.4", "purl": "pkg:npm/debug@4.3.4"},
+        {"dependency_id": "npm-fixed-v", "name": "debug", "version": "v4.3.5", "purl": "pkg:npm/debug@v4.3.5"},
+        {"dependency_id": "pypi-fixed", "name": "jinja2", "version": "3.1.3", "purl": "pkg:pypi/jinja2@3.1.3"},
+        # Vulnerable v-prefixed & pre-release (< fixed) versions MUST match:
+        {"dependency_id": "npm-vuln-v", "name": "debug", "version": "v4.3.1", "purl": "pkg:npm/debug@v4.3.1"},
+        {"dependency_id": "npm-vuln-rc", "name": "debug", "version": "4.3.4-beta.1", "purl": "pkg:npm/debug@4.3.4-beta.1"},
+        {"dependency_id": "pypi-vuln-rc", "name": "jinja2", "version": "3.1.3rc1", "purl": "pkg:pypi/jinja2@3.1.3rc1"},
+        # Unknown / constraint versions must NOT be marked affected AND must emit explicit gaps (never clean):
+        {"dependency_id": "npm-unknown", "name": "debug", "version": "unknown", "ecosystem": "npm"},
+        {"dependency_id": "npm-constraint", "name": "debug", "version": ">=4.0.0", "ecosystem": "npm"},
+    ]
+    scanner_advisories = [
+        # Scanner false hit on fixed version (>= fixed_version) must NOT bind as vulnerable:
+        {
+            "advisory": "CVE-2026-3099",
+            "package": "debug",
+            "version": "4.3.4",
+            "purl": "pkg:npm/debug@4.3.4",
+            "ecosystem": "npm",
+            "fixed_version": "4.3.4",
+        },
+        # Unversioned scanner range advisory for npm debug (< 4.3.4) binds ONLY vulnerable npm instances,
+        # never foreign cargo/pypi/c_cpp debug and never fixed 4.3.4/v4.3.5, while recording unknown gap:
+        {
+            "advisory": "CVE-2026-3100",
+            "package": "debug",
+            "ecosystem": "npm",
+            "fixed_version": "4.3.4",
+        },
+    ]
+
+    doc = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT,
+        repository_root=ROOT,
+        run_root=tmp_path / "run-di03",
+        target_root=None,
+        dependencies=dependencies,
+        scanner_advisories=scanner_advisories,
+        osv_snapshot=pinned,
+    )
+    matched_dep_ids = {dep_id for adv in doc["advisories"] for dep_id in adv["dependency_ids"]}
+    assert matched_dep_ids == {"npm-vuln-v", "npm-vuln-rc", "pypi-vuln-rc"}
+    assert matched_dep_ids.isdisjoint({
+        "cargo-debug", "pypi-debug", "cpp-debug",
+        "npm-fixed-exact", "npm-fixed-v", "pypi-fixed",
+        "npm-unknown", "npm-constraint",
+    })
+    assert not any(adv["advisory_id"] == "CVE-2026-3099" for adv in doc["advisories"])
+    assert "osv_dependency_identity_incomplete:npm-unknown" in doc["gaps"]
+    assert "osv_dependency_identity_incomplete:npm-constraint" in doc["gaps"]
+    assert any("sca_version_uncomparable:CVE-2026-3100:debug" in g for g in doc["gaps"])
+    assert doc["coverage"] == "partial"
