@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping
 from appsec_review.config.remediation import RemediationBounds, RemediationModel
 from appsec_review.fault_context import fault_context_fields
 from appsec_review.inference import Infer, ModelOutputError, ReviewModelRequest
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError,
     failure_category,
@@ -154,7 +155,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             raise IntegrityError("unexpected remediation model unit")
         context = CallContext(unit.job.run_root, unit.job.run_id, unit.job.config.job_id, unit.job.attempt_id,
                               unit.step_id, unit.task_id)
-    policy = RetryPolicy(2, on_timeout=True, on_provider_error=True, on_invalid_output=False)
+    policy = RetryPolicy(3, on_timeout=True, on_provider_error=True, on_invalid_output=False)
     max_calls = max(1, profile.max_turns * policy.attempts)
     engine = Execution(timeout_seconds=max_calls * profile.timeout_seconds,
                        max_calls=max_calls, context=context)
@@ -196,6 +197,12 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                     retry_count=attempt - 1,
                     retry_reason=retry_reason,
                 )
+                if isinstance(result.proposal, Mapping) and is_json_embedded_cyber_refusal(result.proposal):
+                    raise ProviderError(
+                        "Model emitted JSON-embedded cyber policy refusal",
+                        retryable=True,
+                        code="content_filter_json",
+                    )
                 break
             except CopilotRoutingError as exc:
                 if execution_safety.active() or exc.__cause__ is not None or profile.provider != "copilot-sdk":

@@ -832,6 +832,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
         else parse_build_repair_bounds(unit.job.config.settings.get("repair_bounds"))
     )
     from dataclasses import replace
+    from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
     from appsec_review.inference.errors import (
         CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
     )
@@ -887,6 +888,12 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                 atomic_bytes(unit.unit_root / str(action["build_unit_id"]) /
                              f"repair-{repair_number:03d}" / "model-response.txt",
                              result.raw_response.encode("utf-8")[:2 * 1024 * 1024])
+            if is_json_embedded_cyber_refusal(result.proposal):
+                raise ProviderError(
+                    "Model emitted JSON-embedded cyber policy refusal",
+                    retryable=True,
+                    code="content_filter_json",
+                )
             errors = validate_repair_proposal(result.proposal, recipe=recipe,
                                               build_system=str(action["build_system"]),
                                               bounds=repair_bounds)

@@ -774,6 +774,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     import time
     import subprocess
     from appsec_review.inference import ModelOutputError
+    from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
     from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError, failure_category
     from appsec_review.runtime import execution_safety as safety
     from appsec_review.inference.execution import Execution, RetryPolicy
@@ -786,7 +787,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     call_timeout_seconds = limits.deadline_seconds if call_timeout_seconds is None else call_timeout_seconds
     if type(call_timeout_seconds) is not int or call_timeout_seconds < 1:
         raise ValueError("feedback model call timeout must be a positive integer")
-    policy = RetryPolicy(limits.max_calls, on_timeout=True, on_invalid_output=True)
+    policy = RetryPolicy(limits.max_calls, on_timeout=True, on_provider_error=True, on_invalid_output=True)
     engine = Execution(timeout_seconds=limits.deadline_seconds, max_calls=limits.max_calls,
                        max_request_bytes=min(limits.max_request_bytes, request.max_input_tokens * 4),
                        max_response_bytes=limits.max_response_bytes, clock=clock, context=context,
@@ -900,6 +901,17 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             current = replace(current, repair_errors=tuple(errors), prior_response=None)
             continue
         proposal = copy.deepcopy(dict(result.proposal))
+        if is_json_embedded_cyber_refusal(proposal):
+            refusal_err = ProviderError(
+                "Model emitted JSON-embedded cyber policy refusal",
+                retryable=True,
+                code="content_filter_json",
+            )
+            errors = ["cyber_policy_refusal"]
+            if not repair_allowed(refusal_err):
+                break
+            current = replace(current, repair_errors=tuple(errors), prior_response=None)
+            continue
         if model_safe(proposal) != proposal:
             errors = ["sensitive_model_output_rejected"]
             if not repair_allowed():
@@ -961,6 +973,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 else:
                     documents.update(additions)
                     metrics["evidence_bytes"] = sum(len(item["content"].encode()) for item in documents.values())
+                    retry_count, retry_reason = 0, None
                     current = replace(current, summary={**request.summary,
                         "evidence": [documents[path] for path in sorted(documents)]},
                         repair_errors=(), prior_response=None)

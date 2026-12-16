@@ -16,6 +16,7 @@ from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import (
@@ -950,6 +951,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     if result.raw_response is not None else None,
                 })
                 proposal = result.proposal
+                if is_json_embedded_cyber_refusal(proposal):
+                    raise ProviderError(
+                        "Model emitted JSON-embedded cyber policy refusal",
+                        retryable=True,
+                        code="content_filter_json",
+                    )
                 try:
                     if not isinstance(proposal, Mapping) or proposal.get("schema") != request.schema:
                         raise ValueError("OWASP model returned a malformed turn")

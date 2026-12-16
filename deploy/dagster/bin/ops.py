@@ -53,7 +53,7 @@ RECORDING_VARIABLE = "APPSEC_REVIEW_MODEL_RECORDING"
 PROFILE_VARIABLE = "APPSEC_REVIEW_PROFILE"
 DEFAULT_PROFILE = "dev"
 PROFILES = RUNTIME_PROFILES
-PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon"}
+PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon", "copilot-prod-neon-hydrogen"}
 COPILOT_DEV_PROFILES = {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
 FAST_TRIAGE_PROFILES = {"fast-triage", "copilot-fast-triage"}
 PROFILE_TAG = "appsec/profile"
@@ -70,6 +70,7 @@ PROFILE_NOTICE_MODELS = {
     "copilot-prod-astra-6.2": "GPT 6.2 Astra high across all roles",
     "copilot-prod-opus-5.5": "Claude Opus 5.5 high across all roles",
     "copilot-prod-neon": "Gemini 4 Neon discovery/synthesis + Claude Sonnet 5.5 verifier + GPT 6.3 Astra triage/blue",
+    "copilot-prod-neon-hydrogen": "Gemini 4 Neon across all roles with Gemini 4 Hydrogen failover",
     "copilot-prod-hybrid": "Gemini 4 Carbon high discovery/verification + GPT 6.3 Astra high planning/triage/blue",
     "copilot-dev-astra-6.2": "GPT 6.2 Astra high across all roles",
     "copilot-dev-gemini": "Gemini 4 Carbon high across all roles",

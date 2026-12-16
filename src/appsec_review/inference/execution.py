@@ -71,6 +71,30 @@ def _is_cyber_refusal_error(last_error: BaseException | None) -> bool:
     )
 
 
+def promote_copilot_cyber_refusal_for_failover(
+    error: BaseException,
+    *,
+    provider: str,
+    model: str,
+) -> BaseException:
+    """Allow one cross-model Hydrogen rescue retry on a hard Copilot ``content_filter`` refusal."""
+    if (
+        isinstance(error, ProviderError)
+        and not error.retryable
+        and _is_cyber_refusal_error(error)
+        and str(provider).strip().lower() == "copilot-sdk"
+        and str(model).strip().lower() != _GEMINI_FAILOVER_MODEL
+    ):
+        return ProviderError(
+            str(error),
+            retryable=True,
+            code=error.code,
+            policy_detail=error.policy_detail,
+            provider_detail=error.provider_detail,
+        )
+    return error
+
+
 def step_down_gemini_reasoning_on_timeout(
     request: ModelRequest | ReviewModelRequest,
     attempt: int,
@@ -318,11 +342,19 @@ class Execution:
         self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
         self._last_error: BaseException | None = None
         self._retry_origin: tuple[str, str, str] | None = None
+        self._last_dispatched_target: tuple[str, str] | None = None
 
     def retry(self, attempt: int, error: BaseException | FailureCategory, policy: RetryPolicy) -> bool:
+        check_error: BaseException | FailureCategory = error
         if isinstance(error, BaseException):
-            self._last_error = error
-        if not policy.allows(attempt, error):
+            if self._last_dispatched_target is not None:
+                check_error = promote_copilot_cyber_refusal_for_failover(
+                    error,
+                    provider=self._last_dispatched_target[0],
+                    model=self._last_dispatched_target[1],
+                )
+            self._last_error = check_error
+        if not policy.allows(attempt, check_error):
             return False
         self.deadline.wait(policy.delay(attempt), sleep=self.sleep)
         return True
@@ -382,6 +414,10 @@ class Execution:
                     else ProviderError("retry after provider error", retryable=True, code="session_error")
                 )
             request = step_down_gemini_reasoning_on_timeout(request, retry_count + 1, prior_error)
+        self._last_dispatched_target = (
+            str(request.provider).strip().lower(),
+            str(request.model).strip().lower(),
+        )
         encoded = _json(asdict(request))
         request_hash = hashlib.sha256(encoded).hexdigest()
         guidance_hash = self.guidance_sha256 or (

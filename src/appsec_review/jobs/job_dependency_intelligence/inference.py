@@ -10,6 +10,7 @@ import subprocess
 from typing import Any
 
 from appsec_review.inference import Infer, ModelRequest
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
 from appsec_review.inference.execution import Execution, RetryPolicy
 from appsec_review.storage import canonical_json
@@ -126,6 +127,12 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
             result = engine.call(infer, request, timeout_seconds=int(model["timeout_seconds"]),
                                  retry_count=attempt - 1, retry_reason=retry_reason)
             proposal = result.proposal
+            if is_json_embedded_cyber_refusal(proposal):
+                raise ProviderError(
+                    "Model emitted JSON-embedded cyber policy refusal",
+                    retryable=True,
+                    code="content_filter_json",
+                )
             if (proposal.get("schema") == PROPOSAL_SCHEMA and
                     proposal.get("candidate_id") == candidate.get("candidate_id") and
                     proposal.get("repository") is None and proposal.get("confidence") == 0):
