@@ -511,6 +511,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5277 | [Isolate Copilot routing and prompt-budget rejections as non-faulting review gaps](#t-5277-isolate-copilot-routing-and-prompt-budget-rejections-as-non-faulting-review-gaps) | review | done (2026-12-13, fix/copilot-routing-gaps) |
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
+| T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
 
 ## Active entries
 
@@ -6799,6 +6800,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Route non-directory `review_admission` calls through `ReviewContext.cell_population` (`_populations` cache, stripping `index/*` rows); catch `RetrievalGap` in `cells._run_attempt` as a retryable cell `WORKER_GAP` receipt (`TIMED_OUT` on budget exceeded, `FAILED` otherwise) without bypassing `RetrievalIntegrityError`; avoid wrapping `RetrievalGap` into `IntegrityError` in `teams._run`; and add `--restart-from-step` (`from_steps`) to `reexecute_run.py` / `ops.py` plus active `run_id` correlation in `adapter.py` so mid-job Dagster re-execution can salvage completed pre-lane units and sealed `cell/v1` receipts when authorized.
 - **Done when:** Non-directory review cells reuse cached dataset populations without rescanning SQLite shards per attempt, `RetrievalGap` in `review_admission` records a bounded `WORKER_GAP` receipt (`COMPLETED_WITH_GAPS`) instead of faulting the lane while `RetrievalIntegrityError` still fails closed, and `--restart-from-step` selects and validates mid-job unit step boundaries cleanly.
 - **Refs:** `src/appsec_review/guidance/cards.py`, `src/appsec_review/jobs/job_inference_security_review/teams.py`, `src/appsec_review/review/cells.py`, `src/appsec_review/orchestration/dagster/adapter.py`, `deploy/dagster/bin/reexecute_run.py`, `deploy/dagster/bin/ops.py`.
+
+### T-5280 ? Extract and run CodeQL cert-c-coding-standards for C translation units
+
+- **State:** open
+- **Area:** codeql
+- **Why:** `containers/tools/codeql/Dockerfile.custom-source` downloads `github/codeql-coding-standards@v2.62.0` (`coding-standards-codeql-packs.zip`) but extracts only `cert-cpp-coding-standards.tgz`, and `appsec-review.toml` configures only `cert-cpp` (`codeql-suites/cert-cpp-default.qls`) under `jobs.job_codeql_analysis.settings.languages.cpp.custom_queries`. Pure C translation units in `cpp`-extractor databases (such as `src/util.c`) receive zero CodeQL SEI CERT C rule coverage.
+- **Scope:** Extract `cert-c-coding-standards.tgz` into `/opt/codeql/custom-queries/cert-c` in `containers/tools/codeql/Dockerfile.custom-source`; vendor/pin its pack metadata and suite SHA-256 in `containers/tools/codeql/assets.lock.json` and `rules/cpp-cert/`; add a `cert-c` (`codeql/cert-c-coding-standards`, `codeql-suites/cert-c-default.qls`) entry under `jobs.job_codeql_analysis.settings.languages.cpp.custom_queries` in `appsec-review.toml`; and rebuild/re-pin the CodeQL source image (`audit-codeql:custom-2.27.0`) and `review_policy.releases.codeql`.
+- **Done when:** `audit-codeql:custom-2.27.0` passes `inventory` verification with both `cert-cpp` and `cert-c` locked in `assets.lock.json`, `job_codeql_analysis` executes `cert-c-default.qls` alongside `cert-cpp-default.qls` on C/C++ scopes, and C translation units emit verified `c/cert/*` SARIF findings without coverage gaps.
+- **Refs:** `containers/tools/codeql/Dockerfile.custom-source`, `containers/tools/codeql/assets.lock.json`, `appsec-review.toml`, `rules/cpp-cert/bundle-lock.json`, `src/appsec_review/jobs/job_codeql_analysis/job.py`.
 
 ## Legacy backlog
 
