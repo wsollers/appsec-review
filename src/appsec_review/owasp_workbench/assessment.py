@@ -397,11 +397,56 @@ _CONTRACT = {
 }
 
 
+def _resolve_rescue_profile(
+    primary: Mapping[str, Any],
+    fallback: Mapping[str, Any] | None,
+    *,
+    role: str,
+) -> dict[str, Any] | None:
+    if role != "control_assessor" or not isinstance(fallback, Mapping):
+        return None
+    if fallback.get("enabled") is False:
+        return None
+    p_provider = str(primary.get("provider") or "").strip()
+    p_model = str(primary.get("model") or "").strip()
+    f_provider = str(fallback.get("provider") or "").strip()
+    f_model = str(fallback.get("model") or "").strip()
+    if not f_provider or not f_model or (f_provider, f_model) == (p_provider, p_model):
+        return None
+    from appsec_review.inference import PROVIDERS
+    if p_provider not in PROVIDERS and f_provider != p_provider:
+        return None
+    return {**dict(fallback), "retries": 0}
+
+
+def _receipt_key(
+    packages: Sequence[Mapping[str, Any]],
+    part: Part,
+    *,
+    guidance: Mapping[str, str],
+    profile: Mapping[str, Any],
+    settings: OwaspSettings,
+    primary_profile: Mapping[str, Any] | None = None,
+) -> str:
+    payload: dict[str, Any] = {
+        "mode": settings.mode.value,
+        "packages": _semantic(packages),
+        "request": {"rule": REQUEST_RULE, "trimmed": part.view.get("trimmed")},
+        "guidance": guidance["bundle_sha256"],
+        "model_policy": dict(profile),
+        "rules": RESULT_RULE,
+        "limits": asdict(settings),
+    }
+    if primary_profile is not None:
+        payload["primary_model_policy"] = dict(primary_profile)
+    return digest(payload)
+
+
 def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, guidance: Mapping[str, str],
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
              part: int | None, repair_errors: Sequence[str] = (), stage: Stage | None = None,
-             cleaned_body: Mapping[str, Any] | None = None) -> ReviewModelRequest:
+             cleaned_body: Mapping[str, Any] | None = None, rescue: bool = False) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
@@ -460,7 +505,11 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         str(profile["provider"]), str(profile["model"]), str(profile["reasoning"]),
         int(profile["max_input_tokens"]), int(profile["max_output_tokens"]),
         repair_errors=tuple(repair_errors),
-        cell_id=f"owasp:{batch['batch_id']}:{role}:{turn}:{retry}" + (f":part{part}" if part is not None else ""))
+        cell_id=(
+            f"owasp:{batch['batch_id']}:{role}:{turn}:{retry}"
+            + (f":part{part}" if part is not None else "")
+            + (":rescue" if rescue else "")
+        ))
 
 
 def _calibration(attempts: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
@@ -482,6 +531,7 @@ def _merge_status(parts: Sequence[Mapping[str, Any]]) -> str:
 def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
                 packages: Sequence[Mapping[str, Any]], role: str, profile: Mapping[str, Any],
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
+                fallback_profile: Mapping[str, Any] | None = None,
                 attempt_id: str = "-", unit_id: str = "validation.assessment") -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
 
@@ -514,6 +564,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 vals.append(estimate_tokens(req))
         return max(vals)
 
+    rescue_profile = _resolve_rescue_profile(profile, fallback_profile, role=role)
     parts = plan_parts(packages, estimate=estimate, budget=budget, max_supported_obligations=settings.max_obligations_per_part)
     outcomes: list[dict[str, Any]] = []
     outcomes_by_row: dict[str, list[dict[str, Any]]] = {}
@@ -534,7 +585,28 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
             outcome = _investigate_part(part, number=number, parts=len(parts), run_root=run_root, batch=batch,
                                         role=role, profile=profile, settings=settings, resolver=resolver,
                                         infer=infer, guidance=guidance, text=text, log=log,
-                                        correlation=correlation)
+                                        correlation=correlation, rescue_profile=rescue_profile)
+            if (
+                outcome["proposal"] is None
+                and rescue_profile is not None
+                and (
+                    outcome["status"] != "execution_deadline"
+                    or any(item.get("dispatched") for item in outcome["attempts"])
+                )
+            ):
+                rescue_outcome = _investigate_part(
+                    part, number=number, parts=len(parts), run_root=run_root, batch=batch,
+                    role=role, profile=rescue_profile, settings=settings, resolver=resolver,
+                    infer=infer, guidance=guidance, text=text, log=log,
+                    correlation=correlation, primary_profile=profile,
+                    prior_attempts=outcome["attempts"], is_rescue=True,
+                )
+                outcome = {
+                    **rescue_outcome,
+                    "attempts": [*outcome["attempts"], *rescue_outcome["attempts"]],
+                    "retrieval_requests": outcome["retrieval_requests"] + rescue_outcome["retrieval_requests"],
+                    "rescued": rescue_outcome["proposal"] is not None,
+                }
         outcomes.append(outcome)
         for row_id in part.row_ids:
             outcomes_by_row.setdefault(row_id, []).append(outcome)
@@ -583,12 +655,24 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
 def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, batch: Mapping[str, Any],
                       role: str, profile: Mapping[str, Any], settings: OwaspSettings,
                       resolver: EvidenceResolver, infer: Infer, guidance: Mapping[str, str], text: str,
-                      log: PipelineLog, correlation: Mapping[str, Any]) -> dict[str, Any]:
+                      log: PipelineLog, correlation: Mapping[str, Any],
+                      rescue_profile: Mapping[str, Any] | None = None,
+                      primary_profile: Mapping[str, Any] | None = None,
+                      prior_attempts: Sequence[Mapping[str, Any]] = (),
+                      is_rescue: bool = False) -> dict[str, Any]:
     packages = part.packages
-    key = digest({"mode": settings.mode.value, "packages": _semantic(packages),
-                  "request": {"rule": REQUEST_RULE, "trimmed": part.view.get("trimmed")},
-                  "guidance": guidance["bundle_sha256"], "model_policy": dict(profile),
-                  "rules": RESULT_RULE, "limits": asdict(settings)})
+    key = _receipt_key(
+        packages, part, guidance=guidance, profile=profile, settings=settings,
+        primary_profile=primary_profile if is_rescue else None,
+    )
+    lookup_keys = [key]
+    if not is_rescue and rescue_profile is not None:
+        lookup_keys.append(
+            _receipt_key(
+                packages, part, guidance=guidance, profile=rescue_profile,
+                settings=settings, primary_profile=profile,
+            )
+        )
     from appsec_review.storage.shared import current as _current_shared
     _active = _current_shared()
     _attempt = correlation.get("attempt_id")
@@ -605,22 +689,29 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         if _attempt else f"data/indexes/owasp/receipts/{key}.json"
     )
     receipt = safe_path(run_root, _receipt_rel)
-    _receipt_candidates: list[Path] = [receipt]
-    if not _whole_job:
-        _receipts_root = safe_path(run_root, "data/indexes/owasp/receipts")
-        if _receipts_root.is_dir():
-            for _candidate in sorted(_receipts_root.glob(f"*/{key}.json"), reverse=True):
-                if _candidate not in _receipt_candidates:
-                    _receipt_candidates.append(_candidate)
-        _legacy_receipt = safe_path(run_root, f"data/indexes/owasp/receipts/{key}.json")
-        if _legacy_receipt not in _receipt_candidates:
-            _receipt_candidates.append(_legacy_receipt)
-    for _candidate in _receipt_candidates:
+    _receipt_candidates: list[tuple[str, Path]] = []
+    for _lkey in lookup_keys:
+        _lrel = (
+            f"data/indexes/owasp/receipts/{_attempt}/{_lkey}.json"
+            if _attempt else f"data/indexes/owasp/receipts/{_lkey}.json"
+        )
+        _lpath = safe_path(run_root, _lrel)
+        _receipt_candidates.append((_lkey, _lpath))
+        if not _whole_job:
+            _receipts_root = safe_path(run_root, "data/indexes/owasp/receipts")
+            if _receipts_root.is_dir():
+                for _candidate in sorted(_receipts_root.glob(f"*/{_lkey}.json"), reverse=True):
+                    if (_lkey, _candidate) not in _receipt_candidates:
+                        _receipt_candidates.append((_lkey, _candidate))
+            _legacy_receipt = safe_path(run_root, f"data/indexes/owasp/receipts/{_lkey}.json")
+            if (_lkey, _legacy_receipt) not in _receipt_candidates:
+                _receipt_candidates.append((_lkey, _legacy_receipt))
+    for _expected_key, _candidate in _receipt_candidates:
         if not _candidate.is_file():
             continue
         consume_named(run_root, _candidate, namespace="owasp-shard")
         cached = json.loads(_candidate.read_text(encoding="utf-8"))
-        if (cached.get("key") != key or cached.get("mode") != "assessment"
+        if (cached.get("key") != _expected_key or cached.get("mode") != "assessment"
                 or cached.get("review_flow", ReviewFlow.DIRECT.value) != settings.review_flow):
             raise ValueError("OWASP reuse receipt has incompatible mode or identity")
         try:
@@ -677,7 +768,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 req = _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
                                part=part_tag, repair_errors=repair_errors, stage=active_stage,
-                               cleaned_body=precleaned)
+                               cleaned_body=precleaned, rescue=is_rescue)
                 return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
 
             def _measure_request(candidate_request: ReviewModelRequest) -> tuple[int, str]:
@@ -691,7 +782,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             cached_body = cleaned_consider_view if active_stage is Stage.CONSIDER else cleaned_current_view
             request = build_request(current_view, precleaned=cached_body)
             estimate, request_sha256 = _measure_request(request)
-            if estimate > max_tokens and (transcript or repair_errors):
+            if estimate > max_tokens and (transcript or repair_errors or is_rescue):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
@@ -710,6 +801,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 attempt = {
                     "role": role, "guidance": guidance["bundle_sha256"],
                     **({"stage": staged.stage.value} if staged else {}),
+                    **({"rescue": True} if is_rescue else {}),
                     "row_ids": list(part.row_ids), "part": number, "dispatched": False,
                     "requested_provider": profile["provider"], "requested_model": profile["model"],
                     "served_provider": None, "served_model": None,
@@ -731,6 +823,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 break
             attempt = {"role": role, "guidance": guidance["bundle_sha256"],
                        **({"stage": staged.stage.value} if staged else {}),
+                       **({"rescue": True} if is_rescue else {}),
                        "row_ids": list(part.row_ids), "part": number, "dispatched": False,
                        "requested_provider": profile["provider"], "requested_model": profile["model"],
                        "served_provider": None, "served_model": None,
@@ -833,7 +926,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             publish_named(run_root, receipt, canonical_json({
                 "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
                 "review_flow": settings.review_flow.value, **trace,
-                "proposal": safe, "attempts": attempts,
+                "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
                 "retrieval_requests": queries,
             }), namespace="owasp-shard", computation={"key": key})
             return {"status": "succeeded", "proposal": safe, "attempts": attempts,
@@ -1028,6 +1121,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               resolver: EvidenceResolver | None, infer: Infer, independent: bool = True,
               worker_result: Mapping[str, Any] | None = None,
               validation_retrieval: Mapping[str, int] | None = None,
+              fallback_profile: Mapping[str, Any] | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment") -> dict[str, Any]:
     ready = [package for package in packages if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
@@ -1040,8 +1134,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     if (worker_result is not None and worker_result.get("proposal") is not None
             and worker_result.get("review_flow", ReviewFlow.DIRECT.value) != settings.review_flow):
         raise ValueError("OWASP verification cannot mix assessor and reviewer flows")
-    worker = dict(worker_result) if worker_result is not None else investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
-        role="control_assessor", profile=worker_profile, settings=settings, resolver=resolver, infer=infer,
+    effective_fallback = reviewer_profile if fallback_profile is None else fallback_profile
+    worker = dict(worker_result) if worker_result is not None else investigate(
+        repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
+        role="control_assessor", profile=worker_profile, fallback_profile=effective_fallback,
+        settings=settings, resolver=resolver, infer=infer,
         attempt_id=attempt_id, unit_id=unit_id) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = (

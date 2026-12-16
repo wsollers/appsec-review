@@ -214,6 +214,8 @@ _EVENT_COUNTERS = (
     "known_output_tokens_subtotal", "unknown_usage_attempts", "cost_usd", "duration_ms", "retries",
 )
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
+DEFAULT_DAGSTER_CELL_MAX_WORKERS = 2
+FALLBACK_CONTEXT_ROWS = 32
 HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
 ASSESSMENT_HIGH_REASONING_TOKENS_PER_SUBJECT = 1_250
 ASSESSMENT_STANDARD_TOKENS_PER_SUBJECT = 250
@@ -592,6 +594,389 @@ def _read_spool_record(
     return dict(doc)
 
 
+_IGNORED_PROVENANCE_KEYS = frozenset(
+    {"graph_upstream", "graph_producer", "index_producer", "producer_location"}
+)
+_PREREQ_ROUTE_PREFIXES = ("entry:", "mechanism:", "exposure:", "trust:")
+
+
+def _norm_context_path(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lstrip("./")
+    return cleaned or None
+
+
+def _symbol_variants(name: Any) -> set[str]:
+    if not isinstance(name, str):
+        return set()
+    raw = name.strip()
+    if not raw:
+        return set()
+    variants = {raw}
+    for sep in ("::", ".", "/"):
+        if sep in raw:
+            tail = raw.rsplit(sep, 1)[-1].strip()
+            if (len(tail) >= 3 and not tail.startswith("~")) or (tail.startswith("~") and len(tail) >= 4):
+                variants.add(tail)
+    return variants
+
+
+def _spans_overlap(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    return any(not (end < s0 or start > s1) for s0, s1 in spans)
+
+
+def _collect_package_scope(package: Mapping[str, Any]) -> dict[str, Any]:
+    primary_spans: dict[str, list[tuple[int, int]]] = {}
+    prereq_spans: dict[str, list[tuple[int, int]]] = {}
+    primary_paths: set[str] = set()
+    file_shas: set[str] = set()
+    identities: set[str] = set()
+    symbols: set[str] = set()
+    languages: set[str] = set()
+    cited_ev_ids: set[str] = set()
+
+    for ob in package.get("proof_obligations", ()):
+        if not isinstance(ob, Mapping) or not ob.get("supported"):
+            continue
+        for eid in ob.get("evidence_ids", ()):
+            if isinstance(eid, str) and eid:
+                cited_ev_ids.add(eid)
+        if isinstance(ob.get("subject_id"), str) and ob["subject_id"]:
+            identities.add(ob["subject_id"])
+        subj = ob.get("subject")
+        if not isinstance(subj, Mapping):
+            continue
+        lang = subj.get("language")
+        if isinstance(lang, str) and lang.strip():
+            languages.add(lang.strip().lower())
+        if isinstance(subj.get("source_identity"), str) and subj["source_identity"]:
+            identities.add(subj["source_identity"])
+        loc = subj.get("locator")
+        if isinstance(loc, Mapping):
+            p = _norm_context_path(loc.get("path"))
+            if p:
+                primary_paths.add(p)
+                lines = loc.get("lines")
+                if isinstance(lines, list) and len(lines) == 2 and all(type(n) is int for n in lines):
+                    primary_spans.setdefault(p, []).append((lines[0], lines[1]))
+            if isinstance(loc.get("file_sha256"), str) and loc["file_sha256"]:
+                file_shas.add(loc["file_sha256"])
+        ss = subj.get("source_subject")
+        if isinstance(ss, Mapping):
+            symbols.update(_symbol_variants(ss.get("name")))
+
+    for er in package.get("evidence_references", ()):
+        if not isinstance(er, Mapping):
+            continue
+        is_primary_ev = not cited_ev_ids or er.get("evidence_id") in cited_ev_ids
+        ref = er.get("reference")
+        if isinstance(ref, Mapping):
+            loc = ref.get("locator")
+            if is_primary_ev:
+                if isinstance(ref.get("source_identity"), str) and ref["source_identity"]:
+                    identities.add(ref["source_identity"])
+                if isinstance(loc, Mapping):
+                    p = _norm_context_path(loc.get("path"))
+                    if p:
+                        primary_paths.add(p)
+                        lines = loc.get("lines")
+                        if isinstance(lines, list) and len(lines) == 2 and all(type(n) is int for n in lines):
+                            primary_spans.setdefault(p, []).append((lines[0], lines[1]))
+                    if isinstance(loc.get("file_sha256"), str) and loc["file_sha256"]:
+                        file_shas.add(loc["file_sha256"])
+            elif isinstance(loc, Mapping):
+                p = _norm_context_path(loc.get("path"))
+                lines = loc.get("lines")
+                if p and isinstance(lines, list) and len(lines) == 2 and all(type(n) is int for n in lines):
+                    prereq_spans.setdefault(p, []).append((lines[0], lines[1]))
+        if is_primary_ev:
+            ss = er.get("source_subject")
+            if isinstance(ss, Mapping):
+                symbols.update(_symbol_variants(ss.get("name")))
+                lang = ss.get("language")
+                if isinstance(lang, str) and lang.strip():
+                    languages.add(lang.strip().lower())
+
+    normalized_langs = {
+        "c-cpp" if lang in {"c", "cpp", "c++", "cxx", "c-cpp"} else lang
+        for lang in languages
+    }
+    return {
+        "has_subjects": bool(primary_paths or symbols or identities),
+        "primary_paths": primary_paths,
+        "primary_spans": primary_spans,
+        "prereq_spans": prereq_spans,
+        "file_shas": file_shas,
+        "identities": identities,
+        "symbols": symbols,
+        "languages": normalized_langs,
+    }
+
+
+def _record_locations(
+    record: Mapping[str, Any],
+) -> tuple[dict[str, list[tuple[int, int]]], set[str], set[str], set[str]]:
+    raw_locs: list[tuple[str | None, str | None, tuple[int, int] | None]] = []
+    refs: set[str] = set()
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, Mapping):
+            p = _norm_context_path(obj.get("path"))
+            fsha = obj.get("file_sha256") if isinstance(obj.get("file_sha256"), str) else None
+            sp: tuple[int, int] | None = None
+            if type(obj.get("start_line")) is int and type(obj.get("end_line")) is int:
+                sp = (int(obj["start_line"]), int(obj["end_line"]))
+            elif isinstance(obj.get("span"), Mapping):
+                s = obj["span"]
+                if type(s.get("start_line")) is int and type(s.get("end_line")) is int:
+                    sp = (int(s["start_line"]), int(s["end_line"]))
+            elif (
+                isinstance(obj.get("lines"), list)
+                and len(obj["lines"]) == 2
+                and all(type(x) is int for x in obj["lines"])
+            ):
+                sp = (int(obj["lines"][0]), int(obj["lines"][1]))
+            if p or fsha:
+                raw_locs.append((p, fsha, sp))
+            for ref_key in ("identity", "logical_id", "source_identity", "ref", "function_id"):
+                ref_val = obj.get(ref_key)
+                if isinstance(ref_val, str) and ref_val:
+                    refs.add(ref_val)
+            for k, v in obj.items():
+                if k not in _IGNORED_PROVENANCE_KEYS:
+                    _walk(v)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                _walk(item)
+
+    _walk(record)
+    spans_by_path: dict[str, list[tuple[int, int]]] = {}
+    seen_paths: set[str] = set()
+    file_shas: set[str] = set()
+    for p, fsha, sp in raw_locs:
+        if fsha:
+            file_shas.add(fsha)
+        if p:
+            seen_paths.add(p)
+            if sp is not None:
+                spans_by_path.setdefault(p, []).append(sp)
+    subj = record.get("subject") if isinstance(record.get("subject"), Mapping) else {}
+    subj_path = _norm_context_path(subj.get("path"))
+    if subj.get("kind") == "source_file" and subj_path:
+        unspanned_paths = (seen_paths - set(spans_by_path)) | {subj_path}
+    else:
+        unspanned_paths = seen_paths - set(spans_by_path)
+    return spans_by_path, unspanned_paths, file_shas, refs
+
+
+def _lang_compatible(record: Mapping[str, Any], scope_langs: set[str]) -> bool:
+    if not scope_langs:
+        return True
+    ctx = record.get("context") if isinstance(record.get("context"), Mapping) else {}
+    gscope = ctx.get("scope") if isinstance(ctx.get("scope"), Mapping) else {}
+    rec_lang = gscope.get("language") or ctx.get("language")
+    if not isinstance(rec_lang, str) or not rec_lang.strip():
+        return True
+    norm = rec_lang.strip().lower()
+    if norm in {"c", "cpp", "c++", "cxx", "c-cpp"}:
+        norm = "c-cpp"
+    return norm in scope_langs
+
+
+def _priority_sort_key(idx: int, record: Mapping[str, Any]) -> tuple[int, float, int]:
+    ctx = record.get("context") if isinstance(record.get("context"), Mapping) else {}
+    rank = ctx.get("rank")
+    score = ctx.get("score")
+    rank_key = int(rank) if type(rank) is int else 10**9
+    score_key = -float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else 0.0
+    return (rank_key, score_key, idx)
+
+
+def scope_package_context(
+    package: Mapping[str, Any],
+    *,
+    fallback_limit: int = FALLBACK_CONTEXT_ROWS,
+) -> dict[str, Any]:
+    """Scope a finding package's routing_context and graph_context to its subjects (<= fallback_limit when unmapped)."""
+    if type(fallback_limit) is not int or fallback_limit < 1:
+        raise ValueError("fallback_limit must be a positive integer")
+    if package.get("assessment_mode", "assessment") != "assessment":
+        return dict(package)
+    scope = _collect_package_scope(package)
+    raw_rc = list(package.get("routing_context") or ())
+    raw_gc = list(package.get("graph_context") or ())
+
+    classifying_rc: list[Any] = []
+    non_classifying_rc: list[tuple[int, Mapping[str, Any]]] = []
+    for idx, rec in enumerate(raw_rc):
+        if not isinstance(rec, Mapping):
+            continue
+        subj = rec.get("subject") if isinstance(rec.get("subject"), Mapping) else {}
+        if rec.get("classifies_component") or subj.get("kind") == "component":
+            classifying_rc.append(rec)
+        else:
+            non_classifying_rc.append((idx, rec))
+
+    if not scope["has_subjects"]:
+        scoped_rc = (
+            classifying_rc
+            if classifying_rc
+            else [
+                rec
+                for _, rec in sorted(non_classifying_rc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
+            ]
+        )
+        scoped_gc: list[Any] = []
+    else:
+        matched_rc: list[tuple[int, int, Mapping[str, Any]]] = []
+        same_file_rc: list[tuple[int, Mapping[str, Any]]] = []
+        unmapped_rc: list[tuple[int, Mapping[str, Any]]] = []
+        for idx, rec in non_classifying_rc:
+            spans_by_p, unspanned_p, fshas, refs = _record_locations(rec)
+            has_any_loc = bool(spans_by_p or unspanned_p or fshas)
+            if not has_any_loc and _lang_compatible(rec, scope["languages"]):
+                unmapped_rc.append((idx, rec))
+            tier: int | None = None
+            if refs & scope["identities"]:
+                tier = 0
+            for p, rec_spans in spans_by_p.items():
+                if p in scope["primary_spans"] and any(
+                    _spans_overlap(scope["primary_spans"][p], s0, s1) for s0, s1 in rec_spans
+                ):
+                    tier = 0
+                    break
+            tag_name = str(rec.get("tag") or rec.get("name") or "")
+            if tier is None and tag_name.startswith(_PREREQ_ROUTE_PREFIXES):
+                for p, rec_spans in spans_by_p.items():
+                    if p in scope["prereq_spans"] and any(
+                        _spans_overlap(scope["prereq_spans"][p], s0, s1) for s0, s1 in rec_spans
+                    ):
+                        tier = 1
+                        break
+            for p in unspanned_p:
+                if p in scope["primary_paths"]:
+                    tier = min(tier, 1) if tier is not None else 1
+            if tier is None and not spans_by_p and not unspanned_p and (fshas & scope["file_shas"]):
+                tier = 1
+            if tier is not None:
+                matched_rc.append((tier, idx, rec))
+            elif (set(spans_by_p) | unspanned_p) & scope["primary_paths"]:
+                same_file_rc.append((idx, rec))
+
+        if matched_rc:
+            matched_rc.sort(key=lambda item: (item[0], item[1]))
+            kept_non_cls = [rec for _, _, rec in matched_rc]
+        elif same_file_rc:
+            kept_non_cls = [
+                rec for _, rec in sorted(same_file_rc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
+            ]
+        elif unmapped_rc:
+            kept_non_cls = [
+                rec for _, rec in sorted(unmapped_rc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
+            ]
+        else:
+            kept_non_cls = []
+        scoped_rc = [*classifying_rc, *kept_non_cls]
+
+        matched_sink_ids: set[str] = set()
+        matched_symbol_ids: set[str] = set(scope["identities"])
+        gc_tiers: dict[int, int] = {}
+        same_file_gc: list[tuple[int, Mapping[str, Any]]] = []
+        unmapped_gc: list[tuple[int, Mapping[str, Any]]] = []
+
+        for idx, rec in enumerate(raw_gc):
+            if not isinstance(rec, Mapping):
+                continue
+            rec_id = rec.get("identity") if isinstance(rec.get("identity"), str) else None
+            ctx = rec.get("context") if isinstance(rec.get("context"), Mapping) else {}
+            res = ctx.get("result") if isinstance(ctx.get("result"), Mapping) else {}
+            spans_by_p, unspanned_p, fshas, refs = _record_locations(rec)
+            has_any_loc = bool(spans_by_p or unspanned_p or fshas)
+            lang_ok = _lang_compatible(rec, scope["languages"])
+            if not has_any_loc and lang_ok:
+                unmapped_gc.append((idx, rec))
+            tier: int | None = None
+            if refs & scope["identities"]:
+                tier = 0
+            for p, rec_spans in spans_by_p.items():
+                if p in scope["primary_spans"] and any(
+                    _spans_overlap(scope["primary_spans"][p], s0, s1) for s0, s1 in rec_spans
+                ):
+                    tier = 0
+                    break
+            for p in unspanned_p:
+                if p in scope["primary_paths"]:
+                    tier = min(tier, 1) if tier is not None else 1
+            if tier is None and not spans_by_p and not unspanned_p and (fshas & scope["file_shas"]):
+                tier = 1
+            if lang_ok:
+                for role_key in ("enclosing_function", "function", "caller", "callee", "entry_point"):
+                    fn_obj = res.get(role_key) or ctx.get(role_key)
+                    if isinstance(fn_obj, Mapping):
+                        disp = fn_obj.get("display") or fn_obj.get("name")
+                        sym = fn_obj.get("symbol")
+                        if disp and (_symbol_variants(disp) & scope["symbols"]):
+                            tier = min(tier, 1) if tier is not None else 1
+                        if isinstance(sym, str) and sym in matched_symbol_ids:
+                            tier = min(tier, 1) if tier is not None else 1
+                    elif isinstance(fn_obj, str) and (_symbol_variants(fn_obj) & scope["symbols"]):
+                        tier = min(tier, 1) if tier is not None else 1
+                if isinstance(rec.get("name"), str) and (_symbol_variants(rec["name"]) & scope["symbols"]):
+                    tier = min(tier, 1) if tier is not None else 1
+            if tier is not None:
+                gc_tiers[idx] = tier
+                if rec.get("kind") == "sink_site" and rec_id:
+                    matched_sink_ids.add(rec_id)
+                for role_key in ("enclosing_function", "function", "caller", "callee"):
+                    fn_obj = res.get(role_key)
+                    if isinstance(fn_obj, Mapping) and isinstance(fn_obj.get("symbol"), str):
+                        matched_symbol_ids.add(fn_obj["symbol"])
+            elif (set(spans_by_p) | unspanned_p) & scope["primary_paths"]:
+                same_file_gc.append((idx, rec))
+
+        for idx, rec in enumerate(raw_gc):
+            if idx in gc_tiers or not isinstance(rec, Mapping):
+                continue
+            rec_id = rec.get("identity") if isinstance(rec.get("identity"), str) else None
+            ctx = rec.get("context") if isinstance(rec.get("context"), Mapping) else {}
+            res = ctx.get("result") if isinstance(ctx.get("result"), Mapping) else {}
+            sink_obj = res.get("sink")
+            if isinstance(sink_obj, Mapping) and sink_obj.get("sink_site") in matched_sink_ids:
+                gc_tiers[idx] = 2
+                continue
+            if rec_id and rec_id in matched_symbol_ids:
+                gc_tiers[idx] = 2
+                continue
+            for role_key in ("enclosing_function", "function", "caller", "callee"):
+                fn_obj = res.get(role_key)
+                if isinstance(fn_obj, Mapping) and fn_obj.get("symbol") in matched_symbol_ids:
+                    gc_tiers[idx] = 2
+                    break
+
+        if gc_tiers:
+            ordered_gc = sorted(gc_tiers.items(), key=lambda kv: (kv[1], kv[0]))
+            scoped_gc = [raw_gc[idx] for idx, _ in ordered_gc]
+        elif same_file_gc:
+            scoped_gc = [
+                rec for _, rec in sorted(same_file_gc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
+            ]
+        elif unmapped_gc:
+            scoped_gc = [
+                rec for _, rec in sorted(unmapped_gc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
+            ]
+        else:
+            scoped_gc = []
+
+    if scoped_rc == raw_rc and scoped_gc == raw_gc:
+        return dict(package)
+    updated = {**package, "routing_context": scoped_rc, "graph_context": scoped_gc}
+    if "package_id" in updated:
+        id_basis = {k: v for k, v in updated.items() if k not in {"package_id", "guidance", "guidance_by_role"}}
+        updated["package_id"] = f"package-{hashlib.sha256(canonical_json(id_basis)).hexdigest()[:24]}"
+    return updated
+
+
 def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
               max_workers: int = DEFAULT_MAX_WORKERS) -> Job:
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
@@ -672,12 +1057,17 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         # the obligations' own records come first and the rest stays reachable through expansion.
         input_bytes = int(unit.job.config.settings["model"]["max_input_tokens"]) * 4
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
-            values = list(build_finding_packages(batch, rows, controls, classifications,
-                loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
-                assessment_mode=loaded["assessment_mode"],
-                max_subjects=settings.max_subjects_per_control,
-                max_evidence=settings.max_evidence_per_component,
-                max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"])))))
+            values = [
+                scope_package_context(pkg)
+                for pkg in build_finding_packages(
+                    batch, rows, controls, classifications,
+                    loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
+                    assessment_mode=loaded["assessment_mode"],
+                    max_subjects=settings.max_subjects_per_control,
+                    max_evidence=settings.max_evidence_per_component,
+                    max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"]))),
+                )
+            ]
             guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
             for value in values:
                 value["guidance"] = guidance["control_assessor"]
@@ -738,6 +1128,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             batch=request["batch"], packages=request["packages"], settings=typed,
                             worker_profile=settings["model"],
                             reviewer_profile=settings["models"][typed.reviewer_profile],
+                            fallback_profile=settings["models"][typed.reviewer_profile],
                             resolver=_res, infer=transport(), independent=False,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
                         if typed.mode is AssessmentMode.ASSESSMENT else None)
@@ -902,14 +1293,18 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 ordered_positions = [*assigned_positions,
                                      *(pos for pos in range(len(batches)) if pos % len(CELLS) != index)]
                 if is_multiprocess:
-                    step_workers = 1
+                    step_workers = len(CELLS)
                     if hasattr(unit.job.config, "step"):
                         try:
-                            step_workers = max(1, min(len(CELLS), int(unit.job.config.step("validation").workers)))
+                            step_workers = max(len(CELLS), int(unit.job.config.step("validation").workers))
                         except (KeyError, TypeError, ValueError):
-                            step_workers = 1
+                            step_workers = len(CELLS)
+                    per_cell_workers = max(
+                        1,
+                        min(DEFAULT_DAGSTER_CELL_MAX_WORKERS, math.ceil(max_workers / step_workers)),
+                    )
                     mp_outcomes = _execute_work_stealing(
-                        ordered_positions, worker_limit=max(1, math.ceil(max_workers / step_workers)),
+                        ordered_positions, worker_limit=per_cell_workers,
                         batches_dir=batches_dir, claims_dir=claims_dir, key_sha=key_sha, multiprocess=True)
                     cell_records = [mp_outcomes[pos] for pos in assigned_positions]
                 else:
@@ -1035,6 +1430,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             settings=typed,
                             worker_profile=settings["model"],
                             reviewer_profile=settings["models"][typed.reviewer_profile],
+                            fallback_profile=settings["models"][typed.reviewer_profile],
                             resolver=batch_resolver,
                             infer=transport(),
                             worker_result=batch["worker"],
