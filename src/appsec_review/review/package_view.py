@@ -65,9 +65,22 @@ UNIT_CONTEXT_FILE = "unit_context.jsonl"
 _FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE)
 PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
 PEELF_DISSECTION_ROLE = "peelf_dissection"
+CONTRACT_CHUNK_ROLE = "contract_chunk"
+DFD_PEER_ROUTE_ROLE = "dfd_peer_route"
 _BINARY_FUNCTION_PREFIX = "asr:binary_function:"
 MAX_PEELF_DISSECTION_ROWS = 8
 MAX_PEELF_SUMMARY_CHARS = 180
+MAX_CONTRACT_REF_ROWS = 4
+MAX_PEER_ROUTE_REF_ROWS = 3
+MAX_CONTRACT_SUMMARY_CHARS = 240
+_VIEW_API_ROUTE_RE = re.compile(
+    r"""(?:https?://[^\s"'`/]+|(?<![A-Za-z0-9_.-]))(?P<route>/(?:api|v[1-9][0-9]*)/[A-Za-z0-9_./<>:{}-]+)"""
+)
+_VIEW_TARGET_GUIDANCE_RE = re.compile(
+    r"(?i)(^|/)(agents\.md|claude\.md|gemini\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
+    r"copilot-instructions\.md)$|(^|/)\.cursor/rules/|(^|/)\.github/instructions/|(^|/)(\.claude|\.agents|\.codex|\.gemini)/"
+)
+_VIEW_EVALUATOR_ROOTS = frozenset({"appsec-multi-vuln-guide", "appsec-review-smoke-guide"})
 _NATIVE_SOURCE_SUFFIXES = frozenset({
     ".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tcc",
     ".s", ".asm", ".m", ".mm", ".rs", ".go",
@@ -577,6 +590,174 @@ class _Builder:
         candidates.sort(key=lambda pair: pair[0])
         return [row for _, row in candidates[:MAX_PEELF_DISSECTION_ROWS]]
 
+    def contract_and_peer_rows(
+        self,
+        source_rows: Sequence[Mapping[str, Any]],
+        *,
+        allowed_refs: set[str] | None,
+    ) -> list[dict[str, Any]]:
+        if self.core is None or not hasattr(self.core, "search"):
+            return []
+        raw_indexes = getattr(self.core, "indexes", None)
+        if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)):
+            return []
+        has_docs = "documents" in raw_indexes
+        peer_indexes = tuple(idx for idx in ("source", "graph") if idx in raw_indexes)
+        if not has_docs and not peer_indexes:
+            return []
+
+        route_tokens: list[str] = []
+        own_paths = {p.replace("\\", "/").strip("/") for p in self.locator_paths if p}
+        for srow in source_rows:
+            if isinstance(srow.get("path"), str) and srow["path"]:
+                own_paths.add(srow["path"].replace("\\", "/").strip("/"))
+            for line_txt in srow.get("text") or ():
+                if not isinstance(line_txt, str):
+                    continue
+                for match in _VIEW_API_ROUTE_RE.finditer(line_txt):
+                    cleaned = match.group("route").strip().rstrip(".:/-")
+                    segs = [
+                        seg for seg in cleaned.split("/")
+                        if seg and not seg.startswith((":", "{", "<")) and not any(ch in seg for ch in "{}<>")
+                    ][:3]
+                    if len(segs) >= 2:
+                        tok = "/" + "/".join(segs)
+                        if tok not in route_tokens:
+                            route_tokens.append(tok)
+                        if len(segs) >= 3 and not re.fullmatch(r"v[1-9][0-9]*", segs[1].lower()):
+                            base_tok = f"/{segs[0]}/{segs[1]}"
+                            if base_tok not in route_tokens:
+                                route_tokens.append(base_tok)
+                        if len(route_tokens) >= 4:
+                            break
+                if len(route_tokens) >= 4:
+                    break
+            if len(route_tokens) >= 4:
+                break
+        if not route_tokens:
+            return []
+
+        max_res = getattr(getattr(self.core, "limits", None), "max_results", None)
+        eff_limit = min(8, max_res) if isinstance(max_res, int) and max_res > 0 else 8
+        out_rows: list[dict[str, Any]] = []
+        seen_refs: set[str] = set()
+
+        def _clean_rel_path(raw_p: Any) -> str | None:
+            if not isinstance(raw_p, str) or not raw_p.strip():
+                return None
+            norm = raw_p.replace("\\", "/").strip().strip("/")
+            if not norm or norm == "." or ".." in PurePosixPath(norm).parts:
+                return None
+            if _VIEW_TARGET_GUIDANCE_RE.search(norm):
+                return None
+            if any(part.lower() in _VIEW_EVALUATOR_ROOTS for part in PurePosixPath(norm).parts):
+                return None
+            return norm
+
+        if has_docs:
+            for rtok in route_tokens:
+                if len(out_rows) >= MAX_CONTRACT_REF_ROWS:
+                    break
+                try:
+                    resp = self.core.search(query=rtok, indexes=("documents",), limit=eff_limit)
+                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    resp = {}
+                for item in (resp.get("results") if isinstance(resp, Mapping) else ()) or ():
+                    if len(out_rows) >= MAX_CONTRACT_REF_ROWS or not isinstance(item, Mapping):
+                        break
+                    ref = item.get("identity")
+                    kind = str(item.get("kind") or "")
+                    if (
+                        not isinstance(ref, str)
+                        or ref in seen_refs
+                        or ref.startswith(_TOOL_OBS_PREFIX)
+                        or kind == "tool_observation"
+                        or item.get("index") == "observations"
+                        or kind not in {"document_record", "document_chunk", "document", "document_section"}
+                    ):
+                        continue
+                    if allowed_refs is not None and ref not in allowed_refs:
+                        continue
+                    if _has_tool_observation_ref(item):
+                        continue
+                    loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+                    payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+                    if payload.get("document_kind") == "unit_test" or payload.get("subtype") in {"case", "heading"}:
+                        continue
+                    doc_path = _clean_rel_path(loc.get("path") or payload.get("path") or item.get("path"))
+                    if doc_path is None or doc_path in own_paths:
+                        continue
+                    if isinstance(item.get("name"), str) and _VIEW_TARGET_GUIDANCE_RE.search(item["name"]):
+                        continue
+                    seen_refs.add(ref)
+                    raw_txt = str(item.get("text") or item.get("name") or rtok).strip()
+                    clean_txt = " ".join(redact_source_line(raw_txt, assignments=False).replace(_TOOL_OBS_PREFIX, "").split())
+                    row: dict[str, Any] = {
+                        "ref": ref,
+                        "role": CONTRACT_CHUNK_ROLE,
+                        "kind": kind,
+                        "path": doc_path,
+                        "route": rtok,
+                        "summary": clean_txt[:MAX_CONTRACT_SUMMARY_CHARS],
+                    }
+                    raw_ln = loc.get("start_line")
+                    if isinstance(raw_ln, int) and not isinstance(raw_ln, bool) and raw_ln > 0:
+                        row["line"] = raw_ln
+                    out_rows.append(row)
+
+        if peer_indexes:
+            peer_count = 0
+            for rtok in route_tokens:
+                if peer_count >= MAX_PEER_ROUTE_REF_ROWS:
+                    break
+                try:
+                    resp = self.core.search(query=rtok, indexes=peer_indexes, limit=eff_limit)
+                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    resp = {}
+                for item in (resp.get("results") if isinstance(resp, Mapping) else ()) or ():
+                    if peer_count >= MAX_PEER_ROUTE_REF_ROWS or not isinstance(item, Mapping):
+                        break
+                    ref = item.get("identity")
+                    kind = str(item.get("kind") or "")
+                    if (
+                        not isinstance(ref, str)
+                        or ref in seen_refs
+                        or ref.startswith(_TOOL_OBS_PREFIX)
+                        or kind == "tool_observation"
+                        or item.get("index") == "observations"
+                        or kind not in {"source_file", "entry_point", "symbol"}
+                    ):
+                        continue
+                    if allowed_refs is not None and ref not in allowed_refs:
+                        continue
+                    if _has_tool_observation_ref(item):
+                        continue
+                    loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+                    payload = item.get("payload") if isinstance(item.get("payload"), Mapping) else {}
+                    peer_path = _clean_rel_path(
+                        loc.get("path") or payload.get("path") or (item.get("name") if kind == "source_file" else None)
+                    )
+                    if peer_path is None or peer_path in own_paths:
+                        continue
+                    seen_refs.add(ref)
+                    peer_count += 1
+                    raw_nm = str(item.get("name") or peer_path).strip()
+                    clean_nm = " ".join(redact_source_line(raw_nm, assignments=False).replace(_TOOL_OBS_PREFIX, "").split())
+                    prow: dict[str, Any] = {
+                        "ref": ref,
+                        "role": DFD_PEER_ROUTE_ROLE,
+                        "kind": kind,
+                        "path": peer_path,
+                        "route": rtok,
+                        "summary": f"{rtok} peer in {peer_path}: {clean_nm}"[:MAX_CONTRACT_SUMMARY_CHARS],
+                    }
+                    raw_ln = loc.get("start_line")
+                    if isinstance(raw_ln, int) and not isinstance(raw_ln, bool) and raw_ln > 0:
+                        prow["line"] = raw_ln
+                    out_rows.append(prow)
+
+        return out_rows
+
 
 def _is_native_source_path(path: str | None) -> bool:
     return bool(path) and PurePosixPath(str(path)).suffix.lower() in _NATIVE_SOURCE_SUFFIXES
@@ -912,6 +1093,24 @@ def build_view(
     memory.extend(peelf_rows)
     dissection_refs = {row["ref"] for row in peelf_rows}
 
+    contract_peer_refs: set[str] = set()
+    if unit_reference is None and package.get("kind") == "hunt":
+        allowed_extra = (
+            None
+            if scanner_blind
+            else set((package.get("retrieval") or {}).get("entity_ids", ()))
+        )
+        existing_other_refs = {item["ref"] for item in other} | {item["ref"] for item in memory}
+        extra_other_rows = [
+            row
+            for row in builder.contract_and_peer_rows(source, allowed_refs=allowed_extra)
+            if row["ref"] not in neighborhood_refs
+            and row["ref"] not in lead_refs
+            and row["ref"] not in existing_other_refs
+        ]
+        other.extend(extra_other_rows)
+        contract_peer_refs = {row["ref"] for row in extra_other_rows}
+
     rows: dict[str, list[dict[str, Any]]] = {
         "sinks": [dict(item) for item in nb.get("sinks", ())], "ranges": [dict(item) for item in nb.get("ranges", ())],
         "guards": [dict(item) for item in nb.get("guards", ())], "callers": [dict(item) for item in nb.get("callers", ())],
@@ -1108,6 +1307,7 @@ def build_view(
             *(package.get("retrieval") or {}).get("entity_ids", ()),
             *lead_refs,
             *dissection_refs,
+            *contract_peer_refs,
         }))
 
 
@@ -1176,6 +1376,8 @@ def audit_scanner_blind_leakage(
 
 
 __all__ = [
+    "CONTRACT_CHUNK_ROLE",
+    "DFD_PEER_ROUTE_ROLE",
     "GAP_VIEW_RULE",
     "PEELF_DISSECTION_PRODUCER",
     "PEELF_DISSECTION_ROLE",
