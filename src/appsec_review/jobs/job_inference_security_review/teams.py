@@ -13,10 +13,14 @@ fair-share allocation, and the attempt's :class:`JobBudget`. A team runs:
    lane B triage gate or the lane A cap;
 3. for every admitted claim, optional ``blue_control`` and ``blue_reachability`` refuters and one blind
    ``independent_verifier`` whose request carries only the claim's identity fields;
-4. for the claims ``roles.adjudication_judge.when`` selects, ``judges_per_claim`` ``adjudication_judge`` cells that see
-   the package and the red and blue positions as sides A and B in a deterministic shuffled order
-   (docs/architecture/review-judge-and-poc.md). A judge records a ``judge_verdict`` and relations with provenance
-   ``adjudication_judge``; it sets no state, and R5 and R6 do not read it.
+4. for the claims ``roles.adjudication_judge.when`` selects (``all``, ``disagreement``, or ``conflict``),
+   ``judges_per_claim`` ``adjudication_judge`` cells that see the package and the red and blue positions as sides A
+   and B in a deterministic shuffled order (docs/architecture/review-judge-and-poc.md). A judge records a
+   ``judge_verdict`` and relations with provenance ``adjudication_judge``. By default
+   (``r3_tiebreak_enabled = false``), the judge is strictly advisory: its provenance relations are never counted and
+   R5 and R6 do not read its verdict. When ``r3_tiebreak_enabled = true``, the judge exercises bounded R3 conflict
+   tie-break authority (``r3-verifier-judge-tiebreak/1``) only on contested predicates where a blind independent
+   verifier's own receipted evidence and every admitted judge verdict agree on the winning side.
 
 Every cell runs through ``review.cells.reuse_or_run``; every cited relation is re-resolved through
 ``review.evidence.resolve_relation``; every failure is a typed gap with exactly one terminal cell
@@ -105,7 +109,76 @@ from appsec_review.review.evidence_obligations import (
     submission_from_request,
 )
 from appsec_review.review.identity import make_id, sha256_hex
-from appsec_review.review.independence import ActorRecord, model_distinct, provider_distinct, verify_independence
+from appsec_review.review.independence import (
+    ActorRecord,
+    blindness_receipt_passed,
+    is_valid_sha256_hex,
+    is_valid_verifier_request_check,
+    model_distinct,
+    provider_distinct,
+    verify_independence,
+)
+
+_BLINDNESS_FAILURE_REASONS: frozenset[str] = frozenset({
+    "verifier_actor_not_distinct",
+    "verifier_conversation_has_prior_response",
+    "verifier_conversation_not_fresh",
+    "verifier_shares_cache_entry",
+    "verifier_request_check_unavailable",
+    "verifier_request_contains_forbidden_marker",
+    "verifier_provider_not_distinct",
+})
+
+
+def _verifier_row_blindness_ok(row: Mapping[str, Any]) -> bool:
+    if not isinstance(row, Mapping):
+        return False
+    if "audit" in row:
+        return blindness_receipt_passed(row["audit"])
+    return row.get("independent") is True
+
+
+def _verifier_row_independent_ok(row: Mapping[str, Any]) -> bool:
+    return isinstance(row, Mapping) and (row.get("independent") is True) and _verifier_row_blindness_ok(row)
+
+
+def _is_valid_judge_request_check(
+    check: object,
+    *,
+    cell_id: str,
+    attempt: int,
+    markers_sha256: str,
+) -> bool:
+    if not isinstance(check, Mapping):
+        return False
+    expected = {
+        "schema",
+        "cell_id",
+        "attempt",
+        "markers_sha256",
+        "request_sha256s",
+        "contains_forbidden_marker",
+        "leaked",
+    }
+    if set(check) != expected:
+        return False
+    if check["schema"] != "appsec-review/judge-request-check/1":
+        return False
+    if check["cell_id"] != cell_id:
+        return False
+    if type(check["attempt"]) is not int or check["attempt"] != attempt:
+        return False
+    if check["markers_sha256"] != markers_sha256:
+        return False
+    if type(check["contains_forbidden_marker"]) is not bool:
+        return False
+    req_shas = check["request_sha256s"]
+    if not isinstance(req_shas, list) or not req_shas or not all(is_valid_sha256_hex(x) for x in req_shas):
+        return False
+    leaked = check["leaked"]
+    if not isinstance(leaked, list) or not all(isinstance(x, str) and x for x in leaked):
+        return False
+    return True
 from appsec_review.review.judge import (
     JUDGE_PERSONA, JUDGE_TASK, PROVENANCE, blue_side, present, red_affirms, red_side, selected,
     side_assignment,
@@ -2541,12 +2614,19 @@ def _claim_adjudications(
     tiebreak_enabled = _r3_tiebreak_enabled(ctx)
     for claim in sorted(result.claims, key=lambda item: item.claim_id):
         relations = [item for item in result.relations if item.claim_id == claim.claim_id]
-        independent = any(item["independent"] for item in result.independence.get(claim.claim_id, ()))
+        indep_rows = result.independence.get(claim.claim_id, ())
+        independent = any(_verifier_row_independent_ok(item) for item in indep_rows)
+        blind_verifier_ids = {
+            str(item["verifier_cell_id"])
+            for item in indep_rows
+            if isinstance(item, Mapping) and item.get("verifier_cell_id") and _verifier_row_blindness_ok(item)
+        }
         verifier_cell_ids = {
             cell.cell_id for cell in result.cells
             if cell.role is Role.INDEPENDENT_VERIFIER
             and cell.claim_id == claim.claim_id
             and cell.status is CellStatus.SUCCEEDED
+            and cell.cell_id in blind_verifier_ids
         }
         claim_judge_verdicts = [item for item in result.judge_verdicts if item.claim_id == claim.claim_id]
         claim_warrants = ([result.warrants[item.relation_id] for item in relations if item.relation_id in result.warrants]
@@ -2948,6 +3028,8 @@ def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
     sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(f"judge-request-check-{cell.record.attempts}.json") \
         if cell.outcome.receipt_paths else None
     if cell.requests:
+        if any(not req for req in cell.requests):
+            return False, "judge_request_unverified"
         joined = b"\n".join(cell.requests)
         leaked = sorted(marker for marker in plan.markers if marker.encode("utf-8") in joined)
         if sidecar is not None:
@@ -2956,14 +3038,18 @@ def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
                                   "request_sha256s": [sha256_hex(item.decode("utf-8")) for item in cell.requests],
                                   "contains_forbidden_marker": bool(leaked), "leaked": leaked[:8]})
         return not leaked, (f"judge_request_contains_identifier:{leaked[0]}" if leaked else "")
+    if cell.record is None or sidecar is None:
+        return False, "judge_request_unverified"
     try:
-        check = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar is not None else None
+        check = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         check = None
-    if not check or check.get("markers_sha256") != digest:
+    if not _is_valid_judge_request_check(
+        check, cell_id=cell.cell_id, attempt=cell.record.attempts, markers_sha256=digest
+    ):
         return False, "judge_request_unverified"
     _consume_check(sidecar)
-    if check.get("contains_forbidden_marker"):
+    if check["contains_forbidden_marker"] is not False:
         return False, f"judge_request_contains_identifier:{(check.get('leaked') or ['?'])[0]}"
     return True, ""
 
@@ -3371,10 +3457,12 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
     # Persist the same identity checks R6 applies to fresh bytes, not just narrative checks.
     markers.extend(other.actor_id for other in others)
     marker_digest = sha256_hex(sorted(set(markers)))
-    request_bytes = _verifier_request_bytes(ctx, verifier, markers, marker_digest)
+    request_bytes, replayed_check = _verifier_request_evidence(ctx, verifier, markers, marker_digest)
     independent, gaps = verify_independence(
         _actor(verifier), others, request_bytes, markers, found, required_predicates_for(claim),
-        {verifier.record.receipt_sha256} if verifier.record.receipt_sha256 else set(), claim_id=claim.claim_id)
+        {verifier.record.receipt_sha256} if verifier.record.receipt_sha256 else set(),
+        claim_id=claim.claim_id,
+        replayed_request_check=replayed_check)
     result.gaps.extend(gaps)
     result.independence.setdefault(claim.claim_id, []).append({
         "verifier_cell_id": verifier.cell_id, "independent": independent,
@@ -3384,6 +3472,7 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
         "gap_ids": sorted(gap.gap_id for gap in gaps), "status": verifier.record.status.value})
     actor = _actor(verifier)
     check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+    has_verified_request_check = (request_bytes is not None or replayed_check is not None) and check_path.is_file()
     result.independence[claim.claim_id][-1]["audit"] = {
         "schema": "appsec-review/verifier-structure-capture/1",
         "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
@@ -3394,50 +3483,53 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
             actor.cache_key != other.cache_key for other in others),
         "request_check": ({"path": check_path.relative_to(ctx.run_root).as_posix(),
                            "sha256": file_sha256(check_path)}
-                          if request_bytes is not None and check_path.is_file() else None),
+                          if has_verified_request_check else None),
         "request_markers_absent": (not any(
             marker.encode("utf-8") in request_bytes for marker in [*markers, *(other.actor_id for other in others)])
             if verifier.requests and request_bytes is not None else None),
     }
 
 
-def _verifier_request_bytes(ctx: ReviewContext, verifier: _Cell, markers: Sequence[str],
-                            digest: str) -> bytes | None:
-    """The verifier's stored request bytes for the R6 check.
+def _verifier_request_evidence(
+    ctx: ReviewContext, verifier: _Cell, markers: Sequence[str], digest: str
+) -> tuple[bytes | None, dict[str, Any] | None]:
+    """Return ``(fresh_request_bytes, replayed_request_check)`` for the R6 blindness check.
 
-    A fresh run checks the exact request bytes and records the result next to the cell receipt
-    (hashes only). A reused cell sent no request; its recorded check is used when the forbidden
-    markers (including other actors' identities) are unchanged. Missing, invalid or failed checks
-    return ``None`` so R6 records an explicit independence gap, even with no narrative markers.
+    A fresh run checks the exact non-empty request bytes and records the sidecar next to the cell
+    receipt (hashes only). A reused cell sent no request; its persisted ``verifier-request-check/1``
+    is validated against the exact cell, attempt, and complete marker set (including other actors'
+    identities). Missing, invalid, or failed checks return ``(None, None)`` so R6 fails closed.
     """
+    if verifier.record is None:
+        return None, None
     sidecar = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
     if verifier.requests:
+        if any(not item for item in verifier.requests):
+            return None, None
         joined = b"\n".join(verifier.requests)
         encoded = [marker.encode("utf-8") for marker in markers]
         _publish_check(sidecar, {"schema": "appsec-review/verifier-request-check/1", "cell_id": verifier.cell_id,
                               "attempt": verifier.record.attempts, "markers_sha256": digest,
                               "request_sha256s": [sha256_hex(item.decode("utf-8")) for item in verifier.requests],
                               "contains_forbidden_marker": any(marker in joined for marker in encoded)})
-        return joined
+        return joined, None
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         check = None
-    if (not isinstance(check, dict)
-            or set(check) != {"schema", "cell_id", "attempt", "markers_sha256",
-                              "request_sha256s", "contains_forbidden_marker"}
-            or check["schema"] != "appsec-review/verifier-request-check/1"
-            or check["cell_id"] != verifier.cell_id
-            or type(check["attempt"]) is not int or check["attempt"] != verifier.record.attempts
-            or check["markers_sha256"] != digest
-            or check["contains_forbidden_marker"] is not False
-            or not isinstance(check["request_sha256s"], list) or not check["request_sha256s"]
-            or any(not isinstance(value, str) or len(value) != 64
-                   or any(character not in "0123456789abcdef" for character in value)
-                   for value in check["request_sha256s"])):
-        return None
+    if not is_valid_verifier_request_check(
+        check, cell_id=verifier.cell_id, attempt=verifier.record.attempts, markers_sha256=digest
+    ):
+        return None, None
     _consume_check(sidecar)
-    return b""
+    return None, dict(check)
+
+
+def _verifier_request_bytes(ctx: ReviewContext, verifier: _Cell, markers: Sequence[str],
+                            digest: str) -> bytes | None:
+    """Return fresh verifier request bytes when available, else ``None`` (never magic empty bytes)."""
+    request_bytes, _replayed = _verifier_request_evidence(ctx, verifier, markers, digest)
+    return request_bytes
 
 
 def _publish_check(path: Path, document: Mapping[str, Any]) -> None:
@@ -3963,6 +4055,7 @@ class _StreamingClaimState:
     verifier_runs: list[tuple[int, tuple[_Cell, ...], _Cell, list[EvidenceRelation], bool]] = field(
         default_factory=list
     )
+    blind_verifier_cell_ids: set[str] = field(default_factory=set)
     judge_runs: list[tuple[int, _JudgePlan, list[EvidenceRelation], list[Gap]]] = field(default_factory=list)
     unselected_judging: dict[str, Any] | None = None
     provisional_verdicts: list[JudgeVerdict] = field(default_factory=list)
@@ -5155,27 +5248,28 @@ def _claim_view_for_bounce(
     return widened_view, added
 
 
-def _provisional_verifier_bytes(ctx: ReviewContext, verifier: _Cell) -> bytes | None:
+def _provisional_verifier_evidence(
+    ctx: ReviewContext, verifier: _Cell, markers_sha256: str
+) -> tuple[bytes | None, dict[str, Any] | None]:
     if verifier.requests:
-        return b"\n".join(verifier.requests)
+        if any(not item for item in verifier.requests):
+            return None, None
+        return b"\n".join(verifier.requests), None
     if verifier.record is None:
-        return None
+        return None, None
     sidecar = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    if (
-        isinstance(check, dict)
-        and check.get("schema") == "appsec-review/verifier-request-check/1"
-        and check.get("cell_id") == verifier.cell_id
-        and check.get("attempt") == verifier.record.attempts
-        and check.get("contains_forbidden_marker") is False
-        and isinstance(check.get("request_sha256s"), list)
-        and bool(check.get("request_sha256s"))
+        return None, None
+    if is_valid_verifier_request_check(
+        check,
+        cell_id=verifier.cell_id,
+        attempt=verifier.record.attempts,
+        markers_sha256=markers_sha256,
     ):
-        return b""
-    return None
+        return None, dict(check)
+    return None, None
 
 
 def _on_streaming_verify_refute(
@@ -5331,12 +5425,14 @@ def _on_streaming_verify_refute(
             narrs_snapshot = [*cs.narratives_up_to(bounce_index), *blue_narrs]
 
         provisional_indep = False
+        provisional_blind_ok = False
         if ver_succeeded:
             all_blues_now = [*prior_blues_snapshot, *(b for b in blues if b not in prior_blues_snapshot)]
             others = [_actor(c) for c in (*reds_snapshot, *all_blues_now, *prior_vers_snapshot)]
             markers = [*narrs_snapshot, *(o.actor_id for o in others)]
-            req_bytes = _provisional_verifier_bytes(ctx, verifier)
-            provisional_indep, _ = verify_independence(
+            marker_digest = sha256_hex(sorted(set(markers)))
+            req_bytes, prov_check = _provisional_verifier_evidence(ctx, verifier, marker_digest)
+            provisional_indep, prov_gaps = verify_independence(
                 _actor(verifier),
                 others,
                 req_bytes,
@@ -5346,7 +5442,9 @@ def _on_streaming_verify_refute(
                 {verifier.record.receipt_sha256} if verifier.record and verifier.record.receipt_sha256 else set(),
                 claim_id=claim_id,
                 round=bounce_index,
+                replayed_request_check=prov_check,
             )
+            provisional_blind_ok = not any(g.reason in _BLINDNESS_FAILURE_REASONS for g in prov_gaps)
 
         with pkg_state.lock:
             result = pkg_state.result
@@ -5368,6 +5466,8 @@ def _on_streaming_verify_refute(
             for req in (*blue_reqs, *ver_reqs):
                 cs.all_requests[req["request_id"]] = req
                 result.requests.append(req)
+            if provisional_blind_ok:
+                cs.blind_verifier_cell_ids.add(verifier.cell_id)
             cs.verifier_runs.append((bounce_index, blues, verifier, ver_found, provisional_indep))
 
         handle.record_transition(
@@ -5399,18 +5499,24 @@ def _on_streaming_verify_refute(
 def _provisional_judge_blind(plan: _JudgePlan) -> bool:
     cell = plan.cell
     if cell.requests:
+        if any(not req for req in cell.requests):
+            return False
         joined = b"\n".join(cell.requests)
         return not any(marker.encode("utf-8") in joined for marker in plan.markers)
-    sidecar = (
-        Path(cell.outcome.receipt_paths[-1]).with_name(f"judge-request-check-{cell.record.attempts}.json")
-        if cell.outcome and cell.outcome.receipt_paths and cell.record
-        else None
-    )
+    if cell.record is None or cell.outcome is None or not cell.outcome.receipt_paths:
+        return False
+    digest = sha256_hex(list(plan.markers))
+    sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(f"judge-request-check-{cell.record.attempts}.json")
     try:
-        check = json.loads(sidecar.read_text(encoding="utf-8")) if sidecar is not None else None
+        check = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return bool(check and not check.get("contains_forbidden_marker"))
+    return (
+        _is_valid_judge_request_check(
+            check, cell_id=cell.cell_id, attempt=cell.record.attempts, markers_sha256=digest
+        )
+        and check["contains_forbidden_marker"] is False
+    )
 
 
 def _synthesize_missing_predicate_requests(
@@ -5622,7 +5728,9 @@ def _on_streaming_judge_settle(
             verifier_cell_ids = {
                 vc.cell_id
                 for _b, _bl, vc, _vf, _vind in cs.verifier_runs
-                if vc.record is not None and vc.record.status is CellStatus.SUCCEEDED
+                if vc.record is not None
+                and vc.record.status is CellStatus.SUCCEEDED
+                and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
             prior_digests = set(cs.prior_digests)
@@ -6033,7 +6141,9 @@ def _on_streaming_reanalysis(
             verifier_cell_ids = {
                 vc.cell_id
                 for _b, _bl, vc, _vf, _vind in cs.verifier_runs
-                if vc.record is not None and vc.record.status is CellStatus.SUCCEEDED
+                if vc.record is not None
+                and vc.record.status is CellStatus.SUCCEEDED
+                and vc.cell_id in cs.blind_verifier_cell_ids
             }
             claim_judge_verdicts = list(cs.provisional_verdicts)
 
@@ -6426,7 +6536,7 @@ def _finalize_streaming_package(
             others = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
             markers = [*narrs_up_to_b, *(o.actor_id for o in others)]
             marker_digest = sha256_hex(sorted(set(markers)))
-            request_bytes = _verifier_request_bytes(ctx, verifier, markers, marker_digest)
+            request_bytes, replayed_check = _verifier_request_evidence(ctx, verifier, markers, marker_digest)
             independent, indep_gaps = verify_independence(
                 _actor(verifier),
                 others,
@@ -6437,10 +6547,14 @@ def _finalize_streaming_package(
                 {verifier.record.receipt_sha256} if verifier.record.receipt_sha256 else set(),
                 claim_id=claim_id,
                 round=b_idx,
+                replayed_request_check=replayed_check,
             )
             result.gaps.extend(indep_gaps)
             actor = _actor(verifier)
             check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+            has_verified_request_check = (
+                (request_bytes is not None or replayed_check is not None) and check_path.is_file()
+            )
             result.independence.setdefault(claim_id, []).append({
                 "verifier_cell_id": verifier.cell_id,
                 "independent": independent,
@@ -6462,7 +6576,7 @@ def _finalize_streaming_package(
                             "path": check_path.relative_to(ctx.run_root).as_posix(),
                             "sha256": file_sha256(check_path),
                         }
-                        if request_bytes is not None and check_path.is_file()
+                        if has_verified_request_check
                         else None
                     ),
                     "request_markers_absent": (

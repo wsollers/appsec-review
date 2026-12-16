@@ -84,16 +84,29 @@ max_turns = 2
 timeout_seconds = 1200
 thinking_min_output_tokens = 4096
 
-# The independent verifier uses a different model from every red cell, which is what
-# verification.require_distinct_model_for_ship_blocking checks. The adjudication judge uses "strong" as well,
-# so it differs from the red cells' model too.
-# Owner decision 2026-11-16: production runs the frontier model for every profile. Note: with the verifier on the
-# same model as the analysts, verification.require_distinct_model_for_ship_blocking labels ship-blocking
-# findings ship_blocking_pending_distinct_verification and the chain weakest-link verifier does not launch
-# (T-5055); either accept those labels in production or give this profile a different model.
+# Adversarial Blue falsification and blind independent verification each run on distinct Claude frontier
+# models from discovery/planning (`claude-fable-5-2`):
+# - `blue` (`claude-sonnet-5-5`) binds `blue_team_refuter` (and chain `refuter`) to a model distinct from
+#   discovery (`red_team_analyst`, `hypothesis_hunter`) and chain `composer` (`attack_chain_analyst`).
+# - `verifier` (`claude-opus-5-5`) binds `independent_verifier` (and chain `weakest_link_verifier`) to a
+#   model distinct from BOTH discovery (`claude-fable-5-2`) and `blue_team_refuter` (`claude-sonnet-5-5`),
+#   satisfying `verification.require_distinct_model_for_ship_blocking` (`verifier_model_distinct == True`,
+#   unlocking `ship_blocking` without `ship_blocking_pending_distinct_verification` downgrade) and enabling
+#   attack-chain `weakest_link_verifier` eligibility (`require_distinct_from_roles`).
+[jobs.job_inference_security_review.settings.models.blue]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 32000
+max_queries = 40
+max_turns = 4
+timeout_seconds = 600
+thinking_min_output_tokens = 4096
+
 [jobs.job_inference_security_review.settings.models.verifier]
 provider = "claude-cli"
-model = "claude-fable-5-2"
+model = "claude-opus-5-5"
 reasoning = "high"
 max_input_tokens = 128000
 max_output_tokens = 32000
@@ -113,8 +126,11 @@ max_turns = 16
 timeout_seconds = 2400
 thinking_min_output_tokens = 4096
 
+[jobs.job_inference_security_review.settings.roles.blue_team_refuter]
+model_profile = "blue"
+
 [jobs.job_inference_security_review.settings.roles.independent_verifier]
-model_profile = "strong"
+model_profile = "verifier"
 
 [jobs.job_inference_security_review.settings.roles.adjudication_judge]
 model_profile = "strong"
