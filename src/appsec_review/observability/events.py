@@ -23,28 +23,162 @@ _CONTENT = re.compile(
     r"(?i)^(prompt|response|raw_model_output|model_output|source_text|query_text|"
     r"stdout_text|stderr_text|traceback|error_message|command_line|error|errors)$"
 )
+_SYNTHETIC_SECRET_MARKER_RE = re.compile(
+    r"(?i)^\d+:(?:api[_-]?key|authorization|password|secret|token)-marker\Z"
+)
+
+_PEM_PRIVATE_KEY_BLOCK_RE = re.compile(
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+)
+_PEM_PRIVATE_KEY_UNCLOSED_RE = re.compile(
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*"
+)
+_AUTH_BEARER_HEADER_RE = re.compile(
+    r"(?i)\b(Authorization\s*:\s*Bearer)\s+(?!\[REDACTED\b|<redacted>)[A-Za-z0-9._~+/=-]{8,}"
+)
+_BEARER_TOKEN_RE = re.compile(
+    r"\b(Bearer|BEARER)\s+(?!\[REDACTED\b|<redacted>)[A-Za-z0-9._~+/=-]{16,}"
+)
+_AUTH_OTHER_HEADER_RE = re.compile(
+    r"(?i)\b(Authorization\s*:\s*(?:Basic|Digest|Token|Negotiate)\s+)"
+    r"(?!\[REDACTED\b|<redacted>)[A-Za-z0-9._~+/=-]{12,}"
+)
+_API_KEY_HEADER_RE = re.compile(
+    r"(?i)\b((?:x-api-key|api-key|x-auth-token|proxy-authorization)\s*:\s*)"
+    r"(?!\[REDACTED\b|<redacted>)[^\s,;\"'}\]]{8,}"
+)
+_JWT_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])"
+)
+_GITHUB_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])"
+)
+_VENDOR_SK_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:sk-ant-[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,}|"
+    r"sk-svcacct-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{20,})(?![A-Za-z0-9_-])"
+)
+_AWS_ACCESS_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9_])"
+)
+_URL_USERINFO_RE = re.compile(
+    r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)(?!\[REDACTED\]@)([^/\s:?#@\"'<>]+):([^/\s?#@\"'<>]+)@"
+)
+_CLI_INLINE_SECRET_FLAG_RE = re.compile(
+    r"(?i)(^|(?<=[\s\"'(\[{,;]))"
+    r"(--(?:[a-z0-9]+-)*(?:api-?key|auth-?token|access-?token|refresh-?token|"
+    r"client-?secret|private-?key|access-?key|secret|password|passwd|token))"
+    r"(=|[ \t]+)"
+    r"(\"[^\"\r\n]+\"|'[^'\r\n]+'|(?!--|\[REDACTED|<redacted>)[^\s,;\"'}\]]{4,})"
+)
+_CLI_SPLIT_SECRET_FLAG_RE = re.compile(
+    r"(?i)^--(?:[a-z0-9]+-)*(?:api-?key|auth-?token|access-?token|refresh-?token|"
+    r"client-?secret|private-?key|access-?key|secret|password|passwd|token)\Z"
+)
+_EXACT_SECRET_VALUE_KEYS = frozenset({
+    "api_key", "apikey", "x_api_key", "password", "passwd", "pwd",
+    "client_secret", "private_key", "access_key", "secret_key",
+    "auth_token", "access_token", "refresh_token", "bearer_token",
+    "session_token", "github_token", "gh_token", "authorization",
+    "proxy_authorization",
+})
+_KEY_NORM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def redact_secret_text(text: str) -> str:
+    """Scrub high-confidence secret/token values in-place without false positives on IDs, paths, or prose."""
+    if not text:
+        return text
+    out = text
+    if "PRIVATE KEY-----" in out:
+        out = _PEM_PRIVATE_KEY_BLOCK_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+        if "PRIVATE KEY-----" in out:
+            out = _PEM_PRIVATE_KEY_UNCLOSED_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+    out = _AUTH_BEARER_HEADER_RE.sub(r"\1 [REDACTED]", out)
+    out = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", out)
+    out = _AUTH_OTHER_HEADER_RE.sub(r"\1[REDACTED]", out)
+    out = _API_KEY_HEADER_RE.sub(r"\1[REDACTED]", out)
+    out = _JWT_RE.sub("[REDACTED_JWT]", out)
+    out = _GITHUB_TOKEN_RE.sub("[REDACTED]", out)
+    out = _VENDOR_SK_KEY_RE.sub("[REDACTED]", out)
+    out = _AWS_ACCESS_KEY_RE.sub("[REDACTED]", out)
+    if "://" in out and "@" in out:
+        out = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", out)
+    if "--" in out:
+        out = _CLI_INLINE_SECRET_FLAG_RE.sub(r"\1\2\3[REDACTED]", out)
+    return out
+
+
+def _is_exact_secret_value_key(key: str) -> bool:
+    norm = _KEY_NORM_RE.sub("_", key.lower()).strip("_")
+    if not norm:
+        return False
+    return norm in _EXACT_SECRET_VALUE_KEYS or norm.endswith(("_api_key", "_auth_token", "_client_secret", "_private_key"))
+
+
+def redact_secret_values(value: Any, *, redact_secret_keys: bool = True, _depth: int = 0) -> Any:
+    """Recursively scrub high-confidence secret values across nested dicts, lists, CLI flags, and strings."""
+    if _depth > 64:
+        return value
+    if isinstance(value, Mapping):
+        out: dict[Any, Any] = {}
+        for key, child in value.items():
+            clean_key = redact_secret_text(key) if isinstance(key, str) else key
+            if redact_secret_keys and isinstance(key, str) and _is_exact_secret_value_key(key) and isinstance(child, str) and child:
+                out[clean_key] = "[REDACTED]"
+            else:
+                out[clean_key] = redact_secret_values(child, redact_secret_keys=redact_secret_keys, _depth=_depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        out_list: list[Any] = []
+        redact_next = False
+        for child in value:
+            if redact_next and isinstance(child, str) and not child.startswith("--"):
+                out_list.append("[REDACTED]")
+                redact_next = False
+                continue
+            redact_next = isinstance(child, str) and bool(_CLI_SPLIT_SECRET_FLAG_RE.fullmatch(child))
+            out_list.append(redact_secret_values(child, redact_secret_keys=redact_secret_keys, _depth=_depth + 1))
+        return out_list
+    if isinstance(value, str):
+        return redact_secret_text(value)
+    return value
 
 
 def _bounded(value: Any, *, depth: int = 0) -> Any:
     if depth > 6:
         return "<truncated>"
     if isinstance(value, Mapping):
-        return {
-            str(key)[:128]: "<redacted>" if (
-                _CONTENT.fullmatch(str(key)) or
-                (str(key).lower() in {"stdout", "stderr"} and not isinstance(child, Mapping)) or
-                (_SECRET.search(str(key)) and not str(key).lower().endswith(("_tokens", "_token_count", "_sha256", "_id")))
-            )
-            else _bounded(child, depth=depth + 1)
-            for key, child in list(value.items())[:200]
-        }
+        result: dict[str, Any] = {}
+        for key, child in list(value.items())[:200]:
+            key_str = redact_secret_text(str(key))[:128]
+            key_lower = key_str.lower()
+            if (
+                _CONTENT.fullmatch(key_str)
+                or (key_lower in {"stdout", "stderr"} and not isinstance(child, Mapping))
+                or (_SECRET.search(key_str) and not key_lower.endswith(("_tokens", "_token_count", "_sha256", "_id")))
+            ):
+                result[key_str] = "<redacted>"
+            else:
+                result[key_str] = _bounded(child, depth=depth + 1)
+        return result
     if isinstance(value, (list, tuple)):
-        return [_bounded(child, depth=depth + 1) for child in list(value)[:200]]
+        out_items: list[Any] = []
+        redact_next = False
+        for child in list(value)[:200]:
+            if redact_next and isinstance(child, str) and not child.startswith("--"):
+                out_items.append("[REDACTED]")
+                redact_next = False
+                continue
+            redact_next = isinstance(child, str) and bool(_CLI_SPLIT_SECRET_FLAG_RE.fullmatch(child))
+            out_items.append(_bounded(child, depth=depth + 1))
+        return out_items
     if isinstance(value, str):
-        return "<redacted>" if _SECRET.search(value) else value[:8192]
+        if _SYNTHETIC_SECRET_MARKER_RE.fullmatch(value):
+            return "<redacted>"
+        return redact_secret_text(value)[:8192]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return str(value)[:8192]
+    return redact_secret_text(str(value))[:8192]
 
 
 def _valid_lines(payload: bytes) -> tuple[list[dict[str, Any]], int]:
@@ -254,7 +388,7 @@ class PipelineLog:
             "process": {"pid": os.getpid(), "name": _NODE_NAME},
             "trigger": trigger,
             "orchestrator": orchestrator,
-            "message": message or event_type.replace("_", " ").lower(),
+            "message": redact_secret_text(message) if message else event_type.replace("_", " ").lower(),
             "details": _bounded(dict(details or {})),
             "event_id": _EVENT_ID_SLOT,
         }
@@ -507,10 +641,11 @@ class EventLog:
         self.base = dict(base or {})
 
     def write(self, event: str, **fields: Any) -> None:
+        scrubbed_fields = redact_secret_values(fields)
         record = {
             "time": datetime.now(timezone.utc).isoformat(),
             "event": event,
-            **fields,
+            **scrubbed_fields,
         }
         line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
         # The operation sampler thread appends progress beside job-thread events.
@@ -519,7 +654,7 @@ class EventLog:
                 stream.write(line)
                 stream.flush()
         if self.pipeline:
-            merged = {**self.base, **fields}
+            merged = {**self.base, **scrubbed_fields}
             unit_id = str(merged.get("unit_id", ""))
             step_id, _, task_id = unit_id.partition(".")
             self.pipeline.write(
@@ -532,5 +667,5 @@ class EventLog:
                 level="ERROR" if event.endswith("FAILED") else "INFO",
                 trigger=str(merged.get("trigger", "application")),
                 orchestrator=str(merged.get("orchestrator", "application")),
-                details=fields,
+                details=scrubbed_fields,
             )

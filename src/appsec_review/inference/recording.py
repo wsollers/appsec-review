@@ -35,6 +35,8 @@ import threading
 from typing import Any
 from uuid import uuid4
 
+from appsec_review.observability.events import redact_secret_text, redact_secret_values
+
 from .errors import (
     SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
     ModelOutputError, ModelTimeout, ProviderError, failure_category,
@@ -161,9 +163,11 @@ def request_key(request: ModelRequest | ReviewModelRequest,
                 literals: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, Any]]:
     if type(request) not in (ModelRequest, ReviewModelRequest):
         raise ExecutionContractError("unsupported model recording request")
-    masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
-    canonical = _encoded(masked)
-    return hashlib.sha256(canonical).hexdigest(), masked
+    raw_masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
+    canonical = _encoded(raw_masked)
+    redacted_masked = redact_secret_values(raw_masked)
+    _encoded(redacted_masked)
+    return hashlib.sha256(canonical).hexdigest(), redacted_masked
 
 
 def _object(pairs):
@@ -296,8 +300,13 @@ def _error_envelope(error: BaseException, *, depth: int = 0) -> dict[str, Any]:
     if depth > 3:
         raise ExecutionContractError("model recording error cause chain exceeds its bound")
     category = failure_category(error)
-    message = ("model transport timed out" if isinstance(error, subprocess.TimeoutExpired)
-               else str(error))
+    raw_message = ("model transport timed out" if isinstance(error, subprocess.TimeoutExpired)
+                   else str(error))
+    preserve_exact_code_msg = (
+        category is FailureCategory.BUDGET
+        or (category is FailureCategory.CONTRACT and isinstance(error, CopilotRoutingError))
+    )
+    message = raw_message if preserve_exact_code_msg else redact_secret_text(raw_message)
     value: dict[str, Any] = {"category": category.value, "message": message}
     if category is FailureCategory.TIMEOUT:
         value["code"] = error.code if isinstance(error, ModelTimeout) else "provider_timeout"
@@ -308,7 +317,13 @@ def _error_envelope(error: BaseException, *, depth: int = 0) -> dict[str, Any]:
     elif category is FailureCategory.SCHEMA:
         # What the success path keeps (T-5022): the bounded reply, the provider's stop reason and
         # usage, the closed failure class and whether the transport clipped the reply.
-        value.update(raw_response=error.raw_response, rejected_output=error.rejected_output,
+        raw_resp = redact_secret_text(error.raw_response) if isinstance(error.raw_response, str) else error.raw_response
+        rej_out = (
+            redact_secret_text(error.rejected_output)
+            if isinstance(error.rejected_output, str)
+            else error.rejected_output
+        )
+        value.update(raw_response=raw_resp, rejected_output=rej_out,
                      failure_class=getattr(error, "failure_class", None),
                      stop_reason=getattr(error, "stop_reason", None),
                      usage=getattr(error, "usage", None),
@@ -317,7 +332,12 @@ def _error_envelope(error: BaseException, *, depth: int = 0) -> dict[str, Any]:
         value["code"] = error.code
     else:
         value.update(code="application_contract_failure", exception_type=type(error).__name__)
-    value["notes"] = getattr(error, "__notes__", [])
+    raw_notes = getattr(error, "__notes__", [])
+    value["notes"] = (
+        [redact_secret_text(note) if isinstance(note, str) else note for note in raw_notes]
+        if isinstance(raw_notes, list)
+        else raw_notes
+    )
     value["cause"] = (_error_envelope(error.__cause__, depth=depth + 1)
                       if error.__cause__ is not None else None)
     _recorded_error(value)  # Validate before publishing any evidence.
@@ -472,6 +492,9 @@ def _record(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
     else:
         result = Usage.from_result(result).normalize(result)
         serialized = asdict(result)
+        serialized["proposal"] = redact_secret_values(serialized["proposal"])
+        if isinstance(serialized.get("raw_response"), str):
+            serialized["raw_response"] = redact_secret_text(serialized["raw_response"])
         peak_out = getattr(result, "peak_output_tokens", None)
         if peak_out is not None:
             serialized["peak_output_tokens"] = peak_out

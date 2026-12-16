@@ -23,6 +23,13 @@ from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import observe_inference_exception
 from .errors import CopilotRoutingError, ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
+from .untrusted_boundary import (
+    SanitizationResult,
+    sanitize_transport_request,
+    sanitize_untrusted_text,
+    sanitize_user_prompt_injections,
+    wrap_untrusted_target_data,
+)
 from .usage import Usage
 
 
@@ -135,5 +142,9 @@ def check_models(provider: str, names: Sequence[str], *, timeout_seconds: int) -
     return report
 
 
-__all__ = ["Infer", "MODEL_CHECKS", "ModelOutputError", "ModelRequest", "ModelResult", "PROVIDERS",
-           "ReviewModelRequest", "check_models", "infer", "parse_model_payload", "worker_scope"]
+__all__ = [
+    "Infer", "MODEL_CHECKS", "ModelOutputError", "ModelRequest", "ModelResult", "PROVIDERS",
+    "ReviewModelRequest", "SanitizationResult", "check_models", "infer", "parse_model_payload",
+    "sanitize_transport_request", "sanitize_untrusted_text", "sanitize_user_prompt_injections",
+    "worker_scope", "wrap_untrusted_target_data",
+]
