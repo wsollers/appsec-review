@@ -146,9 +146,14 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         schemas: SchemaSet | None = None
         if eligible_count > 0:
             core = (core_factory or retrieval_core)(root, review)
-            text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
-                                          job_id=unit.job.config.job_id)
-            schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
+            try:
+                text, guidance_sha = guidance(repo(unit), root, "remediation_writer",
+                                              job_id=unit.job.config.job_id)
+                schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
+            except BaseException:
+                if core is not None and hasattr(core, "close"):
+                    core.close()
+                raise
 
         def _propose_eligible(
             index: int,
@@ -239,31 +244,35 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
 
         worker_count = max(1, min(eligible_count, configured_max_workers))
         eligible_outcomes: dict[int, tuple[dict[str, Any], dict[str, Any], int, int]] = {}
-        if eligible_count <= 1 or worker_count == 1:
-            for index in eligible_indices:
-                eligible_outcomes[index] = _propose_eligible(index, candidates[index], relations_by_index[index])
-        else:
-            with PublicationThreadPoolExecutor(
-                max_workers=worker_count,
-                thread_name_prefix="remediation-plan",
-            ) as pool:
-                futures = {
-                    index: pool.submit(_propose_eligible, index, candidates[index], relations_by_index[index])
-                    for index in eligible_indices
-                }
-                pending = set(futures.values())
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
-                    if any(fut.exception() is not None for fut in done):
-                        for fut in pending:
-                            fut.cancel()
-                        break
+        try:
+            if eligible_count <= 1 or worker_count == 1:
                 for index in eligible_indices:
-                    fut = futures[index]
-                    if not fut.cancelled() and fut.exception() is not None:
-                        fut.result()
-                for index in eligible_indices:
-                    eligible_outcomes[index] = futures[index].result()
+                    eligible_outcomes[index] = _propose_eligible(index, candidates[index], relations_by_index[index])
+            else:
+                with PublicationThreadPoolExecutor(
+                    max_workers=worker_count,
+                    thread_name_prefix="remediation-plan",
+                ) as pool:
+                    futures = {
+                        index: pool.submit(_propose_eligible, index, candidates[index], relations_by_index[index])
+                        for index in eligible_indices
+                    }
+                    pending = set(futures.values())
+                    while pending:
+                        done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                        if any(fut.exception() is not None for fut in done):
+                            for fut in pending:
+                                fut.cancel()
+                            break
+                    for index in eligible_indices:
+                        fut = futures[index]
+                        if not fut.cancelled() and fut.exception() is not None:
+                            fut.result()
+                    for index in eligible_indices:
+                        eligible_outcomes[index] = futures[index].result()
+        finally:
+            if core is not None and hasattr(core, "close"):
+                core.close()
 
         rows = []
         for index, finding in enumerate(candidates):

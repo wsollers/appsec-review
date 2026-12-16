@@ -23,7 +23,7 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 - **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — start here for the complete operator
   and engineering guide: problem statement, 6-stage pipeline walkthrough, analyzer and language
-  matrices, all 12 model profiles (including `copilot-prod-hybrid`), Day-1 host setup, Day-2
+  matrices, all 13 model profiles (including `copilot-prod-neon` and `copilot-prod-hybrid`), Day-1 host setup, Day-2
   operations/monitoring/recovery, and deliverable triage.
 - **[Executive Overview (`docs/overview.md`)](docs/overview.md)** — one-page conceptual walkthrough
   of how a review run works and what its trust boundaries guarantee.
@@ -102,7 +102,7 @@ explicit bounded unit/contract allowlist, never integration, acceptance or live 
 | Git | Clone this repository and the review target. |
 | Python 3.12 | Matches the deployment/quality environment. Package metadata advertises >=3.11, but renderer syntax still has a [known minimum-version gap](docs/TODO.md#t-160-reconcile-the-advertised-python-minimum-with-renderer-syntax). |
 | Docker Engine with the Compose v2 plugin, or Docker Desktop | Tool images, isolated builds, the cve-bin-tool database builder, and the Dagster stack. |
-| Claude Code CLI (`claude`), signed in; or the GitHub Copilot SDK (`copilot-sdk`, `.[copilot]`) | `dev`, `wsollers1-dev`, and `prod` use `claude-cli`; the nine `copilot-*` profiles (including `copilot-prod-hybrid`) use a dedicated `COPILOT_HOME` login isolated from Git/`gh` tokens. An unavailable model blocks intake. |
+| Claude Code CLI (`claude`), signed in; or the GitHub Copilot SDK (`copilot-sdk`, `.[copilot]`) | `dev`, `wsollers1-dev`, and `prod` use `claude-cli`; the ten `copilot-*` profiles (including `copilot-prod-neon` and `copilot-prod-hybrid`) use a dedicated `COPILOT_HOME` login isolated from Git/`gh` tokens. An unavailable model blocks intake. |
 | Disk space | Feed data, tool images and CodeQL databases are large; space depends on the selected inputs and coverage. |
 | `NVD_API_KEY` (optional) | Uses the authenticated NVD rate during metadata sync. |
 
@@ -821,7 +821,8 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 | `dev` (default) | [Central configuration](appsec-review.toml) | Development sizing (`claude-cli`: Haiku 5.5 primary, Sonnet 5.5 planner/verifier); not a production environment |
 | `wsollers1-dev` | [WSOLLERS1 dev profile](profiles/wsollers1-dev.toml) | Inherits `dev` models with raised `64k`/`8k` 8-turn OWASP budgets (`-dev` override eligible) |
 | `prod` | [Production profile](profiles/prod.toml) | Claude CLI production profile (`claude-fable-5-2` across all slots) |
-| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | **Recommended Copilot production profile:** `gemini-4-neon` (`high` / `medium` on OWASP & remediation writer, `<=200K` in / `32768` out, `360s`, `max_turns = 4`, 3-tier timeout ladder `high -> medium` / `medium -> low` with Attempt-3 `gemini-4-hydrogen` `high` failover) for discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled = true`), OWASP `direct` assessment (`800`-line bounds), PoC & remediation writing + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/verifier/blue/triage/outside-in/reviewer roles) for target/hunt planning, build, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, cross-family Blue falsification, blinded review, and distinct-model `independent_verifier` (`ship_blocking` eligible) |
+| **`copilot-prod-neon`** | [Copilot tri-family Neon/Sonnet/Astra](profiles/copilot-prod-neon.toml) | **Recommended tri-family Copilot production profile:** `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge`, PoC; `medium` on hunt `planner`, OWASP `direct` assessment & remediation writer; `<=200K` in / `32768` out, `300-360s`, 3-tier timeout ladder + `gemini-4-hydrogen` `high` refusal/timeout rescue) + `claude-sonnet-5.5` (`high`, `<=200K` in / `32768` out, `300s`) for true 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins) + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s`) for target/build planning, post-build, SCA, triage, Club `outside_in`, Blue falsification, and blinded review |
+| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | Tri-family Copilot production alias sharing the same `gemini-4-neon` discovery/planner + `claude-sonnet-5.5` `independent_verifier` + `gpt-6.3-astra` triage/blue/reviewer routing as `copilot-prod-neon` |
 | `copilot-prod` | [Copilot Sonnet/Opus profile](profiles/copilot-prod.toml) | Copilot `claude-sonnet-5.5` primary + `claude-opus-5.5` `strong` verifier/judge (retains inherited Claude CLI `planner`/`verifier` per [T-5270](docs/TODO.md)) |
 | `copilot-carbon-prod` | [Copilot Gemini 4 Carbon prod](profiles/copilot-carbon-prod.toml) | Uniform `gemini-4-carbon` (`high`, `800k`/`256k`) across all model-calling jobs |
 | `copilot-prod-astra-6.2` | [Copilot GPT 6.2 Astra prod](profiles/copilot-prod-astra-6.2.toml) | Uniform `gpt-6.2-astra` (`high`, `800k`/`256k`) across all model-calling jobs |
@@ -834,7 +835,7 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 For Copilot installation, separate-account login, catalog verification and deployment commands, see
 [Copilot with a separate GitHub identity](docs/operations/model-profiles.md#copilot-with-a-separate-github-identity)
 and [Section 4 of the User Guide](docs/user-guide.md#4-runtime-model-profiles-and-selection-guide).
-`dev`, `wsollers1-dev`, and `prod` use `claude-cli`. `copilot-prod-hybrid`, `copilot-carbon-prod`,
+`dev`, `wsollers1-dev`, and `prod` use `claude-cli`. `copilot-prod-neon`, `copilot-prod-hybrid`, `copilot-carbon-prod`,
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison
 profiles resolve 100% of active model slots through `copilot-sdk` (`10B` input / `1B` output
 aggregate token ceilings, `7` review teams, `6` Independent Review Club teams in
@@ -1135,7 +1136,7 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | Path | Contents |
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
-| `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
+| `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-neon`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
 | `src/appsec_review/` | The package: CLI, immutable artifact runtime, 51 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `run-readiness`, `render-report`, `run-tests`) plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |

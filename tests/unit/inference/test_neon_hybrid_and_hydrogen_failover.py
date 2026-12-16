@@ -140,7 +140,7 @@ def test_copilot_prod_hybrid_resolves_gemini_neon_and_astra_with_cross_family_di
     resolved = json.loads(config.resolved_json)
     models = configured_models(resolved)
     assert {entry["provider"] for entry in models} == {"copilot-sdk"}
-    assert {entry["model"] for entry in models} == {"gemini-4-neon", "gpt-6.3-astra"}
+    assert {entry["model"] for entry in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra"}
 
     # Explicit Carbon reference profiles remain untouched.
     for carbon_profile in ("copilot-carbon-prod", "copilot-dev-gemini"):
@@ -182,7 +182,7 @@ def test_copilot_prod_hybrid_resolves_gemini_neon_and_astra_with_cross_family_di
     red = isr.profile_for(Role.RED_TEAM_ANALYST)
     hunter = isr.profile_for(Role.HYPOTHESIS_HUNTER)
     verifier = isr.profile_for(Role.INDEPENDENT_VERIFIER)
-    assert (verifier.provider, verifier.model) == ("copilot-sdk", "gpt-6.3-astra")
+    assert (verifier.provider, verifier.model) == ("copilot-sdk", "claude-sonnet-5.5")
     assert isr.verifier_distinctness()["distinct"] is True
     assert model_distinct(
         ActorRecord("a-ver", verifier.provider, verifier.model, "c-ver"),

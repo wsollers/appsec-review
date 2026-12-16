@@ -246,8 +246,12 @@ class OperatorMcpAdapter:
                     self.manifest_sha256 = cached.manifest_sha256
                     return cached
             except (FileNotFoundError, ValueError) as exc:
+                cached.close()
                 self._cached_core = None
                 raise RetrievalIntegrityError("accepted manifest integrity mismatch") from exc
+        if self._cached_core is not None:
+            self._cached_core[2].close()
+            self._cached_core = None
         core = RetrievalCore(
             self.runs_dir,
             self.run_id,
@@ -260,6 +264,11 @@ class OperatorMcpAdapter:
         if snap is not None:
             self._cached_core = (manifest_rel, expected_sha, core)
         return core
+
+    def close(self) -> None:
+        if self._cached_core is not None:
+            self._cached_core[2].close()
+            self._cached_core = None
 
     def _response(self, tool: str, results: list[dict[str, Any]], *, gaps: tuple[str, ...] = (),
                   cursor: str | None = None) -> dict[str, Any]:
@@ -283,8 +292,12 @@ class OperatorMcpAdapter:
         if manifest_path is None:
             return self._response("inspect_run", [{"availability": "unaccepted"}],
                                   gaps=("accepted_index_manifest_unavailable",))
-        self._core()
-        return self._response("inspect_run", [{"availability": "accepted"}])
+        core = self._core()
+        try:
+            return self._response("inspect_run", [{"availability": "accepted"}])
+        finally:
+            if self._cached_core is None or self._cached_core[2] is not core:
+                core.close()
 
     def _directory_page(self, tool: str, arguments: Mapping[str, Any], relative: str,
                         pattern: re.Pattern[str], field: str) -> dict[str, Any]:
@@ -608,14 +621,18 @@ class OperatorMcpAdapter:
             if not accepted_operator and name in {tool["name"] for tool in OPERATOR_TOOLS}:
                 return getattr(self, name)(**arguments)
             core = self._core(snapshot=snap)
-            query = dict(arguments)
-            if accepted_operator and "limit" in query:
-                query["limit"] = int(query["limit"])  # JSON Schema admits integral JSON numbers.
-            scope = self._scope(name, query)
-            if "cursor" in query:
-                query["cursor"] = self.cursors.decode(query["cursor"], scope)
-            workbench_pin = self._workbench_pointer() if name == "query_owasp_workbench" else None
-            result = RetrievalMcpAdapter(core, operator=True).call(name, query)
+            try:
+                query = dict(arguments)
+                if accepted_operator and "limit" in query:
+                    query["limit"] = int(query["limit"])  # JSON Schema admits integral JSON numbers.
+                scope = self._scope(name, query)
+                if "cursor" in query:
+                    query["cursor"] = self.cursors.decode(query["cursor"], scope)
+                workbench_pin = self._workbench_pointer() if name == "query_owasp_workbench" else None
+                result = RetrievalMcpAdapter(core, operator=True).call(name, query)
+            finally:
+                if self._cached_core is None or self._cached_core[2] is not core:
+                    core.close()
             if name == "query_owasp_workbench" and result.get("manifest_identity") is not None:
                 if workbench_pin is None or self._workbench_pointer() != workbench_pin:
                     raise RetrievalIntegrityError("accepted workbench pointer changed during read")

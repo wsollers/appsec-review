@@ -397,11 +397,14 @@ def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> Non
     if result is None:
         raise ValueError("review package publication result is unavailable")
     core, manifest_path, manifest_sha = _core(unit)
-    if manifest_sha != str(result["accepted_manifest_sha256"]):
-        raise ValueError("review package publication used a different input manifest")
-    directory = unit.job.run_root / str(result["package_directory"])
-    bounds = _parse_bounds(unit.job.config.settings)
-    manifest = verify_review_packages(core, directory, bounds=bounds)
+    try:
+        if manifest_sha != str(result["accepted_manifest_sha256"]):
+            raise ValueError("review package publication used a different input manifest")
+        directory = unit.job.run_root / str(result["package_directory"])
+        bounds = _parse_bounds(unit.job.config.settings)
+        manifest = verify_review_packages(core, directory, bounds=bounds)
+    finally:
+        core.close()
     manifest_path = directory / "manifest.json"
     if (manifest["content_sha256"] != result["content_sha256"] or
             file_sha256(manifest_path) != result["manifest_sha256"] or
@@ -414,37 +417,40 @@ def build_job() -> Job:
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
         core, accepted_path, accepted_sha = _core(unit)
-        if core.manifest["target_snapshot"] != unit.job.source_fingerprint:
-            raise ValueError("review package target snapshot differs from the graph target")
-        handoff = accepted_handoff(run_root, "job_review_data_indexing")
-        input_manifest = json.loads(accepted_path.read_text(encoding="utf-8"))
-        bound = {
-            ((run_root / str(item["path"])).resolve(), item.get("sha256"))
-            for item in (handoff.handoff.get("artifacts", ()) if handoff is not None else ())
-            if item.get("path")
-        }
-        lineage = {
-            ((run_root / str(item["path"])).resolve(), item.get("sha256"))
-            for item in input_manifest.get("upstream_manifests", ())
-            if item.get("path")
-        }
-        if handoff is None or not (bound & (lineage | {(accepted_path.resolve(), accepted_sha)})):
-            raise ValueError("review packages require the accepted review-data-indexing manifest")
-        bounds = _parse_bounds(unit.job.config.settings)
-        dispositions = _resolve_source_dispositions(
-            run_root,
-            settings=unit.job.config.settings,
-            repository_root=getattr(unit.job, "repository_root", None),
-            job_ctx=unit.job,
-        )
-        out_dir = unit.job.output_dir(ASSEMBLED_REVIEW_PACKAGES)
-        directory, manifest = publish_review_packages_with_manifest(
-            core,
-            max_page_size=unit.job.config.settings["max_page_size"],
-            bounds=bounds,
-            output_dir=out_dir,
-            source_dispositions=dispositions,
-        )
+        try:
+            if core.manifest["target_snapshot"] != unit.job.source_fingerprint:
+                raise ValueError("review package target snapshot differs from the graph target")
+            handoff = accepted_handoff(run_root, "job_review_data_indexing")
+            input_manifest = json.loads(accepted_path.read_text(encoding="utf-8"))
+            bound = {
+                ((run_root / str(item["path"])).resolve(), item.get("sha256"))
+                for item in (handoff.handoff.get("artifacts", ()) if handoff is not None else ())
+                if item.get("path")
+            }
+            lineage = {
+                ((run_root / str(item["path"])).resolve(), item.get("sha256"))
+                for item in input_manifest.get("upstream_manifests", ())
+                if item.get("path")
+            }
+            if handoff is None or not (bound & (lineage | {(accepted_path.resolve(), accepted_sha)})):
+                raise ValueError("review packages require the accepted review-data-indexing manifest")
+            bounds = _parse_bounds(unit.job.config.settings)
+            dispositions = _resolve_source_dispositions(
+                run_root,
+                settings=unit.job.config.settings,
+                repository_root=getattr(unit.job, "repository_root", None),
+                job_ctx=unit.job,
+            )
+            out_dir = unit.job.output_dir(ASSEMBLED_REVIEW_PACKAGES)
+            directory, manifest = publish_review_packages_with_manifest(
+                core,
+                max_page_size=unit.job.config.settings["max_page_size"],
+                bounds=bounds,
+                output_dir=out_dir,
+                source_dispositions=dispositions,
+            )
+        finally:
+            core.close()
         gaps = manifest["coverage_gaps"]
         manifest_path = directory / "manifest.json"
         manifest_rel = manifest_path.relative_to(run_root).as_posix()

@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
 )
@@ -230,6 +231,18 @@ class _Attempt:
 _GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
 _GEMINI_FAILOVER_SOURCES = frozenset({"gemini-4-neon", "gemini-4-carbon"})
 _GEMINI_FAILOVER_MODEL = "gemini-4-hydrogen"
+_CYBER_REFUSAL_REASONS = frozenset({"cyber_policy_refusal", "content_filter"})
+_CYBER_REFUSAL_CODES = frozenset({"content_filter", "content_filter_json"})
+
+
+def _is_cyber_refusal_attempt(prior: _Attempt) -> bool:
+    if prior.reason in _CYBER_REFUSAL_REASONS:
+        return True
+    err = prior.retry_error
+    return (
+        isinstance(err, ProviderError)
+        and str(err.code or "").strip().lower() in _CYBER_REFUSAL_CODES
+    )
 
 
 def _is_gemini_deliberation_failure(prior: _Attempt) -> bool:
@@ -259,6 +272,12 @@ def _effective_attempt_model_and_reasoning(
     retry_index: int,
     prior_attempts: Sequence[_Attempt],
 ) -> tuple[str, str]:
+    if (
+        retry_index >= 1
+        and str(spec.provider) == "copilot-sdk"
+        and any(_is_cyber_refusal_attempt(prior) for prior in prior_attempts)
+    ):
+        return (_GEMINI_FAILOVER_MODEL, "high")
     delib_failures = sum(1 for prior in prior_attempts if _is_gemini_deliberation_failure(prior))
     if (
         retry_index >= 2
@@ -717,8 +736,28 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.retry_error = exc
             return attempt
         except ProviderError as exc:
-            attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP, f"provider_error:{type(exc).__name__}")
-            attempt.retry_error = exc
+            is_content_filter = str(exc.code or "").strip().lower() == "content_filter"
+            rescue_across_models = (
+                is_content_filter
+                and str(spec.provider) == "copilot-sdk"
+                and effective_model != _GEMINI_FAILOVER_MODEL
+            )
+            attempt.end(
+                CellStatus.FAILED,
+                GapClass.WORKER_GAP,
+                "content_filter" if rescue_across_models else f"provider_error:{type(exc).__name__}",
+            )
+            attempt.retry_error = (
+                ProviderError(
+                    str(exc),
+                    retryable=True,
+                    code="content_filter",
+                    policy_detail=exc.policy_detail,
+                    provider_detail=exc.provider_detail,
+                )
+                if rescue_across_models
+                else exc
+            )
             return attempt
         finally:
             if len(execution.receipts) > recorded_before:
@@ -794,6 +833,15 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         entry["action"] = turn["action"]
         if turn["action"] == "final":
             final = turn["result"]
+            if is_json_embedded_cyber_refusal(final):
+                attempt.compact = final
+                attempt.end(CellStatus.INVALID, GapClass.WORKER_GAP, "cyber_policy_refusal")
+                attempt.retry_error = ProviderError(
+                    "Model emitted JSON-embedded cyber policy refusal",
+                    retryable=True,
+                    code="content_filter_json",
+                )
+                return attempt
             if spec.expand is not None:
                 # The compact document the model sent is retained whether or not it expands (T-5036; run
                 # 2026-11-16-0005 kept nothing of eight rejected lane A answers), so a rejection can be diagnosed
@@ -816,6 +864,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
                 attempt.repair_errors = tuple(errors[:MAX_REPAIR_ERRORS])
                 return attempt
+            has_evidence_requests = isinstance(final, Mapping) and bool(final.get("evidence_requests"))
+            citationless_insufficient = isinstance(final, Mapping) and not _verifier_final_has_citations(final)
             if (
                 not deferred_zero_query_final
                 and capability.role is Role.INDEPENDENT_VERIFIER
@@ -826,7 +876,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 and capability.max_queries > 0
                 and isinstance(final, Mapping)
                 and final.get("proposed_disposition") == "insufficient_evidence"
-                and bool(final.get("evidence_requests"))
+                and (has_evidence_requests or citationless_insufficient)
             ):
                 deferred_zero_query_final = True
                 attempt.compact = None
@@ -835,6 +885,10 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     "You returned insufficient_evidence with evidence_requests before issuing any retrieval query "
                     "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
                     "trace, search, find, read_excerpt) to check those questions directly before finalizing."
+                    if has_evidence_requests
+                    else "You returned citationless insufficient_evidence before issuing any retrieval query "
+                    "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
+                    "trace, search, find, read_excerpt) to inspect the target code and paths before finalizing."
                 )
                 attempt.feedback.append(f"turn {turn_number}: {defer_msg}")
                 rem_queries = max(0, capability.max_queries - attempt.queries)
@@ -1772,6 +1826,17 @@ def _parse_turn(value: Any, *, min_requests: int = MIN_REQUESTS_PER_TURN,
             return {}, "a final result must be a JSON object"
         return {"action": "final", "result": _plain(turn["result"])}, None
     return {}, 'a turn is exactly {"action": "retrieve", "requests": [...]} or {"action": "final", "result": {...}}'
+
+
+def _verifier_final_has_citations(final: Mapping[str, Any]) -> bool:
+    if bool(final.get("proposed_relations")) or bool(final.get("evidence_relations")):
+        return True
+    per_pred = final.get("per_predicate")
+    if isinstance(per_pred, Mapping):
+        for item in per_pred.values():
+            if isinstance(item, Mapping) and bool(item.get("cites")):
+                return True
+    return False
 
 
 def _citation_errors(result: Any, citable: set[str]) -> list[str]:

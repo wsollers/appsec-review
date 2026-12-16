@@ -1378,9 +1378,26 @@ def _not_launched(cell: _Cell, reason: str, gap_class: GapClass = GapClass.BUDGE
     return record, gap
 
 
+def _close_thread_retrieval_pools(ctx: Any) -> None:
+    core = getattr(ctx, "core", None)
+    if core is not None and hasattr(core, "_close_current_thread_pool"):
+        core._close_current_thread_pool()
+    from appsec_review.retrieval.core import close_current_thread_retrieval_pools
+
+    close_current_thread_retrieval_pools()
+
+
 def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
          capture: bool = False) -> None:
     """Run or reuse one cell; ordinary failures end in a terminal record, never an exception."""
+    try:
+        _run_cell_inner(ctx, cell, validate, capture=capture)
+    finally:
+        _close_thread_retrieval_pools(ctx)
+
+
+def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
+                    capture: bool = False) -> None:
     from appsec_review.observability import PipelineLog
     started = time.monotonic()
 
@@ -3762,10 +3779,13 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
                 ctx.semaphore.add_listener(limiter.notify)
 
             def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
-                if not launch:
-                    return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
-                with limiter.slot(should_abort=lambda: _is_aborted(ctx)):
-                    return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
+                try:
+                    if not launch:
+                        return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
+                    with limiter.slot(should_abort=lambda: _is_aborted(ctx)):
+                        return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
+                finally:
+                    _close_thread_retrieval_pools(ctx)
 
             with ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value) as pool:
                 futures = []
@@ -5541,7 +5561,10 @@ def _on_streaming_discovery(
     except Exception as exc:
         _record_streaming_team_failure(pkg_state, exc)
     finally:
-        coord.release_analysis_slot()
+        try:
+            _close_thread_retrieval_pools(pkg_state.ctx)
+        finally:
+            coord.release_analysis_slot()
 
 
 def _claim_view_for_bounce(
@@ -5606,8 +5629,11 @@ def _on_streaming_verify_refute(
     payload: tuple[_StreamingPackageState, str, int],
     handle: PipelineHandle,
 ) -> None:
-    with coord.judging_slot():
-        _on_streaming_verify_refute_inner(coord, payload, handle)
+    try:
+        with coord.judging_slot():
+            _on_streaming_verify_refute_inner(coord, payload, handle)
+    finally:
+        _close_thread_retrieval_pools(coord.ctx)
 
 
 def _on_streaming_verify_refute_inner(
@@ -5900,8 +5926,11 @@ def _on_streaming_judge_settle(
     payload: tuple[_StreamingPackageState, str, int],
     handle: PipelineHandle,
 ) -> None:
-    with coord.judging_slot():
-        _on_streaming_judge_settle_inner(coord, payload, handle)
+    try:
+        with coord.judging_slot():
+            _on_streaming_judge_settle_inner(coord, payload, handle)
+    finally:
+        _close_thread_retrieval_pools(coord.ctx)
 
 
 def _on_streaming_judge_settle_inner(
@@ -6428,8 +6457,11 @@ def _on_streaming_reanalysis(
     handle: PipelineHandle,
 ) -> None:
     coord.dec_reanalysis()
-    with coord.analysis_slot():
-        _on_streaming_reanalysis_inner(coord, payload, handle)
+    try:
+        with coord.analysis_slot():
+            _on_streaming_reanalysis_inner(coord, payload, handle)
+    finally:
+        _close_thread_retrieval_pools(coord.ctx)
 
 
 def _on_streaming_reanalysis_inner(

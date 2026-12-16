@@ -546,21 +546,21 @@ def _validate_output(unit: UnitContext, result: Mapping[str, Any] | None) -> Non
             raise ValueError("document issue ledger receipt failed verification") from exc
         manifest_path, manifest_sha = resolve_context_manifest(unit.job)
         _sync_manifest_and_shards_stat_guard(run_root, manifest_path)
-        core = RetrievalCore(run_root.parent, unit.job.run_id,
-                             manifest_sha256=manifest_sha, manifest_path=manifest_path)
-        _record_manifest_stat_guards(run_root, manifest_path, core.manifest)
-        ledger = verify_document_issue_ledger(core, path)
-        if ledger["counts"] != result["counts"]:
-            raise ValueError("document issue ledger counts differ from receipt")
-        if "drift_artifact" in result:
-            drift_path = (run_root / result["drift_artifact"]["path"]).resolve()
-            if run_root.resolve() not in drift_path.parents:
-                raise ValueError("document drift report receipt failed verification")
-            try:
-                _verified_file_digest(run_root, drift_path, str(result["drift_artifact"]["sha256"]))
-            except ValueError as exc:
-                raise ValueError("document drift report receipt failed verification") from exc
-            verify_document_drift_issues(core, drift_path)
+        with RetrievalCore(run_root.parent, unit.job.run_id,
+                           manifest_sha256=manifest_sha, manifest_path=manifest_path) as core:
+            _record_manifest_stat_guards(run_root, manifest_path, core.manifest)
+            ledger = verify_document_issue_ledger(core, path)
+            if ledger["counts"] != result["counts"]:
+                raise ValueError("document issue ledger counts differ from receipt")
+            if "drift_artifact" in result:
+                drift_path = (run_root / result["drift_artifact"]["path"]).resolve()
+                if run_root.resolve() not in drift_path.parents:
+                    raise ValueError("document drift report receipt failed verification")
+                try:
+                    _verified_file_digest(run_root, drift_path, str(result["drift_artifact"]["sha256"]))
+                except ValueError as exc:
+                    raise ValueError("document drift report receipt failed verification") from exc
+                verify_document_drift_issues(core, drift_path)
         if "index_manifest" in result:
             manifest = result["index_manifest"]
             proj_manifest_path = run_root / manifest["path"]
@@ -579,6 +579,12 @@ def build_job() -> Job:
             _sync_manifest_and_shards_stat_guard(run_root, manifest_path)
             core = RetrievalCore(run_root.parent, unit.job.run_id,
                                  manifest_sha256=manifest_sha, manifest_path=manifest_path)
+            return _analyze_with_core(unit, run_root, manifest_path, core)
+
+    def _analyze_with_core(
+        unit: UnitContext, run_root: Path, manifest_path: Path, core: RetrievalCore
+    ) -> Mapping[str, Any]:
+        try:
             _record_manifest_stat_guards(run_root, manifest_path, core.manifest)
             if core.manifest["target_snapshot"] != unit.job.source_fingerprint:
                 raise ValueError("document issue analysis target snapshot changed")
@@ -752,6 +758,8 @@ def build_job() -> Job:
                 ),
                 "terminal_status": "COMPLETED_WITH_GAPS",
             }
+        finally:
+            core.close()
 
     units = (Unit("analysis.map_and_adjudicate", analyze, output_validators=(_validate_output,)),)
     executor = UnitExecutor(units)

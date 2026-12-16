@@ -297,12 +297,14 @@ def test_copilot_prod_hybrid_bounds_astra_to_300s_one_retry_and_carbon_to_420s()
         elif node["model"] == "gemini-4-neon":
             neon_count += 1
             assert node["timeout_seconds"] <= 360, entry
-            assert node["timeout_seconds"] == 360, entry
+            assert node["timeout_seconds"] in {300, 360}, entry
             if "retries" in node:
                 assert node["retries"] <= 2, entry
+        elif node["model"] == "claude-sonnet-5.5":
+            assert node["timeout_seconds"] == 300, entry
 
-    assert astra_count == 11
-    assert neon_count == 6
+    assert astra_count == 9
+    assert neon_count == 7
 
     for job_id in (
         "job_target_analysis_plan",
@@ -799,6 +801,32 @@ def test_verifier_turn1_zero_query_insufficient_evidence_with_requests_redirects
     loaded_receipt = _load_receipt(receipt_path, outcome.record.cell_id, 1)
     assert any("queries=0" in msg for msg in loaded_receipt["feedback"])
 
+    cited_no_req_final = {
+        "action": "final",
+        "result": {
+            "schema": "appsec-review/verifier-result/1",
+            "claim_id": "claim-1",
+            "proposed_disposition": "insufficient_evidence",
+            "evidence_relations": [
+                {"predicate": "affected_construct", "stance": "supports", "evidence_ids": [LEAD], "rationale": "Located construct."}
+            ],
+            "evidence_requests": [],
+            "summary": "Cited construct but caller context still partial.",
+        },
+    }
+    single_calls = 0
+
+    def _infer_cited_no_requests(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        nonlocal single_calls
+        del timeout_seconds
+        single_calls += 1
+        return ModelResult({"schema": request.schema, **cited_no_req_final}, input_tokens=80, output_tokens=20)
+
+    out_single = run_cell(ver_spec, infer=_infer_cited_no_requests, core=FakeCore(), capability=ver_cap, receipts_root=tmp_path / "cited_no_req", validate_final=validate_ver)
+    assert out_single.record.status is CellStatus.SUCCEEDED
+    assert single_calls == 1
+    assert out_single.counts["turns"] == 1
+
     empty_req_final = {
         "action": "final",
         "result": {
@@ -807,21 +835,21 @@ def test_verifier_turn1_zero_query_insufficient_evidence_with_requests_redirects
             "proposed_disposition": "insufficient_evidence",
             "evidence_relations": [],
             "evidence_requests": [],
-            "summary": "No evidence requests.",
+            "summary": "No evidence requests and zero citations.",
         },
     }
-    single_calls = 0
+    citationless_calls = 0
 
-    def _infer_no_requests(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
-        nonlocal single_calls
+    def _infer_citationless(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        nonlocal citationless_calls
         del timeout_seconds
-        single_calls += 1
+        citationless_calls += 1
         return ModelResult({"schema": request.schema, **empty_req_final}, input_tokens=80, output_tokens=20)
 
-    out_single = run_cell(ver_spec, infer=_infer_no_requests, core=FakeCore(), capability=ver_cap, receipts_root=tmp_path / "no_req", validate_final=validate_ver)
-    assert out_single.record.status is CellStatus.SUCCEEDED
-    assert single_calls == 1
-    assert out_single.counts["turns"] == 1
+    out_citationless = run_cell(ver_spec, infer=_infer_citationless, core=FakeCore(), capability=ver_cap, receipts_root=tmp_path / "no_req", validate_final=validate_ver)
+    assert out_citationless.record.status is CellStatus.SUCCEEDED
+    assert citationless_calls == 2
+    assert out_citationless.counts["turns"] == 2
 
     twice_calls = 0
 

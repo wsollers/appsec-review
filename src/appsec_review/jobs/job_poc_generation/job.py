@@ -272,10 +272,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                     held.append(_core(services, run_root, document))
                 return held[0]
 
-            for item in document["planned"]:
-                candidate = parse_candidates([item["candidate"]])[0]
-                entries[candidate.claim_id] = _plan_candidate(unit, settings, item, candidate, builds, limits, services,
-                                                              core, build_view)
+            try:
+                for item in document["planned"]:
+                    candidate = parse_candidates([item["candidate"]])[0]
+                    entries[candidate.claim_id] = _plan_candidate(unit, settings, item, candidate, builds, limits, services,
+                                                                  core, build_view)
+            finally:
+                if held and hasattr(held[0], "close"):
+                    held[0].close()
         return {"artifact": _write_json(unit, "plan.json", {"schema": "appsec-review/poc-generation-plan/1",
                                                             "entries": entries}),
                 "attempts": sum(1 for entry in entries.values() if entry["terminal"] is None),
