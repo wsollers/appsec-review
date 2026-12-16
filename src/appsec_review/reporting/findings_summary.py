@@ -752,7 +752,7 @@ def _format_fix_cell(row: Mapping[str, Any]) -> str:
 
 
 def render_findings_summary_markdown(summary: Mapping[str, Any]) -> str:
-    """Render ``FINDINGS-SUMMARY.md`` as a high-density technical specification table."""
+    """Render ``FINDINGS-SUMMARY.md`` as a compact technical specification table."""
     run_id = summary["run_id"]
     label_suffix = f" (`{summary['label']}`)" if summary.get("label") else ""
     counts = summary["counts"]

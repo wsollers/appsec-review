@@ -15,7 +15,7 @@ exports linked to admitted source or tool-artifact evidence. Jobs retain structu
 decisions, citations, named coverage gaps, and execution receipts. These make the result auditable;
 they do not prove every claim is correct or every relevant behavior was checked.
 
-For the comprehensive operator and engineering manual—covering host setup, container provisioning,
+For the complete operator and engineering manual—covering host setup, container provisioning,
 all 51 semantic jobs, analyzer and language support matrices, the 12 runtime model profiles
 (including `copilot-prod-hybrid`), Day-2 monitoring/recovery, and deliverable triage—read the
 [**User guide**](user-guide.md).
@@ -109,7 +109,7 @@ flowchart TB
   end
 ```
 
-The report renders deterministic Markdown and HTML, a configured executive PDF, and streamlined
+The report renders deterministic Markdown and HTML, a configured executive PDF, and compact
 visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports from the certified gate
 snapshot and gate-bound dossiers, while `job_detailed_finding_report` pairs each confirmed defect
 with deterministic `3a` (source taint flow), `3b` (call-fanout slice), and `3c` (function CFG)

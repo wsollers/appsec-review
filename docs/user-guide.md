@@ -44,9 +44,10 @@ skipped, or failed coverage is recorded as a named gap—never reported as a cle
 
 Engineering and security teams face two opposite failure modes when reviewing large codebases:
 
-1. **Raw scanner dumps drown teams in noise while missing design and logic bugs.** Pattern scanners
-   flag syntactic sinks without proving attacker control, cross-procedural reachability, or missing
-   dominating guards. At the same time, static rules are completely silent on broken authorization
+1. **Unfiltered scanner output produces high false-positive volume while missing design and logic
+   defects.** Pattern scanners flag syntactic sinks without proving attacker control,
+   cross-procedural reachability, or missing dominating guards. Static rules also do not detect
+   broken authorization
    invariants, specification-versus-handler drift, stateful protocol confusion, and multi-step
    trust-boundary violations.
 2. **Unconstrained LLM code chat hallucinates and fails silently.** Pointing a general-purpose
@@ -215,7 +216,7 @@ runs/<run_id>/
   `sqlite_inputs`, `dir_inputs`, `upstream_statuses`, `iter_upstream_gaps`), which read only
   `jobs/<job_id>/*/current/out/<artifact_name>/` and never inspect unsealed `attempt_*` directories.
 
-### Deep Dive: Architecture & Posture Producers (Stage 4)
+### Architecture & Posture Producers (Stage 4)
 
 Before inference workers launch, Stage 4 builds explicit architectural and control maps over the
 target:
@@ -234,7 +235,7 @@ target:
   Microsoft Threat Modeling Tool `.tm7` (`generated_tm7`), SARIF, deterministic compound Sugiyama
   SVG views (`layout_dfd`), and rendered STRIDE reports.
 
-### Deep Dive: Three-Cohort Adversarial Inference Review (Stage 5)
+### Three-Cohort Adversarial Inference Review (Stage 5)
 
 `appsec-review` runs three distinct discovery cohorts that converge on one shared blind
 verification and deterministic adjudication contract:
@@ -315,7 +316,7 @@ verification and deterministic adjudication contract:
   dimensions, and model-distinct `chain_weakest_link_verifier` (`independent_verifier`) verifies the
   weakest link before deterministic `attack-chain-continuity/2` grading.
 
-### Deep Dive: Non-Executing PoC & Exact-Patch Remediation (Stage 6)
+### Non-Executing PoC & Exact-Patch Remediation (Stage 6)
 
 - **Proof-of-Concept Generation (`job_poc_generation`):** For judge-qualified `confirmed`/`supported`
   candidates (including promoted novel Club findings), `PocBrief` surfaces `compiled_functions` from
@@ -440,7 +441,7 @@ start.
 | `dev` *(default)* | `claude-cli` | `claude-haiku-5-5` | `claude-sonnet-5-5` (`planner`, `verifier`) — **distinct model** | `3` / `2` (`200` pkg cap) | Fast local development, smoke checks, and low-cost pipeline validation |
 | `wsollers1-dev` | `claude-cli` | Inherits `dev` (`claude-haiku-5-5`) | Inherits `dev` (`claude-sonnet-5-5`) + `64k`/`8k` 8-turn OWASP budget | `3` / `2` (`200` pkg cap) | Host-tuned development runs on `WSOLLERS1` (`-dev` override eligible) |
 | `prod` | `claude-cli` | `claude-fable-5-2` (`high`) | `claude-fable-5-2` (`strong`) — uniform model (`pending_distinct_verification`) | `7` / `2` (`"all"` pkgs) | Production audits on Claude CLI subscriptions |
-| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns=4`, `high -> medium` timeout retry step-down) on discovery, `inside_out`, `club_team_lead` reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled`), OWASP `direct` assessor (`800`-line bounds), PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/triage/outside-in) on target & hunt `planner`, build, post-build, SCA, `4`-worker triage, Club Turn-0 framing & `outside_in` | **`gpt-6.3-astra`** (`<=300s`, `max_turns=4`) on **`independent_verifier`** (**distinct model** vs Carbon discovery -> unlocks `ship_blocking`), `blue_team_refuter`, `club_blue_challenger`, `6`-worker OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight = `8` Carbon + `6` Astra) | **Recommended Copilot production profile:** pairs Carbon affirmative discovery & PoC/patch synthesis with cross-family Astra falsification, streaming `max_reanalysis_bounces=2`, and distinct-model `ship_blocking` verification |
+| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns=4`, `high -> medium` timeout retry step-down) on discovery, `inside_out`, `club_team_lead` reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled`), OWASP `direct` assessor (`800`-line bounds), PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/triage/outside-in) on target & hunt `planner`, build, post-build, SCA, `4`-worker triage, Club Turn-0 framing & `outside_in` | **`gpt-6.3-astra`** (`<=300s`, `max_turns=4`) on **`independent_verifier`** (**distinct model** vs Carbon discovery -> enables `ship_blocking`), `blue_team_refuter`, `club_blue_challenger`, `6`-worker OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight = `8` Carbon + `6` Astra) | **Recommended Copilot production profile:** pairs Carbon affirmative discovery & PoC/patch synthesis with cross-family Astra falsification, streaming `max_reanalysis_bounces=2`, and distinct-model `ship_blocking` verification |
 | `copilot-prod` | `copilot-sdk` (+ inherited Claude CLI `planner`/`verifier`, [T-5270](TODO.md)) | `claude-sonnet-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong` on `independent_verifier`, `adjudication_judge`, OWASP reviewer) — **distinct model** | `7` / `4` (`"all"` pkgs) | Mixed-provider production when distinct-model `ship_blocking` confirmation is required (note [T-5270](TODO.md) all-Copilot guard caveat) |
 | `copilot-carbon-prod` | `copilot-sdk` | `gemini-4-carbon` (`high`, `800k`/`256k`) | `gemini-4-carbon` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family Gemini 4 Carbon production runs through Copilot SDK |
 | `copilot-prod-astra-6.2` | `copilot-sdk` | `gpt-6.2-astra` (`high`, `800k`/`256k`) | `gpt-6.2-astra` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family GPT 6.2 Astra production runs through Copilot SDK |
@@ -489,7 +490,7 @@ refusal behavior, context-tier pricing/prompt caps, and affirmative versus skept
 > **Distinct-model ship-blocking note:** Under `verification.require_distinct_model_for_ship_blocking = true`,
 > `ship-block-policy/1` compares the Red discovery model against `independent_verifier`. Both `dev`,
 > `copilot-prod`, and **`copilot-prod-hybrid`** (`gpt-6.3-astra` verifier vs `gemini-4-carbon`
-> discovery, `model_distinct == True`) unlock **`ship_blocking`** on eligible confirmed findings. In
+> discovery, `model_distinct == True`) satisfy the distinct-model rule for **`ship_blocking`** on eligible confirmed findings. In
 > uniform profiles (`prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
 > `copilot-prod-opus-5.5`, `copilot-dev-*`), confirmed findings carry
 > `ship_blocking_pending_distinct_verification` rather than claiming cross-model distinctness. See
@@ -562,6 +563,12 @@ appsec-review signing keygen
 appsec-review signing install-trust-anchors
 appsec-review signing sign-image --all-pinned
 ```
+
+- **`exe-viewer` (`peelf_viewer` v1.1.0) source:** The `tool-exe-viewer` image installs the
+  release archive published by [`https://github.com/wsollers/exe_viewer`](https://github.com/wsollers/exe_viewer)
+  and pinned in [`containers/tools/exe-viewer/assets.lock.json`](../containers/tools/exe-viewer/assets.lock.json).
+  `containers/build-all.sh build --all` (or `containers/build-all.sh build tool-exe-viewer`)
+  downloads and hash-verifies it automatically before the offline image build.
 
 ### Step 4: Sync Offline Vulnerability & Threat Feeds
 
@@ -727,6 +734,7 @@ attempts.
 
 ## Further Reading
 
+- **Developer Guide (PDF):** [`docs/developer-guide.pdf`](developer-guide.pdf) (source: [`docs/developer-guide.tex`](developer-guide.tex))
 - **Executive 1-page overview:** [`docs/overview.md`](overview.md)
 - **Full startup flags & TOML gates:** [`docs/operations/review-startup.md`](operations/review-startup.md)
 - **Operator wrapper scripts:** [`docs/operations/operator-scripts.md`](operations/operator-scripts.md) and [`scripts/README.md`](../scripts/README.md)

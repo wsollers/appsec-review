@@ -42,7 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     render.add_argument("--out", "--output-dir", dest="out", required=True,
                         help="output directory (created)")
     render.add_argument("--candidate", choices=("none", "a", "b", "c", "all"), default="none",
-                        help="streamlined executive report candidate(s) to write (default: none)")
+                        help="compact executive report candidate(s) to write (default: none)")
     render.add_argument("--limit", type=int, default=None, help="render only the first N packages")
     render.add_argument("--package", action="append", default=[], help="render only packages whose id starts with or contains this (repeatable)")
     render.add_argument("--max-cells", type=int, default=None, help="interchanges shown per package (default %d)" % Limits().cells_per_package)

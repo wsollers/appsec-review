@@ -11,7 +11,7 @@ last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
 
 ## Purpose
 
-Publish deterministic JSON, Markdown, HTML, primary executive PDF, and streamlined visual
+Publish deterministic JSON, Markdown, HTML, primary executive PDF, and compact visual
 `Candidate A`, `Candidate B`, and `Candidate C` executive report projections of the accepted final gate. The report
 separates publishable confirmed findings, verification backlog, withheld packages, coverage and
 completion limitations. It does not reassess vulnerabilities, upgrade assurance, resolve findings

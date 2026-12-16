@@ -38,7 +38,7 @@ participation, verified PoC tier, and validated remediation tier via
 [`reporting/executive_report.py`](../../src/appsec_review/reporting/executive_report.py) and
 [`reporting/findings_summary.py`](../../src/appsec_review/reporting/findings_summary.py), while
 surfacing SAST-blind Independent Review Club summary statistics),
-and three streamlined visual executive formats (`Candidate A`, `Candidate B`, and `Candidate C`
+and three compact visual executive formats (`Candidate A`, `Candidate B`, and `Candidate C`
 in [`reporting/executive_candidates.py`](../../src/appsec_review/reporting/executive_candidates.py))
 that replace raw evidence dumps with severity/funnel/domain visuals and concise risk summaries.
 In parallel after the same gate, [`job_detailed_finding_report`](../operations/job_detailed_finding_report.md)

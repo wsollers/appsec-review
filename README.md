@@ -5,7 +5,7 @@ deterministic graph of **51 registered semantic jobs** (`49` `review_graph` decl
 enabled by default and `2` manual opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
-Instead of noisy scanner dumps or ungrounded LLM chat, `appsec-review` grounds discovery in
+Rather than returning unfiltered scanner output or ungrounded LLM chat, `appsec-review` grounds discovery in
 isolated container builds, compiler AST/IR/symbol capture, CodeQL relational exports, universal
 Tree-sitter AST/CFG + Alternate CPG slices, CBMC bounded model checking, Ghidra binary
 decompilation, SPDX 2.3 + vendored native SBOM reachability, OWASP ASVS 5.0.0 control assessment
@@ -21,12 +21,16 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 ### Documentation Entrypoints
 
-- **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — start here for the complete operator
-  and engineering guide: problem statement, 6-stage pipeline walkthrough, analyzer and language
-  matrices, all 13 model profiles (including `copilot-prod-neon` and `copilot-prod-hybrid`), Day-1 host setup, Day-2
+- **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — operator and engineering guide:
+  problem statement, 6-stage pipeline walkthrough, analyzer and language matrices, all 13 model
+  profiles (including `copilot-prod-neon` and `copilot-prod-hybrid`), Day-1 host setup, Day-2
   operations/monitoring/recovery, and deliverable triage.
-- **[Executive Overview (`docs/overview.md`)](docs/overview.md)** — one-page conceptual walkthrough
-  of how a review run works and what its trust boundaries guarantee.
+- **[Developer Guide PDF (`docs/developer-guide.pdf`)](docs/developer-guide.pdf)** — architecture,
+  job contracts, runtime guidance, container packaging, quality gates, testing tiers, and
+  development workflow (LaTeX source: [`docs/developer-guide.tex`](docs/developer-guide.tex);
+  rebuild via [`scripts/build-developer-guide.sh`](scripts/build-developer-guide.sh)).
+- **[Executive Overview (`docs/overview.md`)](docs/overview.md)** — one-page summary of how a
+  review run works and what its trust boundaries enforce.
 - **[Review Startup & Flags (`docs/operations/review-startup.md`)](docs/operations/review-startup.md)**
   and **[Operator Scripts (`docs/operations/operator-scripts.md`)](docs/operations/operator-scripts.md)**
   — launch flags, TOML feature gates, and `scripts/` stack/review wrappers.
@@ -50,7 +54,7 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   static checks, and offline `-fsyntax-only` baseline-versus-patched compiler checks.
 - **Executive reports, code-flow slices, dossiers & OpenVEX:** Behind one deterministic
   [`job_final_publication_gate`](docs/operations/final-report.md), `job_final_report_publication`
-  renders high-density engineering-spec report `/4` (ranked by severity, ship-block status, chain
+  renders technical report `/4` (ranked by severity, ship-block status, chain
   membership, verified PoC tier, and validated fix tier, with SAST-blind Club statistics) alongside
   radar `/2` (`null` → **N/A**, never fake zero), visual `Candidate A`, `Candidate B`, and
   `Candidate C` executive reports, and SARIF 2.1.0;
@@ -544,6 +548,14 @@ To build only a few images:
 containers/build-all.sh build tool-gitleaks tool-semgrep tool-infer
 ```
 
+The headless binary-dissection and flow-graph image (`tool-exe-viewer`, shipping `peelf_viewer`
+v1.1.0) comes from the standalone `exe_viewer` repository at
+`https://github.com/wsollers/exe_viewer`. Its Linux amd64 release archive is pinned by byte size
+and SHA-256 in [`containers/tools/exe-viewer/assets.lock.json`](containers/tools/exe-viewer/assets.lock.json)
+and fetched automatically when you run `containers/build-all.sh build tool-exe-viewer` (Windows:
+`containers/build-all.ps1 build tool-exe-viewer`). See
+[`containers/tools/exe-viewer/README.md`](containers/tools/exe-viewer/README.md) for details.
+
 The CodeQL images use the Linux-host command `containers/tools/codeql/build-source-image.sh`,
 which acquires hash-verified payloads and builds the recipe's declared tags.
 No proprietary CodeQL payload is committed; see
@@ -846,7 +858,7 @@ the two older `copilot-dev` and `copilot-prod` overlays still inherit Claude CLI
 bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. `copilot-prod-hybrid`
 pairs `gpt-6.3-astra` (`independent_verifier`) against `gemini-4-neon` discovery (with Attempt-3
 `gemini-4-hydrogen` failover; `model_distinct == True`,
-unlocking `ship_blocking`), whereas uniform-model profiles retain
+enabling `ship_blocking`), whereas uniform-model profiles retain
 `ship_blocking_pending_distinct_verification` labels under
 `require_distinct_model_for_ship_blocking = true`.
 

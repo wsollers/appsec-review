@@ -1,4 +1,4 @@
-"""Streamlined visual Executive Report layouts (Candidate A, Candidate B, Candidate C).
+"""Compact visual Executive Report layouts (Candidate A, Candidate B, Candidate C).
 
 Each candidate projects the gate-certified ``final-report.json`` document (optionally
 enriched with certified location, CWE, invariant, and hop metadata from bound dossiers)

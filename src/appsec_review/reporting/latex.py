@@ -704,7 +704,7 @@ def _block(block: Block) -> list[str]:
     raise TypeError(f"unknown block {type(block).__name__}")
 
 
-_TECHNICAL_PREAMBLE = r"""%% High-density technical engineering typography overrides
+_TECHNICAL_PREAMBLE = r"""%% Compact technical typography overrides
 \linespread{1.05}
 \setlength{\parskip}{3pt plus 0.5pt}
 \titlespacing*{\section}{0pt}{14pt}{4pt}

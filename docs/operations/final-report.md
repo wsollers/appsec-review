@@ -52,9 +52,9 @@ The existing `report.assemble` task writes `findings.sarif` and `sarif-export-re
 alongside `final-report.json`; there is no separate SARIF job. Executive Markdown, HTML, PDF, and
 candidate summaries order confirmed findings deterministically by technical severity, ship-block
 status, attack-chain participation, verified PoC tier, and validated remediation/fix tier while
-surfacing SAST-blind Independent Review Club summary statistics in high-density engineering-spec
+surfacing SAST-blind Independent Review Club summary statistics in compact technical specification
 tables (`reporting/executive_report.py`, `reporting/findings_summary.py`). In `report.render` and
-`report.render_pdf`, `job_final_report_publication` also emits three streamlined visual executive
+`report.render_pdf`, `job_final_report_publication` also emits three compact visual executive
 candidates (`executive-report-candidate-{a,b,c}.{md,html,tex,pdf}` with
 `receipt-candidate-{a,b,c}.json`, titled **Candidate A**, **Candidate B**, and **Candidate C**)
 that present severity distributions, verification funnels, domain posture charts, and concise

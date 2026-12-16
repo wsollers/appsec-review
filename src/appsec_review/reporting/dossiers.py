@@ -874,7 +874,7 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
 
 
 def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) -> Document:
-    """Authoritative, high-density technical dossier document over verified accepted records."""
+    """Technical dossier document over verified accepted records."""
     if dossier.get("schema") != DOSSIER_SCHEMA:
         raise IntegrityError("unsupported dossier model")
     limits = Limits(text_chars=16000, value_chars=1200, code_lines=200, code_chars=32000, rows=256, ids=32)

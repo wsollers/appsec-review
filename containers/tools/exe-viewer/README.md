@@ -19,6 +19,16 @@ is pinned by exact byte size and SHA-256 in `assets.lock.json` and is fetched in
 Target binaries and optional external debug symbol files are inspected statically in `--headless`
 mode and are never executed.
 
+## Upstream project and acquisition
+
+- **Repository:** `https://github.com/wsollers/exe_viewer`
+- **Pinned release (`v1.1.0`):** `https://github.com/wsollers/exe_viewer/releases/download/v1.1.0/peelf_viewer_1.1.0_linux_amd64.tar.gz`
+- **Lock file:** [`assets.lock.json`](assets.lock.json) (enforces exact byte size and SHA-256)
+
+Running `containers/build-all.sh build tool-exe-viewer` fetches and verifies the release archive
+into `downloads/` automatically before building the image with `--network=none`. To modify or
+rebuild `peelf_viewer` from source, clone `https://github.com/wsollers/exe_viewer` separately.
+
 ## Pipeline consumers and headless modes
 
 `tool.toml` sets `static_adapter = false` (`output_bytes = 16777216`), so two dedicated pipeline

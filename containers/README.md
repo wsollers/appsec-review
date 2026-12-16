@@ -33,6 +33,11 @@ consumer is enabled or provides complete coverage. For example, `tool-report-lat
 [`job_cbmc_analysis`](../docs/operations/job_cbmc_analysis.md) consumes it for automatic,
 bounded analysis of eligible accepted scanner seeds; this does not change the Lean proof lane.
 
+[`tool-exe-viewer`](tools/exe-viewer/README.md) packages `peelf_viewer` v1.1.0 from
+`https://github.com/wsollers/exe_viewer` (release archive pinned in
+[`tools/exe-viewer/assets.lock.json`](tools/exe-viewer/assets.lock.json)) for offline binary
+dissection and call-fanout/CFG graph extraction.
+
 CodeQL is the exception: its licensed source image is operator-provided and its derived
 `appsec-review-codeql:*` analysis images are built by the CodeQL job
 (`src/appsec_review/codeql/runtime.py`), so they are packaged outside the catalog as described in

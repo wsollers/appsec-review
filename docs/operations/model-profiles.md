@@ -398,7 +398,7 @@ and `independent_verifier` to `claude-opus-5-5` (`verifier`) against `claude-fab
 and chain `weakest_link_verifier` eligible). `copilot-prod` binds the verifier/judge to Opus `strong`, distinct
 from its Sonnet primary workers, and `copilot-prod-hybrid` plus `copilot-fast-triage` bind `independent_verifier` to
 `gpt-6.3-astra` (`verifier`) against `gemini-4-carbon` primary discovery (`model_distinct == True`,
-unlocking `ship_blocking` while keeping `adjudication_judge` on `gemini-4-carbon` `strong`). In
+enabling `ship_blocking` while keeping `adjudication_judge` on `gemini-4-carbon` `strong`). In
 contrast, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, and `copilot-prod-opus-5.5` bind
 `strong` to the same model as their primary workers. All three uniform Copilot comparison profiles (`copilot-dev-astra-6.2`, `copilot-dev-gemini` and
 `copilot-dev-opus-5.5`) keep the base `verifier` assignment and select one uniform model across all slots. A different profile name or blinded request does
