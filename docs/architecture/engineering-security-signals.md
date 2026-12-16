@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_indexing", "job_clang_static_analysis", "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_profile_data", "job_review_data_indexing", "job_target_catalog", "job_test_coverage"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Engineering security signals
 

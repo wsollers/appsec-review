@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "overview"
 status: "current"
 jobs: []
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 
 # appsec-review User Guide
@@ -154,8 +154,8 @@ flowchart TB
     cgi --> tag["job_security_tagging"]
     tag --> owasp["job_owasp_control_assessment (ASVS 5.0.0 + FM-* -> MITRE)"]
     owasp --> tm["job_threat_model_generation (DFD + STRIDE + OTM/TM7/SVG)"]
-    tm --> tmr["job_threat_model_report"]
-    tmr --> rdi["job_review_data_indexing (RetrievalCore + validation_snapshot)"]
+    tm --> tmr["job_threat_model_report (async STRIDE + DFD PDF/HTML)"]
+    tm --> rdi["job_review_data_indexing (RetrievalCore + validation_snapshot)"]
     cbmc --> rdi
     san --> rdi
     rdi --> pkg["job_review_package_assembly"]
@@ -163,25 +163,25 @@ flowchart TB
   end
 
   subgraph S5["Stage 5: Three-Cohort Adversarial Inference Review"]
-    doc --> club["job_independent_review_club (Cohort 1: SAST-blind Turn-0/1 -> seal -> CWE refine & dedup -> Blue -> handoff)"]
-    doc --> isr["job_inference_security_review (Cohort 2: Lane A SAST + Cohort 3: Lane B Hunt -> selective Round-2 -> Blue -> Parallel Blind R6 Verifier -> R5/R3 Adjudication + Novel Club Promotion + Attack Chains)"]
+    doc --> club["job_independent_review_club (Cohort 1: SAST-blind Turn-0/1 -> seal -> streaming Blue & reanalysis -> handoff)"]
+    doc --> isr["job_inference_security_review (Cohort 2: Lane A SAST + Cohort 3: Lane B Hunt || club_verification -> streaming Blue/Blind R6 Verifier -> R5/R3 Adjudication + Novel Club Promotion + Attack Chains)"]
     club --> isr
   end
 
   subgraph S6["Stage 6: Non-Executing PoC, Validated Remediation, Gate & Deliverables"]
-    isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay)"]
-    isr --> remp["job_remediation_planning (WireCodec-canonicalized inert exact byte-offset patches)"]
-    remp --> remv["job_remediation_validation (blinded unified-diff semantic review + offline syntax replay)"]
-    poc --> dos["job_dossier_publication (protected developer dossiers up to 128 MiB)"]
+    isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
+    isr --> remp["job_remediation_planning (4x parallel WireCodec-canonicalized exact byte-offset patches)"]
+    remp --> remv["job_remediation_validation (4x parallel blinded unified-diff semantic review + offline syntax replay)"]
+    poc --> dos["job_dossier_publication (4x parallel protected developer dossiers up to 128 MiB)"]
     remv --> dos
     isr --> dos
     dos --> gate["job_final_publication_gate (single deterministic certification barrier)"]
     poc --> gate
     remv --> gate
     isr --> gate
-    gate --> frep["job_final_report_publication (Report v4 + Candidate A/B/C + SARIF 2.1.0)"]
+    gate --> frep["job_final_report_publication (4x PDFs: Report v4 + Interactive Workbench HTML + Candidate A/B/C + SARIF 2.1.0)"]
     gate --> dfr["job_detailed_finding_report (3a taint / 3b fanout / 3c CFG via alternate_cpg + exe_viewer)"]
-    gate --> vex["job_openvex_export (affected-only OpenVEX + companion)"]
+    gate --> vex["job_openvex_export (1x single-load affected-only OpenVEX + companion)"]
   end
 ```
 
@@ -428,19 +428,22 @@ query the accepted run index through **31 bounded, injection-safe retrieval tool
 
 ## 4. Runtime Model Profiles and Selection Guide
 
-`appsec-review` ships **12 closed-allowlist model profiles** (`src/appsec_review/config/`). Select a
+`appsec-review` ships **15 closed-allowlist model profiles** (`src/appsec_review/config/`). Select a
 profile via `--profile <name>` (`-Profile <name>` in PowerShell) or `APPSEC_REVIEW_PROFILE=<name>`.
 Profile bytes and hashes are frozen into `runs/<run-id>/data/configuration/resolved.json` at run
 start.
 
-### All 12 Shipped Model Profiles
+### All 15 Shipped Model Profiles
 
 | Profile | Transport | Primary / Discovery Models | Verification & Adversarial Roles | Teams (`ISR` / `Club`) | Best Used For |
 | --- | --- | --- | --- | --- | --- |
 | `dev` *(default)* | `claude-cli` | `claude-haiku-5-5` | `claude-sonnet-5-5` (`planner`, `verifier`) — **distinct model** | `3` / `2` (`200` pkg cap) | Fast local development, smoke checks, and low-cost pipeline validation |
 | `wsollers1-dev` | `claude-cli` | Inherits `dev` (`claude-haiku-5-5`) | Inherits `dev` (`claude-sonnet-5-5`) + `64k`/`8k` 8-turn OWASP budget | `3` / `2` (`200` pkg cap) | Host-tuned development runs on `WSOLLERS1` (`-dev` override eligible) |
-| `prod` | `claude-cli` | `claude-fable-5-2` (`high`) | `claude-fable-5-2` (`strong`) — uniform model (`pending_distinct_verification`) | `7` / `2` (`"all"` pkgs) | Production audits on Claude CLI subscriptions |
-| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns=4`, `high -> medium` timeout retry step-down) on discovery, `inside_out`, `club_team_lead` reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled`), OWASP `direct` assessor (`800`-line bounds), PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/triage/outside-in) on target & hunt `planner`, build, post-build, SCA, `4`-worker triage, Club Turn-0 framing & `outside_in` | **`gpt-6.3-astra`** (`<=300s`, `max_turns=4`) on **`independent_verifier`** (**distinct model** vs Carbon discovery -> unlocks `ship_blocking`), `blue_team_refuter`, `club_blue_challenger`, `6`-worker OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight = `8` Carbon + `6` Astra) | **Recommended Copilot production profile:** pairs Carbon affirmative discovery & PoC/patch synthesis with cross-family Astra falsification, streaming `max_reanalysis_bounces=2`, and distinct-model `ship_blocking` verification |
+| `prod` | `claude-cli` | `claude-fable-5-2` (`high`) | `claude-sonnet-5-5` (`blue`) + `claude-opus-5-5` (`verifier`) — **3-way distinct** | `7` / `2` (`"all"` pkgs) | Production audits on Claude CLI subscriptions (`ship_blocking` eligible) |
+| `fast-triage` | `claude-cli` | `claude-fable-5-2` (`high`/`medium`, `128k`/`32k`) | `claude-sonnet-5-5` (`blue`/reviewer) + `claude-opus-5-5` (`verifier`) — **3-way distinct** | `4` / `off` (`40` pkgs, `45m`, `50M` tok) | Bounded 45-minute Claude CLI fast triage (`job_independent_review_club` disabled) |
+| **`copilot-prod-neon`** | `copilot-sdk` | **`gemini-4-neon`** (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge`, PoC; `medium` on hunt `planner`, OWASP `direct` assessor & remediation writer; `<=200K` in / `32768` out, `300-360s`, 3-tier timeout ladder + `gemini-4-hydrogen` `high` Attempt-3/refusal rescue); **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s`) on target/build planning, post-build, SCA, `4`-worker triage, Club Turn-0 framing & `outside_in` | **`claude-sonnet-5.5`** (`high`, `<=200K` in / `32768` out, `300s`) on **`independent_verifier`** (**3rd-family distinct** vs Neon & Astra -> enables `ship_blocking`); **`gpt-6.3-astra`** on `blue_team_refuter`, batched `club_blue_challenger`, `6`-worker OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight = `8` Neon + `6` Astra) | **Recommended tri-family Copilot production profile:** pairs Neon discovery & PoC/patch synthesis, Astra adversarial falsification, and Sonnet 5.5 3rd-family `ship_blocking` verification |
+| **`copilot-prod-hybrid`** | `copilot-sdk` | Same tri-family `gemini-4-neon` + `gpt-6.3-astra` discovery/planning routing as `copilot-prod-neon` | Same `claude-sonnet-5.5` `independent_verifier` + `gpt-6.3-astra` `blue`/reviewer routing as `copilot-prod-neon` | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight) | Tri-family Copilot production alias matching `copilot-prod-neon` |
+| `copilot-fast-triage` | `copilot-sdk` | `gemini-4-carbon` (`high`/`medium`, `200K`/`32768`, `240s`) on discovery, OWASP worker, PoC & remediation writers; `gpt-6.3-astra` on planning, build, SCA & triage | `gpt-6.3-astra` on `blue_team_refuter`, `independent_verifier` (**distinct model** vs Carbon -> `ship_blocking` eligible) & blinded reviewers | `4` / `off` (`40` pkgs, `45m`, `50M` tok) | Bounded 45-minute Copilot SDK fast triage (`job_independent_review_club` disabled) |
 | `copilot-prod` | `copilot-sdk` (+ inherited Claude CLI `planner`/`verifier`, [T-5270](TODO.md)) | `claude-sonnet-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong` on `independent_verifier`, `adjudication_judge`, OWASP reviewer) — **distinct model** | `7` / `4` (`"all"` pkgs) | Mixed-provider production when distinct-model `ship_blocking` confirmation is required (note [T-5270](TODO.md) all-Copilot guard caveat) |
 | `copilot-carbon-prod` | `copilot-sdk` | `gemini-4-carbon` (`high`, `800k`/`256k`) | `gemini-4-carbon` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family Gemini 4 Carbon production runs through Copilot SDK |
 | `copilot-prod-astra-6.2` | `copilot-sdk` | `gpt-6.2-astra` (`high`, `800k`/`256k`) | `gpt-6.2-astra` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family GPT 6.2 Astra production runs through Copilot SDK |
@@ -450,36 +453,42 @@ start.
 | `copilot-dev-gemini` | `copilot-sdk` | `gemini-4-carbon` (`high`, `800k`/`256k`; `400k`/`128k` Club) | `gemini-4-carbon` — uniform comparison | `7` / `4` (`"all"` pkgs) | Controlled equal-capacity model benchmark (Gemini 4 Carbon) |
 | `copilot-dev-opus-5.5` | `copilot-sdk` | `claude-opus-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` — uniform comparison | `7` / `4` (`"all"` pkgs) | Controlled equal-capacity model benchmark (Claude Opus 5.5) |
 
-### Why `copilot-prod-hybrid` Specializes Roles Across Two Model Families
+### Why `copilot-prod-neon` and `copilot-prod-hybrid` Specialize Roles Across Three Model Families
 
-Empirical evaluation across live runs showed that frontier models differ sharply in cyber-safety
-refusal behavior, context-tier pricing/prompt caps, and affirmative versus skeptical reasoning:
+Empirical evaluation across live runs showed that frontier models differ in cyber-safety refusal
+behavior, context-tier prompt caps, and affirmative versus skeptical reasoning:
 
-1. **Affirmative vulnerability discovery & code synthesis (`gemini-4-carbon`, standard `<=200K`
-   input / `32,768` output, `<=600s`, `max_turns = 4`):** Assigned to `models.default` (Red analysts
-   & hunters), Club `club_inside_out_reviewer` and tool-free `medium`-reasoning `club_team_lead`
-   reconciliation (with `astra` rescue fallback, `160K` input / `32,768` output / `600s` call
-   timeout, `1200s` worker assignment ceiling across `teams = 6` and `max_concurrent_inflight_calls = 14`
-   split `8` Carbon / `6` Astra), conflict-gated `models.strong` (`adjudication_judge` with
-   `when = "conflict"` and `r3_tiebreak_enabled = true`), OWASP `direct`-flow `control_assessor`
+1. **Affirmative vulnerability discovery & code synthesis (`gemini-4-neon`, standard `<=200K`
+   input / `32,768` output, `300-360s`, `max_turns = 4`):** Assigned at `high` to `models.default`
+   (Red analysts & hunters with consolidated `red_output` caps: `196,608` bytes, `16` proposals,
+   `128` obligations), Club `club_inside_out_reviewer` and tool-free `club_team_lead` reconciliation
+   (with `gemini-4-hydrogen` / `astra` rescue, `1200s` worker assignment ceiling across `teams = 6`
+   and `max_concurrent_inflight_calls = 14` split `8` Neon / `6` Astra), conflict-gated
+   `models.strong` (`adjudication_judge` with `when = "conflict"` and `r3_tiebreak_enabled = true`),
+   and `poc_writer`, and at `medium` to `models.planner`, OWASP `direct`-flow `control_assessor`
    (`max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`,
-   `max_subjects_per_control = 32` with dynamic `deque` batch work-stealing), `poc_writer`, and
-   `remediation_writer`. On retry after a Gemini deliberation timeout or retryable session error,
-   `execution.py` steps reasoning down (`high`/`xhigh`/`max` -> `medium`), while `usage.py` tracks
-   per-subcall `peak_input_tokens` and `peak_output_tokens` and `cells.py` enforces a cumulative
-   `transcript_byte_ceiling`.
-2. **Skeptical falsification, specification reading, fast planning/triage & distinct-model verification
-   (`gpt-6.3-astra`, standard `<=256K` input / `128K` output, `<=300s` on planner/review/verifier/blue/triage/outside-in/reviewer
-   roles, `900s` on build/planning/SCA):** Assigned to `job_target_analysis_plan`,
+   `max_subjects_per_control = 32`, parallel request parts, and `gpt-6.3-astra` batch timeout
+   rescue), and `remediation_writer`. On deliberation timeout or cyber-safety refusal, `execution.py`
+   applies a 3-tier ladder (`Attempt 2` `medium` step-down -> `Attempt 3` / refusal failover to
+   `gemini-4-hydrogen` at `high`), while `usage.py` tracks per-subcall `peak_input_tokens` and
+   `peak_output_tokens` and `cells.py` enforces an empirical JSON `transcript_byte_ceiling`.
+2. **True 3rd-family blind independent verification (`claude-sonnet-5.5`, `high`, `<=200K` input /
+   `32,768` output, `300s`, `max_turns = 4`):** Assigned to `models.verifier`
+   (`independent_verifier` and attack-chain `weakest_link_verifier`), ensuring `model_distinct == True`
+   and `ship_blocking` eligibility across both Google `gemini-4-neon` (Lane A/B & Club `inside_out`)
+   and OpenAI `gpt-6.3-astra` (Club `outside_in`) origin claims, with fail-closed R6 blindness
+   receipts (`appsec-review/verifier-request-check/1`, `appsec-review/verifier-structure-capture/1`).
+3. **Skeptical falsification, specification reading & fast triage (`gpt-6.3-astra`, standard
+   `<=256K` input / `128K` output, `<=300s`):** Assigned to `job_target_analysis_plan`,
    `job_project_build`, `job_post_build_security_assessment`, `job_dependency_intelligence`,
-   `models.planner` (unclamped multi-wave `hunt_plan`), `4`-worker parallel `models.triage` (with
-   `binary-hardening-rules/1` and structural YAML/HCL/Dockerfile/JSON manifest excerpts), Club
-   Turn-0 `select_and_frame_area` and `club_outside_in_reviewer`, `models.blue`
-   (`blue_team_refuter`), parallel multi-proposition `club_blue_challenger`, **`models.verifier`
-   (`independent_verifier`)**, `6`-worker parallel OWASP blinded `reviewer`, and `4`-worker
+   `4`-worker parallel `models.triage` (with `binary-hardening-rules/1` and structural
+   YAML/HCL/Dockerfile/JSON manifest excerpts), Club Turn-0 `select_and_frame_area` (`A1..Am`
+   pinned labels) and `club_outside_in_reviewer`, `models.blue` (`blue_team_refuter`), batched
+   `club_blue_challenger`, `6`-worker parallel OWASP blinded `reviewer`, and `4`-worker
    `remediation_validation` `reviewer`. Automatic per-thread `worker_scope()` reuses warm
-   `CopilotClient` processes across dispatches alongside microsecond `JobBudget` lock discipline.
-3. **Python-local `WireCodec` prompt compaction & reconstitution (`src/appsec_review/inference/wire_codec.py`):**
+   `CopilotClient` processes across dispatches alongside microsecond `JobBudget` lock discipline and
+   `<untrusted_target_data_...>` prompt-boundary sanitization (`appsec-review/untrusted-target-boundary/1`).
+4. **Python-local `WireCodec` prompt compaction & reconstitution (`src/appsec_review/inference/wire_codec.py`):**
    Holds 64-hex SHA-256 digests, full typed citation envelopes, and routing metadata in Python memory
    for one LLM call, sending compact aliases over the wire (`R*`/`O*`/`E*`/`X*` in OWASP, `L*` in
    lead triage, `A*`/`CU*`/`B*`/`S*` in post-build security assessment, and `E*` + line-numbered
@@ -487,13 +496,14 @@ refusal behavior, context-tier pricing/prompt caps, and affirmative versus skept
    schema and integrity validation.
 
 > **Distinct-model ship-blocking note:** Under `verification.require_distinct_model_for_ship_blocking = true`,
-> `ship-block-policy/1` compares the Red discovery model against `independent_verifier`. Both `dev`,
-> `copilot-prod`, and **`copilot-prod-hybrid`** (`gpt-6.3-astra` verifier vs `gemini-4-carbon`
-> discovery, `model_distinct == True`) unlock **`ship_blocking`** on eligible confirmed findings. In
-> uniform profiles (`prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
-> `copilot-prod-opus-5.5`, `copilot-dev-*`), confirmed findings carry
-> `ship_blocking_pending_distinct_verification` rather than claiming cross-model distinctness. See
-> [Runtime model profiles](operations/model-profiles.md) for full details.
+> `ship-block-policy/1` compares the Red discovery model against `independent_verifier`. `dev`,
+> `prod` & `fast-triage` (`claude-opus-5-5` verifier vs `claude-fable-5-2` discovery), `copilot-prod`,
+> `copilot-fast-triage` (`gpt-6.3-astra` verifier vs `gemini-4-carbon`), and **`copilot-prod-neon` /
+> `copilot-prod-hybrid`** (`claude-sonnet-5.5` verifier vs `gemini-4-neon` & `gpt-6.3-astra`,
+> `model_distinct == True`) satisfy the distinct-model rule for **`ship_blocking`** on eligible
+> confirmed findings. Uniform profiles (`copilot-carbon-prod`, `copilot-prod-astra-6.2`,
+> `copilot-prod-opus-5.5`, `copilot-dev-*`) carry `ship_blocking_pending_distinct_verification`
+> rather than claiming cross-model distinctness. See [Runtime model profiles](operations/model-profiles.md).
 
 ---
 
@@ -616,14 +626,21 @@ scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
 
 *(Switching between Claude and Copilot provider families requires `scripts/stack-restart.sh --profile <new-profile>`.)*
 
-**Via the direct CLI (deterministic topological execution without Dagster):**
+**Via the direct CLI (parallel `GraphRunner` execution without Dagster or Postgres):**
 
 ```bash
-appsec-review --profile copilot-prod-hybrid start --target targets/appsec-multi-vuln
+# Zero-ceremony local review (parallel ready-DAG, optional Ghidra binary pre-staging):
+appsec-review quick-review targets/appsec-multi-vuln --profile copilot-fast-triage --max-workers 4
+appsec-review quick-review targets/my-cpp-app --profile copilot-prod-neon --decompile-binaries
+
+# Full explicit CLI graph start:
+appsec-review --profile copilot-prod-neon start --target targets/appsec-multi-vuln
 # Optional native PDB symbol lane (defaults to clang/DWARF):
-appsec-review --profile copilot-prod-hybrid start --target targets/my-cpp-app --compiler-target msvc
+appsec-review --profile copilot-prod-neon start --target targets/my-cpp-app --compiler-target msvc
 # Multi-component system:
-appsec-review --profile copilot-prod-hybrid start --system storefront
+appsec-review --profile copilot-prod-neon start --system storefront
+# Export GitHub PR comments, Issues, and Code Scanning SARIF after a completed run:
+appsec-review export-github --run-id <RUN_ID> --repo owner/repo --pr 42 --diff-file pr.diff
 ```
 
 ### Monitoring an Active Run & Interactive Inspection
@@ -704,19 +721,19 @@ attempts.
 
 - **`ship_blocking` vs `ship_blocking_pending_distinct_verification`:** Assigned by
   `ship-block-policy/1` on `confirmed` high/critical reachable claims. When the run used a distinct
-  verifier model (`dev`, `copilot-prod`, or `copilot-prod-hybrid` where `gpt-6.3-astra` verifies
-  `gemini-4-carbon` discovery), eligible findings receive `ship_blocking`; when the run used a
-  uniform model profile (`prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
-  `copilot-prod-opus-5.5`, `copilot-dev-*`), they receive
-  `ship_blocking_pending_distinct_verification` so release managers know R5/R6 passed on a single
-  verifier model family.
+  verifier model (`dev`, `prod`, `fast-triage`, `copilot-prod`, `copilot-fast-triage`, or
+  `copilot-prod-neon` / `copilot-prod-hybrid` where `claude-sonnet-5.5` verifies `gemini-4-neon` and
+  `gpt-6.3-astra` discovery), eligible findings receive `ship_blocking`; when the run used a uniform
+  model profile (`copilot-carbon-prod`, `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`,
+  `copilot-dev-*`), they receive `ship_blocking_pending_distinct_verification` so release managers
+  know R5/R6 passed on a single verifier model family.
 
 ### Deliverable Map
 
 | Deliverable | Producer Job / Tool | Formats & Location | Audience & Contents |
 | --- | --- | --- | --- |
-| **Executive Final Report & Visual Candidates A / B / C** | `job_final_report_publication` ([guide](operations/final-report.md)) | `jobs/job_final_report_publication/default/current/out/final_report_publications/` (`final-report.{json,md,html,pdf}`, `executive-report-candidate-{a,b,c}.{md,html,tex,pdf}`; re-render via `scripts/render-report.sh`) | **Security leadership & release owners:** Engineering-spec `appsec-review/final-report/4` executive summary (findings ordered by severity, ship-block status, attack-chain membership, verified PoC tier, and validated fix tier), SAST-blind Club statistics, OWASP/domain posture radar (`appsec-review/security-radar-tracker/2` where unknown axes render as **N/A**, never `0`), attack chains, and explicit coverage gaps |
-| **SARIF 2.1.0 Export** | `job_final_report_publication` | `.../out/final_report_sarif/findings.sarif` + `sarif-export-result.json` | **Code-scanning / IDE integration:** Gate-certified source locations and `optional_capability_limitations` metadata |
+| **Interactive Workbench HTML, Executive Report & Candidates A / B / C** | `job_final_report_publication` ([guide](operations/final-report.md)) | `jobs/job_final_report_publication/default/current/out/final_report_publications/` (`final-report.{json,md,html,pdf}`, `executive-report-candidate-{a,b,c}.{md,html,tex,pdf}`; re-render via `scripts/render-report.sh`) | **Developers, security leadership & release owners:** Technical `appsec-review/final-report/4` report + CSP-locked interactive developer workbench (`final-report.html`) with 10-stage `appsec-review/effectiveness-funnel/1` header, rate-card cost estimates, SAST-blind Club statistics, OWASP/domain posture radar (`appsec-review/security-radar-tracker/2` where unknown axes render as **N/A**, never `0`), attack chains, and explicit coverage gaps |
+| **SARIF 2.1.0 & GitHub PR/Issue Export** | `job_final_report_publication` + `appsec-review export-github` | `.../out/final_report_sarif/findings.sarif` + `runs/<run-id>/exports/github/` (`appsec-review/github-export-bundle/1`) | **Code-scanning / PR / Issue workflows:** Gate-certified SARIF 2.1.0 plus diff-filtered inline PR review comments (`pr-review-comments.json`), GitHub Security Issues, and slim reproducers (`appsec-review/poc-slim-reproducer/1`) |
 | **Detailed Finding Report (`3a` / `3b` / `3c` Code Flows)** | `job_detailed_finding_report` ([guide](operations/job_detailed_finding_report.md)) | `jobs/job_detailed_finding_report/default/current/out/detailed_finding_reports/` (`JSON`, `MD`, `HTML`, `LaTeX`, `PDF`) | **Tech leads & AppSec engineers:** Pairs every publishable confirmed defect with deterministic **`3a`** (source taint/invariant flow), **`3b`** (call-fanout slice from `alternate_cpg` or headless `tool-exe-viewer`), and **`3c`** (intra-procedural function CFG from `alternate_cpg` or `tool-exe-viewer`) diagrams |
 | **Protected Developer Dossiers** | `job_dossier_publication` ([guide](operations/dossier-publication.md)) | `jobs/job_dossier_publication/default/current/out/dossier_publications/` (`appsec-review/dossier/1`, up to `128 MiB`, `JSON`/`MD`/`HTML`/`LaTeX`/`PDF`) | **Developers fixing bugs:** Per-confirmed-finding and per-PoC-outcome package containing hash-verified source excerpts, R5/R6 predicate audit basis, `FlowDiagram` visuals, non-executing PoC unit test + negative control, and inert byte-offset remediation patch + 7-dimension validation receipt |
 | **Standalone OpenVEX Export** | `job_openvex_export` ([guide](operations/openvex-export.md)) | `jobs/job_openvex_export/default/current/out/openvex_documents/` | **Supply-chain & VEX consumers:** Deterministic model-free OpenVEX `affected` statements for gate-certified confirmed findings (`urn:appsec-review:source:<sha256>`) + protected limitations companion |

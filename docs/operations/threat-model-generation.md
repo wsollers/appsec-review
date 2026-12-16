@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_artifact_indexing", "job_ci_configuration_analysis", "job_code_graph_index", "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_owasp_control_assessment", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_target_catalog", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Generated DFD and threat model
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_review_intake"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Binary decompilation: running Ghidra before a review
 
@@ -14,8 +14,11 @@ the pinned `tool-ghidra` image and publishes the result under `data/binary-decom
 [`../architecture/binary-decompilation.md`](../architecture/binary-decompilation.md).
 
 A publication is binary-derived evidence, not source coverage. Intake freezes its identity and
-the [binary indexing job](job_binary_evidence_indexing.md) consumes it as described under
-"Submit the review"; decompilation itself remains a separately requested pre-run operation.
+the [binary indexing job](job_binary_evidence_indexing.md) consumes it (resolving virtual-address
+intervals, P-code `CALLS`, and basic-block CFG summaries via `job_binary_evidence_indexing/cfg.py`)
+as described under "Submit the review"; decompilation itself remains a separately requested pre-run
+operation (or an explicit `appsec-review quick-review <target> --decompile-binaries` pre-stage step
+emitting `appsec-review/binary-decompilation-prestage/1`).
 
 ## Prerequisites
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_poc_generation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Operating the final publication gate and the final report
 
@@ -49,17 +49,22 @@ consumers, including separately enabled export.
 ### Final-report export integrity
 
 The existing `report.assemble` task writes `findings.sarif` and `sarif-export-result.json`
-alongside `final-report.json`; there is no separate SARIF job. Executive Markdown, HTML, PDF, and
+alongside `final-report.json`; there is no separate SARIF job. Executive Markdown, interactive
+developer workbench HTML (`reporting/workbench_html.py`, with CSP-locked inline script and
+10-stage `appsec-review/effectiveness-funnel/1` header), PDF, and
 candidate summaries order confirmed findings deterministically by technical severity, ship-block
 status, attack-chain participation, verified PoC tier, and validated remediation/fix tier while
-surfacing SAST-blind Independent Review Club summary statistics in high-density engineering-spec
+surfacing SAST-blind Independent Review Club summary statistics in compact technical specification
 tables (`reporting/executive_report.py`, `reporting/findings_summary.py`). In `report.render` and
-`report.render_pdf`, `job_final_report_publication` also emits three streamlined visual executive
+`report.render_pdf`, `job_final_report_publication` also emits three compact visual executive
 candidates (`executive-report-candidate-{a,b,c}.{md,html,tex,pdf}` with
 `receipt-candidate-{a,b,c}.json`, titled **Candidate A**, **Candidate B**, and **Candidate C**)
 that present severity distributions, verification funnels, domain posture charts, and concise
 top-risk summaries without dossier-level evidence dumps (which live in protected dossiers and
-[`job_detailed_finding_report`](job_detailed_finding_report.md)). The accepted handoff binds
+[`job_detailed_finding_report`](job_detailed_finding_report.md)). Separately, `appsec-review
+export-github --run-id <id>` (`reporting/github_export.py`) writes ready-to-post PR review comments,
+GitHub Security Issues, and Code Scanning SARIF upload bundles (`appsec-review/github-export-bundle/1`).
+The accepted handoff binds
 both SARIF artifacts and the existing `final-report.html`. Publication reassembles the
 gate-derived JSON/SARIF and checks the Markdown and HTML renderings before accepting them.
 

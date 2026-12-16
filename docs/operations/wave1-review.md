@@ -4,16 +4,17 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_image_pin_verification", "job_independent_review_club", "job_owasp_control_assessment", "job_target_catalog", "job_third_party_data_sync"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Wave 1 review operations
 
-The direct CLI and Dagster share the application-owned immutable directory lifecycle
-(`appsec-review/immutable-directory/1`), first-class Python `Artifact` contracts
-(`src/appsec_review/jobs/artifacts.py`), enabled review topology, run metadata
-(`runs/<run_id>/run.json`, `appsec-review/run-metadata/1`), and atomic `current` instance outputs
-(`runs/<run_id>/jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl,out/<artifact_name>/}`).
-The CLI runs a topological order linearly; Dagster can run independent branches concurrently.
+The direct CLI (`GraphRunner`, `max_workers = 4` parallel ready-DAG dispatch by default, including
+`appsec-review start` and zero-ceremony `appsec-review quick-review`) and Dagster share the
+application-owned immutable directory lifecycle (`appsec-review/immutable-directory/1`), first-class
+Python `Artifact` contracts (`src/appsec_review/jobs/artifacts.py`), enabled review topology, run
+metadata (`runs/<run_id>/run.json`, `appsec-review/run-metadata/1`), and atomic `current` instance
+outputs (`runs/<run_id>/jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl,out/<artifact_name>/}`).
+Both surfaces schedule independent ready branches concurrently under their configured worker/pool caps.
 
 The direct `start`, `plan-resume`, and `resume` commands derive their order from
 [`orchestration.topology`](../../src/appsec_review/orchestration/topology.py), not a second

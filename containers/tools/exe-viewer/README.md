@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_detailed_finding_report", "job_post_build_security_assessment"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # exe-viewer tool image
 
@@ -18,6 +18,15 @@ is pinned by exact byte size and SHA-256 in `assets.lock.json` and is fetched in
 
 Target binaries and optional external debug symbol files are inspected statically in `--headless`
 mode and are never executed.
+
+## Upstream project and acquisition
+
+- **Repository:** `https://github.com/wsollers/exe_viewer`
+- **Pinned release (`v1.1.0`):** `https://github.com/wsollers/exe_viewer/releases/download/v1.1.0/peelf_viewer_1.1.0_linux_amd64.tar.gz`
+- **Lock file:** [`assets.lock.json`](assets.lock.json) (enforces exact byte size and SHA-256)
+
+Running `containers/build-all.sh build tool-exe-viewer` fetches and verifies the release archive
+into `downloads/` automatically before building the image with `--network=none`.
 
 ## Pipeline consumers and headless modes
 

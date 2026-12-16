@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_model_connectivity", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Inference security review operations
 
@@ -193,16 +193,20 @@ but was verified on the red cells' model is published as
 same-model verifier can still confirm a claim.
 
 The checked-in `dev` configuration binds `independent_verifier` to `verifier` (`claude-sonnet-5-5`)
-against `default` (`claude-haiku-5-5`), and `copilot-prod-hybrid` binds `independent_verifier` to
-`verifier` (`gpt-6.3-astra`) against `default` (`gemini-4-carbon`), so both profiles satisfy
-distinct-model `ship_blocking`. In uniform profiles (`prod`, `copilot-carbon-prod`,
+against `default` (`claude-haiku-5-5`), `prod` and `fast-triage` bind `independent_verifier` to
+`claude-opus-5-5` against `claude-fable-5-2` discovery and `claude-sonnet-5-5` `blue_team_refuter`,
+`copilot-fast-triage` binds `independent_verifier` to `gpt-6.3-astra` against `gemini-4-carbon`,
+and `copilot-prod-neon` / `copilot-prod-hybrid` bind `independent_verifier` to 3rd-family
+`claude-sonnet-5.5` against `gemini-4-neon` and `gpt-6.3-astra` discovery, so all of those profiles
+satisfy distinct-model `ship_blocking`. In uniform profiles (`copilot-carbon-prod`,
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-*`) where Red and `independent_verifier`
 share one model, every otherwise ship-blocking finding is published as
 `ship_blocking_pending_distinct_verification`, the handoff's `verification` record carries a
 `warning`, and the job writes an `INFERENCE_REVIEW_VERIFIER_NOT_DISTINCT` event. Profiles can also
 set `rounds.selective_followup_enabled = true` (1-hop cross-file Round-2 fulfillment on packages
-with open obligations), `rounds.max_reanalysis_bounces` (`2` in `copilot-prod-hybrid`, streaming
-candidate claims via `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` handoffs while
+with open obligations), `rounds.max_reanalysis_bounces` (`2` in `copilot-prod-neon` / `copilot-prod-hybrid`, streaming
+candidate claims via `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` handoffs with
+cross-lane team slot reclamation and pre-fanout claim deduplication while
 `club_verification.verify_propositions` overlaps `lead_review.teams` + `hunt_review.teams`), and
 dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).

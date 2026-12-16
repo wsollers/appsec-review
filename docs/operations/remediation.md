@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_planning", "job_remediation_validation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Remediation planning and bounded validation
 
@@ -109,9 +109,13 @@ Scratch cleanup does not delete retained execution evidence.
 | `manual_validation_required` | No patch/source/build coverage, candidate cap, unsafe replay/build mutation, uncommissioned pinned build profile or unsupported change scope. |
 
 Regression specifications are retained, but generated regression functions are not commissioned;
-`regression_compile` is explicitly not performed. `runtime_regression` is always
-`not_performed_by_policy`. All assurance keeps `runtime_verified: false`, `result_id: null`.
-Neither these statuses nor a dossier may label the finding `fixed`, `resolved` or reproduced.
+`regression_compile` is explicitly not performed. By default (`execute_in_sandbox = false`),
+`runtime_regression` is `not_performed_by_policy` (`runtime_verified: false`, `result_id: null`).
+When an operator explicitly opts into `execute_in_sandbox = true` (`sandbox_timeout_seconds = 30`),
+`job_remediation_validation` runs isolated container before/after PoC reproduction checks
+(`appsec-review/remediation-sandbox-repro-validation/1`) under `--network none`, `--cap-drop ALL`,
+`no-new-privileges`, and read-only root/workspace mounts.
+Neither static/compile statuses nor a dossier may label an unverified finding `fixed` or `resolved`.
 Every created scratch copy is removed in `finally`, with an attempt-owned cleanup receipt.
 
 ## Configuration and operation

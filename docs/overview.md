@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "overview"
 status: "current"
 jobs: []
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 
 # How an appsec-review run works
@@ -15,9 +15,10 @@ exports linked to admitted source or tool-artifact evidence. Jobs retain structu
 decisions, citations, named coverage gaps, and execution receipts. These make the result auditable;
 they do not prove every claim is correct or every relevant behavior was checked.
 
-For the comprehensive operator and engineering manual—covering host setup, container provisioning,
-all 51 semantic jobs, analyzer and language support matrices, the 12 runtime model profiles
-(including `copilot-prod-hybrid`), Day-2 monitoring/recovery, and deliverable triage—read the
+For the complete operator and engineering manual—covering host setup, container provisioning,
+all 51 semantic jobs, analyzer and language support matrices, the 15 runtime model profiles
+(including `copilot-prod-neon`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
+Day-2 monitoring/recovery, and deliverable triage—read the
 [**User guide**](user-guide.md).
 
 ![How an appsec-review run works: a pinned target is acquired or re-verified, then six conceptual stages cover acquisition, build, analysis, indexing, review and reporting, retaining evidence and receipts.](assets/review-pipeline.svg)
@@ -74,7 +75,7 @@ flowchart TB
     cgi --> tag["job_security_tagging"]
     tag --> owasp["job_owasp_control_assessment: ASVS 5.0.0 + FM-* -> MITRE"]
     owasp --> tm["job_threat_model_generation: DFD + STRIDE + OTM/TM7/SVG"]
-    tm --> tmr["job_threat_model_report: STRIDE + DFD report"]
+    tm --> tmr["job_threat_model_report: async STRIDE + DFD PDF/HTML (off critical path)"]
     cgi --> idx["job_review_data_indexing: RetrievalCore shards + validation_snapshot"]
     ev --> idx
     cbmc --> idx
@@ -83,7 +84,6 @@ flowchart TB
     owasp --> idx
     pbs --> idx
     tm --> idx
-    tmr --> idx
   end
   subgraph S5["Stage 5: Three-Cohort AI Review, Chains & Static Validation"]
     idx --> pkg["job_review_package_assembly"]

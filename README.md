@@ -21,10 +21,11 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 ### Documentation Entrypoints
 
-- **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — start here for the complete operator
-  and engineering guide: problem statement, 6-stage pipeline walkthrough, analyzer and language
-  matrices, all 13 model profiles (including `copilot-prod-neon` and `copilot-prod-hybrid`), Day-1 host setup, Day-2
-  operations/monitoring/recovery, and deliverable triage.
+- **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — operator and engineering guide:
+  problem statement, 6-stage pipeline walkthrough, analyzer and language matrices, all 15 model
+  profiles (including `copilot-prod-neon`, `copilot-prod-hybrid`, `fast-triage`, and
+  `copilot-fast-triage`), Day-1 host setup, Day-2 operations/monitoring/recovery, and deliverable
+  triage.
 - **[Executive Overview (`docs/overview.md`)](docs/overview.md)** — one-page conceptual walkthrough
   of how a review run works and what its trust boundaries guarantee.
 - **[Review Startup & Flags (`docs/operations/review-startup.md`)](docs/operations/review-startup.md)**
@@ -38,22 +39,27 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 ### Key Capabilities at a Glance
 
-- **Non-executing PoC & validated exact-patch remediation:** [`job_poc_generation`](docs/operations/poc-generation.md)
-  authors in-memory unit-test fixtures paired with safe negative controls across nine languages
-  (`cpp`, `java`, `javascript`, `python`, `ruby`, `go`, `csharp`, `rust`, `php`), verified by
-  deterministic lexical/Python-AST/Clang-AST policy checks and default-enabled offline C/C++ object
-  and sanitizer compile replay (`build.compile_check = true`, enriched with `peelf_dissection/1`
-  `compiled_functions`; never linked or executed).
+- **Non-executing PoC, opt-in sandbox & validated exact-patch remediation:** [`job_poc_generation`](docs/operations/poc-generation.md)
+  authors in-memory unit-test fixtures paired with safe negative controls and slim reproducers
+  (`appsec-review/poc-slim-reproducer/1`) across nine languages (`cpp`, `java`, `javascript`,
+  `python`, `ruby`, `go`, `csharp`, `rust`, `php`), verified by deterministic lexical/Python-AST/Clang-AST
+  policy checks and default-enabled offline C/C++ object and sanitizer compile replay
+  (`build.compile_check = true`, enriched with `peelf_dissection/1` `compiled_functions`; never
+  executed by default, with strictly opt-in `execute_in_sandbox = true` container reproduction and
+  post-patch re-verification).
   [`job_remediation_planning`](docs/operations/remediation.md) and `job_remediation_validation`
   use `WireCodec` canonicalization and `compiled_binary_facts` to produce inert byte-offset patches
   (`appsec-review/remediation-exact-patch/1`), blinded unified-diff semantic reviews, multi-language
   static checks, and offline `-fsyntax-only` baseline-versus-patched compiler checks.
-- **Executive reports, code-flow slices, dossiers & OpenVEX:** Behind one deterministic
-  [`job_final_publication_gate`](docs/operations/final-report.md), `job_final_report_publication`
-  renders high-density engineering-spec report `/4` (ranked by severity, ship-block status, chain
-  membership, verified PoC tier, and validated fix tier, with SAST-blind Club statistics) alongside
-  radar `/2` (`null` → **N/A**, never fake zero), visual `Candidate A`, `Candidate B`, and
-  `Candidate C` executive reports, and SARIF 2.1.0;
+- **Interactive workbench, executive reports, GitHub exports, dossiers & OpenVEX:** Behind one
+  deterministic [`job_final_publication_gate`](docs/operations/final-report.md),
+  `job_final_report_publication` renders technical report `/4` (ranked by severity, ship-block
+  status, chain membership, verified PoC tier, and validated fix tier, with SAST-blind Club
+  statistics and a 10-stage `appsec-review/effectiveness-funnel/1` header), interactive single-file
+  developer workbench HTML (`final-report.html`, CSP-locked), radar `/2` (`null` → **N/A**, never
+  fake zero), compact visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports, and
+  SARIF 2.1.0; `appsec-review export-github` packages PR review comments, GitHub Issues, and Code
+  Scanning SARIF (`appsec-review/github-export-bundle/1`);
   [`job_detailed_finding_report`](docs/operations/job_detailed_finding_report.md) pairs each
   confirmed defect with `3a` (taint/invariant), `3b` (call-fanout from `alternate_cpg` or headless
   `tool-exe-viewer` `peelf_viewer` v1.1.0), and `3c` (function CFG) diagrams;
@@ -102,7 +108,7 @@ explicit bounded unit/contract allowlist, never integration, acceptance or live 
 | Git | Clone this repository and the review target. |
 | Python 3.12 | Matches the deployment/quality environment. Package metadata advertises >=3.11, but renderer syntax still has a [known minimum-version gap](docs/TODO.md#t-160-reconcile-the-advertised-python-minimum-with-renderer-syntax). |
 | Docker Engine with the Compose v2 plugin, or Docker Desktop | Tool images, isolated builds, the cve-bin-tool database builder, and the Dagster stack. |
-| Claude Code CLI (`claude`), signed in; or the GitHub Copilot SDK (`copilot-sdk`, `.[copilot]`) | `dev`, `wsollers1-dev`, and `prod` use `claude-cli`; the ten `copilot-*` profiles (including `copilot-prod-neon` and `copilot-prod-hybrid`) use a dedicated `COPILOT_HOME` login isolated from Git/`gh` tokens. An unavailable model blocks intake. |
+| Claude Code CLI (`claude`), signed in; or the GitHub Copilot SDK (`copilot-sdk`, `.[copilot]`) | `dev`, `wsollers1-dev`, `prod`, and `fast-triage` use `claude-cli`; the eleven `copilot-*` profiles (including `copilot-prod-neon`, `copilot-prod-hybrid`, and `copilot-fast-triage`) use a dedicated `COPILOT_HOME` login isolated from Git/`gh` tokens. An unavailable model blocks intake. |
 | Disk space | Feed data, tool images and CodeQL databases are large; space depends on the selected inputs and coverage. |
 | `NVD_API_KEY` (optional) | Uses the authenticated NVD rate during metadata sync. |
 
@@ -645,21 +651,24 @@ analysis](docs/operations/artifact-security-analysis.md#cve-bin-tool-version-str
 For a full Dagster review, start with the
 [review startup guide: required inputs, features and flags](docs/operations/review-startup.md).
 It includes PowerShell/WSL and Linux launch sequences, all `review-start` options, and the
-TOML-only feature gates. The direct CLI and Dagster use the same enabled semantic graph from
+TOML-only feature gates. The direct CLI (`GraphRunner`, `max_workers = 4` parallel ready-DAG dispatch by default) and Dagster
+use the same enabled semantic graph from
 [`orchestration.topology`](src/appsec_review/orchestration/topology.py), projected from typed
-job input and scheduling contracts. The CLI executes a deterministic topological order; Dagster
-can schedule independent branches concurrently. The [generated inventory](docs/generated/inventory.json)
+job input and scheduling contracts. Both schedule independent ready branches concurrently under
+their respective worker/pool caps. The [generated inventory](docs/generated/inventory.json)
 and [canonical job pages](docs/operations/README.md) describe declarations, not observed run coverage.
 Standalone maintenance and internal build transactions are not unconditional graph nodes.
 
-Enabled completion producers run before one certified gate. The direct driver
-dispatches post-gate export and report sequentially, but they are independent graph peers:
+Enabled completion producers run before one certified gate, with post-gate report publication,
+detailed finding reports, and OpenVEX export running as independent graph peers:
 the report consumes only the gate snapshot, never OpenVEX output.
 
-Start a review from the repository root with the virtual environment active:
+Start a review from the repository root with the virtual environment active (or use `quick-review`
+for a local directory review without Dagster or Postgres):
 
 ```bash
 appsec-review start --target targets/appsec-multi-vuln
+appsec-review quick-review targets/appsec-multi-vuln --profile copilot-fast-triage --max-workers 4
 ```
 
 Or name a configured system; `target_acquisition` acquires or re-verifies its components before
@@ -710,9 +719,14 @@ its transitive `Job.consumes` / `schedule_after` descendants so they re-execute 
 
 Other options: the global `--config <path-or-file-URI>` and `--profile <name>` (before the
 subcommand) select configuration and model profile; `logs` also filters by `--step`, `--task`, and
-`--attempt`; `plan-resume` and `plan-repair` accept `--restart-from-job <job-id>`; and
+`--attempt`; `plan-resume` and `plan-repair` accept `--restart-from-job <job-id>`;
+`appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries]`
+runs or resumes a local review without Dagster/Postgres; and
 `appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule]` dispatches one job,
-optionally into an existing run. Four further subcommands run outside a review graph:
+optionally into an existing run. Five further subcommands run outside a review graph:
+`appsec-review export-github --run-id <id> [--output-dir <dir>] [--repo owner/repo] [--pr <N>] [--commit-sha <sha>] [--ref <ref>] [--diff-file <patch>]`
+(exports `appsec-review/github-export-bundle/1` PR review comments, GitHub Issues, and Code
+Scanning SARIF payloads from certified gate/report artifacts),
 `appsec-review acquire-target [--system <id>] [--verify-only]` (hash-pinned Git, Perforce or
 review-export acquisition into `targets/`; see
 [`docs/operations/target-acquisition.md`](docs/operations/target-acquisition.md)),
@@ -820,11 +834,13 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 | --- | --- | --- |
 | `dev` (default) | [Central configuration](appsec-review.toml) | Development sizing (`claude-cli`: Haiku 5.5 primary, Sonnet 5.5 planner/verifier); not a production environment |
 | `wsollers1-dev` | [WSOLLERS1 dev profile](profiles/wsollers1-dev.toml) | Inherits `dev` models with raised `64k`/`8k` 8-turn OWASP budgets (`-dev` override eligible) |
-| `prod` | [Production profile](profiles/prod.toml) | Claude CLI production profile (`claude-fable-5-2` across all slots) |
+| `prod` | [Production profile](profiles/prod.toml) | Claude CLI 3-way production profile (`claude-fable-5-2` discovery/judge + `claude-sonnet-5-5` `blue` + `claude-opus-5-5` `verifier`; `ship_blocking` eligible) |
+| `fast-triage` | [Claude fast-triage profile](profiles/fast-triage.toml) | Bounded 45-minute (`2,700s`), `1,500`-turn, `50M`-token Claude CLI triage (`4` teams, `40` packages, Club disabled, 3-way Fable/Sonnet/Opus `ship_blocking` distinctness) |
 | **`copilot-prod-neon`** | [Copilot tri-family Neon/Sonnet/Astra](profiles/copilot-prod-neon.toml) | **Recommended tri-family Copilot production profile:** `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge`, PoC; `medium` on hunt `planner`, OWASP `direct` assessment & remediation writer; `<=200K` in / `32768` out, `300-360s`, 3-tier timeout ladder + `gemini-4-hydrogen` `high` refusal/timeout rescue) + `claude-sonnet-5.5` (`high`, `<=200K` in / `32768` out, `300s`) for true 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins) + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s`) for target/build planning, post-build, SCA, triage, Club `outside_in`, Blue falsification, and blinded review |
 | **`copilot-prod-neon-hydrogen`** | [Copilot Neon-primary / Hydrogen-failover](profiles/copilot-prod-neon-hydrogen.toml) | **Astra-free Copilot production profile:** `gemini-4-neon` across every AI-calling role (`high` on analytical/discovery/adversarial/verifier/judge/reviewer/PoC, `medium` on build repair, OWASP worker, Club `outside_in`, triage, hunt planner, and remediation writer; `<=200K` in / `32768` out, `300-360s`, `max_attempts = 3`) with automatic `gemini-4-hydrogen` (`high`) failover on Attempt-3 deliberation timeouts and Attempt-2 hard/JSON cyber refusals (`models.fallback = gemini-4-hydrogen` verified at intake preflight; `require_distinct_model_for_ship_blocking = false`) |
 | **`copilot-prod-neon-no-build`** | [Copilot tri-family Neon source-only](profiles/copilot-prod-neon-no-build.toml) | Controlled source-only (`[build_capture] mode = "disabled"`, equivalent to `--profile copilot-prod-neon --no-build`) A/B counterpart to `copilot-prod-neon` for measuring the security value added by building |
 | **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | Tri-family Copilot production alias sharing the same `gemini-4-neon` discovery/planner + `claude-sonnet-5.5` `independent_verifier` + `gpt-6.3-astra` triage/blue/reviewer routing as `copilot-prod-neon` |
+| `copilot-fast-triage` | [Copilot fast-triage profile](profiles/copilot-fast-triage.toml) | Bounded 45-minute (`2,700s`), `1,500`-turn, `50M`-token Copilot triage (`4` teams, `40` packages, Club disabled; `gemini-4-carbon` discovery + `gpt-6.3-astra` `blue`/`verifier`, `ship_blocking` eligible) |
 | `copilot-prod` | [Copilot Sonnet/Opus profile](profiles/copilot-prod.toml) | Copilot `claude-sonnet-5.5` primary + `claude-opus-5.5` `strong` verifier/judge (retains inherited Claude CLI `planner`/`verifier` per [T-5270](docs/TODO.md)) |
 | `copilot-carbon-prod` | [Copilot Gemini 4 Carbon prod](profiles/copilot-carbon-prod.toml) | Uniform `gemini-4-carbon` (`high`, `800k`/`256k`) across all model-calling jobs |
 | `copilot-prod-astra-6.2` | [Copilot GPT 6.2 Astra prod](profiles/copilot-prod-astra-6.2.toml) | Uniform `gpt-6.2-astra` (`high`, `800k`/`256k`) across all model-calling jobs |
@@ -837,18 +853,23 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 For Copilot installation, separate-account login, catalog verification and deployment commands, see
 [Copilot with a separate GitHub identity](docs/operations/model-profiles.md#copilot-with-a-separate-github-identity)
 and [Section 4 of the User Guide](docs/user-guide.md#4-runtime-model-profiles-and-selection-guide).
-`dev`, `wsollers1-dev`, and `prod` use `claude-cli`. `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-hybrid`, `copilot-carbon-prod`,
-`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison
-profiles resolve 100% of active model slots through `copilot-sdk` (`10B` input / `1B` output
-aggregate token ceilings, `7` review teams, `6` Independent Review Club teams in
+`dev`, `wsollers1-dev`, `prod`, and `fast-triage` use `claude-cli`. `copilot-prod-neon`,
+`copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`,
+`copilot-fast-triage`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
+`copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison profiles resolve 100% of active
+model slots through `copilot-sdk` (`10B` input / `1B` output aggregate token ceilings on full
+profiles, `7` review teams, `14` Independent Review Club teams in `copilot-prod-neon` /
 `copilot-prod-hybrid` with `max_concurrent_inflight_calls = 14` split across Neon `8` / Astra `6`
-semaphores and `max_reanalysis_bounces = 2` vs `4` Club teams in the other `copilot-*` profiles,
-`86,400s` run timeout);
+semaphores and `max_reanalysis_bounces = 2` vs `4` Club teams in the single-family `copilot-*`
+profiles, `86,400s` run timeout; `50M`-token / `2,700s` / `4`-team / Club-off bounds on
+`copilot-fast-triage`);
 the two older `copilot-dev` and `copilot-prod` overlays still inherit Claude CLI `planner`/`verifier`
-bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. `copilot-prod-hybrid`
-pairs `gpt-6.3-astra` (`independent_verifier`) against `gemini-4-neon` discovery (with Attempt-3
-`gemini-4-hydrogen` failover; `model_distinct == True`,
-unlocking `ship_blocking`), whereas uniform-model profiles retain
+bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. `copilot-prod-neon`
+and `copilot-prod-hybrid` pair `claude-sonnet-5.5` (`independent_verifier`) against `gemini-4-neon`
+and `gpt-6.3-astra` discovery (with Attempt-3 / cyber-refusal `gemini-4-hydrogen` failover;
+`model_distinct == True`, enabling `ship_blocking`), `copilot-fast-triage` pairs `gpt-6.3-astra`
+against `gemini-4-carbon`, and `prod` / `fast-triage` pair `claude-opus-5-5` against
+`claude-fable-5-2` + `claude-sonnet-5-5`, whereas uniform-model profiles retain
 `ship_blocking_pending_distinct_verification` labels under
 `require_distinct_model_for_ship_blocking = true`.
 

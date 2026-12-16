@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_openvex_export", "job_poc_generation", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "3347becc62d61f69c2f1eb5155eeddad6bbbfe74"
+last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
 ---
 # Reporting and metrics
 
@@ -32,15 +32,23 @@ class is unavailable. `gap`, `not_run` and `notice` limitations remain distinct.
 publication with limitations is not a clean-target or ship-approval verdict.
 
 The [terminal report](../../src/appsec_review/jobs/job_final_report_publication/report.py) projects
-only that certified gate into JSON, deterministic engineering-spec Markdown/HTML, the configured
-executive PDF (ordering confirmed findings by severity, ship-block status, attack-chain
-participation, verified PoC tier, and validated remediation tier via
+only that certified gate into JSON, deterministic Markdown, an interactive single-file developer
+workbench HTML ([`reporting/workbench_html.py`](../../src/appsec_review/reporting/workbench_html.py),
+with `'sha256-<base64>'` CSP-locked inline script and embedded 10-stage
+[`observability/funnel.py`](../../src/appsec_review/observability/funnel.py)
+`appsec-review/effectiveness-funnel/1` header), the configured executive PDF (ordering confirmed
+findings by severity, ship-block status, attack-chain participation, verified PoC tier, and
+validated remediation tier via
 [`reporting/executive_report.py`](../../src/appsec_review/reporting/executive_report.py) and
 [`reporting/findings_summary.py`](../../src/appsec_review/reporting/findings_summary.py), while
 surfacing SAST-blind Independent Review Club summary statistics),
-and three streamlined visual executive formats (`Candidate A`, `Candidate B`, and `Candidate C`
+and three compact visual executive formats (`Candidate A`, `Candidate B`, and `Candidate C`
 in [`reporting/executive_candidates.py`](../../src/appsec_review/reporting/executive_candidates.py))
-that replace raw evidence dumps with severity/funnel/domain visuals and concise risk summaries.
+that replace raw evidence dumps with severity/funnel/domain visuals and concise risk summaries;
+[`reporting/github_export.py`](../../src/appsec_review/reporting/github_export.py)
+(`appsec-review export-github`) additionally projects certified findings, SARIF, dossiers, slim
+reproducers, and exact patches into `appsec-review/github-export-bundle/1` PR review comments,
+GitHub Security Issues, and Code Scanning payloads.
 In parallel after the same gate, [`job_detailed_finding_report`](../operations/job_detailed_finding_report.md)
 publishes per-defect `3a` (source taint flow), `3b` (call-fanout slice from accepted `alternate_cpg`
 or headless `tool-exe-viewer` `peelf_viewer --graph fanout,cfg`), and `3c` (intra-procedural CFG) diagrams via
