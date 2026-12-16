@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_code_graph_index", "job_review_data_indexing", "job_review_prioritization"]
-last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
+last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Operating the read-only operator MCP gateway
 

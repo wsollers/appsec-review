@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_change_context_analysis", "job_codeql_analysis", "job_evidence_collection", "job_review_data_indexing", "job_review_prioritization", "job_source_history_analysis", "job_target_analysis_plan", "job_target_catalog", "job_tree_sitter_ast"]
-last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
+last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Change-context analysis
 

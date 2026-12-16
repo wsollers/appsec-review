@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_poc_generation", "job_sanitizer_build"]
-last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
+last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Task plan T-175: Gate dynamic PoC and sanitizer execution on sandboxing architecture review
 

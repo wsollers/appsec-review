@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_poc_generation", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
+last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Task plan T-174: Unify compile-only PoC harnesses and add multi-language remediation validation
 

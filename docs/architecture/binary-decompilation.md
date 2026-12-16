@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_cpg_analysis", "job_review_data_indexing", "job_review_intake", "job_target_catalog"]
-last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
+last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Third-party binary decompilation with Ghidra
 

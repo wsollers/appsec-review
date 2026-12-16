@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_cpg_analysis", "job_document_issue_analysis", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_tree_sitter_ast"]
-last reconciled: "ec3571d75b317f74f27d530af1b127352a5fc2b5"
+last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Near-terminal inference security review
 
