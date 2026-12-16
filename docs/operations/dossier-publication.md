@@ -29,11 +29,13 @@ accepted PoC candidate outcome**. Failed, declined, unavailable and unsupported 
 still need an accounted dossier with their limitations. Supported claims are not promoted to
 confirmed findings by PoC generation or dossier rendering.
 
-The registered graph is review (including chain ledger/manifest before sealing), optional compile-only
-PoC, optional confirmed-only planning/validation, then dossier publication (embedding deterministic
-source/binary `FlowDiagram` code-flow visuals across Markdown, HTML and TikZ/PDF), **one final gate**,
-and the parallel terminal leaves (`job_final_report_publication`, `job_openvex_export`, and
-[`job_detailed_finding_report`](job_detailed_finding_report.md)). Dossiers never consume the final gate: that would create a cycle.
+The registered graph is review (including chain ledger/manifest before sealing), decoupled parallel
+compile-only PoC (`job_poc_generation`) and `4x` parallel confirmed-only planning/validation
+(`job_remediation_planning` -> `job_remediation_validation`), then `4x` parallel dossier PDF
+publication (`job_dossier_publication`, embedding deterministic source/binary `FlowDiagram`
+code-flow visuals across Markdown, HTML and TikZ/PDF), **one final gate**,
+and the parallel terminal leaves (`4x` parallel `job_final_report_publication` PDFs, `1x` single-load
+`job_openvex_export`, and [`job_detailed_finding_report`](job_detailed_finding_report.md)). Dossiers never consume the final gate: that would create a cycle.
 The gate certifies their manifest, and the report exposes only certified references and statuses.
 The [PoC](poc-generation.md) and [report](final-report.md) pages describe exact `/2` certification;
 an ordered graph alone does not make incompatible old accepted handoffs usable.

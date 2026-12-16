@@ -33,12 +33,13 @@ explicit configuration fields, never inferred from model names.
 | `team_composition.managers_per_club` | `int` | `1..1` | `1` | `1` | Deterministic Python `ClubManager` (zero LLM calls) |
 | `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400` | `1800` | `28800` | Monotonic whole-attempt club wall-clock ceiling (`30m` base, `8h` Copilot) |
 | `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..3600` (`<= club_deadline_seconds`) | `900` | `900` (`1200` in `copilot-prod-hybrid`) | Per-assignment ceiling, clipped dynamically to `min(worker_assignment_timeout_seconds, remaining_club_seconds)` |
-| `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | configured capacity bound | configured capacity bound | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
+| `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | `4` | `4` (`14` in `copilot-prod-hybrid`, split across per-model Carbon `8` / Astra `6` semaphores acquired before the global semaphore) | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
 | `coordination.max_areas_per_run` | `int` (areas) | `1..1024` | explicit area cap | explicit area cap | Maximum `ComponentBoardItem` areas claimable across the club |
 | `coordination.max_peer_exchanges_per_area` | `int` (rounds) | `0..4` | post-seal peer cap | post-seal peer cap | Bounded `team_inbox` exchanges per area after both readings seal |
-| `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded `cross_team_inbox` boundary questions per team |
-| `coordination.max_autonomous_followups_per_team` | `int` (follow-ups) | `0..4` | depth-1 quota | depth-1 quota | Maximum autonomous cross-scope follow-up reads per team |
+| `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded SAST-blind `cross_team_inbox` boundary questions and settled replies per team |
+| `coordination.max_autonomous_followups_per_team` | `int` (follow-ups) | `0..4` | depth-1 quota | depth-1 quota | Per-`(team_id, area_id)` autonomous cross-scope follow-up quota so early areas cannot starve later areas |
 | `coordination.max_followup_depth` | `int` (hops) | `0..1` | `1` | `1` | Hard depth-1 ceiling; parser rejects values `> 1` |
+| `coordination.max_reanalysis_bounces` | `int` (bounces) | `0..4` | `0` | `0` (`2` in `copilot-prod-hybrid`) | Bounded `CooperatingStagePipeline` / `AtomicMaildirSpool` SAST-blind re-analysis bounces after Embedded Blue challenge |
 | `models.default` and `models.<profile>` (`[a-z][a-z0-9_]{0,63}`) | table | `provider`, `model`, `reasoning` (`low`..`max`), `max_input_tokens` (`1024..10000000`), `max_output_tokens` (`256..2000000`), `max_queries` (`0..500`), `max_turns` (`1..64`), `timeout_seconds` (`1..3600`), `thinking_min_output_tokens` (`0..262144`, default `4096`) | Base Claude CLI or `prod` `claude-fable-5-2` | Profile-bound `copilot-sdk` model (`800000` input / `256000` output on single-family prod; `160000`/`32768` `600s` `gemini-4-carbon` `default` + `256000`/`128000` `300s` `gpt-6.3-astra` `astra` in `copilot-prod-hybrid`) | Named profiles inherit omitted fields from `models.default` |
 | `roles.<role>.model_profile` | `str` | `<role>` in `club_team_lead`, `club_outside_in_reviewer`, `club_inside_out_reviewer`, `club_blue_challenger` | `"default"` | `"default"` (or named profile) | Must reference a defined entry in `models` |
 | `budgets.max_model_turns` | `int` (turns) | `1..1000000` | job turn ceiling | Copilot high ceiling | Whole-job model turn cap across all teams |
@@ -94,13 +95,19 @@ delivered evidence to a worker. Always verify
 In both Dagster's `wave1_review` job (`scripts/review-start.sh --profile <profile> --target <name>`)
 and direct `appsec-review start --target <path>`, `job_independent_review_club` runs after
 `job_review_data_indexing`, `job_document_issue_analysis`, and non-SAST producers and before
-`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Turn-0
-`select_and_frame_area` routes to `models.astra` when configured, and Turn-1 area packages inject
+`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Board assembly coalesces
+`:m01..` slice partitions, excludes zero-code scaffolding areas, builds a `128`-symbol callable-first
+area view (`MAX_AREA_SYMBOLS = 128`, `MAX_AREA_NON_CALLABLE_SYMBOLS = 16`), and attaches DFD
+`/api/...` route peer summaries. Turn-0
+`select_and_frame_area` routes to `models.astra` when configured, Turn-1 area packages inject
 SAST-blind `module_dfd_threat_boundaries`, the pinned `asvs-5.0.0-r2` ASVS -> `FM-*` -> MITRE
 CWE/CAPEC/ATT&CK `asvs_mitre_crosswalk`, and first-party `module_binary_dissection`
 (`peelf_dissection/1`), auto-attach `binary-evidence` when binary artifacts/dissection exist, and
 deterministically route `club_inside_out_reviewer` to the module's specialist security persona from
-source paths and non-SAST behavior tags.
+source paths and non-SAST behavior tags. Post-seal `reconcile_readings` runs tool-free at `medium`
+reasoning with `astra` rescue fallback, streaming propositions via `AtomicMaildirSpool` into
+parallel multi-proposition `club_blue_challenger` workers (`max_reanalysis_bounces = 2` in
+`copilot-prod-hybrid`).
 
 ### 2. Direct single-job dispatch against completed upstream `current` outputs
 

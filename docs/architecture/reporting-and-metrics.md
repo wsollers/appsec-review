@@ -96,9 +96,13 @@ No source excerpts, PoC source or raw diagnostic narratives are copied into SARI
 
 ### Protected payloads and public summaries stay separate
 
-[Dossier publication](../../src/appsec_review/jobs/job_dossier_publication/job.py) produces
-protected developer projections for confirmed findings and separately for every accepted PoC
-outcome, including failed/unavailable outcomes. It reads only cited accepted source identities
+[Dossier publication](../../src/appsec_review/jobs/job_dossier_publication/job.py) consumes the
+decoupled parallel `job_poc_generation` and `job_remediation_validation` (`4x` parallel candidate
+planning/validation) outputs, and renders up to `4` LaTeX/PDF developer projections concurrently
+for confirmed findings and separately for every accepted PoC
+outcome, including failed/unavailable outcomes (`job_final_report_publication` likewise renders
+the executive PDF and visual `Candidate A`/`B`/`C` PDFs across up to `4` parallel LaTeX workers,
+while `job_openvex_export` reuses a single verified gate load in `1x` execution). It reads only cited accepted source identities
 through bounded retrieval, attaches matching engineering/chain context and records omissions.
 Bounded JSON and escaped LaTeX survive ordinary PDF-render failure; a successful PDF requires
 real output bytes and a hash-bound rendering receipt. Pin, template or input-integrity failure is

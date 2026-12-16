@@ -138,11 +138,11 @@ flowchart TB
     cpp --> csa["job_clang_static_analysis (CSA + clang-tidy)"]
     cpp --> sym["job_cpp_symbol_index (clangd)"]
     cpp --> pbs["job_post_build_security_assessment"]
-    csa --> cql["job_codeql_analysis (9 languages + graph export)"]
+    aidx --> cql["job_codeql_analysis (9 languages + 4x parallel graph export)"]
+    sym --> cql
     ts --> cql
-    chg --> cql
     cql --> cbmc["job_cbmc_analysis (seeded bounded model checking)"]
-    ev --> dep["job_dependency_intelligence (SPDX 2.3, Native SBOM, Reachability)"]
+    ev --> dep["job_dependency_intelligence (SPDX 2.3, split #define Native SBOM, Reachability)"]
     cpp --> dep
   end
 
@@ -440,7 +440,7 @@ start.
 | `dev` *(default)* | `claude-cli` | `claude-haiku-5-5` | `claude-sonnet-5-5` (`planner`, `verifier`) — **distinct model** | `3` / `2` (`200` pkg cap) | Fast local development, smoke checks, and low-cost pipeline validation |
 | `wsollers1-dev` | `claude-cli` | Inherits `dev` (`claude-haiku-5-5`) | Inherits `dev` (`claude-sonnet-5-5`) + `64k`/`8k` 8-turn OWASP budget | `3` / `2` (`200` pkg cap) | Host-tuned development runs on `WSOLLERS1` (`-dev` override eligible) |
 | `prod` | `claude-cli` | `claude-fable-5-2` (`high`) | `claude-fable-5-2` (`strong`) — uniform model (`pending_distinct_verification`) | `7` / `2` (`"all"` pkgs) | Production audits on Claude CLI subscriptions |
-| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns=4`, `high -> medium` timeout retry step-down) on discovery, `inside_out`, `club_team_lead` reconciliation, `planner`, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled`), OWASP `direct` assessor, PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s` on review/triage/outside-in) on target planning, build, post-build, SCA, triage, Club Turn-0 framing & `outside_in` | **`gpt-6.3-astra`** (`<=300s`, `max_turns=4`) on **`independent_verifier`** (**distinct model** vs Carbon discovery -> unlocks `ship_blocking`), `blue_team_refuter`, `club_blue_challenger`, OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `32768` out) | **Recommended Copilot production profile:** pairs Carbon affirmative discovery & PoC/patch synthesis with cross-family Astra falsification and distinct-model `ship_blocking` verification |
+| **`copilot-prod-hybrid`** | `copilot-sdk` | **`gemini-4-carbon`** (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns=4`, `high -> medium` timeout retry step-down) on discovery, `inside_out`, `club_team_lead` reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled`), OWASP `direct` assessor (`800`-line bounds), PoC & remediation writers; **`gpt-6.3-astra`** (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/triage/outside-in) on target & hunt `planner`, build, post-build, SCA, `4`-worker triage, Club Turn-0 framing & `outside_in` | **`gpt-6.3-astra`** (`<=300s`, `max_turns=4`) on **`independent_verifier`** (**distinct model** vs Carbon discovery -> unlocks `ship_blocking`), `blue_team_refuter`, `club_blue_challenger`, `6`-worker OWASP reviewer & remediation reviewer | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight = `8` Carbon + `6` Astra) | **Recommended Copilot production profile:** pairs Carbon affirmative discovery & PoC/patch synthesis with cross-family Astra falsification, streaming `max_reanalysis_bounces=2`, and distinct-model `ship_blocking` verification |
 | `copilot-prod` | `copilot-sdk` (+ inherited Claude CLI `planner`/`verifier`, [T-5270](TODO.md)) | `claude-sonnet-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong` on `independent_verifier`, `adjudication_judge`, OWASP reviewer) — **distinct model** | `7` / `4` (`"all"` pkgs) | Mixed-provider production when distinct-model `ship_blocking` confirmation is required (note [T-5270](TODO.md) all-Copilot guard caveat) |
 | `copilot-carbon-prod` | `copilot-sdk` | `gemini-4-carbon` (`high`, `800k`/`256k`) | `gemini-4-carbon` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family Gemini 4 Carbon production runs through Copilot SDK |
 | `copilot-prod-astra-6.2` | `copilot-sdk` | `gpt-6.2-astra` (`high`, `800k`/`256k`) | `gpt-6.2-astra` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family GPT 6.2 Astra production runs through Copilot SDK |
@@ -457,20 +457,28 @@ refusal behavior, context-tier pricing/prompt caps, and affirmative versus skept
 
 1. **Affirmative vulnerability discovery & code synthesis (`gemini-4-carbon`, standard `<=200K`
    input / `32,768` output, `<=600s`, `max_turns = 4`):** Assigned to `models.default` (Red analysts
-   & hunters), `models.planner`, Club `club_inside_out_reviewer` and `club_team_lead` reconciliation
-   (`160K` input / `32,768` output / `600s` call timeout, `1200s` worker assignment ceiling across
-   `teams = 6`), conflict-gated `models.strong` (`adjudication_judge` with `when = "conflict"` and
-   `r3_tiebreak_enabled = true`), OWASP `direct`-flow `control_assessor`, `poc_writer`, and
+   & hunters), Club `club_inside_out_reviewer` and tool-free `medium`-reasoning `club_team_lead`
+   reconciliation (with `astra` rescue fallback, `160K` input / `32,768` output / `600s` call
+   timeout, `1200s` worker assignment ceiling across `teams = 6` and `max_concurrent_inflight_calls = 14`
+   split `8` Carbon / `6` Astra), conflict-gated `models.strong` (`adjudication_judge` with
+   `when = "conflict"` and `r3_tiebreak_enabled = true`), OWASP `direct`-flow `control_assessor`
+   (`max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`,
+   `max_subjects_per_control = 32` with dynamic `deque` batch work-stealing), `poc_writer`, and
    `remediation_writer`. On retry after a Gemini deliberation timeout or retryable session error,
    `execution.py` steps reasoning down (`high`/`xhigh`/`max` -> `medium`), while `usage.py` tracks
-   per-subcall `peak_input_tokens` and `peak_output_tokens` alongside cumulative usage.
-2. **Skeptical falsification, specification reading, fast triage & distinct-model verification
-   (`gpt-6.3-astra`, standard `<=256K` input / `128K` output, `<=300s` on review/verifier/blue/triage/outside-in/reviewer
+   per-subcall `peak_input_tokens` and `peak_output_tokens` and `cells.py` enforces a cumulative
+   `transcript_byte_ceiling`.
+2. **Skeptical falsification, specification reading, fast planning/triage & distinct-model verification
+   (`gpt-6.3-astra`, standard `<=256K` input / `128K` output, `<=300s` on planner/review/verifier/blue/triage/outside-in/reviewer
    roles, `900s` on build/planning/SCA):** Assigned to `job_target_analysis_plan`,
    `job_project_build`, `job_post_build_security_assessment`, `job_dependency_intelligence`,
-   `models.triage`, Club Turn-0 `select_and_frame_area` and `club_outside_in_reviewer`,
-   `models.blue` (`blue_team_refuter`), `club_blue_challenger`, **`models.verifier`
-   (`independent_verifier`)**, OWASP blinded `reviewer`, and `remediation_validation` `reviewer`.
+   `models.planner` (unclamped multi-wave `hunt_plan`), `4`-worker parallel `models.triage` (with
+   `binary-hardening-rules/1` and structural YAML/HCL/Dockerfile/JSON manifest excerpts), Club
+   Turn-0 `select_and_frame_area` and `club_outside_in_reviewer`, `models.blue`
+   (`blue_team_refuter`), parallel multi-proposition `club_blue_challenger`, **`models.verifier`
+   (`independent_verifier`)**, `6`-worker parallel OWASP blinded `reviewer`, and `4`-worker
+   `remediation_validation` `reviewer`. Automatic per-thread `worker_scope()` reuses warm
+   `CopilotClient` processes across dispatches alongside microsecond `JobBudget` lock discipline.
 3. **Python-local `WireCodec` prompt compaction & reconstitution (`src/appsec_review/inference/wire_codec.py`):**
    Holds 64-hex SHA-256 digests, full typed citation envelopes, and routing metadata in Python memory
    for one LLM call, sending compact aliases over the wire (`R*`/`O*`/`E*`/`X*` in OWASP, `L*` in

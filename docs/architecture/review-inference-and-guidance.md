@@ -95,9 +95,11 @@ the accepted manifest. Tool observations count only for their producing rule's m
 graph facts count only for mapped predicates after direct-eligibility and provenance conditions
 recheck. Truncated/incomplete resolution cannot satisfy an obligation. Advisory/precomputed
 reference context and tags remain indirect. The
-[obligation policy](../../src/appsec_review/review/obligations.py) chooses required predicates by
-claim family; it does not demand a source-to-sink path for every secret, configuration or
-dependency claim. [Predicate warrants](../../src/appsec_review/review/warrants.py)
+[obligation policy](../../src/appsec_review/review/obligations.py) (`obligation-rules/2`) chooses
+required predicates by claim family—including dedicated `access_control`, `concurrency`,
+`resource_consumption`, and `disclosure` families—so it does not demand an inapplicable
+source-to-sink taint path for guarded-entry authn/authz, race-condition, resource-exhaustion,
+info-disclosure, secret, configuration or dependency claims. [Predicate warrants](../../src/appsec_review/review/warrants.py)
 (`predicate-warrant/1`, `docs/schemas/predicate-warrant.schema.json`) check that re-resolved
 evidence binds to the claim's scoped subject, sink, operand and build configuration across both
 guard polarities; `warrant_policy` (`enabled = false` by default) wires warrant enforcement
@@ -152,8 +154,10 @@ rows and [`guidance/skills.py`](../../src/appsec_review/guidance/skills.py) auto
 protected bodies and counts omitted presentation items. It is not a second grant or a replacement
 for source custody and output validation.
 
-The [cell executor](../../src/appsec_review/review/cells.py) owns bounded turns, schema validation,
-retrieval receipts and terminal outcomes. Ordinary unresolved work has explicit gaps, not
+The [cell executor](../../src/appsec_review/review/cells.py) owns bounded turns, cumulative
+`transcript_byte_ceiling` enforcement (preventing multi-turn prompt bloat before hitting upstream
+token caps), schema validation, automatic per-thread `worker_scope()` warm `CopilotClient` reuse,
+microsecond `JobBudget` lock discipline, retrieval receipts and terminal outcomes. Ordinary unresolved work has explicit gaps, not
 fabricated evidence. Integrity errors block publication. An active
 [first-error controller](../../src/appsec_review/runtime/execution_safety.py) can stop execution
 instead of continuing through an ordinary failure branch; cancellation is not successful coverage.
@@ -161,10 +165,19 @@ instead of continuing through an ordinary failure branch; cancellation is not su
 ### Independent decisions have different owners
 
 The [review team handler](../../src/appsec_review/jobs/job_inference_security_review/teams.py)
-implements two parallel lanes. The checked-in recipe uses one red cell, one verifier and one
+implements two parallel lanes streaming candidate claims through
+[`streaming_pipeline.py`](../../src/appsec_review/review/streaming_pipeline.py)
+(`CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` `.tmp-<uuid>.json -> os.replace`),
+while `club_verification.verify_propositions` streams SAST-blind Club proposition verification
+concurrently alongside `lead_review` and `hunt_review`. When `rounds.max_reanalysis_bounces > 0`
+(`2` in `copilot-prod-hybrid`), unresolved/challenged claims emit priority-0 `reanalysis-ticket/1`
+bounces for 1-hop evidence expansion and fresh blinded re-verification. The checked-in recipe uses one red cell, one verifier and one
 round; a positive `blue_per_team` (currently `1`) enables both control and reachability refutation
 tasks. `0` disables those refuters. Hunt teams use the configured prefix of selected
-strategy/persona pairs. Selected judges see anonymized red/blue positions. Their verdicts and cited
+strategy/persona pairs over consolidated sibling-operation packages (`max_operations_per_hunt_package = 10`,
+unclamped multi-wave `hunt_plan` areas), while Lead packages consolidate up to `max_leads_per_package = 16`
+after `4`-worker parallel `lead_triage` (`binary-hardening-rules/1` + YAML/HCL/Dockerfile/JSON
+manifest excerpts). Selected judges see anonymized red/blue positions. Their verdicts and cited
 relations are retained, but judges do not set claim state.
 
 [Deterministic adjudication](../../src/appsec_review/review/adjudication.py) counts only
@@ -363,9 +376,9 @@ flowchart TD
   ledger --> decide["Deterministic adjudication & calibrated scoring"]
   decide --> chains["Attack chains: up to 6 links, evidence-qualified continuity and severity"]
   chains --> published["Sealed review handoff"]
-  published --> poc["job_poc_generation: 9-lang policy/AST validation + compile_check=true replay; never execution"]
-  published --> rem["job_remediation_planning / job_remediation_validation: risk-first + 9-lang static verify"]
-  published --> reporting["Gate-certified reporting"]
+  published --> poc["job_poc_generation: 9-lang policy/AST validation + compile_check=true replay (parallel with remediation)"]
+  published --> rem["job_remediation_planning / job_remediation_validation: 4x parallel risk-first + 9-lang static verify"]
+  published --> reporting["4x parallel dossiers -> Gate -> 4x report PDFs + 1x OpenVEX"]
   poc --> reporting
   rem --> reporting
   retrieve -. "denied / missing evidence" .-> gaps["Named unresolved coverage"]

@@ -212,12 +212,13 @@ loop or PoC execution unit. The two publication units are serialized.
 ```mermaid
 flowchart TD
   A[accept immutable run/index manifest] --> B[assemble review scope and evidence map]
-  B --> T[triage.lead_severity]
-  T --> HP[packages.plan_hunt_campaign: bounded tool-free plan or rank fallback]
-  HP --> C1[lane A: assemble finding-lead packages]
-  HP --> C2[lane B: assemble selected hunt packages]
-  C1 --> D1{{lane A review teams\nconfigured red lenses, then optional 2 blue + 1 blind verifier per claim}}
-  C2 --> D2{{lane B review teams\nconfigured hunt panel, triage, then optional 2 blue + 1 blind verifier per claim}}
+  A --> CV{{club_verification.verify_propositions\nconcurrent blind independent_verifier + bounded SAST-blind reanalysis}}
+  B --> T[triage.lead_severity: 4-worker parallel triage + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts]
+  T --> HP[packages.plan_hunt_campaign: unclamped multi-wave Astra/Sonnet plan or rank fallback]
+  HP --> C1[lane A: deduplicated finding-lead packages, max_leads_per_package=16]
+  HP --> C2[lane B: deduplicated sibling hunt packages, max_operations_per_hunt_package=10]
+  C1 --> D1{{lane A cooperating streaming pools\nRed -> AtomicMaildirSpool -> Blue + blind Verifier + reanalysis bounces}}
+  C2 --> D2{{lane B cooperating streaming pools\nhunt panel -> AtomicMaildirSpool -> Blue + blind Verifier + reanalysis bounces}}
   D1 --> E[merge claims across lanes deterministically]
   D2 --> E
   E --> H[evidence-qualified adjudication]
@@ -227,8 +228,9 @@ flowchart TD
   O --> W[attack_chains.verify_weakest_links]
   W --> P[completeness.audit]
   P --> R[publication.publish_claim_ledger]
-  R --> S[publish accepted handoff]
-  S --> PC[Separate job_poc_generation: 9-lang policy/AST checks + compile_check=true replay; never execution]
+  CV --> S[publish accepted handoff + novel Club promotion]
+  R --> S
+  S --> PC[Decoupled parallel PoC || 4x Remediation -> 4x Dossiers -> Gate -> 4x Report PDFs + 1x OpenVEX]
 ```
 
 Lanes A and B run fully in parallel and share one pool of review teams (see
@@ -316,11 +318,16 @@ still lists it, so an operator can tell "reported medium, assessed high, admitte
 assessed medium, excluded". Messages are omitted so a secret lead's literal never leaves the redacted
 projections.
 
-- A **finding-lead package** groups one defect site's normalized upstream leads with their source/artifact identities,
-  original evidence, known supporting and contradicting relations, proof obligations, coverage,
-  and allowed retrieval scope.
-- A **hunt package** groups an evidence-map slice by component/trust boundary and includes bounded
-  lead summaries as a menu rather than a search limit. It contains identities, not a source dump.
+- A **finding-lead package** consolidates related defect-site and manifest leads cohesively
+  (`max_leads_per_package = 16`, `packages.lead_cluster_lines`, `cluster_leads`) with deduplicated
+  assembly/publication I/O, source/artifact identities, original evidence, known supporting and
+  contradicting relations, proof obligations (`obligation-rules/2`, including `access_control`,
+  `concurrency`, `resource_consumption`, and `disclosure` families alongside taint, guard, secret,
+  configuration, and dependency rules), coverage, and allowed retrieval scope.
+- A **hunt package** consolidates sibling operations (`max_operations_per_hunt_package = 10`,
+  optional `hunt_max_menu_partitions`) across unclamped multi-wave `hunt_plan` areas by
+  component/trust boundary and includes bounded lead summaries as a menu rather than a search limit.
+  It contains identities, not a source dump.
 - A **document hunt package** grants one accepted route or trust-boundary context fact and bounded
   source-record identities, with no scanner lead. It nominates a question, not a finding.
 

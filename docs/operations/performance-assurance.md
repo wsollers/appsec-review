@@ -570,10 +570,12 @@ real-backend acceptance still require separate authorization and evidence.
 Until then, equal-coverage and next-run gates involving required derived builds remain **blocked**;
 named preparation gaps do not satisfy those gates or authorize reduced target coverage.
 
-The checked-in `memory_mb = 10240` and `io_slots = 1` settings are deliberately conservative.
-Two ordinary 4096 MiB CodeQL actions require 11264 MiB including container overhead and staging.
-**Two-action overlap is unavailable under these defaults.** No production capacity increase is
-implied by a fixture-validation allowance or by the unlimited package-count setting. Complete
+The checked-in `[review_policy.resources]` defaults (`cpu = 12`, `memory_mb = 16384`,
+`io_slots = 6`, `staging_memory_mb = 512`) size host-governor admission for multi-action overlap
+(for example two ordinary 4096 MiB CodeQL actions requiring 11264 MiB including container overhead
+and staging, or parallel static scanners), while staging resource lease files lock-free via
+`.tmp -> os.replace` (`runtime/resources.py`) and scheduling ready intra-job units concurrently in
+`UnitExecutor` (`runtime/units.py`). Complete
 backend/cleanup/reconciliation commissioning remains a rollout gate; fixture admission does not
 establish available production capacity.
 

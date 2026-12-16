@@ -1313,12 +1313,27 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 1. In `hunt_review.teams`, use the bounded `(strategy, persona)` hunt panel instead of the lead
    lane's red lenses. Keep operation/site scope and routing/coverage gaps explicit.
-2. Normalize discovered hypotheses and apply hunt admission before launching the same blue,
-   blind-verifier and selected-judge sequence.
+2. Normalize discovered hypotheses and apply hunt admission before streaming admitted claims via
+   `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` into the cooperating blue,
+   blind-verifier, selected-judge, and optional `max_reanalysis_bounces` (`reanalysis-ticket/1`)
+   sequence.
 3. Record explored, omitted, failed and no-claim work without claiming whole-file coverage.
    Seal the independent lane shard; the two lane units may execute concurrently.
    Concurrent lane B does not receive lane A's sealed claims; same-defect proposals reconcile
    at merge rather than forcing sequential review.
+
+### `club_verification`
+
+1. In `club_verification.verify_propositions`, start immediately after `scope.accept_manifest`—overlapping
+   `lead_review.teams` and `hunt_review.teams`—when `job_independent_review_club` published
+   `verifier_handoffs`, `club_board_and_coverage`, and `club_accounting_and_metrics`.
+2. Evaluate every `NeutralVerifierProposition` in parallel fresh blinded `independent_verifier`
+   sessions (`independent-club-verifier-bridge/1`) using the shared SAST-blind
+   `open_club_retrieval_core` (`proposition.verifier_view()` only, enforcing `verify_independence()`
+   against `origin_actor_records` and `forbidden_markers`), with bounded SAST-blind scope-expansion
+   re-verification up to `rounds.max_reanalysis_bounces`, and stage verified proposition results for
+   the deterministic novelty join and downstream promotion (`independent-club-promoted-downstream/1`)
+   at `publication`.
 
 ### `merge`
 
@@ -1415,22 +1430,23 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 flowchart LR
   job["job_inference_security_review"] --> scope["scope.accept_manifest / scope.assemble_scope"]
   indexes["jobs/<upstream>/*/current/out/ (SQLite shards)"] --> scope
-  club["jobs/job_independent_review_club/*/current/out/ (optional)"] --> bridge["independent_club_bridge + open_club_retrieval_core"]
-  scope --> triage["triage.lead_severity"]
-  triage --> plan["packages.plan_hunt_campaign: bounded routing or rank fallback"]
-  plan --> lp["packages.assemble_lead_packages"]
-  plan --> hp["packages.assemble_hunt_packages"]
-  lp --> lead["lead_review.teams"]
-  hp --> hunt["hunt_review.teams"]
+  club["jobs/job_independent_review_club/*/current/out/ (optional)"] --> bridge["club_verification.verify_propositions: parallel blind verifier + SAST-blind reanalysis"]
+  scope --> bridge
+  scope --> triage["triage.lead_severity: 4x parallel + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts"]
+  triage --> plan["packages.plan_hunt_campaign: unclamped multi-wave plan or rank fallback"]
+  plan --> lp["packages.assemble_lead_packages (max_leads_per_package=16)"]
+  plan --> hp["packages.assemble_hunt_packages (max_operations_per_hunt_package=10)"]
+  lp --> lead["lead_review.teams (streaming CooperatingStagePipeline)"]
+  hp --> hunt["hunt_review.teams (streaming CooperatingStagePipeline)"]
   lead --> merge["merge.claims"]
   hunt --> merge
-  bridge --> merge
   merge --> policy["adjudicate.apply_policy"]
   policy --> score["scoring.score_claims"]
   score --> fpaths["attack_chains: deterministic finding_paths static path verification"]
   fpaths --> chains["attack_chains: model-free chain manifest publication"]
   chains --> complete["completeness.audit"]
   complete --> ledger["publication.publish_claim_ledger"]
+  bridge --> publish
   ledger --> publish["publication.publish_handoff -> out/{claim_ledger,scores_and_findings,attack_chains,independent_club_verification}/"]
   publish --> audit["Model-free decision audit -> out/decision_audit/"]
   audit --> current["chmod a-w + atomic current -> attempt_<NNNN>"]

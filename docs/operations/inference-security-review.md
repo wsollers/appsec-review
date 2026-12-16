@@ -201,8 +201,17 @@ share one model, every otherwise ship-blocking finding is published as
 `ship_blocking_pending_distinct_verification`, the handoff's `verification` record carries a
 `warning`, and the job writes an `INFERENCE_REVIEW_VERIFIER_NOT_DISTINCT` event. Profiles can also
 set `rounds.selective_followup_enabled = true` (1-hop cross-file Round-2 fulfillment on packages
-with open obligations) and dual-gated conflict tie-breaking on `roles.adjudication_judge`
+with open obligations), `rounds.max_reanalysis_bounces` (`2` in `copilot-prod-hybrid`, streaming
+candidate claims via `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` handoffs while
+`club_verification.verify_propositions` overlaps `lead_review.teams` + `hunt_review.teams`), and
+dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
+Lead triage (`triage.lead_severity`) runs `4` parallel workers combining `binary-hardening-rules/1`
+and structural YAML/HCL/Dockerfile/JSON manifest excerpts, feeding deduplicated consolidated Lead
+packages (`max_leads_per_package = 16`) and Hunt packages (`max_operations_per_hunt_package = 10`
+across unclamped multi-wave `hunt_plan` areas, `gpt-6.3-astra` `planner` in `copilot-prod-hybrid`)
+evaluated under `obligation-rules/2` (`access_control`, `concurrency`, `resource_consumption`,
+`disclosure`) and `cells.py` cumulative `transcript_byte_ceiling`.
 To verify on a second model, add a profile and point the verifier role at it:
 
 ```toml

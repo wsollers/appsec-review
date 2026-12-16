@@ -47,8 +47,11 @@ Source resolution joins indexed evidence to hash-verified run-owned build and so
 when available, while Python-local `WireCodec` compacts `E*` evidence-relation aliases, canonicalizes
 writer edits into UTF-8 byte-offset `remediation-exact-patch/1`, and presents bounded unified diffs
 plus line-numbered context to `remediation_reviewer`.
-It never falls back to the user target. Although graph ordering can place planning after PoC,
-this slice consumes no PoC context and records `poc_handoff: null`. Missing native custody is
+It never falls back to the user target. `job_remediation_planning` is decoupled from
+`job_poc_generation` (`PoC || Remediation` directly after `job_inference_security_review`, consuming
+no PoC context and recording `poc_handoff: null`), and both `assess.propose` and `assess.validate`
+execute up to `4` candidate workers in parallel via `PublicationThreadPoolExecutor` while publishing
+canonically ordered summaries. Missing native custody is
 an explicit gap; architectural work beyond static/syntax verification retains a manual-design or
 insufficient-evidence outcome rather than inventing a validated native patch.
 
