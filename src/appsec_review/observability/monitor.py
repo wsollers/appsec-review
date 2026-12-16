@@ -192,6 +192,17 @@ def _scan_job_instances(run_root: Path, *, max_rows: int = 8) -> dict[str, Any]:
             if status_doc and status_doc.get("schema") == INSTANCE_STATUS_SCHEMA:
                 term = str(status_doc.get("terminal_status") or "UNKNOWN")
                 by_status[STATUS_ALIASES.get(term, term)] += 1
+                try:
+                    gaps_list = list(iter_instance_gaps(latest_attempt))
+                    total_gaps += len(gaps_list) if gaps_list else int(status_doc.get("gap_count") or 0)
+                    total_retryable_gaps += (
+                        sum(bool(g.retryable) for g in gaps_list)
+                        if gaps_list
+                        else int(status_doc.get("retryable_gap_count") or 0)
+                    )
+                except (OSError, ValueError):
+                    total_gaps += int(status_doc.get("gap_count") or 0)
+                    total_retryable_gaps += int(status_doc.get("retryable_gap_count") or 0)
                 continue
 
             started_at = None
@@ -315,7 +326,7 @@ def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | N
         row = attempts.setdefault(key, {
             "job": label(job), "attempt": label(attempt), "status": "UNKNOWN",
             "started_at": None, "last_progress": None, "last_event_at": stamp, "last_sequence": event["sequence"],
-            "reused": False, "terminals": set()})
+            "reused": False, "terminals": set(), "task_failed": False})
         row["last_event_at"], row["last_sequence"] = stamp, event["sequence"]
         if progress_event:
             row["last_progress"] = stamp
@@ -358,6 +369,8 @@ def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | N
                 unit["status"], unit["started_at"] = "RUNNING", stamp
             elif kind.startswith("TASK_") and kind != "TASK_PROGRESS":
                 unit["status"] = kind.removeprefix("TASK_")
+        if kind == "TASK_FAILED":
+            row["task_failed"] = True
         if "BLOCKED" in kind or kind in {"RESOURCE_TIMED_OUT", "RESOURCE_QUARANTINED"}:
             blocked.append({"job": label(job), "event": label(kind), "timestamp": stamp})
     latest: dict[str, dict[str, Any]] = {}
@@ -365,8 +378,12 @@ def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | N
         if row["status"] == "CONFLICT":
             gaps["conflicting_job_terminals"] += 1
         if row["status"] == "RUNNING" and run_status in _FINISHED:
-            gaps["missing_job_terminal"] += 1
-            row["status"] = "UNCONFIRMED"
+            if row["task_failed"] and run_status == "FAILED":
+                row["terminals"].add("FAILED")
+                row["status"] = "FAILED"
+            else:
+                gaps["missing_job_terminal"] += 1
+                row["status"] = "UNCONFIRMED"
         if row["job"] not in latest or row["last_sequence"] > latest[row["job"]]["last_sequence"]:
             latest[row["job"]] = row
     selected = graph["jobs"] if graph else None
@@ -383,6 +400,8 @@ def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | N
     for unit in units.values():
         if unit["status"] == "RUNNING":
             if latest.get(unit["job"], {}).get("attempt") != unit["attempt"]:
+                continue
+            if latest.get(unit["job"], {}).get("status") in _FINISHED and run_status in _FINISHED:
                 continue
             current_units.append({**unit, "elapsed_seconds": _age(now, unit["started_at"]),
                                   "progress_age_seconds": _age(now, unit["last_progress"])})
@@ -411,7 +430,7 @@ def _lifecycle(events: Sequence[Mapping[str, Any]], graph: Mapping[str, Any] | N
                                       else len(reused_units)),
                      "reused_tasks_observed": len(reused_units), "reuse_gaps": reuse_gaps,
                      "reuse_accounting_complete": complete and not reuse_gaps},
-        "current": [{key: value for key, value in row.items() if key != "terminals"} | {
+        "current": [{key: value for key, value in row.items() if key not in {"terminals", "task_failed"}} | {
             "elapsed_seconds": _age(now, row["started_at"]),
             "progress_age_seconds": _age(now, row["last_progress"])} for row in active[:max_rows]],
         "current_steps": current_units[:max_rows],
