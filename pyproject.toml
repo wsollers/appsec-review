@@ -75,8 +75,17 @@ line-length = 110
 cache-dir = "test/tmp/.ruff_cache"
 
 [tool.ruff.lint]
-# Initial correctness rules, not a repository-wide style migration.
-select = ["E9", "F811", "F821", "F822", "F823"]
+# Incremental correctness, security, bugbear, pyflakes, and modernization rules.
+select = [
+    "E9",
+    "F403", "F404", "F405", "F406", "F407", "F5", "F6", "F7", "F811", "F821", "F822", "F823", "F901",
+    "S104", "S113", "S301", "S307", "S506", "S602", "S605",
+    "B002", "B003", "B004", "B005", "B006", "B011", "B012", "B013", "B014", "B015", "B016", "B017",
+    "B019", "B020", "B021", "B022", "B024", "B025", "B026", "B029", "B030", "B031", "B032", "B033",
+    "B034", "B039",
+    "UP004", "UP008", "UP011", "UP018", "UP024", "UP028", "UP034", "UP041",
+    "PIE790", "PIE804", "PIE808",
+]
 
 [tool.mypy]
 python_version = "3.11"
@@ -88,10 +97,34 @@ files = [
     "tools/quality",
     "src/appsec_review/runtime/job.py",
     "src/appsec_review/runtime/plan.py",
+    "src/appsec_review/runtime/graph.py",
     "src/appsec_review/storage/atomic.py",
     "src/appsec_review/storage/validation.py",
     "src/appsec_review/inference/request.py",
+    "src/appsec_review/inference/untrusted_boundary.py",
+    "src/appsec_review/binary_decompilation/prestage.py",
+    "src/appsec_review/jobs/job_binary_evidence_indexing/cfg.py",
+    "src/appsec_review/jobs/job_poc_generation/sandbox.py",
+    "src/appsec_review/observability/funnel.py",
+    "src/appsec_review/reporting/github_export.py",
+    "src/appsec_review/review/independence.py",
 ]
+
+[[tool.mypy.overrides]]
+module = [
+    "appsec_review.binary_decompilation.prestage",
+    "appsec_review.inference.untrusted_boundary",
+    "appsec_review.jobs.job_binary_evidence_indexing.cfg",
+    "appsec_review.jobs.job_poc_generation.sandbox",
+    "appsec_review.observability.funnel",
+    "appsec_review.reporting.github_export",
+    "appsec_review.review.independence",
+    "appsec_review.runtime.graph",
+]
+check_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_unused_ignores = true
 
 [tool.appsec-quality]
 version = 1

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from functools import wraps
 import os
@@ -138,12 +138,12 @@ def current_validation(root: Path) -> ValidationContext | None:
     return current if current.run_root == root.resolve() else None
 
 
-def bind_validation_copy(context: ValidationContext):
+def bind_validation_copy(context: ValidationContext) -> Token[ValidationContext | None]:
     """Install a thread-private copy of ``context`` in the current ``ContextVar`` scope."""
     return _ACTIVE.set(context.copy())
 
 
-def reset_validation(token) -> None:
+def reset_validation(token: Token[ValidationContext | None]) -> None:
     _ACTIVE.reset(token)
 
 

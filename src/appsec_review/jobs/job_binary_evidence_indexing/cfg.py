@@ -173,11 +173,12 @@ class FunctionIntervalIndex:
 def _explicit_blocks_and_edges(
     function_row: Mapping[str, Any],
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str, str]], list[Mapping[str, Any]]] | None:
-    cfg_obj = function_row.get("cfg") if isinstance(function_row.get("cfg"), Mapping) else {}
+    raw_cfg = function_row.get("cfg")
+    cfg_obj: Mapping[str, Any] = raw_cfg if isinstance(raw_cfg, Mapping) else {}
+    raw_bb = function_row.get("basic_blocks")
     raw_blocks = (
-        function_row.get("basic_blocks")
-        if isinstance(function_row.get("basic_blocks"), Sequence)
-        and not isinstance(function_row.get("basic_blocks"), (str, bytes))
+        raw_bb
+        if isinstance(raw_bb, Sequence) and not isinstance(raw_bb, (str, bytes))
         else cfg_obj.get("basic_blocks") or cfg_obj.get("blocks")
     )
     if not isinstance(raw_blocks, Sequence) or isinstance(raw_blocks, (str, bytes)):

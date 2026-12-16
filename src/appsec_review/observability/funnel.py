@@ -120,10 +120,14 @@ _GAPPED_STATUSES = frozenset({
 })
 
 
+def _as_map(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
 def _nonneg_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
-    return value
+    return int(value)
 
 
 def _nonneg_float(value: Any) -> float | None:
@@ -231,7 +235,7 @@ def _collect_run_events(run_root: Path) -> list[dict[str, Any]]:
                 continue
             seen_keys.add(dedup_key)
             events.append(record)
-    events.sort(key=lambda r: (r.get("sequence") if isinstance(r.get("sequence"), int) else 0))
+    events.sort(key=lambda r: _nonneg_int(r.get("sequence")) or 0)
     return events
 
 
@@ -595,15 +599,15 @@ def _compute_timing_section(
             elif kind in RUN_TERMINALS or kind.startswith(("JOB_", "TASK_", "MODEL_CALL_", "TOOL_INVOCATION_")):
                 all_ends.append(stamp_dt)
                 all_starts.append(stamp_dt)
-        jid = ev.get("job_id")
+        ev_jid = ev.get("job_id")
         att = ev.get("attempt_id")
-        if not isinstance(jid, str) or not jid or jid == "-":
+        if not isinstance(ev_jid, str) or not ev_jid or ev_jid == "-":
             continue
         att_key = str(att or "-")
         rec = event_attempts.setdefault(
-            (jid, att_key),
+            (ev_jid, att_key),
             {
-                "job_id": jid,
+                "job_id": ev_jid,
                 "seq": ev.get("sequence") or 0,
                 "started_at": None,
                 "started_dt": None,
@@ -614,7 +618,7 @@ def _compute_timing_section(
             },
         )
         rec["seq"] = max(int(rec["seq"]), int(ev.get("sequence") or 0))
-        details = ev.get("details") if isinstance(ev.get("details"), Mapping) else {}
+        details = _as_map(ev.get("details"))
         if kind == "JOB_STARTED":
             if rec["started_at"] is None and stamp_str is not None:
                 rec["started_at"] = stamp_str
@@ -1078,7 +1082,7 @@ def _build_scanner_matrix(
         jid = str(ev.get("job_id") or "")
         kind = str(ev.get("event_type") or "")
         if jid in SCANNER_JOBS and (kind in JOB_TERMINALS or kind in {"JOB_NOT_APPLICABLE", "JOB_SKIPPED"}):
-            details = ev.get("details") if isinstance(ev.get("details"), Mapping) else {}
+            details = _as_map(ev.get("details"))
             raw_st = str(details.get("completion_status") or JOB_TERMINALS.get(kind) or kind.removeprefix("JOB_"))
             ev_job_status[jid] = STATUS_ALIASES.get(raw_st, raw_st)
 
@@ -1394,8 +1398,8 @@ def compute_run_funnel(
 
         by_sev = sast_doc.get("by_severity")
         if isinstance(by_sev, Mapping):
-            med_entry = by_sev.get("medium") if isinstance(by_sev.get("medium"), Mapping) else {}
-            low_entry = by_sev.get("low") if isinstance(by_sev.get("low"), Mapping) else {}
+            med_entry = _as_map(by_sev.get("medium"))
+            low_entry = _as_map(by_sev.get("low"))
             skipped_medium = max(
                 0,
                 (_nonneg_int(med_entry.get("eligible")) or 0) - (_nonneg_int(med_entry.get("admitted")) or 0),
@@ -1480,7 +1484,7 @@ def compute_run_funnel(
         ec = excluded_doc["counts"]
         obs_c = _nonneg_int(ec.get("observations"))
         adm_c = _nonneg_int(ec.get("admitted"))
-        by_excl = ec.get("by_exclusion") if isinstance(ec.get("by_exclusion"), Mapping) else {}
+        by_excl = _as_map(ec.get("by_exclusion"))
         excl_sum = sum(_nonneg_int(v) or 0 for v in by_excl.values())
         if stages["raw_sast_observations"] is None and obs_c is not None:
             stages["raw_sast_observations"] = obs_c + non_lead_obs
@@ -1519,8 +1523,9 @@ def compute_run_funnel(
 
     # Stages 4..7 from review handoff, projection, and final report
     if isinstance(review_handoff, Mapping):
-        acc = review_handoff.get("accounting") if isinstance(review_handoff.get("accounting"), Mapping) else {}
-        lanes = acc.get("lanes") if isinstance(acc.get("lanes"), Sequence) else ()
+        acc = _as_map(review_handoff.get("accounting"))
+        raw_lanes = acc.get("lanes")
+        lanes: Sequence[Any] = raw_lanes if isinstance(raw_lanes, Sequence) else ()
         if stages["review_packages"] is None and lanes:
             stages["review_packages"] = sum(
                 _nonneg_int(ln.get("packages_expected")) or 0
@@ -1535,7 +1540,7 @@ def compute_run_funnel(
             )
             if truncated_pkgs is None:
                 truncated_pkgs = gapped_pkgs
-        cbs = acc.get("claims_by_state") if isinstance(acc.get("claims_by_state"), Mapping) else {}
+        cbs = _as_map(acc.get("claims_by_state"))
         c_tot = _nonneg_int(acc.get("claims_total"))
         if c_tot is not None:
             dup_c = _nonneg_int(cbs.get("duplicate")) or 0
@@ -1594,11 +1599,13 @@ def compute_run_funnel(
                             break
 
     if isinstance(poc_doc, Mapping):
-        counts_map = poc_doc.get("counts") if isinstance(poc_doc.get("counts"), Mapping) else {}
-        by_st = counts_map.get("by_status") if isinstance(counts_map.get("by_status"), Mapping) else {}
-        cands = poc_doc.get("candidates") if isinstance(poc_doc.get("candidates"), Sequence) else None
-        if _nonneg_int(by_st.get("compile_verified")) is not None:
-            stages["poc_compiled"] = int(by_st["compile_verified"])
+        counts_map = _as_map(poc_doc.get("counts"))
+        by_st = _as_map(counts_map.get("by_status"))
+        raw_cands = poc_doc.get("candidates")
+        cands: Sequence[Any] | None = raw_cands if isinstance(raw_cands, Sequence) else None
+        compile_verified_cnt = _nonneg_int(by_st.get("compile_verified"))
+        if compile_verified_cnt is not None:
+            stages["poc_compiled"] = compile_verified_cnt
         elif cands is not None:
             stages["poc_compiled"] = sum(
                 1 for c in cands if isinstance(c, Mapping) and c.get("status") == "compile_verified"
@@ -1657,17 +1664,20 @@ def compute_run_funnel(
                             break
 
     if isinstance(rem_plan_doc, Mapping):
-        items = rem_plan_doc.get("items") if isinstance(rem_plan_doc.get("items"), Sequence) else None
-        counts_map = rem_plan_doc.get("counts") if isinstance(rem_plan_doc.get("counts"), Mapping) else {}
-        by_st = counts_map.get("by_status") if isinstance(counts_map.get("by_status"), Mapping) else {}
-        if _nonneg_int(by_st.get("proposal_generated")) is not None:
-            stages["remediation_generated"] = int(by_st["proposal_generated"])
+        raw_plan_items = rem_plan_doc.get("items")
+        items: Sequence[Any] | None = raw_plan_items if isinstance(raw_plan_items, Sequence) else None
+        counts_map = _as_map(rem_plan_doc.get("counts"))
+        by_st = _as_map(counts_map.get("by_status"))
+        prop_cnt = _nonneg_int(by_st.get("proposal_generated"))
+        if prop_cnt is not None:
+            stages["remediation_generated"] = prop_cnt
         elif items is not None:
             stages["remediation_generated"] = sum(
                 1 for it in items if isinstance(it, Mapping) and it.get("status") == "proposal_generated"
             )
-        if _nonneg_int(by_st.get("capped")) is not None:
-            capped_remediation = int(by_st["capped"])
+        capped_cnt = _nonneg_int(by_st.get("capped"))
+        if capped_cnt is not None:
+            capped_remediation = capped_cnt
         elif items is not None:
             capped_remediation = sum(
                 1 for it in items if isinstance(it, Mapping) and it.get("status") == "capped"
@@ -1701,23 +1711,24 @@ def compute_run_funnel(
                                 break
 
     if isinstance(rem_val_doc, Mapping):
-        items = rem_val_doc.get("items") if isinstance(rem_val_doc.get("items"), Sequence) else None
-        counts_map = rem_val_doc.get("counts") if isinstance(rem_val_doc.get("counts"), Mapping) else {}
-        by_st = counts_map.get("by_status") if isinstance(counts_map.get("by_status"), Mapping) else {}
+        raw_val_items = rem_val_doc.get("items")
+        val_items: Sequence[Any] | None = raw_val_items if isinstance(raw_val_items, Sequence) else None
+        counts_map = _as_map(rem_val_doc.get("counts"))
+        by_st = _as_map(counts_map.get("by_status"))
         if by_st:
             stages["remediation_validated"] = sum(
                 _nonneg_int(by_st.get(st)) or 0 for st in _VALIDATED_REMEDIATION_STATUSES
             )
-        elif items is not None:
+        elif val_items is not None:
             stages["remediation_validated"] = sum(
                 1
-                for it in items
+                for it in val_items
                 if isinstance(it, Mapping) and str(it.get("status") or "") in _VALIDATED_REMEDIATION_STATUSES
             )
-        if items is not None:
+        if val_items is not None:
             repro_checked = 0
             repro_stopped = 0
-            for it in items:
+            for it in val_items:
                 if not isinstance(it, Mapping):
                     continue
                 if isinstance(it.get("patch_stops_repro"), bool) and it.get("sandbox_repro_status") not in {
@@ -1819,9 +1830,10 @@ def compute_report_funnel(
                 if val is not None:
                     base_sub[k] = val
 
-    summary = report.get("summary") if isinstance(report.get("summary"), Mapping) else {}
-    accounting = summary.get("accounting") if isinstance(summary.get("accounting"), Mapping) else {}
-    lanes = accounting.get("lanes") if isinstance(accounting.get("lanes"), Sequence) else ()
+    summary = _as_map(report.get("summary"))
+    accounting = _as_map(summary.get("accounting"))
+    raw_report_lanes = accounting.get("lanes")
+    lanes: Sequence[Any] = raw_report_lanes if isinstance(raw_report_lanes, Sequence) else ()
 
     if base_stages["review_packages"] is None and lanes:
         base_stages["review_packages"] = sum(
@@ -1830,15 +1842,16 @@ def compute_report_funnel(
             if isinstance(ln, Mapping)
         )
 
-    cbs = accounting.get("claims_by_state") if isinstance(accounting.get("claims_by_state"), Mapping) else {}
+    cbs = _as_map(accounting.get("claims_by_state"))
     c_tot = _nonneg_int(accounting.get("claims_total"))
     if c_tot is not None:
         dup_c = _nonneg_int(cbs.get("duplicate")) or 0
         base_stages["analyzed_claims"] = max(0, c_tot - dup_c)
 
-    pkg_counts = summary.get("package_counts") if isinstance(summary.get("package_counts"), Mapping) else {}
-    if _nonneg_int(pkg_counts.get("total")) is not None:
-        base_stages["verified_claims"] = int(pkg_counts["total"])
+    pkg_counts = _as_map(summary.get("package_counts"))
+    pkg_total = _nonneg_int(pkg_counts.get("total"))
+    if pkg_total is not None:
+        base_stages["verified_claims"] = pkg_total
     elif any(k in report for k in ("findings", "verification_backlog", "withheld")):
         base_stages["verified_claims"] = (
             len(report.get("findings") or ())
@@ -1850,12 +1863,14 @@ def compute_report_funnel(
             (_nonneg_int(cbs.get("confirmed")) or 0) + (_nonneg_int(cbs.get("supported")) or 0)
         )
 
-    if isinstance(report.get("findings"), Sequence) and not isinstance(report.get("findings"), (str, bytes)):
-        base_stages["confirmed_findings"] = len(report["findings"])
-    elif _nonneg_int(pkg_counts.get("publishable")) is not None:
-        base_stages["confirmed_findings"] = int(pkg_counts["publishable"])
+    raw_findings = report.get("findings")
+    pkg_pub = _nonneg_int(pkg_counts.get("publishable"))
+    if isinstance(raw_findings, Sequence) and not isinstance(raw_findings, (str, bytes)):
+        base_stages["confirmed_findings"] = len(raw_findings)
+    elif pkg_pub is not None:
+        base_stages["confirmed_findings"] = pkg_pub
 
-    capabilities = report.get("capabilities") if isinstance(report.get("capabilities"), Mapping) else {}
+    capabilities = _as_map(report.get("capabilities"))
 
     def _cap_ran(cap_name: str, section_obj: Mapping[str, Any]) -> bool:
         cap = capabilities.get(cap_name)
@@ -1868,21 +1883,21 @@ def compute_report_funnel(
             return True
         if section_obj.get("status") == "available":
             return True
-        items = section_obj.get("items")
-        return isinstance(items, Sequence) and not isinstance(items, (str, bytes)) and len(items) > 0
+        sec_items = section_obj.get("items")
+        return isinstance(sec_items, Sequence) and not isinstance(sec_items, (str, bytes)) and len(sec_items) > 0
 
-    poc_sec = report.get("poc_outcomes") if isinstance(report.get("poc_outcomes"), Mapping) else {}
-    if _cap_ran("poc_generation", poc_sec) and isinstance(poc_sec.get("items"), Sequence):
+    poc_sec = _as_map(report.get("poc_outcomes"))
+    poc_sec_items = poc_sec.get("items")
+    if _cap_ran("poc_generation", poc_sec) and isinstance(poc_sec_items, Sequence):
         base_stages["poc_compiled"] = sum(
-            1 for it in poc_sec["items"] if isinstance(it, Mapping) and it.get("status") == "compile_verified"
+            1 for it in poc_sec_items if isinstance(it, Mapping) and it.get("status") == "compile_verified"
         )
 
-    rem_plan_sec = (
-        report.get("remediation_planning") if isinstance(report.get("remediation_planning"), Mapping) else {}
-    )
+    rem_plan_sec = _as_map(report.get("remediation_planning"))
     capped_rem_from_report: int | None = None
-    if _cap_ran("remediation_planning", rem_plan_sec) and isinstance(rem_plan_sec.get("items"), Sequence):
-        plan_items = [it for it in rem_plan_sec["items"] if isinstance(it, Mapping)]
+    rem_plan_items = rem_plan_sec.get("items")
+    if _cap_ran("remediation_planning", rem_plan_sec) and isinstance(rem_plan_items, Sequence):
+        plan_items = [it for it in rem_plan_items if isinstance(it, Mapping)]
         base_stages["remediation_generated"] = sum(
             1 for it in plan_items if it.get("status") == "proposal_generated"
         )
@@ -1893,13 +1908,12 @@ def compute_report_funnel(
         if capped_rem_from_report is None or omitted_rp > capped_rem_from_report:
             capped_rem_from_report = omitted_rp
 
-    rem_val_sec = (
-        report.get("remediation_validation") if isinstance(report.get("remediation_validation"), Mapping) else {}
-    )
-    if _cap_ran("remediation_validation", rem_val_sec) and isinstance(rem_val_sec.get("items"), Sequence):
+    rem_val_sec = _as_map(report.get("remediation_validation"))
+    rem_val_items = rem_val_sec.get("items")
+    if _cap_ran("remediation_validation", rem_val_sec) and isinstance(rem_val_items, Sequence):
         base_stages["remediation_validated"] = sum(
             1
-            for it in rem_val_sec["items"]
+            for it in rem_val_items
             if isinstance(it, Mapping) and str(it.get("status") or "") in _VALIDATED_REMEDIATION_STATUSES
         )
 
@@ -2077,8 +2091,8 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
         "| --- | --- | --- | --- | --- |",
     ])
     stage_rows = funnel.get("stage_rows")
-    stages_map = funnel.get("stages") if isinstance(funnel.get("stages"), Mapping) else {}
-    sub_map = funnel.get("sub_metrics") if isinstance(funnel.get("sub_metrics"), Mapping) else {}
+    stages_map = _as_map(funnel.get("stages"))
+    sub_map = _as_map(funnel.get("sub_metrics"))
     if not isinstance(stage_rows, Sequence) or isinstance(stage_rows, (str, bytes)) or not stage_rows:
         stage_rows, _ = _build_conversions_and_rows(stages_map, sub_map)
 

@@ -83,6 +83,10 @@ _ACTIVE_CHAIN_STATUSES = frozenset({
 _DIM_BY_KEY = {dim.key: dim for dim in DIMENSIONS}
 
 
+def _as_map(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
 def _clean_str(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -272,8 +276,8 @@ def _index_sarif_results(sarif_log: Mapping[str, Any] | None) -> tuple[dict[str,
         if not isinstance(res, Mapping):
             continue
         count += 1
-        props = res.get("properties") if isinstance(res.get("properties"), Mapping) else {}
-        fps = res.get("partialFingerprints") if isinstance(res.get("partialFingerprints"), Mapping) else {}
+        props = _as_map(res.get("properties"))
+        fps = _as_map(res.get("partialFingerprints"))
         for key in (fps.get("primaryFindingId/v1"), props.get("finding_id"), props.get("claim_id")):
             if isinstance(key, str) and key and key not in indexed:
                 indexed[key] = res
@@ -287,7 +291,7 @@ def _load_dossiers(run_root: Path, report: Mapping[str, Any]) -> dict[str, Mappi
         for item in dossiers_sec.get("items") or ():
             if not isinstance(item, Mapping) or item.get("kind") != "confirmed_finding":
                 continue
-            files = item.get("files") if isinstance(item.get("files"), Mapping) else {}
+            files = _as_map(item.get("files"))
             doc = _read_run_json_ref(run_root, files.get("json"))
             if isinstance(doc, Mapping) and doc.get("schema") in DOSSIER_SCHEMAS:
                 finding = item.get("finding") if isinstance(item.get("finding"), Mapping) else doc.get("finding")
@@ -392,7 +396,7 @@ def _load_poc_info(run_root: Path, report: Mapping[str, Any]) -> dict[str, _PocI
             if not isinstance(cand, Mapping):
                 continue
             cid = _clean_str(cand.get("claim_id"))
-            fpkg = cand.get("finding_package") if isinstance(cand.get("finding_package"), Mapping) else {}
+            fpkg = _as_map(cand.get("finding_package"))
             fpkg_id = _clean_str(fpkg.get("finding_package_id"))
             _alias(cid, fpkg_id)
             target_key = cid or fpkg_id
@@ -401,7 +405,7 @@ def _load_poc_info(run_root: Path, report: Mapping[str, Any]) -> dict[str, _PocI
             st = _clean_str(cand.get("status"))
             if st:
                 _entry(target_key).status = st
-            files = cand.get("files") if isinstance(cand.get("files"), Mapping) else {}
+            files = _as_map(cand.get("files"))
             compile_doc = _read_run_json_ref(run_root, files.get("compile"))
             if isinstance(compile_doc, Mapping):
                 if isinstance(compile_doc.get("slim_reproducer"), Mapping):
@@ -729,8 +733,8 @@ def _resolve_primary_location(
         if isinstance(locs, Sequence) and locs and isinstance(locs[0], Mapping):
             phys = locs[0].get("physicalLocation")
             if isinstance(phys, Mapping):
-                uri = _try_normalize_repo_path((phys.get("artifactLocation") or {}).get("uri"))
-                reg = phys.get("region") if isinstance(phys.get("region"), Mapping) else {}
+                uri = _try_normalize_repo_path(_as_map(phys.get("artifactLocation")).get("uri"))
+                reg = _as_map(phys.get("region"))
                 s_ln = _pos_int(reg.get("startLine"))
                 if uri and s_ln is not None:
                     e_ln = max(s_ln, _pos_int(reg.get("endLine")) or s_ln)
@@ -880,7 +884,7 @@ def _build_suggestion_block(
             if ex_start is None or not isinstance(excerpt, str) or not excerpt:
                 continue
             ex_lines = excerpt.splitlines()
-            for offset in range(0, len(ex_lines) - len(old_lines) + 1):
+            for offset in range(len(ex_lines) - len(old_lines) + 1):
                 if ex_lines[offset : offset + len(old_lines)] == old_lines:
                     cand_s = ex_start + offset
                     cand_e = cand_s + len(old_lines) - 1
@@ -986,8 +990,10 @@ def _build_unified_diff(
 
     if isinstance(dossier, Mapping):
         guide = dossier.get("remediation_guide")
-        if isinstance(guide, Mapping) and isinstance(guide.get("proposed_diff"), str) and guide["proposed_diff"].strip():
-            return guide["proposed_diff"].strip()
+        if isinstance(guide, Mapping):
+            proposed_diff = guide.get("proposed_diff")
+            if isinstance(proposed_diff, str) and proposed_diff.strip():
+                return proposed_diff.strip()
     return None
 
 
@@ -1060,9 +1066,9 @@ def _render_review_body(
     inline_records: Sequence[Mapping[str, Any]],
     off_diff_records: Sequence[Mapping[str, Any]],
 ) -> str:
-    posture = report.get("executive_posture") if isinstance(report.get("executive_posture"), Mapping) else {}
+    posture = _as_map(report.get("executive_posture"))
     readiness = _clean_str(posture.get("release_readiness")) or _clean_str(
-        (report.get("status") or {}).get("publication") if isinstance(report.get("status"), Mapping) else ""
+        _as_map(report.get("status")).get("publication")
     ) or "REVIEWED"
     lines = [
         f"## AppSec Review Summary (`{run_id}`)",
@@ -1134,7 +1140,7 @@ def _render_issue_body(record: Mapping[str, Any], *, run_id: str) -> str:
     cwe_str = ", ".join(record["cwe_ids"]) if record["cwe_ids"] else "Unmapped"
     owasp_str = ", ".join(record["owasp_ids"]) if record["owasp_ids"] else "Unmapped"
     lines = [
-        f"## Summary",
+        "## Summary",
         "",
         f"- **Run ID**: `{run_id}`",
         f"- **Severity**: `{record['severity'].upper()}`",
@@ -1336,17 +1342,9 @@ def export_github_bundle(
         poc_info = poc_by_key.get(claim_id) or poc_by_key.get(fpkg_id)
         rem_info = remediation_by_key.get(fpkg_id) or remediation_by_key.get(claim_id)
 
-        ship_block = pkg.get("ship_block") if isinstance(pkg.get("ship_block"), Mapping) else {}
-        sarif_props = (
-            sarif_res.get("properties")
-            if isinstance(sarif_res, Mapping) and isinstance(sarif_res.get("properties"), Mapping)
-            else {}
-        )
-        badge = (
-            dossier.get("classification_badge")
-            if isinstance(dossier, Mapping) and isinstance(dossier.get("classification_badge"), Mapping)
-            else {}
-        )
+        ship_block = _as_map(pkg.get("ship_block"))
+        sarif_props = _as_map(sarif_res.get("properties")) if isinstance(sarif_res, Mapping) else {}
+        badge = _as_map(dossier.get("classification_badge")) if isinstance(dossier, Mapping) else {}
         severity = _normalize_severity(
             ship_block.get("technical_severity")
             or pkg.get("severity")

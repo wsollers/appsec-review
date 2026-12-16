@@ -7,6 +7,7 @@ import uuid
 
 import yaml
 from yaml.events import AliasEvent, MappingStartEvent, SequenceStartEvent, MappingEndEvent, SequenceEndEvent
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from appsec_review.debug_symbols._reader_binary import Pe, ReaderFailure
 from appsec_review.debug_symbols._reader_codeview import decode_inline_ranges, native_inline_sites
@@ -20,30 +21,49 @@ _TAGS = {
 }
 
 
+def _construct_pdb_node(node: Node, safe_loader: yaml.SafeLoader) -> object:
+    if node.tag.startswith("!"):
+        if node.tag not in _TAGS:
+            raise ReaderFailure("unsupported_pdb_yaml_tag")
+        if not isinstance(node, MappingNode):
+            raise ReaderFailure("malformed_tool_output")
+        custom_tag: str | None = node.tag
+    else:
+        custom_tag = None
+
+    if isinstance(node, MappingNode):
+        if custom_tag is None and node.tag != "tag:yaml.org,2002:map":
+            raise ReaderFailure("malformed_tool_output")
+        seen: set[str] = set()
+        mapping: dict[object, object] = {}
+        for key_node, value_node in node.value:
+            if not isinstance(key_node, ScalarNode) or key_node.value in seen:
+                raise ReaderFailure("malformed_tool_output")
+            seen.add(key_node.value)
+            key = _construct_pdb_node(key_node, safe_loader)
+            mapping[key] = _construct_pdb_node(value_node, safe_loader)
+        if custom_tag is not None:
+            mapping["_kind"] = custom_tag
+        return mapping
+
+    if isinstance(node, SequenceNode):
+        if node.tag != "tag:yaml.org,2002:seq":
+            raise ReaderFailure("malformed_tool_output")
+        return [_construct_pdb_node(child, safe_loader) for child in node.value]
+
+    if isinstance(node, ScalarNode):
+        return safe_loader.construct_object(node, deep=False)
+
+    raise ReaderFailure("malformed_tool_output")
+
+
 def _document(text, limits):
     if not text.lstrip().startswith("---") or not text.rstrip().endswith("..."):
         raise ReaderFailure("malformed_tool_output")
-    class Loader(yaml.SafeLoader):
-        def construct_mapping(self, node, deep=False):
-            seen = set()
-            for key, _ in node.value:
-                if not isinstance(key, yaml.ScalarNode) or key.value in seen:
-                    raise ReaderFailure("malformed_tool_output")
-                seen.add(key.value)
-            return super().construct_mapping(node, deep=deep)
-
-    def subsection(loader, tag, node):
-        if tag not in _TAGS:
-            raise ReaderFailure("unsupported_pdb_yaml_tag")
-        result = loader.construct_mapping(node, deep=True)
-        result["_kind"] = tag
-        return result
-
-    Loader.add_multi_constructor("!", lambda loader, suffix, node: subsection(loader, "!" + suffix, node))
     depth = count = 0
     try:
         # Reject aliases and excessive nesting before allocating the object graph.
-        for event in yaml.parse(text, Loader=Loader):
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
             count += 1
             if count > limits["max_records"] * 64:
                 raise ReaderFailure("record_limit")
@@ -55,7 +75,10 @@ def _document(text, limits):
                     raise ReaderFailure("depth_limit")
             if isinstance(event, (MappingEndEvent, SequenceEndEvent)):
                 depth -= 1
-        result = yaml.load(text, Loader=Loader)
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+        if root is None:
+            raise ReaderFailure("malformed_tool_output")
+        result = _construct_pdb_node(root, yaml.SafeLoader(""))
     except yaml.YAMLError as error:
         raise ReaderFailure("malformed_tool_output") from error
     if not isinstance(result, dict):

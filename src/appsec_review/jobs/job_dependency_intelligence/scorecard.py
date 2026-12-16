@@ -205,7 +205,7 @@ class ScorecardClient:
                         safety.retain_failure("scorecard.http", error, response=response.body.decode(
                             "utf-8", "replace")[:self.max_response_bytes])
                         safety.fail(f"Scorecard HTTP {response.status}", action="scorecard.http")
-            except (OSError, URLError, socket.timeout, TimeoutError, ValueError) as exc:
+            except (OSError, URLError, TimeoutError, ValueError) as exc:
                 last_error = exc
                 if attempt < self.retries:
                     self.sleeper(min(1.0, 0.1 * (2 ** attempt)))

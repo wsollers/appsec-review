@@ -93,7 +93,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-071 | [Measure model-specific failure rates](#t-071-measure-model-specific-failure-rates) | review | in-progress |
 | T-072 | [Ingest crash reports as finding evidence](#t-072-ingest-crash-reports-as-finding-evidence) | evidence | done (2026-11-11, docs/architecture/finding-metrics.md section 12) |
 | T-073 | [Derive reviewed units and entry points from a run](#t-073-derive-reviewed-units-and-entry-points-from-a-run) | review | in-progress |
-| T-074 | [Wire the fix re-check to the verifier role](#t-074-wire-the-fix-re-check-to-the-verifier-role) | review | open |
+| T-074 | [Wire the fix re-check to the verifier role](#t-074-wire-the-fix-re-check-to-the-verifier-role) | review | in-progress |
 | T-075 | [Run crash evidence as a job and a lane A lead family](#t-075-run-crash-evidence-as-a-job-and-a-lane-a-lead-family) | evidence | open |
 | T-076 | [Record attacker position owner function and remediation on findings](#t-076-record-attacker-position-owner-function-and-remediation-on-findings) | review | open |
 | T-077 | [Derive lead records with stage attribution from a run](#t-077-derive-lead-records-with-stage-attribution-from-a-run) | review | in-progress |
@@ -252,7 +252,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5052 | [Carry claim re-homing on the finding package and list unit symbols as package entities](#t-5052-carry-claim-re-homing-on-the-finding-package-and-list-unit-symbols-as-package-entities) | review | open |
 | T-5053 | [Investigate the budget clock regression flake in the team-handler dispatch tests](#t-5053-investigate-the-budget-clock-regression-flake-in-the-team-handler-dispatch-tests) | testing | open |
 | T-5054 | [Smoke scorecard follow-ups: chains, unmatched reports, key spans, table widths](#t-5054-smoke-scorecard-follow-ups-chains-unmatched-reports-key-spans-table-widths) | testing | open |
-| T-5055 | [Decide a distinct model for independent verification so ship-block and chain verification can complete](#t-5055-decide-a-distinct-model-for-independent-verification-so-ship-block-and-chain-verification-can-complete) | review | done (2026-11-16, 0f849cdb) |
+| T-5055 | [Decide a distinct model for independent verification so ship-block and chain verification can complete](#t-5055-decide-a-distinct-model-for-independent-verification-so-ship-block-and-chain-verification-can-complete) | review | done (2026-12-16, feat/audit-remediation — distinct blue_team_refuter and independent_verifier models in profiles/prod.toml and fast-triage profiles; builds on 0f849cdb) |
 | T-5056 | [Attribute the remaining pre-existing unit failures outside T-5043](#t-5056-attribute-the-remaining-pre-existing-unit-failures-outside-t-5043) | testing | open |
 | T-5057 | [Make hunters give a usable proof-of-trigger basis on claims they affirm](#t-5057-make-hunters-give-a-usable-proof-of-trigger-basis-on-claims-they-affirm) | review | open |
 | T-5058 | [Record campaign cell runtime and coverage in a hunting ledger](#t-5058-record-campaign-cell-runtime-and-coverage-in-a-hunting-ledger) | review | open |
@@ -467,7 +467,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5233 | [Resolve cpp symbol index conditional audit boundaries](#t-5233-resolve-cpp-symbol-index-conditional-audit-boundaries) | pipeline | open |
 | T-5234 | [Resolve debug symbol indexing conditional audit boundaries](#t-5234-resolve-debug-symbol-indexing-conditional-audit-boundaries) | pipeline | done (2026-11-20, e9db4656b905f985262ded943a4b2a84d409ae6e) |
 | T-5235 | [Resolve dossier publication conditional audit boundaries](#t-5235-resolve-dossier-publication-conditional-audit-boundaries) | pipeline | open |
-| T-5236 | [Resolve evidence collection conditional audit boundaries](#t-5236-resolve-evidence-collection-conditional-audit-boundaries) | pipeline | open |
+| T-5236 | [Resolve evidence collection conditional audit boundaries](#t-5236-resolve-evidence-collection-conditional-audit-boundaries) | pipeline | done (2026-12-16, feat/audit-remediation — 20-adapter native format and error-document validation in 8d24210dd) |
 | T-5237 | [Resolve final publication gate conditional audit boundaries](#t-5237-resolve-final-publication-gate-conditional-audit-boundaries) | pipeline | open |
 | T-5238 | [Resolve final report publication conditional audit boundaries](#t-5238-resolve-final-report-publication-conditional-audit-boundaries) | pipeline | done (2026-11-20, 54c0645a64e448166fad2f50d56ae7079dd8e741) |
 | T-5239 | [Resolve inference security review conditional audit boundaries](#t-5239-resolve-inference-security-review-conditional-audit-boundaries) | pipeline | done (2026-11-20, d375a0a99681ce9796a3e8f52f26c40e907d498e) |
@@ -1248,8 +1248,16 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** on the fix-pair corpus of T-067 the post-fix revision yields `fixed` and the
   pre-fix revision `still_present` for the keyed defects, with the miss and false-fix counts
   reported.
-- **Refs:** T-060, T-067, `src/appsec_review/jobs/job_remediation_validation/`.
-  Remaining work: T-074.
+- **Refs:** T-060, T-067, `src/appsec_review/jobs/job_remediation_validation/`,
+  `src/appsec_review/jobs/job_poc_generation/sandbox.py`,
+  `tests/unit/job_poc_generation/test_slim_repro_and_sandbox.py`,
+  `tests/unit/job_remediation_validation/test_sandbox_repro_validation.py`.
+  Progress (2026-12-16, `feat/audit-remediation`, `f83b67ac2`): in-run opt-in isolated container
+  sandbox PoC execution (`execute_in_sandbox`, `sandbox-execution.json`), post-patch PoC
+  re-verification proving `patch_stops_repro` (`sandbox-repro-validation.json`), and slim
+  standalone developer reproducers (`slim_reproducer.json`) are implemented and unit-tested.
+  Remaining work: T-074 cross-run `observability/findings/recheck.py` verifier transport and live
+  T-067 CVE fix-pair corpus evaluation.
 
 ### T-062 — Measure triage effectiveness against answer-key labels
 
@@ -1498,7 +1506,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-074 — Wire the fix re-check to the verifier role
 
-- **State:** open
+- **State:** in-progress
 - **Area:** review
 - **Blocks:** T-061
 - **Why:** `recheck.run_rechecks` takes an injected transport and never calls a model, so no real
@@ -1510,7 +1518,13 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** unit tests drive the transport with a recorded response, and a user-requested live
   run on the fix-pair corpus reports `fix_recall` and `false_fix_rate`.
 - **Refs:** T-061, T-067, `src/appsec_review/observability/findings/recheck.py`,
-  `src/appsec_review/review/evaluation.py`.
+  `src/appsec_review/review/evaluation.py`, `src/appsec_review/jobs/job_poc_generation/sandbox.py`,
+  `src/appsec_review/jobs/job_remediation_validation/job.py`,
+  `tests/unit/job_remediation_validation/test_sandbox_repro_validation.py`.
+  Progress (2026-12-16, `feat/audit-remediation`, `f83b67ac2`): in-run empirical fix
+  re-verification via opt-in isolated sandbox PoC replay (`patch_stops_repro` in
+  `sandbox-repro-validation.json`) is wired into `job_remediation_validation`; cross-run
+  `recheck.py` verifier-role model transport and live T-067 fix-pair corpus scoring remain.
 
 ### T-075 — Run crash evidence as a job and a lane A lead family
 
@@ -2946,6 +2960,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   not retain or broaden the resolved exception.
 - **Refs:** T-130, `pyproject.toml`, `src/appsec_review/reporting/html.py`,
   `quality/baseline.json`, `docs/development/quality-gates.md`, `README.md`.
+  Progress (2026-12-16, `feat/audit-remediation`): the 3.12-only nested-quote f-string in
+  `reporting/html.py` was removed (`452de29d2`) and its stale `ruff:invalid-syntax` baseline entry
+  pruned; execution on an actual Python 3.11 interpreter remains open.
 ### T-161 — Revalidate unchanged descendants at dispatch instead of invalidating them at plan time
 
 - **State:** done (2026-11-13, repair-reuse: REVALIDATE in `runtime/resume.py`, `equivalent_upstreams` in `runtime/equivalence.py`)
@@ -3087,7 +3104,11 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Why:** Executing LLM-generated exploit proof-of-concepts or target binaries under ASan/UBSan/TSan carries container escape, side-channel, resource exhaustion and network egress risk unless isolated inside a dedicated hardware-virtualized or microVM/gVisor sandbox with operator-approved threat boundaries.
 - **Scope:** hold all dynamic PoC execution and automated exploit replay **disabled by policy** (`generated_code_execution = "not_performed_by_policy"` in `job_poc_generation`; `job_sanitizer_build` restricted to instrumented build/readiness unless explicitly authorized after sandboxing review). Capture the sandboxing design options, isolation requirements (microVM/gVisor, seccomp-bpf, read-only rootfs, zero network, ephemeral scratch, cgroup v2 CPU/RAM/PID ceilings, deterministic crash/oracle capture) and decision checklist in `docs/tasks/2026-11-17-t175-poc-sandboxing-gate-and-non-execution.md` for user review before any dynamic PoC runner is built.
 - **Done when:** unit tests assert that `job_poc_generation` never invokes subprocess execution of generated exploit artifacts under any profile or setting, and the user approves a dedicated sandboxing architecture specification in a follow-up session.
-- **Refs:** T-026, T-174, `src/appsec_review/jobs/job_poc_generation/`, `src/appsec_review/jobs/job_sanitizer_build/`, `docs/tasks/2026-11-17-t175-poc-sandboxing-gate-and-non-execution.md`.
+- **Refs:** T-026, T-174, `src/appsec_review/jobs/job_poc_generation/`, `src/appsec_review/jobs/job_poc_generation/sandbox.py`, `src/appsec_review/jobs/job_sanitizer_build/`, `tests/unit/job_poc_generation/test_slim_repro_and_sandbox.py`, `docs/tasks/2026-11-17-t175-poc-sandboxing-gate-and-non-execution.md`.
+  Progress (2026-12-16, `feat/audit-remediation`, `f83b67ac2`): default
+  `generated_code_execution = "not_performed_by_policy"` remains enforced while opt-in
+  `execute_in_sandbox = True` executes only under `SandboxIsolationConstraints` (`--network none`,
+  `--cap-drop ALL`, `no-new-privileges`, read-only rootfs and `/workspace`, `noexec` `/tmp` tmpfs).
 
 ### T-176 — Expand radar dimensions to 12 axes and redesign executive reports and dossiers
 
@@ -3652,12 +3673,12 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5055 — Decide a distinct model for independent verification so ship-block and chain verification can complete
 
-- **State:** done (2026-11-16, 0f849cdb: verifier and planner profiles on claude-sonnet-5-5 in appsec-review.toml; profiles/prod.toml puts every profile on claude-fable-5-2)
+- **State:** done (2026-12-16, feat/audit-remediation — distinct blue_team_refuter and independent_verifier models in profiles/prod.toml and fast-triage profiles; builds on 0f849cdb)
 - **Area:** review
 - **Why:** every role resolves to `claude-cli/claude-haiku-5-5`, so `verification.require_distinct_model_for_ship_blocking` publishes every ship-blocking finding as `ship_blocking_pending_distinct_verification`, and the attack-chain weakest-link verifier is never launched (`independence_not_established`), which leaves every chain `insufficient_evidence` (run 2026-11-16-0005: 3 chains composed, 3 refuters succeeded, 0 verifiers launched).
 - **Scope:** owner decision: a second model profile for `independent_verifier` (and the chain weakest-link verifier), or relax the distinct-model requirement for this target class; then one run to confirm the labels change.
 - **Done when:** a cpp smoke run publishes a confirmed finding as `ship_blocking` and a chain as `qualified_supported` or better.
-- **Refs:** `appsec-review.toml` (`models`, `roles.independent_verifier`, `verification`), `src/appsec_review/review/attack_chains.py` (`independent`), `src/appsec_review/jobs/job_inference_security_review/chains.py`.
+- **Refs:** `appsec-review.toml` (`models`, `roles.independent_verifier`, `verification`), `profiles/prod.toml`, `profiles/fast-triage.toml`, `profiles/copilot-fast-triage.toml`, `src/appsec_review/review/attack_chains.py` (`independent`), `src/appsec_review/jobs/job_inference_security_review/chains.py`, `tests/unit/config/test_fast_triage_profiles.py` (`7d12e097a`).
 
 ### T-5056 — Attribute the remaining pre-existing unit failures outside T-5043
 
@@ -3939,7 +3960,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Why:** Archived audit/feedback cases: DI-05. Accepted dependency output crashes the OpenVEX companion on the wrong task key.
 - **Scope:** `src/appsec_review/jobs/job_openvex_export/dependencies.py`, `tests/unit/job_openvex_export/test_dependency_publication.py`
 - **Done when:** Feed the real dependency publish result through the real OpenVEX loader; reject absent/wrong tasks and preserve pinned admission.
-- **Refs:** `audit-results/job-audit-job_dependency_intelligence.md`; follow-up to closed T-170, T-171 (not reopened).
+- **Refs:** `audit-results/job-audit-job_dependency_intelligence.md`; follow-up to closed T-170, T-171 (not reopened); T-5275 instance-artifact handoff follow-up in `3a54cff0b` (`feat/audit-remediation`, 2026-12-16).
 
 ### T-5083 — Separate validation execution receipts from source custody and expected compile failures
 
@@ -3968,7 +3989,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   10 passed after; affected settings/scoring selection: 37 passed/6.12 s, two workers,
   seed 5084, no skips or slow cases.
 - **Done when:** Frozen-configuration maximum-contribution normalization preserves the existing 0–1 scale, raw components and ordering without clipping or magnitude-based percentage inference. Each cited case has a focused unit regression that fails before repair and passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_review_prioritization.md`; follow-up to closed T-171 (not reopened).
+- **Refs:** `audit-results/job-audit-job_review_prioritization.md`; follow-up to closed T-171 (not reopened); explicit `0..1` vs `0..100` scale metadata hardening in `1dd67fb4c` (`feat/audit-remediation`, 2026-12-16, `tests/unit/review/test_rp01_units_scale.py`).
 
 ### T-5085 — Rank remediation from the actual accepted finding projection
 
@@ -4024,7 +4045,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   Combined report/dossier verification passed 154 cases in 12.33 s on `1bfda0e8`, no skips or
   cases over ten seconds. Other report findings and live quality validation remain outstanding.
 - **Done when:** Withheld or uninspected work cannot become verified-no-findings; gate-shaped chain memberships produce correct dimension counts. Paired versioned-schema/reader/rendering regressions distinguish unknown (`null` plus gap reason, N/A) from measured zero (`0`). Each cited case passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_final_report_publication.md`; follow-up to closed T-176 (not reopened).
+- **Refs:** `audit-results/job-audit-job_final_report_publication.md`; follow-up to closed T-176 (not reopened); axis-level withheld/gap/rounding truthfulness hardening in `df12855a8` (`feat/audit-remediation`, 2026-12-16, `tests/unit/reporting/test_dp01_fr_f01_audit.py`).
 
 ### T-5089 — Preserve certified chain severity and dossier availability in executive output
 
@@ -4048,7 +4069,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** shared header comment/continuation lexing in discovery and metadata investigation,
   preserving original source bytes/spans through real normalization and SPDX publication.
 - **Done when:** Commented defines are not release evidence; active corroborated definitions retain SPDX versions. Each cited case has a focused unit regression that fails before repair and passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_dependency_intelligence.md`.
+- **Refs:** `audit-results/job-audit-job_dependency_intelligence.md`; C/C++ implementation exclusion and C++14/CRLF header comment masking follow-up in `3a54cff0b` (`feat/audit-remediation`, 2026-12-16, `tests/unit/job_dependency_intelligence/test_native_discovery.py`).
   Main unit selections: discovery 99 passed/3.34 s; SPDX 136 passed/3.96 s;
   metadata investigation 118 passed/3.75 s; two workers, seed 5090, no skips or slow cases.
 
@@ -4059,7 +4080,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Why:** Archived audit/feedback cases: DI-02, DI-03, DI-07. Imports and unrelated local calls are promoted to vulnerable-symbol reachability; Scanner advisories attach to fixed versions and foreign ecosystems sharing a name.
 - **Scope:** `src/appsec_review/jobs/job_dependency_intelligence/reachability.py`
 - **Done when:** Imports and same-named unrelated calls cannot prove reachability; version/ecosystem matching and all configured call-site limits preserve uncertainty. Each cited case has a focused unit regression that fails before repair and passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_dependency_intelligence.md`; follow-up to closed T-170 (not reopened).
+- **Refs:** `audit-results/job-audit-job_dependency_intelligence.md`; follow-up to closed T-170 (not reopened); multi-submodule binding and ecosystem/SemVer/PEP 440 bound hardening in `3a54cff0b` (`feat/audit-remediation`, 2026-12-16, `tests/unit/job_dependency_intelligence/test_sca_reachability.py`).
   Main reachability selection: 43 passed/3.04 s, two workers, seed 5091, no skips or slow cases.
   Positive evidence is bounded Python static symbol use, not whole-program execution;
   unsupported native/non-Python bindings retain explicit gaps.
@@ -4150,7 +4171,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Why:** Archived audit/feedback cases: CSI-F01, CGI-F01, CGI-F03, CGI-F04, CGI-F05, CGI-F06, CGI-F07, CGI-F10, CGI-F11. Alternate CPG turns a variable reference into a function call; Alternate nodes fabricate source digests when catalog shards are absent.
 - **Scope:** `src/appsec_review/graph/normalize.py`, `src/appsec_review/jobs/job_code_graph_index/alternate_cpg.py`
 - **Done when:** Producer-shaped fixtures prove symbol kind, linkage, source custody, call positions, guard association, flow direction, AST payload and exact integer fidelity for each cited seam. Each cited case has a focused unit regression that fails before repair and passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_code_graph_index.md`, `audit-results/job-audit-job_cpp_symbol_index.md`; follow-up to closed T-168, T-169 (not reopened).
+- **Refs:** `audit-results/job-audit-job_code_graph_index.md`, `audit-results/job-audit-job_cpp_symbol_index.md`; follow-up to closed T-168, T-169 (not reopened); CGI-F01..F05 and CSI-F01 follow-up hardening in `4f95658e8` (`feat/audit-remediation`, 2026-12-16, `tests/unit/job_code_graph_index/test_cgi_audit_remediations.py`).
   Primary integration `f08ff54b6d887e81e58347b13822f492ace1d0a1`; the State commit also
   preserves context-specific finally sink edges and common source-occurrence guards.
   Combined main graph selection: 144 passed/9.84 s; coupled CFG selection: 109 passed/9.13 s,
@@ -4164,7 +4185,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Why:** Archived audit/feedback cases: CGI-F02, CGI-F08, CGI-F09, CGI-F13. Same-count alternate rebuild overwrites a previously referenced shard; `enabled` and `max_slice_depth` settings have no effect.
 - **Scope:** `src/appsec_review/jobs/job_code_graph_index/alternate_cpg.py`
 - **Done when:** Content identities prevent same-count overwrites; enabled/depth/work caps affect behavior and full scorecard totals remain distinct from displayed samples. Each cited case has a focused unit regression that fails before repair and passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_code_graph_index.md`; follow-up to closed T-169 (not reopened).
+- **Refs:** `audit-results/job-audit-job_code_graph_index.md`; follow-up to closed T-169 (not reopened); content-addressed `<cpg_dir>/<fingerprint>/` publication hardening in `4f95658e8` (`feat/audit-remediation`, 2026-12-16, `tests/unit/job_code_graph_index/test_cgi_audit_remediations.py`).
   Shares the 144-case graph and 109-case CFG verification with T-5098. Content-addressed
   artifacts preserve prior bytes; enabled/depth/work limits and cuts remain explicit.
   Public slice cursors now retain stable breadth/location prefixes across both seed-only
@@ -4789,7 +4810,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   `src/appsec_review/review/independence.py`; real cell receipt/replay and unchanged R5 consumer
   regressions. Missing, invalid and nonblind request checks cannot certify independence.
 - **Done when:** Each cited case has a focused unit regression that fails before repair and passes alone and shuffled/parallel.
-- **Refs:** `audit-results/job-audit-job_inference_security_review.md`.
+- **Refs:** `audit-results/job-audit-job_inference_security_review.md`; fail-closed R3/R5 and batch/streaming blindness hardening in `7d12e097a` (`feat/audit-remediation`, 2026-12-16, `tests/unit/review/test_isr_f02_blindness.py`).
   Main independence/adjudication/audit selection: 55 passed/10.45 s, two workers, seed 5144,
   no skips or cases over ten seconds, including the nullable-request audit guard. Owner's
   earlier unchanged property-test timing outlier (11.52 s) remains recorded; standalone and
@@ -6037,12 +6058,16 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5236 — Resolve evidence collection conditional audit boundaries
 
-- **State:** open
+- **State:** done (2026-12-16, feat/audit-remediation — 20-adapter native format and error-document validation in 8d24210dd)
 - **Area:** pipeline
 - **Why:** Archived audit/feedback cases: L165. Verify scanner subset native-format and error-document compatibility.
-- **Scope:** `src/appsec_review/jobs/job_evidence_collection/job.py`
+- **Scope:** `src/appsec_review/jobs/job_evidence_collection/job.py`, `src/appsec_review/jobs/job_evidence_collection/adapters.py`, `src/appsec_review/jobs/job_evidence_collection/evidence.py`
 - **Done when:** Focused offline fixtures establish each trigger; correct proved defects or document the bounded contract and remaining gaps.
-- **Refs:** `audit-results/job-audit-job_evidence_collection.md`.
+  Verified in `8d24210dd` (`tests/unit/job_evidence_collection/test_ec01_ec02_audit.py`): all 20
+  registered scanner adapters validate element shapes, reject NaN/Infinity, empty SARIF runs,
+  malformed/truncated payloads and scanner error documents as explicit gaps rather than clean
+  zero-finding outputs, while preserving valid empty scanner outputs.
+- **Refs:** `audit-results/job-audit-job_evidence_collection.md`, `tests/unit/job_evidence_collection/test_ec01_ec02_audit.py`.
 
 ### T-5237 — Resolve final publication gate conditional audit boundaries
 

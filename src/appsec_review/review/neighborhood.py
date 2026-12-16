@@ -124,7 +124,7 @@ _BUILTIN_TYPES = frozenset({
     "void", "int", "char", "short", "long", "float", "double", "bool", "signed", "unsigned", "size_t", "ssize_t",
     "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t", "auto", "const",
     "std::string", "string", "wchar_t", "uintptr_t", "intptr_t", "ptrdiff_t", "off_t", "FILE", "va_list", "self",
-    "str", "bytes", "int", "dict", "list", "object", "String", "Object", "Integer"})
+    "str", "bytes", "dict", "list", "object", "String", "Object", "Integer"})
 
 
 def type_names(lines: Sequence[str], first: int, last: int, *, limit: int = 8) -> list[str]:
