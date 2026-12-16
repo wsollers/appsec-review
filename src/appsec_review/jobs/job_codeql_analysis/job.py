@@ -1812,13 +1812,17 @@ def build_job() -> Job:
                          "roots": {}, "extractors": {}, "query_packs": {}, "prerequisites": {},
                          "gap": runtime_gaps[0]}
             atomic_json(inventory_path, inventory)
+        build_capture_cfg = getattr(unit.job.config, "build_capture", None)
         planned = build_codeql_plan(source_fingerprint=unit.job.source_fingerprint,
             files=catalog.files, receipts=accepted.get("receipts", ()),
             supported_extractors=inventory["languages"], source_image_id=settings.source_image_id,
             projects=catalog.projects,
             language_modes={language: value.mode.value for language, value in settings.languages.items()},
             configuration_sha256=resolved_configuration_identity(unit.job.run_root),
-            enable_swift=unit.job.tools.enable_swift)
+            enable_swift=unit.job.tools.enable_swift,
+            build_capture_disabled=bool(
+                build_capture_cfg is not None and str(build_capture_cfg.mode.value) == "disabled"
+            ))
         if runtime_gaps:
             planned = CodeQLPlan(planned.schema, planned.source_fingerprint,
                 planned.extractor_inventory, planned.scopes,

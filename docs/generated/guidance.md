@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "6390dbfccb2d2909654cad4c5f3e8ff9eb7b3465"
+last reconciled: "d6cd08e6f008f5ca74ed9fed4491fefede9e12e4"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry

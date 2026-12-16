@@ -1,0 +1,263 @@
+# Controlled source-only (--no-build) A/B counterpart to copilot-prod-neon.
+# Select with --profile copilot-prod-neon-no-build or APPSEC_REVIEW_PROFILE=copilot-prod-neon-no-build
+# (or pass --no-build with --profile copilot-prod-neon).
+#
+# Identical tri-family model routing, token limits, team counts, and aggregate budgets to
+# copilot-prod-neon, with [build_capture] mode = "disabled" so target builds, compiler-artifact
+# collection, sanitizer rebuilds, and build-mode CodeQL are policy-skipped while source-only
+# scanners, source-mode CodeQL, OWASP, SAST-blind Club, and multi-agent review run unchanged.
+# Use side-by-side against copilot-prod-neon on the same target SHA to measure the value added by building.
+
+[build_capture]
+mode = "disabled"
+
+[jobs.job_target_analysis_plan.settings.model]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 300
+retries = 1
+
+[jobs.job_post_build_security_assessment.settings.model]
+enabled = true
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 300
+retries = 1
+
+[jobs.job_dependency_intelligence.settings.model]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 300
+retries = 1
+
+[jobs.job_owasp_control_assessment.settings]
+max_turns = 4
+max_queries = 24
+max_source_lines = 800
+max_evidence_per_component = 400
+max_subjects_per_control = 32
+review_flow = "direct"
+
+[jobs.job_owasp_control_assessment.settings.model]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "medium"
+max_input_tokens = 200000
+max_output_tokens = 32768
+timeout_seconds = 360
+retries = 2
+
+[jobs.job_owasp_control_assessment.settings.models.reviewer]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 300
+retries = 1
+
+[jobs.job_project_build.settings.model]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+timeout_seconds = 300
+retries = 1
+
+[jobs.job_inference_security_review.settings.lanes]
+exploration_enabled = true
+exploration_reserve = 20
+
+[jobs.job_inference_security_review.settings.teams]
+review_teams = 7
+
+[jobs.job_inference_security_review.settings.rounds]
+max_active_claims = 1000
+selective_followup_enabled = true
+max_reanalysis_bounces = 2
+
+[jobs.job_inference_security_review.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 24
+max_turns = 4
+timeout_seconds = 360
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.triage]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 0
+max_turns = 1
+timeout_seconds = 300
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.planner]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "medium"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 0
+max_turns = 2
+timeout_seconds = 300
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.blue]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 24
+max_turns = 4
+timeout_seconds = 300
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.verifier]
+provider = "copilot-sdk"
+model = "claude-sonnet-5.5"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 24
+max_turns = 4
+timeout_seconds = 300
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.models.strong]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 16
+max_turns = 4
+timeout_seconds = 360
+thinking_min_output_tokens = 4096
+
+[jobs.job_inference_security_review.settings.roles.blue_team_refuter]
+model_profile = "blue"
+
+[jobs.job_inference_security_review.settings.roles.independent_verifier]
+model_profile = "verifier"
+
+[jobs.job_inference_security_review.settings.roles.adjudication_judge]
+model_profile = "strong"
+when = "conflict"
+r3_tiebreak_enabled = true
+
+[jobs.job_inference_security_review.settings.red_output]
+max_result_bytes = 196608
+max_proposals = 16
+max_obligations = 128
+max_taint_paths = 16
+max_path_nodes = 32
+max_evidence_refs = 192
+max_evidence_requests = 48
+max_gaps = 64
+
+[jobs.job_inference_security_review.settings.budgets]
+budget_team_packages = "all"
+max_model_turns = 100000
+max_input_tokens = 10000000000
+max_output_tokens = 1000000000
+max_retrieval_queries = 400000
+timeout_seconds = 86400
+page_size = 100
+
+[jobs.job_poc_generation.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 4
+max_turns = 4
+timeout_seconds = 360
+
+[jobs.job_remediation_planning.settings.writer]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "medium"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 2
+max_turns = 2
+timeout_seconds = 360
+
+[jobs.job_remediation_validation.settings.reviewer]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 0
+max_turns = 2
+timeout_seconds = 300
+
+[jobs.job_independent_review_club.settings]
+teams = 6
+
+[jobs.job_independent_review_club.settings.coordination]
+max_reanalysis_bounces = 2
+
+[jobs.job_independent_review_club.settings.deadlines]
+club_deadline_seconds = 28800
+worker_assignment_timeout_seconds = 1200
+
+[jobs.job_independent_review_club.settings.concurrency]
+max_concurrent_inflight_calls = 14
+
+[jobs.job_independent_review_club.settings.budgets]
+page_size = 100
+
+[jobs.job_independent_review_club.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-neon"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 16
+max_turns = 4
+timeout_seconds = 360
+thinking_min_output_tokens = 4096
+
+[jobs.job_independent_review_club.settings.models.astra]
+provider = "copilot-sdk"
+model = "gpt-6.3-astra"
+reasoning = "high"
+max_input_tokens = 256000
+max_output_tokens = 128000
+max_queries = 16
+max_turns = 4
+timeout_seconds = 300
+thinking_min_output_tokens = 4096
+
+[jobs.job_independent_review_club.settings.roles.club_team_lead]
+model_profile = "default"
+
+[jobs.job_independent_review_club.settings.roles.club_inside_out_reviewer]
+model_profile = "default"
+
+[jobs.job_independent_review_club.settings.roles.club_outside_in_reviewer]
+model_profile = "astra"
+
+[jobs.job_independent_review_club.settings.roles.club_blue_challenger]
+model_profile = "astra"

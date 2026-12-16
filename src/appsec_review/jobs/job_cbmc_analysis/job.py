@@ -110,6 +110,7 @@ _ADMITTED_COMPLETION_STATUSES = frozenset({
     "SUCCEEDED",
     "COMPLETED_WITH_GAPS",
     "SKIPPED_NA",
+    "SKIPPED_POLICY",
     "NOT_APPLICABLE",
 })
 _OWN_INDEX_SELECTION = IndexSelection(producer_indexes=((JOB_ID, "observations"),))
@@ -366,7 +367,7 @@ def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexSc
     scopes: list[IndexScope] = []
     unavailable: dict[str, str] = {}
     for case_id, catalog in sorted(catalogs.items()):
-        if catalog.get("terminal_status") in {"SKIPPED_NA", "NOT_APPLICABLE"}:
+        if catalog.get("terminal_status") in {"SKIPPED_NA", "NOT_APPLICABLE", "SKIPPED_POLICY"}:
             continue
         if catalog.get("terminal_status") != "SUCCEEDED":
             gaps = list(catalog.get("gaps", ()))

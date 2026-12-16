@@ -570,12 +570,14 @@ def _stat_sig(p: str | None):
 
 
 def _fast_load_config(path="appsec-review.toml", *, overlay=None, profile=None,
-                      compiler_target=None, host_pins=None, _snapshot=None):
+                      compiler_target=None, collection_only=False, no_build=False,
+                      host_pins=None, _snapshot=None):
     if (overlay is not None or profile is not None or compiler_target is not None
-            or host_pins is not None or _snapshot is not None):
+            or collection_only or no_build or host_pins is not None or _snapshot is not None):
         return _orig_load_config(
             path, overlay=overlay, profile=profile,
-            compiler_target=compiler_target, host_pins=host_pins, _snapshot=_snapshot,
+            compiler_target=compiler_target, collection_only=collection_only,
+            no_build=no_build, host_pins=host_pins, _snapshot=_snapshot,
         )
     try:
         src = str(_cfg_loader._config_source(path))

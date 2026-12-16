@@ -3,6 +3,7 @@
 from .build_workspaces import BuildWorkspacePolicy, parse_build_workspaces
 from .build_selection import BuildSelectionPolicy, parse_build_selection
 from .compiler_target import CompilerTarget, COMPILER_TARGET_TAG
+from .run_selection import NO_BUILD_TAG
 from .binary_decompilation import BinaryDecompilationSettings, BinaryRequest, parse_binary_decompilation
 
 from .target_acquisition import SystemRequest, TargetAcquisitionSettings, TargetRequest, parse_target_acquisition
@@ -44,7 +45,7 @@ __all__ = [
     "TurnLimitSettings", "parse_turn_limits",
     "BuildSelectionPolicy", "parse_build_selection",
     "BuildWorkspacePolicy", "parse_build_workspaces",
-    "CompilerTarget", "COMPILER_TARGET_TAG",
+    "CompilerTarget", "COMPILER_TARGET_TAG", "NO_BUILD_TAG",
     "BinaryDecompilationSettings", "BinaryRequest", "parse_binary_decompilation",
     "SystemRequest", "TargetAcquisitionSettings", "TargetRequest", "parse_target_acquisition",
     "AppConfig", "BuildCaptureConfig", "CodeQLAnalysisSettings", "CodeQLCustomQuerySettings", "CodeQLExecutionMode", "CodeQLExportQuerySettings", "CodeQLExportSettings", "CodeQLLanguageSettings", "CodeQLPackQuerySettings", "CppCompiledAnalysisSettings", "DagsterConfig", "DotnetBuildSettings", "GoBuildSettings", "JobConfig", "JvmBuildSettings", "LanguageBuildSettings", "NodeBuildSettings", "RuntimeConfig",

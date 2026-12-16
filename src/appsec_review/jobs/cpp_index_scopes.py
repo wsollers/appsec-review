@@ -294,7 +294,7 @@ def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexSc
     scopes: list[IndexScope] = []
     unavailable: dict[str, str] = {}
     for case_id, catalog in sorted(catalogs.items()):
-        if catalog.get("terminal_status") in {"SKIPPED_NA", "NOT_APPLICABLE"}:
+        if catalog.get("terminal_status") in {"SKIPPED_NA", "NOT_APPLICABLE", "SKIPPED_POLICY"}:
             continue
         if catalog.get("terminal_status") != "SUCCEEDED":
             gaps = list(catalog.get("gaps", ()))

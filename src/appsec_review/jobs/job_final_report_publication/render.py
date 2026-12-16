@@ -308,6 +308,11 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
 
     prof_val = trunc.get("profile")
     prof_str = str(prof_val) if isinstance(prof_val, str) and prof_val else "N/A"
+    bmode_val = funnel.get("build_mode")
+    bmode_str = str(bmode_val) if bmode_val in {"enabled", "disabled"} else (
+        "disabled" if prof_str.endswith("-no-build") else "enabled"
+    )
+    ccond_str = "source_only" if bmode_str == "disabled" else "build_context"
     club_val = trunc.get("club_enabled")
     club_str = "disabled" if club_val is False else ("enabled" if club_val is True else "N/A")
     jmode_val = trunc.get("judge_mode")
@@ -321,6 +326,7 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
         "## Effectiveness, cost, and loss funnel",
         "",
         f"- triage & verification posture: configuration profile {code(prof_str)}; "
+        f"build mode {code(bmode_str)} ({code(ccond_str)}); "
         f"6-team SAST-blind Independent Review Club {code(club_str)}; "
         f"adjudication judge mode {code(jmode_str)}",
     ]
@@ -461,6 +467,11 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
         f"- review status {code(status['review'])}; publication status {code(status['publication'])}; "
         f"release readiness {code(posture['release_readiness'])}",
         f"- review presented as complete: **{'yes' if status['review_complete'] else 'no'}**",
+        *(
+            [f"- build mode {code('disabled')} ({code('source_only')} ? `--no-build` source-only condition)"]
+            if str(funnel.get("build_mode") or "") == "disabled"
+            else []
+        ),
         f"- report renderer {code(RENDERER)}; PDF: {plain(report['renderers']['pdf']['reason'])}", ""]
     if not status["review_complete"]:
         lines += ["> This review is not complete. The limitations section lists why; none of it is a clean verdict.", ""]

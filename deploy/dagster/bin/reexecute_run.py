@@ -327,7 +327,7 @@ def execute_request(request: dict) -> dict:
         if (parent is None or not parent.is_finished or parent.job_name != "wave1_review"
                 or parent.tags.get("appsec/application_run_id") != root.name):
             raise ValueError("parent must be a terminal wave1 dispatch of this application run")
-        for name in ("appsec/profile", "appsec/overlay", "appsec/compiler_target"):
+        for name in ("appsec/profile", "appsec/overlay", "appsec/compiler_target", "appsec/no_build"):
             if parent.tags.get(name) != request["tags"].get(name):
                 raise ValueError(f"parent re-execution cannot change {name}")
         if parent.run_config.get("resources", {}).get("io_manager"):
