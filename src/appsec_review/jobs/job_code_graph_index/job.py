@@ -68,6 +68,7 @@ from appsec_review.storage.validation import current_validation, validation_scop
 from appsec_review.swift_policy import swift_enabled_from_run
 
 from . import scopes as s
+from .syntactic_models import supplement_scope_graph_facts
 from .alternate_cpg import (
     ALTERNATE_CPG_SCHEMA,
     AlternateCpgSettings,
@@ -385,7 +386,10 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 "terminal_status": _status(gaps, empty=not results)}
 
     def crosscheck(unit: UnitContext) -> Mapping[str, Any]:
+        loaded = unit.output("load.accepted_inputs")
         run_root = unit.job.run_root
+        settings = graph_settings(unit)
+        dispositions = job_dispositions(unit.job.config.settings)
         stages = {item["scope_id"]: item["stage"] for item in unit.output("normalize.scopes")["scopes"]}
         shard_set = ShardSet(run_root, [shard for scope in scopes_needing(unit)
                                         for values in scope["inputs"]["secondary"].values() for shard in values])
@@ -447,9 +451,37 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 coverage = [s.with_gaps(row, sink_gaps, partial=False, facts=len(sinks), counts=sink_counts)
                             if row.family is Family.SINK_SITE else row for row in coverage]
                 gaps.extend(sink_gaps)
+            stage_relations = [*relations, *result.relations, *svf_result.relations]
+            supplement = supplement_scope_graph_facts(
+                facts=facts_out,
+                symbols=symbols,
+                relations=stage_relations,
+                coverage=coverage,
+                sources=sources,
+                scope=_scope_block(scope),
+                target_snapshot=unit.job.source_fingerprint,
+                settings=settings,
+                catalog_version=str((loaded.get("catalog") or {}).get("version") or ""),
+                tool_version=str(loaded.get("tool_version") or "unknown"),
+                upstream=[
+                    {
+                        "index": EXPORT_UPSTREAM_INDEX,
+                        "shard_id": f"{scope['scope_id']}:export-manifest",
+                        "sha256": str(scope["export_manifest"]["sha256"]),
+                    },
+                    *(sh.upstream for sh in secondary[Producer.TREE_SITTER]),
+                ],
+                dispositions=dispositions,
+            )
+            facts_out = supplement.facts
+            symbols_out = supplement.symbols
+            stage_relations = list(supplement.relations)
+            coverage = list(supplement.coverage)
+            if supplement.summary.get("added"):
+                summary["syntactic_models"] = dict(supplement.summary)
             stage = partial(s.write_stage, attempt_id=unit.job.attempt_id, stages_dir=unit.job.output_dir(CODE_GRAPH_STAGES))(run_root, scope["scope_id"], "crosschecked", s.encode_stage(
-                scope["scope_id"], facts_out, symbols,
-                [*relations, *result.relations, *svf_result.relations], coverage,
+                scope["scope_id"], facts_out, symbols_out,
+                stage_relations, coverage,
                 {"cross_check": summary}))
             return {"scope_id": scope["scope_id"], "stage": stage, "states": summary["states"],
                     "secondary_only": secondary_only, "symbol_links": summary.get("symbol_links", 0),

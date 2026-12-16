@@ -177,9 +177,11 @@ _SINK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "command_injection",
         re.compile(
-            r"(?:^|[.:>])(?:system|popen|execve|execvp|execl|execlp|execSync|spawnSync|"
+            r"(?:^|[.:>])(?:system|popen|_popen|execv|execve|execvp|execvpe|execl|execle|execlp|fexecve|"
+            r"posix_spawn|posix_spawnp|execSync|spawnSync|"
             r"shell_exec|passthru|proc_open|capture3|Popen|Start|Command::new)$"
-            r"|(?:Runtime\.getRuntime\(\)\.exec|os\.system|subprocess\.(?:run|call|Popen)|"
+            r"|(?:Runtime\.getRuntime\(\)\.exec|os\.(?:system|popen|execl|execle|execlp|execlpe|execv|execve|execvp|execvpe)|"
+            r"subprocess\.(?:run|call|check_call|check_output|Popen)|"
             r"Process\.Start|child_process\.(?:exec|execSync|spawn)|exec\.Command(?:Context)?)",
             re.IGNORECASE,
         ),
@@ -218,9 +220,23 @@ _SINK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "ssrf",
         re.compile(
-            r"(?:requests\.(?:get|post|put|request)|urllib\.request\.urlopen|"
+            r"(?:requests\.(?:get|post|put|delete|patch|head|options|request)|"
+            r"httpx\.(?:get|post|put|delete|patch|head|options|request)|"
+            r"urllib\.request\.(?:urlopen|urlretrieve)|(?:HTTPConnection|HTTPSConnection)\.request|"
+            r"(?:httplib::)?(?:SSL)?Client(?:\.|->|::)(?:Get|Post|Put|Delete|Patch|Head|Options)|"
+            r"curl_easy_(?:setopt|perform)|cpr::(?:Get|Post|Put|Delete|Patch)|"
             r"http\.(?:Get|Post|Do)|HttpClient\.(?:GetAsync|PostAsync|SendAsync)|"
             r"axios\.(?:get|post|request)|curl_exec|\bfetch\b)",
+        ),
+    ),
+    (
+        "crypto_misuse",
+        re.compile(
+            r"(?:^|[.:>])(?:EVP_(?:md5|md4|mdc2|sha1|rc4|rc2_cbc|des_ecb|des_cbc|des_ede3?|bf_cbc)|"
+            r"MD5(?:_Init|_Update|_Final)?|SHA1(?:_Init|_Update|_Final)?|RC4(?:_set_key)?|"
+            r"DES_(?:set_key|ecb_encrypt|ncbc_encrypt|cbc_encrypt|ede3_cbc_encrypt)|"
+            r"rand|rand_r|srand|mt19937|mt19937_64)$"
+            r"|(?:hashlib\.(?:md5|sha1)|hmac\.new|random\.(?:random|randint|randrange|choice|choices|getrandbits|seed))",
         ),
     ),
     (
@@ -233,6 +249,7 @@ _SINK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _ENTRYPOINT_NAME_RE = re.compile(
     r"(?:^main$|^ServeHTTP$|^do(?:Get|Post|Put|Delete|Patch)$|"
+    r"^do_(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$|"
     r"^(?:handle|on|serve|dispatch|process|route|api_|endpoint_)[A-Za-z0-9_]*|"
     r"[A-Za-z0-9_]*(?:Handler|Endpoint|Action|Controller|Route|View|Webhook)$)"
 )
@@ -526,7 +543,9 @@ def is_syntactic_entrypoint(
         r"(?:@(?:app|router|bp|blueprint|GetMapping|PostMapping|PutMapping|DeleteMapping|"
         r"RequestMapping|RestController|Controller|api_view)|"
         r"\[(?:HttpGet|HttpPost|HttpPut|HttpDelete|Route|ApiController)\]|"
-        r"#\[(?:get|post|put|delete|route)\b|Route::(?:get|post|put|delete|any))",
+        r"#\[(?:get|post|put|delete|route)\b|Route::(?:get|post|put|delete|any)|"
+        r"CROW_(?:BP_|WEBSOCKET_)?ROUTE|Routes::(?:Get|Post|Put|Delete|Patch|Head)|"
+        r"registerHandler|BaseHTTPRequestHandler)",
         decorators_or_text,
     ):
         return True
@@ -1583,6 +1602,21 @@ def synthesize_alternate_cpg(
         if not isinstance(fact, Mapping):
             continue
         fkind = str(fact.get("kind") or fact.get("family") or "")
+        if fkind == "dataflow_path":
+            dp_payload = fact.get("payload") if isinstance(fact.get("payload"), Mapping) else fact
+            dp_res = dp_payload.get("result") if isinstance(dp_payload.get("result"), Mapping) else dp_payload
+            for dp_step in dp_res.get("steps") or ():
+                if not isinstance(dp_step, Mapping):
+                    continue
+                st_sym = str(dp_step.get("symbol") or "")
+                st_fn = external_id_to_fn.get(st_sym) if st_sym else None
+                st_loc = dp_step.get("location") if isinstance(dp_step.get("location"), Mapping) else {}
+                st_path = _safe_rel_path(st_loc.get("path"))
+                st_end = int(st_loc.get("end_line") or st_loc.get("start_line") or 0)
+                if st_fn and st_fn in nodes_by_id and nodes_by_id[st_fn].get("path") == st_path:
+                    if st_end > int(nodes_by_id[st_fn]["end_line"]) and st_end >= int(nodes_by_id[st_fn]["start_line"]):
+                        nodes_by_id[st_fn]["end_line"] = st_end
+            continue
         if fkind not in {"call_site", "entry_point", "sink_site"}:
             continue
         payload = fact.get("payload") if isinstance(fact.get("payload"), Mapping) else fact
@@ -1882,6 +1916,8 @@ def synthesize_alternate_cpg(
                 if not _first_party(spath):
                     _materialize_boundary(path=spath, line=s_ln)
                 step_fn, doms, _ = _enclosing_fn_and_guards(spath, s_ln)
+                if step_fn is None and step.get("symbol"):
+                    step_fn = external_id_to_fn.get(str(step.get("symbol") or ""))
                 if prev_fn and step_fn and prev_fn != step_fn:
                     _add_edge(
                         edge_kind="TAINT_STEP",
@@ -4046,3 +4082,11 @@ def load_cpg_from_sqlite(database: sqlite3.Connection, *,
     edges.sort(key=lambda e: str(e["edge_id"]))
     paths.sort(key=lambda p: str(p["path_id"]))
     return {"schema": ALTERNATE_CPG_SCHEMA, "nodes": nodes, "edges": edges, "paths": paths, **settings}
+
+from .syntactic_models import (  # noqa: E402
+    METHOD_SYNTACTIC_MODEL,
+    SYNTACTIC_MODELS_RULE,
+    SyntacticModelResult,
+    extract_file_model_facts,
+    supplement_scope_graph_facts,
+)
