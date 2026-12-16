@@ -709,7 +709,10 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     available: dict[str, bool] = {}
     for family in FAMILIES:
         coverages = [scope.producer(name) for name in FAMILY_PRODUCERS[family]]
-        available[family] = any(item.shards for item in coverages)
+        available[family] = any(
+            bool(item.shards) or (item.producer == "control_evidence" and item.state != "missing")
+            for item in coverages
+        )
         if not available[family]:
             gaps.append(ScopeGap(family, "run", "missing",
                                  f"lead family {family} has no accepted producer shard "
@@ -851,44 +854,52 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
 
     from appsec_review.indexing.products import load_control_assessment
     control_cache: dict[str, Any] = {}
-    for shard in scope.producer("control_evidence").shards:
-        for row in scope.store.entities((shard,), kinds=("precomputed_fact",)):
-            result = row["payload"].get("result") or {}
-            if result.get("assessment_mode") != "assessment":
-                continue
-            result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
-            status = result.get("control_status")
-            assessment_gaps = [*result.get("gaps", ()), *result.get("limitations", ())]
-            if status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps:
-                gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
-                                     "partial", _format_owasp_collection_gap(assessment_gaps)))
-            if (status != "not_satisfied" or result.get("assessment_mode") != "assessment"
-                    or result.get("production_eligible") is not True):
-                continue
-            reported, native, basis = severity_for("owasp_control", result)
-            subject = row["payload"].get("subject_identity")
-            references = [item for item in result.get("evidence", ()) if item.get("resolved") is True]
-            related = [(item["source_identity"], "source") for item in references
-                       if item.get("locator", {}).get("kind") == "source"]
-            if isinstance(subject, str):
-                related.append((subject, "component"))
-            duplicates = sorted(lead.duplicate_of or lead.observation_id for lead in leads.values()
-                if lead.family != "owasp_control" and any(
-                    item["source_identity"] == lead.observation_id or
-                    (set(lead.rule_cwe) & set(_cwes(result)) and lead.path and lead.start_line
-                     and item.get("locator", {}).get("kind") == "source"
-                     and item["locator"]["path"] == lead.path
-                     and item["locator"]["lines"][0] <= lead.start_line <= item["locator"]["lines"][1])
-                    for item in references))
-            build_units = {item["build_unit_id"] for item in references if item.get("build_unit_id")}
-            add(Lead(row["identity"], "owasp_control", "owasp-workbench", str(result.get("control_identity") or "unknown"),
-                     native, reported, basis, _message(result), _cwes(result), None, None, False,
-                     str(shard["name"]), str(shard.get("shard_id", "default")), scope.shard_sha256(shard),
-                     duplicate_of=duplicates[0] if duplicates else None, related=tuple(sorted(set(related))),
-                     component_hint=str(result["component_id"]) if result.get("component_id") else None,
-                     control_assessment=dict(result),
-                     build_unit_hint=next(iter(build_units)) if len(build_units) == 1 else None,
-                     coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
+    control_rows = (
+        scope.control_evidence_rows()
+        if hasattr(scope, "control_evidence_rows")
+        else tuple(
+            (row, str(shard["name"]), str(shard.get("shard_id", "default")), scope.shard_sha256(shard))
+            for shard in scope.producer("control_evidence").shards
+            for row in scope.store.entities((shard,), kinds=("precomputed_fact",))
+        )
+    )
+    for row, shard_name, shard_id, shard_sha in control_rows:
+        result = row["payload"].get("result") or {}
+        if result.get("assessment_mode") != "assessment":
+            continue
+        result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
+        status = result.get("control_status")
+        assessment_gaps = [*result.get("gaps", ()), *result.get("limitations", ())]
+        if status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps:
+            gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
+                                 "partial", _format_owasp_collection_gap(assessment_gaps)))
+        if (status != "not_satisfied" or result.get("assessment_mode") != "assessment"
+                or result.get("production_eligible") is not True):
+            continue
+        reported, native, basis = severity_for("owasp_control", result)
+        subject = row["payload"].get("subject_identity")
+        references = [item for item in result.get("evidence", ()) if item.get("resolved") is True]
+        related = [(item["source_identity"], "source") for item in references
+                   if item.get("locator", {}).get("kind") == "source"]
+        if isinstance(subject, str):
+            related.append((subject, "component"))
+        duplicates = sorted(lead.duplicate_of or lead.observation_id for lead in leads.values()
+            if lead.family != "owasp_control" and any(
+                item["source_identity"] == lead.observation_id or
+                (set(lead.rule_cwe) & set(_cwes(result)) and lead.path and lead.start_line
+                 and item.get("locator", {}).get("kind") == "source"
+                 and item["locator"]["path"] == lead.path
+                 and item["locator"]["lines"][0] <= lead.start_line <= item["locator"]["lines"][1])
+                for item in references))
+        build_units = {item["build_unit_id"] for item in references if item.get("build_unit_id")}
+        add(Lead(row["identity"], "owasp_control", "owasp-workbench", str(result.get("control_identity") or "unknown"),
+                 native, reported, basis, _message(result), _cwes(result), None, None, False,
+                 shard_name, shard_id, shard_sha,
+                 duplicate_of=duplicates[0] if duplicates else None, related=tuple(sorted(set(related))),
+                 component_hint=str(result["component_id"]) if result.get("component_id") else None,
+                 control_assessment=dict(result),
+                 build_unit_hint=next(iter(build_units)) if len(build_units) == 1 else None,
+                 coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
 
     for (shard_label, scanner), count in sorted(unmapped.items()):
         gaps.append(ScopeGap("unmapped_observations", f"{shard_label}:{scanner}", "partial",

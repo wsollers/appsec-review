@@ -109,13 +109,10 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     registry.require_matches(config.jobs, surface="threat-model unit")
     jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     order = list(jobs)
-    assert (
-        order.index("job_owasp_control_assessment")
-        < order.index(JOB_ID)
-        < order.index("job_review_data_indexing")
-    )
+    assert order.index(JOB_ID) < order.index("job_review_data_indexing")
     assert order.index(JOB_ID) < order.index("job_threat_model_report")
-    assert set(jobs[JOB_ID]["dependencies"]) >= {"job_owasp_control_assessment", "job_cbmc_analysis"}
+    assert "job_owasp_control_assessment" not in jobs[JOB_ID]["dependencies"]
+    assert "job_cbmc_analysis" not in jobs[JOB_ID]["dependencies"]
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
     assert "job_threat_model_report" not in jobs["job_review_data_indexing"]["dependencies"]
     assert {(c["job"], c["name"]) for c in jobs[JOB_ID]["consumes"]} == set(DECLARED_INPUTS)
@@ -163,11 +160,11 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     assert set(UNREAD_INPUTS).isdisjoint(LANE_INPUTS)
 
     assert SCHEDULE_AFTER == (
-        "job_owasp_control_assessment", "job_dependency_intelligence", "job_security_tagging",
+        "job_dependency_intelligence", "job_security_tagging",
         "job_ci_configuration_analysis", "job_evidence_collection",
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
-        "job_binary_evidence_indexing", "job_cbmc_analysis",
+        "job_binary_evidence_indexing",
     )
     assert {(item.job, item.name) for item in CONSUMES} == set(DECLARED_INPUTS)
     assert CATALOG in {item.job for item in CONSUMES if not item.optional}

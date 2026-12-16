@@ -1903,34 +1903,41 @@ class _Assembler:
         self.control_context: dict[tuple[str, str], list[ContextEntry]] = defaultdict(list)
         self.document_context: dict[str, list[ContextEntry]] = defaultdict(list)
         self.document_gaps: list[ScopeGap] = []
-        from appsec_review.indexing.products import load_control_assessment
+        from appsec_review.indexing.products import control_evidence_candidate, load_control_assessment
         control_cache: dict[str, Any] = {}
-        for shard in scope.producer("control_evidence").shards:
-            for row in scope.store.entities((shard,), kinds=("precomputed_fact",)):
-                result = row["payload"].get("result", {})
-                if result.get("assessment_mode") != "assessment":
+        control_rows = (
+            scope.control_evidence_rows()
+            if hasattr(scope, "control_evidence_rows")
+            else tuple(
+                (row, str(shard["name"]), str(shard.get("shard_id", "default")), scope.shard_sha256(shard))
+                for shard in scope.producer("control_evidence").shards
+                for row in scope.store.entities((shard,), kinds=("precomputed_fact",))
+            )
+        )
+        for row, _shard_name, _shard_id, shard_sha in control_rows:
+            result = row["payload"].get("result", {})
+            if result.get("assessment_mode") != "assessment":
+                continue
+            result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
+            if not control_evidence_candidate(result):
+                continue
+            cid = str(result.get("component_id"))
+            resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}
+            sources = set()
+            for item in result["obligations"]:
+                if not item["obligation"].get("supported") or not item["obligation"].get("subject_id"):
                     continue
-                result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
-                from appsec_review.indexing.products import control_evidence_candidate
-                if not control_evidence_candidate(result):
-                    continue
-                cid = str(result.get("component_id"))
-                resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}
-                sources = set()
-                for item in result["obligations"]:
-                    if not item["obligation"].get("supported") or not item["obligation"].get("subject_id"):
-                        continue
-                    for assessment in (item, item.get("independent_assessment") or {}):
-                        for check in assessment.get("citation_checks", ()):
-                            ref = check.get("reference", {})
-                            if (check.get("subject_binding") is True and check.get("resolution") == "resolved"
-                                    and ref.get("source_identity") in resolved):
-                                source = scope.source_for(ref.get("locator", {}).get("path"))
-                                if source:
-                                    sources.add(source.identity)
-                for source_id in sorted(sources):
-                    self.control_context[(cid, source_id)].append(context_entry(
-                        row["identity"], "control_context", scope.shard_sha256(shard), control_assessment=result))
+                for assessment in (item, item.get("independent_assessment") or {}):
+                    for check in assessment.get("citation_checks", ()):
+                        ref = check.get("reference", {})
+                        if (check.get("subject_binding") is True and check.get("resolution") == "resolved"
+                                and ref.get("source_identity") in resolved):
+                            source = scope.source_for(ref.get("locator", {}).get("path"))
+                            if source:
+                                sources.add(source.identity)
+            for source_id in sorted(sources):
+                self.control_context[(cid, source_id)].append(context_entry(
+                    row["identity"], "control_context", shard_sha, control_assessment=result))
         for shard in scope.producer("security_tagging").shards:
             for row in scope.store.entities((shard,), kinds=("tag_assignment",)):
                 subject = row["payload"].get("subject") or {}

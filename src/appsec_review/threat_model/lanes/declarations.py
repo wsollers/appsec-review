@@ -1531,22 +1531,25 @@ def extract_declarations(
     infer_obs = query_entities(*INFER_OBS_INPUT, ("tool_observation",))
     _extract_static_observations(infer_obs, pending, source_name="infer_observations", basis=Basis.VERIFIED_SEMANTIC)
 
-    # 7. OWASP workbench shards & control gaps
-    readable_owasp, owasp_row, owasp_gaps = _open_optional_input(view, *OWASP_WORKBENCH_INPUT, unit_id=unit_id)
-    gaps.extend(owasp_gaps)
-    owasp_read = 0
-    if readable_owasp:
-        for family in OWASP_FAMILIES:
-            page = view.owasp_records(family, limit=limits.max_owasp_records)
-            if page.truncated:
-                gaps.append(views.truncated_gap(
-                    f"declarations.owasp.{family}", limits.max_owasp_records, unit_id=unit_id))
-            owasp_read += len(page.records)
-            _extract_owasp_records(family, page.records, pending)
-    ledger.append(views.with_count(owasp_row, owasp_read))
+    # 7. OWASP workbench shards & control gaps (when declared on the view; omitted in midstream pre-OWASP DFD runs)
+    declared_view_inputs = getattr(view, "_inputs", None)
+    if declared_view_inputs is None or OWASP_WORKBENCH_INPUT in declared_view_inputs:
+        readable_owasp, owasp_row, owasp_gaps = _open_optional_input(view, *OWASP_WORKBENCH_INPUT, unit_id=unit_id)
+        gaps.extend(owasp_gaps)
+        owasp_read = 0
+        if readable_owasp:
+            for family in OWASP_FAMILIES:
+                page = view.owasp_records(family, limit=limits.max_owasp_records)
+                if page.truncated:
+                    gaps.append(views.truncated_gap(
+                        f"declarations.owasp.{family}", limits.max_owasp_records, unit_id=unit_id))
+                owasp_read += len(page.records)
+                _extract_owasp_records(family, page.records, pending)
+        ledger.append(views.with_count(owasp_row, owasp_read))
 
-    owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
-    _extract_owasp_gap_artifacts(owasp_gap_artifacts, pending)
+    if declared_view_inputs is None or OWASP_GAPS_INPUT in declared_view_inputs:
+        owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
+        _extract_owasp_gap_artifacts(owasp_gap_artifacts, pending)
 
     facts = _merge_pending(pending, limits)
     facts.sort(key=lambda fact: (

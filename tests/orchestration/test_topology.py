@@ -166,8 +166,9 @@ def test_enabled_owasp_uses_tags_graph_and_classification_before_hunting() -> No
     all_ids = set(dep_map)
     upstream = upstream_closure(owasp.job_id, dep_map, all_ids)
     assert {"job_security_tagging", "job_review_prioritization", "job_code_graph_index"} <= set(upstream)
-    assert owasp.job_id in upstream_closure("job_review_data_indexing", dep_map, all_ids)
-    assert owasp.job_id in upstream_closure("job_review_package_assembly", dep_map, all_ids)
+    assert owasp.job_id not in upstream_closure("job_review_data_indexing", dep_map, all_ids)
+    assert owasp.job_id not in upstream_closure("job_review_package_assembly", dep_map, all_ids)
+    assert owasp.job_id not in upstream_closure("job_independent_review_club", dep_map, all_ids)
     assert owasp.job_id in upstream_closure("job_inference_security_review", dep_map, all_ids)
     assert owasp.job_id not in upstream_closure("job_security_tagging", dep_map, all_ids)
 

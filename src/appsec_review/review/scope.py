@@ -295,8 +295,72 @@ class AcceptedScope:
 
     @property
     def query_sets(self) -> tuple[str, ...]:
-        return tuple(sorted({str(_query_set(shard)) for shard in self.shards
-                             if shard["name"] == "precomputed" and _query_set(shard)}))
+        found = {
+            str(_query_set(shard))
+            for shard in self.shards
+            if shard["name"] == "precomputed" and _query_set(shard)
+        }
+        if "control_evidence" not in found:
+            try:
+                if self.producer("control_evidence").state != "missing":
+                    found.add("control_evidence")
+            except KeyError:
+                pass
+        return tuple(sorted(found))
+
+    def control_evidence_rows(self) -> tuple[tuple[dict[str, Any], str, str, str], ...]:
+        """Return ``(row, shard_name, shard_id, shard_sha256)`` from indexed ``control_evidence`` or accepted OWASP."""
+        cov = self.producer("control_evidence")
+        if cov.shards:
+            out: list[tuple[dict[str, Any], str, str, str]] = []
+            for shard in cov.shards:
+                s_name = str(shard["name"])
+                s_id = str(shard.get("shard_id", "default"))
+                s_sha = self.shard_sha256(shard)
+                for row in self.store.entities((shard,), kinds=("precomputed_fact",)):
+                    out.append((dict(row), s_name, s_id, s_sha))
+            return tuple(out)
+        if cov.state == "missing":
+            return ()
+        from appsec_review.indexing import products
+        from appsec_review.indexing.inventory import accepted_owasp_publication
+        from appsec_review.indexing.store import accepted_handoff
+
+        publication = accepted_owasp_publication(
+            self.run_root,
+            accepted_handoff(self.run_root, "job_owasp_control_assessment"),
+        )
+        if publication.get("status") != "accepted":
+            return ()
+        rule = products.product_rule("control_evidence")
+        context = products.ProductContext(
+            self.run_root,
+            self.target_snapshot,
+            self.store,
+            {},
+            {},
+            publication,
+            200_000,
+            rule.version,
+        )
+        derived = rule.build(context, rule.select(self.store))
+        manifest_sha = str(publication["manifest_sha256"])
+        return tuple(
+            (
+                {
+                    "identity": ent.identity.value,
+                    "kind": ent.identity.kind.value,
+                    "native_id": ent.native_id,
+                    "name": ent.name,
+                    "text": ent.text,
+                    "payload": dict(ent.payload),
+                },
+                "owasp",
+                "qs-control_evidence",
+                manifest_sha,
+            )
+            for ent in derived.entities
+        )
 
     def verify(self) -> None:
         """Re-verify every accepted shard; uses the immutable snapshot copy when active."""
@@ -436,9 +500,37 @@ def accept_manifest(run_root: Path, *, manifest_path: Path | None = None,
     else:
         # The shared selected-payload verifier already checked counts and target identity.
         store = ShardSet(run_root, shards, selection=selection, manifest=manifest)
-    producers = tuple(_coverage(store, name, tuple(shard for shard in shards if select(shard)))
-                      for name, select in sorted(PRODUCERS.items()))
-    by_name = {item.producer: item for item in producers}
+    producers_list = [_coverage(store, name, tuple(shard for shard in shards if select(shard)))
+                      for name, select in sorted(PRODUCERS.items())]
+    by_name = {item.producer: item for item in producers_list}
+    if selection is None and not by_name["control_evidence"].shards:
+        from appsec_review.indexing.inventory import accepted_owasp_publication
+        from appsec_review.indexing.store import accepted_handoff
+
+        try:
+            owasp_pub = accepted_owasp_publication(
+                run_root,
+                accepted_handoff(run_root, "job_owasp_control_assessment"),
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise IntegrityError(f"accepted OWASP publication failed verification: {exc}") from exc
+        if owasp_pub.get("status") == "accepted":
+            pub_gaps: list[ScopeGap] = []
+            for member in owasp_pub.get("shards", ()):
+                if isinstance(member, Mapping):
+                    fam = str(member.get("family") or "owasp")
+                    sid = str(member.get("shard_id") or "default")
+                    for gap_txt in member.get("gaps", ()) or ():
+                        pub_gaps.append(ScopeGap("control_evidence", f"owasp/{fam}/{sid}", "partial", str(gap_txt)))
+            ordered_pub_gaps = sorted_gaps(pub_gaps)
+            by_name["control_evidence"] = ProducerCoverage(
+                "control_evidence",
+                "partial" if ordered_pub_gaps else "available",
+                (),
+                ordered_pub_gaps,
+            )
+            producers_list = [by_name[item.producer] for item in producers_list]
+    producers = tuple(producers_list)
 
     components = sorted({Component(str(row["native_id"]), _root_of(row["payload"].get("root")), row["identity"])
                          for row in store.entities(by_name["catalog_components"].shards, kinds=("component",))},

@@ -46,8 +46,6 @@ from appsec_review.jobs.artifacts import (
     GENERATED_TM7,
     INFER_OBSERVATIONS,
     NATIVE_SPDX,
-    OWASP_CONTROL_GAPS,
-    OWASP_WORKBENCH,
     PRIORITY_ITEMS,
     SOURCE_FILES,
     STATIC_TOOL_OBSERVATIONS,
@@ -130,11 +128,8 @@ CONSUMES = (
     STATIC_TOOL_OBSERVATIONS,
     CODEQL_OBSERVATIONS,
     CLANG_STATIC_OBSERVATIONS,
-    OWASP_WORKBENCH,
-    OWASP_CONTROL_GAPS,
 )
 SCHEDULE_AFTER = (
-    "job_owasp_control_assessment",
     "job_dependency_intelligence",
     "job_security_tagging",
     "job_ci_configuration_analysis",
@@ -146,7 +141,6 @@ SCHEDULE_AFTER = (
     "job_clang_static_analysis",
     "job_cpp_compiled_analysis",
     "job_binary_evidence_indexing",
-    "job_cbmc_analysis",
 )
 
 NAME = "threat_model_generation"
@@ -242,7 +236,11 @@ def _reference(unit: UnitContext, expected: Mapping[str, str] | None = None) -> 
 
 
 def _view(unit: UnitContext) -> IndexEvidenceView:
-    return IndexEvidenceView(unit.job.run_root, getattr(unit.job, "upstream_handoffs", None))
+    return IndexEvidenceView(
+        unit.job.run_root,
+        getattr(unit.job, "upstream_handoffs", None),
+        inputs=DECLARED_INPUTS,
+    )
 
 
 def _path_for_relative(unit: UnitContext, relative: str):

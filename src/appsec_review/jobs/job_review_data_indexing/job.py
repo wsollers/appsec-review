@@ -116,7 +116,6 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_code_graph_index",
     "job_review_prioritization",
     "job_security_tagging",
-    "job_owasp_control_assessment",
     "job_threat_model_generation",
 )
 
@@ -129,7 +128,6 @@ CONSUMES = tuple(
 SCHEDULE_AFTER = (
     "job_binary_evidence_indexing",
     "job_dependency_intelligence",
-    "job_owasp_control_assessment",
     "job_profile_data",
     "job_sanitizer_build",
     "job_test_coverage",
@@ -683,6 +681,14 @@ def build_job(*, providers: Providers = registry_providers,
                     break
         resolved_source_dispositions = SourceDispositions.from_mapping(raw_dispositions)
         mismatch = sorted(set(job_ids) ^ set(job_steps))
+        owasp_doc = (
+            owasp_status(run_root)
+            if "job_owasp_control_assessment" in active
+            else {
+                "status": "unavailable",
+                "reason": "job_owasp_control_assessment runs asynchronously alongside midstream indexing",
+            }
+        )
         document = {
             "schema": "appsec-review/review-data-indexing-inputs/2", "target_snapshot": manifest["target_snapshot"],
             "accepted_manifest": {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha},
@@ -710,7 +716,7 @@ def build_job(*, providers: Providers = registry_providers,
             "handoffs": {job_id: None if value is None else {
                 "sha256": value.sha256, "path": value.path, "attempt_id": value.handoff.get("attempt_id"),
                 "completion_status": value.handoff.get("completion_status")} for job_id, value in handoffs.items()},
-            "feeds": feeds, "owasp": owasp_status(run_root), "threat_model": threat_model_status(run_root),
+            "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(run_root),
             "sanitizer": sanitizer_status(run_root, manifest["target_snapshot"],
                                            disabled="job_sanitizer_build" in disabled),
             "unit_statuses": {job_id: _unit_statuses(run_root, value) for job_id, value in handoffs.items()

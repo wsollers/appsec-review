@@ -49,7 +49,7 @@ def _config(tmp_path: Path, *, enabled: bool = True, edit: Any = None, profile: 
     return load_config(tmp_path / "appsec-review.toml", profile=profile)
 
 
-def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_indexing(tmp_path: Path) -> None:
+def test_job_is_registered_configured_and_in_the_graph_before_indexing_without_blocking_on_owasp(tmp_path: Path) -> None:
     from appsec_review.orchestration.dagster.adapter import _pool_for
 
     config = _config(tmp_path)
@@ -57,13 +57,10 @@ def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_in
     registry.require_matches(config.jobs, surface="threat-model test")
     jobs = {item["job_id"]: item for item in describe_wave1(config, registry)["jobs"]}
     order = list(jobs)
-    assert (
-        order.index("job_owasp_control_assessment")
-        < order.index(JOB_ID)
-        < order.index("job_review_data_indexing")
-    )
+    assert order.index(JOB_ID) < order.index("job_review_data_indexing")
     assert order.index(JOB_ID) < order.index("job_threat_model_report")
-    assert jobs[JOB_ID]["dependencies"] == ["job_owasp_control_assessment", "job_cbmc_analysis"]
+    assert "job_owasp_control_assessment" not in jobs[JOB_ID]["dependencies"]
+    assert "job_cbmc_analysis" not in jobs[JOB_ID]["dependencies"]
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
     assert "job_threat_model_report" not in jobs["job_review_data_indexing"]["dependencies"]
     assert sorted({item["job"] for item in jobs[JOB_ID]["consumes"]}) == sorted(
@@ -84,11 +81,11 @@ def test_job_is_registered_configured_and_in_the_graph_after_owasp_and_before_in
 
     assert job.target_access is TargetAccess.ACCEPTED_EVIDENCE
     assert job.schedule_after == SCHEDULE_AFTER == (
-        "job_owasp_control_assessment", "job_dependency_intelligence", "job_security_tagging",
+        "job_dependency_intelligence", "job_security_tagging",
         "job_ci_configuration_analysis", "job_evidence_collection",
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
-        "job_binary_evidence_indexing", "job_cbmc_analysis",
+        "job_binary_evidence_indexing",
     )
     assert {(item.job, item.name) for item in job.consumes} == set(DECLARED_INPUTS)
     assert CATALOG in {item.job for item in job.consumes if not item.optional}

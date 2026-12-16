@@ -35,6 +35,7 @@ from appsec_review.threat_model.index_view import (
     DECLARATION_INPUTS,
     DECLARED_INPUTS,
     OWASP_SHARD_SCHEMA,
+    OWASP_STANDALONE_INPUTS,
     IndexEvidenceView,
     UpstreamIntegrityError,
     _infer_legacy_shard_owner,
@@ -546,7 +547,7 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
 
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
     assert len(BASE_DECLARED_INPUTS) == 13
-    assert len(DECLARATION_INPUTS) == 13
+    assert len(DECLARATION_INPUTS) == 11
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (
         ("job_target_catalog", "declaration_symbols"),
@@ -560,6 +561,8 @@ def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> 
         ("job_codeql_analysis", "codeql_observations"),
         ("job_clang_static_analysis", "clang_static_observations"),
         ("job_cpp_compiled_analysis", "infer_observations"),
+    )
+    assert OWASP_STANDALONE_INPUTS == (
         ("job_owasp_control_assessment", "owasp_workbench"),
         ("job_owasp_control_assessment", "owasp_control_gaps"),
     )

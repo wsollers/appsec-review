@@ -420,7 +420,7 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
             cm = hunt_sem.acquire(Lane.HUNT, wait_seconds=0.2)
             slot_obj = cm.__enter__()
             held_contexts.append(cm)
-            assert 0 <= slot_obj.slot < 7
+            assert 5 <= slot_obj.slot < 12
 
         with pytest.raises(TeamUnavailable):
             with hunt_sem.acquire(Lane.HUNT, wait_seconds=0.03):
@@ -465,7 +465,7 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
             time.sleep(0.01)
 
         with extra_lock:
-            assert sorted(acquired_extra_slots) == [7, 8, 9, 10, 11]
+            assert sorted(acquired_extra_slots) == [0, 1, 2, 3, 4]
         assert hunt_sem.effective_slots(Lane.HUNT) == 12
 
         with pytest.raises(TeamUnavailable):
@@ -477,6 +477,31 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
             t.join(timeout=5.0)
     finally:
         for cm in reversed(held_contexts):
+            cm.__exit__(None, None, None)
+
+
+def test_cross_lane_semaphore_dual_active_lanes_utilize_all_twelve_slots(
+    tmp_path: Path,
+) -> None:
+    run_root = tmp_path / "run_dual"
+    attempt_root = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+    lead_sem = CrossLaneTeamSemaphore.for_run(run_root, 7, attempt_root=attempt_root, poll_seconds=0.01)
+    hunt_sem = CrossLaneTeamSemaphore.for_run(run_root, 7, attempt_root=attempt_root, poll_seconds=0.01)
+
+    held: list[Any] = []
+    acquired_slots: list[int] = []
+    try:
+        for _ in range(6):
+            cm = lead_sem.acquire(Lane.LEAD, wait_seconds=0.2)
+            acquired_slots.append(cm.__enter__().slot)
+            held.append(cm)
+        for _ in range(6):
+            cm = hunt_sem.acquire(Lane.HUNT, wait_seconds=0.2)
+            acquired_slots.append(cm.__enter__().slot)
+            held.append(cm)
+        assert sorted(acquired_slots) == list(range(12))
+    finally:
+        for cm in reversed(held):
             cm.__exit__(None, None, None)
 
 

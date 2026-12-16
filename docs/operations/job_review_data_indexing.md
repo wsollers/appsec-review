@@ -29,23 +29,23 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `audit` | `audit.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L926) |
-| `fts` | `fts.image_validation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L889) |
-| `links` | `links.cross_domain` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L730) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L602) |
-| `matrix` | `matrix.coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L977) |
-| `precompute` | `precompute.artifact_inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.build_provenance` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.ci_trust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.control_evidence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.dependency_advisories` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.document_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.history_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.reference_intelligence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.scanner_correlation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.symbol_links` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `precompute` | `precompute.threat_boundaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L754) |
-| `publish` | `publish.inventory_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1030) |
+| `audit` | `audit.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L932) |
+| `fts` | `fts.image_validation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L895) |
+| `links` | `links.cross_domain` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L736) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L600) |
+| `matrix` | `matrix.coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L983) |
+| `precompute` | `precompute.artifact_inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.build_provenance` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.ci_trust` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.control_evidence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.dependency_advisories` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.document_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.history_context` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.reference_intelligence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.scanner_correlation` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.symbol_links` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `precompute` | `precompute.threat_boundaries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L760) |
+| `publish` | `publish.inventory_index` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1036) |
 
 ### Accepted input declarations
 
@@ -191,10 +191,6 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_prioritization` | `prioritization_signals` | `appsec-review/review-prioritization-signals/1` | current_out | optional | gap |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | current_out | required | reject |
 | `job_security_tagging` | `tagging_documents` | `appsec-review/security-tagging-handoff/1` | current_out | required | reject |
-| `job_owasp_control_assessment` | `owasp_model_receipts` | `appsec-review/owasp-model-receipt/1` | current_out | optional | gap |
-| `job_owasp_control_assessment` | `owasp_workbench` | `appsec-review/owasp-index-shard/1` | current_out | required | reject |
-| `job_owasp_control_assessment` | `owasp_documents` | `appsec-review/owasp-workbench-result/1` | current_out | required | reject |
-| `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | current_out | optional | gap |
 | `job_threat_model_generation` | `generated_dfd` | `appsec-review/generated-dfd/1` | current_out | required | reject |
 | `job_threat_model_generation` | `generated_threat_model` | `appsec-review/generated-threat-model/2` | current_out | required | reject |
 | `job_threat_model_generation` | `generated_model_evidence` | `appsec-review/generated-model-evidence/1` | current_out | required | reject |
@@ -239,7 +235,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_sanitizer_build`, `job_threat_model_generation`.
+Declared predecessors: `job_sanitizer_build`, `job_threat_model_generation`, `job_cbmc_analysis`.
 
 ### Declared dataflow
 
@@ -946,71 +942,51 @@ flowchart LR
   input_schema139["appsec-review/security-tagging-handoff/1"]
   producer139 --> input139 --> job
   input139 -. schema .-> input_schema139
-  producer140["job_owasp_control_assessment"]
-  input140["owasp_model_receipts"]
-  input_schema140["appsec-review/owasp-model-receipt/1"]
+  producer140["job_threat_model_generation"]
+  input140["generated_dfd"]
+  input_schema140["appsec-review/generated-dfd/1"]
   producer140 --> input140 --> job
   input140 -. schema .-> input_schema140
-  producer141["job_owasp_control_assessment"]
-  input141["owasp_workbench"]
-  input_schema141["appsec-review/owasp-index-shard/1"]
+  producer141["job_threat_model_generation"]
+  input141["generated_threat_model"]
+  input_schema141["appsec-review/generated-threat-model/2"]
   producer141 --> input141 --> job
   input141 -. schema .-> input_schema141
-  producer142["job_owasp_control_assessment"]
-  input142["owasp_documents"]
-  input_schema142["appsec-review/owasp-workbench-result/1"]
+  producer142["job_threat_model_generation"]
+  input142["generated_model_evidence"]
+  input_schema142["appsec-review/generated-model-evidence/1"]
   producer142 --> input142 --> job
   input142 -. schema .-> input_schema142
-  producer143["job_owasp_control_assessment"]
-  input143["owasp_control_gaps"]
-  input_schema143["appsec-review/owasp-control-gap/1"]
+  producer143["job_threat_model_generation"]
+  input143["generated_model_views"]
+  input_schema143["text/markdown"]
   producer143 --> input143 --> job
   input143 -. schema .-> input_schema143
   producer144["job_threat_model_generation"]
-  input144["generated_dfd"]
-  input_schema144["appsec-review/generated-dfd/1"]
+  input144["generated_tm7"]
+  input_schema144["application/xml+tm7"]
   producer144 --> input144 --> job
   input144 -. schema .-> input_schema144
   producer145["job_threat_model_generation"]
-  input145["generated_threat_model"]
-  input_schema145["appsec-review/generated-threat-model/2"]
+  input145["generated_otm"]
+  input_schema145["otm/0.2.0"]
   producer145 --> input145 --> job
   input145 -. schema .-> input_schema145
   producer146["job_threat_model_generation"]
-  input146["generated_model_evidence"]
-  input_schema146["appsec-review/generated-model-evidence/1"]
+  input146["generated_sarif"]
+  input_schema146["application/sarif+json;version=2.1.0"]
   producer146 --> input146 --> job
   input146 -. schema .-> input_schema146
   producer147["job_threat_model_generation"]
-  input147["generated_model_views"]
-  input_schema147["text/markdown"]
+  input147["threat_model_documents"]
+  input_schema147["appsec-review/threat-model-generation/1"]
   producer147 --> input147 --> job
   input147 -. schema .-> input_schema147
   producer148["job_threat_model_generation"]
-  input148["generated_tm7"]
-  input_schema148["application/xml+tm7"]
+  input148["threat_model_observations"]
+  input_schema148["appsec-review/retrieval-index/2"]
   producer148 --> input148 --> job
   input148 -. schema .-> input_schema148
-  producer149["job_threat_model_generation"]
-  input149["generated_otm"]
-  input_schema149["otm/0.2.0"]
-  producer149 --> input149 --> job
-  input149 -. schema .-> input_schema149
-  producer150["job_threat_model_generation"]
-  input150["generated_sarif"]
-  input_schema150["application/sarif+json;version=2.1.0"]
-  producer150 --> input150 --> job
-  input150 -. schema .-> input_schema150
-  producer151["job_threat_model_generation"]
-  input151["threat_model_documents"]
-  input_schema151["appsec-review/threat-model-generation/1"]
-  producer151 --> input151 --> job
-  input151 -. schema .-> input_schema151
-  producer152["job_threat_model_generation"]
-  input152["threat_model_observations"]
-  input_schema152["appsec-review/retrieval-index/2"]
-  producer152 --> input152 --> job
-  input152 -. schema .-> input_schema152
   output0["accepted_input_summary"]
   output_schema0["appsec-review/review-data-indexing-inputs/2"]
   job --> output0

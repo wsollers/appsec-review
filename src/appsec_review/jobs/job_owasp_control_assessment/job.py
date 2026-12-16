@@ -214,7 +214,7 @@ _EVENT_COUNTERS = (
     "known_output_tokens_subtotal", "unknown_usage_attempts", "cost_usd", "duration_ms", "retries",
 )
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
-DEFAULT_DAGSTER_CELL_MAX_WORKERS = 2
+DEFAULT_DAGSTER_CELL_MAX_WORKERS = 3
 FALLBACK_CONTEXT_ROWS = 32
 HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
 ASSESSMENT_HIGH_REASONING_TOKENS_PER_SUBJECT = 1_250
@@ -1112,7 +1112,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 return (pos in ready_positions and batches[pos]["batch_id"] in admitted
                         and fail_cell != CELLS[pos % len(CELLS)])
 
-            def _evaluate_position(pos: int, base_resolver: Any, *, key_sha: str = "") -> dict[str, Any]:
+            def _evaluate_position(
+                pos: int,
+                base_resolver: Any,
+                *,
+                key_sha: str = "",
+                part_pool: PublicationThreadPoolExecutor | None = None,
+            ) -> dict[str, Any]:
                 batch = batches[pos]
                 canonical_cell = CELLS[pos % len(CELLS)]
                 ready = pos in ready_positions
@@ -1133,6 +1139,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             reviewer_profile=settings["models"][typed.reviewer_profile],
                             fallback_profile=settings["models"][typed.reviewer_profile],
                             resolver=_res, infer=transport(), independent=False,
+                            part_pool=part_pool,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
                         if typed.mode is AssessmentMode.ASSESSMENT else None)
                 finally:
@@ -1172,9 +1179,14 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             ) -> dict[int, dict[str, Any]]:
                 launched_count = sum(1 for pos in positions if _is_launched(pos))
                 base_resolver = None
+                shared_part_pool: PublicationThreadPoolExecutor | None = None
                 if launched_count > 0 and typed.mode is AssessmentMode.ASSESSMENT:
                     base_resolver = _resolver(unit)
                     _warm_resolver(base_resolver)
+                    shared_part_pool = PublicationThreadPoolExecutor(
+                        max_workers=max(1, max(1, worker_limit) * 3),
+                        thread_name_prefix="owasp-val-part",
+                    )
                 try:
                     outcomes: dict[int, dict[str, Any]] = {}
                     remaining_positions: list[int] = []
@@ -1206,7 +1218,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         if claim_path is not None and not _try_claim_multiprocess(claim_path):
                             return None
                         try:
-                            record = _evaluate_position(pos, base_resolver, key_sha=key_sha)
+                            record = _evaluate_position(
+                                pos, base_resolver, key_sha=key_sha, part_pool=shared_part_pool,
+                            )
                             if batches_dir is not None:
                                 _atomic_spool_json(batches_dir / f"batch_{pos:06d}.json", record)
                             return record
@@ -1273,8 +1287,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 time.sleep(0.02)
                     return outcomes
                 finally:
-                    if base_resolver is not None:
-                        _close_resolver_core(base_resolver)
+                    try:
+                        if shared_part_pool is not None:
+                            shared_part_pool.shutdown(wait=True)
+                    finally:
+                        if base_resolver is not None:
+                            _close_resolver_core(base_resolver)
 
             attempt_root = getattr(unit.job, "attempt_root", None)
             if attempt_root is None:
@@ -1416,8 +1434,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             packages_by_batch = unit.output("batching.build_packages")["packages"]
             needs_review = any(batch_requires_independent_review(batch) for batch in batches)
             base_resolver = _resolver(unit) if needs_review else None
+            review_part_pool: PublicationThreadPoolExecutor | None = None
             if base_resolver is not None:
                 _warm_resolver(base_resolver)
+                review_part_pool = PublicationThreadPoolExecutor(
+                    max_workers=max(1, max_workers),
+                    thread_name_prefix="owasp-rev-part",
+                )
             try:
                 def review(batch: Mapping[str, Any]) -> Mapping[str, Any]:
                     if not batch_requires_independent_review(batch):
@@ -1438,6 +1461,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             infer=transport(),
                             worker_result=batch["worker"],
                             validation_retrieval=batch["metrics"].get("retrieval"),
+                            part_pool=review_part_pool,
                             attempt_id=unit.job.attempt_id,
                             unit_id=unit.unit_id,
                         )
@@ -1452,8 +1476,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     )
                 )
             finally:
-                if base_resolver is not None:
-                    _close_resolver_core(base_resolver)
+                try:
+                    if review_part_pool is not None:
+                        review_part_pool.shutdown(wait=True)
+                finally:
+                    if base_resolver is not None:
+                        _close_resolver_core(base_resolver)
         else:
             reviewed_batches = []
             verified = verify_results(batches, assessment_mode=typed.mode.value, max_workers=max_workers)

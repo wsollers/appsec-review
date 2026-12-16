@@ -369,12 +369,13 @@ def test_selected_view_skips_unselected_cross_shard_endpoints_while_full_view_en
     with pytest.raises(ValueError, match=rf"^relation closure mismatch: default/{re.escape(cross_rel.relation_id)}$"):
         load_verified_manifest(root, broken_manifest, broken_sha)
 
-def test_code_location_compose_memory_limit_is_8g() -> None:
+def test_code_location_compose_memory_limit_is_16g() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     compose = yaml.safe_load((repo_root / "deploy/dagster/compose.yaml").read_text(encoding="utf-8"))
     code_location = compose["services"]["code-location"]
-    assert code_location["mem_limit"] == "8g"
-    assert code_location["memswap_limit"] == "8g"
+    assert code_location["mem_limit"] == "16g"
+    assert code_location["memswap_limit"] == "16g"
+    assert code_location["pids_limit"] == 4096
 
 
 def _write_diamond_config(root: Path, run_root: Path, job_ids: tuple[str, ...]) -> None:

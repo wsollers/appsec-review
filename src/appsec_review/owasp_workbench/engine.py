@@ -712,7 +712,7 @@ def assess_batch(batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]
                         "cost_usd": None, "duration_ms": 0, "retries": 0}}
 
 
-DEFAULT_MAX_WORKERS = 6
+DEFAULT_MAX_WORKERS = 12
 
 
 def batch_requires_independent_review(batch: Mapping[str, Any]) -> bool:

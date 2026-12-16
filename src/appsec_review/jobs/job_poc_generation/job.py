@@ -141,7 +141,10 @@ def _order(candidates: Sequence[PocCandidate]) -> list[PocCandidate]:
 
 
 def _pool(settings: PocGenerationSettings, items: Sequence[Any], work: Callable[[Any], Any]) -> list[Any]:
-    with ThreadPoolExecutor(max_workers=max(1, settings.workers)) as pool:
+    worker_count = max(1, settings.workers)
+    if len(items) <= 1 or worker_count == 1:
+        return [work(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(len(items), worker_count), thread_name_prefix="poc-gen") as pool:
         return list(pool.map(work, items))
 
 

@@ -162,9 +162,9 @@ services:
   code-location:
     <<: *dagster-service
     cpus: 4
-    mem_limit: 8g
-    memswap_limit: 8g
-    pids_limit: 2048
+    mem_limit: 16g
+    memswap_limit: 16g
+    pids_limit: 4096
     group_add:
       - "${APPSEC_DOCKER_GID:-0}"
     # The in-container gate (appsec_review.signing.container_self_check) requires this container's own

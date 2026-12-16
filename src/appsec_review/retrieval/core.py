@@ -2158,8 +2158,13 @@ class RetrievalCore:
                     if value is not None:
                         clauses.append(column + "=?")
                         values.append(value)
-                sql = "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " + " AND ".join(clauses)
-                sql += " ORDER BY e.identity LIMIT ?"
+                join_kind = "INNER JOIN" if path is not None else "LEFT JOIN"
+                order_col = "l.entity_id" if path is not None else "e.identity"
+                sql = (
+                    f"SELECT e.*, l.* FROM entities e {join_kind} locations l "
+                    "ON l.entity_id=e.identity WHERE " + " AND ".join(clauses)
+                )
+                sql += f" ORDER BY {order_col} LIMIT ?"
                 values.append(offset + limit + 1)
                 for shard in self.indexes[index_name]:
                     with closing(self._database(shard, deadline)) as database:

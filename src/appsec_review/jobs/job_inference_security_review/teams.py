@@ -298,13 +298,15 @@ def is_lane_completed_on_disk(attempt_root: Path | None, lane: Lane | str) -> bo
 
 
 class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
-    """Run-wide kernel file-lock semaphore that dynamically reclaims finished sibling-lane team slots.
+    """Run-wide kernel file-lock semaphore that partitions active lanes across ``0 .. boosted_slots - 1``.
 
-    While both ``lead`` and ``hunt`` are active, each lane acquires only from ``0 .. base_slots - 1``
-    (``review_teams``). Once the sibling lane finishes ? observed either via a shared in-process
-    ``threading.Event`` or via ``<attempt_root>/lane_<sibling>_completed.json`` in Dagster multiprocess ?
-    ``effective_slots(lane)`` latches up to ``boosted_review_teams(base_slots)`` (``min(2 * review_teams, 12)``)
-    without altering ``ctx.settings.teams.review_teams``, package routing, or ``cell_fingerprint``.
+    While both ``lead`` and ``hunt`` are active, ``lead`` acquires from ``0 .. base_slots - 1`` and
+    ``hunt`` acquires from ``boosted_slots - 1`` down to ``boosted_slots - base_slots`` so both lanes
+    utilize the full ``0 .. boosted_slots - 1`` pool without leaving upper slots idle. Once the sibling
+    lane finishes — observed either via a shared in-process ``threading.Event`` or via
+    ``<attempt_root>/lane_<sibling>_completed.json`` in Dagster multiprocess — ``candidate_slots(lane)``
+    opens the full ``0 .. boosted_slots - 1`` range (``min(2 * review_teams, 12)``) without altering
+    ``ctx.settings.teams.review_teams``, package routing, or ``cell_fingerprint``.
     """
 
     def __init__(
@@ -400,6 +402,14 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
     def effective_slots(self, lane: Lane | str) -> int:
         return self.boosted_slots if self.is_sibling_completed(lane) else self.base_slots
 
+    def candidate_slots(self, lane: Lane | str) -> tuple[int, ...]:
+        selected = Lane(lane)
+        if self.is_sibling_completed(selected):
+            return tuple(range(self.boosted_slots))
+        if selected is Lane.LEAD:
+            return tuple(range(self.base_slots))
+        return tuple(range(self.boosted_slots - 1, self.boosted_slots - self.base_slots - 1, -1))
+
     def mark_lane_completed(
         self,
         lane: Lane | str,
@@ -417,8 +427,7 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         return marker
 
     def _try_any_for(self, lane: Lane) -> tuple[int, FileLock] | None:
-        limit = self.effective_slots(lane)
-        for slot in range(limit):
+        for slot in self.candidate_slots(lane):
             lock = FileLock(self.slot_path(slot))
             try:
                 lock.__enter__()
@@ -672,6 +681,9 @@ class ReviewContext:
     native_continuity: Any = None
     _native_continuity_loaded: bool = False
     attempt_root: Path | None = None
+    _red_pool: Any = field(default=None, repr=False, compare=False)
+    _review_pool: Any = field(default=None, repr=False, compare=False)
+    _judge_pool: Any = field(default=None, repr=False, compare=False)
     _bundles: dict[str, dict[str, Any]] = field(default_factory=dict)
     _populations: dict[_PopulationKey, dict[str, Any]] = field(default_factory=dict)
     _population_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -3081,10 +3093,55 @@ def _skip(result: TeamResult, work: PackageWork, reds: list[_Cell], reason: str,
             result.coverage.append(_coverage_row(work, cell))
 
 
+@contextmanager
+def _borrow_or_create_pool(
+    shared_pool: Any,
+    *,
+    max_workers: int,
+    thread_name_prefix: str,
+) -> Iterator[ThreadPoolExecutor]:
+    if shared_pool is not None:
+        yield shared_pool
+        return
+    with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=thread_name_prefix) as pool:
+        yield pool
+
+
+@contextmanager
+def _lane_worker_pools(ctx: ReviewContext, *, lane: Lane, boosted_teams: int) -> Iterator[None]:
+    teams_cfg = ctx.settings.teams
+    judge_cfg = ctx.settings.judge
+    red_workers = max(1, boosted_teams * max(1, int(teams_cfg.red_per_team)))
+    review_workers = max(
+        1,
+        boosted_teams * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
+    )
+    judge_workers = max(1, boosted_teams * max(1, int(judge_cfg.workers) if judge_cfg else 1))
+    prev_red, prev_review, prev_judge = ctx._red_pool, ctx._review_pool, ctx._judge_pool
+    with (
+        ThreadPoolExecutor(max_workers=red_workers, thread_name_prefix=f"{lane.value}-red") as red_pool,
+        ThreadPoolExecutor(max_workers=review_workers, thread_name_prefix=f"{lane.value}-review") as review_pool,
+        ThreadPoolExecutor(max_workers=judge_workers, thread_name_prefix=f"{lane.value}-judge") as judge_pool,
+    ):
+        ctx._red_pool = red_pool
+        ctx._review_pool = review_pool
+        ctx._judge_pool = judge_pool
+        try:
+            yield
+        finally:
+            ctx._red_pool = prev_red
+            ctx._review_pool = prev_review
+            ctx._judge_pool = prev_judge
+
+
 def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], reds: list[_Cell],
                result: TeamResult) -> None:
     teams = ctx.settings.teams
-    with ThreadPoolExecutor(max_workers=max(1, teams.red_per_team), thread_name_prefix="red") as pool:
+    with _borrow_or_create_pool(
+        ctx._red_pool,
+        max_workers=max(1, teams.red_per_team),
+        thread_name_prefix="red",
+    ) as pool:
         futures = [pool.submit(_run, ctx, cell, _validator(ctx, cell.spec.role, invocation=cell.invocation))
                    for cell in reds]
         _await_ordered(futures, ctx=ctx)
@@ -3137,7 +3194,11 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                          task_input=verifier_input)
         reviews.append((group, blues, verifier))
     workers = max(1, teams.blue_per_team + teams.verifier_per_team)
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
+    with _borrow_or_create_pool(
+        ctx._review_pool,
+        max_workers=workers,
+        thread_name_prefix="review",
+    ) as pool:
         futures = []
         for group, blues, verifier in reviews:
             claim_id = group["claim"].claim_id
@@ -3241,7 +3302,11 @@ def _run_judges(ctx: ReviewContext, plans: Sequence[_JudgePlan]) -> None:
         return
     settings = ctx.settings.judge
     workers = max(1, min(settings.workers if settings else 1, len(plans)))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="judge") as pool:
+    with _borrow_or_create_pool(
+        ctx._judge_pool,
+        max_workers=workers,
+        thread_name_prefix="judge",
+    ) as pool:
         futures = [pool.submit(_run, ctx, plan.cell, _validator(ctx, Role.ADJUDICATION_JUDGE,
                                                                 claim_id=plan.group["claim"].claim_id),
                                capture=True) for plan in plans]
@@ -3843,57 +3908,58 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
             poll_seconds=ctx.semaphore.poll_seconds,
         )
     lane_completed_status = "COMPLETED"
+    base_workers = max(1, int(ctx.settings.teams.review_teams))
+    boosted_workers = (
+        ctx.semaphore.boosted_slots
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+        else base_workers
+    )
     try:
-        if _use_streaming_pipeline(ctx):
-            teams = _run_packages_streaming(
-                ctx,
-                lane,
-                ordered,
-                launches=launches,
-                package_allocation_lane=package_allocation[lane],
-                spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
-            )
-        else:
-            base_workers = max(1, int(ctx.settings.teams.review_teams))
-            boosted_workers = (
-                ctx.semaphore.boosted_slots
-                if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-                else base_workers
-            )
-            limiter = _DynamicStageLimiter(
-                base_limit=base_workers,
-                boosted_limit=boosted_workers,
-                is_boosted=(
-                    (lambda: ctx.semaphore.is_sibling_completed(lane))
-                    if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-                    else (lambda: False)
-                ),
-            )
-            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
-                ctx.semaphore.add_listener(limiter.notify)
+        with _lane_worker_pools(ctx, lane=lane, boosted_teams=boosted_workers):
+            if _use_streaming_pipeline(ctx):
+                teams = _run_packages_streaming(
+                    ctx,
+                    lane,
+                    ordered,
+                    launches=launches,
+                    package_allocation_lane=package_allocation[lane],
+                    spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
+                )
+            else:
+                limiter = _DynamicStageLimiter(
+                    base_limit=base_workers,
+                    boosted_limit=boosted_workers,
+                    is_boosted=(
+                        (lambda: ctx.semaphore.is_sibling_completed(lane))
+                        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+                        else (lambda: False)
+                    ),
+                )
+                if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+                    ctx.semaphore.add_listener(limiter.notify)
 
-            def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
-                try:
-                    if not launch:
-                        return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
-                    with limiter.slot(should_abort=lambda: _is_aborted(ctx)):
-                        return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
-                finally:
-                    _close_thread_retrieval_pools(ctx)
+                def _run_team_gated(work_item: PackageWork, *, launch: bool, not_launched_reason: str) -> TeamResult:
+                    try:
+                        if not launch:
+                            return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
+                        with limiter.slot(should_abort=lambda: _is_aborted(ctx)):
+                            return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
+                    finally:
+                        _close_thread_retrieval_pools(ctx)
 
-            with ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value) as pool:
-                futures = []
-                for index, work in enumerate(ordered):
-                    limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
-                    futures.append(
-                        pool.submit(
-                            _run_team_gated,
-                            work,
-                            launch=index < launches,
-                            not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})",
+                with ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value) as pool:
+                    futures = []
+                    for index, work in enumerate(ordered):
+                        limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
+                        futures.append(
+                            pool.submit(
+                                _run_team_gated,
+                                work,
+                                launch=index < launches,
+                                not_launched_reason=f"lane {lane.value} allocation of {launches} exhausted ({limit})",
+                            )
                         )
-                    )
-                teams = _await_ordered(futures, ctx=ctx)
+                    teams = _await_ordered(futures, ctx=ctx)
     except BaseException:
         lane_completed_status = "FAILED"
         raise
@@ -5573,7 +5639,8 @@ def _on_streaming_discovery(
                 bounce_index=0,
             )
             if reds:
-                with ThreadPoolExecutor(
+                with _borrow_or_create_pool(
+                    ctx._red_pool,
                     max_workers=max(1, ctx.settings.teams.red_per_team),
                     thread_name_prefix="red",
                 ) as pool:
@@ -5810,7 +5877,11 @@ def _on_streaming_verify_refute_inner(
         )
 
         workers = max(1, teams_cfg.blue_per_team + teams_cfg.verifier_per_team)
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="review") as pool:
+        with _borrow_or_create_pool(
+            ctx._review_pool,
+            max_workers=workers,
+            thread_name_prefix="review",
+        ) as pool:
             futures = []
             for blue in blues:
                 futures.append(

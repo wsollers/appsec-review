@@ -96,6 +96,8 @@ DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_codeql_analysis", "codeql_observations"),
     ("job_clang_static_analysis", "clang_static_observations"),
     ("job_cpp_compiled_analysis", "infer_observations"),
+)
+OWASP_STANDALONE_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_owasp_control_assessment", "owasp_workbench"),
     ("job_owasp_control_assessment", "owasp_control_gaps"),
 )
@@ -320,11 +322,16 @@ class IndexEvidenceView:
     """
 
     def __init__(self, run_root: Path, upstream_handoffs: Mapping[str, str] | None = None, *,
-                 inputs: Iterable[tuple[str, str]] = DECLARED_INPUTS,
+                 inputs: Iterable[tuple[str, str]] | None = None,
                  resolved_config_sha256: str | None = None) -> None:
         self.run_root = Path(run_root).resolve()
         self._pins = None if upstream_handoffs is None else dict(upstream_handoffs)
-        self._inputs = frozenset((str(producer), str(output_kind)) for producer, output_kind in inputs)
+        effective_inputs = (
+            (*DECLARED_INPUTS, *OWASP_STANDALONE_INPUTS)
+            if inputs is None and (self._pins is None or "job_owasp_control_assessment" in self._pins)
+            else (DECLARED_INPUTS if inputs is None else inputs)
+        )
+        self._inputs = frozenset((str(producer), str(output_kind)) for producer, output_kind in effective_inputs)
         self._producers: dict[str, _Producer | None] = {}
         self._control_rows_cache: tuple[str, list[Any]] | None = None
         self._disabled_jobs: frozenset[str] | None = None

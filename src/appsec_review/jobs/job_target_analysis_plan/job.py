@@ -751,7 +751,7 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         validation_identity=None,
         units=units,
         produces=PRODUCES, consumes=CONSUMES,
-        schedule_after=("job_ci_configuration_analysis",),
+        schedule_after=(),
         dispatch=DispatchClass.REVIEW_GRAPH,
         target_access=TargetAccess.CHECKOUT,
     )

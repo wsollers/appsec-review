@@ -565,6 +565,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 packages: Sequence[Mapping[str, Any]], role: str, profile: Mapping[str, Any],
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
                 fallback_profile: Mapping[str, Any] | None = None,
+                part_pool: PublicationThreadPoolExecutor | None = None,
                 attempt_id: str = "-", unit_id: str = "validation.assessment") -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
 
@@ -630,56 +631,83 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
             )
     else:
         part_worker_count = min(len(parts), len(dispatchable_indices), MAX_PART_WORKERS)
-        part_queue: deque[int] = deque(dispatchable_indices)
+        inline_idx = dispatchable_indices[0]
+        helper_indices = dispatchable_indices[1:]
+        helper_workers = max(1, min(len(helper_indices), part_worker_count - 1))
+        part_queue: deque[int] = deque(helper_indices)
         part_queue_lock = threading.Lock()
+        cancel_event = threading.Event()
+
+        def _run_one_part(idx: int) -> tuple[dict[str, Any], Mapping[str, int] | None]:
+            part_resolver = _clone_part_resolver(resolver)
+            try:
+                out = _investigate_part(
+                    parts[idx],
+                    number=idx,
+                    parts=len(parts),
+                    run_root=run_root,
+                    batch=batch,
+                    role=role,
+                    profile=profile,
+                    settings=settings,
+                    resolver=part_resolver,
+                    infer=infer,
+                    guidance=guidance,
+                    text=text,
+                    log=log,
+                    correlation=correlation,
+                    rescue_profile=rescue_profile,
+                )
+                metrics_snap = (
+                    dict(part_resolver.metrics)
+                    if part_resolver is not resolver and hasattr(part_resolver, "metrics")
+                    else None
+                )
+                return out, metrics_snap
+            finally:
+                if part_resolver is not resolver:
+                    _close_part_resolver_thread_pool(part_resolver)
 
         def _part_worker_loop() -> tuple[dict[int, dict[str, Any]], dict[int, Mapping[str, int]]]:
             local_outcomes: dict[int, dict[str, Any]] = {}
             local_metrics: dict[int, Mapping[str, int]] = {}
-            while True:
+            while not cancel_event.is_set():
                 with part_queue_lock:
-                    if not part_queue:
+                    if not part_queue or cancel_event.is_set():
                         return local_outcomes, local_metrics
                     idx = part_queue.popleft()
-                part_resolver = _clone_part_resolver(resolver)
-                try:
-                    local_outcomes[idx] = _investigate_part(
-                        parts[idx],
-                        number=idx,
-                        parts=len(parts),
-                        run_root=run_root,
-                        batch=batch,
-                        role=role,
-                        profile=profile,
-                        settings=settings,
-                        resolver=part_resolver,
-                        infer=infer,
-                        guidance=guidance,
-                        text=text,
-                        log=log,
-                        correlation=correlation,
-                        rescue_profile=rescue_profile,
-                    )
-                    if part_resolver is not resolver and hasattr(part_resolver, "metrics"):
-                        local_metrics[idx] = dict(part_resolver.metrics)
-                finally:
-                    if part_resolver is not resolver:
-                        _close_part_resolver_thread_pool(part_resolver)
+                out, metrics_snap = _run_one_part(idx)
+                local_outcomes[idx] = out
+                if metrics_snap is not None:
+                    local_metrics[idx] = metrics_snap
+            return local_outcomes, local_metrics
 
-        with PublicationThreadPoolExecutor(
-            max_workers=part_worker_count,
-            thread_name_prefix="owasp-part",
-        ) as pool:
-            futures = [pool.submit(_part_worker_loop) for _ in range(part_worker_count)]
-            pending = set(futures)
+        def _dispatch_with_pool(pool: PublicationThreadPoolExecutor) -> None:
+            futures = [pool.submit(_part_worker_loop) for _ in range(helper_workers)]
             first_exc: BaseException | None = None
+            try:
+                inline_out, inline_metrics = _run_one_part(inline_idx)
+                outcomes_by_index[inline_idx] = inline_out
+                if inline_metrics is not None:
+                    part_metrics_by_index[inline_idx] = inline_metrics
+            except BaseException as exc:
+                first_exc = exc
+                cancel_event.set()
+                with part_queue_lock:
+                    part_queue.clear()
+                for fut in futures:
+                    fut.cancel()
+            pending = set(futures)
             while pending:
                 done, pending = wait(pending, return_when=FIRST_EXCEPTION)
                 for fut in done:
+                    if fut.cancelled():
+                        continue
                     exc = fut.exception()
                     if exc is not None and first_exc is None:
                         first_exc = exc
                 if first_exc is not None:
+                    cancel_event.set()
                     with part_queue_lock:
                         part_queue.clear()
                     for fut in pending:
@@ -691,6 +719,15 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 sub_outcomes, sub_metrics = fut.result()
                 outcomes_by_index.update(sub_outcomes)
                 part_metrics_by_index.update(sub_metrics)
+
+        if part_pool is not None:
+            _dispatch_with_pool(part_pool)
+        else:
+            with PublicationThreadPoolExecutor(
+                max_workers=helper_workers,
+                thread_name_prefix="owasp-part",
+            ) as local_pool:
+                _dispatch_with_pool(local_pool)
 
     outcomes: list[dict[str, Any]] = []
     outcomes_by_row: dict[str, list[dict[str, Any]]] = {}
@@ -1267,6 +1304,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               worker_result: Mapping[str, Any] | None = None,
               validation_retrieval: Mapping[str, int] | None = None,
               fallback_profile: Mapping[str, Any] | None = None,
+              part_pool: PublicationThreadPoolExecutor | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment") -> dict[str, Any]:
     ready = [package for package in packages if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
@@ -1283,13 +1321,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     worker = dict(worker_result) if worker_result is not None else investigate(
         repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
         role="control_assessor", profile=worker_profile, fallback_profile=effective_fallback,
-        settings=settings, resolver=resolver, infer=infer,
+        settings=settings, resolver=resolver, infer=infer, part_pool=part_pool,
         attempt_id=attempt_id, unit_id=unit_id) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = (
         investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
             role="independent_reviewer", profile=reviewer_profile, settings=settings, resolver=resolver, infer=infer,
-            attempt_id=attempt_id, unit_id=unit_id)
+            part_pool=part_pool, attempt_id=attempt_id, unit_id=unit_id)
         if ready and independent and worker.get("proposal") is not None else empty
     )
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}

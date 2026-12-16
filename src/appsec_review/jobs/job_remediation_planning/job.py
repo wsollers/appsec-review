@@ -96,7 +96,7 @@ def _remediation_validation_scope(root: Path):
 
 def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], AcceptedBuilds] | None = None,
               core_factory: CoreFactory | None = None, repository_root: Path | None = None,
-              max_workers: int = 4) -> Job:
+              max_workers: int = 12) -> Job:
     if isinstance(max_workers, bool) or not isinstance(max_workers, int):
         raise ValueError("max_workers must be an integer")
     configured_max_workers = max(1, max_workers)

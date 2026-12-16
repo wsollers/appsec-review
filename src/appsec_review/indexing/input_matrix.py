@@ -17,9 +17,13 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 
-# Standalone reporting jobs that depend only on pre-indexing producers and run asynchronously
-# alongside midstream indexing and review without blocking ``job_review_data_indexing``.
-ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({"job_threat_model_report"})
+# Standalone or midstream-parallel jobs that depend only on pre-indexing producers and run
+# asynchronously alongside midstream indexing, package assembly, and Hunt Club without blocking
+# ``job_review_data_indexing`` (rejoining downstream at ``job_inference_security_review`` or reporting).
+ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
+    "job_owasp_control_assessment",
+    "job_threat_model_report",
+})
 
 
 def internal_producers() -> frozenset[str]:

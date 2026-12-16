@@ -92,9 +92,8 @@ def test_every_input_requirement_field_and_dispatch_policy_is_pinned() -> None:
         "job_source_history_analysis",
         "job_target_catalog",
     )
-    assert job.schedule_after == ("job_ci_configuration_analysis",)
+    assert job.schedule_after == ()
     assert job.all_dependencies == (
-        "job_ci_configuration_analysis",
         ENVIRONMENT,
         "job_review_intake",
         "job_source_history_analysis",

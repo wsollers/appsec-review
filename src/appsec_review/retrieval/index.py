@@ -991,6 +991,9 @@ _SHARD_TABLES = (
     )""",
 )
 _SHARD_INDEXES = (
+    "CREATE INDEX entities_kind_identity ON entities(kind, identity)",
+    "CREATE INDEX entities_name_identity ON entities(name, identity)",
+    "CREATE INDEX locations_path_entity ON locations(path, entity_id)",
     "CREATE INDEX relations_source ON relations(source_id, kind)",
     "CREATE INDEX relations_target ON relations(target_id, kind)",
 )

@@ -3673,6 +3673,7 @@ class ClubManager:
         self._team_claimed_areas: dict[str, list[ComponentBoardItem]] = {}
         self._spool: AtomicMaildirSpool | None = None
         self._stage_transitions: tuple[StageTransitionEvent, ...] = ()
+        self._helper_pool: PublicationThreadPoolExecutor | None = None
 
         self._manager_token = self._store.register_manager()
         self._store.seed_board(scope.board_items)
@@ -5964,11 +5965,15 @@ class ClubManager:
                 max_queries_override=0,
             )
 
-        with PublicationThreadPoolExecutor(max_workers=2, thread_name_prefix=f"club-{team.team_index}") as pool:
-            f_out = pool.submit(_run_outside)
-            f_in = pool.submit(_run_inside)
-            out_res = f_out.result()
+        if self._helper_pool is not None:
+            f_in = self._helper_pool.submit(_run_inside)
+            out_res = _run_outside()
             in_res = f_in.result()
+        else:
+            with PublicationThreadPoolExecutor(max_workers=1, thread_name_prefix=f"club-{team.team_index}") as pool:
+                f_in = pool.submit(_run_inside)
+                out_res = _run_outside()
+                in_res = f_in.result()
 
         # Seal each valid directional observation immediately before any peer exchange!
         for rev_token, rev_res, rev_persona, rev_dir in (
@@ -6885,12 +6890,18 @@ class ClubManager:
                     if next_event is not None:
                         next_event.set()
 
-            with PublicationThreadPoolExecutor(
-                max_workers=min(len(batches), 4),
-                thread_name_prefix=f"club-blue-{team.team_index}",
-            ) as blue_pool:
-                blue_futures = [blue_pool.submit(_run_blue_batch, idx) for idx in range(len(batches))]
-                blue_outcomes = [fut.result() for fut in blue_futures]
+            if self._helper_pool is not None:
+                tail_futures = [self._helper_pool.submit(_run_blue_batch, idx) for idx in range(1, len(batches))]
+                first_out = _run_blue_batch(0)
+                blue_outcomes = [first_out, *(fut.result() for fut in tail_futures)]
+            else:
+                with PublicationThreadPoolExecutor(
+                    max_workers=max(1, min(len(batches) - 1, 3)),
+                    thread_name_prefix=f"club-blue-{team.team_index}",
+                ) as blue_pool:
+                    tail_futures = [blue_pool.submit(_run_blue_batch, idx) for idx in range(1, len(batches))]
+                    first_out = _run_blue_batch(0)
+                    blue_outcomes = [first_out, *(fut.result() for fut in tail_futures)]
 
         state.origin_outcomes.extend(blue_outcomes)
 
@@ -7774,6 +7785,7 @@ class ClubManager:
                     fsync=False,
                 )
                 worker_count = max(1, self._settings.teams)
+                helper_workers = max(4, worker_count * 2)
                 pipeline = CooperatingStagePipeline(
                     analysis_workers=worker_count,
                     judging_workers=worker_count,
@@ -7787,15 +7799,23 @@ class ClubManager:
                     _TeamDiscoveryTurn(team=team, iteration=0)
                     for team in self._teams
                 ]
-                self._stage_transitions = pipeline.run(
-                    initial_turns,
-                    spool_serializer=lambda turn: {
-                        "kind": "discovery",
-                        "team_id": turn.team.team_id,
-                        "iteration": turn.iteration,
-                    },
-                )
-                self._settle_pending_cross_team_inbox()
+                with PublicationThreadPoolExecutor(
+                    max_workers=helper_workers,
+                    thread_name_prefix="irc-helper",
+                ) as helper_pool:
+                    self._helper_pool = helper_pool
+                    try:
+                        self._stage_transitions = pipeline.run(
+                            initial_turns,
+                            spool_serializer=lambda turn: {
+                                "kind": "discovery",
+                                "team_id": turn.team.team_id,
+                                "iteration": turn.iteration,
+                            },
+                        )
+                        self._settle_pending_cross_team_inbox()
+                    finally:
+                        self._helper_pool = None
 
             summary = self._store.close_session()
             for uncov_area_id in summary.get("uncovered_area_ids", ()):
