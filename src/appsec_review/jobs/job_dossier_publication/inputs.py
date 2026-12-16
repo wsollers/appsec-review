@@ -140,10 +140,39 @@ def load_inputs(root: Path, verified: Mapping[str, Any], settings: DossierPublic
                 decision_audit: AcceptedAudit | None = None) -> dict[str, Any]:
     if verified["run_id"] != root.name:
         raise IntegrityError("dossier accepted review belongs to another run")
+    from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
+    from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+        load_promoted_club_findings,
+    )
+    promoted = load_promoted_club_findings(root)
+    verified = merge_promoted_club_into_verified_review(root, verified, max_packages=settings.max_packages)
     findings = {row["finding_package_id"]: row for row in verified["packages"]}
     if len(findings) != len(verified["packages"]) or len(findings) > settings.max_packages:
         raise IntegrityError("dossier accepted finding accounting is invalid or exceeds max_packages")
-    projection = bound_json(root, verified["inputs"]["projection"], settings.max_artifact_bytes)
+    raw_projection = bound_json(root, verified["inputs"]["projection"], settings.max_artifact_bytes)
+    projection = dict(raw_projection)
+    proj_claims = list(raw_projection["claims"])
+    proj_relations = dict(raw_projection.get("relations") or {})
+    existing_claim_ids = {str(row["claim_id"]) for row in proj_claims}
+    for f_id, raw_club in sorted(promoted.findings.items()):
+        cid = str(raw_club["claim_id"])
+        if f_id in findings and cid not in existing_claim_ids:
+            existing_claim_ids.add(cid)
+            proj_claims.append({
+                "claim_id": cid,
+                "state": str(raw_club["state"]),
+                "lane": str(raw_club.get("lane") or "hunt"),
+                "package_id": str(raw_club.get("package_id") or ""),
+                "weakness_cwe": raw_club.get("weakness_cwe"),
+                "security_predicate": str(raw_club.get("security_predicate") or ""),
+                "statement": str(raw_club.get("statement") or raw_club.get("title") or ""),
+                "affected_entities": list(raw_club.get("affected_entities") or ()),
+                "cohort": str(raw_club.get("cohort") or "independent_review_club"),
+            })
+        if cid in promoted.relations_by_claim and cid not in proj_relations:
+            proj_relations[cid] = list(promoted.relations_by_claim[cid])
+    projection["claims"] = proj_claims
+    projection["relations"] = proj_relations
     claims = {row["claim_id"]: row for row in projection["claims"]}
     for finding in findings.values():
         if finding["claim_id"] not in claims or claims[finding["claim_id"]]["state"] != finding["state"]:

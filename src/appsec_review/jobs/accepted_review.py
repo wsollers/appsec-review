@@ -735,3 +735,95 @@ __all__ = [
     "project_score",
     "read_job_outputs",
 ]
+
+
+FINDING_PROJECTION_KEYS: tuple[str, ...] = (
+    "finding_package_id",
+    "sha256",
+    "path",
+    "claim_id",
+    "adjudication_id",
+    "lane",
+    "state",
+    "label",
+    "title",
+    "ship_block",
+    "independence",
+    "judge_verdict",
+    "verification_review_id",
+    "direct_evidence",
+    "analyst_assessed_evidence",
+    "missing_predicates",
+    "gap_ids",
+    "scores",
+    "poc",
+    "attack_chains",
+)
+
+
+def merge_promoted_club_into_verified_review(
+    run_root: Path,
+    verified_doc: Mapping[str, Any],
+    *,
+    max_packages: int | None = None,
+) -> dict[str, Any]:
+    """Deterministically merge novel promoted Independent Club findings into a ``VerifiedReview`` document."""
+    from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+        load_promoted_club_findings,
+    )
+
+    promoted = load_promoted_club_findings(run_root)
+    base = dict(verified_doc)
+    if not promoted.findings:
+        return base
+    existing_fids = {str(row["finding_package_id"]) for row in base["packages"]}
+    existing_cids = {str(row["claim_id"]) for row in base["packages"]}
+    novel_projections: list[dict[str, Any]] = []
+    for f_id in sorted(promoted.findings):
+        raw = promoted.findings[f_id]
+        cid = str(raw.get("claim_id") or "")
+        st = str(raw.get("state") or "")
+        if f_id in existing_fids or cid in existing_cids or st not in {"confirmed", "supported"}:
+            continue
+        existing_fids.add(f_id)
+        existing_cids.add(cid)
+        novel_projections.append({k: raw[k] for k in FINDING_PROJECTION_KEYS})
+    if not novel_projections:
+        return base
+    merged_packages = sorted(
+        [*base["packages"], *novel_projections],
+        key=lambda row: str(row["finding_package_id"]),
+    )
+    if max_packages is not None and len(merged_packages) > max_packages:
+        raise IntegrityError("accepted finding packages plus promoted club findings exceed max_packages")
+    base["packages"] = merged_packages
+    partition = {
+        "confirmed": sorted({
+            *base["partition"]["confirmed"],
+            *(p["finding_package_id"] for p in novel_projections if p["state"] == "confirmed"),
+        }),
+        "supported": sorted({
+            *base["partition"]["supported"],
+            *(p["finding_package_id"] for p in novel_projections if p["state"] == "supported"),
+        }),
+    }
+    base["partition"] = partition
+    existing_bindings = list(base.get("bindings", ()))
+    seen_bindings = {(str(b["path"]), str(b["sha256"])) for b in existing_bindings}
+    extra_bindings: list[tuple[str, str]] = []
+    for p in novel_projections:
+        pair = (str(p["path"]), str(p["sha256"]))
+        if pair not in seen_bindings:
+            seen_bindings.add(pair)
+            extra_bindings.append(pair)
+    if promoted.manifest_ref is not None:
+        mpair = (str(promoted.manifest_ref["path"]), str(promoted.manifest_ref["sha256"]))
+        if mpair not in seen_bindings:
+            seen_bindings.add(mpair)
+            extra_bindings.append(mpair)
+    if extra_bindings:
+        base["bindings"] = [
+            *existing_bindings,
+            *({"path": path_s, "sha256": sha_s} for path_s, sha_s in sorted(extra_bindings)),
+        ]
+    return base

@@ -126,14 +126,20 @@ def _merge_promoted_findings(
         return dict(findings)
     merged: dict[str, Mapping[str, Any]] = dict(findings)
     existing_claim_ids = {str(row.get("claim_id") or "") for row in merged.values()}
-    added_any = False
+    seen_bindings = {(str(b["path"]), str(b["sha256"])) for b in bindings}
     for f_id, f_proj in loaded.findings.items():
         if f_id not in merged and str(f_proj.get("claim_id") or "") not in existing_claim_ids:
             merged[f_id] = f_proj
-            bindings.append({"path": str(f_proj["path"]), "sha256": str(f_proj["sha256"])})
-            added_any = True
-    if added_any and loaded.manifest_ref is not None:
-        bindings.append(reference(loaded.manifest_ref))
+            bpair = (str(f_proj["path"]), str(f_proj["sha256"]))
+            if bpair not in seen_bindings:
+                seen_bindings.add(bpair)
+                bindings.append({"path": bpair[0], "sha256": bpair[1]})
+    if loaded.manifest_ref is not None:
+        mref = reference(loaded.manifest_ref)
+        mpair = (str(mref["path"]), str(mref["sha256"]))
+        if mpair not in seen_bindings and any(f_id in merged for f_id in loaded.findings):
+            seen_bindings.add(mpair)
+            bindings.append(mref)
     return merged
 
 

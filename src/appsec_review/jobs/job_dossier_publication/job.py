@@ -202,8 +202,8 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         document = load_inputs(unit.job.run_root, verified.document, settings,
                                decision_audit=getattr(verified, "decision_audit", None))
         unit.job.events.write(
-            "DOSSIER_INPUTS_VERIFIED", finding_packages=len(verified.document["packages"]),
-            confirmed_findings=sum(row["state"] == "confirmed" for row in verified.document["packages"]),
+            "DOSSIER_INPUTS_VERIFIED", finding_packages=len(document["verified_review"]["packages"]),
+            confirmed_findings=sum(row["state"] == "confirmed" for row in document["verified_review"]["packages"]),
             poc_outcomes=len(_poc(document)), accepted_producers=sum(value is not None
                 for value in document["producers"].values()),
             review_handoff_sha256=document["upstream"]["review_handoff"]["sha256"])

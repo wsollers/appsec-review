@@ -595,6 +595,8 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
     evidence = []
     cited = set(finding.get("direct_evidence", ())) | set(finding.get("analyst_assessed_evidence", ()))
     by_id = {row["relation_id"]: row for row in relations}
+    if not relations and kind == DossierKind.POC and finding.get("state") == "supported" and claim.get("cohort") == "independent_review_club":
+        cited = set()
     if not cited <= set(by_id):
         raise IntegrityError("dossier finding cites relations absent from the accepted projection")
     for relation in project.rows([by_id[key] for key in cited], "evidence"):

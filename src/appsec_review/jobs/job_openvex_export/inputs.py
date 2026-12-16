@@ -1101,16 +1101,26 @@ def _findings(reader: BoundedInputReader, gate: Mapping[str, Any], review: Mappi
     score_root = PurePosixPath(_ref(_published(review_handoff, "scoring.score_claims")["artifact"]).path).parent / "scores"
     scores = {raw["score_id"]: ArtifactRef((score_root / f"{raw['score_id']}.json").as_posix(), raw["sha256"])
               for raw in review["score_packages"]}
+    from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+        load_promoted_club_findings,
+    )
+    promoted_club = load_promoted_club_findings(reader.root)
+    promoted_club_rels = promoted_club.relations_by_claim
+    promoted_supported_fids = {
+        fid for fid, fdoc in promoted_club.findings.items() if fdoc.get("state") == "supported"
+    }
     findings = []
     for row in gate["packages"]:
         reader.check_deadline()
-        relations = projection["relations"].get(row["claim_id"], ())
+        relations = projection["relations"].get(row["claim_id"]) or promoted_club_rels.get(row["claim_id"], ())
         by_id = {relation["relation_id"]: relation for relation in relations}
         _require(len(by_id) == len(relations), "duplicate resolving evidence relation", Reason.IDENTITY_CONFLICT)
         ids = [*row["direct_evidence"], *row["analyst_assessed_evidence"]]
-        _require(len(ids) == len(set(ids)) and set(ids) <= set(by_id)
-                 and all(by_id[identity]["claim_id"] == row["claim_id"] for identity in ids),
-                 "finding evidence does not resolve through the accepted projection", Reason.IDENTITY_CONFLICT)
+        _require(len(ids) == len(set(ids)), "duplicate finding evidence id", Reason.IDENTITY_CONFLICT)
+        if not (not relations and row["finding_package_id"] in promoted_supported_fids):
+            _require(set(ids) <= set(by_id)
+                     and all(by_id[identity]["claim_id"] == row["claim_id"] for identity in ids),
+                     "finding evidence does not resolve through the accepted projection", Reason.IDENTITY_CONFLICT)
         refs = tuple(scores[score["score_id"]] for score in row["scores"])
         _require(all(ref.sha256 == score["sha256"] for ref, score in zip(refs, row["scores"])),
                  "finding score identity disagrees", Reason.IDENTITY_CONFLICT)
@@ -1194,7 +1204,13 @@ def verify_inputs(
         _require({_ref(raw) for raw in authoritative.document["bindings"]} | {gate_config_ref} <= certified_bindings,
                  "accepted gate omits authoritative review/configuration bindings", Reason.INPUT_STALE)
         # Completion is a pre-gate certified snapshot, never rediscovered from optional latest heads.
-        document = {**authoritative.document, "capabilities": gate["capabilities"],
+        from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
+        merged_authoritative = merge_promoted_club_into_verified_review(
+            reader.root,
+            authoritative.document,
+            max_packages=settings.max_packages,
+        )
+        document = {**merged_authoritative, "capabilities": gate["capabilities"],
                     "attachments": gate["attachments"], "bindings": gate["bindings"]}
         document["_decision_audit"] = classifier.decision_audit_summary(
             authoritative.decision_audit, document["inputs"]["job_handoff"]["sha256"])

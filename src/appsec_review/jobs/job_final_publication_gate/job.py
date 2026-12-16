@@ -134,9 +134,14 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         started = time.monotonic()
         settings = _settings(unit)
         schemas = SchemaSet(repo(unit) / SCHEMA_DIRECTORY)
+        from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
         verified = load_accepted_review(unit.job.run_root, schemas, max_packages=settings.max_packages,
                                         include_decision_audit=True)
-        document = verified.document
+        document = merge_promoted_club_into_verified_review(
+            unit.job.run_root,
+            verified.document,
+            max_packages=settings.max_packages,
+        )
         document["_decision_audit"] = classifier.decision_audit_summary(
             verified.decision_audit, document["inputs"]["job_handoff"]["sha256"])
         from appsec_review.runtime.configuration import configuration_snapshot
