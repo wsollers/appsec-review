@@ -73,7 +73,9 @@ from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
 from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.lead_families import FAMILIES, FAMILY_RULES, Lead, LeadCollection, collect_leads
+from appsec_review.review.lead_families import (
+    FAMILIES, FAMILY_RULES, Lead, LeadCollection, collect_leads, lead_manifest_group_key,
+)
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
     SECURITY_PREDICATE_CWE_ROLLUP, IntegrityError, Predicate, SecurityPredicate,
@@ -99,10 +101,10 @@ from appsec_review.review.slicing.registry import (
     validate_names as validate_slice_strategies,
 )
 from appsec_review.review.slicing.sources import AcceptedSliceSources, UnavailableSliceSources
-from appsec_review.review.slicing.spans import Header as SpanHeader
+from appsec_review.review.slicing.spans import Header as SpanHeader, resolve as resolve_function_span
 from appsec_review.review.units import (
-    CUTOFF_REASON, RANK_RULE, ContextEntry, RankedUnit, Signal, _priority_score,
-    build_units, context_entry, rank_units, select_hunts,
+    CUTOFF_REASON, RANK_RULE, ContextEntry, RankedUnit, ReviewUnit, Signal, _priority_score, _unit_key,
+    build_units, context_entry, lead_hints, rank_units, select_hunts,
 )
 from appsec_review.jobs.job_security_tagging.taxonomy import (
     BASIS_RANK, COLLATION_NAMESPACES, TARGET_NAMESPACE,
@@ -219,6 +221,15 @@ OBLIGATIONS: Mapping[str, tuple[Predicate, ...]] = {
 ADMISSION_BASES = ("reported", "assessed", "either")
 
 
+class _DefaultHuntPartitionSize(int):
+    """Sentinel int(25) distinguishing omitted hunt_menu_partition_size from an explicit caller value."""
+
+
+_DEFAULT_HUNT_MENU_PARTITION_SIZE = _DefaultHuntPartitionSize(25)
+DEFAULT_MAX_LEADS_PER_PACKAGE = 16
+DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE = 10
+
+
 @dataclass(frozen=True, slots=True)
 class PackageSettings:
     admit_severities: tuple[str, ...] = ("critical", "high", "unknown")
@@ -229,7 +240,7 @@ class PackageSettings:
     hunt_max_units: int = 8
     hunt_scanner_blind: bool = False
     hunt_unit_keys: tuple[str, ...] = ()
-    hunt_menu_partition_size: int = 25
+    hunt_menu_partition_size: int = _DEFAULT_HUNT_MENU_PARTITION_SIZE
     unit_max_files: int = 200
     max_context_entries: int = 64
     max_package_bytes: int = 64 * 1024
@@ -249,6 +260,9 @@ class PackageSettings:
     rank_weights: RankWeights = DEFAULT_RANK_WEIGHTS   # lane B rank weights (``settings.ranking``)
     max_operation_records: int = 2000
     max_behavior_artifact_bytes: int = 8 * 1024 * 1024
+    max_leads_per_package: int = DEFAULT_MAX_LEADS_PER_PACKAGE
+    max_operations_per_hunt_package: int = DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE
+    hunt_max_menu_partitions: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.rank_weights, RankWeights):
@@ -292,8 +306,26 @@ class PackageSettings:
         if isinstance(self.lead_cluster_lines, bool) or not isinstance(self.lead_cluster_lines, int) \
                 or not 0 <= self.lead_cluster_lines <= 500:
             raise ValueError("lead_cluster_lines must be between 0 and 500")
+        if isinstance(self.max_leads_per_package, bool) or not isinstance(self.max_leads_per_package, int) \
+                or not 1 <= self.max_leads_per_package <= 1024:
+            raise ValueError("max_leads_per_package must be between 1 and 1024")
+        if (isinstance(self.max_operations_per_hunt_package, bool)
+                or not isinstance(self.max_operations_per_hunt_package, int)
+                or not 1 <= self.max_operations_per_hunt_package <= 256):
+            raise ValueError("max_operations_per_hunt_package must be between 1 and 256")
+        if self.hunt_max_menu_partitions is not None and (
+                isinstance(self.hunt_max_menu_partitions, bool)
+                or not isinstance(self.hunt_max_menu_partitions, int)
+                or not 0 <= self.hunt_max_menu_partitions <= 10_000):
+            raise ValueError("hunt_max_menu_partitions must be None or an integer between 0 and 10000")
         object.__setattr__(self, "slice_strategies", validate_slice_strategies(self.slice_strategies))
         SliceBudget(self.max_slice_lines, self.max_slice_lines_per_function)
+
+    @property
+    def effective_hunt_max_menu_partitions(self) -> int:
+        if self.hunt_max_menu_partitions is not None:
+            return self.hunt_max_menu_partitions
+        return 1 if type(self.hunt_menu_partition_size) is _DefaultHuntPartitionSize else 0
 
     @property
     def slice_budget(self) -> SliceBudget:
@@ -347,14 +379,30 @@ class PackageSettings:
         return cls(**value)
 
     def record(self) -> dict[str, Any]:
-        base = {key: val for key, val in asdict(self).items()
-                if key not in {"hunt_scanner_blind", "hunt_unit_keys"}}
+        base = {
+            key: val
+            for key, val in asdict(self).items()
+            if key not in {
+                "hunt_scanner_blind",
+                "hunt_unit_keys",
+                "max_leads_per_package",
+                "max_operations_per_hunt_package",
+                "hunt_max_menu_partitions",
+            }
+        }
+        base["hunt_menu_partition_size"] = int(self.hunt_menu_partition_size)
         base["admit_severities"] = list(self.admit_severities)
         base["slice_strategies"] = list(self.slice_strategies)
         if self.hunt_scanner_blind:
             base["hunt_scanner_blind"] = True
         if self.hunt_unit_keys:
             base["hunt_unit_keys"] = list(self.hunt_unit_keys)
+        if self.max_leads_per_package != DEFAULT_MAX_LEADS_PER_PACKAGE:
+            base["max_leads_per_package"] = int(self.max_leads_per_package)
+        if self.max_operations_per_hunt_package != DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE:
+            base["max_operations_per_hunt_package"] = int(self.max_operations_per_hunt_package)
+        if self.hunt_max_menu_partitions not in (None, 1):
+            base["hunt_max_menu_partitions"] = int(self.hunt_max_menu_partitions)
         return base
 
 
@@ -1811,8 +1859,10 @@ def cluster_leads(leads: Iterable[Lead], enclosing: Callable[[str | None, int | 
 class _Assembler:
     def __init__(self, scope: AcceptedScope, settings: PackageSettings, collection: LeadCollection,
                  cwe_reference: CweReference | None = None, graph_settings: GraphSettings | None = None,
-                 slice_sources: Any = None):
+                 slice_sources: Any = None, *, admitted_ids: Iterable[str] = ()):
         self.scope = scope
+        self.admitted_ids: frozenset[str] = frozenset(admitted_ids)
+        self._source_text_cache: dict[str, tuple[tuple[str, ...], str] | None] = {}
         self.slice_strategies = load_slice_strategies(settings.slice_strategies)
         if slice_sources is None:
             try:
@@ -2375,9 +2425,12 @@ class _Assembler:
         lead = leads[0]
         members = {item.observation_id for item in leads}
         component_id, unit_id, component, unit = self._locate(lead)
-        source = self.scope.source_for(lead.path)
         context: list[ContextEntry] = []
-        sources = {source.identity} if source else set()
+        sources = {
+            src.identity
+            for member in leads
+            if member.path and (src := self.scope.source_for(member.path)) is not None
+        }
         artifacts: set[str] = set()
         for member in leads:
             for identity, role in member.related:
@@ -2490,7 +2543,7 @@ class _Assembler:
             )
             package_id, body = self._build(
                 kind="finding_lead", lead_family=lead.family, scope_record=scope_record, partition=(0, 1), rank=None,
-                menu=[(member, component_id, unit_id) for member in leads],
+                menu=[(member, *self._locate(member)[:2]) for member in leads],
                 context=[merged[key] for key in sorted(merged)], obligations=obligations,
                 gaps=visible, truncation={"omitted_leads": 0, "omitted_context": omitted + sum(trimmed_context.values()),
                                           "next_partition": None},
@@ -2534,6 +2587,144 @@ class _Assembler:
         return Package(package_id, "finding_lead", "lead", lead.family, partition_key, tuple(sorted(members)),
                        None, body)
 
+    def _source_lines_for_consolidation(self, path: str) -> tuple[tuple[str, ...], str] | None:
+        if path in self._source_text_cache:
+            return self._source_text_cache[path]
+        result: tuple[tuple[str, ...], str] | None = None
+        source = self.scope.source_for(path)
+        if source is not None and isinstance(self.slice_sources, AcceptedSliceSources):
+            try:
+                found, _reason = self.slice_sources._reader()(source.identity)
+                if isinstance(found, Mapping):
+                    sha = (found.get("location") or {}).get("file_sha256")
+                    lines = found.get("lines")
+                    if isinstance(sha, str) and sha and isinstance(lines, Sequence):
+                        result = (tuple(str(line) for line in lines), sha)
+            except Exception:  # noqa: BLE001 - best-effort span lookup; missing sources never fail assembly
+                result = None
+        self._source_text_cache[path] = result
+        return result
+
+    def _code_consolidation_key(self, path: str, start_line: int) -> tuple[Any, ...]:
+        loaded = self._source_lines_for_consolidation(path)
+        if loaded is not None:
+            lines, sha = loaded
+            syntax_rows = None
+            if isinstance(self.slice_sources, AcceptedSliceSources):
+                prior_gaps = set(self.slice_sources._gaps.get(path, set()))
+                try:
+                    syntax_rows = self.slice_sources.syntax_rows(path)
+                except Exception:  # noqa: BLE001
+                    syntax_rows = None
+                finally:
+                    if not prior_gaps:
+                        self.slice_sources._gaps.pop(path, None)
+                    else:
+                        self.slice_sources._gaps[path] = prior_gaps
+            headers = self.graph.function_headers().get((path, sha), ())
+            res = resolve_function_span(
+                lines,
+                int(start_line),
+                path,
+                sha,
+                rows=syntax_rows,
+                headers=headers,
+                max_lines=500,
+            )
+            if res.extent is not None:
+                return ("code_fn", path, res.extent.first, res.extent.last, res.extent.name or "")
+            if len(lines) <= 200:
+                return ("code_file", path)
+            return ("code_region", path, int(start_line) // 100)
+        enclosing = self.graph.enclosing_functions(path, start_line)
+        if enclosing:
+            sym, name = min(enclosing, key=lambda item: (item[0] or "", item[1]))
+            return ("code_graph_fn", path, sym or name)
+        fn, _basis = self.graph.function_at(path, start_line)
+        if fn is not None:
+            return ("code_graph_sym", path, fn.identity)
+        return ("code_window", path, int(start_line) // 80)
+
+    def consolidate_lead_groups(self, groups: Sequence[tuple[Lead, ...]]) -> list[tuple[Lead, ...]]:
+        """Coalesce per-manifest findings and same-function code findings up to ``max_leads_per_package``."""
+        if self.settings.lead_cluster_lines == 0 or self.settings.max_leads_per_package <= 1:
+            return list(groups)
+        cap = self.settings.max_leads_per_package
+        bucketed: dict[tuple[Any, ...], list[tuple[Lead, ...]]] = defaultdict(list)
+        standalone: list[tuple[Lead, ...]] = []
+        for cluster in groups:
+            if not cluster:
+                continue
+            anchor = cluster[0]
+            manifest_key = lead_manifest_group_key(anchor)
+            if manifest_key is not None and all(lead_manifest_group_key(m) == manifest_key for m in cluster):
+                bucket_key: tuple[Any, ...] | None = ("manifest", *manifest_key)
+            elif (
+                self.settings.lead_cluster_lines >= 8
+                and anchor.family in CLUSTER_FAMILIES
+                and anchor.location_exact
+                and anchor.path is not None
+                and anchor.start_line is not None
+            ):
+                bucket_key = self._code_consolidation_key(anchor.path, int(anchor.start_line))
+            else:
+                bucket_key = None
+            if bucket_key is None:
+                standalone.append(cluster)
+            else:
+                bucketed[bucket_key].append(cluster)
+        consolidated: list[tuple[Lead, ...]] = list(standalone)
+        for _key, clusters in sorted(bucketed.items(), key=lambda pair: (
+            pair[1][0][0].path or "",
+            pair[1][0][0].start_line or 0,
+            pair[1][0][0].observation_id,
+        )):
+            current: list[Lead] = []
+            for cluster in clusters:
+                if current and len(current) + len(cluster) > cap:
+                    consolidated.append(tuple(sorted(
+                        current,
+                        key=lambda item: (item.path or "", item.start_line or 0, item.observation_id),
+                    )))
+                    current = list(cluster)
+                else:
+                    current.extend(cluster)
+            if current:
+                consolidated.append(tuple(sorted(
+                    current,
+                    key=lambda item: (item.path or "", item.start_line or 0, item.observation_id),
+                )))
+        consolidated.sort(key=lambda grp: (grp[0].path or "", grp[0].start_line or 0, grp[0].observation_id))
+        return consolidated
+
+    def finding_leads_packages(
+        self, groups: Sequence[tuple[Lead, ...]]
+    ) -> tuple[list[tuple[Lead, ...]], list[Package]]:
+        """Build lane A packages, splitting oversized multi-lead groups cleanly within ``max_package_bytes``."""
+        final_groups: list[tuple[Lead, ...]] = []
+        built_packages: list[Package] = []
+
+        def build_group(group: tuple[Lead, ...]) -> None:
+            saved_bounds = Counter(self.bound_counts)
+            saved_extra_len = len(self.extra_gaps)
+            try:
+                pkg = self.finding_leads(group)
+            except IntegrityError:
+                if len(group) <= 1:
+                    raise
+                self.bound_counts = saved_bounds
+                del self.extra_gaps[saved_extra_len:]
+                mid = len(group) // 2
+                build_group(group[:mid])
+                build_group(group[mid:])
+                return
+            final_groups.append(group)
+            built_packages.append(pkg)
+
+        for group in groups:
+            build_group(group)
+        return final_groups, built_packages
+
     # Lane B ---------------------------------------------------------------------------------------
     def unit_context_document(self, unit: Any, context: list[ContextEntry], *,
                               scanner_blind: bool = False) -> UnitContext:
@@ -2550,7 +2741,12 @@ class _Assembler:
         assessments = [item.control_assessment for item in context if item.control_assessment is not None]
         underlying = [item for assessment in assessments for item in assessment["evidence"] if item["resolved"]]
         facets = self.unit_facets(unit.component_id, unit.source_ids, unit.paths)
-        entity_ids = sorted({*unit.source_ids, *(item.id for item in context),
+        op_anchors = (
+            [str(aid) for aid in (unit.operation.get("anchor_ids") or ())]
+            if unit.operation is not None
+            else []
+        )
+        entity_ids = sorted({*unit.source_ids, *op_anchors, *(item.id for item in context),
                              *(item["source_identity"] for item in underlying),
                              *(identity for row in facets["tags"] for identity in row["entity_ids"])})
         if scanner_blind:
@@ -2583,6 +2779,36 @@ class _Assembler:
             raise IntegrityError(f"hunt unit {unit.key} reaches outside the first-party scope: leads={outside[:5]} "
                                  f"sources={outside_sources[:5]}")
         menu = [] if scanner_blind else all_leads
+        max_menu_parts = self.settings.effective_hunt_max_menu_partitions
+        part_size = int(self.settings.hunt_menu_partition_size)
+        omitted_menu_leads = 0
+        menu_cap_gaps: list[ScopeGap] = []
+        if not scanner_blind and max_menu_parts > 0 and len(menu) > part_size * max_menu_parts:
+            limit = part_size * max_menu_parts
+            prioritized = sorted(
+                menu,
+                key=lambda item: (
+                    item[0].observation_id in self.admitted_ids,
+                    item[0].duplicate_of is not None,
+                    SEVERITY_ORDER[item[0].reported_severity],
+                    item[0].observation_id,
+                ),
+            )
+            omitted_menu_leads = len(menu) - limit
+            menu = sorted(
+                prioritized[:limit],
+                key=lambda item: (SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id),
+            )
+            menu_cap_gaps.append(
+                ScopeGap(
+                    "lane_b_hunt",
+                    unit.key,
+                    "truncated",
+                    f"{omitted_menu_leads} hunt lead_menu hint(s) omitted beyond "
+                    f"hunt_max_menu_partitions={max_menu_parts} (partition_size={part_size}) to avoid "
+                    "redundant unit re-hunting; lane A lead packages remain lossless",
+                )
+            )
         unit_base_context: Sequence[ContextEntry] = unit.context
         if scanner_blind:
             promoted_ids = {
@@ -2599,7 +2825,9 @@ class _Assembler:
         bound = self.settings.max_context_entries
         budget = bound - len({(item.role, item.id) for item in unit_base_context})
         graph_context, graph_omitted = ([], 0) if unit.operation else self.graph.unit_context(unit.paths, budget)
-        bounded_entries, bounded_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(unit.leads)
+        bounded_entries, bounded_gaps = (
+            ([], []) if scanner_blind else self.bounded_analysis.for_leads([item[0] for item in menu])
+        )
         raw_candidates: tuple[ContextEntry, ...] = (
             *unit_base_context, *graph_context, *bounded_entries,
             *self.scoped_tags(unit.component_id, unit.source_ids, unit.paths),
@@ -2613,6 +2841,7 @@ class _Assembler:
                 and item.role not in {"bounded_analysis", "corroboration", "duplicate_of"}
             )
         context, omitted, unit_gaps = self._cap(raw_candidates, unit.key, "lane_b_hunt")
+        unit_gaps.extend(menu_cap_gaps)
         unit_gaps.extend(self.document_gaps)
         if graph_omitted:
             omitted += graph_omitted
@@ -2655,7 +2884,8 @@ class _Assembler:
                     {identity for lead, *_ in chunk for identity, role in lead.related if role == "artifact"}
                 ),
             }
-            part_truncation = {"omitted_leads": 0, "omitted_context": omitted, "next_partition": following}
+            chunk_omitted = omitted_menu_leads if (not scanner_blind and number + 1 == count) else 0
+            part_truncation = {"omitted_leads": chunk_omitted, "omitted_context": omitted, "next_partition": following}
             package_id, body = self._build(
                 kind="hunt", lead_family=None, scope_record=part_scope,
                 partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
@@ -2733,7 +2963,7 @@ class _Assembler:
         if scanner_blind:
             chunks: list[list] = [[]]
         else:
-            size = self.settings.hunt_menu_partition_size
+            size = int(self.settings.hunt_menu_partition_size)
             chunks = [chunk for offset in range(0, max(1, len(menu)), size)
                       for chunk in split(menu[offset:offset + size])]
         self.extra_gaps.extend((*unit_gaps, *bounded_gaps))
@@ -2806,16 +3036,23 @@ def audit_hunts(hunted: Iterable[RankedUnit], packages: Iterable[Package], *,
             raise IntegrityError(f"hunt packages exist for units that were not selected: {sorted(by_unit)[:5]}")
         return {"status": "passed", "listed_leads": 0}
     menus: dict[str, Counter[str]] = defaultdict(Counter)
+    omitted_by_unit: Counter[str] = Counter()
     for package in packages:
         if package.kind == "hunt":
             menus[str(package.unit_key)].update(package.lead_ids)
+            omitted_by_unit[str(package.unit_key)] += int(package.document()["truncation"].get("omitted_leads", 0))
     listed = 0
     for item in hunted:
         expected = set(item.unit.lead_ids)
         found = menus.pop(item.unit.key, Counter())
-        if set(found) != expected or any(count != 1 for count in found.values()):
+        omitted_count = omitted_by_unit.pop(item.unit.key, 0)
+        if (
+            not (set(found) <= expected)
+            or any(count != 1 for count in found.values())
+            or len(found) + omitted_count != len(expected)
+        ):
             raise IntegrityError(f"lane B hunt menu membership failed for {item.unit.key}")
-        listed += len(expected)
+        listed += len(found)
     if menus:
         raise IntegrityError(f"hunt packages exist for units that were not selected: {sorted(menus)[:5]}")
     return {"status": "passed", "listed_leads": listed}
@@ -2904,7 +3141,149 @@ def _matching_routes(by_key: Mapping[tuple[str, str], list[dict[str, Any]]], pat
     return matching
 
 
-def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collection: LeadCollection, *,
+def _merge_operation_signals(
+    chunk: Sequence[ReviewUnit],
+    merged_leads: Sequence[Lead],
+    weights: RankWeights,
+) -> tuple[Signal, ...]:
+    merged: list[Signal] = []
+    for template in chunk[0].signals:
+        name = template.signal
+        if name == "tag_density":
+            vals = [
+                sig.value
+                for unit in chunk
+                for sig in unit.signals
+                if sig.signal == "tag_density" and sig.value is not None
+            ]
+            merged.append(Signal("tag_density", min(weights.tag_density, sum(vals)), None) if vals else template)
+        elif name == "lead_hints":
+            if template.value is None:
+                merged.append(template)
+            else:
+                merged.append(lead_hints(merged_leads, weights))
+        else:
+            vals = [
+                sig.value
+                for unit in chunk
+                for sig in unit.signals
+                if sig.signal == name and sig.value is not None
+            ]
+            merged.append(Signal(name, max(vals), None) if vals else template)
+    return tuple(merged)
+
+
+def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSettings) -> ReviewUnit:
+    if len(chunk) == 1:
+        return chunk[0]
+    from appsec_review.review.behavior import RULE as BEHAVIOR_RULE
+
+    base = chunk[0]
+    ops = [unit.operation for unit in chunk if unit.operation is not None]
+    op_ids = sorted(str(op["operation_id"]) for op in ops)
+    merged_op_id = "operation-" + sha256_hex({"rule": BEHAVIOR_RULE, "coalesced_operations": op_ids})
+    start_bytes = [op.get("start_byte") for op in ops]
+    end_bytes = [op.get("end_byte") for op in ops]
+    all_have_bytes = all(type(b) is int for b in start_bytes) and all(type(b) is int for b in end_bytes)
+    mc_by_hash: dict[str, dict[str, Any]] = {}
+    for op in ops:
+        for mc in op.get("model_context", ()):
+            mc_copy = dict(mc)
+            mc_by_hash.setdefault(sha256_hex(mc_copy), mc_copy)
+    merged_op: dict[str, Any] = {
+        "schema": str(ops[0]["schema"]),
+        "authority": "routing_context",
+        "operation_id": merged_op_id,
+        "path": str(ops[0]["path"]),
+        "file_sha256": str(ops[0]["file_sha256"]),
+        "start_line": min(int(op["start_line"]) for op in ops),
+        "end_line": max(int(op["end_line"]) for op in ops),
+        "start_byte": min(int(b) for b in start_bytes) if all_have_bytes else None,
+        "end_byte": max(int(b) for b in end_bytes) if all_have_bytes else None,
+        "source_id": str(ops[0]["source_id"]),
+        "anchor_ids": sorted({str(aid) for op in ops for aid in op.get("anchor_ids", ())}),
+        "classes": sorted({str(cls) for op in ops for cls in op.get("classes", ())}),
+        "questions": sorted({str(q) for op in ops for q in op.get("questions", ())}),
+        "model_context": [mc_by_hash[k] for k in sorted(mc_by_hash)][: settings.max_context_entries],
+        "limitations": list(ops[0].get("limitations", ())),
+    }
+    leads_by_id = {lead.observation_id: lead for unit in chunk for lead in unit.leads}
+    merged_leads = tuple(leads_by_id[lid] for lid in sorted(leads_by_id))
+    ctx_by_key = {(entry.role, entry.id): entry for unit in chunk for entry in unit.context}
+    merged_ctx = tuple(ctx_by_key[key] for key in sorted(ctx_by_key))
+    merged_paths = tuple(dict.fromkeys(path for unit in chunk for path in unit.paths))
+    merged_sources = tuple(sorted({sid for unit in chunk for sid in unit.source_ids}))
+    merged_signals = _merge_operation_signals(chunk, merged_leads, settings.rank_weights)
+    merged_key = _unit_key(base.component_id, base.trust_boundary_id, base.build_unit_id, merged_op_id)
+    return replace(
+        base,
+        key=merged_key,
+        range_label=merged_op_id,
+        paths=merged_paths,
+        source_ids=merged_sources,
+        leads=merged_leads,
+        context=merged_ctx,
+        signals=merged_signals,
+        operation=merged_op,
+    )
+
+
+def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSettings) -> list[ReviewUnit]:
+    """Coalesce sibling single-function ``operation-*`` units in the same source file into cohesive Hunt units."""
+    if settings.lead_cluster_lines == 0 or settings.max_operations_per_hunt_package <= 1:
+        return list(units)
+    pinned_keys = set(settings.hunt_unit_keys)
+    passthrough: list[ReviewUnit] = []
+    by_file: dict[tuple[str, str | None, str | None, str, str, str], list[ReviewUnit]] = defaultdict(list)
+    for unit in units:
+        op = unit.operation
+        if op is None or unit.key in pinned_keys:
+            passthrough.append(unit)
+            continue
+        file_key = (
+            unit.component_id,
+            unit.build_unit_id,
+            unit.trust_boundary_id,
+            str(op["path"]),
+            str(op["source_id"]),
+            str(op["file_sha256"]),
+        )
+        by_file[file_key].append(unit)
+    if all(len(group) <= 1 for group in by_file.values()):
+        return list(units)
+    max_ops = settings.max_operations_per_hunt_package
+    max_ctx = settings.max_context_entries
+    coalesced: list[ReviewUnit] = list(passthrough)
+    for file_key in sorted(by_file, key=lambda k: (k[0], k[1] or "", k[2] or "", k[3], k[4])):
+        ordered = sorted(
+            by_file[file_key],
+            key=lambda u: (
+                int(u.operation["start_line"]),  # type: ignore[index]
+                int(u.operation["end_line"]),    # type: ignore[index]
+                str(u.operation["operation_id"]),  # type: ignore[index]
+            ),
+        )
+        current_chunk: list[ReviewUnit] = []
+        current_ctx_keys: set[tuple[str, str]] = set()
+        for unit in ordered:
+            unit_ctx_keys = {(entry.role, entry.id) for entry in unit.context}
+            if current_chunk and (
+                len(current_chunk) >= max_ops
+                or len(current_ctx_keys | unit_ctx_keys) > max_ctx
+            ):
+                coalesced.append(_coalesce_operation_chunk(current_chunk, settings))
+                current_chunk = [unit]
+                current_ctx_keys = set(unit_ctx_keys)
+            else:
+                current_chunk.append(unit)
+                current_ctx_keys |= unit_ctx_keys
+        if current_chunk:
+            coalesced.append(_coalesce_operation_chunk(current_chunk, settings))
+    coalesced.sort(key=lambda item: item.key)
+    return coalesced
+
+
+def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collection: LeadCollection | None, *,
                          behavior_core: Any = None) -> HuntCandidates:
     """Build and rank the review units (``review-unit-rank/4``) exactly as package assembly does.
 
@@ -2912,14 +3291,15 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
     and the packages describe the same units.
     """
     from appsec_review.review.behavior import graph_operations, load_model
+    effective_collection = collection if collection is not None else LeadCollection((), (), {}, None)
     operations, operation_gaps = graph_operations(scope, limit=settings.max_operation_records)
     model_context, model_gaps, model_identity = {}, (), None
     if behavior_core is not None:
         model_context, model_gaps, model_identity = load_model(
             scope, operations, core=behavior_core, max_bytes=settings.max_behavior_artifact_bytes,
             limit=settings.max_context_entries)
-    units = build_units(scope, collection, unit_max_files=settings.unit_max_files, weights=settings.rank_weights,
-                        operations=operations, model_context=model_context)
+    units = build_units(scope, effective_collection, unit_max_files=settings.unit_max_files,
+                        weights=settings.rank_weights, operations=operations, model_context=model_context)
     routes = _routing_index(_priority_routes(scope))
     routed_units = []
     for unit in units:
@@ -2935,6 +3315,7 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
             context[(entry.role, entry.id)] = entry
         routed_units.append(replace(unit, signals=signals,
                                     context=tuple(context[key] for key in sorted(context))))
+    routed_units = _coalesce_operation_units(routed_units, settings)
     ranked_units = (
         rank_units(routed_units, scanner_blind=True)
         if settings.hunt_scanner_blind
@@ -2977,6 +3358,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         assembler.load_document_navigation()
     admitted = admitted_leads(collection, settings)
     admitted_ids = {lead.observation_id for lead in admitted}
+    assembler.admitted_ids = frozenset(admitted_ids)
     # Unknown is never treated as low: a lead the policy leaves out because no assessed severity exists is a
     # named gap on the manifest (and still reaches lane B through its unit), never a silent drop.
     assembler.extra_gaps.extend(
@@ -2985,9 +3367,10 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                  "not reviewed in lane A and reaches lane B only through its unit")
         for lead in collection.leads
         if lead.effective_severity == "unknown" and lead.observation_id not in admitted_ids)
-    groups = cluster_leads(admitted, assembler.graph.enclosing_functions, settings.lead_cluster_lines,
-                           site=assembler.graph.lead_site)
-    packages = [assembler.finding_leads(group) for group in groups]
+    site_groups = cluster_leads(admitted, assembler.graph.enclosing_functions, settings.lead_cluster_lines,
+                                site=assembler.graph.lead_site)
+    consolidated_groups = assembler.consolidate_lead_groups(site_groups)
+    groups, packages = assembler.finding_leads_packages(consolidated_groups)
     clustered_siblings: dict[str, tuple[str, str]] = {}
     for cluster, pkg in zip(groups, packages, strict=True):
         if len(cluster) > 1:
