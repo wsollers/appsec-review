@@ -782,7 +782,236 @@ class _Curation:
             "evidence_ids": sorted(refs),
         })
 
+    def _reconcile_locality_components(self) -> None:
+        by_locality: dict[tuple[str, str, str], list[NativeCandidate]] = defaultdict(list)
+        for cand in self.effective.values():
+            curation = cand["metadata"]["curation"]
+            by_locality[curation["domain"], cand["root_id"], cand["package_root"]].append(cand)
+        reverse_aliases = {target: prefix for prefix, target in _MACRO_PREFIX_ALIASES.items()}
+        path_only_kinds = {
+            "vendored_path", "header_path", "source_inventory_entry",
+            "unsupported_metadata", "catalog_path", "license_observation",
+        }
+        touched_components: set[str] = set()
+        for (domain, root_id, root), eff_cands in sorted(by_locality.items()):
+            if len(eff_cands) < 2:
+                continue
+            local_source_ids = [
+                sid for sid, src in self.sources.items()
+                if self.domains.get(sid) == domain
+                and src["root_id"] == root_id
+                and src["package_root"] == root
+            ]
+            if any(sid in (self.uncertain | self.omitted) for sid in local_source_ids):
+                continue
+            if any(
+                cand["metadata"]["curation"]["conservative"]
+                or not cand["metadata"]["curation"]["supporting_paths"]
+                for cand in eff_cands
+            ):
+                continue
+            by_name = {cand["native_name"]: cand for cand in sorted(eff_cands, key=lambda row: row["native_name"])}
+            peer_names = sorted(by_name)
+            if len(peer_names) < 2:
+                continue
+            peer_set = set(peer_names)
+            local_sources = [self.sources[sid] for sid in sorted(local_source_ids)]
+            all_paths = sorted({
+                path for cand in eff_cands
+                for path in cand["metadata"]["curation"]["supporting_paths"]
+            })
+            root_leaf = PurePosixPath(root).name if root != "." and not root.startswith("@command/") else ""
+            root_owners = [cname for cname in peer_names if root_leaf and _named_path(cname, [root_leaf])]
+            enclosing_owner = root_owners[0] if len(root_owners) == 1 else None
+
+            partitioned: dict[str, set[str]] = {cname: set() for cname in peer_names}
+            aborted = False
+            for path in all_paths:
+                citers = [
+                    cname for cname in peer_names
+                    if path in by_name[cname]["metadata"]["curation"]["supporting_paths"]
+                ]
+                ev_owners: set[str] = set()
+                for src in local_sources:
+                    sname = _normalized(src["native_name"])
+                    if sname in peer_set:
+                        for claim_field in ("release", "upstream"):
+                            for eid in src[claim_field]["evidence_ids"]:
+                                if eid in self.evidence and self.evidence[eid]["path"] == path:
+                                    ev_owners.add(sname)
+                for ev in self.evidence.values():
+                    if (
+                        ev["domain"] == domain
+                        and ev["root_id"] == root_id
+                        and ev["path"] == path
+                        and ev["kind"] not in path_only_kinds
+                    ):
+                        ev_tokens = {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", str(ev["value"]))}
+                        for cname in peer_set:
+                            ctokens = {cname} | ({reverse_aliases[cname]} if cname in reverse_aliases else set())
+                            if ctokens & ev_tokens:
+                                ev_owners.add(cname)
+                if len(ev_owners) > 1:
+                    aborted = True
+                    break
+                if len(ev_owners) == 1:
+                    owner = next(iter(ev_owners))
+                    if owner in citers:
+                        partitioned[owner].add(path)
+                    continue
+
+                rel_path = (
+                    path[len(root) + 1:]
+                    if root != "." and path.startswith(root + "/")
+                    else (PurePosixPath(path).name if path == root else path)
+                )
+                exact_matches = [
+                    cname for cname in peer_names
+                    if _named_path(cname, [rel_path])
+                    or (cname in reverse_aliases and _named_path(reverse_aliases[cname], [rel_path]))
+                ]
+                if len(exact_matches) > 1:
+                    aborted = True
+                    break
+                if len(exact_matches) == 1:
+                    if exact_matches[0] in citers:
+                        partitioned[exact_matches[0]].add(path)
+                    continue
+
+                rel_stems = [
+                    re.sub(r"[^a-z0-9]", "", PurePosixPath(part).stem.casefold())
+                    for part in rel_path.split("/")
+                    if part.casefold() not in _GENERIC
+                ]
+                prefix_scores: list[tuple[int, str]] = []
+                for cname in peer_names:
+                    tokens = [re.sub(r"[^a-z0-9]", "", cname.casefold())]
+                    if cname in reverse_aliases:
+                        tokens.append(re.sub(r"[^a-z0-9]", "", reverse_aliases[cname].casefold()))
+                    best = max(
+                        (
+                            len(tok)
+                            for tok in tokens
+                            if len(tok) >= 2 and any(stem.startswith(tok) for stem in rel_stems)
+                        ),
+                        default=0,
+                    )
+                    if best > 0:
+                        prefix_scores.append((best, cname))
+                if prefix_scores:
+                    top_len = max(score for score, _ in prefix_scores)
+                    top_owners = [cname for score, cname in prefix_scores if score == top_len]
+                    if len(top_owners) > 1:
+                        aborted = True
+                        break
+                    if top_owners[0] in citers:
+                        partitioned[top_owners[0]].add(path)
+                    continue
+
+                if len(citers) == 1:
+                    partitioned[citers[0]].add(path)
+                elif enclosing_owner is not None and enclosing_owner in citers:
+                    partitioned[enclosing_owner].add(path)
+
+            if aborted or any(not partitioned[cname] for cname in peer_names):
+                continue
+            if sum(len(paths) for paths in partitioned.values()) != len(set().union(*partitioned.values())):
+                continue
+            if not all(
+                self._isolated_locality_identity(
+                    domain,
+                    root_id,
+                    root,
+                    cname,
+                    sorted(partitioned[cname]),
+                    [src for src in local_sources if _normalized(src["native_name"]) == cname],
+                )
+                for cname in peer_names
+            ):
+                continue
+
+            resolved_ids: set[str] = set()
+            for cname in peer_names:
+                cand = by_name[cname]
+                scoped_paths = sorted(partitioned[cname])
+                local_set = set(scoped_paths)
+                same_name = [src for src in local_sources if _normalized(src["native_name"]) == cname]
+                cand["metadata"]["curation"]["supporting_paths"] = scoped_paths
+                eids = set(cand["evidence_ids"])
+                for sid in cand["metadata"]["curation"]["source_candidate_ids"]:
+                    if sid in self.context:
+                        for path in scoped_paths:
+                            if path in self.context[sid]["context_paths"]:
+                                eids.update(self._path_evidence(sid, path))
+                own_run_eids = {
+                    eid for src in (same_name or local_sources)
+                    for eid in src["evidence_ids"]
+                    if eid in self.evidence and self.evidence[eid]["domain"] == "run"
+                }
+                claim_eids = (
+                    set(cand["release"]["evidence_ids"]) | set(cand["upstream"]["evidence_ids"])
+                )
+                scoped_eids = sorted(
+                    eid for eid in eids
+                    if eid in self.evidence
+                    and (
+                        self.evidence[eid]["path"] in local_set
+                        or self.evidence[eid]["path"] == root
+                        or eid in own_run_eids
+                        or eid in claim_eids
+                    )
+                )
+                cand["evidence_ids"] = scoped_eids
+                cand["observations"] = _unique([
+                    row for row in cand["observations"]
+                    if row["evidence_id"] in set(scoped_eids)
+                ])
+                if (
+                    cand["identity"]["status"] == "conflicted"
+                    and cand["identity"]["value"] is None
+                    and cname in {_normalized(alt) for alt in cand["identity"]["alternatives"]}
+                ):
+                    scoped_id_eids = (
+                        [eid for eid in cand["identity"]["evidence_ids"] if eid in set(scoped_eids)]
+                        or scoped_eids
+                    )
+                    cand["identity"] = {
+                        "value": cname,
+                        "status": "inferred",
+                        "evidence_ids": sorted(set(scoped_id_eids)),
+                        "alternatives": [],
+                    }
+                    resolved_ids.add(cand["candidate_id"])
+                touched_components.add(cand["metadata"]["curation"]["component_id"])
+            if resolved_ids:
+                self.gaps = [
+                    gap for gap in self.gaps
+                    if not (
+                        gap["kind"] == "identity_conflict"
+                        and gap["scope"] in resolved_ids
+                        and gap["detail"] == "curation retained incompatible local identity claims"
+                    )
+                ]
+        for component_id in sorted(touched_components):
+            comp = self.components.get(component_id)
+            if comp is not None and comp["candidate_ids"]:
+                comp["supporting_paths"] = sorted({
+                    path
+                    for cid in comp["candidate_ids"]
+                    for path in self.effective[cid]["metadata"]["curation"]["supporting_paths"]
+                })
+        if touched_components:
+            for group in self.groups.values():
+                if set(group["component_ids"]) & touched_components:
+                    group["supporting_paths"] = sorted({
+                        path
+                        for cid in group["component_ids"]
+                        if cid in self.components
+                        for path in self.components[cid]["supporting_paths"]
+                    })
+
     def finish(self) -> CurationResult:
+        self._reconcile_locality_components()
         discovery = self.discovery
         memberships: dict[str, set[str]] = defaultdict(set)
         for group in self.groups.values():

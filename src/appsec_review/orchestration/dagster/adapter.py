@@ -4,6 +4,8 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import stat
+import traceback
 from typing import Any
 
 from dagster import (
@@ -24,7 +26,9 @@ from appsec_review.config.collection import (
 )
 from appsec_review.config.native_dagster import reject_uncommissioned_native_execution
 from appsec_review.config.run_selection import RunConfigurations, configurations
-from appsec_review.observability import PipelineLog, write_run_metrics
+from appsec_review.interchange import ProducerStatus
+from appsec_review.observability import EventLog, PipelineLog, write_run_metrics
+from appsec_review.observability.diagnostics import inventory_error_fields
 from appsec_review.orchestration.topology import (
     enabled_wave1_dependencies,
     gate_dependencies,
@@ -33,7 +37,13 @@ from appsec_review.orchestration.topology import (
 from appsec_review.reporting.efficacy_finalize import finalize_efficacy_report
 from appsec_review.reporting.telemetry_finalize import finalize_telemetry_report
 from appsec_review.runtime import Job, job_is_enabled, plan_jobs, prepare_topological_restart
-from appsec_review.runtime.artifacts import unit_step_dir
+from appsec_review.runtime.artifacts import (
+    GapStreamWriter,
+    fsync_dir,
+    iter_instance_gaps,
+    unit_step_dir,
+    write_instance_status,
+)
 from appsec_review.runtime.launch import begin as launch_begin, configured_target, launch_inputs
 from appsec_review.runtime.registry import JobRegistry, builtin_registry
 from appsec_review.runtime.runner import JobRunner
@@ -46,6 +56,137 @@ RunnerFactory = Callable[[AppConfig], JobRunner]
 
 def _trigger_for_run(tags: dict[str, str]) -> str:
     return "schedule" if "dagster/schedule_name" in tags else "manual"
+
+
+def _seal_failed_step_attempt(
+    run_cfg: AppConfig,
+    job: Job,
+    claim: Mapping[str, Any],
+    exc: BaseException,
+) -> None:
+    """Atomically seal ``attempt_<NNNN>/status.json`` as FAILED and emit ``JOB_FAILED`` at most once.
+
+    When a Dagster step op raises an unhandled exception, Dagster skips downstream ``<job>__finalize``.
+    Sealing ``status.json`` (without creating/flipping ``current``) under ``.failed.lock`` ensures
+    concurrent sibling step failures write ``status.json`` and ``JOB_FAILED`` at most once.
+    """
+    run_id = str(claim.get("run_id") or "")
+    attempt_id = str(claim.get("attempt_id") or "")
+    if not run_id or not attempt_id:
+        return
+    run_root = RunStore(run_cfg.runtime.runs_dir).resolve(run_id)
+    resolved_run_root = run_root.resolve()
+    if claim.get("attempt_path"):
+        attempt_root = (run_root / str(claim["attempt_path"])).resolve()
+    elif claim.get("attempt_root"):
+        attempt_root = Path(str(claim["attempt_root"])).resolve()
+    else:
+        attempt_root = (run_root / "jobs" / job.job_id / "default" / attempt_id).resolve()
+    if resolved_run_root not in attempt_root.parents:
+        raise ValueError("attempt path escapes run root")
+    attempt_root.mkdir(parents=True, exist_ok=True)
+    instance = (
+        attempt_root.parent.name
+        if attempt_root.parent.parent.name == job.job_id
+        else "default"
+    )
+    status_path = attempt_root / "status.json"
+    with FileLock(attempt_root / ".failed.lock"):
+        if status_path.exists():
+            return
+        completed_at = datetime.now(timezone.utc).isoformat()
+        started_at = str(claim.get("started_at") or completed_at)
+        duration_ms = max(
+            0,
+            int(
+                (
+                    datetime.fromisoformat(completed_at)
+                    - datetime.fromisoformat(started_at)
+                ).total_seconds()
+                * 1000
+            ),
+        )
+        trace = attempt_root / "logs" / "traceback.txt"
+        trace.parent.mkdir(parents=True, exist_ok=True)
+        if not trace.exists():
+            trace.write_text("".join(traceback.format_exception(exc)), encoding="utf-8")
+        GapStreamWriter(attempt_root / "gaps.jsonl", job_id=job.job_id).close()
+        gap_count = 0
+        retryable_gap_count = 0
+        for gap in iter_instance_gaps(attempt_root):
+            gap_count += 1
+            if gap.retryable is True:
+                retryable_gap_count += 1
+        ref = inventory_error_fields(exc)
+        write_instance_status(
+            attempt_root,
+            run_id=run_id,
+            job_id=job.job_id,
+            instance=instance,
+            attempt_id=attempt_id,
+            terminal_status=ProducerStatus.FAILED.value,
+            source_fingerprint=str(claim.get("source_fingerprint") or "none"),
+            job_config_sha256=str(claim.get("job_config_sha256") or ""),
+            resolved_config_sha256=str(
+                claim.get("resolved_config_sha256") or run_cfg.resolved_sha256
+            ),
+            started_at=started_at,
+            completed_at=completed_at,
+            duration_ms=duration_ms,
+            gap_count=gap_count,
+            retryable_gap_count=retryable_gap_count,
+            retry_required=True,
+            error={"type": type(exc).__name__, "message": str(exc)[:512], **ref},
+        )
+        try:
+            st = status_path.lstat()
+            if stat.S_ISREG(st.st_mode):
+                fd = os.open(status_path, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.chmod(status_path, (stat.S_IMODE(st.st_mode) & ~0o222) | 0o444)
+        except OSError:
+            pass
+        fsync_dir(attempt_root)
+
+        pipeline = PipelineLog(run_root)
+        already_emitted = pipeline.contains(
+            lambda record: record.get("event_type") == "JOB_FAILED"
+            and record.get("job_id") == job.job_id
+            and record.get("attempt_id") == attempt_id
+        )
+        if not already_emitted:
+            orchestration = dict(claim.get("orchestration", {}))
+            dagster_run_id = orchestration.get("run_id")
+            events = EventLog(
+                attempt_root / "logs" / "events.jsonl",
+                pipeline,
+                {
+                    "run_id": run_id,
+                    "job_id": job.job_id,
+                    "attempt_id": attempt_id,
+                    "trigger": str(claim.get("trigger", "manual")),
+                    "orchestrator": str(orchestration.get("system", "dagster")),
+                    "dagster_run_id": str(dagster_run_id or "-"),
+                },
+            )
+            events.write(
+                "JOB_FAILED",
+                job_id=job.job_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                trigger=str(claim.get("trigger", "manual")),
+                orchestration=orchestration,
+                **(
+                    {"dagster_run_id": str(dagster_run_id)}
+                    if dagster_run_id
+                    else {}
+                ),
+                error_type=type(exc).__name__,
+                **ref,
+            )
 
 
 def _collect_counts(value: object, prefix: str = "") -> dict[str, Any]:
@@ -406,19 +547,29 @@ def _build_dagster_graph(
                 @guarded_op(configs)
                 def execute(context, claim, **_dependencies):
                     run_cfg = configs.for_run(context.dagster_run)
+                    dagster_run_id = getattr(context, "run_id", context.dagster_run.run_id)
                     correlated = {
                         **dict(claim),
                         "orchestration": {
                             **dict(claim.get("orchestration", {})),
-                            "run_id": context.run_id,
+                            "run_id": dagster_run_id,
                             "node": context.op.name,
                         },
                     }
-                    output = runner_factory(run_cfg).execute_or_reuse_unit(
-                        selected_job,
-                        correlated,
-                        selected_unit.unit_id,
-                    )
+                    try:
+                        output = runner_factory(run_cfg).execute_or_reuse_unit(
+                            selected_job,
+                            correlated,
+                            selected_unit.unit_id,
+                        )
+                    except BaseException as exc:
+                        try:
+                            _seal_failed_step_attempt(run_cfg, selected_job, correlated, exc)
+                        except Exception as seal_exc:  # noqa: BLE001
+                            exc.add_note(
+                                f"failed-attempt sealing unavailable: {type(seal_exc).__name__}: {seal_exc}"
+                            )
+                        raise
                     context.add_output_metadata({
                         "application_run_id": claim["run_id"],
                         "application_attempt_id": claim["attempt_id"],
@@ -450,11 +601,12 @@ def _build_dagster_graph(
             @guarded_op(configs)
             def finalize(context, claim, **_units):
                 run_cfg = configs.for_run(context.dagster_run)
+                dagster_run_id = getattr(context, "run_id", context.dagster_run.run_id)
                 correlated = {
                     **dict(claim),
                     "orchestration": {
                         **dict(claim.get("orchestration", {})),
-                        "run_id": context.run_id,
+                        "run_id": dagster_run_id,
                         "node": context.op.name,
                     },
                 }
