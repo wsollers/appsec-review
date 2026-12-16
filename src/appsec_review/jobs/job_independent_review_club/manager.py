@@ -118,9 +118,11 @@ from .coordination import AssignmentLease, ClubCoordinationStore, ExecutionToken
 from .dissection_scope import (
     EVALUATOR_ROOTS,
     MAX_AREA_SYMBOLS,
+    SAST_PRODUCER_JOBS,
     TARGET_GUIDANCE_RE,
     DissectionBoardScope,
     _CALLABLE_AST_NODE_TYPES,
+    _SAST_PRODUCER_NAMES,
     _classify_symbol_tier,
     _is_excluded_target_path,
     _normalize_rel_path,
@@ -254,6 +256,9 @@ _FILE_OR_INDIRECT_CONSTRUCT_KINDS: frozenset[str] = frozenset({
     "component",
     "project",
     "document_record",
+    "document_chunk",
+    "document",
+    "document_section",
     "precomputed_fact",
     "tag_assignment",
     "history_signal",
@@ -349,13 +354,19 @@ def lookup_sast_blind_entity_meta(
     if uncached:
         blind = bind_cell_core(raw_core, scanner_blind=True)
         fetched: dict[str, dict[str, Any]] = {}
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_label_meta_batch", if_unset=True):
-                batch_resp = blind.resolve_identities(uncached)
-            for eid in uncached:
-                env = batch_resp.get(eid) if isinstance(batch_resp, Mapping) else None
-                rows = env.get("results", ()) if isinstance(env, Mapping) else ()
-                fetched[eid] = _extract_meta_from_row(rows[0]) if rows and isinstance(rows[0], Mapping) else {}
+        valid_entity_kinds = {item.value for item in EntityKind}
+        resolvable = [
+            eid for eid in uncached
+            if ":" in eid and eid.split(":", 2)[1] in valid_entity_kinds
+        ]
+        if resolvable:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_label_meta_batch", if_unset=True):
+                    batch_resp = blind.resolve_identities(resolvable)
+                for eid in resolvable:
+                    env = batch_resp.get(eid) if isinstance(batch_resp, Mapping) else None
+                    rows = env.get("results", ()) if isinstance(env, Mapping) else ()
+                    fetched[eid] = _extract_meta_from_row(rows[0]) if rows and isinstance(rows[0], Mapping) else {}
         for eid in uncached:
             m = fetched.get(eid, {})
             out[eid] = m
@@ -368,43 +379,208 @@ def lookup_sast_blind_entity_meta(
     return out
 
 
+_EXTRA_AGENT_GUIDANCE_DIR_RE = re.compile(
+    r"(?i)(^|/)(\.claude|\.agents|\.codex|\.gemini)/"
+)
+_DECLARATIVE_CONFIG_SUFFIXES: frozenset[str] = frozenset({
+    ".conf", ".nginx", ".vhost", ".yaml", ".yml", ".json", ".jsonc", ".json5",
+    ".tf", ".tfvars", ".hcl", ".toml", ".ini", ".cfg", ".cnf", ".properties",
+    ".xml", ".plist", ".service", ".socket", ".timer", ".rules", ".policy",
+    ".rego", ".cue", ".nomad", ".env",
+})
+_DECLARATIVE_CONFIG_BASENAMES: frozenset[str] = frozenset({
+    "dockerfile", "containerfile", "caddyfile", "procfile", "vagrantfile",
+    "helmfile", "nginx.conf", "site.conf", "haproxy.cfg", "compose.yaml",
+    "compose.yml", "docker-compose.yaml", "docker-compose.yml",
+})
+_DECLARATIVE_FULL_MAX_LINES = 200
+_DECLARATIVE_FULL_MAX_CHARS = 6_000
+
+
+def _is_excluded_guidance_or_eval_path(raw_path: Any) -> bool:
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return False
+    cleaned = raw_path.replace("\\", "/").strip()
+    if TARGET_GUIDANCE_RE.search(cleaned) or _EXTRA_AGENT_GUIDANCE_DIR_RE.search(cleaned):
+        return True
+    norm = _normalize_rel_path(cleaned)
+    if norm is None or norm == ".":
+        return False
+    if _is_excluded_target_path(norm) or TARGET_GUIDANCE_RE.search(norm) or _EXTRA_AGENT_GUIDANCE_DIR_RE.search(norm):
+        return True
+    return any(part.lower() in EVALUATOR_ROOTS for part in norm.split("/"))
+
+
+def _is_declarative_config_path(path: Any) -> bool:
+    norm = _normalize_rel_path(path)
+    if norm is None or norm == ".":
+        return False
+    p_obj = PurePosixPath(norm)
+    if p_obj.suffix.lower() in _DECLARATIVE_CONFIG_SUFFIXES:
+        return True
+    base = p_obj.name.lower()
+    if base in _DECLARATIVE_CONFIG_BASENAMES:
+        return True
+    return base.startswith(("dockerfile.", "containerfile.", "docker-compose.", "compose.", "nginx.", "traefik.")) or base.endswith(
+        (".dockerfile", ".containerfile", ".conf.template")
+    )
+
+
+def _read_blind_source_text(
+    blind: Any,
+    eid: str,
+    *,
+    path_hint: str | None = None,
+    caller_kind: str = "club_inline_excerpt",
+) -> tuple[str, bool, str | None, int]:
+    """Read SAST-blind verified source text, upgrading line-1/20-line config anchors to full file lines."""
+    if not eid or eid.startswith(TOOL_OBSERVATION_PREFIX):
+        return "", False, None, 0
+    if path_hint is not None and _is_excluded_guidance_or_eval_path(path_hint):
+        return "", False, None, 0
+
+    raw_ex = ""
+    ex_trunc = False
+    resolved_path = _normalize_rel_path(path_hint) if path_hint else None
+    ex_end: int | None = None
+    loc_end: int | None = None
+
+    with contextlib.suppress(Exception):
+        with retrieval_caller(job_id=JOB_ID, caller_kind=caller_kind, if_unset=True):
+            resp = blind.read_excerpt(identity=eid, context_lines=0)
+        rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
+        if rows and isinstance(rows[0], Mapping):
+            row0 = rows[0]
+            loc = row0.get("location") if isinstance(row0.get("location"), Mapping) else {}
+            cand_p = loc.get("path") or (row0.get("name") if row0.get("kind") == "source_file" else None) or path_hint
+            if cand_p is not None and _is_excluded_guidance_or_eval_path(cand_p):
+                return "", False, None, 0
+            norm_cand = _normalize_rel_path(cand_p) if cand_p else None
+            if norm_cand and norm_cand != ".":
+                resolved_path = norm_cand
+            raw_ex = str(row0.get("excerpt") or "")
+            ex_trunc = bool(row0.get("excerpt_truncated"))
+            if isinstance(row0.get("excerpt_end_line"), int):
+                ex_end = int(row0["excerpt_end_line"])
+            if isinstance(loc.get("end_line"), int):
+                loc_end = int(loc["end_line"])
+
+    needs_full_lines = (
+        not raw_ex
+        or ex_trunc
+        or _is_declarative_config_path(resolved_path)
+        or (ex_end is not None and ex_end <= 20)
+        or (loc_end is not None and loc_end <= 20)
+    )
+    if needs_full_lines and hasattr(blind, "read_source_lines"):
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind=caller_kind, if_unset=True):
+                located, err = blind.read_source_lines(identity=eid)
+            if err is None and isinstance(located, Mapping) and isinstance(located.get("lines"), Sequence):
+                loc2 = located.get("location") if isinstance(located.get("location"), Mapping) else {}
+                cand_p2 = loc2.get("path") or resolved_path
+                if cand_p2 is not None and _is_excluded_guidance_or_eval_path(cand_p2):
+                    return "", False, None, 0
+                norm_p2 = _normalize_rel_path(cand_p2) if cand_p2 else None
+                if norm_p2 and norm_p2 != ".":
+                    resolved_path = norm_p2
+                full_lines = [str(ln) for ln in located["lines"]]
+                full_text = "\n".join(full_lines)
+                if len(full_text) >= len(raw_ex):
+                    return full_text, False, resolved_path, len(full_lines)
+
+    line_count = len(raw_ex.splitlines()) if raw_ex else 0
+    return raw_ex, ex_trunc, resolved_path, line_count
+
+
 def build_inline_module_excerpts(
     raw_core: Any,
     labelled_entities: Sequence[Mapping[str, Any]],
     *,
     max_file_chars: int = 12_000,
     max_total_chars: int = 42_000,
+    area_paths: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read bounded SAST-blind inline source excerpts for source_file labels in the module slice."""
-    if raw_core is None:
+    if raw_core is None or max_total_chars <= 0:
         return []
     blind = bind_cell_core(raw_core, scanner_blind=True)
-    excerpts: list[dict[str, Any]] = []
-    total_chars = 0
+    allowed_area_paths: set[str] | None = None
+    if area_paths is not None:
+        allowed_area_paths = set()
+        for ap in area_paths:
+            allowed_area_paths.update(_norm_area_path_variants(ap))
+
+    paths_with_symbols: set[str] = set()
+    for ent in labelled_entities:
+        if ent.get("kind") in {"symbol", "binary_function", "ast_node"} and isinstance(ent.get("path"), str):
+            paths_with_symbols.update(_norm_area_path_variants(ent["path"]))
+
+    loaded: list[tuple[Mapping[str, Any], str, bool, str | None, bool]] = []
     for ent in labelled_entities:
         if ent.get("kind") != "source_file":
             continue
         eid = str(ent.get("entity_id") or "")
         if not eid or eid.startswith(TOOL_OBSERVATION_PREFIX):
             continue
+        ent_path = ent.get("path") if isinstance(ent.get("path"), str) else None
+        if ent_path and _is_excluded_guidance_or_eval_path(ent_path):
+            continue
+        if allowed_area_paths is not None and ent_path:
+            if not (set(_norm_area_path_variants(ent_path)) & allowed_area_paths):
+                continue
+        raw_ex, ex_trunc, resolved_path, line_count = _read_blind_source_text(
+            blind,
+            eid,
+            path_hint=ent_path,
+            caller_kind="club_inline_excerpt",
+        )
+        if not raw_ex or TOOL_OBSERVATION_PREFIX in raw_ex:
+            continue
+        eff_path = ent_path or resolved_path
+        if eff_path and _is_excluded_guidance_or_eval_path(eff_path):
+            continue
+        if allowed_area_paths is not None and eff_path:
+            if not (set(_norm_area_path_variants(eff_path)) & allowed_area_paths):
+                continue
+        norm_eff = _normalize_rel_path(eff_path) if eff_path else None
+        has_sym = bool(norm_eff and norm_eff in paths_with_symbols)
+        is_small_declarative = (
+            (_is_declarative_config_path(eff_path) or not has_sym)
+            and line_count <= _DECLARATIVE_FULL_MAX_LINES
+            and len(raw_ex) <= _DECLARATIVE_FULL_MAX_CHARS
+        )
+        loaded.append((ent, raw_ex, ex_trunc, eff_path, is_small_declarative))
+
+    remaining_reserved = min(
+        max_total_chars,
+        sum(len(raw_ex) for _, raw_ex, _, _, is_decl in loaded if is_decl),
+    )
+    excerpts: list[dict[str, Any]] = []
+    total_chars = 0
+    for ent, raw_ex, ex_trunc, eff_path, is_decl in loaded:
         if total_chars >= max_total_chars:
             break
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_excerpt", if_unset=True):
-                resp = blind.read_excerpt(identity=eid, context_lines=0)
-            rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
-            if rows and isinstance(rows[0], Mapping):
-                raw_ex = str(rows[0].get("excerpt") or "")
-                if raw_ex:
-                    budget = min(max_file_chars, max_total_chars - total_chars)
-                    clipped = raw_ex[:budget]
-                    total_chars += len(clipped)
-                    excerpts.append({
-                        "label": str(ent["label"]),
-                        "path": ent.get("path"),
-                        "truncated": len(raw_ex) > len(clipped) or bool(rows[0].get("excerpt_truncated")),
-                        "excerpt": clipped,
-                    })
+        if is_decl:
+            remaining_reserved = max(0, remaining_reserved - len(raw_ex))
+            per_cap = max(max_file_chars, _DECLARATIVE_FULL_MAX_CHARS)
+            avail = max_total_chars - total_chars
+        else:
+            per_cap = max_file_chars
+            avail = max(0, (max_total_chars - total_chars) - remaining_reserved)
+            if avail <= 0:
+                continue
+        budget = min(per_cap, avail)
+        if budget <= 0:
+            continue
+        clipped = raw_ex[:budget]
+        total_chars += len(clipped)
+        excerpts.append({
+            "label": str(ent["label"]),
+            "path": eff_path,
+            "truncated": len(raw_ex) > len(clipped) or ex_trunc,
+            "excerpt": clipped,
+        })
     return excerpts
 
 
@@ -507,11 +683,42 @@ _API_ROUTE_TOKEN_RE = re.compile(
 _ROUTE_SOURCE_EXT_SUFFIXES: tuple[str, ...] = (
     ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".py", ".rs", ".go", ".java", ".cs", ".ts", ".tsx", ".jsx",
 )
+_HTTP_DECORATOR_ROUTE_RE = re.compile(
+    r"""(?:\.(?:get|post|put|patch|delete|route)|CROW_ROUTE\s*\([^,]+,|HandleFunc\s*\(|location\s+(?:=|~\*?\s+)?)\s*['"`]?(?P<route>/[A-Za-z0-9_./<>:{}-]{2,96})""",
+    re.IGNORECASE,
+)
 _PEER_ROUTE_CONSTRUCT_KINDS: tuple[str, ...] = ("entry_point", "symbol", "sink_site", "ast_node")
-_MAX_CLUB_PEER_ROUTE_TOKENS = 4
+_MAX_CLUB_PEER_ROUTE_TOKENS = 6
 _MAX_CLUB_PEER_SOURCE_FILES = 4
 _MAX_CLUB_PEER_CONSTRUCTS = 12
-_MAX_CLUB_PEER_EXCERPT_CHARS = 4_800
+_MAX_CLUB_PEER_HANDLER_CHARS = 1_200
+_MAX_CLUB_PEER_EXCERPT_CHARS = 3_600
+_MAX_CLUB_CONTRACT_CHUNKS = 4
+_MAX_CLUB_CONTRACT_CHUNK_CHARS = 1_200
+_MAX_CLUB_CONTRACT_TOTAL_CHARS = 3_200
+_CONTRACT_DOC_ENTITY_KINDS: frozenset[str] = frozenset({
+    "document_chunk",
+    "document_record",
+    "document",
+    "document_section",
+})
+_GENERIC_CONTRACT_STOPWORDS: frozenset[str] = frozenset({
+    "api", "app", "src", "lib", "web", "pkg", "cmd", "mod", "core", "base", "main", "index",
+    "util", "utils", "common", "helper", "helpers", "service", "services", "server", "client",
+    "handler", "handlers", "route", "routes", "router", "controller", "controllers", "model",
+    "models", "types", "config", "settings", "init", "internal", "public", "private", "http",
+    "https", "json", "yaml", "html", "text", "data", "item", "items", "list", "info", "status",
+    "health", "healthz", "ready", "readyz", "metrics", "ping", "root", "default", "partition",
+    "cmakelists", "dockerfile", "compose", "package", "pyproject", "cargo", "site", "nginx",
+})
+_GENERIC_STEM_VERBS: frozenset[str] = frozenset({
+    "save", "load", "read", "write", "open", "close", "send", "recv", "make", "build", "init",
+    "parse", "check", "verify", "handle", "process", "create", "update", "delete", "remove",
+    "fetch", "store", "get", "set", "put", "post", "run", "start", "stop", "test", "mock",
+})
+_OS_FS_PREFIXES: frozenset[str] = frozenset({
+    "proc", "sys", "dev", "etc", "usr", "var", "bin", "sbin", "lib", "lib64", "opt", "home", "root", "tmp", "mnt",
+})
 _CALLABLE_AST_SET: frozenset[str] = frozenset(_CALLABLE_AST_NODE_TYPES)
 
 
@@ -526,6 +733,14 @@ def _extract_api_route_tokens(
             if isinstance(raw_text, str) and raw_text:
                 sources.append(raw_text)
     tokens: list[str] = []
+
+    def _add_token(tok: str) -> bool:
+        if tok not in tokens:
+            tokens.append(tok)
+            if len(tokens) >= _MAX_CLUB_PEER_ROUTE_TOKENS:
+                return True
+        return False
+
     for src_text in sources:
         for match in _API_ROUTE_TOKEN_RE.finditer(src_text):
             cleaned = match.group("route").strip().rstrip(".:/-")
@@ -544,29 +759,77 @@ def _extract_api_route_tokens(
             if len(static_segments) < 2:
                 continue
             prefix = "/" + "/".join(static_segments)
-            if prefix not in tokens:
-                tokens.append(prefix)
-                if len(tokens) >= _MAX_CLUB_PEER_ROUTE_TOKENS:
-                    return tuple(tokens)
+            if _add_token(prefix):
+                return tuple(tokens)
     return tuple(tokens)
 
 
-def _clip_route_excerpt(raw_ex: str, budget: int, matched_routes: Sequence[str]) -> tuple[str, bool]:
+def _extract_explicit_route_strings(excerpts: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    found: list[str] = []
+    for ex in excerpts:
+        if not isinstance(ex, Mapping):
+            continue
+        raw_text = ex.get("excerpt") or ex.get("text") or ex.get("content")
+        if not isinstance(raw_text, str) or not raw_text:
+            continue
+        for match in _HTTP_DECORATOR_ROUTE_RE.finditer(raw_text):
+            cleaned = match.group("route").strip().rstrip(".:/-'`)" + '"')
+            if not cleaned.startswith("/"):
+                continue
+            segs = [
+                seg for seg in cleaned.split("/")
+                if seg and not seg.startswith((":", "{", "<")) and not any(ch in seg for ch in "{}<>")
+            ][:3]
+            if not segs or segs[0].lower() in _OS_FS_PREFIXES:
+                continue
+            if any(seg.lower().endswith(_ROUTE_SOURCE_EXT_SUFFIXES) for seg in segs):
+                continue
+            if len(segs) == 1 and len(segs[0]) < 3:
+                continue
+            route = "/" + "/".join(segs)
+            if route not in found:
+                found.append(route)
+                if len(found) >= 6:
+                    return tuple(found)
+    return tuple(found)
+
+
+def _clip_route_excerpt(
+    raw_ex: str,
+    budget: int,
+    matched_routes: Sequence[str],
+    *,
+    fallback_line: int = 0,
+) -> tuple[str, bool]:
     if len(raw_ex) <= budget:
         return raw_ex, False
     anchor_pos = -1
+    lower_ex = raw_ex.lower()
     for route in matched_routes:
+        if not route:
+            continue
         pos = raw_ex.find(route)
+        if pos < 0:
+            pos = lower_ex.find(route.lower())
         if pos >= 0:
             anchor_pos = pos
             break
-    if anchor_pos < budget // 2:
+    if anchor_pos < 0 and fallback_line > 1:
+        lines = raw_ex.splitlines(keepends=True)
+        if 1 <= fallback_line <= len(lines):
+            anchor_pos = sum(len(ln) for ln in lines[: fallback_line - 1])
+    pre_context = min(200, max(0, budget // 6))
+    if anchor_pos <= pre_context:
         return raw_ex[:budget], True
-    half = budget // 2
-    start = max(0, anchor_pos - half)
-    nl = raw_ex.find("\n", start)
-    if 0 <= nl < anchor_pos:
-        start = nl + 1
+    start = max(0, anchor_pos - pre_context)
+    nl = raw_ex.rfind("\n", 0, anchor_pos)
+    if nl >= start:
+        prev_nl = raw_ex.rfind("\n", 0, nl)
+        start = (prev_nl + 1) if prev_nl >= start else (nl + 1)
+    else:
+        fwd_nl = raw_ex.find("\n", start)
+        if 0 <= fwd_nl < anchor_pos:
+            start = fwd_nl + 1
     end = min(len(raw_ex), start + budget)
     if end - start < budget and start > 0:
         start = max(0, end - budget)
@@ -638,10 +901,11 @@ def lookup_sast_blind_dfd_peer_entities(
             return None
         return norm_p
 
-    for route_tok in route_tokens:
+    def _probe_peer_route(query_tok: str, record_tok: str) -> bool:
+        matched_any = False
         with contextlib.suppress(Exception):
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
-                resp = blind.search(query=route_tok, indexes=search_indexes, limit=search_limit)
+                resp = blind.search(query=query_tok, indexes=search_indexes, limit=search_limit)
             rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
             for row in rows:
                 if not isinstance(row, Mapping):
@@ -658,13 +922,14 @@ def lookup_sast_blind_dfd_peer_entities(
                 peer_p = _row_peer_path(row)
                 if peer_p is None:
                     continue
+                matched_any = True
                 if peer_p not in routes_by_path:
                     if len(peer_paths) >= _MAX_CLUB_PEER_SOURCE_FILES:
                         continue
                     peer_paths.append(peer_p)
                     routes_by_path[peer_p] = []
-                if route_tok not in routes_by_path[peer_p]:
-                    routes_by_path[peer_p].append(route_tok)
+                if record_tok not in routes_by_path[peer_p]:
+                    routes_by_path[peer_p].append(record_tok)
                 if kind == "source_file":
                     source_id_by_path.setdefault(peer_p, eid)
                 elif kind in kind_rank and eid not in seen_construct_ids:
@@ -673,6 +938,13 @@ def lookup_sast_blind_dfd_peer_entities(
                     r_start = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) else 0
                     nm = str(row.get("name") or "").strip()[:96]
                     direct_constructs.append((peer_p, kind, r_start, eid, nm))
+        return matched_any
+
+    for route_tok in route_tokens:
+        if not _probe_peer_route(route_tok, route_tok):
+            segs = [seg for seg in route_tok.strip("/").split("/") if seg]
+            if len(segs) >= 3 and not re.fullmatch(r"v[1-9][0-9]*", segs[1].lower()):
+                _probe_peer_route(f"/{segs[0]}/{segs[1]}", route_tok)
 
     if not peer_paths:
         return (), []
@@ -743,41 +1015,369 @@ def lookup_sast_blind_dfd_peer_entities(
             if desc not in lst and len(lst) < 6:
                 lst.append(desc)
 
+    first_construct_line_by_path: dict[str, int] = {}
+    construct_ids_by_path: dict[str, list[str]] = {}
+    for _, _, line_no, cid, peer_p, _ in chosen_constructs:
+        if line_no > 0 and peer_p not in first_construct_line_by_path:
+            first_construct_line_by_path[peer_p] = line_no
+        c_lst = construct_ids_by_path.setdefault(peer_p, [])
+        if cid not in c_lst and len(c_lst) < 4:
+            c_lst.append(cid)
+
     peer_summaries: list[dict[str, Any]] = []
     total_chars = 0
-    file_count = max(1, len(peer_source_files))
-    per_file_cap = max_excerpt_chars if file_count == 1 else max(1_200, max_excerpt_chars // file_count)
     for src_eid, peer_p in peer_source_files:
         if total_chars >= max_excerpt_chars:
             break
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd_peers", if_unset=True):
-                ex_resp = blind.read_excerpt(identity=src_eid, context_lines=0)
-            ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
-            if ex_rows and isinstance(ex_rows[0], Mapping):
-                raw_ex = str(ex_rows[0].get("excerpt") or "")
-                if raw_ex:
-                    budget = min(per_file_cap, max_excerpt_chars - total_chars)
-                    clipped, clipped_trunc = _clip_route_excerpt(raw_ex, budget, routes_by_path.get(peer_p, ()))
-                    total_chars += len(clipped)
-                    peer_area = resolve_followup_anchor(scope, peer_p) if scope is not None else None
-                    summary: dict[str, Any] = {
-                        "path": peer_p,
-                        "matched_routes": list(routes_by_path.get(peer_p, ())),
-                        "truncated": clipped_trunc or bool(ex_rows[0].get("excerpt_truncated")),
-                        "excerpt": clipped,
-                    }
-                    if peer_area is not None:
-                        summary["peer_area_id"] = peer_area.area_id
-                    if peer_symbols_by_path.get(peer_p):
-                        summary["peer_symbols"] = list(peer_symbols_by_path[peer_p])
-                    peer_summaries.append(summary)
+        raw_ex, ex_trunc, _resolved_p, _line_cnt = _read_blind_source_text(
+            blind,
+            src_eid,
+            path_hint=peer_p,
+            caller_kind="club_inline_dfd_peers",
+        )
+        if not raw_ex or TOOL_OBSERVATION_PREFIX in raw_ex:
+            continue
+        budget = min(_MAX_CLUB_PEER_HANDLER_CHARS, max_excerpt_chars - total_chars)
+        if budget <= 0:
+            break
+        matched_for_peer = list(routes_by_path.get(peer_p, ()))
+        search_anchors = [
+            *matched_for_peer,
+            *(f"/{kw}" for kw in route_keywords),
+            *route_keywords,
+        ]
+        clipped, clipped_trunc = _clip_route_excerpt(
+            raw_ex,
+            budget,
+            search_anchors,
+            fallback_line=first_construct_line_by_path.get(peer_p, 0),
+        )
+        total_chars += len(clipped)
+        peer_area = resolve_followup_anchor(scope, peer_p) if scope is not None else None
+        summary: dict[str, Any] = {
+            "label": src_eid,
+            "path": peer_p,
+            "matched_routes": matched_for_peer,
+            "truncated": clipped_trunc or ex_trunc,
+            "excerpt": clipped,
+        }
+        if peer_area is not None:
+            summary["peer_area_id"] = peer_area.area_id
+        if peer_symbols_by_path.get(peer_p):
+            summary["peer_symbols"] = list(peer_symbols_by_path[peer_p])
+        if construct_ids_by_path.get(peer_p):
+            summary["peer_entity_labels"] = list(construct_ids_by_path[peer_p])
+        peer_summaries.append(summary)
 
     peer_entity_ids = tuple(dict.fromkeys([
         *(src_eid for src_eid, _ in peer_source_files),
         *chosen_construct_ids,
     ]))
     return peer_entity_ids, peer_summaries
+
+
+def _row_has_sast_marker(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.startswith(TOOL_OBSERVATION_PREFIX)
+    if isinstance(value, Mapping):
+        if value.get("kind") == "tool_observation" or value.get("index") == "observations":
+            return True
+        prod = value.get("producer")
+        if isinstance(prod, str):
+            if prod in SAST_PRODUCER_JOBS or prod.lower() in _SAST_PRODUCER_NAMES:
+                return True
+        elif isinstance(prod, Mapping):
+            pjob = str(prod.get("job") or "")
+            pname = str(prod.get("name") or prod.get("scanner") or "").lower()
+            if pjob in SAST_PRODUCER_JOBS or pname in _SAST_PRODUCER_NAMES:
+                return True
+        if isinstance(value.get("scanner"), str) and value["scanner"].lower() in _SAST_PRODUCER_NAMES:
+            return True
+        return any(_row_has_sast_marker(k) or _row_has_sast_marker(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_row_has_sast_marker(item) for item in value)
+    return False
+
+
+def _extract_contract_query_terms(
+    area_paths: Sequence[str],
+    excerpts: Sequence[Mapping[str, Any]],
+    *,
+    component_id: str = "",
+    area_name: str = "",
+    neutral_predicate: str = "",
+) -> list[tuple[int, str]]:
+    queries: list[tuple[int, str]] = []
+    seen_lower: set[str] = set()
+
+    def _push(prio: int, raw_term: str) -> None:
+        cleaned = raw_term.strip()
+        if not cleaned or len(cleaned) > 96:
+            return
+        low = cleaned.lower()
+        if low in seen_lower or low in _GENERIC_CONTRACT_STOPWORDS:
+            return
+        if re.fullmatch(r"v[0-9]+|m[0-9]{2}", low):
+            return
+        seen_lower.add(low)
+        queries.append((prio, cleaned))
+
+    api_routes = _extract_api_route_tokens(neutral_predicate, excerpts)
+    explicit_routes = _extract_explicit_route_strings(excerpts)
+    all_routes = tuple(dict.fromkeys([*api_routes, *explicit_routes]))
+
+    for rtok in all_routes:
+        _push(0, rtok)
+
+    for rtok in all_routes:
+        for seg in rtok.strip("/").split("/"):
+            seg_low = seg.lower()
+            if len(seg_low) >= 3 and seg_low not in _GENERIC_CONTRACT_STOPWORDS and not re.fullmatch(r"v[1-9][0-9]*", seg_low):
+                _push(1, seg_low)
+                if seg_low.endswith("es") and len(seg_low) >= 6:
+                    _push(1, seg_low[:-2])
+                elif seg_low.endswith("s") and not seg_low.endswith("ss") and len(seg_low) >= 5:
+                    _push(1, seg_low[:-1])
+
+    stem_inputs: list[str] = []
+    for raw_p in area_paths:
+        norm_p = _normalize_rel_path(raw_p)
+        if norm_p and norm_p != ".":
+            stem_inputs.append(PurePosixPath(norm_p).stem)
+    for raw_label in (component_id, area_name):
+        if raw_label:
+            for part in re.split(r"[:/+\s]+", raw_label):
+                if part:
+                    stem_inputs.append(part)
+
+    for stem in stem_inputs:
+        s_low = stem.strip().lower()
+        if len(s_low) >= 3 and s_low not in _GENERIC_CONTRACT_STOPWORDS:
+            _push(2, s_low)
+        for sub in re.split(r"[_.-]+", s_low):
+            if len(sub) >= 4 and sub not in _GENERIC_CONTRACT_STOPWORDS and sub not in _GENERIC_STEM_VERBS:
+                _push(2, sub)
+
+    queries.sort(key=lambda item: item[0])
+    return queries[:8]
+
+
+def build_inline_contract_excerpts(
+    raw_core: Any,
+    area_paths: Sequence[str],
+    excerpts: Sequence[Mapping[str, Any]],
+    *,
+    component_id: str = "",
+    area_name: str = "",
+    neutral_predicate: str = "",
+    label_by_entity: Mapping[str, str] | None = None,
+    meta_out: dict[str, dict[str, Any]] | None = None,
+    max_chunks: int = _MAX_CLUB_CONTRACT_CHUNKS,
+    max_chunk_chars: int = _MAX_CLUB_CONTRACT_CHUNK_CHARS,
+    max_total_chars: int = _MAX_CLUB_CONTRACT_TOTAL_CHARS,
+) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """Surface bounded SAST-blind API/architecture contract chunks from ``documents`` index."""
+    if raw_core is None or max_chunks <= 0 or max_total_chars <= 0:
+        return [], ()
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    blind_indexes = getattr(blind, "indexes", None)
+    if isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) and "documents" not in blind_indexes:
+        return [], ()
+
+    query_terms = _extract_contract_query_terms(
+        area_paths,
+        excerpts,
+        component_id=component_id,
+        area_name=area_name,
+        neutral_predicate=neutral_predicate,
+    )
+    if not query_terms:
+        return [], ()
+
+    area_path_set = {
+        norm_p
+        for raw_p in area_paths
+        for norm_p in (_normalize_rel_path(raw_p),)
+        if norm_p is not None and norm_p != "."
+    }
+    raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 16)
+    max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 16
+    search_limit = min(8, max_limit)
+
+    candidates_by_eid: dict[str, tuple[int, int, str, int, Mapping[str, Any], list[str]]] = {}
+
+    def _doc_type_rank(doc_kind: str, doc_path: str) -> int:
+        dk = doc_kind.lower()
+        p_low = doc_path.lower()
+        if dk in {"openapi", "asyncapi", "protobuf", "graphql"} or any(
+            tok in p_low for tok in ("openapi", "swagger", ".proto", ".graphql")
+        ):
+            return 0
+        if dk in {"design", "threat_model", "dfd"} or any(
+            tok in p_low for tok in ("design", "arch", "threat", "dfd", "spec")
+        ):
+            return 1
+        return 2
+
+    def _ingest_doc_row(row: Mapping[str, Any], prio: int, q_term: str) -> None:
+        eid = str(row.get("identity") or "").strip()
+        if not LOGICAL_ID_RE.fullmatch(eid) or eid.startswith(TOOL_OBSERVATION_PREFIX):
+            return
+        kind = str(row.get("kind") or eid.split(":", 2)[1])
+        if kind not in _CONTRACT_DOC_ENTITY_KINDS:
+            return
+        if _row_has_sast_marker(row):
+            return
+
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+        path_candidates = [
+            loc.get("path"),
+            payload.get("path"),
+            payload.get("source_file"),
+            payload.get("spec_path"),
+            row.get("path"),
+        ]
+        if any(p is not None and _is_excluded_guidance_or_eval_path(p) for p in path_candidates):
+            return
+        if isinstance(row.get("name"), str) and _is_excluded_guidance_or_eval_path(row["name"]):
+            return
+
+        raw_doc_path = next((p for p in path_candidates if isinstance(p, str) and p.strip()), None)
+        doc_path = _normalize_rel_path(raw_doc_path) if raw_doc_path else None
+        if doc_path is None or doc_path == "." or doc_path in area_path_set:
+            return
+        if _is_excluded_guidance_or_eval_path(doc_path):
+            return
+
+        doc_kind = str(payload.get("document_kind") or payload.get("kind") or "contract").strip().lower()
+        subtype = str(payload.get("subtype") or "").strip().lower()
+        if doc_kind == "unit_test" or subtype in {"case", "heading"}:
+            return
+        if PurePosixPath(doc_path).name.lower().startswith("test_"):
+            return
+
+        start_ln = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) and loc["start_line"] > 0 else 0
+        d_rank = _doc_type_rank(doc_kind, doc_path)
+        prev = candidates_by_eid.get(eid)
+        if prev is None:
+            candidates_by_eid[eid] = (prio, d_rank, doc_path, start_ln, row, [q_term])
+        else:
+            prev_prio, prev_drank, prev_p, prev_ln, prev_row, terms = prev
+            if q_term not in terms:
+                terms.append(q_term)
+            candidates_by_eid[eid] = (min(prev_prio, prio), min(prev_drank, d_rank), prev_p, prev_ln, prev_row, terms)
+
+    used_search = False
+    if hasattr(blind, "search"):
+        used_search = True
+        for prio, q_term in query_terms:
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_contracts", if_unset=True):
+                    resp = blind.search(query=q_term, indexes=("documents",), limit=search_limit)
+                for row in (resp.get("results") or ()) if isinstance(resp, Mapping) else ():
+                    if isinstance(row, Mapping):
+                        _ingest_doc_row(row, prio, q_term)
+
+    if not used_search and hasattr(blind, "find"):
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_contracts", if_unset=True):
+                resp = blind.find(indexes=("documents",), limit=min(32, max_limit))
+            for row in (resp.get("results") or ()) if isinstance(resp, Mapping) else ():
+                if not isinstance(row, Mapping):
+                    continue
+                hay = f"{row.get('name', '')} {row.get('text', '')} {json.dumps(row.get('payload') or {}, sort_keys=True)}".lower()
+                for prio, q_term in query_terms:
+                    if q_term.lower() in hay:
+                        _ingest_doc_row(row, prio, q_term)
+
+    if not candidates_by_eid:
+        return [], ()
+
+    ordered_all = sorted(
+        candidates_by_eid.items(),
+        key=lambda item: (item[1][0], item[1][1], item[1][2], item[1][3], item[0]),
+    )
+    first_per_path: list[tuple[str, tuple[int, int, str, int, Mapping[str, Any], list[str]]]] = []
+    rest_chunks: list[tuple[str, tuple[int, int, str, int, Mapping[str, Any], list[str]]]] = []
+    seen_doc_paths: set[str] = set()
+    for eid, entry in ordered_all:
+        doc_path = entry[2]
+        if doc_path not in seen_doc_paths:
+            seen_doc_paths.add(doc_path)
+            first_per_path.append((eid, entry))
+        else:
+            rest_chunks.append((eid, entry))
+    prioritized_candidates = [*first_per_path, *rest_chunks]
+
+    out_records: list[dict[str, Any]] = []
+    out_eids: list[str] = []
+    total_chars = 0
+
+    for eid, (_prio, _drank, doc_path, start_ln, row, matched_terms) in prioritized_candidates:
+        if len(out_records) >= max_chunks or total_chars >= max_total_chars:
+            break
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+        end_ln = int(loc["end_line"]) if isinstance(loc.get("end_line"), int) and loc["end_line"] >= start_ln else start_ln
+
+        ex_text = ""
+        ex_trunc = False
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_contracts", if_unset=True):
+                ex_resp = blind.read_excerpt(identity=eid, context_lines=0)
+            ex_rows = ex_resp.get("results", ()) if isinstance(ex_resp, Mapping) else ()
+            if ex_rows and isinstance(ex_rows[0], Mapping):
+                loc_check = ex_rows[0].get("location") if isinstance(ex_rows[0].get("location"), Mapping) else {}
+                if loc_check.get("path") and _is_excluded_guidance_or_eval_path(loc_check["path"]):
+                    continue
+                ex_text = str(ex_rows[0].get("excerpt") or "")
+                ex_trunc = bool(ex_rows[0].get("excerpt_truncated"))
+
+        row_text = str(row.get("text") or row.get("excerpt") or payload.get("text") or "")
+        fields_obj = payload.get("fields")
+        if isinstance(fields_obj, Mapping) and fields_obj and len(ex_text) <= len(row_text):
+            fields_json = json.dumps(fields_obj, sort_keys=True, separators=(",", ":"))
+            if TOOL_OBSERVATION_PREFIX not in fields_json:
+                row_text = f"{row_text}\n{fields_json}".strip() if row_text else fields_json
+
+        raw_chunk = ex_text if len(ex_text.strip()) >= len(row_text.strip()) else row_text
+        raw_chunk = raw_chunk.strip()
+        if not raw_chunk or TOOL_OBSERVATION_PREFIX in raw_chunk:
+            continue
+
+        budget = min(max_chunk_chars, max_total_chars - total_chars)
+        if budget <= 0:
+            break
+        clipped, clipped_trunc = _clip_route_excerpt(raw_chunk, budget, matched_terms)
+        if not clipped:
+            continue
+        total_chars += len(clipped)
+
+        idx_num = len(out_records) + 1
+        mapped_lbl = label_by_entity.get(eid) if label_by_entity is not None else None
+        lbl = mapped_lbl if (isinstance(mapped_lbl, str) and mapped_lbl and not mapped_lbl.startswith("asr:")) else f"A{idx_num}"
+        doc_kind = str(payload.get("document_kind") or payload.get("kind") or "contract").strip()[:48]
+        rec: dict[str, Any] = {
+            "label": lbl,
+            "path": doc_path,
+            "document_kind": doc_kind,
+            "matched_terms": list(matched_terms[:4]),
+            "truncated": clipped_trunc or ex_trunc,
+            "excerpt": clipped,
+        }
+        if start_ln > 0:
+            rec["lines"] = f"{start_ln}-{max(start_ln, end_ln)}"
+        out_records.append(rec)
+        out_eids.append(eid)
+        if meta_out is not None:
+            meta_entry = _extract_meta_from_row(row)
+            meta_entry.setdefault("path", doc_path)
+            if start_ln > 0:
+                meta_entry.setdefault("lines", f"{start_ln}-{max(start_ln, end_ln)}")
+            meta_out[eid] = meta_entry
+
+    return out_records, tuple(out_eids)
 
 
 def lookup_sast_blind_area_constructs(
@@ -1991,14 +2591,23 @@ def _enrich_proposition_construct_entities(
         else dict(entity_meta_cache or {})
     )
 
+    area_file_paths: set[str] = set()
+    for p in area_source_paths:
+        area_file_paths.update(_norm_area_path_variants(p))
     cited_file_paths: set[str] = set()
     for eid in (*aff, *cites):
         m = meta_map.get(eid) or {}
         if isinstance(m.get("path"), str):
-            cited_file_paths.update(_norm_area_path_variants(m["path"]))
+            variants = set(_norm_area_path_variants(m["path"]))
+            if not area_file_paths or (variants & area_file_paths):
+                cited_file_paths.update(variants)
     if not cited_file_paths:
-        for p in area_source_paths:
-            cited_file_paths.update(_norm_area_path_variants(p))
+        cited_file_paths.update(area_file_paths)
+    if not cited_file_paths:
+        for eid in (*aff, *cites):
+            m = meta_map.get(eid) or {}
+            if isinstance(m.get("path"), str):
+                cited_file_paths.update(_norm_area_path_variants(m["path"]))
     if not cited_file_paths:
         return aff, cites, False
 
@@ -2587,8 +3196,10 @@ class ClubManager:
         self._bin_dissection_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._area_constructs_cache: dict[tuple[str, ...], tuple[str, ...]] = {}
         self._excerpts_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        self._raw_seed_excerpts_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
-        self._dfd_route_peers_cache: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+        self._dfd_route_peers_cache: dict[tuple[str, ...], tuple[tuple[str, ...], list[dict[str, Any]]]] = {}
+        self._contract_excerpts_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._selecting_areas: set[str] = set()
         self._answering_message_ids: set[str] = set()
 
@@ -2659,25 +3270,77 @@ class ClubManager:
         *,
         max_file_chars: int | None = None,
         max_total_chars: int | None = None,
+        area_paths: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         key = (
             tuple((str(e.get("entity_id", "")), str(e.get("label", ""))) for e in labelled_entities),
             max_file_chars,
             max_total_chars,
+            area_paths,
         )
         with self._lock:
             hit = self._excerpts_cache.get(key)
         if hit is not None:
             return list(hit)
-        kwargs: dict[str, int] = {}
+        kwargs: dict[str, Any] = {}
         if max_file_chars is not None:
             kwargs["max_file_chars"] = max_file_chars
         if max_total_chars is not None:
             kwargs["max_total_chars"] = max_total_chars
+        if area_paths is not None:
+            kwargs["area_paths"] = area_paths
         computed = build_inline_module_excerpts(self._core, labelled_entities, **kwargs)
         with self._lock:
             self._excerpts_cache[key] = computed
         return list(computed)
+
+    def _cached_seed_excerpts_for_paths(
+        self,
+        source_file_eids: tuple[str, ...],
+        all_paths: tuple[str, ...],
+    ) -> list[dict[str, Any]]:
+        if not source_file_eids:
+            return []
+        key = (source_file_eids, all_paths)
+        with self._lock:
+            hit = self._raw_seed_excerpts_cache.get(key)
+        if hit is not None:
+            return list(hit)
+        seed_entities = [
+            {"label": f"S{idx}", "entity_id": eid, "kind": "source_file"}
+            for idx, eid in enumerate(source_file_eids, start=1)
+        ]
+        computed = build_inline_module_excerpts(self._core, seed_entities, area_paths=all_paths)
+        with self._lock:
+            self._raw_seed_excerpts_cache[key] = computed
+        return list(computed)
+
+    def _cached_contract_excerpts(
+        self,
+        all_paths: tuple[str, ...],
+        component_id: str,
+        area_name: str,
+        excerpts: Sequence[Mapping[str, Any]],
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+        cache_key = (*all_paths, f"comp:{component_id}")
+        with self._lock:
+            hit = self._contract_excerpts_cache.get(cache_key)
+        if hit is not None:
+            return list(hit[0]), hit[1]
+        meta_found: dict[str, dict[str, Any]] = {}
+        records, eids = build_inline_contract_excerpts(
+            self._core,
+            all_paths,
+            excerpts,
+            component_id=component_id,
+            area_name=area_name,
+            meta_out=meta_found,
+        )
+        with self._lock:
+            if meta_found:
+                self._entity_meta_cache.update(meta_found)
+            self._contract_excerpts_cache[cache_key] = (records, eids)
+        return list(records), eids
 
     def _cached_dfd_context(
         self,
@@ -2710,22 +3373,22 @@ class ClubManager:
         self,
         all_paths: tuple[str, ...],
         excerpts: Sequence[Mapping[str, Any]],
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
         if not excerpts:
-            return []
+            return (), []
         with self._lock:
             hit = self._dfd_route_peers_cache.get(all_paths)
         if hit is not None:
-            return list(hit)
-        _peer_ids, summaries = lookup_sast_blind_dfd_peer_entities(
+            return hit[0], list(hit[1])
+        peer_ids, summaries = lookup_sast_blind_dfd_peer_entities(
             self._core,
             all_paths,
             excerpts,
             scope=self._scope,
         )
         with self._lock:
-            self._dfd_route_peers_cache[all_paths] = summaries
-        return list(summaries)
+            self._dfd_route_peers_cache[all_paths] = (peer_ids, summaries)
+        return peer_ids, list(summaries)
 
     @property
     def store(self) -> ClubCoordinationStore:
@@ -3067,9 +3730,34 @@ class ClubManager:
                 if task in {TASK_INSIDE_OUT, TASK_BLUE_CHALLENGE, TASK_RECONCILE}
                 else ([], ())
             )
+            if phase_name != "select_and_frame_area":
+                area_src_eids = tuple(sorted({
+                    eid for eid in (*area.entity_ids, *extra_entities)
+                    if isinstance(eid, str)
+                    and eid.startswith("asr:source_file:")
+                    and LOGICAL_ID_RE.fullmatch(eid)
+                    and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+                }))
+                seed_excerpts = self._cached_seed_excerpts_for_paths(area_src_eids, all_paths)
+                raw_contract_excerpts, contract_entity_ids = self._cached_contract_excerpts(
+                    all_paths,
+                    area.component_id,
+                    area.name,
+                    seed_excerpts,
+                )
+                peer_entity_ids, raw_dfd_route_peers = self._cached_dfd_route_peers(all_paths, seed_excerpts)
+            else:
+                raw_contract_excerpts, contract_entity_ids = [], ()
+                peer_entity_ids, raw_dfd_route_peers = (), []
             eff_extra_entities = (
-                tuple(sorted({*extra_entities, *area_construct_ids, *bin_entity_ids}))
-                if (area_construct_ids or bin_entity_ids)
+                tuple(sorted({
+                    *extra_entities,
+                    *area_construct_ids,
+                    *bin_entity_ids,
+                    *contract_entity_ids,
+                    *peer_entity_ids,
+                }))
+                if (area_construct_ids or bin_entity_ids or contract_entity_ids or peer_entity_ids)
                 else extra_entities
             )
             eff_max_turns_override = (
@@ -3142,17 +3830,16 @@ class ClubManager:
                     labelled_entities,
                     max_file_chars=6_000,
                     max_total_chars=18_000,
+                    area_paths=all_paths,
                 )
             else:
-                inline_excerpts = self._cached_module_excerpts(labelled_entities)
+                inline_excerpts = self._cached_module_excerpts(
+                    labelled_entities,
+                    area_paths=all_paths,
+                )
             dfd_context = (
                 self._cached_dfd_context(all_paths, area.shared_boundaries)
                 if phase_name != "select_and_frame_area"
-                else []
-            )
-            dfd_route_peers = (
-                self._cached_dfd_route_peers(all_paths, inline_excerpts)
-                if phase_name != "select_and_frame_area" and inline_excerpts
                 else []
             )
             asvs_crosswalk = (
@@ -3168,6 +3855,21 @@ class ClubManager:
                 {**rec, "label": label_by_eid.get(eid, rec["label"])}
                 for eid, rec in zip(bin_entity_ids, raw_bin_dissection, strict=True)
             ]
+            contract_excerpts = [
+                {**rec, "label": label_by_eid.get(eid, rec["label"])}
+                for eid, rec in zip(contract_entity_ids, raw_contract_excerpts, strict=True)
+            ]
+            dfd_route_peers: list[dict[str, Any]] = []
+            for peer_rec in relabel_for_model(raw_dfd_route_peers, label_by_eid):
+                clean_peer = {k: v for k, v in peer_rec.items() if not (isinstance(v, str) and v.startswith("asr:"))}
+                if isinstance(clean_peer.get("peer_entity_labels"), list):
+                    clean_peer["peer_entity_labels"] = [
+                        lbl for lbl in clean_peer["peer_entity_labels"]
+                        if isinstance(lbl, str) and not lbl.startswith("asr:")
+                    ]
+                    if not clean_peer["peer_entity_labels"]:
+                        clean_peer.pop("peer_entity_labels", None)
+                dfd_route_peers.append(clean_peer)
             relabeled_task_input = (
                 relabel_for_model(dict(task_input), label_by_eid)
                 if phase_name != "select_and_frame_area"
@@ -3180,6 +3882,7 @@ class ClubManager:
                 "locator_paths": list(all_paths[:64]),
                 **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
                 **({"module_dfd_route_peers": dfd_route_peers} if dfd_route_peers else {}),
+                **({"module_contract_excerpts": contract_excerpts} if contract_excerpts else {}),
                 **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
                 **({"module_binary_dissection": bin_dissection} if bin_dissection else {}),
                 **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
@@ -6238,6 +6941,8 @@ __all__ = [
     "ClubRunResult",
     "ClubSchemaSet",
     "build_inline_binary_dissection_context",
+    "build_inline_contract_excerpts",
+    "build_inline_module_excerpts",
     "lookup_sast_blind_area_constructs",
     "lookup_sast_blind_dfd_peer_entities",
 ]
