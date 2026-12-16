@@ -63,8 +63,12 @@ from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitCo
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, platform_file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import validation_scope
-from appsec_review.threat_model.contract import RESULT_SCHEMA as THREAT_MODEL_HANDOFF_SCHEMA
-from appsec_review.threat_model.contract import THREAT_MODEL_SCHEMA
+from appsec_review.threat_model.contract import (
+    Limits,
+    RESULT_SCHEMA as THREAT_MODEL_HANDOFF_SCHEMA,
+    THREAT_MODEL_SCHEMA,
+)
+from appsec_review.threat_model.svg import render_svg_views
 from appsec_review.threat_model.validate import validate_documents
 
 from .contracts import PDF_RECEIPT_SCHEMA_SHA256, THREAT_MODEL_REPORT_SCHEMA_SHA256
@@ -422,30 +426,39 @@ def _reconstruct_built_report(
     sys_tm = read_bound_json(run_root, sys_refs["threat_model"])
     sys_ev = read_bound_json(run_root, sys_refs["evidence"])
     sys_res = read_bound_json(run_root, sys_refs["result"])
-    sys_svg = (
-        read_bound(run_root, sys_refs["svg"]).decode("utf-8")
-        if sys_refs.get("svg") is not None
-        else ""
-    )
+    rendered_svgs: Mapping[str, str] | None = None
+    if sys_refs.get("svg") is not None:
+        sys_svg = read_bound(run_root, sys_refs["svg"]).decode("utf-8")
+    else:
+        rendered_svgs, _ = render_svg_views(sys_dfd, sys_tm, Limits(), unit_id="report.render")
+        sys_svg = rendered_svgs.get("threat-model.svg") or rendered_svgs.get("dfd.svg") or ""
 
     piece_views: list[PieceReportView] = []
     if settings.include_pieces:
         for p_entry in loaded.get("pieces") or ():
-            p_svg = (
-                read_bound(run_root, p_entry["svg"]).decode("utf-8")
-                if p_entry.get("svg") is not None
-                else ""
-            )
+            slug = str(p_entry["slug"])
+            p_dfd = read_bound_json(run_root, p_entry["dfd"])
+            p_tm = read_bound_json(run_root, p_entry["threat_model"])
+            p_ev = read_bound_json(run_root, p_entry["evidence"])
+            if p_entry.get("svg") is not None:
+                p_svg = read_bound(run_root, p_entry["svg"]).decode("utf-8")
+            else:
+                if rendered_svgs is None:
+                    rendered_svgs, _ = render_svg_views(sys_dfd, sys_tm, Limits(), unit_id="report.render")
+                p_svg = rendered_svgs.get(f"pieces/{slug}.svg") or ""
+                if not p_svg:
+                    piece_svgs, _ = render_svg_views(p_dfd, p_tm, Limits(), unit_id="report.render")
+                    p_svg = piece_svgs.get("threat-model.svg") or piece_svgs.get("dfd.svg") or ""
             piece_views.append(
                 PieceReportView(
                     piece_id=str(p_entry["piece_id"]),
-                    slug=str(p_entry["slug"]),
+                    slug=slug,
                     name=str(p_entry["name"]),
                     kind=str(p_entry["kind"]),
                     summary=str(p_entry["summary"]),
-                    dfd=read_bound_json(run_root, p_entry["dfd"]),
-                    threat_model=read_bound_json(run_root, p_entry["threat_model"]),
-                    evidence=read_bound_json(run_root, p_entry["evidence"]),
+                    dfd=p_dfd,
+                    threat_model=p_tm,
+                    evidence=p_ev,
                     svg=p_svg,
                 )
             )
@@ -696,15 +709,6 @@ def build_job(
                     scope_id=UPSTREAM_JOB,
                     retryable=False,
                     evidence_refs=[_gap_ref(run_root, verified["system"]["result"])],
-                )
-            )
-        if verified["system"]["svg"] is None:
-            load_gaps.append(
-                producer_gap(
-                    GapCode.INPUT_UNAVAILABLE,
-                    "job_threat_model_generation handoff did not publish a system SVG diagram.",
-                    scope_id="views/dfd.svg",
-                    retryable=False,
                 )
             )
 

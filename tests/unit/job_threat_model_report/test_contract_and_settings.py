@@ -170,14 +170,10 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     wave1 = describe_wave1(config, registry)
     jobs = {entry["job_id"]: entry for entry in wave1["jobs"]}
     order = list(jobs)
-    assert (
-        order.index("job_threat_model_generation")
-        < order.index(JOB_ID)
-        < order.index("job_review_data_indexing")
-    )
+    assert order.index("job_threat_model_generation") < order.index(JOB_ID)
     assert jobs[JOB_ID]["dependencies"] == ["job_threat_model_generation"]
     assert {c["job"] for c in jobs[JOB_ID]["consumes"]} == {"job_threat_model_generation"}
-    assert JOB_ID in jobs["job_review_data_indexing"]["dependencies"]
+    assert JOB_ID not in jobs["job_review_data_indexing"]["dependencies"]
 
     op_keys = {setting.path for setting in OPERATIONAL_SETTINGS if setting.job_id == JOB_ID}
     assert op_keys == {

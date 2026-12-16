@@ -767,6 +767,7 @@ Jobs: `job_inference_security_review`.
     "query_threat_boundaries",
     "read_excerpt",
     "resolve_evidence",
+    "search",
     "trace"
   ]
 }

@@ -597,6 +597,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         task_input["artifact_admission"]["view_omitted"] = dict(view.document.get("omitted", {}))
     previous_catalog_sha256 = None
     previous_given = None
+    deferred_zero_query_final = False
     for turn_number in range(1, capability.max_turns + 1):
         final_required = (
             turn_number == capability.max_turns
@@ -789,6 +790,51 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
                 attempt.repair_errors = tuple(errors[:MAX_REPAIR_ERRORS])
                 return attempt
+            if (
+                not deferred_zero_query_final
+                and capability.role is Role.INDEPENDENT_VERIFIER
+                and attempt.queries == 0
+                and not final_required
+                and over_cap is None
+                and capability.max_turns > 1
+                and capability.max_queries > 0
+                and isinstance(final, Mapping)
+                and final.get("proposed_disposition") == "insufficient_evidence"
+                and bool(final.get("evidence_requests"))
+            ):
+                deferred_zero_query_final = True
+                attempt.compact = None
+                attempt.verifier_metrics = None
+                defer_msg = (
+                    "You returned insufficient_evidence with evidence_requests before issuing any retrieval query "
+                    "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
+                    "trace, search, find, read_excerpt) to check those questions directly before finalizing."
+                )
+                attempt.feedback.append(f"turn {turn_number}: {defer_msg}")
+                rem_queries = max(0, capability.max_queries - attempt.queries)
+                next_final_required = (
+                    turn_number + 1 == capability.max_turns
+                    or attempt.queries >= capability.max_queries
+                )
+                next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
+                next_effective_min = (
+                    0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
+                )
+                transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+                transcript.append(
+                    {
+                        "turn": turn_number,
+                        "from": "application",
+                        "responses": [],
+                        "feedback": defer_msg,
+                        "remaining_queries": rem_queries,
+                        "remaining_turns": capability.max_turns - turn_number,
+                        "min_requests_this_turn": next_effective_min,
+                        "max_requests_this_turn": next_effective_max,
+                        "final_required": next_final_required,
+                    }
+                )
+                continue
             attempt.result = final
             return attempt
         if final_required:

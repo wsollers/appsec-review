@@ -2115,13 +2115,14 @@ def preverify_independent_club_propositions(
             if idx in blind_raw_core.indexes and idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
         )
         raw_verifier_role_tools = (
-            (set(registry["roles"][Role.INDEPENDENT_VERIFIER.value]["tools"]) & IN_PROCESS_TOOLS)
+            ((set(registry["roles"][Role.INDEPENDENT_VERIFIER.value]["tools"]) | {"search"}) & IN_PROCESS_TOOLS)
             - set(SCANNER_BLIND_FORBIDDEN_TOOLS)
         )
         verifier_role_tools = {
             tool
             for tool in raw_verifier_role_tools
-            if tool_has_granted_index(tool, admitted_indexes, scanner_blind=True)
+            if (tool != "search" or bool(admitted_indexes))
+            and tool_has_granted_index(tool, admitted_indexes, scanner_blind=True)
         }
         verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
         verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
@@ -2134,7 +2135,7 @@ def preverify_independent_club_propositions(
 
         bundle_lock = threading.Lock()
         pinned_bundles: set[str] = set()
-        bundle_cache: dict[tuple[str, tuple[str, ...], int, int, int], tuple[str, str]] = {}
+        bundle_cache: dict[tuple[str, tuple[str, ...], int, int, int, str], tuple[str, str]] = {}
 
         def _get_or_pin_bundle(
             stack: str,
@@ -2143,7 +2144,7 @@ def preverify_independent_club_propositions(
             max_turns: int,
             page_size: int,
         ) -> tuple[str, str]:
-            cache_key = (stack, granted_tools, max_queries, max_turns, page_size)
+            cache_key = (stack, granted_tools, max_queries, max_turns, page_size, expected_read_view)
             with bundle_lock:
                 cached = bundle_cache.get(cache_key)
             if cached is not None:
@@ -2153,6 +2154,7 @@ def preverify_independent_club_propositions(
                 "max_queries": max_queries,
                 "max_turns": max_turns,
                 "page_size": page_size,
+                "read_view_sha256": expected_read_view,
             }
             bundle = compose_bundle(
                 repo_root,
@@ -2579,6 +2581,12 @@ def preverify_independent_club_propositions(
                 "claim": relabel_for_model(blinded_claim_input, label_by_entity),
                 "area_entities": model_facing_area_entities(state.labelled_entities),
                 "locator_paths": list(state.effective_paths[:64]),
+                "run_wide_blind_read_view": True,
+                "verification_scope_note": (
+                    "Run-wide SAST-blind search and find across repository routes and configs are granted; "
+                    "issue at least one targeted retrieval turn before returning insufficient_evidence on "
+                    "cross-component endpoints or configurations."
+                ),
                 **(
                     {"caller_call_paths": relabel_for_model(list(state.caller_edges), label_by_entity)}
                     if state.caller_edges

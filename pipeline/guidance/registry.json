@@ -228,6 +228,7 @@
         "query_threat_boundaries",
         "read_excerpt",
         "resolve_evidence",
+        "search",
         "trace"
       ]
     },

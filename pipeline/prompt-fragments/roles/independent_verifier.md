@@ -37,7 +37,7 @@ roles when configuration requires it.
 `find`, `list_codeql_databases`, `query_build_security`, `query_call_paths`, `query_cfg_function`, `query_code_graph`,
 `query_codeql_neighborhood`, `query_cpg_slice`, `query_debug_symbols`, `query_doc_drift`,
 `query_guard_dominators`, `query_owasp_gaps`, `query_syntax`, `query_threat_boundaries`, `read_excerpt`,
-`resolve_evidence`, `trace`.
+`resolve_evidence`, `search`, `trace`.
 
 
 ## Examples
