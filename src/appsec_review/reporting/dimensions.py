@@ -354,6 +354,44 @@ def _telemetry_count(record: Mapping[str, Any], key: str) -> int | None:
     return value
 
 
+def _has_incomplete_producer_capability(report: Mapping[str, Any]) -> bool:
+    capabilities = report.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        return False
+    for entry in capabilities.values():
+        if not isinstance(entry, Mapping):
+            continue
+        gap_cnt = entry.get("gap_count")
+        omitted_cnt = entry.get("omitted_count")
+        if (isinstance(gap_cnt, int) and not isinstance(gap_cnt, bool) and gap_cnt > 0) or (
+            isinstance(omitted_cnt, int) and not isinstance(omitted_cnt, bool) and omitted_cnt > 0
+        ):
+            return True
+        for status_field in ("disposition", "status"):
+            raw = str(entry.get(status_field) or "").strip().lower()
+            if raw in {"partial", "incomplete", "failed", "gapped", "degraded", "timed_out", "blocked"}:
+                return True
+    return False
+
+
+def _axis_has_incomplete_producer(dom: Mapping[str, Any]) -> bool:
+    if dom.get("complete") is False or dom.get("coverage_complete") is False:
+        return True
+    if bool(dom.get("incomplete_coverage")) or bool(dom.get("partial_coverage")):
+        return True
+    gap_cnt = _telemetry_count(dom, "gap_count")
+    if gap_cnt is not None and gap_cnt > 0:
+        return True
+    raw_gaps = dom.get("gaps")
+    if isinstance(raw_gaps, Sequence) and not isinstance(raw_gaps, (str, bytes)) and len(raw_gaps) > 0:
+        return True
+    for key in ("producer_coverage", "coverage_state", "status"):
+        raw = str(dom.get(key) or "").strip().lower()
+        if raw in {"partial", "incomplete", "degraded", "gapped", "skipped", "unavailable", "failed"}:
+            return True
+    return False
+
+
 def build_radar_tracker(
     report: Mapping[str, Any],
     dossiers_by_claim: Mapping[str, Mapping[str, Any]] | None = None,
@@ -365,12 +403,17 @@ def build_radar_tracker(
     telemetry = domain_telemetry or {}
     status_obj = report.get("status") if isinstance(report.get("status"), Mapping) else {}
     review_incomplete = bool(status_obj.get("review_incomplete", False))
+    has_review_status = "review" in status_obj and status_obj.get("review") is not None
     review_status = str(status_obj.get("review") or "UNKNOWN")
     global_gaps = [
         str(item.get("limitation_id"))
         for item in (report.get("limitations") or ())
         if isinstance(item, Mapping) and item.get("kind") == "gap" and item.get("limitation_id")
     ]
+    report_gap_ids = [
+        str(gid) for gid in (report.get("gap_ids") or ()) if isinstance(gid, str) and gid
+    ]
+    incomplete_capability = _has_incomplete_producer_capability(report)
     chain_claims = _chain_claim_ids(report)
 
     findings_by_key = {dim.key: 0 for dim in DIMENSIONS}
@@ -379,6 +422,8 @@ def build_radar_tracker(
     backlog_by_key = {dim.key: 0 for dim in DIMENSIONS}
     withheld_by_key = {dim.key: 0 for dim in DIMENSIONS}
     unclassified = 0
+    unclassified_backlog = 0
+    unclassified_withheld = 0
 
     for section in ("findings", "verification_backlog", "withheld"):
         for package in report.get(section) or ():
@@ -388,6 +433,10 @@ def build_radar_tracker(
             key = dimension_of_package(package, dossier)
             if key is None:
                 unclassified += 1
+                if section == "verification_backlog":
+                    unclassified_backlog += 1
+                elif section == "withheld":
+                    unclassified_withheld += 1
                 continue
             if section == "findings":
                 findings_by_key[key] += 1
@@ -402,6 +451,37 @@ def build_radar_tracker(
             else:
                 withheld_by_key[key] += 1
 
+    non_coverage_limitation_ids = frozenset({
+        "withheld_packages",
+        "findings_without_scores",
+        "pending_distinct_verification",
+        "technical_severity_unrated",
+        "decision_pending",
+        "possible_duplicates",
+        "decision_audit_unavailable",
+        "decision_audit_partial",
+        "decision_audit_scope",
+    })
+    coverage_global_gaps = [gid for gid in global_gaps if gid not in non_coverage_limitation_ids]
+    explained_non_coverage_only = (
+        bool(global_gaps)
+        and not coverage_global_gaps
+        and ("withheld_packages" not in global_gaps or (sum(withheld_by_key.values()) > 0 and unclassified_withheld == 0))
+    )
+    explicit_review_not_complete = (
+        "review_complete" in status_obj
+        and not bool(status_obj.get("review_complete"))
+        and not explained_non_coverage_only
+    )
+    report_level_incomplete = bool(
+        review_incomplete
+        or coverage_global_gaps
+        or report_gap_ids
+        or incomplete_capability
+        or explicit_review_not_complete
+        or (has_review_status and review_status.upper() not in {"COMPLETE", "SUCCEEDED", "DEGRADED"})
+    )
+
     raw_surface: dict[str, int | None] = {}
     raw_leads: dict[str, int | None] = {}
     raw_cov_count: dict[str, int | None] = {}
@@ -410,7 +490,10 @@ def build_radar_tracker(
     cov_gaps: dict[str, list[str]] = {}
 
     for dim in DIMENSIONS:
-        dom = telemetry.get(dim.domain_id) if isinstance(telemetry.get(dim.domain_id), Mapping) else {}
+        dom_candidate = telemetry.get(dim.domain_id)
+        if not isinstance(dom_candidate, Mapping):
+            dom_candidate = telemetry.get(dim.key)
+        dom = dom_candidate if isinstance(dom_candidate, Mapping) else {}
         leads_raw = _telemetry_count(dom, "corroborated_leads")
         exposed_raw = _telemetry_count(dom, "surface_exposure" if "surface_exposure" in dom else "exposed_units")
         inspected = _telemetry_count(dom, "inspected_units")
@@ -424,38 +507,52 @@ def build_radar_tracker(
                 axis_gap_reasons.append(extra_gap)
         if dom.get("syntactic_fallback_only"):
             axis_gap_reasons.append("syntactic_fallback_only")
+        if _axis_has_incomplete_producer(dom):
+            axis_gap_reasons.append("review_incomplete")
 
-        if backlog_by_key[dim.key]:
+        if backlog_by_key[dim.key] or unclassified_backlog:
             axis_gap_reasons.append("verification_backlog_unconfirmed")
-        if withheld_by_key[dim.key]:
+        if withheld_by_key[dim.key] or unclassified_withheld or (
+            "withheld_packages" in global_gaps and sum(withheld_by_key.values()) == 0
+        ):
             axis_gap_reasons.append("withheld_packages")
         if exposed_raw is None:
             axis_gap_reasons.append("surface_exposure_unknown")
         if inspected is None:
             axis_gap_reasons.append("inspected_units_unknown")
 
-        pct = None
-        if exposed_raw is not None and inspected is not None:
-            if inspected > exposed_raw:
-                raise ValueError("inspected_units exceeds the bound surface_exposure")
+        if exposed_raw is not None and inspected is not None and inspected > exposed_raw:
+            raise ValueError("inspected_units exceeds the bound surface_exposure")
         if exposed_raw is not None and exposed_raw > 0 and inspected is not None:
-            pct = round(100.0 * inspected / exposed_raw, 1)
             if inspected < exposed_raw:
                 axis_gap_reasons.append("uninspected_exposed_units")
         elif exposed_raw == 0:
             axis_gap_reasons.append("no_domain_coverage_bound")
 
-        if review_incomplete:
-            axis_gap_reasons.append("review_incomplete")
-        elif review_status == "DEGRADED":
+        if review_status == "DEGRADED":
             axis_gap_reasons.append("review_degraded")
+        if report_level_incomplete:
+            axis_gap_reasons.append("review_incomplete")
 
         dedup_reasons = list(dict.fromkeys(axis_gap_reasons))
         cov_gaps[dim.key] = dedup_reasons
+
+        pct: float | None = None
+        if exposed_raw is not None and exposed_raw > 0 and inspected is not None:
+            if inspected == 0:
+                pct = 0.0
+            elif not dedup_reasons and backlog_by_key[dim.key] == 0 and withheld_by_key[dim.key] == 0 and inspected == exposed_raw:
+                pct = 100.0
+            elif inspected < exposed_raw:
+                pct = min(99.9, round(100.0 * inspected / exposed_raw, 1))
+            else:
+                unresolved_weight = max(1, backlog_by_key[dim.key] + withheld_by_key[dim.key])
+                pct = min(99.9, round(100.0 * inspected / (exposed_raw + unresolved_weight), 1))
+
         cov_pct[dim.key] = pct
         if pct is None or pct <= 0.0:
             cov_status[dim.key] = "unverified_gap"
-        elif dedup_reasons:
+        elif dedup_reasons or backlog_by_key[dim.key] > 0 or withheld_by_key[dim.key] > 0 or pct < 100.0:
             cov_status[dim.key] = "partial_coverage_gap"
         elif findings_by_key[dim.key] > 0:
             cov_status[dim.key] = "verified_findings"
@@ -479,7 +576,11 @@ def build_radar_tracker(
 
         surf_unit = (None if raw_surface[k] is None else
                      round(raw_surface[k] / max_surface, 4) if max_surface > 0 else 0.0)
-        cov_unit = None if cov_pct[k] is None else round(cov_pct[k] / 100.0, 4)
+        cov_unit = (
+            None
+            if cov_pct[k] is None
+            else (min(0.9999, round(cov_pct[k] / 100.0, 4)) if is_gap else round(cov_pct[k] / 100.0, 4))
+        )
         leads_unit = (None if raw_leads[k] is None else
                       round(raw_leads[k] / max_leads, 4) if max_leads > 0 else 0.0)
         if max_hc > 0:
@@ -528,9 +629,15 @@ def build_radar_tracker(
             },
         })
 
+    review_complete_flag = bool(status_obj.get("review_complete", False))
     known_coverage = [value for value in cov_pct.values() if value is not None]
-    confidence_score = (int(round(sum(known_coverage) / len(DIMENSIONS) * (0.6 if review_incomplete else 1.0)))
-                        if len(known_coverage) == len(DIMENSIONS) else None)
+    if len(known_coverage) == len(DIMENSIONS):
+        raw_conf = sum(known_coverage) / len(DIMENSIONS) * (0.6 if (review_incomplete or report_level_incomplete) else 1.0)
+        confidence_score: int | None = int(round(raw_conf))
+        if (gap_axes > 0 or report_level_incomplete) and confidence_score >= 100:
+            confidence_score = 99
+    else:
+        confidence_score = None
     gap_summary = (
         f"{gap_axes} of {len(DIMENSIONS)} security domains have unverified or partial coverage gaps; "
         "missing coverage is never treated as clean."
@@ -547,7 +654,7 @@ def build_radar_tracker(
             "gap_axes": gap_axes,
             "confidence_score": confidence_score,
             "gap_reasons": ["domain_coverage_unknown"] if confidence_score is None else [],
-            "review_complete": bool(status_obj.get("review_complete", False)),
+            "review_complete": review_complete_flag,
             "global_gap_ids": global_gaps,
             "summary_statement": gap_summary,
         },
@@ -566,26 +673,42 @@ def dimension_counts(
     if tracker is None:
         tracker = build_radar_tracker(report, dossiers_by_claim, domain_telemetry=domain_telemetry)
     by_key = {axis["key"]: axis for axis in tracker["axes"]}
-    return (
-        tuple(
+
+    def _safe_axis_view(axis: Mapping[str, Any]) -> tuple[float | None, str]:
+        vc = axis["series"]["verified_coverage"]
+        score = vc["score"]
+        status = str(axis["coverage_status"])
+        pkg_counts = axis.get("package_counts") if isinstance(axis.get("package_counts"), Mapping) else {}
+        has_unresolved = int(pkg_counts.get("verification_backlog", 0)) > 0 or int(pkg_counts.get("withheld", 0)) > 0
+        has_gap = bool(vc.get("is_gap")) or bool(axis.get("gap_reasons")) or has_unresolved
+        if has_gap:
+            if score is not None and score >= 100.0:
+                score = 99.9
+            if status in {"verified_no_findings", "verified_findings"}:
+                status = "unverified_gap" if score is None or score <= 0.0 else "partial_coverage_gap"
+        return score, status
+
+    rows: list[DimensionCounts] = []
+    for dim in DIMENSIONS:
+        ax = by_key[dim.key]
+        eff_score, eff_status = _safe_axis_view(ax)
+        rows.append(
             DimensionCounts(
                 key=dim.key,
                 label=dim.label,
-                findings=by_key[dim.key]["series"]["confirmed_high_critical"]["all_confirmed_count"],
-                claims=(sum(by_key[dim.key]["package_counts"].values()) if "package_counts" in by_key[dim.key]
-                        else by_key[dim.key]["series"]["corroborated_leads"]["raw_count"]),
+                findings=ax["series"]["confirmed_high_critical"]["all_confirmed_count"],
+                claims=(sum(ax["package_counts"].values()) if "package_counts" in ax
+                        else ax["series"]["corroborated_leads"]["raw_count"]),
                 domain_id=dim.domain_id,
                 owasp_2025=dim.owasp_2025,
-                high_critical_findings=by_key[dim.key]["series"]["confirmed_high_critical"]["raw_count"],
-                corroborated_leads=by_key[dim.key]["series"]["corroborated_leads"]["raw_count"],
-                surface_exposure_raw=by_key[dim.key]["series"]["surface_exposure"]["raw_count"],
-                verified_coverage_pct=by_key[dim.key]["series"]["verified_coverage"]["score"],
-                coverage_status=by_key[dim.key]["coverage_status"],
+                high_critical_findings=ax["series"]["confirmed_high_critical"]["raw_count"],
+                corroborated_leads=ax["series"]["corroborated_leads"]["raw_count"],
+                surface_exposure_raw=ax["series"]["surface_exposure"]["raw_count"],
+                verified_coverage_pct=eff_score,
+                coverage_status=eff_status,
             )
-            for dim in DIMENSIONS
-        ),
-        int(tracker["unclassified_packages"]),
-    )
+        )
+    return tuple(rows), int(tracker["unclassified_packages"])
 
 
 __all__ = [
