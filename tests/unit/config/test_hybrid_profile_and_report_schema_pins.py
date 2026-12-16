@@ -51,7 +51,7 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     models = configured_models(resolved)
     assert models
     assert {entry["provider"] for entry in models} == {"copilot-sdk"}
-    assert {entry["model"] for entry in models} == {"gemini-4-carbon", "gpt-6.3-astra"}
+    assert {entry["model"] for entry in models} == {"gemini-4-neon", "gpt-6.3-astra"}
 
     settings = config.job("job_inference_security_review").typed_settings
     assert isinstance(settings, InferenceSecurityReviewSettings)
@@ -66,8 +66,8 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     assert settings.roles[Role.BLUE_TEAM_REFUTER].model_profile == "blue"
     assert settings.roles[Role.ADJUDICATION_JUDGE].model_profile == "strong"
 
-    assert (red_profile.provider, red_profile.model) == ("copilot-sdk", "gemini-4-carbon")
-    assert (hunter_profile.provider, hunter_profile.model) == ("copilot-sdk", "gemini-4-carbon")
+    assert (red_profile.provider, red_profile.model) == ("copilot-sdk", "gemini-4-neon")
+    assert (hunter_profile.provider, hunter_profile.model) == ("copilot-sdk", "gemini-4-neon")
     assert (blue_profile.provider, blue_profile.model) == ("copilot-sdk", "gpt-6.3-astra")
     assert (verifier_profile.provider, verifier_profile.model) == ("copilot-sdk", "gpt-6.3-astra")
     assert (verifier_profile.max_input_tokens, verifier_profile.max_output_tokens, verifier_profile.timeout_seconds) == (
@@ -75,7 +75,7 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
         128000,
         300,
     )
-    assert (judge_profile.provider, judge_profile.model) == ("copilot-sdk", "gemini-4-carbon")
+    assert (judge_profile.provider, judge_profile.model) == ("copilot-sdk", "gemini-4-neon")
 
     distinctness = settings.verifier_distinctness()
     assert distinctness["require_distinct_model_for_ship_blocking"] is True
@@ -115,7 +115,7 @@ def test_copilot_prod_hybrid_gemini_profiles_respect_standard_tier_and_output_ca
             node = node[part]
         if str(node["model"]).startswith("gemini-"):
             gemini_slots += 1
-            assert node["timeout_seconds"] <= 420, entry
+            assert node["timeout_seconds"] <= 360, entry
             assert node["max_output_tokens"] <= 32768, entry
             assert node["max_input_tokens"] <= 200000, entry
             if "max_turns" in node:
@@ -164,7 +164,8 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
     assert owasp_settings.review_flow is ReviewFlow.DIRECT
     assert owasp_settings.max_turns == 4
     owasp_raw = resolved["jobs"]["job_owasp_control_assessment"]["settings"]
-    assert owasp_raw["model"]["timeout_seconds"] == 420
+    assert owasp_raw["model"]["timeout_seconds"] == 360
+    assert owasp_raw["model"]["retries"] == 2
     assert owasp_raw["models"]["reviewer"]["timeout_seconds"] == 300
 
     review_settings = config.job("job_inference_security_review").typed_settings
@@ -173,7 +174,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         review_settings.models["default"].max_turns,
         review_settings.models["default"].max_queries,
         review_settings.models["default"].timeout_seconds,
-    ) == (4, 24, 420)
+    ) == (4, 24, 360)
     assert review_settings.models["planner"].timeout_seconds == 300
     assert review_settings.models["triage"].timeout_seconds == 300
     assert (
@@ -190,10 +191,11 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         review_settings.models["strong"].max_turns,
         review_settings.models["strong"].max_queries,
         review_settings.models["strong"].timeout_seconds,
-    ) == (4, 16, 420)
+    ) == (4, 16, 360)
 
-    assert resolved["jobs"]["job_poc_generation"]["settings"]["models"]["default"]["timeout_seconds"] == 420
-    assert resolved["jobs"]["job_remediation_planning"]["settings"]["writer"]["timeout_seconds"] == 420
+    assert resolved["jobs"]["job_poc_generation"]["settings"]["models"]["default"]["timeout_seconds"] == 360
+    assert resolved["jobs"]["job_remediation_planning"]["settings"]["writer"]["timeout_seconds"] == 360
+    assert resolved["jobs"]["job_remediation_planning"]["settings"]["writer"]["reasoning"] == "medium"
     assert resolved["jobs"]["job_remediation_validation"]["settings"]["reviewer"]["timeout_seconds"] == 300
 
     club_settings = config.job("job_independent_review_club").typed_settings
@@ -204,7 +206,8 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         club_settings.models["default"].max_turns,
         club_settings.models["default"].max_queries,
         club_settings.models["default"].timeout_seconds,
-    ) == (4, 16, 420)
+        club_settings.models["default"].max_input_tokens,
+    ) == (4, 16, 360, 200000)
     assert (
         club_settings.models["astra"].max_turns,
         club_settings.models["astra"].max_queries,

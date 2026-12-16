@@ -217,7 +217,7 @@ def test_copilot_prod_hybrid_resolves_owasp_bounds_and_direct_flow() -> None:
 
     resolved_owasp = json.loads(config.resolved_json)["jobs"]["job_owasp_control_assessment"]["settings"]
     assert resolved_owasp["review_flow"] == "direct"
-    assert resolved_owasp["model"]["model"] == "gemini-4-carbon"
+    assert resolved_owasp["model"]["model"] == "gemini-4-neon"
     assert resolved_owasp["model"]["max_input_tokens"] == 200_000
     assert resolved_owasp["models"]["reviewer"]["model"] == "gpt-6.3-astra"
     assert resolved_owasp["models"]["reviewer"]["max_input_tokens"] == 256_000

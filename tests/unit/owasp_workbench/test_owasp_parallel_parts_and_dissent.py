@@ -321,7 +321,7 @@ def test_16_obligation_gemini_row_runs_4_parts_concurrently_and_rescues_only_fai
     assert len(supported_ids) == 16
     # Default max_obligations_per_part is 12, which Gemini right-sizes to <= 4 (4 parts x 4 obligations).
     assert typed.max_obligations_per_part == 12
-    assert worker_profile["model"] == "gemini-4-carbon"
+    assert worker_profile["model"] == "gemini-4-neon"
     assert reviewer_profile["model"] == "gpt-6.3-astra"
 
     state_lock = threading.Lock()
@@ -352,7 +352,7 @@ def test_16_obligation_gemini_row_runs_4_parts_concurrently_and_rescues_only_fai
                 (request.role, request.model, len(request.transcript), len(part_obl_ids), part_obl_ids)
             )
         try:
-            if request.role == "control_assessor" and request.model == "gemini-4-carbon":
+            if request.role == "control_assessor" and str(request.model).startswith("gemini-"):
                 # Hold briefly until at least 2 parts are concurrently in-flight, and let part3 finish ahead of part0.
                 two_concurrent.wait(timeout=1.5)
                 if ":part0" in request.cell_id:
@@ -416,7 +416,7 @@ def test_16_obligation_gemini_row_runs_4_parts_concurrently_and_rescues_only_fai
     for idx, item in enumerate(merged_obligations):
         part_idx = idx // 4
         if part_idx in {0, 1, 3}:
-            assert f"control_assessor:gemini-4-carbon:" in item["rationale"]
+            assert "control_assessor:gemini-4-neon:" in item["rationale"]
             assert f":part{part_idx}" in item["rationale"]
             assert ":rescue" not in item["rationale"]
         else:

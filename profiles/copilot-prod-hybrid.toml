@@ -2,8 +2,10 @@
 # Select with --profile copilot-prod-hybrid or APPSEC_REVIEW_PROFILE=copilot-prod-hybrid.
 #
 # Role specialization based on empirical model capability & safety-guardrail evaluation:
-# - gemini-4-carbon (high, standard <=200K context tier): affirmative vulnerability/control-gap discovery,
-#   inside-out code dissection, lead reconciliation, adjudication judging, PoC generation, and remediation writing.
+# - gemini-4-neon (high / medium on OWASP & remediation writer, <=200K context tier, 360s timeout,
+#   Attempt-2 reasoning step-down + Attempt-3 gemini-4-hydrogen high failover): affirmative vulnerability
+#   and control-gap discovery, inside-out code dissection, lead reconciliation, adjudication judging,
+#   PoC generation, and remediation writing.
 # - gpt-6.3-astra (high, standard <=256K context tier): fast non-discovery planning, build repair, post-build
 #   hardening checks, dependency curation, lead triage, outside-in specification reading, adversarial Blue
 #   falsification, blind independent verification (cross-family OpenAI vs Google discovery for ship_blocking
@@ -47,12 +49,12 @@ review_flow = "direct"
 
 [jobs.job_owasp_control_assessment.settings.model]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gemini-4-neon"
 reasoning = "medium"
 max_input_tokens = 200000
 max_output_tokens = 32768
-timeout_seconds = 420
-retries = 1
+timeout_seconds = 360
+retries = 2
 
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 provider = "copilot-sdk"
@@ -86,13 +88,13 @@ max_reanalysis_bounces = 2
 
 [jobs.job_inference_security_review.settings.models.default]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gemini-4-neon"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 24
 max_turns = 4
-timeout_seconds = 420
+timeout_seconds = 360
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.triage]
@@ -141,13 +143,13 @@ thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.strong]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gemini-4-neon"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 16
 max_turns = 4
-timeout_seconds = 420
+timeout_seconds = 360
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.roles.blue_team_refuter]
@@ -172,23 +174,23 @@ page_size = 100
 
 [jobs.job_poc_generation.settings.models.default]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gemini-4-neon"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 4
 max_turns = 4
-timeout_seconds = 420
+timeout_seconds = 360
 
 [jobs.job_remediation_planning.settings.writer]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
-reasoning = "high"
+model = "gemini-4-neon"
+reasoning = "medium"
 max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 2
 max_turns = 2
-timeout_seconds = 420
+timeout_seconds = 360
 
 [jobs.job_remediation_validation.settings.reviewer]
 provider = "copilot-sdk"
@@ -218,13 +220,13 @@ page_size = 100
 
 [jobs.job_independent_review_club.settings.models.default]
 provider = "copilot-sdk"
-model = "gemini-4-carbon"
+model = "gemini-4-neon"
 reasoning = "high"
-max_input_tokens = 160000
+max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 16
 max_turns = 4
-timeout_seconds = 420
+timeout_seconds = 360
 thinking_min_output_tokens = 4096
 
 [jobs.job_independent_review_club.settings.models.astra]

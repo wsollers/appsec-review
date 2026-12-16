@@ -821,7 +821,7 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 | `dev` (default) | [Central configuration](appsec-review.toml) | Development sizing (`claude-cli`: Haiku 5.5 primary, Sonnet 5.5 planner/verifier); not a production environment |
 | `wsollers1-dev` | [WSOLLERS1 dev profile](profiles/wsollers1-dev.toml) | Inherits `dev` models with raised `64k`/`8k` 8-turn OWASP budgets (`-dev` override eligible) |
 | `prod` | [Production profile](profiles/prod.toml) | Claude CLI production profile (`claude-fable-5-2` across all slots) |
-| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | **Recommended Copilot production profile:** `gemini-4-carbon` (`high`, `<=200K` in / `32768` out, `<=600s`, `max_turns = 4`, `high -> medium` timeout retry step-down) for discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled = true`), OWASP `direct` assessment (`800`-line bounds), PoC & remediation writing + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/verifier/blue/triage/outside-in/reviewer roles) for target/hunt planning, build, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, cross-family Blue falsification, blinded review, and distinct-model `independent_verifier` (`ship_blocking` eligible) |
+| **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | **Recommended Copilot production profile:** `gemini-4-neon` (`high` / `medium` on OWASP & remediation writer, `<=200K` in / `32768` out, `360s`, `max_turns = 4`, 3-tier timeout ladder `high -> medium` / `medium -> low` with Attempt-3 `gemini-4-hydrogen` `high` failover) for discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` (`r3_tiebreak_enabled = true`), OWASP `direct` assessment (`800`-line bounds), PoC & remediation writing + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s` on planner/review/verifier/blue/triage/outside-in/reviewer roles) for target/hunt planning, build, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, cross-family Blue falsification, blinded review, and distinct-model `independent_verifier` (`ship_blocking` eligible) |
 | `copilot-prod` | [Copilot Sonnet/Opus profile](profiles/copilot-prod.toml) | Copilot `claude-sonnet-5.5` primary + `claude-opus-5.5` `strong` verifier/judge (retains inherited Claude CLI `planner`/`verifier` per [T-5270](docs/TODO.md)) |
 | `copilot-carbon-prod` | [Copilot Gemini 4 Carbon prod](profiles/copilot-carbon-prod.toml) | Uniform `gemini-4-carbon` (`high`, `800k`/`256k`) across all model-calling jobs |
 | `copilot-prod-astra-6.2` | [Copilot GPT 6.2 Astra prod](profiles/copilot-prod-astra-6.2.toml) | Uniform `gpt-6.2-astra` (`high`, `800k`/`256k`) across all model-calling jobs |
@@ -838,12 +838,13 @@ and [Section 4 of the User Guide](docs/user-guide.md#4-runtime-model-profiles-an
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison
 profiles resolve 100% of active model slots through `copilot-sdk` (`10B` input / `1B` output
 aggregate token ceilings, `7` review teams, `6` Independent Review Club teams in
-`copilot-prod-hybrid` with `max_concurrent_inflight_calls = 14` split across Carbon `8` / Astra `6`
+`copilot-prod-hybrid` with `max_concurrent_inflight_calls = 14` split across Neon `8` / Astra `6`
 semaphores and `max_reanalysis_bounces = 2` vs `4` Club teams in the other `copilot-*` profiles,
 `86,400s` run timeout);
 the two older `copilot-dev` and `copilot-prod` overlays still inherit Claude CLI `planner`/`verifier`
 bindings ([T-5270](docs/TODO.md)), which the all-Copilot catalog guard refuses. `copilot-prod-hybrid`
-pairs `gpt-6.3-astra` (`independent_verifier`) against `gemini-4-carbon` discovery (`model_distinct == True`,
+pairs `gpt-6.3-astra` (`independent_verifier`) against `gemini-4-neon` discovery (with Attempt-3
+`gemini-4-hydrogen` failover; `model_distinct == True`,
 unlocking `ship_blocking`), whereas uniform-model profiles retain
 `ship_blocking_pending_distinct_verification` labels under
 `require_distinct_model_for_ship_blocking = true`.

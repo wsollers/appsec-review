@@ -176,7 +176,7 @@ def _wire_adverse_result(request: Any) -> ModelResult:
 def test_copilot_prod_hybrid_sets_owasp_control_assessor_reasoning_to_medium() -> None:
     profile_doc = tomllib.loads((ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
     owasp_profile = profile_doc["jobs"]["job_owasp_control_assessment"]["settings"]
-    assert owasp_profile["model"]["model"] == "gemini-4-carbon"
+    assert owasp_profile["model"]["model"] == "gemini-4-neon"
     assert owasp_profile["model"]["reasoning"] == "medium"
     assert owasp_profile["models"]["reviewer"]["model"] == "gpt-6.3-astra"
     assert owasp_profile["models"]["reviewer"]["reasoning"] == "high"
@@ -201,7 +201,7 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
     typed: OwaspSettings = config.job("job_owasp_control_assessment").typed_settings
     worker_profile = dict(raw_settings["model"])
     reviewer_profile = dict(raw_settings["models"][typed.reviewer_profile])
-    assert (worker_profile["model"], worker_profile["retries"]) == ("gemini-4-carbon", 1)
+    assert (worker_profile["model"], worker_profile["retries"]) == ("gemini-4-neon", 2)
     assert reviewer_profile["model"] == "gpt-6.3-astra"
 
     boundary = _make_boundary(
@@ -279,7 +279,7 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
 
     def timeout_carbon_succeed_astra(request: Any, *, timeout_seconds: int) -> ModelResult:
         observed_requests.append(request)
-        if request.model == "gemini-4-carbon":
+        if str(request.model).startswith("gemini-"):
             raise ModelTimeout("Copilot call timed out")
         assert request.model == "gpt-6.3-astra"
         assert request.transcript == ()
@@ -303,12 +303,16 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
     assert val_result["terminal_state"] == "succeeded"
     assert val_result["worker"]["status"] == "succeeded"
     assert val_result["worker"]["proposal"] is not None
-    assert len(observed_requests) == 3
-    assert [req.model for req in observed_requests] == ["gemini-4-carbon", "gemini-4-carbon", "gpt-6.3-astra"]
-    assert observed_requests[0].reasoning == "medium"
-    assert observed_requests[2].cell_id.endswith(":rescue")
-    assert [att["outcome"] for att in val_result["worker"]["attempts"]] == ["timeout", "timeout", "succeeded"]
-    assert val_result["worker"]["attempts"][2].get("rescue") is True
+    assert len(observed_requests) == 4
+    assert [(req.model, req.reasoning) for req in observed_requests] == [
+        ("gemini-4-neon", "medium"),
+        ("gemini-4-neon", "low"),
+        ("gemini-4-hydrogen", "high"),
+        ("gpt-6.3-astra", "high"),
+    ]
+    assert observed_requests[3].cell_id.endswith(":rescue")
+    assert [att["outcome"] for att in val_result["worker"]["attempts"]] == ["timeout", "timeout", "timeout", "succeeded"]
+    assert val_result["worker"]["attempts"][3].get("rescue") is True
     assert batch_requires_independent_review(val_result) is True
 
     # 2. Independent verification step: fresh blinded Astra session verifies not_satisfied cleanly!
@@ -328,13 +332,13 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
         attempt_id="attempt_0001",
         unit_id="verification.independent_review",
     )
-    assert len(observed_requests) == 4
-    rescue_req, reviewer_req = observed_requests[2], observed_requests[3]
+    assert len(observed_requests) == 5
+    rescue_req, reviewer_req = observed_requests[3], observed_requests[4]
     assert rescue_req.role == "control_assessor"
     assert reviewer_req.role == "independent_reviewer"
     assert rescue_req.guidance_bundle_sha256 != reviewer_req.guidance_bundle_sha256
     assert rescue_req.cell_id != reviewer_req.cell_id
-    rescue_sha = val_result["worker"]["attempts"][2]["request_sha256"]
+    rescue_sha = val_result["worker"]["attempts"][3]["request_sha256"]
     reviewer_sha = verified_batch["independent_review"]["attempts"][0]["request_sha256"]
     assert rescue_sha != reviewer_sha
 
@@ -366,8 +370,8 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
 
     def part1_timeout_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
         part_calls.append((request.model, request.cell_id))
-        if request.model == "gemini-4-carbon" and ":part1" in request.cell_id:
-            raise ModelTimeout("Part 1 timed out on Carbon")
+        if str(request.model).startswith("gemini-") and ":part1" in request.cell_id:
+            raise ModelTimeout("Part 1 timed out on Gemini")
         return _wire_adverse_result(request)
 
     multi_inv = investigate(
@@ -388,10 +392,11 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
     returned_ob_ids = {ob["obligation_id"] for ob in multi_inv["proposal"]["results"][0]["obligations"]}
     assert returned_ob_ids == {multi_pkg["proof_obligations"][0]["obligation_id"], "row-sql-rescue:second"}
     assert [m for m, _ in part_calls] == [
-        "gemini-4-carbon",  # part0 succeeds
-        "gemini-4-carbon",  # part1 retry 0 timeout
-        "gemini-4-carbon",  # part1 retry 1 timeout
-        "gpt-6.3-astra",    # part1 rescue succeeds (1 attempt, 0 retries)
+        "gemini-4-neon",      # part0 succeeds
+        "gemini-4-neon",      # part1 retry 0 (medium) timeout
+        "gemini-4-neon",      # part1 retry 1 (low) timeout
+        "gemini-4-hydrogen",  # part1 retry 2 (high) failover timeout
+        "gpt-6.3-astra",      # part1 rescue succeeds (1 attempt, 0 retries)
     ]
 
     # 4. Same-run non-whole_job resume reuses the verified rescue receipt without re-timing-out on Carbon
@@ -440,7 +445,7 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
         independent=True,
         attempt_id="attempt_0001",
     )
-    assert both_timeout_calls == ["gemini-4-carbon", "gemini-4-carbon", "gpt-6.3-astra"]
+    assert both_timeout_calls == ["gemini-4-neon", "gemini-4-neon", "gemini-4-hydrogen", "gpt-6.3-astra"]
     assert exhausted["terminal_state"] == "failed"
     assert exhausted["worker"]["proposal"] is None
     assert exhausted["independent_review"]["status"] == "not_dispatched"

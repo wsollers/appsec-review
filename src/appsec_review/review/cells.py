@@ -221,12 +221,15 @@ class _Attempt:
     retry_error: BaseException | FailureCategory = FailureCategory.SCHEMA
     previous_receipt: dict[str, Any] | None = None
     reasoning: str | None = None
+    effective_model: str | None = None
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
 
 
 _GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
+_GEMINI_FAILOVER_SOURCES = frozenset({"gemini-4-neon", "gemini-4-carbon"})
+_GEMINI_FAILOVER_MODEL = "gemini-4-hydrogen"
 
 
 def _is_gemini_deliberation_failure(prior: _Attempt) -> bool:
@@ -251,16 +254,33 @@ def _is_gemini_deliberation_failure(prior: _Attempt) -> bool:
     return False
 
 
-def _effective_attempt_reasoning(spec: CellSpec, retry_index: int, prior_attempts: Sequence[_Attempt]) -> str:
+def _effective_attempt_model_and_reasoning(
+    spec: CellSpec,
+    retry_index: int,
+    prior_attempts: Sequence[_Attempt],
+) -> tuple[str, str]:
+    delib_failures = sum(1 for prior in prior_attempts if _is_gemini_deliberation_failure(prior))
+    if (
+        retry_index >= 2
+        and delib_failures >= 2
+        and str(spec.provider) == "copilot-sdk"
+        and str(spec.model) in _GEMINI_FAILOVER_SOURCES
+    ):
+        return (_GEMINI_FAILOVER_MODEL, "high")
     if (
         retry_index >= 1
-        and prior_attempts
+        and delib_failures >= 1
         and str(spec.model).startswith("gemini-")
-        and spec.reasoning in _GEMINI_HIGH_REASONING
-        and any(_is_gemini_deliberation_failure(prior) for prior in prior_attempts)
     ):
-        return "medium"
-    return spec.reasoning
+        if spec.reasoning in _GEMINI_HIGH_REASONING:
+            return (spec.model, "medium")
+        if spec.reasoning == "medium":
+            return (spec.model, "low")
+    return (spec.model, spec.reasoning)
+
+
+def _effective_attempt_reasoning(spec: CellSpec, retry_index: int, prior_attempts: Sequence[_Attempt]) -> str:
+    return _effective_attempt_model_and_reasoning(spec, retry_index, prior_attempts)[1]
 
 
 def _validate_turn_limits(min_requests_per_turn: int, max_requests_per_turn: int,
@@ -312,7 +332,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         attempt = _Attempt(number)
         if paths and spec.role == Role.HYPOTHESIS_HUNTER:
             attempt.previous_receipt = {"attempt": attempts[-1].number, "sha256": file_sha256(paths[-1])}
-        effective_reasoning = _effective_attempt_reasoning(spec, retry_index, attempts)
+        effective_model, effective_reasoning = _effective_attempt_model_and_reasoning(spec, retry_index, attempts)
+        attempt.effective_model = effective_model
         attempt.reasoning = effective_reasoning
         try:
             attempt = _run_attempt(spec, cell_id, number, infer=infer, core=core, capability=capability,
@@ -322,6 +343,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    retry_reason=(failure_category(attempts[-1].retry_error).value
                                                  if attempts and isinstance(attempts[-1].retry_error, BaseException)
                                                  else attempts[-1].retry_error.value if attempts else None),
+                                   model_override=effective_model,
                                    reasoning_override=effective_reasoning,
                                    min_requests_per_turn=min_requests_per_turn,
                                    max_requests_per_turn=max_requests_per_turn,
@@ -544,14 +566,17 @@ def _bind(spec: CellSpec, capability: CellCapability, core: Any) -> str:
 def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, core: Any,
                  capability: CellCapability, validate_final: ValidateFinal,
                  repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
-                 retry_reason: str | None = None, reasoning_override: str | None = None,
+                 retry_reason: str | None = None, model_override: str | None = None,
+                 reasoning_override: str | None = None,
                  attempt: _Attempt | None = None,
                  grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
                  max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> _Attempt:
     attempt = attempt if attempt is not None else _Attempt(number)
+    effective_model = model_override if model_override is not None else spec.model
     effective_reasoning = reasoning_override if reasoning_override is not None else spec.reasoning
+    attempt.effective_model = effective_model
     attempt.reasoning = effective_reasoning
     transcript: list[dict[str, Any]] = []
     citable_package = set(spec.evidence_set)
@@ -610,7 +635,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             guidance_text=spec.guidance_text, task_input={**task_input, "artifact_admission": {
                 **task_input["artifact_admission"], "previous_catalog_sha256": previous_catalog_sha256}},
             transcript=tuple(transcript),
-            provider=spec.provider, model=spec.model, reasoning=effective_reasoning,
+            provider=spec.provider, model=effective_model, reasoning=effective_reasoning,
             max_input_tokens=spec.max_input_tokens, max_output_tokens=spec.max_output_tokens,
             repair_errors=repair_errors if turn_number == 1 else (), cell_id=cell_id)
         previous_catalog_sha256 = request.capability_artifact_card.get("catalog_sha256")
@@ -624,7 +649,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         over_cap: ModelTokenCapExceeded | None = None
         try:
             response = execution.call(infer, request, timeout_seconds=spec.timeout_seconds,
-                                      retry_count=retry_index, retry_reason=retry_reason)
+                                      retry_count=retry_index, retry_reason=retry_reason,
+                                      step_down_on_timeout=False)
         except IntegrityError:
             raise
         except CellBudgetExceeded as exc:
@@ -1871,6 +1897,8 @@ def _write_receipt(cell_root: Path, spec: CellSpec, cell_id: str, capability: Ce
         "result": attempt.result,
         "result_sha256": sha256_hex(attempt.result) if attempt.result is not None else None,
     }
+    if attempt.effective_model is not None and attempt.effective_model != spec.model:
+        document["effective_model"] = attempt.effective_model
     if attempt.reasoning is not None and attempt.reasoning != spec.reasoning:
         document["reasoning"] = attempt.reasoning
     if spec.admission is not None:
@@ -1899,7 +1927,9 @@ _RECEIPT_KEYS = frozenset({"schema", "cell_id", "attempt", "attempt_id", "execut
                            "provider", "model", "status", "gap_class", "reason", "turns", "counts",
                            "gaps", "security_events", "seen_identities", "label_table", "compact_result",
                            "feedback", "repair_errors", "result", "result_sha256"})
-_OPTIONAL_RECEIPT_KEYS = frozenset({"reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning"})
+_OPTIONAL_RECEIPT_KEYS = frozenset({
+    "reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning", "effective_model"
+})
 _REUSED_FROM_KEYS = frozenset({"cell_id", "attempt", "receipt_sha256", "memo_key"})
 
 
