@@ -2,7 +2,7 @@
 
 ``load_document`` reads a run directory (read-only) into a renderer-neutral :class:`Document`;
 ``render_latex`` fills the LaTeX template and ``render_html`` writes one self-contained HTML page.
-Streamlined visual executive candidates (Candidate A, Candidate B, Candidate C) are built from
+Compact visual executive candidates (Candidate A, Candidate B, Candidate C) are built from
 ``final-report.json`` via :func:`build_executive_candidate_document` and
 :func:`render_executive_candidates`. All renderers are pure functions of the run's artifacts:
 the same run gives byte-identical output, with no clock, locale, network or randomness. The PDF

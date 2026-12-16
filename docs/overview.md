@@ -16,9 +16,10 @@ decisions, citations, named coverage gaps, and execution receipts. These make th
 they do not prove every claim is correct or every relevant behavior was checked.
 
 For the complete operator and engineering manual—covering host setup, container provisioning,
-all 51 semantic jobs, analyzer and language support matrices, the 15 runtime model profiles
-(including `copilot-prod-neon`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
-Day-2 monitoring/recovery, and deliverable triage—read the
+all 51 semantic jobs, analyzer and language support matrices, the 17 runtime model profiles
+(including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`,
+`copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
+Day-2 monitoring/recovery, and deliverable triage?read the
 [**User guide**](user-guide.md).
 
 ![How an appsec-review run works: a pinned target is acquired or re-verified, then six conceptual stages cover acquisition, build, analysis, indexing, review and reporting, retaining evidence and receipts.](assets/review-pipeline.svg)
@@ -109,7 +110,7 @@ flowchart TB
   end
 ```
 
-The report renders deterministic Markdown and HTML, a configured executive PDF, and streamlined
+The report renders deterministic Markdown and HTML, a configured executive PDF, and compact
 visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports from the certified gate
 snapshot and gate-bound dossiers, while `job_detailed_finding_report` pairs each confirmed defect
 with deterministic `3a` (source taint flow), `3b` (call-fanout slice), and `3c` (function CFG)

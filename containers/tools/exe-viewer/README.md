@@ -26,7 +26,8 @@ mode and are never executed.
 - **Lock file:** [`assets.lock.json`](assets.lock.json) (enforces exact byte size and SHA-256)
 
 Running `containers/build-all.sh build tool-exe-viewer` fetches and verifies the release archive
-into `downloads/` automatically before building the image with `--network=none`.
+into `downloads/` automatically before building the image with `--network=none`. To modify or
+rebuild `peelf_viewer` from source, clone `https://github.com/wsollers/exe_viewer` separately.
 
 ## Pipeline consumers and headless modes
 

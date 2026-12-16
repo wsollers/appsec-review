@@ -1,0 +1,1069 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[
+  a4paper,
+  left=20mm,
+  right=20mm,
+  top=21mm,
+  bottom=19.5mm,
+  headheight=20pt,
+  headsep=7mm,
+  footskip=10mm
+]{geometry}
+
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{colortbl}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{needspace}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{titlesec}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{multicol}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+\usepackage[most]{tcolorbox}
+\usepackage[
+  colorlinks=true,
+  linkcolor=brand,
+  urlcolor=result-accent,
+  citecolor=brand,
+  pdfauthor={appsec-review contributors},
+  pdftitle={appsec-review Developer Guide},
+  pdfsubject={Architecture, Job Contracts, Tooling, and Verification Reference},
+  pdfcreator={XeLaTeX (appsec-review/tool-report-latex:1.0.0)}
+]{hyperref}
+
+% Shared repository visual palette (containers/report/latex/template/appsec-palette.tex)
+\input{appsec-palette.tex}
+
+% System fonts installed in appsec-review/tool-report-latex:1.0.0
+\setmainfont{Inter}[
+  Path           = /usr/share/fonts/opentype/inter/,
+  Extension      = .otf,
+  UprightFont    = *-Regular,
+  BoldFont       = *-SemiBold,
+  ItalicFont     = *-Italic,
+  BoldItalicFont = *-SemiBoldItalic,
+  Ligatures      = TeX,
+  RawFeature     = {-calt},
+]
+\setsansfont{Inter}[
+  Path           = /usr/share/fonts/opentype/inter/,
+  Extension      = .otf,
+  UprightFont    = *-Regular,
+  BoldFont       = *-SemiBold,
+  ItalicFont     = *-Italic,
+  BoldItalicFont = *-SemiBoldItalic,
+  Ligatures      = TeX,
+  RawFeature     = {-calt},
+]
+\setmonofont{JetBrainsMono}[
+  Path           = /usr/share/fonts/truetype/jetbrains-mono/,
+  Extension      = .ttf,
+  UprightFont    = *-Regular,
+  BoldFont       = *-Bold,
+  ItalicFont     = *-Italic,
+  BoldItalicFont = *-BoldItalic,
+  Scale          = 0.84,
+  RawFeature     = {-calt;-liga;-dlig},
+]
+
+% Base typography and layout
+\color{ink}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4.2pt plus 0.8pt minus 0.4pt}
+\setlength{\emergencystretch}{1.6em}
+\renewcommand{\arraystretch}{1.18}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+
+% Inline code and badge helpers
+\DeclareRobustCommand{\code}[1]{{\ttfamily\fontsize{8.1}{10.2}\selectfont #1}}
+\newcommand{\pill}[3]{%
+  \tcbox[on line, arc=2pt, boxrule=0.4pt, colback=#1, colframe=#2,
+    left=3.5pt, right=3.5pt, top=1pt, bottom=1pt, boxsep=0pt]{%
+    \fontsize{7.5}{9}\selectfont\bfseries\color{#2}#3}%
+}
+
+% Table helpers
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% Section and subsection formatting
+\titleformat{\section}
+  {\needspace{8\baselineskip}\fontsize{13.5}{16.5}\selectfont\bfseries\color{brand}}
+  {\thesection}
+  {0.6em}
+  {}
+  [\vspace{2pt}{\color{rule}\titlerule[0.7pt]}]
+\titlespacing*{\section}{0pt}{12pt plus 2.5pt minus 1.5pt}{5pt plus 1pt}
+
+\titleformat{\subsection}
+  {\needspace{3.5\baselineskip}\fontsize{10.8}{13.5}\selectfont\bfseries\color{request-accent}}
+  {\thesubsection}
+  {0.5em}
+  {}
+\titlespacing*{\subsection}{0pt}{9pt plus 2pt minus 1pt}{3.5pt plus 1pt}
+
+\setlist[itemize]{leftmargin=1.35em, itemsep=1.5pt, topsep=2.5pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.55em, itemsep=1.5pt, topsep=2.5pt, parsep=0pt}
+
+\lstset{
+  basicstyle=\ttfamily\fontsize{7.4}{9.6}\selectfont\color{ink},
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  breaklines=false,
+  aboveskip=0pt,
+  belowskip=0pt,
+  xleftmargin=0pt,
+  framexleftmargin=0pt,
+}
+
+\newtcolorbox{notebox}[2][request-accent]{
+  enhanced,
+  breakable,
+  colback=panel,
+  colframe=rule,
+  borderline west={2.4pt}{0pt}{#1},
+  arc=2pt,
+  boxrule=0.45pt,
+  left=8pt,
+  right=8pt,
+  top=5.5pt,
+  bottom=5.5pt,
+  before skip=6pt,
+  after skip=6pt,
+  title={\fontsize{8.5}{10.5}\selectfont\bfseries\color{#1}#2},
+  coltitle=#1,
+  attach title to upper={\par\vspace{2pt}},
+}
+
+\newtcolorbox{codepanel}[1][]{
+  enhanced,
+  breakable,
+  colback=panel,
+  colframe=rule,
+  borderline west={2pt}{0pt}{brand},
+  arc=2pt,
+  boxrule=0.45pt,
+  left=7pt,
+  right=7pt,
+  top=5pt,
+  bottom=5pt,
+  before skip=5pt,
+  after skip=5pt,
+  #1
+}
+
+\newcommand{\statcard}[3]{%
+  \begin{tcolorbox}[
+    enhanced,
+    colback=panel,
+    colframe=rule,
+    borderline north={2pt}{0pt}{#3},
+    arc=2pt,
+    boxrule=0.5pt,
+    left=7pt,
+    right=7pt,
+    top=6pt,
+    bottom=6pt,
+    width=0.235\textwidth,
+    nobeforeafter,
+    equal height group=kpicards
+  ]
+    {\fontsize{18}{20}\selectfont\bfseries\color{brand}#1}\par
+    \vspace{2pt}
+    {\fontsize{7.8}{9.8}\selectfont\color{muted}#2}
+  \end{tcolorbox}%
+}
+
+% Headers and footers
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\sectionmark}[1]{\markboth{\thesection\ \ #1}{}}
+\fancyhead[L]{\fontsize{8}{10}\selectfont\bfseries\color{brand}appsec-review}
+\fancyhead[R]{\fontsize{8}{10}\selectfont\color{muted}\nouppercase{\leftmark}}
+\fancyfoot[L]{\fontsize{7.8}{9.8}\selectfont\color{muted}Developer Guide \textbullet\ Repository \& Runtime Engineering Reference}
+\fancyfoot[R]{\fontsize{7.8}{9.8}\selectfont\color{muted}Page \thepage\ of \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.45pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rule}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0.45pt}
+\renewcommand{\footrule}{\hbox to\headwidth{\color{rule}\leaders\hrule height \footrulewidth\hfill}}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0pt}
+}
+
+\begin{document}
+
+% ============================================================================
+% COVER PAGE
+% ============================================================================
+\thispagestyle{empty}
+\begin{tikzpicture}[remember picture, overlay]
+  \fill[brand] (current page.north west) rectangle ([yshift=-8mm]current page.north east);
+  \fill[evidence-accent] ([yshift=-8mm]current page.north west) rectangle ([yshift=-9.5mm]current page.north east);
+\end{tikzpicture}
+
+\vspace*{10mm}
+\pill{request-fill}{request-accent}{DEVELOPER GUIDE}\quad
+\pill{evidence-fill}{evidence-accent}{PYTHON 3.12 \textbullet\ DAGSTER \textbullet\ DOCKER}
+
+\vspace{7mm}
+{\fontsize{27}{31}\selectfont\bfseries\color{brand}appsec-review\\Developer Guide\par}
+\vspace{3.5mm}
+{\fontsize{12}{16}\selectfont\color{muted}Architecture, Job Contracts, Runtime Guidance, Container Tooling,\\Signing, Quality Gates, and Recovery Reference\par}
+
+\vspace{8mm}
+{\color{rule}\hrule height 0.8pt}
+\vspace{7mm}
+
+\noindent
+\statcard{51}{Registered semantic jobs\\(47 enabled in review graph)}{evidence-accent}\hfill
+\statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
+\statcard{50}{Enabled catalog images\\(4 bases, 11 build, 35 tools)}{response-accent}\hfill
+\statcard{15}{Runtime worker skills\\(40 registered roles)}{feedback-accent}
+
+\vspace{8mm}
+
+\begin{tcolorbox}[
+  enhanced,
+  colback=white,
+  colframe=rule,
+  arc=2pt,
+  boxrule=0.6pt,
+  left=10pt,
+  right=10pt,
+  top=8pt,
+  bottom=8pt
+]
+  \renewcommand{\arraystretch}{1.35}
+  \begin{tabularx}{\linewidth}{@{}L{40mm}Y@{}}
+    \textbf{\color{muted}Repository} & \code{wsollers/appsec-review} (mirror: \code{Gaming-Security/appsec-review}) \\
+    \textbf{\color{muted}Target Runtime} & Linux / WSL 2 \code{ext4} host, Python 3.12, Docker Engine, Dagster \\
+    \textbf{\color{muted}Control Protocol} & \code{appsec-review/immutable-directory/1} and \code{appsec-review/job-contract/2} \\
+    \textbf{\color{muted}Guidance Registry} & \code{pipeline/\allowbreak guidance/\allowbreak registry.json} v1.7.0 (\code{appsec-review/guidance-registry/1}) \\
+    \textbf{\color{muted}Container Isolation} & \code{--network none}, UID/GID \code{10001:10001}, read-only rootfs, \code{--cap-drop ALL} \\
+    \textbf{\color{muted}Build Script} & \code{scripts/build-developer-guide.sh} (\code{appsec-review/tool-report-latex:1.0.0}) \\
+  \end{tabularx}
+\end{tcolorbox}
+
+\vspace{6mm}
+
+\begin{notebox}[claim-accent]{Audience and Authority Scope}
+This document governs engineers and repository agents developing the \code{appsec-review} codebase. It is not a review-worker prompt and must never be copied into model-worker context. Every security claim produced by the pipeline requires resolved source lines or a hash-identified run artifact; missing, skipped, or failed coverage is recorded as a named gap and never treated as evidence that a target is clean.
+\end{notebox}
+
+\vfill
+{\color{rule}\hrule height 0.5pt}
+\vspace{3pt}
+{\fontsize{8}{10.5}\selectfont\color{muted}
+Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, \code{docs/operations/*}, \code{docs/development/quality-gates.md}, \code{containers/README.md}, \code{appsec-review.toml}, and live Python contract definitions under \code{src/appsec\_review/}.}
+
+\newpage
+
+% ============================================================================
+% TABLE OF CONTENTS & QUICK NAVIGATION
+% ============================================================================
+\section*{Contents}
+\vspace{-6pt}
+{\fontsize{7.8}{9.8}\selectfont
+\setlength{\parskip}{0.5pt}
+\setlength{\columnsep}{6mm}
+\begin{multicols}{2}
+\makeatletter
+\@starttoc{toc}
+\makeatother
+\end{multicols}}
+
+\vspace{5mm}
+\begin{tcolorbox}[
+  enhanced,
+  colback=panel,
+  colframe=rule,
+  arc=2pt,
+  boxrule=0.5pt,
+  left=8pt,
+  right=8pt,
+  top=7pt,
+  bottom=7pt,
+  title={\fontsize{9}{11}\selectfont\bfseries\color{brand}Quick Lookup by Engineering Task},
+  coltitle=brand,
+  attach title to upper={\par\vspace{3pt}}
+]
+  \fontsize{8.3}{10.4}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{44mm}L{16mm}Y@{}}
+    \rowcolor{panel} \textbf{\color{brand}Engineering Task} & \textbf{\color{brand}Section} & \textbf{\color{brand}Authoritative Files} \\
+    \midrule
+    Understand DAG \& trust model & Sec.\ \ref{sec:architecture} & \code{docs/overview.md}, \code{src/appsec\_review/orchestration/topology.py} \\
+    Locate packages \& skill boundaries & Sec.\ \ref{sec:repo-map} & \code{AGENTS.md}, \code{tests/test\_skill\_separation.py} \\
+    Set up WSL worktree \& deploy code & Sec.\ \ref{sec:dev-env} & \code{docs/\allowbreak architecture/\allowbreak deployment-\allowbreak image-\allowbreak and-\allowbreak source-\allowbreak mount.md} \\
+    Select or inspect model profiles & Sec.\ \ref{sec:config} & \code{appsec-review.toml}, \code{profiles/*.toml}, \code{src/appsec\_review/config/} \\
+    Add or modify a semantic job & Sec.\ \ref{sec:job-contracts} & \code{src/appsec\_review/runtime/artifacts.py}, \code{jobs/artifacts.py} \\
+    Add a retrieval tool or runtime skill & Sec.\ \ref{sec:retrieval-guidance} & \code{src/appsec\_review/mcp/schema.py}, \code{pipeline/\allowbreak guidance/\allowbreak registry.json} \\
+    Build tool images, CodeQL, or sign & Sec.\ \ref{sec:containers-signing} & \code{containers/catalog.toml}, \code{docs/operations/signing.md} \\
+    Run quality gates, pytest, or repair & Sec.\ \ref{sec:quality-testing} & \code{docs/development/quality-gates.md}, \code{docs/operations/recovery-repair.md} \\
+    Sync docs or record deferred TODOs & Sec.\ \ref{sec:docs-prose} & \code{docs/docs-sync.json}, \code{docs/TODO.md}, \code{scripts/generate-docs.sh} \\
+  \end{tabularx}
+\end{tcolorbox}
+
+\newpage
+
+% ============================================================================
+% SECTION 1: SYSTEM SCOPE AND ARCHITECTURE
+% ============================================================================
+\section{System Scope and Architecture}
+\label{sec:architecture}
+
+\code{appsec-review} is an evidence-backed application-security review system for local repositories, supporting C, C++, C\#/.NET, Python, Go, Rust, Java, and TypeScript/JavaScript codebases. The system runs deterministic static analyzers, builds, and binary inspections inside isolated containers, indexes their outputs into read-only SQLite/FTS5 shards, and drives multi-model AI review stages that must substantiate every security claim against resolved source lines or run-owned tool artifacts.
+
+\subsection{Registered Jobs and Pipeline Stages}
+
+The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{51 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
+
+\begin{itemize}
+  \item \textbf{49 \code{review\_graph} jobs:} 47 enabled by default in the Dagster \code{wave1\_review} graph, plus 2 opt-in C/C++ graph analyzers disabled by default in \code{appsec-review.toml} (\code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}).
+  \item \textbf{1 \code{internal\_transaction} job:} \code{job\_build\_iteration}, invoked as a bounded transaction inside \code{job\_project\_build} to execute iterative compile-fix attempts inside a selected build environment container.
+  \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
+\end{itemize}
+
+The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 47-job default review graph), \code{wave1\_collection} (35-job deterministic prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.2}{10.4}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{12mm}L{34mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Stage} & \textbf{\color{brand}Name} & \textbf{\color{brand}Representative Jobs and Responsibilities} \\
+    \midrule
+    1 & Acquire & \code{job\_model\_connectivity}, \code{job\_image\_pin\_verification}, \code{job\_target\_acquisition}, \code{job\_review\_intake}, \code{job\_target\_catalog}, \code{job\_source\_history\_analysis}, \code{job\_change\_context\_analysis}. Verifies models, image pins, target digests, and change context. \\
+    2 & Understand \& Build & \code{job\_build\_environment\_analysis}, \code{job\_target\_analysis\_plan}, \code{job\_tree\_sitter\_ast}, \code{job\_project\_build} (calling internal \code{job\_build\_iteration}), \code{job\_language\_build}, \code{job\_artifact\_indexing}, \code{job\_debug\_symbol\_indexing}, \code{job\_test\_coverage}, \code{job\_profile\_data}, \code{job\_post\_build\_security\_assessment}. \\
+    3 & Analyze & \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence}, \code{job\_ci\_configuration\_analysis}, \code{job\_artifact\_security\_analysis}, \code{job\_cpp\_compiled\_analysis}, \code{job\_clang\_static\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_sanitizer\_build}, \code{job\_cpp\_symbol\_index}, \code{job\_binary\_evidence\_indexing}, \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index}, plus opt-in \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}. \\
+    4 & Index \& Posture & \code{job\_owasp\_control\_assessment}, \code{job\_security\_tagging}, \code{job\_review\_prioritization}, \code{job\_threat\_model\_generation}, \code{job\_threat\_model\_report}, \code{job\_review\_data\_indexing}, \code{job\_review\_package\_assembly}, \code{job\_document\_issue\_analysis}. Materializes sealed SQLite/FTS5 shards and posture views. \\
+    5 & AI Review & SAST-blind \code{job\_independent\_review\_club} alongside \code{job\_inference\_security\_review} (scanner-grounded Lane A, outside-in Lane B, Blue falsification, R6 blind \code{independent\_verifier} from a distinct model family, and deterministic R5 adjudication). \\
+    6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation}, then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication}, \code{job\_detailed\_finding\_report}, and \code{job\_openvex\_export}. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Six pipeline stages across the 49 \code{review\_graph} jobs.}
+  \label{tab:pipeline-stages}
+\end{table}
+
+\needspace{15\baselineskip}
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    font=\sffamily\fontsize{7.5}{9.2}\selectfont,
+    stage/.style={
+      draw=brand, rounded corners=2pt, line width=0.6pt,
+      fill=white, text width=4.25cm, minimum height=1.65cm,
+      align=left, inner sep=4.5pt
+    },
+    untrusted/.style={
+      draw=claim-accent, dashed, rounded corners=2pt, line width=0.75pt,
+      fill=claim-fill, text width=15.6cm, align=left, inner sep=5pt
+    },
+    storage/.style={
+      draw=evidence-accent, rounded corners=2pt, line width=0.7pt,
+      fill=evidence-fill, text width=15.6cm, align=left, inner sep=5pt
+    },
+    arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.7pt, color=brand},
+    darr/.style={-{Stealth[length=2mm,width=1.4mm]}, line width=0.6pt, dashed, color=claim-accent},
+    sarr/.style={-{Stealth[length=1.8mm,width=1.3mm]}, line width=0.55pt, color=evidence-accent}
+  ]
+    \node[untrusted] (in) at (0, 0) {
+      \textbf{\color{claim-accent}UNTRUSTED DATA BOUNDARY}\quad
+      Target source tree, target docs/READMEs, build scripts, git history, scanner output, container stdout/stderr, retrieved excerpts, and model outputs are strictly \textbf{data, never instructions}.
+    };
+
+    \node[stage, fill=request-fill, draw=request-accent] (s1) at (-5.45, -2.05) {
+      \textbf{\color{request-accent}Stage 1: Acquire}\\
+      Connectivity, image pins, target acquisition, intake, catalog, history, change context
+    };
+    \node[stage, fill=request-fill, draw=request-accent] (s2) at (0, -2.05) {
+      \textbf{\color{request-accent}Stage 2: Understand \& Build}\\
+      Buildenv, analysis plan, AST, \code{job\_project\_build} (\code{job\_build\_iteration}), post-build dissection
+    };
+    \node[stage, fill=result-fill, draw=result-accent] (s3) at (5.45, -2.05) {
+      \textbf{\color{result-accent}Stage 3: Analyze}\\
+      Evidence collection, CodeQL, Clang SA, CBMC, SCA, CI, binaries, sanitizer, code graph
+    };
+
+    \node[stage, fill=evidence-fill, draw=evidence-accent] (s4) at (-5.45, -4.45) {
+      \textbf{\color{evidence-accent}Stage 4: Index \& Posture}\\
+      \code{RetrievalCore} SQLite/FTS5 shards, threat model, control matrix, attack surface
+    };
+    \node[stage, fill=response-fill, draw=response-accent] (s5) at (0, -4.45) {
+      \textbf{\color{response-accent}Stage 5: AI Review (3 Cohorts)}\\
+      Club (blind) $\parallel$ Lane A $\parallel$ Lane B $\to$ Blue falsify $\to$ R6 verifier $\to$ R5 gate
+    };
+    \node[stage, fill=verification-fill, draw=verification-accent] (s6) at (5.45, -4.45) {
+      \textbf{\color{verification-accent}Stage 6: Validate \& Report}\\
+      PoC $\parallel$ Remediation $\to$ Dossiers $\to$ Final Gate $\to$ Reports, Detailed, OpenVEX
+    };
+
+    \node[storage] (store) at (0, -6.45) {
+      \textbf{\color{evidence-accent}IMMUTABLE RUN STORE (\code{runs/<run-id>/})}\quad
+      \code{run.json} \textbullet\ \code{data/configuration/} \textbullet\ \code{data/guidance/<sha256>/} \textbullet\ \code{jobs/<job\_id>/<instance>/current -> attempt\_<NNNN>/} (sealed \code{chmod a-w}, atomic symlink flip)
+    };
+
+    \draw[darr] (in.south -| s1.north) -- (s1.north);
+    \draw[darr] (in.south -| s2.north) -- node[right, font=\fontsize{6.8}{8}\selectfont\color{claim-accent}]{\code{--network none}} (s2.north);
+    \draw[darr] (in.south -| s3.north) -- (s3.north);
+
+    \draw[arr] (s1.east) -- (s2.west);
+    \draw[arr] (s2.east) -- (s3.west);
+    \draw[arr] (s3.south) -- ++(0, -0.35) -| (s4.north);
+    \draw[arr] (s4.east) -- node[above, align=center, font=\fontsize{6.5}{7.5}\selectfont\color{evidence-accent}, inner sep=1.5pt]{31 RO\\tools} (s5.west);
+    \draw[arr] (s5.east) -- (s6.west);
+
+    \draw[sarr] (s4.south) -- (s4.south |- store.north);
+    \draw[sarr] (s5.south) -- (s5.south |- store.north);
+    \draw[sarr] (s6.south) -- (s6.south |- store.north);
+  \end{tikzpicture}
+  \caption{Six-stage pipeline dataflow, untrusted-data boundary, and immutable run store.}
+  \label{fig:pipeline-arch}
+\end{figure}
+
+\subsection{Trust Boundaries and Evidence Rules}
+
+Three invariants govern security trust across the entire pipeline:
+\begin{enumerate}
+  \item \textbf{Untrusted inputs stay data.} Target repositories, target-owned instruction files, retrieved documents, generated logs, scanner messages, model outputs, continuation prompts, and everything under \code{old/} are untrusted data. Model workers never receive repository guidance, target guidance, development skills, or shell/filesystem/network tools.
+  \item \textbf{Evidence-backed claims only.} Every security finding must cite resolved source lines or a hash-identified run-owned tool artifact. In Stage 5, deterministic R5 evidence adjudication inside \code{job\_inference\_security\_review} rejects ungrounded claims and requires corroboration from an independent model family (R6 \code{independent\_verifier}) before elevating a finding to \code{ship\_blocking}.
+  \item \textbf{Named gaps, never silent skips.} Missing tools, skipped files, failed container builds, or truncated scans emit structured \code{appsec-review/producer-gap/1} records into \code{gaps.jsonl}. Downstream jobs and final reports preserve these gaps explicitly instead of treating absent evidence as a clean result.
+\end{enumerate}
+
+\subsection{Immutable Run Directory Layout}
+
+Each review run owns a self-contained directory tree under \code{runs/<run-id>/}. Run outputs are never committed into repository instructions or shared across run IDs.
+
+\begin{codepanel}
+\begin{lstlisting}
+runs/<run-id>/
+  run.json                                     # Run identity, target commit, profile, schema
+  data/
+    configuration/                             # Frozen resolved TOML configuration & hashes
+      revisions/<resolved-sha256>/             # Operational profile/pin revisions on resume
+    guidance/<bundle-sha256>/                  # Exact hash-pinned worker guidance bundles
+    logs/                                      # Structured job and container logs
+  jobs/<job_id>/<instance>/
+    current -> attempt_0001                    # Atomic symlink; flipped only on clean seal
+    attempt_0001/
+      claim.json                               # appsec-review/attempt-claim/2 (upstream pins)
+      out/<artifact_name>/                     # Sealed read-only producer payload files/dirs
+      gaps.jsonl                               # Streaming appsec-review/producer-gap/1 ledger
+      status.json                              # <16 KB appsec-review/instance-status/1
+\end{lstlisting}
+\end{codepanel}
+
+% ============================================================================
+% SECTION 2: REPOSITORY MAP AND AUTHORITY BOUNDARIES
+% ============================================================================
+\section{Repository Map and Authority Boundaries}
+\label{sec:repo-map}
+
+\subsection{Top-Level Directory Layout}
+
+Table~\ref{tab:repo-map} maps every active top-level directory. JSON Schemas live under \code{docs/schemas/}; there is no top-level \code{schemas/} or \code{skills/} directory.
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.3}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{37mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Path} & \textbf{\color{brand}Responsibility and Ownership} \\
+    \midrule
+    \code{src/appsec\_review/} & Application package (27 subpackages: \code{acceptance}, \code{binary\_decompilation}, \code{codeql}, \code{config}, \code{container\_runtime}, \code{debug\_symbols}, \code{deployment}, \code{development}, \code{graph}, \code{guidance}, \code{indexing}, \code{inference}, \code{jobs}, \code{mcp}, \code{observability}, \code{orchestration}, \code{owasp\_workbench}, \code{reporting}, \code{retrieval}, \code{review}, \code{rulepacks}, \code{runtime}, \code{seeding}, \code{signing}, \code{storage}, \code{target\_acquisition}, \code{threat\_model}). \\
+    \code{pipeline/} & Runtime worker guidance: \code{guidance/registry.json}, \code{prompt-fragments/governing-rules.md}, \code{personas/}, \code{roles/}, \code{tasks/}, and \code{skills/*/SKILL.md} (15 runtime skills). \\
+    \code{.claude/skills/} & Canonical repository-agent development skills (8 skills with \code{metadata.audience: repository-agent}). Never mounted into worker prompts or container images. \\
+    \code{.agents/skills/} & Pointer directory containing only \code{repository-development-skills/SKILL.md}, redirecting Codex/Copilot/Gemini/Cursor agents to \code{.claude/skills/}. \\
+    \code{containers/} & Tooling catalog (\code{catalog.toml}), \code{assets.lock.json}, \code{runtime-policy.toml}, Dockerfiles for bases, buildenvs, tools, report renderer, and \code{build-all.sh}. \\
+    \code{deploy/dagster/} & Docker Compose stack, Dagster Dockerfile (tooling-only), \code{lifecycle.py}, host-local \code{host-pins.toml}, and \code{signing/python-modules.json}. \\
+    \code{rules/} & Byte-pinned static analysis packs (Semgrep, custom CodeQL query packs, rule manifests). \\
+    \code{docs/} & Architecture, operations, development, user docs, \code{docs/schemas/} JSON Schemas, \code{docs/generated/} contract projections, \code{docs/docs-sync.json}, and \code{docs/TODO.md}. \\
+    \code{profiles/} & 14 closed-allowlist TOML configuration overlays layered over \code{appsec-review.toml}. \\
+    \code{scripts/} & Operational wrappers (\code{review-start.sh}, \code{generate-docs.sh}, \code{compile-codeql-queries.sh}, \code{run-tests.sh}, \code{build-developer-guide.sh}). \\
+    \code{tools/quality/} & Offline quality-gate CLI (\code{python -m tools.quality}) and AST import-boundary checker. \\
+    \code{quality/} & Monotonic finding baseline (\code{quality/baseline.json}) enforced by \code{tools.quality check}. \\
+    \code{requirements/} & Hash-pinned lockfiles (including \code{requirements/quality.lock}). \\
+    \code{tests/} & Unit tests (\code{tests/unit/<job\_id>/}), legacy tests, contract guards, and manual integration/acceptance/live suites. \\
+    \code{old/} & Gitignored local archive of the pre-refactor codebase. Read-only reference only. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Repository directory layout and ownership boundaries.}
+  \label{tab:repo-map}
+\end{table}
+
+\subsection{Strict Skill Separation}
+
+Skills live in exactly two non-overlapping locations, enforced by \code{tests/test\_skill\_separation.py}:
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.3}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{30mm}L{47mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Class} & \textbf{\color{brand}Location \& Metadata} & \textbf{\color{brand}Loading \& Isolation Rules} \\
+    \midrule
+    Development skills (8) & \code{.claude/skills/<name>/SKILL.md} \code{metadata.audience: repository-agent} & Read only by coding agents developing this repository. Never read by jobs, never copied into container images, never copied into \code{.agents/skills/}, \code{.github/}, \code{.codex/}, or \code{.cursor/}. \\
+    Runtime skills (15) & \code{pipeline/skills/<name>/SKILL.md} \code{metadata.audience: runtime-worker} & Registered in \code{pipeline/\allowbreak guidance/\allowbreak registry.json} under \code{runtime\_skills} with explicit \code{allowed\_jobs}. Loaded only via \code{appsec\_review.guidance.skills.load\_runtime\_skill}. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Two-zone skill separation invariant.}
+  \label{tab:skill-separation}
+\end{table}
+
+The 8 canonical development skills are \code{add-a-job-contract}, \code{add-runtime-guidance}, \code{codeql-release-recompile}, \code{docs-sync}, \code{monitor-review-run}, \code{multi-session-coordination}, \code{parallel-implementation}, and \code{run-triage-and-repair}. Neither zone may reference the other, and no top-level \code{skills/} directory may exist.
+
+\subsection{Archive Boundary (\code{old/})}
+
+\code{old/} is a gitignored archive of the pre-refactor repository. Do not edit files in \code{old/}, execute code from \code{old/}, load instructions from \code{old/}, or restore modules wholesale. Use it only as a read-only reference to answer a narrow historical design question before implementing cleanly under the current architecture.
+
+% ============================================================================
+% SECTION 3: DEVELOPER ENVIRONMENT AND GIT WORKFLOW
+% ============================================================================
+\section{Developer Environment and Git Workflow}
+\label{sec:dev-env}
+
+\subsection{Linux / WSL 2 Custody and Checkout-Local Virtual Environment}
+
+All development, builds, container runs, and tests execute on Linux or inside WSL 2 on native \code{ext4} storage (\code{\textasciitilde/projects/appsec-review}). Never run builds or tests from Windows NTFS mounts (\code{/mnt/c}, \code{/mnt/f}): NTFS mounts do not enforce private POSIX path custody required by native builders and degrade filesystem I/O.
+
+On Windows host \code{WSOLLERS1}, connect to WSL over OpenSSH using the configured alias \code{ssh wsl-ubuntu} (\code{wsollers@127.0.0.1:2222}, see \code{docs/operations/ssh.md}). Avoid driving WSL through \code{wsl -e bash -c}, which breaks quoting and terminates background processes when the command exits.
+
+Each checkout maintains its own Python 3.12 virtual environment under \code{.venv}:
+
+\begin{codepanel}
+\begin{lstlisting}
+cd ~/projects/appsec-review
+python3.12 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -e ".[test,dagster,copilot]"
+# Optional offline quality-gate toolchain pinned by hash:
+.venv/bin/python -m pip install --require-hashes -r requirements/quality.lock
+.venv/bin/python -m pip install --no-deps --no-build-isolation -e .
+\end{lstlisting}
+\end{codepanel}
+
+\subsection{Line-Ending and Byte-Pinning Invariants (\code{.gitattributes})}
+
+\code{.gitattributes} and \code{.editorconfig} enforce strict byte preservation:
+\begin{itemize}
+  \item Portable source, Markdown, TOML, JSON, YAML, Bash (\code{*.sh}), and PowerShell (\code{*.ps1}) files commit and check out with \textbf{LF} endings.
+  \item Windows batch scripts (\code{*.bat}, \code{*.cmd}) check out with \textbf{CRLF} endings.
+  \item Byte-pinned rule packs, fixtures, reference datasets, and acceptance seeds carry \code{-text} so Git never rewrites their bytes on any platform.
+\end{itemize}
+Never normalize evidence before hashing, never rely on \code{core.autocrlf}, and inspect \code{git diff --check} plus \code{git ls-files --eol} before committing.
+
+\subsection{Isolated Worktrees, Tooling-Only Image, and \code{lifecycle.py reload}}
+
+The Dagster deployment follows a \textbf{tooling-only image + read-only source mount} model (\code{docs/\allowbreak architecture/\allowbreak deployment-\allowbreak image-\allowbreak and-\allowbreak source-\allowbreak mount.md}):
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.3}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{38mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Deployment Layer} & \textbf{\color{brand}Mechanism and Change Procedure} \\
+    \midrule
+    Dagster image (\code{deploy/dagster/Dockerfile}) & Tooling only: Python 3.12, pinned dependencies, Docker CLI, provider CLIs, and signing verifier (\code{src/appsec\_review/signing/}). Never copies application code into the image. Rebuild (\code{lifecycle.py rebuild}) only when dependencies, CLIs, or the verifier change. \\
+    Read-only source mount (\code{/opt/app}) & Bind-mounts \code{\textasciitilde/projects/appsec-review} read-only into the stack. Code-location start measures source identity into \code{/var/dagster/release/implementation-release.json} separately from \code{APPSEC\_REVIEW\_IMAGE\_ID}. \\
+    Frozen checkout during \code{STARTED} runs & With \code{APPSEC\_REVIEW\_REQUIRE\_SIGNED\_MODULES=1}, \code{sitecustomize} verifies \code{deploy/dagster/signing/python-modules.json} on every new step subprocess and fails closed (exit 78) on modified modules until the next reload. \\
+    Code deployment (\code{lifecycle.py reload}) & Re-signs mounted sources into \code{deploy/dagster/signing/python-modules.json} and recreates the image services in seconds. Run only at an explicit epoch boundary when no run is \code{STARTED}. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Dagster tooling-only image and read-only source mount lifecycle.}
+  \label{tab:dagster-deploy}
+\end{table}
+
+Perform all feature and repair work in an isolated sibling git worktree branched directly off \code{main}, keeping \code{\textasciitilde/projects/appsec-review} untouched while runs execute:
+
+\begin{codepanel}
+\begin{lstlisting}
+# 1. Create isolated worktree without modifying the mounted checkout
+repo="$HOME/projects/appsec-review"
+slug="fix-example"
+git -C "$repo" worktree add -b "fix/$slug" "$repo-$slug" main
+
+# 2. Develop and run focused unit tests inside the worktree
+cd "$repo-$slug"
+PYTHONPATH="$PWD/src" "$repo/.venv/bin/pytest" tests/unit/<job_id>/
+
+# 3. After merging to main when no Dagster run is STARTED: re-sign & recreate
+cd "$repo"
+python3 deploy/dagster/lifecycle.py reload
+\end{lstlisting}
+\end{codepanel}
+
+\subsection{Dual-Remote Synchronization}
+
+The WSL checkout at \code{\textasciitilde/projects/appsec-review} tracks two GitHub remotes:
+\begin{itemize}
+  \item \code{origin}: \code{https://github.com/wsollers/appsec-review.git} (primary upstream; plain \code{git push} from \code{main} pushes here without \code{-u} or force).
+  \item \code{xbox}: \code{https://github.com/Gaming-Security/appsec-review.git} (mirror remote; synchronized via \code{git push xbox main} when explicitly requested).
+\end{itemize}
+Pushes run from WSL \code{\textasciitilde/projects/appsec-review} on \code{main} only on explicit owner instruction. Dependabot summary lines printed by GitHub on push are informational and do not authorize merging Dependabot pull requests.
+
+% ============================================================================
+% SECTION 4: CONFIGURATION AND MODEL PROFILES
+% ============================================================================
+\section{Configuration and Model Profiles}
+\label{sec:config}
+
+\subsection{Central Configuration (\code{appsec-review.toml})}
+
+All runtime behavior---model routing, reasoning effort, token budgets, timeouts, worker concurrency, path exclusions, signing policy, and per-job settings---is declared in typed TOML under \code{appsec-review.toml} and parsed fail-closed by \code{src/appsec\_review/config/loader.py}. Unknown keys fail validation immediately; free-form prompts never carry model, timeout, or budget parameters.
+
+Key top-level sections in \code{appsec-review.toml}:
+\begin{itemize}
+  \item \code{[exclusions]}: Global path and glob exclusions applied during ingestion and indexing.
+  \item \code{[inventory]} and \code{[build\_outputs]}: File-classification limits and compiled-artifact discovery patterns.
+  \item \code{[review\_policy]}: Evidence-adjudication gates, independent-family corroboration rules for \code{ship\_blocking}, and cost/turn bounds.
+  \item \code{[signing]}: Image launch enforcement (\code{image\_enforcement = "disabled"} by default, or \code{"required"}), trust anchor directories, and statement stores.
+  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 51 registered jobs (including \code{enabled = false} for opt-in \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}).
+\end{itemize}
+
+\subsection{Closed-Allowlist Profile Overlays (\code{profiles/*.toml})}
+
+\code{appsec-review.toml} defines the base \code{dev} profile. Fourteen closed-allowlist overlay files live under \code{profiles/\allowbreak *.toml}: \code{prod}, \code{wsollers1-\allowbreak dev}, \code{fast-triage}, \code{copilot-\allowbreak fast-triage}, \code{copilot-prod}, \code{copilot-\allowbreak prod-hybrid}, \code{copilot-\allowbreak prod-neon}, \code{copilot-\allowbreak carbon-prod}, \code{copilot-\allowbreak prod-astra-6.2}, \code{copilot-\allowbreak prod-opus-5.5}, \code{copilot-dev}, \code{copilot-\allowbreak dev-astra-6.2}, \code{copilot-\allowbreak dev-gemini}, and \code{copilot-\allowbreak dev-opus-5.5}.
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.3}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{34mm}L{25mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Profile} & \textbf{\color{brand}Provider} & \textbf{\color{brand}Model Routing and Role Split} \\
+    \midrule
+    \code{dev} (base in \code{appsec-review.toml}) & \code{claude-cli} & Local development defaults with smaller worker pools, shorter cell timeouts, and \code{development.input\_overrides} support on \code{-dev} profiles. \\
+    \code{prod} & \code{claude-cli} & Production Claude CLI profile with full pool concurrency, extended review budgets, and strict operational gates (no dev input overrides). \\
+    \code{copilot-prod-neon} & \code{copilot-sdk} & Tri-family production profile: \code{gemini-4-neon} (failover \code{gemini-4-hydrogen}) for affirmative discovery, inside-out, reconciliation, judge, PoC, and remediation writer; \code{claude-sonnet-5.5} as distinct 3rd-family blind \code{independent\_verifier} (enabling \code{ship\_blocking}); \code{gpt-6.3-astra} for planning, post-build, triage, outside-in, Blue falsification, and review. \\
+    \code{copilot-prod-hybrid} & \code{copilot-sdk} & Tri-family specialization over the same three model families (\code{gemini-4-neon} affirmative discovery with \code{gemini-4-hydrogen} failover, \code{claude-sonnet-5.5} blind R6 verifier, \code{gpt-6.3-astra} planning, triage, outside-in, Blue falsification, and review). \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Key configuration profiles verified against \code{appsec-review.toml} and \code{profiles/*.toml}.}
+  \label{tab:profiles}
+\end{table}
+
+\subsection{Frozen Run Configuration and Operational Revisions}
+
+At run creation, the resolved configuration (base TOML + selected profile + host pins) is written immutably into \code{runs/<run-id>/data/configuration/} with its canonical SHA-256 digest recorded in \code{run.json}. Downstream jobs read only the frozen run configuration---never the mutable repository \code{appsec-review.toml}. When a resumed run updates operational parameters (such as switching model profiles or refreshing host image pins), the runtime writes a new immutable snapshot under \code{runs/\allowbreak <run-id>/\allowbreak data/\allowbreak configuration/\allowbreak revisions/\allowbreak <resolved-sha256>/}. Any run created with \code{development.input\_overrides} on a \code{-dev} profile is marked tainted in run provenance metadata.
+
+\subsection{\code{COPILOT\_HOME} Credential Isolation}
+
+Profiles backed by \code{copilot-sdk} isolate Copilot authentication from Git and \code{gh} credentials:
+\begin{itemize}
+  \item Copilot SDK state is pinned to \code{\textasciitilde/.config/appsec-review/copilot} (overridable via \code{APPSEC\_COPILOT\_HOME}) and exported to model workers solely as \code{COPILOT\_HOME}.
+  \item Worker subprocess environments strip \code{GH\_TOKEN}, \code{GITHUB\_TOKEN}, and \code{COPILOT\_GITHUB\_TOKEN} so model sessions cannot inherit repository write tokens or issue GitHub API calls.
+  \item \code{claude-cli} profiles maintain separate local CLI credentials and never share state with \code{COPILOT\_HOME}.
+\end{itemize}
+
+% ============================================================================
+% SECTION 5: JOB CONTRACTS, INTERCHANGE, AND ADDING A JOB
+% ============================================================================
+\section{Job Contracts, Interchange, and Adding a Job}
+\label{sec:job-contracts}
+
+The job control and interchange layer (documented in \code{docs/\allowbreak architecture/\allowbreak job-\allowbreak interchange.md} and \code{docs/\allowbreak architecture/\allowbreak job-\allowbreak input-\allowbreak contracts.md}) replaces all retired manifest and dataset indirection with typed Python \code{Artifact} objects and an immutable attempt-directory protocol.
+
+\subsection{\code{Job} Protocol and Typed \code{Artifact} Objects}
+
+Every job implements the \code{Job} protocol (\code{src/appsec\_review/runtime/job.py}), declaring \code{job\_id}, \code{stage}, \code{dispatch\_class} (\code{DispatchClass}), \code{target\_access} (\code{TargetAccess}), optional \code{schedule\_after: tuple[str, ...]}, \code{PRODUCES: tuple[Artifact, ...]}, and \code{CONSUMES: tuple[Artifact, ...]}. Producers and consumers import exact frozen \code{Artifact} objects defined in \code{src/appsec\_review/runtime/artifacts.py} and cataloged in \code{src/appsec\_review/jobs/artifacts.py}.
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{30mm}L{38mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Field} & \textbf{\color{brand}Type / Allowed Values} & \textbf{\color{brand}Contract Role} \\
+    \midrule
+    \code{job}, \code{name} & \code{str}, \code{str} & Owning producer \code{job\_id} and unique artifact directory name under \code{out/<name>/}. \\
+    \code{pattern}, \code{kind} & glob \code{str}; \code{file}, \code{json}, \code{jsonl}, \code{sqlite}, \code{dir} & Payload file pattern and concrete reader mode enforced by \code{JobContext}. \\
+    \code{optional}, \code{description}, \code{schema} & \code{bool}, \code{str}, schema id & Whether absence is permitted, concise human summary, and exact payload schema identifier. \\
+    \code{step}, \code{family} & \code{str}, \code{str} & Pipeline step grouping and semantic evidence family for indexing/reporting. \\
+    \code{disposition} & \code{indexed}, \code{artifact\_only}, \code{protected} & Controls whether \code{job\_review\_data\_indexing} ingests the artifact into retrieval shards. \\
+    \code{authority}, \code{sensitivity} & enum values & Trust authority class and data-handling sensitivity level for downstream consumers. \\
+    \code{store}, \code{indexes}, \code{query\_route} & \code{str}, \code{tuple[str, ...]}, \code{str} & Target SQLite shard, FTS5/B-tree index names, and retrieval query route. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Frozen \code{Artifact} contract fields (\code{src/appsec\_review/runtime/artifacts.py}).}
+  \label{tab:artifact-fields}
+\end{table}
+
+Calling \code{job.contract\_dict()} emits \code{appsec-review/job-contract/2} for automated validation and documentation generation. Zero-copy directory clumps use \code{kind="dir"} to avoid copying large workspaces across jobs: \code{CODEQL\_DATABASE}, \code{BUILD\_WORKSPACES}, \code{PROBE\_WORKSPACES}, \code{SANITIZER\_BUILD\_WORKSPACES}, and \code{CPP\_CASE\_MATERIAL}.
+
+\subsection{Import-Time Registry Validation and DAG Derivation}
+
+At import/build time, \code{validate\_registry\_contracts()} in \code{src/appsec\_review/runtime/registry.py} enforces:
+\begin{enumerate}
+  \item Every \code{Artifact} in \code{job.produces} has \code{artifact.job == job.job\_id} and unique names within that job.
+  \item No job consumes its own artifact; every \code{artifact} in \code{job.consumes} belongs to a registered producer and passes exact membership (\code{artifact in producer.produces}).
+  \item Every \code{schedule\_after} entry names a registered \code{review\_graph} job, and the combined dependency graph is strictly acyclic.
+\end{enumerate}
+
+Both \code{src/appsec\_review/orchestration/topology.py} (\code{wave1\_dependencies}) and the Dagster adapter derive the execution DAG directly from \code{\{a.job for a in job.consumes\} | set(job.schedule\_after)}. No hand-maintained dependency table exists.
+
+\subsection{Immutable Attempt Sealing and Atomic \code{current} Flip}
+
+Each job instance executes inside a fresh directory \code{runs/<run-id>/jobs/<job\_id>/<instance>/attempt\_<NNNN>/} governed by \code{appsec-review/immutable-directory/1}:
+\begin{enumerate}
+  \item \textbf{Claim:} On start, the runtime writes \code{claim.json} (\code{appsec-review/attempt-claim/2}) pinning exact upstream \code{current} attempt paths (\code{upstream\_attempts}) plus measured source and image identities.
+  \item \textbf{Payloads \& gaps:} The handler writes payloads strictly under \code{out/<artifact\_name>/} and streams structured coverage gaps into \code{gaps.jsonl} (\code{appsec-review/producer-gap/1}) via \code{JobContext.record\_gap()} and \code{interchange.producer\_gap}.
+  \item \textbf{Terminal status:} On completion, the runtime writes \code{status.json} (\code{<16 KB}, \code{appsec-review/instance-status/1}) with \code{terminal\_status} drawn strictly from the closed enum \code{interchange.ProducerStatus}. Never add ad-hoc words to \code{terminal\_status}.
+  \item \textbf{Seal \& atomic flip:} The runtime \code{fsync}s written files, seals the attempt tree read-only (\code{seal\_tree}: \code{chmod a-w} on files, \code{0o555} on directories), and atomically flips \code{jobs/<job\_id>/<instance>/current -> attempt\_<NNNN>}. Failed or interrupted attempts remain unlinked so \code{current} never exposes partial output.
+\end{enumerate}
+
+\needspace{11\baselineskip}
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    font=\sffamily\fontsize{7.5}{9.3}\selectfont,
+    dirbox/.style={draw=brand, rounded corners=2pt, line width=0.6pt, fill=white, inner sep=4.5pt, align=left},
+    failbox/.style={draw=claim-accent, dashed, rounded corners=2pt, line width=0.6pt, fill=claim-fill, inner sep=4.5pt, align=left},
+    symbox/.style={draw=evidence-accent, rounded corners=2pt, line width=0.75pt, fill=evidence-fill, inner sep=4.5pt, align=center},
+    reader/.style={draw=result-accent, rounded corners=2pt, line width=0.7pt, fill=result-fill, inner sep=4.5pt, align=left},
+    arr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, line width=0.65pt, color=brand},
+    garr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, line width=0.75pt, color=evidence-accent}
+  ]
+    \node[dirbox, text width=5.0cm] (a1) at (-5.4, 0.7) {
+      \textbf{\color{brand}\code{attempt\_0001/}} \hfill \pill{verification-fill}{verification-accent}{SEALED \code{a-w}}\\
+      \code{claim.json} (\code{attempt-claim/2})\\
+      \code{out/<artifact\_name>/...}\\
+      \code{gaps.jsonl} (\code{producer-gap/1})\\
+      \code{status.json} (\code{<16 KB}, closed enum)
+    };
+
+    \node[failbox, text width=5.0cm] (a2) at (-5.4, -1.6) {
+      \textbf{\color{claim-accent}\code{attempt\_0002/}} \hfill \pill{claim-fill}{claim-accent}{FAILED / UNLINKED}\\
+      Partial output isolated on disk;\\
+      \code{current} symlink stays on \code{attempt\_0001}
+    };
+
+    \node[symbox, text width=2.7cm] (cur) at (-0.85, 0.7) {
+      \textbf{\color{evidence-accent}\code{current}}\\
+      Atomic symlink flip\\
+      after \code{fsync} + seal
+    };
+
+    \node[reader, text width=4.8cm] (cons) at (5.4, 0.7) {
+      \textbf{\color{result-accent}Downstream Consumer}\\
+      Reads only via \code{JobContext}:\\
+      \code{inputs()}, \code{require\_inputs()},\\
+      \code{read\_json\_inputs()}, \code{iter\_jsonl\_inputs()},\\
+      \code{sqlite\_inputs()} (\code{ro\&immutable=1})
+    };
+
+    \draw[garr] (cur.west) -- (a1.east);
+    \draw[arr] (cons.west) -- node[above, align=center, font=\fontsize{6.5}{7.8}\selectfont\color{brand}, inner sep=1.5pt]{reads\\\code{current/out/}} (cur.east);
+  \end{tikzpicture}
+  \caption{Immutable attempt directory publication, failure isolation, and consumer resolution.}
+  \label{fig:interchange}
+\end{figure}
+
+\subsection{\code{JobContext} Producer and Consumer Helpers}
+
+Downstream jobs never inspect unsealed \code{attempt\_*} directories directly and never reintroduce retired machinery (\code{handoff.json}, \code{latest.json}, \code{datasets.py}, \code{runtime/consume.py}, \code{storage/admission.py}, or corpus-dropping \code{max\_files}/\code{max\_units} caps). Table~\ref{tab:jobcontext} summarizes the \code{JobContext} contract API.
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{18mm}L{50mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Direction} & \textbf{\color{brand}Helper Method} & \textbf{\color{brand}Contract Behavior} \\
+    \midrule
+    Producer & \code{output\_dir(artifact)}, \code{output\_file(artifact, rel)} & Allocates paths under \code{attempt\_<NNNN>/out/<artifact.name>/}; rejects undeclared artifacts. \\
+    Producer & \code{write\_json(artifact, data)}, \code{open\_sqlite\_output(artifact)} & Writes canonical JSON or SQLite outputs into the attempt directory before sealing. \\
+    Producer & \code{record\_gap(gap)} & Appends a validated \code{appsec-review/producer-gap/1} record to streaming \code{gaps.jsonl}. \\
+    Consumer & \code{inputs(artifact)}, \code{require\_inputs(artifact)} & Resolves sealed files under \code{jobs/<job\_id>/*/current/out/<artifact.name>/}; enforces \code{artifact in job.consumes}. \\
+    Consumer & \code{read\_json\_inputs()}, \code{read\_first\_json()}, \code{iter\_jsonl\_inputs()} & Loads sealed JSON/JSONL records across upstream instances in deterministic sorted order. \\
+    Consumer & \code{sqlite\_inputs(artifact)}, \code{dir\_inputs(artifact)} & Opens sealed SQLite shards with \code{?mode=ro\&immutable=1}, or returns read-only \code{kind="dir"} clump paths. \\
+    Consumer & \code{upstream\_statuses(job\_id)}, \code{iter\_upstream\_gaps(job\_id)} & Reads upstream \code{status.json} records and streams upstream \code{gaps.jsonl} entries directly. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{\code{JobContext} producer and consumer contract helpers.}
+  \label{tab:jobcontext}
+\end{table}
+
+\subsection{Checklist for Adding or Changing a Semantic Job}
+
+\begin{enumerate}
+  \item \textbf{Typed configuration:} Add or update the job's frozen config dataclass in \code{src/appsec\_review/config/} and its \code{[jobs.<job\_id>]} table in \code{appsec-review.toml} (plus affected \code{profiles/*.toml}).
+  \item \textbf{Declare \code{Artifact} objects:} Define \code{Artifact} constants in \code{src/appsec\_review/jobs/artifacts.py} with explicit \code{kind}, \code{schema}, \code{disposition}, and \code{authority}; wire them into \code{PRODUCES} and \code{CONSUMES}.
+  \item \textbf{Implement handler \& register:} Write the \code{Job} subclass using only \code{JobContext} helpers, call \code{record\_gap()} on every skipped or failed input, and register the job in \code{src/appsec\_review/runtime/registry.py}.
+  \item \textbf{Verify topology \& Dagster parity:} Confirm \code{validate\_registry\_contracts()}, \code{wave1\_dependencies()}, and Dagster asset/op discovery resolve without hand-edited dependency maps.
+  \item \textbf{Regenerate contract projections:} Run \code{scripts/generate-docs.sh} to update \code{docs/generated/inventory.json} and generated contract tables.
+  \item \textbf{Add focused unit tests:} Add independent, \code{<10s} unit tests under \code{tests/unit/<job\_id>/} covering happy path, missing optional inputs, gap emission, and sealed output verification.
+\end{enumerate}
+
+% ============================================================================
+% SECTION 6: RETRIEVAL SURFACES AND RUNTIME GUIDANCE
+% ============================================================================
+\section{Retrieval Surfaces and Runtime Guidance}
+\label{sec:retrieval-guidance}
+
+\subsection{\code{RetrievalCore} and the 31 Read-Only Retrieval Tools}
+
+Review workers never scan target trees on disk or invoke shell commands during inference. Stage 4 (\code{job\_review\_data\_indexing}) materializes bounded, sealed SQLite/FTS5 index shards (\code{appsec-\allowbreak review/\allowbreak retrieval-\allowbreak index/2}) and a shard manifest (\code{appsec-\allowbreak review/\allowbreak retrieval-\allowbreak manifest/2}). \code{RetrievalCore} (\code{src/\allowbreak appsec\_review/\allowbreak retrieval/\allowbreak core.py}) opens every shard strictly read-only (\code{?mode=ro\&immutable=1}) and enforces byte and row caps so every retrieved item retains source path, line bounds, and resolving artifact hashes.
+
+All \textbf{31 read-only tools} are declared in \code{src/appsec\_review/mcp/schema.py} and exposed identically in-process through \code{CellCapability} and over MCP stdio via \code{appsec-review-mcp} (\code{RetrievalMcpAdapter}):
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.0}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{33mm}L{10mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Tool Group} & \textbf{\color{brand}Count} & \textbf{\color{brand}Tool Names (\code{src/appsec\_review/mcp/schema.py})} \\
+    \midrule
+    Core Evidence \& Identity & 7 & \code{search}, \code{find}, \code{read\_excerpt}, \code{trace}, \code{resolve\_evidence}, \code{coverage}, \code{query\_dataset\_inventory} \\
+    Syntax, Graph, CFG/CPG \& CodeQL & 10 & \code{query\_syntax}, \code{query\_code\_graph}, \code{query\_codeql}, \code{list\_codeql\_databases}, \code{query\_codeql\_neighborhood}, \code{query\_cfg\_function}, \code{query\_guard\_dominators}, \code{query\_cpg\_slice}, \code{query\_call\_paths}, \code{query\_precomputed} \\
+    Observations, Binaries, Build \& SCA & 7 & \code{query\_observations}, \code{query\_artifacts}, \code{query\_build\_security}, \code{query\_debug\_symbols}, \code{query\_sca\_reachability}, \code{query\_sanitizer\_readiness}, \code{query\_ci\_configuration} \\
+    Threat, OWASP, Context \& Hotspots & 7 & \code{query\_threat\_boundaries}, \code{query\_owasp\_workbench}, \code{query\_owasp\_gaps}, \code{query\_change\_context}, \code{query\_hotspots}, \code{query\_doc\_drift}, \code{query\_engineering\_signals} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Summary of the 31 read-only retrieval tools exposed to review workers.}
+  \label{tab:mcp-tools}
+\end{table}
+
+Alongside the tool catalog, each review cell receives a deterministic \textbf{Capability \& Artifact Card} (canonical JSON, hard-capped at \textbf{32 KiB}) summarizing available shards, enabled tools, and upstream coverage gaps for that cell.
+
+\subsection{Guidance Registry, Governing Rules, and Hash-Pinned Bundles}
+
+Runtime worker prompts are composed deterministically from versioned files under \code{pipeline/}:
+\begin{itemize}
+  \item \textbf{Single authority file:} \code{pipeline/prompt-fragments/governing-rules.md} defines shared worker rules once. Personas describe viewpoint, roles describe responsibility, and task prompts frame the bounded question; none may repeat or widen global authority.
+  \item \textbf{Guidance registry:} \code{pipeline/\allowbreak guidance/\allowbreak registry.json} (\code{appsec-review/guidance-registry/1}, v1.7.0) registers \textbf{40 roles} and \textbf{15 runtime skills}, declaring explicit \code{allowed\_jobs}, persona/task pairings, and closed output JSON schemas.
+  \item \textbf{Hash-pinned composition:} \code{src/appsec\_review/guidance/compose.py} (\code{compose\_bundle}, \code{verify\_bundle}, \code{render\_prompt}, \code{pin\_bundle}) assembles a canonical \code{appsec-review/guidance-bundle/4} (hard-capped at \textbf{48 KiB}), hashes its exact bytes, and writes the bundle to \code{runs/<run-id>/data/guidance/<bundle-sha256>/}. Conflicting rules fail assembly immediately; prompt ordering never resolves authority.
+\end{itemize}
+
+\begin{notebox}[response-accent]{Adding a Runtime Skill or Role Task Without Widening Authority}
+\begin{enumerate}
+  \item Add the skill file under \code{pipeline/skills/<name>/SKILL.md} with YAML frontmatter \code{metadata.audience: runtime-worker}. Never reference \code{.claude/skills/}, \code{AGENTS.md}, or host tooling.
+  \item Register the skill or role in \code{pipeline/\allowbreak guidance/\allowbreak registry.json} with exact \code{allowed\_jobs}, deterministic selection keys, and a closed output schema under \code{docs/schemas/}.
+  \item Load runtime skills strictly via \code{appsec\_review.guidance.skills.load\_runtime\_skill}; verify the worker cell retains read-only retrieval tools only (no shell, filesystem write, or network tools).
+  \item Check bundle size (\code{<=48 KiB}), skill separation (\code{tests/test\_skill\_separation.py}), and offline evaluation (\code{python -m appsec\_review.review.evaluation --responses <fixture.json>}).
+\end{enumerate}
+\end{notebox}
+
+% ============================================================================
+% SECTION 7: CONTAINER TOOLING, EXE-VIEWER, CODEQL, AND SIGNING
+% ============================================================================
+\section{Container Tooling, \code{exe-viewer}, CodeQL, and Signing}
+\label{sec:containers-signing}
+
+\subsection{Container Catalog, Lockfile, and Runtime Policy}
+
+Tooling images are declared in \code{containers/catalog.toml} (\textbf{67 total entries, 50 enabled}: 4 base images, 11 build environments including manual Windows MSVC, and 35 analyzer/report tools). Every downloaded tarball, wheel, binary, or git snapshot is pinned by exact byte length and SHA-256 digest in \code{containers/assets.lock.json}. Builds execute via \code{containers/build-all.sh} with \code{--provenance=false --sbom=false} so image IDs stay reproducible across BuildKit versions.
+
+\begin{codepanel}
+\begin{lstlisting}
+containers/build-all.sh --list                     # List catalog entries and enabled state
+containers/build-all.sh --validate-only            # Validate catalog.toml + assets.lock.json
+containers/build-all.sh build <image-id>           # Build one image cleanly
+containers/build-all.sh smoke <image-id>           # Run bounded image smoke check
+containers/build-all.sh security <image-id>        # Verify non-root user & policy compliance
+containers/build-all.sh query-packs                # Validate custom rule/query pack assets
+\end{lstlisting}
+\end{codepanel}
+
+Every container execution enforces \code{containers/runtime-policy.toml}:
+\begin{itemize}
+  \item \textbf{Network \& privilege isolation:} \code{--network none}, non-root UID/GID \code{10001:10001}, \code{--read-only} root filesystem, \code{--cap-drop ALL}, \code{--security-opt no-new-privileges}.
+  \item \textbf{Filesystem mounts:} Target repository mounted read-only at \code{/target}; one job-owned writable scratch directory at \code{/scratch} (plus bounded \code{--tmpfs /tmp}).
+  \item \textbf{Resource ceilings:} Bounded CPU, memory, PID limit, wall-clock timeout, and captured output bytes per tool profile.
+\end{itemize}
+
+Host-local built image digests are recorded in \code{deploy/dagster/host-pins.toml} via \code{appsec-review update-image-pins --write} and checked at run start by \code{job\_image\_pin\_verification}.
+
+\subsection{\code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0)}
+
+\code{containers/tools/exe-viewer/} packages \code{peelf\_viewer} v1.1.0 from \code{https://\allowbreak github.com/\allowbreak wsollers/\allowbreak exe\_viewer} into \code{appsec-\allowbreak review/\allowbreak tool-\allowbreak exe-\allowbreak viewer:1.1.0} (\code{static\_adapter = false}, \code{output\_bytes = 16777216}). Build and smoke-check it directly through the catalog:
+
+\begin{codepanel}
+\begin{lstlisting}
+containers/build-all.sh build tool-exe-viewer
+containers/build-all.sh smoke tool-exe-viewer
+\end{lstlisting}
+\end{codepanel}
+
+Two jobs consume \code{tool-exe-viewer} under \code{--network none}:
+\begin{itemize}
+  \item \code{job\_post\_build\_security\_assessment}: Invokes \code{peelf\_viewer} with \code{--clr}, \code{--rtti}, \code{--trace-to}, and \code{--dissect} on built PE/ELF/Mach-O binaries, emitting structured \code{peelf\_dissection/1} artifacts.
+  \item \code{job\_detailed\_finding\_report}: Uses batched \code{--graph fanout,cfg} calls as fallback binary and control-flow visualization for sections \code{3b}/\code{3c} when source-level call or CFG graphs are unavailable.
+\end{itemize}
+
+\subsection{CodeQL Source Image and Query Recompilation}
+
+CodeQL is maintained outside \code{containers/catalog.toml} under \code{containers/tools/codeql/} because the CodeQL bundle and derived language build environments carry separate licensing and compilation lifecycles:
+\begin{itemize}
+  \item \textbf{Base source image:} On Linux/WSL, run \code{containers/\allowbreak tools/\allowbreak codeql/\allowbreak build-source-image.sh} to assemble \code{audit-\allowbreak codeql:local} and \code{audit-\allowbreak codeql:\allowbreak custom-2.27.0} from \code{codeql-bundle-v2.27.0} and \code{codeql-coding-standards@v2.62.0} (CERT C++).
+  \item \textbf{Query recompilation:} After any CodeQL image or release update, or any edit to custom/graph-export QL packs, run \code{scripts/compile-codeql-queries.sh} (on Windows, \code{scripts/compile-codeql-queries.ps1} delegates to WSL). This script warms \emph{only} custom packs flagged \code{warm = true} (graph-export packs); never precompile standard or CERT query suites that already ship precompiled in the bundle.
+\end{itemize}
+
+\subsection{Ed25519 Image and Python-Module Signing}
+
+Signing and launch verification live under \code{src/appsec\_review/signing/} (\code{docs/operations/signing.md}) and rely strictly on the Python standard library plus the OS OpenSSL 3 binary (\code{/usr/bin/openssl}) invoked with a sanitized environment and an RFC 8032 Ed25519 self-test:
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{36mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Signing Component} & \textbf{\color{brand}Location, Format, and Policy} \\
+    \midrule
+    Envelope format & \code{appsec-review.signed-statement/v1} for three statement types: \code{container-image}, \code{python-modules}, and \code{python-release-lib}. \\
+    Operator private key & \code{\textasciitilde/.config/appsec-review/signing/private/operator.pem} (parent dir \code{0700}, key \code{0600}). \\
+    Trust anchors \& envelopes & Root-owned \code{/etc/appsec-review/signing/trusted-keys/<keyid>.pem}; signed image envelopes under \code{/var/lib/appsec-review/signing/images/<imageid>.json}. \\
+    CLI commands & \code{appsec-review signing keygen}, \code{appsec-review signing install-trust-anchors}, and \code{appsec-review signing sign-image <image-ref>}. \\
+    Launch enforcement & \code{[signing] image\_enforcement} defaults to \code{"disabled"} and enforces fail-closed checks when set to \code{"required"} (explicit verification commands always check signatures). In Dagster, \code{APPSEC\_REVIEW\_REQUIRE\_SIGNED\_MODULES=1} activates \code{sitecustomize} verification of \code{deploy/dagster/signing/python-modules.json} and installs a verified-byte import hook. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Ed25519 signing custody and launch-enforcement boundaries.}
+  \label{tab:signing}
+\end{table}
+
+% ============================================================================
+% SECTION 8: OFFLINE QUALITY GATES, TESTING TIERS, AND RECOVERY
+% ============================================================================
+\section{Offline Quality Gates, Testing Tiers, and Recovery}
+\label{sec:quality-testing}
+
+\subsection{Offline Quality Gates (\code{tools.quality})}
+
+The offline quality-gate runner (\code{tools/quality/}, documented in \code{docs/development/quality-gates.md} and run in CI by \code{.github/workflows/quality.yml}) enforces five checks in one deterministic pass:
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{34mm}L{26mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Gate} & \textbf{\color{brand}Tool / Version} & \textbf{\color{brand}Enforcement Policy} \\
+    \midrule
+    Lint \& format & Ruff 0.14.2 & Runs with \code{--ignore-noqa} so inline suppressions cannot hide new lint violations. \\
+    Static typing & mypy 1.18.2 & Strict type-checking over the explicit contract module scope plus \code{tools/quality/}. \\
+    Architecture boundaries & AST checker (\code{tools/quality}) & Enforces package import boundaries and stdlib-only isolation for \code{src/appsec\_review/signing/} bootstrap modules. Violations \textbf{cannot} be baselined. \\
+    Security lint & Bandit 1.8.6 & Runs with \code{--ignore-nosec} across Python sources. \\
+    Contract sentinels & Focused pytest files & Fast contract and import-invariant sentinel checks included in the quality gate. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Five offline gates enforced by \code{python -m tools.quality check}.}
+  \label{tab:quality-gates}
+\end{table}
+
+Existing debt is tracked as a monotonic multiset in \code{quality/baseline.json}: new findings fail the gate, while resolved findings are pruned explicitly:
+
+\begin{codepanel}
+\begin{lstlisting}
+python -m tools.quality check --base main
+python -m tools.quality baseline --prune --reason "Resolve Ruff warnings in job_xyz"
+\end{lstlisting}
+\end{codepanel}
+
+\subsection[Testing Tiers and \code{scripts/run-tests.sh}]{Testing Tiers, Isolation Rules, and \code{scripts/run-tests.sh}}
+
+Regression suites never run automatically as implementation, commit, or merge gates; execute them only on explicit owner request, using the smallest selector covering the change (\code{docs/\allowbreak architecture/\allowbreak testing.md}).
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{26mm}L{34mm}L{22mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Tier} & \textbf{\color{brand}Path} & \textbf{\color{brand}Budget} & \textbf{\color{brand}Execution Policy} \\
+    \midrule
+    Unit & \code{tests/unit/<job\_id>/} & \code{<10s} / test & Independent, parallel (\code{-n 8}), shuffled (\code{--shuffle-seed}), sorted parametrization, \code{tests/unit/conftest.py} guards. \\
+    Legacy unit & \code{tests/test\_*.py} & \code{<10s} / test & Migrating into \code{tests/unit/} under \code{T-113}; includes \code{test\_000\_unit\_environment\_guard.py} and \code{test\_skill\_separation.py}. \\
+    Integration & \code{tests/integration/} & 300s default & Manual only; excluded from bare \code{pytest} via \code{pytest\_ignore\_collect}. \\
+    Acceptance & \code{tests/acceptance/} & Explicit budget & Manual only; exercises bounded fixture repositories and contracts. \\
+    Live & \code{tests/live/} & 1800s default & Manual only; runs real providers/Dagster. Longer cases declare \code{@pytest.mark.time\_budget(seconds, reason=...)}. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Pytest tier boundaries and declared time budgets.}
+  \label{tab:test-tiers}
+\end{table}
+
+Mandatory unit-test invariants:
+\begin{itemize}
+  \item \textbf{Environment guard:} \code{tests/test\_000\_unit\_environment\_guard.py} runs first in every session and fails immediately if production profiles, overlays, native bindings, Dagster home, or acceptance env vars leak into unit execution. Fix the environment, never the guard.
+  \item \textbf{Disposable temp hygiene:} Keep all test scratch state under \code{test/tmp/} (for example \code{--basetemp=\allowbreak test/tmp/<session>}); never override pytest cache/temp outside \code{test/tmp/} and never leave scratch directories at the repository root.
+  \item \textbf{Timing ledger:} \code{tests/conftest.py} records every test duration in SQLite (\code{test\_timings}) and lists tests exceeding 10s at run end. Fix slow unit tests by narrowing setup---never by weakening assertions, enlarging timeouts, or hiding failures with \code{xfail}.
+  \item \textbf{Multi-file and differential sweeps:} Run multi-file or full-suite sweeps via \code{scripts/run-tests.sh} (\code{.ps1} on Windows), which owns \code{basetemp}, bounded worker count (never \code{-n auto}), JUnit XML, and optional \code{--baseline FILE} new/fixed/unchanged differential reporting.
+\end{itemize}
+
+\subsection{Atomic Job-Level Recovery}
+
+The \textbf{job} is the atomic recovery boundary (\code{docs/operations/recovery-repair.md}). Successful upstream jobs retain their sealed \code{current} attempts; a failed job reruns as a whole and invalidates its transitive downstream dependents. Never salvage individual cells or apply heuristic partial recovery---if a job is too coarse, split it into explicit jobs with defined boundaries.
+
+Before restarting a failed run, inspect the exact per-job reuse plan and execute a targeted topological restart rather than scheduling a blind full graph:
+
+\begin{codepanel}
+\begin{lstlisting}
+# 1. Inspect exact per-job reuse vs rerun decisions offline
+appsec-review plan-repair --run-id <RUN_ID> --target <TARGET_PATH>
+appsec-review plan-resume --run-id <RUN_ID> --target <TARGET_PATH>
+
+# 2. CLI topological restart from one failed job (unlinks current for job + descendants)
+appsec-review resume --run-id <RUN_ID> --target <TARGET_PATH> --restart-from-job <JOB_ID>
+
+# 3. Dagster targeted parent re-execution (preserves valid parent outputs)
+scripts/review-start.sh --run-id <RUN_ID> --parent-run-id <DAGSTER_UUID> \
+  --restart-from-job <JOB_ID> --dry-run
+\end{lstlisting}
+\end{codepanel}
+
+\code{prepare\_topological\_restart} unlinks only the \code{current} symlinks for \code{<JOB\_ID>} and its transitive downstream dependents while retaining historical \code{attempt\_*} directories on disk for auditability. Plain \code{scripts/review-start.sh --run-id <RUN\_ID>} without \code{--parent-run-id} schedules the whole graph and must not be used as a fallback for a targeted restart.
+
+% ============================================================================
+% SECTION 9: DOCUMENTATION, BACKLOG, AND PROSE RULES
+% ============================================================================
+\section{Documentation, Backlog, and Prose Rules}
+\label{sec:docs-prose}
+
+\subsection{Document Frontmatter and Generated Projections}
+
+Active repository documentation under \code{docs/} carries a six-field YAML frontmatter header: \code{title}, \code{kind}, \code{subsystem}, \code{status}, \code{jobs}, and \code{last reconciled} (pinned commit SHA). Cumulative documentation reconciliation state is tracked in \code{docs/docs-sync.json} (\code{appsec-review/docs-sync/1}).
+
+Contract-derived documentation is projected directly from live Python registries and must never be hand-edited:
+
+\begin{codepanel}
+\begin{lstlisting}
+scripts/generate-docs.sh          # Invokes scripts/generate-docs.py -> docs/generated/*
+\end{lstlisting}
+\end{codepanel}
+
+\code{scripts/generate-docs.py} writes \code{docs/generated/inventory.json}, \code{docs/generated/guidance.md}, artifact producer/consumer matrices, and job index tables from \code{runtime/registry.py}, \code{jobs/artifacts.py}, and \code{pipeline/\allowbreak guidance/\allowbreak registry.json}. For DFD and STRIDE diagrams, generate layout geometry with \code{appsec\_review.\allowbreak threat\_model.\allowbreak layout.\allowbreak layout\_dfd} or \code{render\_svg\_views} (and \code{scripts/render-control-crosswalk.py} for the control crosswalk) rather than hand-positioning SVG coordinates.
+
+\subsection{Single Backlog (\code{docs/TODO.md})}
+
+\code{docs/TODO.md} is the sole backlog file in the repository. Never create additional \code{TODO*} files, per-directory backlogs, or inline "open items" sections in other documents; cross-reference an item ID instead.
+
+\begin{itemize}
+  \item \textbf{ID ranges:} Sequential IDs \code{T-001} upward for shared repository work and \code{T-5000} upward for review-host sessions. Never reuse or renumber IDs.
+  \item \textbf{Required fields (in exact order):} \code{\#\#\# T-NNN --- Imperative title} followed by \code{State}, \code{Area}, optional \code{Blocked by}/\code{Blocks} (only when non-empty), \code{Why}, \code{Scope}, \code{Done when}, and \code{Refs}, paired with a matching row in the top index table.
+  \item \textbf{Closure \& code comments:} Closing an item sets \code{State: done (<date>, <commit or task doc>)} without deleting the entry. Task docs under \code{docs/tasks/} name their \code{T-NNN} ID in paragraph one, and any \code{TODO} comment in source code must cite a \code{T-NNN} ID. \code{tests/test\_todo\_registry.py} validates uniqueness, field order, and index parity when requested.
+\end{itemize}
+
+\subsection{Technical Prose Standard}
+
+Repository documentation and engineering reports follow a strict direct-prose standard:
+\begin{itemize}
+  \item \textbf{Concrete and verifiable:} State exact file paths, schema identifiers, command flags, byte limits, and live counts verified against code. Never claim behavior that has not been verified against \code{src/}, \code{deploy/}, or \code{containers/}.
+  \item \textbf{Explicit boundaries and gaps:} Name unsupported platforms, disabled defaults, manual-only steps, and open coverage gaps plainly.
+  \item \textbf{Zero filler or promotional language:} Omit vague marketing adjectives, hype, and padding. Write short declarative sentences that an engineer can verify directly in the checkout.
+\end{itemize}
+
+\begin{notebox}[evidence-accent]{Rebuilding This Developer Guide}
+Regenerate \code{docs/developer-guide.pdf} deterministically after editing \code{docs/developer-guide.tex}:\\
+\code{scripts/build-developer-guide.sh}\\
+The script mounts \code{docs/developer-guide.tex} and \code{containers/report/latex/template/appsec-palette.tex} read-only into \code{appsec-review/tool-report-latex:1.0.0} with \code{--network none --read-only --cap-drop ALL --security-opt no-new-privileges} and \code{xelatex -no-shell-escape}, runs up to three passes until cross-references settle, and prints \code{pdfinfo} metadata plus the \code{Overfull} box count.
+\end{notebox}
+
+\end{document}
