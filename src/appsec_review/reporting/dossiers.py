@@ -138,6 +138,7 @@ def _build_classification_badge(
     ship_block: Mapping[str, str],
     sources: Sequence[Mapping[str, Any]],
     claim: Mapping[str, Any],
+    evidence: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     pseudo_pkg = {"title": title}
     pseudo_dossier = {"weakness_cwe": weakness_cwe, "security_predicate": security_predicate}
@@ -148,8 +149,25 @@ def _build_classification_badge(
     owasp = owasp_of_cwe_or_domain(weakness_cwe or None, domain_id if dim else None) or "unmapped"
     tier = _safe_str(claim.get("resolution_tier"), 120, identity=True)
     if not tier:
-        methods = [row["mapping_method"] for row in sources if row.get("mapping_method") and row["mapping_method"] != "not recorded"]
-        tier = methods[0] if methods else ("source_excerpt_bound" if sources else "evidence_citation_only")
+        cited_entities = {row["entity_id"] for row in evidence if row.get("entity_id")}
+        cited_sources = (
+            [row for row in sources if row.get("entity_id") in cited_entities]
+            if cited_entities
+            else []
+        )
+        methods = [
+            row["mapping_method"]
+            for row in cited_sources
+            if row.get("mapping_method") and row["mapping_method"] != "not recorded"
+        ]
+        if methods:
+            tier = methods[0]
+        elif cited_sources:
+            tier = "source_excerpt_bound"
+        elif evidence:
+            tier = "evidence_citation_only"
+        else:
+            tier = "not_recorded"
     reachability = _safe_str(claim.get("reachability"), 120, identity=True) or "unknown"
     return {
         "severity": (ship_block.get("technical_severity") or "unassessed").lower(),
@@ -176,10 +194,15 @@ def _build_adjudication_summary(
 ) -> dict[str, Any]:
     counted = [ev["relation_id"] for ev in evidence if ev["strength"] == "counted_direct"]
     analyst = [ev["relation_id"] for ev in evidence if ev["strength"] != "counted_direct"]
-    basis_text = statement or "Accepted finding statement not recorded."
+    basis_text = statement or "Accepted finding statement not supplied in projection."
     if preconditions:
         basis_text = _safe_str(
             f"{basis_text} Preconditions: {'; '.join(preconditions[:4])}.", 900,
+            secret_context=secret_context,
+        )
+    else:
+        basis_text = _safe_str(
+            f"{basis_text} Preconditions: not supplied in projection.", 900,
             secret_context=secret_context,
         )
     guard_note = "Guard analysis is not recorded in the accepted projection; citations are not a guard narrative."
@@ -775,6 +798,7 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
         ship_block=ship_proj,
         sources=sources,
         claim=claim,
+        evidence=evidence,
     )
     path_rows = []
     for path in finding_paths:
@@ -885,34 +909,49 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
 
     blocks.extend([
         _next_sec("Classification and Scope", "classification"),
-        Box(BoxKind.CLAIM, dossier["title"], badges=(dossier["state"], reachability),
+        Box(BoxKind.CLAIM, dossier["title"] or "Title not supplied", badges=(dossier["state"], reachability),
             items=(
-                Para(dossier["statement"]),
+                Para(dossier["statement"] or "Claim statement not supplied in accepted projection."),
                 Fields((
                     field("Claim", dossier["finding"]["claim_id"], limits, mono=True),
                     field("Finding package", dossier["finding"]["finding_package_id"], limits, mono=True),
-                    field("Weakness / consequence", dossier["weakness_cwe"] + " / " + dossier["security_predicate"], limits),
+                    field(
+                        "Weakness / consequence",
+                        (dossier["weakness_cwe"] or "not supplied")
+                        + " / "
+                        + (dossier["security_predicate"] or "not supplied"),
+                        limits,
+                    ),
                     field("OWASP Top 10 (2025)", owasp, limits, mono=True),
                     field("Security domain", f"{radar_label} ({radar_id})", limits),
                     field("Reachability", reachability, limits, mono=True),
                     field("Resolution tier", res_tier, limits, mono=True),
                     field("Corroborating scanners", scanners, limits, mono=True),
-                    field("Shipment policy", dossier["ship_block"]["policy"], limits),
-                    field("Shipment decision", dossier["ship_block"]["status"], limits),
+                    field("Shipment policy", dossier["ship_block"]["policy"] or "not supplied", limits),
+                    field("Shipment decision", dossier["ship_block"]["status"] or "not supplied", limits),
                 )),
                 Para("Preconditions", muted=True),
                 bullets(dossier["preconditions"] or ["None recorded."], limits, chars=limits.text_chars),
             )),
         _next_sec("Source-to-Sink Flow and Reachability", "taint-timeline"),
     ])
-    if (flow_diagram := build_dossier_flow_diagram(dossier)) is not None:
+    has_structured_path = bool(dossier.get("finding_path_rows") or dossier.get("taint_path_timeline"))
+    if has_structured_path and (flow_diagram := build_dossier_flow_diagram(dossier)) is not None:
         blocks.append(flow_diagram)
     path_rows = attack_path(dossier, citations(dossier))
+    path_intro = (
+        "Static evidence only; source excerpts and unordered citations do not establish a runtime path."
+        if dossier.get("finding_path_rows")
+        else (
+            "Ordered taint/dataflow path not supplied in accepted projection; "
+            "cited locations are unordered predicate evidence and source excerpts are not joined into a path."
+        )
+    )
     blocks.append(Box(
         BoxKind.EVIDENCE if dossier.get("finding_path_rows") else BoxKind.GAP,
         "Cited static path" if dossier.get("finding_path_rows") else "Static path status (unverified link)",
         items=(
-            Para("Static evidence only; source excerpts and unordered citations do not establish a runtime path.", muted=True),
+            Para(path_intro, muted=True),
             table(
                 ("Stage", "Accepted Path Evidence / Limits", "Citations"),
                 [(row.stage, row.assessment, row.references) for row in path_rows],
@@ -925,15 +964,22 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
 
     blocks.append(_next_sec("Adjudication and Risk Assessment", "adjudication"))
     if adj:
+        posture_val = adj.get("verifier_posture") or "not_recorded"
         adj_items: list[Any] = [
             Fields((
-                field("Verifier posture", adj.get("verifier_posture") or "not_recorded", limits, mono=True),
+                field("Verifier posture", posture_val, limits, mono=True),
                 field("Counted direct citations", str(len(adj.get("counted_direct_citations") or ())), limits, mono=True),
                 field("Analyst-assessed citations", str(len(adj.get("analyst_assessed_citations") or ())), limits, mono=True),
             )),
             Para("Accepted claim basis: " + (adj.get("exploitability_basis") or "Not recorded.")),
             Para("Guard evaluation: " + (adj.get("guard_bypass_summary") or "Not recorded."), muted=True),
         ]
+        if posture_val == "not_recorded":
+            adj_items.append(Para(
+                "Independent verification: not supplied on the accepted finding projection; "
+                "confirmation state alone does not establish independent verification.",
+                muted=True,
+            ))
         if adj.get("resolving_citations") and not dossier.get("evidence"):
             adj_items.append(table(
                 ("Relation", "Locator", "Line Span", "Content SHA-256"),
@@ -990,6 +1036,8 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
             widths=(0.06, 0.17, 0.12, 0.14, 0.18, 0.21, 0.12),
             mono=(True, False, False, True, True, True, True),
         ))
+    else:
+        ev_items.append(Para("Supporting evidence citations: none supplied in the accepted finding projection.", muted=True))
     if dossier["missing_predicates"]:
         ev_items.extend([
             Para("Missing proof predicates", muted=True),
@@ -1004,6 +1052,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
     ))
 
     # Deduplicate identical (path, start_line, end_line, excerpt) blocks while retaining every resolving entity.
+    cited_entities = {row["entity_id"] for row in dossier["evidence"] if row.get("entity_id")}
     grouped_sources: list[dict[str, Any]] = []
     seen_excerpts: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in dossier["sources"]:
@@ -1031,9 +1080,16 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
             else "unmapped"
         )
         title_loc = f"{row['path']}:{line_label}" if row.get("path") else "Source mapping"
-        blocks.append(Box(BoxKind.EVIDENCE, title_loc, items=(
+        is_cited_support = bool(cited_entities and any(ent in cited_entities for ent in entry["entities"]))
+        attribution_note = (
+            "Cited finding evidence"
+            if is_cited_support
+            else "Audited decision-basis context (not cited as supporting finding evidence)"
+        )
+        blocks.append(Box(BoxKind.EVIDENCE if is_cited_support else BoxKind.PROVENANCE, title_loc, items=(
             Fields((
                 field("Resolving entities", ", ".join(entry["entities"]) or "not recorded", limits, mono=True),
+                field("Attribution", attribution_note, limits),
                 field("File SHA-256", row["file_sha256"], limits, mono=True),
                 field("Mapping", f"{', '.join(entry['methods'])} (confidence={row['mapping_confidence']}, ambiguous={row['mapping_ambiguous']})", limits),
             )),
