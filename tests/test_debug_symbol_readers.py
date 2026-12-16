@@ -274,6 +274,20 @@ def test_pdb_yaml_alias_refused(tmp_path):
     assert not result.records and "pdb_yaml_alias_refused" in result.gaps
 
 
+@pytest.mark.parametrize(("target_key", "replacement", "expected_gap"), [
+    ("StringTable:", "StringTable:\n  - !!python/name:os.system ''", "malformed_tool_output"),
+    ("PdbStream:", "PdbStream: !EvilSubsection", "unsupported_pdb_yaml_tag"),
+    ("StringTable:", "StringTable:\n  - 'a'\nStringTable:", "malformed_tool_output"),
+])
+def test_pdb_yaml_rejects_unsafe_unknown_tags_and_duplicate_keys(tmp_path, target_key, replacement, expected_gap):
+    output = (FIXTURES / "tiny.pdb.yaml").read_text().replace(target_key, replacement, 1)
+    result = extract_symbols(
+        FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
+        settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output,
+    )
+    assert not result.records and expected_gap in result.gaps
+
+
 @pytest.mark.parametrize("target,output", [
     (CompilerTarget.CLANG, "tiny.dwarf.txt"),
     (CompilerTarget.MSVC, "tiny.pdb.yaml"),

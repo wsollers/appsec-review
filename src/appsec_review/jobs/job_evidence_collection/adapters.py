@@ -1933,7 +1933,7 @@ def _registry() -> dict[str, ToolAdapter]:
                     _checkov_args, _checkov_parser),
         ToolAdapter("tool-trivy", "configuration", frozenset({0}), "/scratch/output.json",
                     lambda catalog: Applicability(
-                        bool((files := tuple(sorted(set(dockerfiles(catalog).files + iac(catalog).files))))),
+                        bool(files := tuple(sorted(set(dockerfiles(catalog).files + iac(catalog).files)))),
                         f"catalog contains {len(files)} configuration input(s)" if files else "target catalog contains no Dockerfile or IaC inputs",
                         files, "configuration_files"),
                     lambda exe, sel: (exe, "config", "--skip-version-check", "--skip-check-update",

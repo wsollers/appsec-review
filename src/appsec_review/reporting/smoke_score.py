@@ -3419,7 +3419,7 @@ def validate_document(document: Mapping[str, Any]) -> None:
 def render_summary(document: Mapping[str, Any], *, independent_club: Mapping[str, Any] | None = None) -> str:
     """One screen of text: checks, jobs, model calls and, with a key, the per-item table and metrics."""
     lines = [f"Smoke score ({document['schema']}) run {document['run_id']}",
-             f"checks: " + ", ".join(f"{key}={value}" for key, value in sorted(document["check_counts"].items()))]
+             "checks: " + ", ".join(f"{key}={value}" for key, value in sorted(document["check_counts"].items()))]
     for check in document["structural_checks"]:
         lines.append(f"  [{check['status']:>14}] {check['check_id']}: {check['summary']}")
         for offender in check["offenders"][:3]:

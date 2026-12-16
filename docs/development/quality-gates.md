@@ -42,10 +42,10 @@ does. A nonexistent base fails; it does not silently fall back to an empty chang
 
 ## Enforced scope
 
-| Gate | Initial coverage | Deliberate limitation |
+| Gate | Enforced coverage | Deliberate limitation |
 | --- | --- | --- |
-| Ruff | Every tracked or untracked Python source under `src/appsec_review` and `tools/quality`; E9 syntax, F811 redefinition, F821/F822/F823 undefined names/exports/locals, with `--ignore-noqa` | No formatting/import-sort campaign; other rules are not yet enabled. Tests and external scripts are outside this corpus. |
-| mypy | Strict checking of `runtime/job.py`, `runtime/plan.py`, `storage/atomic.py`, `storage/validation.py`, `inference/request.py`, and all `tools/quality` | Imported definitions are followed with `follow_imports=silent`, not replaced wholesale by `Any`; diagnostics in other legacy modules are not enforced. No `ignore_missing_imports`, blanket ignores, or weakened application annotations. |
+| Ruff | Every tracked or untracked Python source under `src/appsec_review` and `tools/quality`; E9 syntax, Pyflakes correctness (`F403`–`F407`, `F5`, `F6`, `F7`, `F811`–`F823`, `F901`), Bandit/security (`S104`, `S113`, `S301`, `S307`, `S506`, `S602`, `S605`), Bugbear (`B002`–`B006`, `B011`–`B017`, `B019`–`B022`, `B024`–`B026`, `B029`–`B034`, `B039`), Pyupgrade (`UP004`, `UP008`, `UP011`, `UP018`, `UP024`, `UP028`, `UP034`, `UP041`), and `PIE790`/`PIE804`/`PIE808`, with `--ignore-noqa` | No formatting/import-sort campaign; rules outside the selected list are not yet enabled. Tests and external scripts are outside this corpus. |
+| mypy | Strict checking of `runtime/job.py`, `runtime/plan.py`, `runtime/graph.py`, `storage/atomic.py`, `storage/validation.py`, `inference/request.py`, `inference/untrusted_boundary.py`, `binary_decompilation/prestage.py`, `jobs/job_binary_evidence_indexing/cfg.py`, `jobs/job_poc_generation/sandbox.py`, `observability/funnel.py`, `reporting/github_export.py`, `review/independence.py`, and all `tools/quality`, reinforced by `[[tool.mypy.overrides]]` | Imported definitions are followed with `follow_imports=silent`, not replaced wholesale by `Any`; diagnostics in other legacy modules are not enforced. No `ignore_missing_imports`, blanket ignores, or weakened application annotations. |
 | Architecture | AST imports, relative imports, imported aliases' private attributes, and literal dynamic imports throughout the same source corpus | Not a general dynamic Python call graph; reflection, reassignment, plugin resolution and arbitrary runtime imports outside the bootstrap trust set are not proven safe. |
 | Bandit | Entire source corpus, B102/B301/B307/B506/B602, all severities, with `--ignore-nosec` | Deterministic suspicious-construct detection, not taint analysis, exploit verification, secrets scanning or a live appsec-review run. |
 | Units | The exact file lists in `[tool.appsec-quality]` | Contract sentinels, not every affected job's unit coverage. |
@@ -101,9 +101,6 @@ The reviewed initial source is `528b3fa681d9e33113932c9fc4abf9ddbc53b6e5`. Its d
 | Diagnostics | Disposition |
 | --- | --- |
 | Existing cross-owner private dependencies | Named legacy debt, retained individually instead of refactoring unrelated jobs. Public producer/consumer imports are not exempted because they are allowed by design. |
-| Ruff F811 in `jobs/job_target_analysis_plan/job.py` | Existing duplicate `replace` import; narrow cleanup is deferred to that module's owner. |
-| Ruff Python-3.11 syntax diagnostic in `reporting/html.py` | Existing 3.12-only f-string syntax despite the advertised 3.11 minimum. CI executes on 3.12; [T-160](../TODO.md) tracks this compatibility gap, not a claim of 3.11 conformance. |
-| Bandit B506 in `debug_symbols/_reader_pdb.py` and `rulepacks/sei_cert/pack.py` | Reviewed custom `yaml.SafeLoader` subclasses with bounded/strict constructors; Bandit does not infer these subclasses. Bind their containing functions rather than ignoring all YAML loads. |
 | Bandit B102 in `signing/bootstrap.py`, `signing/import_hook.py`, `signing/sitecustomize_shim.py` | Deliberate execution of explicitly loaded verifier/verified module bytes. Retained exact enclosing-function baselines; not a global `exec` exemption or a new audit of the signing design. |
 
 Normal CI compares the proposed baseline to the Git base's baseline as a multiset. Entries can

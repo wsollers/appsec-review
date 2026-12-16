@@ -96,7 +96,7 @@ class GraphRunner:
         self.dependencies = {job.job_id: resolved_dependencies[job.job_id] for job in self.jobs}
         self.propagating = {job.job_id for job in self.jobs if job.propagate_handoff}
 
-    def _planner(self, run_root: Path, jobs: Sequence[Job], fingerprint: str, **kwargs: Any):
+    def _planner(self, run_root: Path, jobs: Sequence[Job], fingerprint: str, **kwargs: Any) -> ResumePlanner:
         return ResumePlanner(
             self.config,
             run_root,
