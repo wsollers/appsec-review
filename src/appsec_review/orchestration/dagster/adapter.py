@@ -45,6 +45,7 @@ from appsec_review.runtime.artifacts import (
     write_instance_status,
 )
 from appsec_review.runtime.launch import begin as launch_begin, configured_target, launch_inputs
+from appsec_review.runtime import oom_guard as oom_guard_mod
 from appsec_review.runtime.registry import JobRegistry, builtin_registry
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.storage import FileLock, RunStore, atomic_json
@@ -56,6 +57,20 @@ RunnerFactory = Callable[[AppConfig], JobRunner]
 
 def _trigger_for_run(tags: dict[str, str]) -> str:
     return "schedule" if "dagster/schedule_name" in tags else "manual"
+
+
+def _dagster_oom_guard_flags(context: Any) -> dict[str, bool]:
+    raw_env = os.environ.get(oom_guard_mod.OOM_GUARD_ENV, "").strip().lower()
+    if raw_env in {"1", "true", "yes", "on"}:
+        return {"oom_guard": True}
+    if raw_env in {"0", "false", "no", "off"}:
+        return {"oom_guard": False}
+    dagster_run = getattr(context, "dagster_run", None)
+    run_config = getattr(dagster_run, "run_config", None)
+    exec_cfg = run_config.get("execution") if isinstance(run_config, Mapping) else None
+    if isinstance(exec_cfg, Mapping) and "in_process" in exec_cfg:
+        return {"oom_guard": False, "_in_process_dagster": True}
+    return {"oom_guard": True}
 
 
 def _seal_failed_step_attempt(
@@ -286,11 +301,13 @@ _JOB_STEP_POOLS: Mapping[str, Mapping[str, str]] = {
     "job_threat_model_generation": {"publication": "lifecycle"},
     "job_threat_model_report": {"acceptance": "lifecycle"},
     "job_independent_review_club": {"club": "inference_teams", "publication": "lifecycle"},
+    "job_review_data_indexing": {"publish": "lifecycle"},
 }
 _JOB_DEFAULT_POOLS: Mapping[str, str] = {
     "job_inference_security_review": "application",
     "job_independent_review_club": "application",
     "job_code_graph_index": "index",
+    "job_review_data_indexing": "index",
     "job_remediation_planning": "application",
     "job_remediation_validation": "application",
     "job_dossier_publication": "application",
@@ -548,8 +565,10 @@ def _build_dagster_graph(
                 def execute(context, claim, **_dependencies):
                     run_cfg = configs.for_run(context.dagster_run)
                     dagster_run_id = getattr(context, "run_id", context.dagster_run.run_id)
+                    guard_flags = _dagster_oom_guard_flags(context)
                     correlated = {
                         **dict(claim),
+                        **guard_flags,
                         "orchestration": {
                             **dict(claim.get("orchestration", {})),
                             "run_id": dagster_run_id,
@@ -557,11 +576,53 @@ def _build_dagster_graph(
                         },
                     }
                     try:
-                        output = runner_factory(run_cfg).execute_or_reuse_unit(
-                            selected_job,
-                            correlated,
-                            selected_unit.unit_id,
-                        )
+                        runner = runner_factory(run_cfg)
+                        if isinstance(runner, JobRunner) or not correlated.get("oom_guard"):
+                            output = runner.execute_or_reuse_unit(
+                                selected_job,
+                                correlated,
+                                selected_unit.unit_id,
+                            )
+                        else:
+                            run_root = RunStore(run_cfg.runtime.runs_dir).resolve(str(correlated["run_id"]))
+                            attempt_root = (run_root / str(correlated["attempt_path"])).resolve()
+                            unit_root = unit_step_dir(attempt_root, selected_unit.unit_id)
+                            guarded = oom_guard_mod.execute_with_oom_guard(
+                                lambda: runner.execute_or_reuse_unit(
+                                    selected_job,
+                                    correlated,
+                                    selected_unit.unit_id,
+                                ),
+                                run_root=run_root,
+                                attempt_root=attempt_root,
+                                run_id=str(correlated["run_id"]),
+                                job_id=selected_job.job_id,
+                                attempt_id=str(correlated["attempt_id"]),
+                                unit_id=selected_unit.unit_id,
+                                trigger=str(correlated.get("trigger", "manual")),
+                                orchestrator="dagster",
+                                cleanup_dirs=(unit_root,),
+                                scratch_root=unit_root / ".oom_guard",
+                            )
+                            if not guarded.degraded:
+                                output = dict(guarded.value)
+                            else:
+                                assert guarded.first_fault is not None and guarded.second_fault is not None
+                                fallback_runner = JobRunner(run_cfg, oom_guard=False)
+                                fallback_ctx = fallback_runner._context(selected_job, correlated)
+                                gap_rec = oom_guard_mod.build_retry_fault_gap(
+                                    job_id=selected_job.job_id,
+                                    unit_id=selected_unit.unit_id,
+                                    first_fault=guarded.first_fault,
+                                    second_fault=guarded.second_fault,
+                                )
+                                output = fallback_runner._write_degraded_unit_receipt(
+                                    selected_job,
+                                    fallback_ctx,
+                                    selected_unit,
+                                    gap_record=gap_rec,
+                                    started_at=str(correlated.get("started_at") or datetime.now(timezone.utc).isoformat()),
+                                )
                     except BaseException as exc:
                         try:
                             _seal_failed_step_attempt(run_cfg, selected_job, correlated, exc)
@@ -602,15 +663,63 @@ def _build_dagster_graph(
             def finalize(context, claim, **_units):
                 run_cfg = configs.for_run(context.dagster_run)
                 dagster_run_id = getattr(context, "run_id", context.dagster_run.run_id)
+                guard_flags = _dagster_oom_guard_flags(context)
                 correlated = {
                     **dict(claim),
+                    **guard_flags,
                     "orchestration": {
                         **dict(claim.get("orchestration", {})),
                         "run_id": dagster_run_id,
                         "node": context.op.name,
                     },
                 }
-                outcome = runner_factory(run_cfg).finalize_attempt(selected, correlated)
+                try:
+                    runner = runner_factory(run_cfg)
+                    if isinstance(runner, JobRunner) or not correlated.get("oom_guard"):
+                        outcome = runner.finalize_attempt(selected, correlated)
+                    else:
+                        run_root = RunStore(run_cfg.runtime.runs_dir).resolve(str(correlated["run_id"]))
+                        attempt_root = (run_root / str(correlated["attempt_path"])).resolve()
+                        guarded = oom_guard_mod.execute_with_oom_guard(
+                            lambda: runner.finalize_attempt(selected, correlated),
+                            run_root=run_root,
+                            attempt_root=attempt_root,
+                            run_id=str(correlated["run_id"]),
+                            job_id=selected.job_id,
+                            attempt_id=str(correlated["attempt_id"]),
+                            unit_id="finalize",
+                            trigger=str(correlated.get("trigger", "manual")),
+                            orchestrator="dagster",
+                            cleanup_dirs=(attempt_root,),
+                        )
+                        if not guarded.degraded:
+                            outcome = dict(guarded.value)
+                        else:
+                            assert guarded.first_fault is not None and guarded.second_fault is not None
+                            fallback_runner = JobRunner(run_cfg, oom_guard=False)
+                            fallback_ctx = fallback_runner._context(selected, correlated)
+                            gap_rec = oom_guard_mod.build_retry_fault_gap(
+                                job_id=selected.job_id,
+                                unit_id="finalize",
+                                first_fault=guarded.first_fault,
+                                second_fault=guarded.second_fault,
+                            )
+                            outcome = fallback_runner._seal_degraded_attempt(
+                                selected,
+                                fallback_ctx,
+                                correlated,
+                                {"schema": selected.schema_identity},
+                                degraded_units=("finalize",),
+                                extra_gaps=(gap_rec,),
+                            )
+                except BaseException as exc:
+                    try:
+                        _seal_failed_step_attempt(run_cfg, selected, correlated, exc)
+                    except Exception as seal_exc:  # noqa: BLE001
+                        exc.add_note(
+                            f"failed-attempt sealing unavailable: {type(seal_exc).__name__}: {seal_exc}"
+                        )
+                    raise
                 attempt_id = str(outcome["status"]["attempt_id"])
                 job_status = str(outcome["status"]["status"])
                 context.instance.add_run_tags(
