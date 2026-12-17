@@ -22,6 +22,11 @@ import sqlite3
 from types import MappingProxyType
 from typing import Any
 
+from appsec_review.debug_symbols.filtering import (
+    is_stdlib_or_compiler_symbol,
+    is_system_or_builtin_path,
+    is_third_party_path,
+)
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.cataloging import manifest_ecosystem
 from appsec_review.jobs.component_ownership import resolve_ownership
@@ -109,6 +114,10 @@ DISSECTION_ENTITY_PREFIXES: tuple[str, ...] = (
     "asr:symbol:",
     "asr:binary_function:",
     "asr:artifact:",
+    "asr:build_artifact:",
+    "asr:executable:",
+    "asr:library:",
+    "asr:object_file:",
     "asr:compile_unit:",
     "asr:ir_entity:",
     "asr:build_action:",
@@ -387,7 +396,14 @@ MAX_AREA_SYMBOLS = 128
 MAX_AREA_NON_CALLABLE_SYMBOLS = 16
 MAX_AREA_GRAPH_DIRECT = 32
 MAX_AREA_GRAPH_GUARDS = 12
+MAX_AREA_DEBUG_SYMBOLS = 16
 MAX_AREA_CONSTRUCT_ENTITIES = 192
+_DEBUG_ARTIFACT_PREFIXES: tuple[str, ...] = (
+    "asr:build_artifact:",
+    "asr:executable:",
+    "asr:library:",
+    "asr:object_file:",
+)
 _MAX_STEMS_PER_SLICE = 4
 _MAX_SLICE_SOURCE_BYTES = 32_768
 
@@ -1761,6 +1777,13 @@ def _assemble_dissection_board_impl(
     area_callable_ast: dict[str, dict[str, list[tuple[int, str]]]] = defaultdict(lambda: defaultdict(list))
     area_seen_ast: dict[str, set[str]] = defaultdict(set)
     area_build_facts: dict[str, list[str]] = defaultdict(list)
+    area_debug_symbols: dict[str, list[str]] = defaultdict(list)
+    cids_by_source_eid: dict[str, list[str]] = defaultdict(list)
+    for _cid_k, _acc_v in sorted(areas.items()):
+        if _acc_v.ownership == FIRST_PARTY:
+            for _eid_v in _acc_v.entity_ids:
+                if _eid_v.startswith("asr:source_file:"):
+                    cids_by_source_eid[_eid_v].append(_cid_k)
 
     for shard in admitted_shards:
         name = str(shard.get("name") or "")
@@ -2004,6 +2027,108 @@ def _assemble_dissection_board_impl(
                         if len(area_build_facts[cid]) < 2 and bfid not in area_build_facts[cid]:
                             area_build_facts[cid].append(bfid)
 
+            elif name == "debug_symbols" and "debug_symbols" in shard_families:
+                dbg_rows = db.execute(
+                    "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
+                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                    "WHERE e.kind IN ('compile_unit', 'ir_entity', 'symbol') "
+                    "ORDER BY e.identity LIMIT 5000"
+                ).fetchall()
+                parsed_dbg: list[tuple[str, str, str, dict[str, Any], str | None, tuple[str, ...]]] = []
+                cu_cids: dict[tuple[str, str], set[str]] = defaultdict(set)
+
+                def _resolve_dbg_targets(
+                    comp_hint: Any,
+                    raw_path: Any,
+                    src_id: str | None,
+                ) -> tuple[str, ...]:
+                    if isinstance(raw_path, str) and raw_path.strip():
+                        if is_system_or_builtin_path(raw_path) or is_third_party_path(raw_path):
+                            return ()
+                        direct = _resolve_target_components(comp_hint, raw_path)
+                        if direct:
+                            return direct
+                        norm_dp = _normalize_rel_path(raw_path)
+                        if norm_dp and norm_dp.startswith("source/"):
+                            stripped = _resolve_target_components(comp_hint, norm_dp.removeprefix("source/"))
+                            if stripped:
+                                return stripped
+                        return ()
+                    if src_id and src_id in cids_by_source_eid:
+                        return tuple(c for c in cids_by_source_eid[src_id] if c in areas)
+                    if comp_hint is not None:
+                        return _resolve_target_components(comp_hint, None)
+                    return ()
+
+                for drow in dbg_rows:
+                    did = _safe_logical_id(drow["identity"])
+                    if did is None:
+                        continue
+                    try:
+                        dpayload = json.loads(drow["payload_json"]) if drow["payload_json"] else {}
+                    except (TypeError, ValueError):
+                        dpayload = {}
+                    if not isinstance(dpayload, Mapping) or _payload_is_sast_only(dpayload):
+                        continue
+                    if dpayload.get("inlinee_is_system") is True or dpayload.get("inlinee_is_third_party") is True:
+                        continue
+                    eff_dpath = drow["path"] or dpayload.get("source_path")
+                    if isinstance(eff_dpath, str) and eff_dpath.strip():
+                        if is_system_or_builtin_path(eff_dpath) or is_third_party_path(eff_dpath):
+                            continue
+                    dname = str(drow["name"] or "")
+                    src_eid = _safe_logical_id(dpayload.get("source_identity"))
+                    if not eff_dpath and not src_eid and is_stdlib_or_compiler_symbol(
+                        dname,
+                        linkage_name=str(dpayload.get("linkage_name") or ""),
+                        qualified_name=str(dpayload.get("qualified_name") or ""),
+                    ):
+                        continue
+                    comp_hint = dpayload.get("component_id")
+                    targets = _resolve_dbg_targets(comp_hint, eff_dpath, src_eid)
+                    art_id = _safe_logical_id(dpayload.get("artifact_identity")) or ""
+                    dkind = str(drow["kind"] or "")
+                    rkind = str(dpayload.get("record_kind") or "")
+                    nkey = str(dpayload.get("native_key") or "")
+                    pkey = str(dpayload.get("parent_key") or "")
+                    if targets and art_id:
+                        if dkind == "compile_unit" or rkind == "compilation_unit":
+                            if nkey:
+                                cu_cids[(art_id, nkey)].update(targets)
+                        elif pkey and rkind == "symbol":
+                            cu_cids[(art_id, pkey)].update(targets)
+                    parsed_dbg.append((did, dkind, rkind, dict(dpayload), art_id or None, targets))
+
+                rkind_rank = {"type_layout": 0, "inline_frame": 1, "symbol": 2, "compilation_unit": 3}
+                parsed_dbg.sort(key=lambda item: (rkind_rank.get(item[2], 4), item[0]))
+                for did, dkind, rkind, dpayload, art_id, direct_targets in parsed_dbg:
+                    targets = direct_targets
+                    if not targets and art_id:
+                        pkey = str(dpayload.get("parent_key") or "")
+                        if pkey and (art_id, pkey) in cu_cids:
+                            targets = tuple(sorted(cu_cids[(art_id, pkey)]))
+                    if not targets:
+                        continue
+                    for cid in targets:
+                        areas[cid].local_sources.add("debug_symbols")
+                        bucket = area_debug_symbols[cid]
+                        if (
+                            art_id
+                            and art_id.startswith(_DEBUG_ARTIFACT_PREFIXES)
+                            and art_id not in bucket
+                            and art_id not in areas[cid].entity_ids
+                            and len(bucket) < MAX_AREA_DEBUG_SYMBOLS
+                        ):
+                            bucket.append(art_id)
+                        if (
+                            dkind in {"ir_entity", "symbol"}
+                            and rkind in {"type_layout", "inline_frame", "symbol", ""}
+                            and did not in bucket
+                            and did not in areas[cid].entity_ids
+                            and len(bucket) < MAX_AREA_DEBUG_SYMBOLS
+                        ):
+                            bucket.append(did)
+
     for cid in sorted(set(area_symbol_candidates) | set(area_callable_ast)):
         area_symbols[cid] = _select_area_symbols_round_robin(
             area_symbol_candidates.get(cid, {}),
@@ -2230,7 +2355,13 @@ def _assemble_dissection_board_impl(
             )
         )
         prioritized_constructs: list[str] = []
-        for bucket in (area_symbols.get(cid, ()), area_graph_direct.get(cid, ()), area_graph_guards.get(cid, ()), area_build_facts.get(cid, ())):
+        for bucket in (
+            area_debug_symbols.get(cid, ()),
+            area_symbols.get(cid, ()),
+            area_graph_direct.get(cid, ()),
+            area_graph_guards.get(cid, ()),
+            area_build_facts.get(cid, ()),
+        ):
             for cand_id in bucket:
                 if len(acc.entity_ids) + len(prioritized_constructs) >= MAX_AREA_CONSTRUCT_ENTITIES:
                     break

@@ -27,6 +27,11 @@ from typing import Any
 from uuid import uuid4
 
 from appsec_review.config.independent_club import IndependentClubModelSettings, IndependentClubSettings
+from appsec_review.debug_symbols.inlining import (
+    MAX_COMPILED_DEBUG_BYTES,
+    MAX_COMPILED_DEBUG_RECORDS,
+    build_compiled_debug_layouts,
+)
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_cyber_policy_rejection
@@ -40,7 +45,12 @@ from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.retrieval.model import EntityKind
 from appsec_review.review import obligations
-from appsec_review.review.capability import EXPAND_TOOL, TOOL_OBSERVATION_PREFIX, CellCapability
+from appsec_review.review.capability import (
+    EXPAND_TOOL,
+    TOOL_OBSERVATION_PREFIX,
+    AuthorityDenied,
+    CellCapability,
+)
 from appsec_review.review.cell_retrieval import ScannerBlindRetrievalCore, bind_cell_core
 from appsec_review.review.cells import (
     CellBudgetExceeded,
@@ -1816,12 +1826,19 @@ _NATIVE_DISSECTION_SUFFIXES: frozenset[str] = frozenset({
     ".cpp",
     ".cxx",
     ".h",
+    ".hh",
     ".hpp",
+    ".hxx",
     ".rs",
     ".go",
 })
 _MAX_INLINE_DISSECTION_CHARS = 6_000
 _MAX_INLINE_PSEUDO_C_CHARS = 800
+_DEBUG_SYMBOL_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
+    (ValueError, KeyError, LookupError, PermissionError, AuthorityDenied)
+    if isinstance(AuthorityDenied, type) and issubclass(AuthorityDenied, BaseException)
+    else (ValueError, KeyError, LookupError, PermissionError)
+)
 
 
 def build_inline_binary_dissection_context(
@@ -1830,177 +1847,286 @@ def build_inline_binary_dissection_context(
     label_by_entity: Mapping[str, str] | None = None,
     *,
     max_functions: int = 8,
+    meta_out: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
-    """Fetch SAST-blind ``peelf_dissection`` binary_function facts from ``build_security``."""
+    """Fetch SAST-blind ``peelf_dissection`` binary_function and DWARF/PDB layout/inline facts."""
     if raw_core is None or max_functions <= 0:
         return [], ()
     raw_indexes = getattr(raw_core, "indexes", {})
-    if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) or "build_security" not in raw_indexes:
+    if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)):
+        return [], ()
+    has_build_security = "build_security" in raw_indexes
+    has_debug_symbols = "debug_symbols" in raw_indexes
+    if not has_build_security and not has_debug_symbols:
         return [], ()
     native_paths = [
         str(sp)
         for sp in dict.fromkeys(source_paths)
-        if isinstance(sp, str) and sp and PurePosixPath(sp).suffix.lower() in _NATIVE_DISSECTION_SUFFIXES
+        if isinstance(sp, str)
+        and sp
+        and not _is_excluded_guidance_or_eval_path(sp)
+        and PurePosixPath(sp).suffix.lower() in _NATIVE_DISSECTION_SUFFIXES
     ]
     if not native_paths:
         return [], ()
 
-    blind = bind_cell_core(raw_core, scanner_blind=True)
-    max_res = getattr(getattr(raw_core, "limits", None), "max_results", None)
-    eff_limit = min(8, max_res) if isinstance(max_res, int) and max_res > 0 else 8
-    candidates: list[tuple[tuple[str, int, str, str], str, dict[str, Any]]] = []
+    peelf_records: list[dict[str, Any]] = []
+    peelf_eids: list[str] = []
     seen_eids: set[str] = set()
 
-    for sp in native_paths:
-        probe_paths = (
-            (sp, sp.removeprefix("source/"))
-            if sp.startswith("source/")
-            else (sp, f"source/{sp}")
-        )
-        rows: Sequence[Any] = ()
-        for candidate_path in probe_paths:
-            resp: Any = {}
-            with contextlib.suppress(Exception):
-                with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_binary_dissection", if_unset=True):
-                    resp = blind.find(
-                        kind="binary_function",
-                        path=candidate_path,
-                        indexes=("build_security",),
-                        limit=eff_limit,
-                    )
-            rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
-            if rows:
+    if has_build_security:
+        blind = bind_cell_core(raw_core, scanner_blind=True)
+        max_res = getattr(getattr(raw_core, "limits", None), "max_results", None)
+        eff_limit = min(8, max_res) if isinstance(max_res, int) and max_res > 0 else 8
+        candidates: list[tuple[tuple[str, int, str, str], str, dict[str, Any]]] = []
+
+        for sp in native_paths:
+            probe_paths = (
+                (sp, sp.removeprefix("source/"))
+                if sp.startswith("source/")
+                else (sp, f"source/{sp}")
+            )
+            rows: Sequence[Any] = ()
+            for candidate_path in probe_paths:
+                resp: Any = {}
+                with contextlib.suppress(Exception):
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_binary_dissection", if_unset=True):
+                        resp = blind.find(
+                            kind="binary_function",
+                            path=candidate_path,
+                            indexes=("build_security",),
+                            limit=eff_limit,
+                        )
+                rows = resp.get("results", ()) if isinstance(resp, Mapping) else ()
+                if rows:
+                    break
+            for row in rows or ():
+                if not isinstance(row, Mapping):
+                    continue
+                eid = row.get("identity")
+                if (
+                    not isinstance(eid, str)
+                    or eid.startswith(TOOL_OBSERVATION_PREFIX)
+                    or not eid.startswith(_BINARY_FUNCTION_PREFIX)
+                    or not LOGICAL_ID_RE.fullmatch(eid)
+                    or eid in seen_eids
+                ):
+                    continue
+                if row.get("kind") not in (None, "binary_function"):
+                    continue
+                payload = row.get("payload")
+                if not isinstance(payload, Mapping) or payload.get("producer") != _PEELF_DISSECTION_PRODUCER:
+                    continue
+                seen_eids.add(eid)
+
+                loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                src_file = str(loc.get("path") or payload.get("source_file") or sp).strip()[:240]
+                raw_line = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
+                src_line = (
+                    int(raw_line)
+                    if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0
+                    else None
+                )
+                fn_name = str(
+                    payload.get("demangled_name") or payload.get("function") or row.get("name") or "unknown"
+                ).strip()[:160] or "unknown"
+
+                raw_frame = payload.get("stack_frame_bytes")
+                frame_bytes = int(raw_frame) if isinstance(raw_frame, int) and not isinstance(raw_frame, bool) else None
+                raw_canary = payload.get("has_stack_canary")
+                has_canary = raw_canary if isinstance(raw_canary, bool) else None
+                raw_ibt = payload.get("has_ibt_endbr")
+                has_ibt = raw_ibt if isinstance(raw_ibt, bool) else None
+
+                local_buffers: list[dict[str, Any]] = []
+                raw_bufs = payload.get("local_buffers")
+                if isinstance(raw_bufs, Sequence) and not isinstance(raw_bufs, (str, bytes, bytearray)):
+                    for buf in raw_bufs[:6]:
+                        if isinstance(buf, Mapping):
+                            b_entry: dict[str, Any] = {}
+                            if isinstance(buf.get("name"), str) and buf["name"].strip():
+                                b_entry["name"] = buf["name"].strip()[:80]
+                            if isinstance(buf.get("type"), str) and buf["type"].strip():
+                                b_entry["type"] = buf["type"].strip()[:80]
+                            sz_val = buf.get("size_bytes") if buf.get("size_bytes") is not None else buf.get("byte_size")
+                            if isinstance(sz_val, int) and not isinstance(sz_val, bool):
+                                b_entry["size_bytes"] = int(sz_val)
+                            foff_val = buf.get("frame_offset")
+                            if isinstance(foff_val, int) and not isinstance(foff_val, bool):
+                                b_entry["frame_offset"] = int(foff_val)
+                            if b_entry:
+                                local_buffers.append(b_entry)
+                        elif isinstance(buf, str) and buf.strip():
+                            local_buffers.append({"name": buf.strip()[:120]})
+
+                dominating_guards: list[Any] = []
+                raw_guards = payload.get("dominating_guards")
+                if isinstance(raw_guards, Sequence) and not isinstance(raw_guards, (str, bytes, bytearray)):
+                    for grd in raw_guards[:6]:
+                        if isinstance(grd, str) and grd.strip():
+                            dominating_guards.append(grd.strip()[:160])
+                        elif isinstance(grd, Mapping):
+                            g_entry = {
+                                gk: str(grd[gk]).strip()[:120]
+                                for gk in ("address", "comparison", "branch", "instruction", "condition")
+                                if isinstance(grd.get(gk), str) and str(grd.get(gk)).strip()
+                            }
+                            if g_entry:
+                                dominating_guards.append(g_entry)
+
+                raw_pseudo = (
+                    payload.get("decompiled_pseudo_c")
+                    if payload.get("decompiled_pseudo_c") is not None
+                    else payload.get("pseudo_c")
+                )
+                pseudo_c = (
+                    raw_pseudo.strip()[:_MAX_INLINE_PSEUDO_C_CHARS]
+                    if isinstance(raw_pseudo, str) and raw_pseudo.strip()
+                    else None
+                )
+
+                rec: dict[str, Any] = {
+                    "label": "",
+                    "function": fn_name,
+                    "source_file": src_file,
+                    "source_line": src_line,
+                    "stack_frame_bytes": frame_bytes,
+                    "has_stack_canary": has_canary,
+                    "has_ibt_endbr": has_ibt,
+                    "local_buffers": local_buffers,
+                    "dominating_guards": dominating_guards,
+                    "decompiled_pseudo_c": pseudo_c,
+                }
+                sort_key = (src_file, src_line or 0, fn_name, eid)
+                candidates.append((sort_key, eid, rec))
+
+
+        candidates.sort(key=lambda item: item[0])
+        kept_peelf_eids: set[str] = set()
+        for idx, (_skey, eid, rec) in enumerate(candidates[:max_functions], start=1):
+            mapped_lbl = label_by_entity.get(eid) if label_by_entity is not None else None
+            if isinstance(mapped_lbl, str) and mapped_lbl and not mapped_lbl.startswith("asr:"):
+                lbl = mapped_lbl
+            else:
+                lbl = f"A{idx}"
+            cand_rec = {**rec, "label": lbl}
+            trial = [*peelf_records, cand_rec]
+            if len(json.dumps(trial, sort_keys=True, separators=(",", ":"))) <= _MAX_INLINE_DISSECTION_CHARS:
+                peelf_records.append(cand_rec)
+                peelf_eids.append(eid)
+                kept_peelf_eids.add(eid)
+            elif cand_rec.get("decompiled_pseudo_c"):
+                trimmed_rec = {**cand_rec, "decompiled_pseudo_c": None}
+                if len(json.dumps([*peelf_records, trimmed_rec], sort_keys=True, separators=(",", ":"))) <= _MAX_INLINE_DISSECTION_CHARS:
+                    peelf_records.append(trimmed_rec)
+                    peelf_eids.append(eid)
+                    kept_peelf_eids.add(eid)
+                else:
+                    break
+            else:
                 break
-        for row in rows or ():
-            if not isinstance(row, Mapping):
+        seen_eids = kept_peelf_eids
+
+    dwarf_records: list[dict[str, Any]] = []
+    dwarf_eids: list[str] = []
+    if has_debug_symbols:
+        raw_dwarf_recs: list[dict[str, Any]] = []
+        try:
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_debug_layouts", if_unset=True):
+                raw_dwarf_recs, _ = build_compiled_debug_layouts(
+                    raw_core,
+                    source_paths=native_paths,
+                    max_records=MAX_COMPILED_DEBUG_RECORDS,
+                    max_bytes=MAX_COMPILED_DEBUG_BYTES,
+                )
+        except _DEBUG_SYMBOL_LOOKUP_ERRORS:
+            raw_dwarf_recs = []
+
+        for drec in raw_dwarf_recs:
+            if len(dwarf_records) >= MAX_COMPILED_DEBUG_RECORDS:
+                break
+            if not isinstance(drec, Mapping):
                 continue
-            eid = row.get("identity")
+            eid = drec.get("ref")
             if (
                 not isinstance(eid, str)
                 or eid.startswith(TOOL_OBSERVATION_PREFIX)
-                or not eid.startswith(_BINARY_FUNCTION_PREFIX)
                 or not LOGICAL_ID_RE.fullmatch(eid)
                 or eid in seen_eids
             ):
                 continue
-            if row.get("kind") not in (None, "binary_function"):
+            rkind = str(drec.get("kind") or "").strip()
+            rname = str(drec.get("name") or "").strip()
+            rsummary = str(drec.get("summary") or "").strip()
+            if not rkind or not rname or not rsummary:
                 continue
-            payload = row.get("payload")
-            if not isinstance(payload, Mapping) or payload.get("producer") != _PEELF_DISSECTION_PRODUCER:
+            src_path = drec.get("source_path")
+            if isinstance(src_path, str) and _is_excluded_guidance_or_eval_path(src_path):
+                continue
+            next_idx = len(peelf_records) + len(dwarf_records) + 1
+            mapped_lbl = label_by_entity.get(eid) if label_by_entity is not None else None
+            if isinstance(mapped_lbl, str) and mapped_lbl and not mapped_lbl.startswith("asr:"):
+                lbl = mapped_lbl
+            else:
+                lbl = f"A{next_idx}"
+            model_rec: dict[str, Any] = {
+                "label": lbl,
+                "record_source": "dwarf_debug_symbols",
+                "kind": rkind,
+                "name": rname,
+                "summary": rsummary,
+            }
+            for opt_key in (
+                "byte_size",
+                "type_kind",
+                "members",
+                "members_omitted",
+                "inlined_into",
+                "source_path",
+                "line",
+            ):
+                if opt_key in drec and drec[opt_key] is not None:
+                    model_rec[opt_key] = drec[opt_key]
+            if "asr:" in json.dumps(model_rec, ensure_ascii=False):
+                continue
+            probe_list = [
+                {**r, "label": r["label"] if len(r["label"]) >= 4 else "A999"}
+                for r in (*dwarf_records, model_rec)
+            ]
+            probe_bytes = len(
+                json.dumps(probe_list, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            )
+            chosen_rec: dict[str, Any] | None = None
+            if probe_bytes <= MAX_COMPILED_DEBUG_BYTES:
+                chosen_rec = model_rec
+            elif "members" in model_rec:
+                slim_rec = {k: v for k, v in model_rec.items() if k not in {"members", "members_omitted"}}
+                slim_probe = [
+                    {**r, "label": r["label"] if len(r["label"]) >= 4 else "A999"}
+                    for r in (*dwarf_records, slim_rec)
+                ]
+                slim_bytes = len(
+                    json.dumps(slim_probe, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                )
+                if slim_bytes <= MAX_COMPILED_DEBUG_BYTES:
+                    chosen_rec = slim_rec
+            if chosen_rec is None:
                 continue
             seen_eids.add(eid)
+            dwarf_records.append(chosen_rec)
+            dwarf_eids.append(eid)
+            if meta_out is not None:
+                meta_entry: dict[str, Any] = {"name": rname[:96]}
+                if isinstance(src_path, str) and src_path:
+                    meta_entry["path"] = src_path
+                rline = drec.get("line")
+                if isinstance(rline, int) and not isinstance(rline, bool) and rline > 0:
+                    meta_entry["lines"] = f"{rline}-{rline}"
+                meta_out[eid] = meta_entry
 
-            loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
-            src_file = str(loc.get("path") or payload.get("source_file") or sp).strip()[:240]
-            raw_line = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
-            src_line = (
-                int(raw_line)
-                if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0
-                else None
-            )
-            fn_name = str(
-                payload.get("demangled_name") or payload.get("function") or row.get("name") or "unknown"
-            ).strip()[:160] or "unknown"
-
-            raw_frame = payload.get("stack_frame_bytes")
-            frame_bytes = int(raw_frame) if isinstance(raw_frame, int) and not isinstance(raw_frame, bool) else None
-            raw_canary = payload.get("has_stack_canary")
-            has_canary = raw_canary if isinstance(raw_canary, bool) else None
-            raw_ibt = payload.get("has_ibt_endbr")
-            has_ibt = raw_ibt if isinstance(raw_ibt, bool) else None
-
-            local_buffers: list[dict[str, Any]] = []
-            raw_bufs = payload.get("local_buffers")
-            if isinstance(raw_bufs, Sequence) and not isinstance(raw_bufs, (str, bytes, bytearray)):
-                for buf in raw_bufs[:6]:
-                    if isinstance(buf, Mapping):
-                        b_entry: dict[str, Any] = {}
-                        if isinstance(buf.get("name"), str) and buf["name"].strip():
-                            b_entry["name"] = buf["name"].strip()[:80]
-                        if isinstance(buf.get("type"), str) and buf["type"].strip():
-                            b_entry["type"] = buf["type"].strip()[:80]
-                        sz_val = buf.get("size_bytes") if buf.get("size_bytes") is not None else buf.get("byte_size")
-                        if isinstance(sz_val, int) and not isinstance(sz_val, bool):
-                            b_entry["size_bytes"] = int(sz_val)
-                        foff_val = buf.get("frame_offset")
-                        if isinstance(foff_val, int) and not isinstance(foff_val, bool):
-                            b_entry["frame_offset"] = int(foff_val)
-                        if b_entry:
-                            local_buffers.append(b_entry)
-                    elif isinstance(buf, str) and buf.strip():
-                        local_buffers.append({"name": buf.strip()[:120]})
-
-            dominating_guards: list[Any] = []
-            raw_guards = payload.get("dominating_guards")
-            if isinstance(raw_guards, Sequence) and not isinstance(raw_guards, (str, bytes, bytearray)):
-                for grd in raw_guards[:6]:
-                    if isinstance(grd, str) and grd.strip():
-                        dominating_guards.append(grd.strip()[:160])
-                    elif isinstance(grd, Mapping):
-                        g_entry = {
-                            gk: str(grd[gk]).strip()[:120]
-                            for gk in ("address", "comparison", "branch", "instruction", "condition")
-                            if isinstance(grd.get(gk), str) and str(grd.get(gk)).strip()
-                        }
-                        if g_entry:
-                            dominating_guards.append(g_entry)
-
-            raw_pseudo = (
-                payload.get("decompiled_pseudo_c")
-                if payload.get("decompiled_pseudo_c") is not None
-                else payload.get("pseudo_c")
-            )
-            pseudo_c = (
-                raw_pseudo.strip()[:_MAX_INLINE_PSEUDO_C_CHARS]
-                if isinstance(raw_pseudo, str) and raw_pseudo.strip()
-                else None
-            )
-
-            rec: dict[str, Any] = {
-                "label": "",
-                "function": fn_name,
-                "source_file": src_file,
-                "source_line": src_line,
-                "stack_frame_bytes": frame_bytes,
-                "has_stack_canary": has_canary,
-                "has_ibt_endbr": has_ibt,
-                "local_buffers": local_buffers,
-                "dominating_guards": dominating_guards,
-                "decompiled_pseudo_c": pseudo_c,
-            }
-            sort_key = (src_file, src_line or 0, fn_name, eid)
-            candidates.append((sort_key, eid, rec))
-
-    if not candidates:
-        return [], ()
-
-    candidates.sort(key=lambda item: item[0])
-    out_records: list[dict[str, Any]] = []
-    out_eids: list[str] = []
-
-    for idx, (_skey, eid, rec) in enumerate(candidates[:max_functions], start=1):
-        mapped_lbl = label_by_entity.get(eid) if label_by_entity is not None else None
-        if isinstance(mapped_lbl, str) and mapped_lbl and not mapped_lbl.startswith("asr:"):
-            lbl = mapped_lbl
-        else:
-            lbl = f"A{idx}"
-        cand_rec = {**rec, "label": lbl}
-        trial = [*out_records, cand_rec]
-        if len(json.dumps(trial, sort_keys=True, separators=(",", ":"))) <= _MAX_INLINE_DISSECTION_CHARS:
-            out_records.append(cand_rec)
-            out_eids.append(eid)
-        elif cand_rec.get("decompiled_pseudo_c"):
-            trimmed_rec = {**cand_rec, "decompiled_pseudo_c": None}
-            if len(json.dumps([*out_records, trimmed_rec], sort_keys=True, separators=(",", ":"))) <= _MAX_INLINE_DISSECTION_CHARS:
-                out_records.append(trimmed_rec)
-                out_eids.append(eid)
-            else:
-                break
-        else:
-            break
-
-    return out_records, tuple(out_eids)
-
+    out_records = [*peelf_records, *dwarf_records]
+    out_eids = (*peelf_eids, *dwarf_eids)
+    return out_records, out_eids
 
 @functools.lru_cache(maxsize=4)
 def _cached_owasp_mitre_rows(repo_root_str: str) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
@@ -3711,11 +3837,14 @@ class ClubManager:
         with self._lock:
             hit = self._bin_dissection_cache.get(all_paths)
         if hit is not None:
-            return hit
-        computed = build_inline_binary_dissection_context(self._core, all_paths)
+            return list(hit[0]), hit[1]
+        meta_found: dict[str, dict[str, Any]] = {}
+        computed = build_inline_binary_dissection_context(self._core, all_paths, meta_out=meta_found)
         with self._lock:
+            if meta_found:
+                self._entity_meta_cache.update(meta_found)
             self._bin_dissection_cache[all_paths] = computed
-        return computed
+        return list(computed[0]), computed[1]
 
     def _cached_module_excerpts(
         self,
@@ -4334,6 +4463,9 @@ class ClubManager:
                 {**rec, "label": label_by_eid.get(eid, rec["label"])}
                 for eid, rec in zip(bin_entity_ids, raw_bin_dissection, strict=True)
             ]
+            compiled_debug_layouts = [
+                rec for rec in bin_dissection if rec.get("record_source") == "dwarf_debug_symbols"
+            ]
             contract_excerpts = [
                 {**rec, "label": label_by_eid.get(eid, rec["label"])}
                 for eid, rec in zip(contract_entity_ids, raw_contract_excerpts, strict=True)
@@ -4364,6 +4496,7 @@ class ClubManager:
                 **({"module_contract_excerpts": contract_excerpts} if contract_excerpts else {}),
                 **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
                 **({"module_binary_dissection": bin_dissection} if bin_dissection else {}),
+                **({"compiled_debug_layouts": compiled_debug_layouts} if compiled_debug_layouts else {}),
                 **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
             }
             spec = CellSpec(
@@ -5461,20 +5594,51 @@ class ClubManager:
                     for row in found_resp.get("results", ()) or ():
                         if isinstance(row, Mapping):
                             matched_rows.append(dict(row))
-                    if not matched_rows and "debug_symbols" in self._scope.available_sources:
-                        with contextlib.suppress(Exception):
-                            dbg_resp = blind_lookup.query_debug_symbols(symbol=anchor, limit=10)
-                            for row in dbg_resp.get("results", ()) or ():
-                                if isinstance(row, Mapping):
-                                    matched_rows.append(dict(row))
+                    if (
+                        not matched_rows
+                        and "debug_symbols" in self._scope.available_sources
+                        and isinstance(anchor, str)
+                        and anchor
+                        and not anchor.startswith(TOOL_OBSERVATION_PREFIX)
+                    ):
+                        dbg_max = getattr(getattr(self._core, "limits", None), "max_results", None)
+                        dbg_limit = (
+                            min(10, dbg_max)
+                            if isinstance(dbg_max, int) and not isinstance(dbg_max, bool) and dbg_max > 0
+                            else 10
+                        )
+                        for dbg_mode in ("symbol", "type_layout"):
+                            if matched_rows:
+                                break
+                            try:
+                                dbg_resp = blind_lookup.query_debug_symbols(
+                                    mode=dbg_mode,
+                                    subject=anchor,
+                                    limit=dbg_limit,
+                                )
+                            except _DEBUG_SYMBOL_LOOKUP_ERRORS:
+                                dbg_resp = None
+                            if isinstance(dbg_resp, Mapping) and not isinstance(dbg_resp, AuthorityDenied):
+                                for row in dbg_resp.get("results", ()) or ():
+                                    if isinstance(row, Mapping):
+                                        matched_rows.append(dict(row))
             for row in matched_rows:
                 rid = row.get("identity")
                 if isinstance(rid, str) and LOGICAL_ID_RE.fullmatch(rid) and not rid.startswith(TOOL_OBSERVATION_PREFIX):
                     matched_ids.append(rid)
+                    if target_area is None:
+                        target_area = resolve_followup_anchor(self._scope, rid)
                 loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
-                lpath = loc.get("path")
+                rpayload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+                lpath = loc.get("path") or rpayload.get("source_path")
                 if target_area is None and isinstance(lpath, str):
-                    target_area = resolve_followup_anchor(self._scope, lpath)
+                    for cand_p in _norm_area_path_variants(lpath):
+                        target_area = resolve_followup_anchor(self._scope, cand_p)
+                        if target_area is not None:
+                            break
+                src_ident = rpayload.get("source_identity")
+                if target_area is None and isinstance(src_ident, str):
+                    target_area = resolve_followup_anchor(self._scope, src_ident)
             if (
                 matched_ids
                 and all(mid in origin_eids for mid in matched_ids)
