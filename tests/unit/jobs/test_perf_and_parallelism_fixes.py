@@ -1,16 +1,18 @@
-"""Focused unit regressions for run 2026-12-16-0002 performance and parallelization fixes.
+"""Focused unit regressions for run 2026-12-16-0002 performance and memory-safe topology fixes.
 
 Covers:
 1. SQLite covering indexes (``entities_kind_identity``, ``entities_name_identity``,
    ``locations_path_entity``) and ``RetrievalCore.find()`` ``INNER JOIN`` eliminating
    ``WITHOUT ROWID`` full-table scans and temp B-tree sorts.
 2. ``CrossLaneTeamSemaphore`` dual-lane slot partitioning across ``0 .. boosted_slots - 1``
-   while both ``LEAD`` and ``HUNT`` are active, plus full-pool reclaim on sibling completion.
+   (``4 + 4 = 8`` slots) while both ``LEAD`` and ``HUNT`` are active, plus full-pool reclaim
+   on sibling completion.
 3. Persistent ``part_pool`` reuse in ``owasp_workbench.assessment.investigate`` retaining warm
-   thread-local ``worker_scope`` instances across multi-part batches.
-4. Midstream DAG decoupling of ``job_owasp_control_assessment`` from ``job_threat_model_generation``,
-   ``job_review_data_indexing``, ``job_review_package_assembly``, and ``job_independent_review_club``,
-   with direct verified ``owasp_control`` lead ingestion into ``job_inference_security_review``.
+   thread-local ``worker_scope`` instances across single-part and multi-part batches.
+4. Re-serialization of ``job_review_data_indexing`` after ``job_owasp_control_assessment``
+   (preventing co-tenancy OOM and populating ``precompute.control_evidence``), while keeping
+   ``job_threat_model_generation`` decoupled from ``job_owasp_control_assessment`` and keeping
+   ``job_threat_model_report`` asynchronous.
 """
 from __future__ import annotations
 
@@ -122,17 +124,18 @@ def test_sqlite_shard_covering_indexes_eliminate_full_scans_and_temp_sorts(tmp_p
         core.close()
 
 
-def test_owasp_decoupled_from_midstream_indexing_and_ingested_directly_by_review(tmp_path: Path) -> None:
+def test_owasp_reserialized_before_indexing_and_ingested_by_review(tmp_path: Path) -> None:
     registry = builtin_registry()
     all_ids = set(registry.job_ids())
     dep_map = wave1_dependencies(all_ids)
     assert dep_map is not None
-    assert "job_owasp_control_assessment" in input_matrix.ASYNC_NON_INDEXED_JOBS
+    assert "job_owasp_control_assessment" not in input_matrix.ASYNC_NON_INDEXED_JOBS
+    assert "job_threat_model_report" in input_matrix.ASYNC_NON_INDEXED_JOBS
     assert "job_owasp_control_assessment" not in upstream_closure("job_threat_model_generation", dep_map, all_ids)
     assert "job_cbmc_analysis" not in upstream_closure("job_threat_model_generation", dep_map, all_ids)
-    assert "job_owasp_control_assessment" not in upstream_closure("job_review_data_indexing", dep_map, all_ids)
-    assert "job_owasp_control_assessment" not in upstream_closure("job_review_package_assembly", dep_map, all_ids)
-    assert "job_owasp_control_assessment" not in upstream_closure("job_independent_review_club", dep_map, all_ids)
+    assert "job_owasp_control_assessment" in upstream_closure("job_review_data_indexing", dep_map, all_ids)
+    assert "job_owasp_control_assessment" in upstream_closure("job_review_package_assembly", dep_map, all_ids)
+    assert "job_owasp_control_assessment" in upstream_closure("job_independent_review_club", dep_map, all_ids)
     assert "job_owasp_control_assessment" in upstream_closure("job_inference_security_review", dep_map, all_ids)
     assert "job_ci_configuration_analysis" not in upstream_closure("job_target_analysis_plan", dep_map, all_ids)
 
@@ -177,21 +180,26 @@ def test_owasp_decoupled_from_midstream_indexing_and_ingested_directly_by_review
 def test_cross_lane_semaphore_partitions_active_lanes_and_reclaims_full_pool(tmp_path: Path) -> None:
     lead_sem = CrossLaneTeamSemaphore.for_run(tmp_path / "run", 7, attempt_root=tmp_path / "att", poll_seconds=0.01)
     hunt_sem = CrossLaneTeamSemaphore.for_run(tmp_path / "run", 7, attempt_root=tmp_path / "att", poll_seconds=0.01)
-    assert lead_sem.candidate_slots(Lane.LEAD) == (0, 1, 2, 3, 4, 5, 6)
-    assert hunt_sem.candidate_slots(Lane.HUNT) == (11, 10, 9, 8, 7, 6, 5)
+    assert lead_sem.base_slots == 4
+    assert lead_sem.boosted_slots == 8
+    assert lead_sem.candidate_slots(Lane.LEAD) == (0, 1, 2, 3)
+    assert hunt_sem.candidate_slots(Lane.HUNT) == (7, 6, 5, 4)
 
     held = []
     acquired: list[int] = []
     try:
-        for _ in range(6):
+        for _ in range(4):
             cm = lead_sem.acquire(Lane.LEAD, wait_seconds=0.2)
             acquired.append(cm.__enter__().slot)
             held.append(cm)
-        for _ in range(6):
+        for _ in range(4):
             cm = hunt_sem.acquire(Lane.HUNT, wait_seconds=0.2)
             acquired.append(cm.__enter__().slot)
             held.append(cm)
-        assert sorted(acquired) == list(range(12))
+        assert sorted(acquired) == list(range(8))
     finally:
         for cm in reversed(held):
             cm.__exit__(None, None, None)
+
+    lead_sem.mark_lane_completed(Lane.LEAD)
+    assert hunt_sem.candidate_slots(Lane.HUNT) == tuple(range(8))

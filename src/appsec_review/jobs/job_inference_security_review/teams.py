@@ -242,13 +242,22 @@ from .evidence_fulfillment import (
 
 LANE_SCHEMA = "appsec-review/inference-review-lane/1"
 LANE_COMPLETED_SCHEMA = "appsec-review/inference-review-lane-completed/1"
-MAX_CROSS_LANE_REVIEW_TEAMS = 12
+MAX_CROSS_LANE_REVIEW_TEAMS = 8
+MAX_DUAL_LANE_BASE_TEAMS = 4
+REDUCED_CONCURRENCY_MAX_TEAMS = 2
+
+
+def _reduced_concurrency_enabled() -> bool:
+    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
 
 
 def boosted_review_teams(review_teams: int) -> int:
-    """Dynamic team ceiling once the sibling lane finishes: ``min(2 * review_teams, 12)`` (never below base)."""
+    """Dynamic team ceiling once the sibling lane finishes: ``min(2 * review_teams, 8)``
+    (or ``min(2 * review_teams, 2)`` when ``APPSEC_REVIEW_REDUCED_CONCURRENCY=1``)."""
     base = max(1, int(review_teams))
-    return max(base, min(2 * base, MAX_CROSS_LANE_REVIEW_TEAMS))
+    if _reduced_concurrency_enabled():
+        return min(2 * base, REDUCED_CONCURRENCY_MAX_TEAMS)
+    return min(2 * base, MAX_CROSS_LANE_REVIEW_TEAMS)
 
 
 def lane_completed_marker_path(attempt_root: Path, lane: Lane | str) -> Path:
@@ -301,12 +310,14 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
     """Run-wide kernel file-lock semaphore that partitions active lanes across ``0 .. boosted_slots - 1``.
 
     While both ``lead`` and ``hunt`` are active, ``lead`` acquires from ``0 .. base_slots - 1`` and
-    ``hunt`` acquires from ``boosted_slots - 1`` down to ``boosted_slots - base_slots`` so both lanes
-    utilize the full ``0 .. boosted_slots - 1`` pool without leaving upper slots idle. Once the sibling
+    ``hunt`` acquires from ``boosted_slots - 1`` down to ``boosted_slots - base_slots`` (up to ``4 + 4 = 8``
+    disjoint slots by default, or ``1 + 1 = 2`` under ``APPSEC_REVIEW_REDUCED_CONCURRENCY=1``) so both lanes
+    utilize the ``0 .. boosted_slots - 1`` pool without leaving upper slots idle. Once the sibling
     lane finishes — observed either via a shared in-process ``threading.Event`` or via
     ``<attempt_root>/lane_<sibling>_completed.json`` in Dagster multiprocess — ``candidate_slots(lane)``
-    opens the full ``0 .. boosted_slots - 1`` range (``min(2 * review_teams, 12)``) without altering
-    ``ctx.settings.teams.review_teams``, package routing, or ``cell_fingerprint``.
+    opens the full ``0 .. boosted_slots - 1`` range (``min(2 * review_teams, 8)``, or ``2`` under
+    ``APPSEC_REVIEW_REDUCED_CONCURRENCY=1``) without altering ``ctx.settings.teams.review_teams``,
+    package routing, or ``cell_fingerprint``.
     """
 
     def __init__(
@@ -321,13 +332,23 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         poll_seconds: float = 0.05,
     ) -> None:
         super().__init__(root, slots, wait_seconds=wait_seconds, poll_seconds=poll_seconds)
-        self.base_slots = slots
-        resolved_boosted = boosted_review_teams(slots) if boosted_slots is None else int(boosted_slots)
-        if type(resolved_boosted) is not int or not self.base_slots <= resolved_boosted <= MAX_TEAMS:
+        if isinstance(boosted_slots, bool):
+            raise ValueError(f"boosted review team slots must be an integer between 1 and {MAX_TEAMS}")
+        raw_boosted = boosted_review_teams(slots) if boosted_slots is None else int(boosted_slots)
+        if type(raw_boosted) is not int or not 1 <= raw_boosted <= MAX_TEAMS:
+            raise ValueError(f"boosted review team slots must be an integer between 1 and {MAX_TEAMS}")
+        if _reduced_concurrency_enabled():
+            self.boosted_slots = min(raw_boosted, REDUCED_CONCURRENCY_MAX_TEAMS)
+            self.base_slots = (
+                1 if (slots > 1 and self.boosted_slots >= 2) else min(slots, self.boosted_slots)
+            )
+        else:
+            self.base_slots = min(slots, MAX_DUAL_LANE_BASE_TEAMS)
+            self.boosted_slots = raw_boosted
+        if not self.base_slots <= self.boosted_slots <= MAX_TEAMS:
             raise ValueError(
                 f"boosted review team slots must be an integer between {self.base_slots} and {MAX_TEAMS}"
             )
-        self.boosted_slots = resolved_boosted
         self.attempt_root = Path(attempt_root) if attempt_root is not None else None
         self._events: dict[Lane, threading.Event] = {
             Lane.LEAD: (
@@ -3908,7 +3929,11 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
             poll_seconds=ctx.semaphore.poll_seconds,
         )
     lane_completed_status = "COMPLETED"
-    base_workers = max(1, int(ctx.settings.teams.review_teams))
+    base_workers = (
+        max(1, ctx.semaphore.base_slots)
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+        else max(1, int(ctx.settings.teams.review_teams))
+    )
     boosted_workers = (
         ctx.semaphore.boosted_slots
         if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
@@ -7465,7 +7490,11 @@ def _run_packages_streaming(
         if spool_root is not None:
             spool = AtomicMaildirSpool(spool_root, fsync=False)
         teams_cfg = ctx.settings.teams
-        base_teams = max(1, int(teams_cfg.review_teams))
+        base_teams = (
+            max(1, ctx.semaphore.base_slots)
+            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+            else max(1, int(teams_cfg.review_teams))
+        )
         boosted_teams = (
             ctx.semaphore.boosted_slots
             if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)

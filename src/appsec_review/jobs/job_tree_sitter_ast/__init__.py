@@ -10,7 +10,15 @@ from appsec_review.jobs.artifacts import (
 )
 from .cfg import CFG_SCHEMA, EDGE_KINDS, GUARD_POLARITIES, classify_guard_polarity, synthesize_file_cfg
 from .job import CONSUMES, PRODUCES, build_job
-from .model import GrammarLock, Scope, partition_scopes, plan_scopes, scope_fingerprint
+from .model import (
+    VENDOR_DIRECTORY_SEGMENTS,
+    GrammarLock,
+    Scope,
+    is_vendor_source_path,
+    partition_scopes,
+    plan_scopes,
+    scope_fingerprint,
+)
 
 __all__ = [
     "CFG_SCHEMA",
@@ -28,8 +36,10 @@ __all__ = [
     "TREE_SITTER_NODE_SHARDS",
     "TREE_SITTER_SCOPE_RESULTS",
     "TREE_SITTER_TOOL_IO",
+    "VENDOR_DIRECTORY_SEGMENTS",
     "build_job",
     "classify_guard_polarity",
+    "is_vendor_source_path",
     "partition_scopes",
     "plan_scopes",
     "scope_fingerprint",

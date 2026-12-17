@@ -38,7 +38,7 @@ from appsec_review.storage.validation import (
 )
 
 from .cfg import cfg_builder_identity
-from .model import GrammarLock, Scope, scope_fingerprint
+from .model import GrammarLock, Scope, is_vendor_source_path, scope_fingerprint
 from .normalize import (
     NORMALIZER_SCHEMA,
     attest_reused_shard,
@@ -552,6 +552,7 @@ def parse_scope(
     executor_factory: ExecutorFactory | None = None,
     *,
     parser_cache: _ParserBatchCache | None = None,
+    skip_vendor_ast: bool = True,
 ) -> Mapping[str, Any]:
     with _run_validation_scope(unit.job.run_root):
         return _parse_scope_scoped(
@@ -559,6 +560,7 @@ def parse_scope(
             raw_scope,
             executor_factory,
             parser_cache=parser_cache,
+            skip_vendor_ast=skip_vendor_ast,
         )
 
 
@@ -568,6 +570,7 @@ def _parse_scope_scoped(
     executor_factory: ExecutorFactory | None = None,
     *,
     parser_cache: _ParserBatchCache | None = None,
+    skip_vendor_ast: bool = True,
 ) -> Mapping[str, Any]:
     loaded = unit.output("load.accepted_inputs")
     settings = unit.job.config.settings
@@ -587,10 +590,35 @@ def _parse_scope_scoped(
     if (any(size < 0 for size in sizes) or len(scope.files) > int(settings["max_files_per_scope"])
             or sum(sizes) > limits["max_scope_bytes"]):
         raise ValueError("AST source scope exceeds configured bounds")
-    generated_bytes = _read_scope_sources(unit, scope.files, limits) if generated else {}
+    disp = job_dispositions(settings)
+    if skip_vendor_ast:
+        active_files_list: list[Mapping[str, Any]] = []
+        vendor_files_list: list[Mapping[str, Any]] = []
+        vendor_excl_counts: dict[str, int] = {}
+        for item in scope.files:
+            path = str(item["path"])
+            ownership_path = str(item.get("workspace_path", path)) if item.get("source_backing") else path
+            raw_disp = str(item.get("disposition") or disp.classify(ownership_path))
+            if is_vendor_source_path(ownership_path, disposition=raw_disp) or (
+                ownership_path != path and is_vendor_source_path(path, disposition=raw_disp)
+            ):
+                vendor_files_list.append(item)
+                eff_disp = raw_disp if raw_disp and raw_disp != "first_party" else "vendored"
+                vendor_excl_counts[eff_disp] = vendor_excl_counts.get(eff_disp, 0) + 1
+            else:
+                active_files_list.append(item)
+        active_files = tuple(active_files_list)
+        vendor_files = tuple(vendor_files_list)
+        vendor_excluded_by_disposition = dict(sorted(vendor_excl_counts.items()))
+    else:
+        active_files = scope.files
+        vendor_files = ()
+        vendor_excluded_by_disposition = {}
+    generated_bytes = _read_scope_sources(unit, active_files, limits) if (generated and active_files) else {}
     cfg_builder = cfg_builder_identity()
+    fp_limits = {**limits, "skip_vendor_ast": 1} if (skip_vendor_ast and vendor_files) else limits
     fingerprint = scope_fingerprint(target_snapshot=unit.job.source_fingerprint, scope=scope,
-        grammar=grammar, image_id=loaded["image_id"], normalizer_schema=NORMALIZER_SCHEMA, limits=limits,
+        grammar=grammar, image_id=loaded["image_id"], normalizer_schema=NORMALIZER_SCHEMA, limits=fp_limits,
         cfg_builder=cfg_builder)
     tool_io_dir = unit.job.output_dir(TREE_SITTER_TOOL_IO)
     artifact_path = tool_io_dir / "shards" / f"{fingerprint}.jsonl"
@@ -612,7 +640,7 @@ def _parse_scope_scoped(
         record_reuse(unit, scope.scope_id, fingerprint, metadata.get("tree_sitter_invocation_id"))
         return {**metadata, "index_reused": True}
 
-    if not scope.files:
+    if not active_files:
         empty_output = {
             "schema": "appsec-review/tree-sitter-container-output/1",
             "tool": {
@@ -645,9 +673,10 @@ def _parse_scope_scoped(
             artifact_path=artifact_path,
             index_path=index_path,
             source_bytes={},
-            dispositions=job_dispositions(settings),
+            dispositions=disp,
             cfg_dir=tool_io_dir / "cfg" / fingerprint,
             consume_input=True,
+            skip_vendor_ast=skip_vendor_ast,
         )
         counts_dict = dict(counts)
         cfg_artifacts = counts_dict.pop("cfg_artifacts", None)
@@ -671,19 +700,30 @@ def _parse_scope_scoped(
             "index_reused": False,
             "tree_sitter_invocation_id": None,
         }
+        if vendor_files:
+            empty_result["vendor_files_skipped"] = len(vendor_files)
+            empty_result["vendor_bytes_skipped"] = sum(
+                max(0, int(item.get("size_bytes", 0))) for item in vendor_files
+            )
+            empty_result["vendor_excluded_by_disposition"] = vendor_excluded_by_disposition
         atomic_json(metadata_path, empty_result)
         _remember_scope_result_digests(unit.job.run_root, empty_result)
         return empty_result
 
     orig_target_root = unit.job.target_root or Path()
+    active_scope = Scope(
+        scope.scope_id, scope.project_id, scope.project_root,
+        scope.translation_scope_id, scope.translation_root, scope.language,
+        active_files, scope.exclusions,
+    ) if vendor_files else scope
     if not generated:
-        _check_target_scope_bytes(orig_target_root, scope, limits)
+        _check_target_scope_bytes(orig_target_root, active_scope, limits)
     scratch = unit.unit_root / "work" / hashlib.sha256(scope.scope_id.encode()).hexdigest()[:20]
     neutralized_hashes: dict[str, tuple[str, str]] = {}
     verified_target_sources: dict[str, tuple[tuple[int, int, int, int, int], bytes]] = {}
     staged_overrides: dict[str, bytes] = dict(generated_bytes) if generated else {}
     if grammar.grammar in {"c", "cpp"}:
-        for item in scope.files:
+        for item in active_files:
             path = item["path"]
             orig_sha = item["sha256"]
             if generated:
@@ -713,7 +753,7 @@ def _parse_scope_scoped(
         "max_nodes": limits["max_nodes"],
         "max_scope_nodes": limits["max_scope_nodes"],
         "max_file_bytes": limits["max_file_bytes"],
-        "files": [{"path": item["path"], "sha256": item["sha256"]} for item in scope.files],
+        "files": [{"path": item["path"], "sha256": item["sha256"]} for item in active_files],
     }
     container_request = (
         {
@@ -727,7 +767,7 @@ def _parse_scope_scoped(
                         else item["sha256"]
                     ),
                 }
-                for item in scope.files
+                for item in active_files
             ],
         }
         if neutralized_hashes
@@ -773,7 +813,7 @@ def _parse_scope_scoped(
             if generated or neutralized_hashes:
                 # Keep the source mount outside writable /scratch, with no writable alias.
                 target_root = unit.unit_root / "inputs" / fingerprint
-                for item in scope.files:
+                for item in active_files:
                     path = item["path"]
                     immutable_blob: Path | None = None
                     if path in staged_overrides:
@@ -871,7 +911,7 @@ def _parse_scope_scoped(
                 for record in container_output.get("records", ())
                 if record.get("status") != "TRUNCATED"
             }
-            parsed_files = [item for item in scope.files if item["path"] in parsed_paths]
+            parsed_files = [item for item in active_files if item["path"] in parsed_paths]
             source_bytes = (
                 {item["path"]: generated_bytes[item["path"]] for item in parsed_files}
                 if generated
@@ -904,9 +944,10 @@ def _parse_scope_scoped(
                 artifact_path=artifact_path,
                 index_path=index_path,
                 source_bytes=source_bytes,
-                dispositions=job_dispositions(settings),
+                dispositions=disp,
                 cfg_dir=tool_io_dir / "cfg" / fingerprint,
                 consume_input=True,
+                skip_vendor_ast=skip_vendor_ast,
             )
         finally:
             container_output = None
@@ -925,6 +966,12 @@ def _parse_scope_scoped(
               "gaps": list(identity.gaps), "truncated": any("limit" in gap for gap in identity.gaps),
               "terminal_status": "PARTIAL" if identity.gaps else "SUCCEEDED", "index_reused": False,
               "tree_sitter_invocation_id": invocation_id}
+    if vendor_files:
+        result["vendor_files_skipped"] = len(vendor_files)
+        result["vendor_bytes_skipped"] = sum(
+            max(0, int(item.get("size_bytes", 0))) for item in vendor_files
+        )
+        result["vendor_excluded_by_disposition"] = vendor_excluded_by_disposition
     atomic_json(metadata_path, result)
     _remember_scope_result_digests(unit.job.run_root, result)
     return result

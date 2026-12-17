@@ -13,16 +13,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
+import gc
+import hashlib
 import json
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 from appsec_review import osv_matching
 from appsec_review.indexing import fts_worker, input_matrix, matrix, products
 from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
 from appsec_review.indexing.build_facts import build_command_facts, capture_events
-from appsec_review.indexing.derive import Derived, publish_derived
+from appsec_review.indexing.derive import Derived, fact, publish_derived
 from appsec_review.indexing.inventory import InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id
 from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
 from appsec_review.indexing.metrics import build_metric_vectors
@@ -37,6 +40,7 @@ from appsec_review.indexing.store import (
     ShardSet,
     accepted_handoff,
     as_identity,
+    clear_handoff_memo,
     digest,
     handoff_manifests,
     shard_key,
@@ -50,17 +54,18 @@ from appsec_review.jobs.artifacts import (
     DATASET_INVENTORY,
     DERIVED_CHECKPOINTS,
     FTS_IMAGE_VALIDATION,
+    OWASP_CONTROL_GAPS,
     PRECOMPUTED_PRODUCTS,
     REVIEW_INDEX_MANIFEST,
     VALIDATION_SNAPSHOT,
 )
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest, write_manifest
-from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity
+from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, resolved_job_is_enabled
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
-from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts
 
 
@@ -116,6 +121,7 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_code_graph_index",
     "job_review_prioritization",
     "job_security_tagging",
+    "job_owasp_control_assessment",
     "job_threat_model_generation",
 )
 
@@ -128,6 +134,7 @@ CONSUMES = tuple(
 SCHEDULE_AFTER = (
     "job_binary_evidence_indexing",
     "job_dependency_intelligence",
+    "job_owasp_control_assessment",
     "job_profile_data",
     "job_sanitizer_build",
     "job_test_coverage",
@@ -273,6 +280,234 @@ FEED_INDEXES = {"nvd": "index/nvd.sqlite", "osv": "index/osv.sqlite", "mitre": "
                 "kev": "index/kev.sqlite", "epss": "index/epss.sqlite"}
 
 
+def _streaming_file_sha256(path: Path, *, drop_cache: bool = True) -> str:
+    from appsec_review.observability.spans import count_work
+    from appsec_review.runtime.scope import require_hashable_evidence
+
+    candidate = Path(path)
+    require_hashable_evidence(candidate)
+    hasher = hashlib.sha256()
+    buf = bytearray(262_144)
+    mv = memoryview(buf)
+    size = 0
+    with candidate.open("rb") as stream:
+        while True:
+            n = stream.readinto(mv)
+            if not n:
+                break
+            hasher.update(mv[:n])
+            size += n
+        if (
+            drop_cache
+            and size >= 1_048_576
+            and hasattr(os, "posix_fadvise")
+            and hasattr(os, "POSIX_FADV_DONTNEED")
+        ):
+            try:
+                os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass
+    count_work("target_hash_bytes", size)
+    count_work("target_hash_objects")
+    return hasher.hexdigest()
+
+
+def _verify_and_record_feed_current(root: Path, feed: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    from copy import deepcopy
+    from appsec_review.jobs.job_third_party_data_sync.publication import POINTER_SCHEMAS
+    from appsec_review.storage import feed_provenance
+    from appsec_review.storage.shared import REQUESTS, current, put_bytes, reference, safe_path, verify_reference
+    from appsec_review.storage.validation import current_validation
+
+    feed_provenance.check_root(root, feed)
+    pointer_path = safe_path(root, "current.json")
+    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+    if not isinstance(pointer, Mapping) or pointer.get("schema") not in POINTER_SCHEMAS or pointer.get("feed_id") != feed:
+        raise ValueError(f"invalid {feed} current pointer")
+    snapshot_id = pointer["snapshot_id"]
+    if not isinstance(snapshot_id, str) or not snapshot_id:
+        raise ValueError(f"invalid {feed} current pointer")
+    directory = safe_path(root, f"snapshots/{snapshot_id}")
+    manifest_rel = f"snapshots/{snapshot_id}/manifest.json"
+    manifest_path = safe_path(root, manifest_rel)
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise ValueError(f"{feed} manifest is missing")
+    manifest_sha = _streaming_file_sha256(manifest_path, drop_cache=False)
+    if manifest_sha != pointer["manifest_sha256"]:
+        raise ValueError(f"{feed} manifest hash mismatch")
+    manifest_raw = manifest_path.read_bytes()
+    manifest = json.loads(manifest_raw.decode("utf-8"))
+    if not isinstance(manifest, Mapping) or manifest.get("snapshot_id") != snapshot_id or manifest.get("feed_id") != feed:
+        raise ValueError(f"{feed} snapshot identity mismatch")
+    if manifest.get("publication_provenance") not in {None, "required-v1"}:
+        raise ValueError("unsupported public-feed provenance protocol")
+    files_map = manifest.get("files")
+    if not isinstance(files_map, Mapping):
+        raise ValueError("invalid snapshot manifest")
+    if feed in feed_provenance.STEPS and feed != "nvd":
+        unsigned = {key: value for key, value in manifest.items() if key != "snapshot_id"}
+        if manifest["snapshot_id"] != "sha256-" + digest(unsigned)[:24]:
+            raise ValueError("public-feed snapshot content identity mismatch")
+    elif feed == "nvd":
+        from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.feed import NvdPublisher
+        unsigned = {key: value for key, value in manifest.items() if key != "snapshot_id"}
+        if NvdPublisher._snapshot_id(unsigned) != manifest["snapshot_id"]:
+            raise ValueError("public-feed NVD parent identity mismatch")
+
+    manifest_ref = {"path": manifest_rel, "sha256": manifest_sha, "size_bytes": len(manifest_raw)}
+    owner = current()
+    mode = "reused"
+    provenance: dict[str, Any] | None = None
+    reused_without_rehash = False
+
+    if owner is not None:
+        claim = feed_provenance._claim(owner)
+        _, config = feed_provenance._configured_root(owner.run_root, claim, feed)
+        fingerprint = digest({"feed_id": feed, "manifest": manifest_ref, "mode": mode})
+        slot_rel = (
+            owner._slot("feed-snapshot", fingerprint)
+            if hasattr(owner, "_slot")
+            else f"{REQUESTS}/feed-snapshot/{fingerprint}.json"
+        )
+        slot = safe_path(owner.run_root, slot_rel)
+        vkey = ("feed-snapshot", f"{root.resolve()}:{feed}:{manifest_ref['path']}", manifest_sha)
+        val = current_validation(owner.run_root)
+        if slot.is_file() and not slot.is_symlink():
+            stamps = feed_provenance._snapshot_stamps(root, manifest_path, manifest, feed)
+            slot_mtime_ns = slot.stat().st_mtime_ns
+            now_ns = time.time_ns()
+            cached_ok = False
+            if val is not None:
+                with val.lock:
+                    cached = val.records.get(vkey)
+                if cached is not None and stamps is not None and cached[0] == stamps:
+                    cached_ok = True
+            if stamps is not None and (
+                cached_ok
+                or all(
+                    s[4] <= slot_mtime_ns and abs(now_ns - s[4]) > 25_000_000
+                    for s in stamps
+                )
+            ):
+                ref = reference(owner.run_root, slot)
+                selected = feed_provenance._verify_shared_receipt(owner.run_root, ref)
+                verify_reference(owner.run_root, selected["object"])
+                provenance = ref
+                reused_without_rehash = True
+                if val is not None and not cached_ok:
+                    with val.lock:
+                        val.records[vkey] = (stamps, deepcopy(dict(manifest)))
+
+    if not reused_without_rehash:
+        for logical, entry in files_map.items():
+            fpath = safe_path(directory, logical)
+            if not fpath.is_file() or fpath.is_symlink():
+                raise ValueError(f"published file is missing: {logical}")
+            if (
+                fpath.stat().st_size != entry["size_bytes"]
+                or _streaming_file_sha256(fpath, drop_cache=True) != entry["sha256"]
+            ):
+                raise ValueError(f"published file integrity mismatch: {logical}")
+        if feed == "nvd":
+            from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.feed import NvdPublisher
+            seen: set[str] = set()
+            cur: Mapping[str, Any] = manifest
+            while True:
+                cur_id = cur["snapshot_id"]
+                if cur_id in seen:
+                    raise ValueError("public-feed NVD parent cycle")
+                seen.add(cur_id)
+                unsigned_cur = {k: v for k, v in cur.items() if k != "snapshot_id"}
+                if cur.get("feed_id") != feed or NvdPublisher._snapshot_id(unsigned_cur) != cur_id:
+                    raise ValueError("public-feed NVD parent identity mismatch")
+                for layer in cur.get("layers", ()):
+                    for record in layer.get("pages", [layer]):
+                        for field_name in ("raw_blob", "metadata_blob"):
+                            if field_name in record:
+                                blob_ref = record[field_name]
+                                try:
+                                    bpath = safe_path(root, str(blob_ref["path"]))
+                                    if not bpath.is_file() or bpath.is_symlink():
+                                        raise ValueError("missing blob")
+                                    if "size_bytes" in blob_ref and blob_ref["size_bytes"] is not None:
+                                        if bpath.stat().st_size != int(blob_ref["size_bytes"]):
+                                            raise ValueError("blob size mismatch")
+                                    if _streaming_file_sha256(bpath, drop_cache=True) != str(blob_ref["sha256"]):
+                                        raise ValueError("blob sha256 mismatch")
+                                except (ValueError, OSError, KeyError, TypeError) as exc:
+                                    raise ValueError(
+                                        f"NVD blob integrity mismatch: {blob_ref.get('path') if isinstance(blob_ref, Mapping) else blob_ref}"
+                                    ) from exc
+                parent = cur.get("parent_snapshot_id")
+                if parent is None:
+                    break
+                parent_doc = json.loads(safe_path(root, f"snapshots/{parent}/manifest.json").read_bytes())
+                if parent_doc.get("snapshot_id") != parent:
+                    raise ValueError("public-feed NVD parent path mismatch")
+                cur = parent_doc
+
+        if owner is None:
+            feed_provenance._select(root, feed, manifest_ref, manifest)
+        else:
+            stamps = feed_provenance._snapshot_stamps(root, manifest_path, manifest, feed)
+            if val is not None and stamps is not None:
+                with val.lock:
+                    val.records[vkey] = (stamps, deepcopy(dict(manifest)))
+            if slot.exists():
+                ref = reference(owner.run_root, slot)
+                feed_provenance._verify_shared_receipt(owner.run_root, ref)
+                provenance = ref
+            else:
+                producer = feed_provenance._select(root, feed, manifest_ref, manifest)
+                if producer is not None:
+                    feed_provenance._publication(root, producer, feed, manifest_ref)
+                elif manifest.get("publication_provenance") == "required-v1":
+                    raise ValueError("new public-feed publication cannot be treated as legacy")
+                proof = {
+                    "schema": feed_provenance.PROOF_SCHEMA,
+                    "feed_id": feed,
+                    "manifest": manifest_ref,
+                    "configuration": config,
+                    "producer": producer,
+                    "origin": "verified-publication" if producer else "unknown-original-producer",
+                }
+                obj = put_bytes(owner.run_root, canonical_json(proof))
+                comp_meta = {
+                    "feed_id": feed,
+                    "snapshot_id": snapshot_id,
+                    "manifest_sha256": manifest_ref["sha256"],
+                    "configuration_sha256": config["sha256"],
+                }
+                if hasattr(owner, "_record"):
+                    provenance = owner._record(
+                        "feed-snapshot",
+                        fingerprint,
+                        obj,
+                        computation=comp_meta,
+                        mode=mode,
+                        layout="public-feed",
+                        legacy="unknown-original-producer" if producer is None else None,
+                    )[1]
+                else:
+                    provenance = owner.computed(
+                        "feed-snapshot",
+                        fingerprint,
+                        obj,
+                        computation=comp_meta,
+                        layout="public-feed",
+                    )
+
+    feed_provenance.observe_snapshot(feed, snapshot_id, manifest_sha)
+    verified: dict[str, Any] = {
+        "snapshot_id": snapshot_id,
+        "verified_files": len(files_map),
+        "manifest_sha256": manifest_sha,
+        "directory": str(directory),
+        **({"provenance": provenance} if provenance is not None else {}),
+    }
+    return dict(pointer), dict(manifest), verified
+
+
 def feed_pins(repository_root: Path, resolved: Mapping[str, Any], max_age_days: int,
               now: datetime | None = None,
               max_age_overrides: Mapping[str, int] | None = None) -> dict[str, dict[str, Any]]:
@@ -282,7 +517,6 @@ def feed_pins(repository_root: Path, resolved: Mapping[str, Any], max_age_days: 
     ``index/*.sqlite``) fails verification is ``unavailable``; one older than its freshness bound
     (``max_age_overrides[feed]`` or ``max_age_days``) is pinned with ``stale: true``.
     """
-    from appsec_review.jobs.job_third_party_data_sync.publication import verify_current
     steps = ((resolved.get("jobs") or {}).get("job_third_party_data_sync") or {}).get("steps") or {}
     instant = now or datetime.now(timezone.utc)
     pins: dict[str, dict[str, Any]] = {}
@@ -294,9 +528,7 @@ def feed_pins(repository_root: Path, resolved: Mapping[str, Any], max_age_days: 
         root = Path(str(configured))
         root = root if root.is_absolute() else (repository_root / root).resolve()
         try:
-            verified = verify_current(root, feed)
-            pointer = json.loads((root / "current.json").read_text(encoding="utf-8"))
-            manifest = json.loads((Path(verified["directory"]) / "manifest.json").read_text(encoding="utf-8"))
+            pointer, manifest, verified = _verify_and_record_feed_current(root, feed)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             pins[feed] = {"feed_id": feed, "status": "unavailable",
                           "reason": f"no verified current snapshot ({type(exc).__name__})"}
@@ -321,8 +553,84 @@ def feed_pins(repository_root: Path, resolved: Mapping[str, Any], max_age_days: 
     return pins
 
 
+def _resolve_owasp_control_gaps_artifact(
+    run_root: Path,
+    accepted: AcceptedHandoff | None,
+) -> dict[str, Any] | None:
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+    from appsec_review.storage.shared import safe_path
+
+    root_path = Path(run_root)
+    resolved_root = root_path.resolve()
+    candidates = resolve_artifact_inputs(root_path, OWASP_CONTROL_GAPS)
+    preferred = sorted(
+        candidates,
+        key=lambda item: (0 if item.path.name == "owasp-control-gaps.json" else 1, item.relative_path),
+    )
+    for item in preferred:
+        if not item.path.is_file() or item.path.is_symlink() or item.path.suffix != ".json":
+            continue
+        rel = item.path.relative_to(root_path).as_posix()
+        checked = safe_path(root_path, rel)
+        try:
+            doc = json.loads(checked.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, Mapping) or doc.get("schema") != "appsec-review/owasp-control-gap/1":
+            continue
+        if doc.get("run_id") not in {None, resolved_root.name}:
+            raise ValueError("accepted OWASP control-gap artifact belongs to another run")
+        return {
+            "path": rel,
+            "sha256": file_sha256(checked),
+            "size_bytes": checked.stat().st_size,
+        }
+
+    if accepted is not None and isinstance(accepted.handoff, Mapping):
+        ref_candidates: list[Mapping[str, Any]] = []
+        outputs = accepted.handoff.get("outputs")
+        if isinstance(outputs, Mapping):
+            for out_val in outputs.values():
+                if not isinstance(out_val, Mapping):
+                    continue
+                for field_name in ("gap_summary_artifact", "artifact"):
+                    cand = out_val.get(field_name)
+                    if isinstance(cand, Mapping) and Path(str(cand.get("path", ""))).name == "owasp-control-gaps.json":
+                        ref_candidates.append(cand)
+        for art_ref in accepted.handoff.get("artifacts") or ():
+            if isinstance(art_ref, Mapping) and Path(str(art_ref.get("path", ""))).name == "owasp-control-gaps.json":
+                ref_candidates.append(art_ref)
+        for ref in ref_candidates:
+            rel_raw = ref.get("path")
+            if not isinstance(rel_raw, str) or not rel_raw:
+                continue
+            checked = safe_path(root_path, rel_raw)
+            if not checked.is_file() or checked.is_symlink():
+                continue
+            sha = file_sha256(checked)
+            expected_sha = ref.get("sha256")
+            if isinstance(expected_sha, str) and expected_sha and sha != expected_sha:
+                raise ValueError(f"run-owned artifact changed after acceptance: {rel_raw}")
+            doc = json.loads(checked.read_text(encoding="utf-8"))
+            if not isinstance(doc, Mapping) or doc.get("schema") != "appsec-review/owasp-control-gap/1":
+                continue
+            if doc.get("run_id") not in {None, resolved_root.name}:
+                raise ValueError("accepted OWASP control-gap artifact belongs to another run")
+            return {
+                "path": rel_raw,
+                "sha256": sha,
+                "size_bytes": checked.stat().st_size,
+            }
+    return None
+
+
 def owasp_status(run_root: Path) -> dict[str, Any]:
-    return accepted_owasp_publication(run_root, accepted_handoff(run_root, "job_owasp_control_assessment"))
+    accepted = accepted_handoff(run_root, "job_owasp_control_assessment")
+    owasp_doc = dict(accepted_owasp_publication(run_root, accepted))
+    gaps_artifact = _resolve_owasp_control_gaps_artifact(run_root, accepted)
+    if gaps_artifact is not None:
+        owasp_doc["control_gaps_artifact"] = gaps_artifact
+    return owasp_doc
 
 
 def threat_model_status(run_root: Path) -> dict[str, Any]:
@@ -504,6 +812,26 @@ def _unit_statuses(run_root: Path, handoff: AcceptedHandoff) -> dict[str, str]:
     return statuses
 
 
+def _reconcile_job_handoff(
+    run_root: Path,
+    job_id: str,
+    handoff: AcceptedHandoff,
+    by_key: Mapping[tuple[str, str], Mapping[str, Any]],
+    restored: dict[tuple[str, str], dict[str, Any]],
+    conflicts: list[str],
+) -> None:
+    for manifest in handoff_manifests(run_root, handoff.handoff):
+        for shard in manifest["document"].get("indexes", ()):
+            if shard.get("producer", {}).get("job") != job_id:
+                continue
+            key = shard_key(shard)
+            present = by_key.get(key) or restored.get(key)
+            if present is None:
+                restored[key] = dict(shard)
+            elif present["sha256"] != shard["sha256"] and present.get("producer", {}).get("job") == job_id:
+                conflicts.append(f"{key[0]}/{key[1]}: {job_id} handoff manifest and accepted set disagree")
+
+
 def reconcile_shards(run_root: Path, accepted: Sequence[Mapping[str, Any]],
                      handoffs: Mapping[str, AcceptedHandoff | None]) -> tuple[list[dict], list[dict], list[str]]:
     """Restore shards a producer published but a later manifest rewrite dropped; report conflicts."""
@@ -513,17 +841,217 @@ def reconcile_shards(run_root: Path, accepted: Sequence[Mapping[str, Any]],
     for job_id, handoff in sorted(handoffs.items()):
         if handoff is None:
             continue
-        for manifest in handoff_manifests(run_root, handoff.handoff):
-            for shard in manifest["document"].get("indexes", ()):
-                if shard.get("producer", {}).get("job") != job_id:
-                    continue
-                key = shard_key(shard)
-                present = by_key.get(key) or restored.get(key)
-                if present is None:
-                    restored[key] = dict(shard)
-                elif present["sha256"] != shard["sha256"] and present.get("producer", {}).get("job") == job_id:
-                    conflicts.append(f"{key[0]}/{key[1]}: {job_id} handoff manifest and accepted set disagree")
+        _reconcile_job_handoff(run_root, job_id, handoff, by_key, restored, conflicts)
     return [dict(item) for item in accepted], [restored[key] for key in sorted(restored)], sorted(set(conflicts))
+
+
+def _supplement_control_evidence(
+    derived: Derived,
+    *,
+    run_root: Path,
+    snapshot: str,
+    version: str,
+    max_facts: int,
+    store: ShardSet,
+    owasp_doc: Mapping[str, Any],
+    gap_artifact: Mapping[str, Any] | None,
+) -> Derived:
+    if not isinstance(gap_artifact, Mapping) or not gap_artifact.get("path") or not gap_artifact.get("sha256"):
+        return derived
+    gap_doc = _read(run_root, gap_artifact)
+    if not isinstance(gap_doc, Mapping) or gap_doc.get("schema") != "appsec-review/owasp-control-gap/1":
+        return derived
+    if gap_doc.get("run_id") not in {None, Path(run_root).resolve().name}:
+        raise ValueError("accepted OWASP control-gap artifact belongs to another run")
+
+    had_entities_before = bool(derived.entities)
+    was_unavailable = any(area == "control_evidence" and state == "unavailable" for area, state, _ in derived.coverage)
+    entity_index_by_id: dict[str, int] = {
+        ent.identity.value: idx for idx, ent in enumerate(derived.entities)
+    }
+    components_cache: dict[str, str] | None = None
+    workbench_refs_cache: dict[str, dict[str, Any]] | None = None
+
+    def _components() -> dict[str, str]:
+        nonlocal components_cache
+        if components_cache is None:
+            components_cache = {
+                row["native_id"]: row["identity"]
+                for row in store.entities(store.select(index="components"), kinds=("component",))
+            }
+        return components_cache
+
+    def _workbench_ref_for_row(row_id: Any) -> dict[str, Any] | None:
+        nonlocal workbench_refs_cache
+        if not isinstance(row_id, str) or not row_id or owasp_doc.get("status") != "accepted":
+            return None
+        if workbench_refs_cache is None:
+            workbench_refs_cache = {}
+            for shard in owasp_doc.get("shards") or ():
+                if not isinstance(shard, Mapping) or shard.get("family") != "control-result":
+                    continue
+                s_path = (Path(run_root) / str(shard.get("path", ""))).resolve()
+                if Path(run_root).resolve() not in s_path.parents or not s_path.is_file():
+                    continue
+                if file_sha256(s_path) != shard.get("sha256"):
+                    raise ValueError("accepted OWASP control-result shard changed")
+                for rec in json.loads(s_path.read_text(encoding="utf-8")).get("records", ()):
+                    if isinstance(rec, Mapping) and isinstance(rec.get("row_id"), str):
+                        workbench_refs_cache[rec["row_id"]] = {
+                            "family": "control-result",
+                            "shard_id": shard.get("shard_id"),
+                            "manifest_path": owasp_doc.get("manifest_path"),
+                            "manifest_sha256": owasp_doc.get("manifest_sha256"),
+                            "path": shard["path"],
+                            "sha256": shard["sha256"],
+                            "row_id": rec["row_id"],
+                            "query": "query_precomputed query_set=control_evidence",
+                        }
+        return workbench_refs_cache.get(row_id)
+
+    omitted_supplemental = 0
+    for gap_entry in gap_doc.get("control_gaps") or ():
+        if not isinstance(gap_entry, Mapping):
+            continue
+        is_not_satisfied = (
+            gap_entry.get("verdict") == "not_satisfied"
+            or gap_entry.get("control_status") == "not_satisfied"
+        )
+        if not is_not_satisfied or gap_entry.get("verification_status") != "independently_assessed":
+            continue
+        row_id = gap_entry.get("row_id")
+        control_identity = gap_entry.get("control_identity")
+        component_id = str(gap_entry.get("component_id") or "unknown")
+        fact_key = {"row": row_id, "control": control_identity, "component": component_id}
+        target_identity = LogicalIdentity.derive(
+            EntityKind.PRECOMPUTED_FACT,
+            snapshot,
+            {"query_set": "control_evidence", "key": fact_key},
+        )
+        existing_idx = entity_index_by_id.get(target_identity.value)
+        if existing_idx is not None:
+            existing_ent = derived.entities[existing_idx]
+            existing_result = dict(existing_ent.payload.get("result") or {})
+            existing_result["lead_eligible"] = bool(
+                existing_result.get("lead_eligible", gap_entry.get("lead_eligible", False))
+            )
+            existing_result["verified_gap"] = True
+            existing_result["cwe_ids"] = list(gap_entry.get("cwe_ids") or ())
+            existing_result["asvs_id"] = gap_entry.get("asvs_id")
+            existing_result["gap_id"] = gap_entry.get("gap_id")
+            derived.entities[existing_idx] = EntityRecord(
+                existing_ent.identity,
+                existing_ent.native_id,
+                existing_ent.name,
+                existing_ent.text,
+                {**existing_ent.payload, "result": existing_result},
+                existing_ent.location,
+            )
+            continue
+
+        if len(derived.entities) >= max_facts:
+            omitted_supplemental += 1
+            continue
+
+        evidence = [
+            {"source_identity": str(sp["ref"]), "resolved": True, "resolution_gap": None}
+            for sp in (gap_entry.get("subject_spans") or ())
+            if isinstance(sp, Mapping) and sp.get("ref")
+        ]
+        lead_elig = bool(gap_entry.get("lead_eligible", False))
+        mechanisms = list(gap_entry.get("mechanisms") or ())
+        cwe_ids = list(gap_entry.get("cwe_ids") or ())
+        result_payload: dict[str, Any] = {
+            "assessment_mode": "assessment",
+            "applicability": "applicable",
+            "control_status": "not_satisfied",
+            "verification_status": str(gap_entry.get("verification_status") or "independently_assessed"),
+            "lead_eligible": lead_elig,
+            "production_eligible": lead_elig,
+            "verified_gap": True,
+            "unresolved_evidence": 0,
+            "control_identity": control_identity,
+            "component_id": component_id,
+            "asvs_id": gap_entry.get("asvs_id"),
+            "gap_id": gap_entry.get("gap_id"),
+            "cwe_ids": cwe_ids,
+            "mechanisms": mechanisms,
+            "message": "; ".join(str(m) for m in mechanisms)[:1024],
+            "evidence": evidence,
+        }
+        wb_ref = _workbench_ref_for_row(row_id)
+        if wb_ref is not None:
+            result_payload["metadata_storage"] = "authoritative_workbench_reference"
+            result_payload["workbench_reference"] = wb_ref
+        new_fact = fact(
+            snapshot,
+            "control_evidence",
+            version,
+            fact_key,
+            name=f"{control_identity} {component_id}",
+            text=f"control evidence {control_identity} {component_id} not_satisfied",
+            subject_identity=_components().get(component_id),
+            status="complete",
+            gaps=(),
+            basis="accepted OWASP verified control gap artifact",
+            upstream=[
+                {
+                    "name": "owasp/control-gaps",
+                    "path": str(gap_artifact["path"]),
+                    "sha256": str(gap_artifact["sha256"]),
+                }
+            ],
+            result=result_payload,
+        )
+        entity_index_by_id[new_fact.identity.value] = len(derived.entities)
+        derived.entities.append(new_fact)
+        for ev in evidence:
+            src_id = ev["source_identity"]
+            try:
+                LogicalIdentity.parse(src_id)
+            except ValueError:
+                continue
+            derived.relations.append(
+                RelationRecord(
+                    RelationKind.DERIVED_FROM,
+                    new_fact.identity.value,
+                    src_id,
+                    True,
+                    1.0,
+                    None,
+                    {"query_set": "control_evidence", "role": "control-evidence"},
+                )
+            )
+
+    if omitted_supplemental:
+        derived.gap(f"truncated: {omitted_supplemental} verified OWASP control gap(s) exceeded the fact bound")
+    for cov_gap in gap_doc.get("coverage_gaps") or ():
+        if isinstance(cov_gap, Mapping):
+            derived.gap(
+                f"{cov_gap.get('row_id')}: {cov_gap.get('code')}: {cov_gap.get('summary')}"
+            )
+
+    if derived.entities and (was_unavailable or not had_entities_before):
+        derived.gaps = [
+            g
+            for g in derived.gaps
+            if not g.startswith("control evidence is unavailable:")
+            and not g.startswith("no control_evidence fact was derivable:")
+            and g != "assessment_unavailable: the accepted workbench published no assessed subject-bound control results"
+        ]
+        new_state = "partial" if derived.gaps else "complete"
+        new_gap = "; ".join(derived.gaps[:5])[:500] or None
+        updated_cov = [
+            ("control_evidence", new_state, new_gap) if area == "control_evidence" else (area, state, gap_text)
+            for area, state, gap_text in derived.coverage
+        ]
+        if not any(area == "control_evidence" for area, _, _ in updated_cov):
+            updated_cov.append(("control_evidence", new_state, new_gap))
+        derived.coverage = updated_cov
+
+    derived.counts["facts"] = len(derived.entities)
+    derived.counts["entities"] = len(derived.entities)
+    return derived
 
 
 def _validate(context, _result) -> None:
@@ -625,113 +1153,148 @@ def build_job(*, providers: Providers = registry_providers,
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
                     for job_id, values in consumes.items() if job_id in active}
-        handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in job_ids if job_id != JOB_ID}
+        upstream_job_ids = [job_id for job_id in job_ids if job_id != JOB_ID]
+        handoff_summaries: dict[str, dict[str, Any] | None] = {jid: None for jid in upstream_job_ids}
+        unit_statuses_map: dict[str, dict[str, str]] = {}
         collection = {}
-        if resolved_doc.get("collection_only") is True:
-            from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
-            if set(handoffs) != set(resolved_doc["collection_graph"]) - {JOB_ID}:
-                raise ValueError("collection inventory does not cover the frozen producer set")
-            for job_id in handoffs:
-                instances = completed_instances(run_root, job_id)
-                default = next((status for inst, _, status in instances if inst == "default"), None)
-                if default is None:
-                    raise ValueError(f"collection has no accepted publication for {job_id}")
-                receipts = []
-                total_gaps = 0
-                expected_target = (unit.job.source_fingerprint if jobs_map[job_id].target_access is TargetAccess.CHECKOUT
-                                   else "none")
-                for instance, attempt, status in instances:
-                    if (status["run_id"], status["job_id"], status["instance"], status["attempt_id"],
-                        status["resolved_config_sha256"], status["source_fingerprint"]) != (
-                            unit.job.run_id, job_id, instance, default["attempt_id"], config_sha, expected_target
-                        ) or attempt.name != default["attempt_id"]:
-                        raise ValueError(f"collection input identity mismatch: {job_id}/{instance}")
-                    gaps = attempt / "gaps.jsonl"
-                    if gaps.is_symlink() or (attempt / "status.json").is_symlink():
-                        raise ValueError(f"collection input is not an attempt-owned file: {job_id}/{instance}")
-                    count = sum(1 for _ in iter_instance_gaps(attempt))
-                    if instance != "default" and count != status["gap_count"]:
-                        raise ValueError(f"collection gap stream disagrees with status: {job_id}/{instance}")
-                    total_gaps += count
-                    receipts.append({"instance": instance, "attempt_id": attempt.name,
-                                     "status": _artifact(run_root, attempt / "status.json"),
-                                     "gap_count": count,
-                                     "gaps": _artifact(run_root, gaps) if gaps.is_file() else None})
-                if default["gap_count"] != total_gaps:
-                    raise ValueError(f"collection gap streams disagree with job total: {job_id}")
-                collection[job_id] = receipts
-        accepted, restored, conflicts = reconcile_shards(run_root, manifest["indexes"], handoffs)
-        for shard in restored:
-            candidate = (run_root / str(shard["relative_path"])).resolve()
-            if run_root.resolve() not in candidate.parents or file_sha256(candidate) != shard["sha256"]:
-                raise ValueError(f"restored shard failed verification: {'/'.join(shard_key(shard))}")
-        job_steps = {job_id: steps for job_id, steps in active_steps.items()
-                     if job_id in active}
-        feeds = feed_pins(unit.job.repository_root, resolved_doc,
-                          int(settings_of(unit)["feed_max_age_days"]),
-                          max_age_overrides={str(key): int(value) for key, value in dict(
-                              settings_of(unit).get("feed_max_age_days_overrides") or {}).items()})
-        from appsec_review.review.dispositions import SourceDispositions
-        raw_dispositions = settings_of(unit).get("source_dispositions")
-        if raw_dispositions is None:
-            for owner in ("job_inference_security_review", "job_tree_sitter_ast", "job_code_graph_index"):
-                candidate_sd = ((resolved_jobs.get(owner) or {}).get("settings") or {}).get("source_dispositions")
-                if isinstance(candidate_sd, Mapping):
-                    raw_dispositions = candidate_sd
-                    break
-        resolved_source_dispositions = SourceDispositions.from_mapping(raw_dispositions)
-        mismatch = sorted(set(job_ids) ^ set(job_steps))
-        owasp_doc = (
-            owasp_status(run_root)
-            if "job_owasp_control_assessment" in active
-            else {
-                "status": "unavailable",
-                "reason": "job_owasp_control_assessment runs asynchronously alongside midstream indexing",
+        try:
+            if resolved_doc.get("collection_only") is True:
+                handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in upstream_job_ids}
+                from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
+                if set(handoffs) != set(resolved_doc["collection_graph"]) - {JOB_ID}:
+                    raise ValueError("collection inventory does not cover the frozen producer set")
+                for job_id in handoffs:
+                    instances = completed_instances(run_root, job_id)
+                    default = next((status for inst, _, status in instances if inst == "default"), None)
+                    if default is None:
+                        raise ValueError(f"collection has no accepted publication for {job_id}")
+                    receipts = []
+                    total_gaps = 0
+                    expected_target = (unit.job.source_fingerprint if jobs_map[job_id].target_access is TargetAccess.CHECKOUT
+                                       else "none")
+                    for instance, attempt, status in instances:
+                        if (status["run_id"], status["job_id"], status["instance"], status["attempt_id"],
+                            status["resolved_config_sha256"], status["source_fingerprint"]) != (
+                                unit.job.run_id, job_id, instance, default["attempt_id"], config_sha, expected_target
+                            ) or attempt.name != default["attempt_id"]:
+                            raise ValueError(f"collection input identity mismatch: {job_id}/{instance}")
+                        gaps = attempt / "gaps.jsonl"
+                        if gaps.is_symlink() or (attempt / "status.json").is_symlink():
+                            raise ValueError(f"collection input is not an attempt-owned file: {job_id}/{instance}")
+                        count = sum(1 for _ in iter_instance_gaps(attempt))
+                        if instance != "default" and count != status["gap_count"]:
+                            raise ValueError(f"collection gap stream disagrees with status: {job_id}/{instance}")
+                        total_gaps += count
+                        receipts.append({"instance": instance, "attempt_id": attempt.name,
+                                         "status": _artifact(run_root, attempt / "status.json"),
+                                         "gap_count": count,
+                                         "gaps": _artifact(run_root, gaps) if gaps.is_file() else None})
+                    if default["gap_count"] != total_gaps:
+                        raise ValueError(f"collection gap streams disagree with job total: {job_id}")
+                    collection[job_id] = receipts
+                accepted, restored, conflicts = reconcile_shards(run_root, manifest["indexes"], handoffs)
+                for job_id, value in handoffs.items():
+                    if value is not None:
+                        handoff_summaries[job_id] = {
+                            "sha256": value.sha256,
+                            "path": value.path,
+                            "attempt_id": value.handoff.get("attempt_id"),
+                            "completion_status": value.handoff.get("completion_status"),
+                        }
+                        unit_statuses_map[job_id] = _unit_statuses(run_root, value)
+                del handoffs
+            else:
+                by_key = {shard_key(item): item for item in manifest["indexes"]}
+                restored_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+                raw_conflicts: list[str] = []
+                for job_id in sorted(upstream_job_ids):
+                    handoff = accepted_handoff(run_root, job_id)
+                    if handoff is None:
+                        continue
+                    handoff_summaries[job_id] = {
+                        "sha256": handoff.sha256,
+                        "path": handoff.path,
+                        "attempt_id": handoff.handoff.get("attempt_id"),
+                        "completion_status": handoff.handoff.get("completion_status"),
+                    }
+                    unit_statuses_map[job_id] = _unit_statuses(run_root, handoff)
+                    _reconcile_job_handoff(run_root, job_id, handoff, by_key, restored_by_key, raw_conflicts)
+                    del handoff
+                accepted = [dict(item) for item in manifest["indexes"]]
+                restored = [restored_by_key[key] for key in sorted(restored_by_key)]
+                conflicts = sorted(set(raw_conflicts))
+            for shard in restored:
+                candidate = (run_root / str(shard["relative_path"])).resolve()
+                if run_root.resolve() not in candidate.parents or file_sha256(candidate) != shard["sha256"]:
+                    raise ValueError(f"restored shard failed verification: {'/'.join(shard_key(shard))}")
+            job_steps = {job_id: steps for job_id, steps in active_steps.items()
+                         if job_id in active}
+            feeds = feed_pins(unit.job.repository_root, resolved_doc,
+                              int(settings_of(unit)["feed_max_age_days"]),
+                              max_age_overrides={str(key): int(value) for key, value in dict(
+                                  settings_of(unit).get("feed_max_age_days_overrides") or {}).items()})
+            from appsec_review.review.dispositions import SourceDispositions
+            raw_dispositions = settings_of(unit).get("source_dispositions")
+            if raw_dispositions is None:
+                for owner in ("job_inference_security_review", "job_tree_sitter_ast", "job_code_graph_index"):
+                    candidate_sd = ((resolved_jobs.get(owner) or {}).get("settings") or {}).get("source_dispositions")
+                    if isinstance(candidate_sd, Mapping):
+                        raw_dispositions = candidate_sd
+                        break
+            resolved_source_dispositions = SourceDispositions.from_mapping(raw_dispositions)
+            mismatch = sorted(set(job_ids) ^ set(job_steps))
+            owasp_doc = (
+                owasp_status(run_root)
+                if "job_owasp_control_assessment" in active
+                else {
+                    "status": "unavailable",
+                    "reason": "job_owasp_control_assessment is disabled in this run",
+                }
+            )
+            unit_statuses_ordered = {jid: unit_statuses_map[jid] for jid in upstream_job_ids if jid in unit_statuses_map}
+            document = {
+                "schema": "appsec-review/review-data-indexing-inputs/2", "target_snapshot": manifest["target_snapshot"],
+                "accepted_manifest": {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha},
+                "shards": accepted, "restored_shards": restored, "shard_conflicts": conflicts,
+                "registry_jobs": list(job_ids), "registry_configuration_mismatch": mismatch, "job_steps": job_steps,
+                "registered_jobs": list(registered_jobs),
+                **({"collection": {"review_performed": False, "resolved_config_sha256": config_sha,
+                                   "producers": collection, "source_shards": [
+                                       {"name": shard["name"], "shard_id": shard_key(shard)[1],
+                                        "producer": shard["producer"], "relative_path": shard["relative_path"],
+                                        "sha256": shard["sha256"]}
+                                       for shard in (*accepted, *restored)]}} if collection else {}),
+                "dispatch_classes": {name: jobs_map[name].dispatch.value for name in registered_jobs
+                                     if name in jobs_map},
+                "file_job_steps": file_job_steps,
+                "disabled_jobs": sorted(disabled),
+                "declarations": {
+                    job_id: [
+                        item.name if isinstance(item, Artifact) else getattr(item, "output_kind", str(item))
+                        for item in values
+                    ]
+                    for job_id, values in declarations.items()
+                },
+                "consumes": {job_id: list(values) for job_id, values in consumes.items()},
+                "handoffs": handoff_summaries,
+                "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(run_root),
+                "sanitizer": sanitizer_status(run_root, manifest["target_snapshot"],
+                                               disabled="job_sanitizer_build" in disabled),
+                "unit_statuses": unit_statuses_ordered,
+                "source_dispositions": (
+                    resolved_source_dispositions.record() if resolved_source_dispositions.configured else None
+                ),
             }
-        )
-        document = {
-            "schema": "appsec-review/review-data-indexing-inputs/2", "target_snapshot": manifest["target_snapshot"],
-            "accepted_manifest": {"path": manifest_path.relative_to(run_root).as_posix(), "sha256": manifest_sha},
-            "shards": accepted, "restored_shards": restored, "shard_conflicts": conflicts,
-            "registry_jobs": list(job_ids), "registry_configuration_mismatch": mismatch, "job_steps": job_steps,
-            "registered_jobs": list(registered_jobs),
-            **({"collection": {"review_performed": False, "resolved_config_sha256": config_sha,
-                               "producers": collection, "source_shards": [
-                                   {"name": shard["name"], "shard_id": shard_key(shard)[1],
-                                    "producer": shard["producer"], "relative_path": shard["relative_path"],
-                                    "sha256": shard["sha256"]}
-                                   for shard in (*accepted, *restored)]}} if collection else {}),
-            "dispatch_classes": {name: jobs_map[name].dispatch.value for name in registered_jobs
-                                 if name in jobs_map},
-            "file_job_steps": file_job_steps,
-            "disabled_jobs": sorted(disabled),
-            "declarations": {
-                job_id: [
-                    item.name if isinstance(item, Artifact) else getattr(item, "output_kind", str(item))
-                    for item in values
-                ]
-                for job_id, values in declarations.items()
-            },
-            "consumes": {job_id: list(values) for job_id, values in consumes.items()},
-            "handoffs": {job_id: None if value is None else {
-                "sha256": value.sha256, "path": value.path, "attempt_id": value.handoff.get("attempt_id"),
-                "completion_status": value.handoff.get("completion_status")} for job_id, value in handoffs.items()},
-            "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(run_root),
-            "sanitizer": sanitizer_status(run_root, manifest["target_snapshot"],
-                                           disabled="job_sanitizer_build" in disabled),
-            "unit_statuses": {job_id: _unit_statuses(run_root, value) for job_id, value in handoffs.items()
-                              if value is not None},
-            "source_dispositions": (
-                resolved_source_dispositions.record() if resolved_source_dispositions.configured else None
-            ),
-        }
-        path = unit.job.output_file(ACCEPTED_INPUT_SUMMARY, "accepted-inputs.json")
-        atomic_json(path, document)
-        unit.job.events.write("DATASET_INPUTS_LOADED", shard_count=len(accepted), restored_count=len(restored),
-                              conflict_count=len(conflicts), job_count=len(job_ids))
-        gaps = [f"restored dropped shard {'/'.join(shard_key(item))}" for item in restored]
-        return {"artifact": _artifact(run_root, path), "shard_count": len(accepted), "restored": len(restored),
-                "gaps": gaps, "terminal_status": "SUCCEEDED"}
+            path = unit.job.output_file(ACCEPTED_INPUT_SUMMARY, "accepted-inputs.json")
+            atomic_json(path, document)
+            unit.job.events.write("DATASET_INPUTS_LOADED", shard_count=len(accepted), restored_count=len(restored),
+                                  conflict_count=len(conflicts), job_count=len(job_ids))
+            gaps = [f"restored dropped shard {'/'.join(shard_key(item))}" for item in restored]
+            return {"artifact": _artifact(run_root, path), "shard_count": len(accepted), "restored": len(restored),
+                    "gaps": gaps, "terminal_status": "SUCCEEDED"}
+        finally:
+            clear_handoff_memo()
+            gc.collect()
 
     def links(unit: UnitContext) -> Mapping[str, Any]:
         document, view = shard_view(unit)
@@ -867,6 +1430,20 @@ def build_job(*, providers: Providers = registry_providers,
                         view, run_root, handoffs, max_events=int(settings["max_build_exec_events"]),
                         max_commands=int(settings["max_commands_per_action"])), snapshot,
                         area="build_provenance:command_facts"), query_set, max_facts)
+            elif query_set == "control_evidence":
+                gap_artifact = (document.get("owasp") or {}).get("control_gaps_artifact")
+                if isinstance(gap_artifact, Mapping) and gap_artifact.get("sha256"):
+                    inputs["owasp_control_gaps"] = gap_artifact["sha256"]
+                build = lambda gap_artifact=gap_artifact: _supplement_control_evidence(
+                    rule.build(context, selected),
+                    run_root=run_root,
+                    snapshot=snapshot,
+                    version=version,
+                    max_facts=max_facts,
+                    store=store,
+                    owasp_doc=document.get("owasp") or {},
+                    gap_artifact=gap_artifact,
+                )
             elif query_set == "reference_intelligence":
                 cw = load_owasp_mitre_crosswalk(unit.job.repository_root)
                 if cw is not None:
@@ -939,20 +1516,25 @@ def build_job(*, providers: Providers = registry_providers,
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
                     for job_id, values in consumes.items() if job_id in active}
-        handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in document["registry_jobs"] if job_id != JOB_ID}
-        artifacts_by_job = {
-            job_id: tuple(item for item in values if isinstance(item, Artifact))
-            for job_id, values in declarations.items()
-            if job_id != JOB_ID
-        }
-        inventory = build_inventory(InventoryInputs(
-            run_root=run_root, run_id=unit.job.run_id, target_snapshot=document["target_snapshot"],
-            job_steps=document["job_steps"], declarations=declarations, consumes=consumes, handoffs=handoffs,
-            unit_statuses=document["unit_statuses"], shards=[*document["shards"], *document["restored_shards"]],
-            restored_shards=document["restored_shards"], shard_conflicts=document["shard_conflicts"],
-            managed_publications=unit.job.review_policy.mode.value == "first_party_managed",
-            file_job_steps=file_job_steps, file_declarations=file_declarations,
-            artifacts=artifacts_by_job))
+        try:
+            handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in document["registry_jobs"] if job_id != JOB_ID}
+            artifacts_by_job = {
+                job_id: tuple(item for item in values if isinstance(item, Artifact))
+                for job_id, values in declarations.items()
+                if job_id != JOB_ID
+            }
+            inventory = build_inventory(InventoryInputs(
+                run_root=run_root, run_id=unit.job.run_id, target_snapshot=document["target_snapshot"],
+                job_steps=document["job_steps"], declarations=declarations, consumes=consumes, handoffs=handoffs,
+                unit_statuses=document["unit_statuses"], shards=[*document["shards"], *document["restored_shards"]],
+                restored_shards=document["restored_shards"], shard_conflicts=document["shard_conflicts"],
+                managed_publications=unit.job.review_policy.mode.value == "first_party_managed",
+                file_job_steps=file_job_steps, file_declarations=file_declarations,
+                artifacts=artifacts_by_job))
+            del handoffs
+        finally:
+            clear_handoff_memo()
+            gc.collect()
         violations = inventory["audit"]["violations"]
         for job_id in document["registry_configuration_mismatch"]:
             violations.append({"code": "registry_configuration_mismatch", "job_id": job_id, "subject": job_id,
@@ -1013,19 +1595,24 @@ def build_job(*, providers: Providers = registry_providers,
         reconciled, discrepancies = input_matrix.reconcile(
             document["registered_jobs"], jobs, reconcile_rows, product_status, JOB_ID,
             disabled_jobs=document.get("disabled_jobs", ()))
-        consumer_handoffs = {job_id: accepted_handoff(unit.job.run_root, job_id)
-                             for job_id in document["registry_jobs"] if job_id != JOB_ID}
-        matrices = {"schema": "appsec-review/coverage-matrices/2", "target_snapshot": document["target_snapshot"],
-                    "languages": matrix.language_matrix(
-                        view.store, leads, enable_swift=unit.job.tools.enable_swift),
-                    "build_units": matrix.build_unit_matrix(
-                        view.store, codeql_handoff=consumer_handoffs.get("job_codeql_analysis"),
-                        target_snapshot=document["target_snapshot"]),
-                    "producer_consumer": matrix.producer_consumer_matrix(
-                        jobs, document["consumes"], handoffs=consumer_handoffs,
-                        observations={}),
-                    "input_sources": reconciled, "input_source_discrepancies": discrepancies,
-                    "query_sets": product_status}
+        try:
+            consumer_handoffs = {job_id: accepted_handoff(unit.job.run_root, job_id)
+                                 for job_id in document["registry_jobs"] if job_id != JOB_ID}
+            matrices = {"schema": "appsec-review/coverage-matrices/2", "target_snapshot": document["target_snapshot"],
+                        "languages": matrix.language_matrix(
+                            view.store, leads, enable_swift=unit.job.tools.enable_swift),
+                        "build_units": matrix.build_unit_matrix(
+                            view.store, codeql_handoff=consumer_handoffs.get("job_codeql_analysis"),
+                            target_snapshot=document["target_snapshot"]),
+                        "producer_consumer": matrix.producer_consumer_matrix(
+                            jobs, document["consumes"], handoffs=consumer_handoffs,
+                            observations={}),
+                        "input_sources": reconciled, "input_source_discrepancies": discrepancies,
+                        "query_sets": product_status}
+            del consumer_handoffs
+        finally:
+            clear_handoff_memo()
+            gc.collect()
         matrices["graph_follow_up"] = graph_follow_up(matrices["languages"])
         path = unit.job.output_file(COVERAGE_MATRICES, "coverage-matrices.json")
         atomic_json(path, matrices)
