@@ -146,8 +146,8 @@ def test_pin_bundle_stores_once_and_rejects_tampering(repo: Path, taxonomy, tmp_
 
 def test_task_requesting_a_tool_absent_from_role_fails(repo: Path, taxonomy) -> None:
     path = repo / "pipeline" / "guidance" / "tasks" / "inference-security-review" / "sink_up.md"
-    path.write_text(path.read_text().replace('"find", ', '"find", "query_artifacts", '))
-    with pytest.raises(GuidanceError, match="absent from role hypothesis_hunter: query_artifacts"):
+    path.write_text(path.read_text().replace('"find", ', '"find", "query_dataset_inventory", '))
+    with pytest.raises(GuidanceError, match="absent from role hypothesis_hunter: query_dataset_inventory"):
         _compose(repo, taxonomy)
 
 

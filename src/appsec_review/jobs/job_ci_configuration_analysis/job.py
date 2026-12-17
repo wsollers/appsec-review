@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -32,10 +33,16 @@ from appsec_review.retrieval import (
     SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.core import resolve_context_manifest
-from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage.validation import (
+    current_validation,
+    observed_digest,
+    remember_digest,
+    validation_scope,
+)
 from appsec_review.tool_inputs import not_applicable_summary, partition_paths
 
 from .discovery import PROVIDERS, discover
@@ -105,6 +112,48 @@ TOPOLOGY: Mapping[str, tuple[str, ...]] = {
 
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
 JOB_ID = "job_ci_configuration_analysis"
+_CI_INDEX_SELECTION = IndexSelection(
+    (
+        ("job_ci_configuration_analysis", "observations"),
+        ("job_ci_configuration_analysis", "evidence"),
+    )
+)
+
+
+def _run_validation_scope(root: Path):
+    resolved = Path(root)
+    if not resolved.is_dir() or current_validation(resolved) is not None:
+        return nullcontext()
+    return validation_scope(resolved)
+
+
+def _load_ci_verified_manifest(
+    run_root: Path,
+    path: Path,
+    expected_sha256: str,
+    *,
+    zero_ci: bool,
+) -> tuple[Mapping[str, Any], str]:
+    if zero_ci:
+        try:
+            raw_doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw_doc = None
+        if (
+            isinstance(raw_doc, Mapping)
+            and raw_doc.get("run_id") == Path(run_root).resolve().name
+            and isinstance(raw_doc.get("indexes"), list)
+            and all(
+                isinstance(item, Mapping)
+                and isinstance(item.get("producer"), Mapping)
+                and isinstance(item["producer"].get("job"), str)
+                for item in raw_doc["indexes"]
+            )
+        ):
+            return load_verified_manifest(
+                run_root, path, expected_sha256, selection=_CI_INDEX_SELECTION
+            )
+    return load_verified_manifest(run_root, path, expected_sha256)
 
 
 class CiConfigurationAnalysisFailed(RuntimeError):
@@ -506,8 +555,38 @@ def _scan(unit: UnitContext, spec: ToolSpec, executor_factory: ExecutorFactory,
     settings = _ci_settings(unit.job.config.settings)
     configured_name = spec.tool_id if spec.mode == "discovery" else spec.name
     disabled = configured_name not in settings.providers[spec.provider].tools
-    definitions = _selected(unit, spec.provider)
+    classified_out = unit.output("ci_discovery.classify_providers")
+    definitions = [dict(item) for item in classified_out["definitions"] if item["provider"] == spec.provider]
     _, max_bytes, max_observations = _bounds(unit)
+    if classified_out.get("zero_ci_definitions") is True and not definitions:
+        terminal = "CONFIGURED_DISABLED" if disabled else "NOT_APPLICABLE"
+        unit.job.events.write(
+            "CI_TOOL_SCANNED",
+            unit_id=unit.unit_id,
+            provider=spec.provider,
+            tool_id=spec.tool_id,
+            mode=spec.mode,
+            terminal_status=terminal,
+            definition_count=0,
+            record_count=0,
+            gap_count=0,
+            execution_count=0,
+        )
+        fast_result: dict[str, Any] = {
+            "provider": spec.provider,
+            "tool_id": spec.tool_id,
+            "terminal_status": terminal,
+            "raw_artifact": None,
+            "record_count": 0,
+            "gaps": [],
+            "executions": [],
+            "not_applicable_inputs": not_applicable_summary(()),
+            "disabled_by_configuration": disabled,
+            "zero_ci_fast_skip": True,
+        }
+        if disabled:
+            fast_result["coverage_disposition"] = "CONFIGURED_DISABLED"
+        return fast_result
     gaps: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
     executions: list[dict[str, Any]] = []
@@ -674,6 +753,19 @@ def _mapping_metadata(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def _normalize(unit: UnitContext, scan_id: str) -> Mapping[str, Any]:
     output = dict(unit.output(scan_id))
+    if output.get("zero_ci_fast_skip") is True and output.get("raw_artifact") is None:
+        carried = {key: value for key, value in output.items() if key not in {"gaps", "terminal_status"}}
+        return {
+            **carried,
+            "terminal_status": "NOT_APPLICABLE",
+            "gaps": [],
+            "scan_terminal_status": output["terminal_status"],
+            "scan_gap_records": [],
+            "normalized_artifact": None,
+            "record_count": 0,
+            "raw_record_count": 0,
+            "duplicate_observation_count": 0,
+        }
     raw = _read(unit.job.run_root, output["raw_artifact"])
     records = []
     for record in raw["records"]:
@@ -709,8 +801,11 @@ def _normalize(unit: UnitContext, scan_id: str) -> Mapping[str, Any]:
 
 
 def _hierarchy(unit: UnitContext) -> Mapping[str, Any]:
-    definitions = unit.output("ci_discovery.classify_providers")["definitions"]
+    classified = unit.output("ci_discovery.classify_providers")
+    definitions = classified["definitions"]
     _, max_bytes, _ = _bounds(unit)
+    if classified.get("zero_ci_definitions") is True and not definitions:
+        return {"artifact": None, "node_count": 0, "gaps": [], "terminal_status": "NOT_APPLICABLE"}
     nodes: list[dict[str, Any]] = []
     gaps: list[dict[str, Any]] = []
     for definition in definitions:
@@ -777,6 +872,23 @@ def _source_location(unit: UnitContext, record: Mapping[str, Any]) -> SourceLoca
 def _index(unit: UnitContext, spec: ToolSpec, normalize_id: str) -> Mapping[str, Any]:
     settings = _ci_settings(unit.job.config.settings)
     output = dict(unit.output(normalize_id))
+    if output.get("zero_ci_fast_skip") is True and output.get("normalized_artifact") is None:
+        return {
+            "provider": spec.provider,
+            "tool_id": spec.tool_id,
+            "terminal_status": "NOT_APPLICABLE",
+            "scan_terminal_status": output["scan_terminal_status"],
+            "scan_gap_records": [],
+            "artifact": None,
+            "index_identity": None,
+            "normalized_artifact": None,
+            "record_count": 0,
+            "gaps": [],
+            "records": [],
+            "disabled_by_configuration": output.get("disabled_by_configuration", False),
+            "not_applicable_inputs": output.get("not_applicable_inputs") or not_applicable_summary(()),
+            "zero_ci_fast_skip": True,
+        }
     normalized = _read(unit.job.run_root, output["normalized_artifact"])
     hierarchy_doc = _read(unit.job.run_root, unit.output("ci_enrichment.build_hierarchy")["artifact"])
     records = [_enrich(dict(record), hierarchy_doc["nodes"]) for record in normalized["records"]]
@@ -873,7 +985,7 @@ def _correlate(unit: UnitContext, index_ids: tuple[str, ...]) -> Mapping[str, An
                                          f"{finding['provider']} {finding['category']} {finding['message']}", finding,
                                          _source_location(unit, {**finding, "tool_id": "ci-correlator"})))
     builder.add_coverage("ci-correlation", "complete")
-    sha256 = builder.build()
+    sha256, _ = builder.build_or_reuse()
     identity = IndexIdentity("evidence", "appsec-review/retrieval-index/2", sha256, fingerprint,
                              _rel(unit.job.run_root, path), {"job": "job_ci_configuration_analysis",
                              "producer": "ci-exact-correlator"}, (), "ci_findings")
@@ -947,16 +1059,28 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
         by_provider = {provider: sum(1 for item in definitions if item["provider"] == provider) for provider in PROVIDERS}
         unit.job.events.write("CI_DEFINITIONS_DISCOVERED", unit_id=unit.unit_id, definition_count=len(definitions),
                               by_provider=by_provider, max_files=max_files, gap_count=len(gaps))
-        return {"artifact": _write(unit, "ci-definitions.json", document), **document, "gaps": gaps}
+        return {
+            "artifact": _write(unit, "ci-definitions.json", document),
+            **document,
+            "gaps": gaps,
+            "terminal_status": "NOT_APPLICABLE" if not definitions and not gaps else "SUCCEEDED",
+        }
 
     def classify_handler(unit: UnitContext) -> Mapping[str, Any]:
         source = unit.output("ci_discovery.discover_definitions")
         by_provider = {provider: [item["path"] for item in source["definitions"] if item["provider"] == provider]
                        for provider in PROVIDERS}
+        zero_ci = not source["definitions"] and not source["gaps"]
         document = {"schema": "appsec-review/ci-provider-classification/1",
                     "definitions": source["definitions"], "by_provider": by_provider, "gaps": _reasons(source["gaps"])}
-        return {"artifact": _write(unit, "provider-classification.json", document), **document,
-                "gap_records": list(source["gaps"]), "gaps": []}
+        return {
+            "artifact": _write(unit, "provider-classification.json", document),
+            **document,
+            "gap_records": list(source["gaps"]),
+            "gaps": [],
+            "zero_ci_definitions": zero_ci,
+            "terminal_status": "NOT_APPLICABLE" if zero_ci else "SUCCEEDED",
+        }
 
     units: list[Unit] = [
         Unit("ci_discovery.discover_definitions", discover_handler),
@@ -984,28 +1108,100 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
                       ("ci_correlation.correlate_findings", "ci_enrichment.build_hierarchy", *tuple(index_ids))))
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
-        manifest_path, manifest_sha = resolve_context_manifest(unit.job)
-        upstream, _ = load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
-        identities = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
-                      for item in upstream["indexes"]
-                      if item.get("producer", {}).get("job") != "job_ci_configuration_analysis"]
-        identities.extend(IndexIdentity(**{**unit.output(unit_id)["index_identity"],
-                                            "gaps": tuple(unit.output(unit_id)["index_identity"].get("gaps", ()))})
-                          for unit_id in index_ids)
-        correlation = unit.output("ci_correlation.correlate_findings")
-        identities.append(IndexIdentity(**{**correlation["index_identity"],
-                                           "gaps": tuple(correlation["index_identity"].get("gaps", ())) }))
-        combined = unit.job.output_file(CI_DOCUMENTS, "index-manifest.json")
-        write_manifest(combined, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
-                       target_root=unit.job.target_root or Path(), indexes=identities,
-                       upstream_manifests=({"path": _rel(unit.job.run_root, manifest_path),
-                                            "sha256": manifest_sha},))
-        load_verified_manifest(unit.job.run_root, combined, file_sha256(combined))
+        with _run_validation_scope(unit.job.run_root):
+            ci_identities = [
+                IndexIdentity(
+                    **{
+                        **unit.output(unit_id)["index_identity"],
+                        "gaps": tuple(unit.output(unit_id)["index_identity"].get("gaps", ())),
+                    }
+                )
+                for unit_id in index_ids
+                if unit.output(unit_id).get("index_identity") is not None
+            ]
+            zero_ci = not ci_identities
+            if zero_ci:
+                na_shard_id = "ci_not_applicable"
+                na_fingerprint = index_fingerprint(
+                    name="observations",
+                    target_snapshot=unit.job.source_fingerprint,
+                    producer_artifacts=[unit.output("ci_discovery.classify_providers")["artifact"]],
+                    tool_identity={"job": JOB_ID, "coverage_only": True},
+                    parser_identity="ci-provider-parser/1",
+                    normalizer_identity="ci-normalizer/1",
+                    mapping_identity="ci-static-source-span/1",
+                )
+                na_path = unit.job.open_sqlite_output(CI_OBSERVATIONS, f"{na_shard_id}-{na_fingerprint}.sqlite")
+                na_builder = IndexBuilder(
+                    na_path,
+                    name="observations",
+                    fingerprint=na_fingerprint,
+                    target_snapshot=unit.job.source_fingerprint,
+                    shard_id=na_shard_id,
+                )
+                na_builder.add_coverage("ci:not_applicable", "unavailable", None)
+                na_sha, _ = na_builder.build_or_reuse()
+                remember_digest(unit.job.run_root, na_path, na_sha)
+                ci_identities.append(
+                    IndexIdentity(
+                        "observations",
+                        "appsec-review/retrieval-index/2",
+                        na_sha,
+                        na_fingerprint,
+                        _rel(unit.job.run_root, na_path),
+                        {"job": JOB_ID, "coverage_only": True},
+                        (),
+                        na_shard_id,
+                    )
+                )
+            manifest_path, manifest_sha = resolve_context_manifest(unit.job)
+            upstream, _ = _load_ci_verified_manifest(
+                unit.job.run_root, manifest_path, manifest_sha, zero_ci=zero_ci
+            )
+            identities = [
+                IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
+                for item in upstream["indexes"]
+                if item.get("producer", {}).get("job") != "job_ci_configuration_analysis"
+            ]
+            identities.extend(ci_identities)
+            correlation = unit.output("ci_correlation.correlate_findings")
+            corr_ident = IndexIdentity(
+                **{
+                    **correlation["index_identity"],
+                    "gaps": tuple(correlation["index_identity"].get("gaps", ())),
+                }
+            )
+            identities.append(corr_ident)
+            for owned_ident in (*ci_identities, corr_ident):
+                remember_digest(
+                    unit.job.run_root,
+                    Path(unit.job.run_root) / owned_ident.relative_path,
+                    owned_ident.sha256,
+                )
+            combined = unit.job.output_file(CI_DOCUMENTS, "index-manifest.json")
+            write_manifest(
+                combined,
+                run_id=unit.job.run_id,
+                target_snapshot=unit.job.source_fingerprint,
+                target_root=unit.job.target_root or Path(),
+                indexes=identities,
+                upstream_manifests=(
+                    {"path": _rel(unit.job.run_root, manifest_path), "sha256": manifest_sha},
+                ),
+            )
+            combined_sha = observed_digest(unit.job.run_root, combined)
+            _load_ci_verified_manifest(
+                unit.job.run_root, combined, combined_sha, zero_ci=zero_ci
+            )
         coverage = unit.output("ci_coverage.join_coverage")
         document = {"schema": "appsec-review/ci-configuration-analysis-handoff/1",
                     "target_fingerprint": unit.job.source_fingerprint,
                     "coverage": coverage["artifact"], "canonical_findings": correlation["artifact"],
-                    "index_manifest": _artifact(unit.job.run_root, combined),
+                    "index_manifest": {
+                        "path": _rel(unit.job.run_root, combined),
+                        "sha256": combined_sha,
+                        "size_bytes": combined.stat().st_size,
+                    },
                     "finding_count": correlation["finding_count"], "gaps": _reasons(coverage["gap_records"]),
                     "gap_count": len(coverage["gap_records"]),
                     "coverage_status": coverage["coverage_status"],
@@ -1021,8 +1217,13 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
     units.append(Unit("ci_coverage.publish_handoff", publish,
                       ("ci_coverage.join_coverage", "ci_correlation.correlate_findings", *tuple(index_ids))))
     implementation = None
+    unit_executor = UnitExecutor(tuple(units))
 
-    return Job(JOB_ID, "ci_configuration_analysis", UnitExecutor(tuple(units)).execute,
+    def execute(context: Any) -> Mapping[str, Any]:
+        with _run_validation_scope(context.run_root):
+            return unit_executor.execute(context)
+
+    return Job(JOB_ID, "ci_configuration_analysis", execute,
                produces=PRODUCES, consumes=CONSUMES,
                dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT,
                always_execute=False, propagate_handoff=True,

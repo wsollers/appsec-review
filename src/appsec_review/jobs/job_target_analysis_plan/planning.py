@@ -6,13 +6,18 @@ import copy
 from functools import lru_cache
 import hashlib
 import json
+from collections.abc import Sequence
 from pathlib import PurePosixPath
+import fnmatch
+import posixpath
+import re
 from typing import Any
 
 from appsec_review.config.loader import ProposalBoundsSettings
 from appsec_review.storage import canonical_json
 from appsec_review.jobs.build_discovery import (
-    BUILD_RECIPE_SCHEMA, DISCOVERED_BUILD_SYSTEMS, validate_build_recipe,
+    BUILD_RECIPE_SCHEMA, DISCOVERED_BUILD_SYSTEMS, native_build_capability_gap,
+    validate_build_recipe,
 )
 from appsec_review.jobs.component_ownership import resolve_ownership
 from appsec_review.jobs.build_topology import (
@@ -50,6 +55,765 @@ def _under(path: str, root: str) -> bool:
     return root == "." or path == root or path.startswith(root + "/")
 
 
+_CMAKE_COMPILED_SOURCE_SUFFIXES = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm", ".s", ".asm", ".cu",
+})
+_CMAKE_TRUE_CONSTANTS = frozenset({"TRUE", "ON", "YES", "Y", "1"})
+_CMAKE_FALSE_CONSTANTS = frozenset({"FALSE", "OFF", "NO", "N", "0", "IGNORE", "NOTFOUND"})
+_CMAKE_SKIP_TARGET_KEYWORDS = frozenset({
+    "STATIC", "SHARED", "MODULE", "INTERFACE", "OBJECT", "UNKNOWN", "IMPORTED", "ALIAS",
+    "GLOBAL", "EXCLUDE_FROM_ALL", "WIN32", "MACOSX_BUNDLE", "PUBLIC", "PRIVATE", "ALL",
+    "SYSTEM", "BEFORE", "AFTER",
+})
+_CMAKE_BUILTIN_MODULES = frozenset({
+    "CTest", "GNUInstallDirs", "CMakePackageConfigHelpers", "CMakePrintHelpers",
+    "CMakeDependentOption", "FetchContent", "ExternalProject",
+    "FindPackageHandleStandardArgs", "CheckIncludeFile", "CheckIncludeFileCXX",
+    "CheckIncludeFiles", "CheckFunctionExists", "CheckSymbolExists",
+    "CheckCXXSymbolExists", "CheckLibraryExists", "CheckCCompilerFlag",
+    "CheckCXXCompilerFlag", "CheckCSourceCompiles", "CheckCXXSourceCompiles",
+    "CheckTypeSize", "CheckStructHasMember", "CheckIPOSupported",
+    "GenerateExportHeader", "TestBigEndian",
+})
+_CMAKE_BRACKET_OPEN = re.compile(r"\[(=*)\[")
+_CMAKE_IDENT = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_CMAKE_VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z_0-9]*)\}")
+
+
+def _cmake_not(value: bool | None) -> bool | None:
+    return None if value is None else (not value)
+
+
+def _cmake_and(left: bool | None, right: bool | None) -> bool | None:
+    if left is False or right is False:
+        return False
+    if left is True and right is True:
+        return True
+    return None
+
+
+def _cmake_or(left: bool | None, right: bool | None) -> bool | None:
+    if left is True or right is True:
+        return True
+    if left is False and right is False:
+        return False
+    return None
+
+
+def _eval_cmake_const_condition(tokens: Sequence[str]) -> bool | None:
+    if not tokens or any("$" in tok for tok in tokens):
+        return None
+    pos = 0
+
+    def parse_or() -> tuple[bool | None, bool]:
+        nonlocal pos
+        val, ok = parse_and()
+        if not ok:
+            return None, False
+        while pos < len(tokens) and tokens[pos].upper() == "OR":
+            pos += 1
+            rhs, ok = parse_and()
+            if not ok:
+                return None, False
+            val = _cmake_or(val, rhs)
+        return val, True
+
+    def parse_and() -> tuple[bool | None, bool]:
+        nonlocal pos
+        val, ok = parse_not()
+        if not ok:
+            return None, False
+        while pos < len(tokens) and tokens[pos].upper() == "AND":
+            pos += 1
+            rhs, ok = parse_not()
+            if not ok:
+                return None, False
+            val = _cmake_and(val, rhs)
+        return val, True
+
+    def parse_not() -> tuple[bool | None, bool]:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos].upper() == "NOT":
+            pos += 1
+            inner, ok = parse_not()
+            return (_cmake_not(inner), True) if ok else (None, False)
+        return parse_atom()
+
+    def parse_atom() -> tuple[bool | None, bool]:
+        nonlocal pos
+        if pos >= len(tokens):
+            return None, False
+        tok = tokens[pos]
+        if tok == "(":
+            pos += 1
+            inner, ok = parse_or()
+            if not ok or pos >= len(tokens) or tokens[pos] != ")":
+                return None, False
+            pos += 1
+            return inner, True
+        upper = tok.upper()
+        if tok == ")" or upper in {"AND", "OR", "NOT"}:
+            return None, False
+        pos += 1
+        if upper in _CMAKE_TRUE_CONSTANTS:
+            return True, True
+        if upper in _CMAKE_FALSE_CONSTANTS:
+            return False, True
+        return None, True
+
+    result, ok = parse_or()
+    return result if ok and pos == len(tokens) else None
+
+
+def _skip_cmake_comment(text: str, pos: int) -> int:
+    bracket = _CMAKE_BRACKET_OPEN.match(text, pos + 1)
+    if bracket is not None:
+        close = f"]{bracket.group(1)}]"
+        end = text.find(close, bracket.end())
+        return len(text) if end < 0 else end + len(close)
+    nl = text.find("\n", pos + 1)
+    return len(text) if nl < 0 else nl + 1
+
+
+@lru_cache(maxsize=1024)
+def _parse_cmake_document(text: str) -> tuple[bool, tuple[tuple[str, tuple[str, ...], int], ...]]:
+    """Parse active CMake calls, skipping comments, quoted literals, and constant-false blocks."""
+    length, pos, has_project = len(text), 0, False
+    frames: list[dict[str, Any]] = []
+    calls: list[tuple[str, tuple[str, ...], int]] = []
+
+    def active_branch() -> bool | None:
+        return frames[-1]["branch"] if frames else True
+
+    while pos < length:
+        ch = text[pos]
+        if ch.isspace():
+            pos += 1
+            continue
+        if ch == "#":
+            pos = _skip_cmake_comment(text, pos)
+            continue
+        ident = _CMAKE_IDENT.match(text, pos)
+        if ident is None:
+            nl = text.find("\n", pos)
+            pos = length if nl < 0 else nl + 1
+            continue
+        k = ident.end()
+        while k < length and (text[k].isspace() or text[k] == "#"):
+            k = (k + 1) if text[k].isspace() else _skip_cmake_comment(text, k)
+        if k >= length or text[k] != "(":
+            pos = k
+            continue
+        name = ident.group(0).lower()
+        line = text.count("\n", 0, ident.start()) + 1
+        i, depth, args = k + 1, 1, []
+        while i < length and depth > 0:
+            c = text[i]
+            if c.isspace():
+                i += 1
+            elif c == "#":
+                i = _skip_cmake_comment(text, i)
+            elif c == "(":
+                depth += 1
+                args.append("(")
+                i += 1
+            elif c == ")":
+                depth -= 1
+                if depth > 0:
+                    args.append(")")
+                i += 1
+            elif (bracket := _CMAKE_BRACKET_OPEN.match(text, i)) is not None:
+                close = f"]{bracket.group(1)}]"
+                end = text.find(close, bracket.end())
+                args.append(text[bracket.end():] if end < 0 else text[bracket.end():end])
+                i = length if end < 0 else end + len(close)
+            elif c == '"':
+                i += 1
+                buf: list[str] = []
+                while i < length and text[i] != '"':
+                    if text[i] == "\\" and i + 1 < length:
+                        buf.append({"n": "\n", "t": "\t", "r": "\r"}.get(text[i + 1], text[i + 1]))
+                        i += 2
+                    else:
+                        buf.append(text[i])
+                        i += 1
+                i += int(i < length)
+                args.append("".join(buf))
+            else:
+                tok_buf: list[str] = []
+                while i < length and not text[i].isspace() and text[i] not in '#()"':
+                    if text[i] == "\\" and i + 1 < length:
+                        tok_buf.append(text[i + 1])
+                        i += 2
+                    else:
+                        tok_buf.append(text[i])
+                        i += 1
+                raw_tok = "".join(tok_buf)
+                if ";" in raw_tok and "$<" not in raw_tok:
+                    args.extend(part for part in raw_tok.split(";") if part)
+                elif raw_tok:
+                    args.append(raw_tok)
+        pos = i
+        if name == "if":
+            parent = active_branch()
+            cond = _eval_cmake_const_condition(args)
+            frames.append({"parent": parent, "branch": _cmake_and(parent, cond), "seen": cond})
+        elif name == "elseif" and frames:
+            frame = frames[-1]
+            cond = _eval_cmake_const_condition(args)
+            frame["branch"] = _cmake_and(frame["parent"], _cmake_and(_cmake_not(frame["seen"]), cond))
+            frame["seen"] = _cmake_or(frame["seen"], cond)
+        elif name == "else" and frames:
+            frame = frames[-1]
+            frame["branch"] = _cmake_and(frame["parent"], _cmake_not(frame["seen"]))
+            frame["seen"] = True
+        elif name == "endif" and frames:
+            frames.pop()
+        elif active_branch() is not False:
+            if name == "project" and args:
+                has_project = True
+            calls.append((name, tuple(args), line))
+    return has_project, tuple(calls)
+
+
+def _norm_cmake_relpath(base: str, raw: str) -> str | None:
+    cleaned = raw.strip().strip('"').strip("'").replace("\\", "/")
+    if not cleaned or "\x00" in cleaned or "$" in cleaned or "@" in cleaned or cleaned.startswith("/"):
+        return None
+    joined = posixpath.normpath(posixpath.join(base, cleaned)) if base not in ("", ".") else posixpath.normpath(cleaned)
+    if joined == ".." or joined.startswith("../") or joined.startswith("/"):
+        return None
+    return joined
+
+
+def _expand_cmake_glob(pattern: str, recursive: bool, inventory_paths: Sequence[str]) -> list[str]:
+    if "*" not in pattern and "?" not in pattern:
+        return [pattern] if pattern in inventory_paths else []
+    if recursive or "**" in pattern:
+        eff = pattern if "**" in pattern else pattern.replace("*", "**/*", 1)
+        regex = re.compile(
+            "^"
+            + re.escape(eff).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+            + "$"
+        )
+        return sorted(path for path in inventory_paths if regex.match(path))
+    slash_count = pattern.count("/")
+    return sorted(
+        path for path in inventory_paths
+        if path.count("/") == slash_count and fnmatch.fnmatchcase(path, pattern)
+    )
+
+
+def _expand_cmake_tokens(
+    tokens: Sequence[str],
+    *,
+    root: str,
+    current_source_dir: str,
+    list_dir: str,
+    variables: Mapping[str, Sequence[str]],
+    depth: int = 0,
+) -> list[str]:
+    if depth > 4:
+        return list(tokens)
+    builtins = {
+        "CMAKE_SOURCE_DIR": [root],
+        "PROJECT_SOURCE_DIR": [root],
+        "CMAKE_CURRENT_SOURCE_DIR": [current_source_dir],
+        "CMAKE_CURRENT_LIST_DIR": [list_dir],
+    }
+    expanded: list[str] = []
+    for token in tokens:
+        cur = token
+        if cur.startswith("$<") and cur.endswith(">") and ":" in cur:
+            inner = cur[2:-1]
+            if inner.startswith("INSTALL_INTERFACE:"):
+                continue
+            payload = inner.rsplit(":", 1)[-1]
+            if "$<" not in payload:
+                cur = payload
+        exact = _CMAKE_VAR_REF.fullmatch(cur)
+        if exact is not None:
+            vals = builtins.get(exact.group(1)) or variables.get(exact.group(1))
+            if vals is not None:
+                expanded.extend(_expand_cmake_tokens(
+                    vals, root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables, depth=depth + 1,
+                ))
+            continue
+        if "${" in cur:
+            unresolved = False
+
+            def _sub(match: re.Match[str]) -> str:
+                nonlocal unresolved
+                vals = builtins.get(match.group(1)) or variables.get(match.group(1))
+                if vals is None or len(vals) != 1:
+                    unresolved = True
+                    return match.group(0)
+                return vals[0]
+
+            replaced = _CMAKE_VAR_REF.sub(_sub, cur)
+            if not unresolved and replaced != cur:
+                expanded.extend(_expand_cmake_tokens(
+                    (replaced,), root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables, depth=depth + 1,
+                ))
+                continue
+        if ";" in cur and "$<" not in cur:
+            expanded.extend(part for part in cur.split(";") if part)
+        else:
+            expanded.append(cur)
+    return expanded
+
+
+def _is_compiled_cmake_source(path: str) -> bool:
+    if "*" in path or "?" in path:
+        parent = posixpath.dirname(path)
+        if not parent or "*" in parent or "?" in parent:
+            return False
+    return PurePosixPath(path).suffix.lower() in _CMAKE_COMPILED_SOURCE_SUFFIXES
+
+
+def _cmake_unit_coverage(
+    unit: Mapping[str, Any],
+    docs_by_path: Mapping[str, str],
+    inventory_paths: Sequence[str],
+) -> dict[str, Any]:
+    root = str(unit.get("root") or ".")
+    entry_paths = [
+        "CMakeLists.txt" if root == "." else f"{root}/CMakeLists.txt",
+        *(
+            str(m["path"]) for m in unit.get("markers", ())
+            if isinstance(m, Mapping) and isinstance(m.get("path"), str)
+            and PurePosixPath(str(m["path"])).name.lower() == "cmakelists.txt"
+        ),
+    ]
+    added_subdirs: dict[str, list[str]] = defaultdict(list)
+    exclude_subdirs: dict[str, list[str]] = defaultdict(list)
+    compiled_sources: dict[str, list[str]] = defaultdict(list)
+    declared_targets: set[str] = set()
+    linked_targets: set[str] = set()
+    has_project = False
+
+    variables: dict[str, list[str]] = {
+        "CMAKE_SOURCE_DIR": [root],
+        "PROJECT_SOURCE_DIR": [root],
+    }
+    module_dirs: list[str] = []
+    visited: set[tuple[str, str]] = set()
+    queue: list[tuple[str, str]] = [
+        (entry, posixpath.dirname(entry) or ".")
+        for entry in dict.fromkeys(entry_paths) if entry in docs_by_path
+    ]
+    idx = 0
+    while idx < len(queue):
+        doc_path, current_source_dir = queue[idx]
+        idx += 1
+        if (doc_path, current_source_dir) in visited:
+            continue
+        visited.add((doc_path, current_source_dir))
+        doc_text = docs_by_path.get(doc_path)
+        if not isinstance(doc_text, str):
+            continue
+        list_dir = posixpath.dirname(doc_path) or "."
+        doc_has_project, calls = _parse_cmake_document(doc_text)
+        if doc_path in entry_paths and doc_has_project:
+            has_project = True
+        for name, args, line in calls:
+            evidence = f"{doc_path}:{line}"
+            if name == "project" and args:
+                variables.setdefault("PROJECT_NAME", [args[0]])
+            elif name == "set" and args and "$" not in args[0]:
+                vals = list(args[1:])
+                if vals and vals[-1].upper() == "PARENT_SCOPE":
+                    vals = vals[:-1]
+                upper_vals = [v.upper() for v in vals]
+                if "CACHE" in upper_vals:
+                    vals = vals[:upper_vals.index("CACHE")]
+                variables[args[0]] = _expand_cmake_tokens(
+                    vals, root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                )
+            elif name == "list" and len(args) >= 3 and args[0].upper() == "APPEND":
+                appended = _expand_cmake_tokens(
+                    args[2:], root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                )
+                if args[1] == "CMAKE_MODULE_PATH":
+                    for item in appended:
+                        if (norm_mod := _norm_cmake_relpath(current_source_dir, item)) is not None:
+                            module_dirs.append(norm_mod)
+                else:
+                    variables.setdefault(args[1], []).extend(appended)
+            elif name == "file" and len(args) >= 3 and args[0].upper() in {"GLOB", "GLOB_RECURSE"}:
+                recursive = args[0].upper() == "GLOB_RECURSE"
+                raw_patterns: list[str] = []
+                p_idx = 2
+                while p_idx < len(args):
+                    up = args[p_idx].upper()
+                    if up in {"CONFIGURE_DEPENDS", "FOLLOW_SYMLINKS"}:
+                        p_idx += 1
+                    elif up in {"LIST_DIRECTORIES", "RELATIVE"} and p_idx + 1 < len(args):
+                        p_idx += 2
+                    else:
+                        raw_patterns.append(args[p_idx])
+                        p_idx += 1
+                matched_files: list[str] = []
+                for pat in _expand_cmake_tokens(
+                    raw_patterns, root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                ):
+                    norm_pat = _norm_cmake_relpath(current_source_dir, pat)
+                    if norm_pat is None:
+                        continue
+                    matched_files.extend(_expand_cmake_glob(norm_pat, recursive, inventory_paths))
+                    if _is_compiled_cmake_source(norm_pat):
+                        matched_files.append(norm_pat)
+                        if evidence not in compiled_sources[norm_pat]:
+                            compiled_sources[norm_pat].append(evidence)
+                variables[args[1]] = list(dict.fromkeys(matched_files))
+            elif name == "aux_source_directory" and len(args) >= 2:
+                dir_tokens = _expand_cmake_tokens(
+                    (args[0],), root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                )
+                if dir_tokens and (norm_dir := _norm_cmake_relpath(current_source_dir, dir_tokens[0])) is not None:
+                    found = [
+                        p for p in inventory_paths
+                        if (posixpath.dirname(p) or ".") == norm_dir and _is_compiled_cmake_source(p)
+                    ]
+                    synthetic = f"{norm_dir}/*.c" if norm_dir != "." else "*.c"
+                    variables.setdefault(args[1], []).extend([*found, synthetic])
+            elif name == "include" and args and args[0] not in _CMAKE_BUILTIN_MODULES:
+                inc_tokens = _expand_cmake_tokens(
+                    (args[0],), root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                )
+                if inc_tokens:
+                    inc_arg = inc_tokens[0]
+                    norm_inc = _norm_cmake_relpath(list_dir, inc_arg)
+                    if norm_inc is not None and norm_inc in docs_by_path:
+                        queue.append((norm_inc, current_source_dir))
+                    elif "/" not in inc_arg and "$" not in inc_arg:
+                        for mod_dir in module_dirs:
+                            cand = f"{mod_dir}/{inc_arg}.cmake" if mod_dir != "." else f"{inc_arg}.cmake"
+                            if cand in docs_by_path:
+                                queue.append((cand, current_source_dir))
+            elif name == "add_subdirectory" and args:
+                sub_tokens = _expand_cmake_tokens(
+                    (args[0],), root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                )
+                if sub_tokens:
+                    sub_dir = _norm_cmake_relpath(current_source_dir, sub_tokens[0])
+                    if sub_dir is not None and sub_dir != root:
+                        if "EXCLUDE_FROM_ALL" in {a.upper() for a in args[1:]}:
+                            if evidence not in exclude_subdirs[sub_dir]:
+                                exclude_subdirs[sub_dir].append(evidence)
+                        else:
+                            if evidence not in added_subdirs[sub_dir]:
+                                added_subdirs[sub_dir].append(evidence)
+                            sub_cmake = "CMakeLists.txt" if sub_dir == "." else f"{sub_dir}/CMakeLists.txt"
+                            if sub_cmake in docs_by_path:
+                                queue.append((sub_cmake, sub_dir))
+            elif name in {"add_executable", "add_library"} and args:
+                upper_rest = {a.upper() for a in args[1:]}
+                if "IMPORTED" not in upper_rest and "ALIAS" not in upper_rest:
+                    declared_targets.add(args[0])
+                    for cand in _expand_cmake_tokens(
+                        args[1:], root=root, current_source_dir=current_source_dir,
+                        list_dir=list_dir, variables=variables,
+                    ):
+                        if cand.upper() in _CMAKE_SKIP_TARGET_KEYWORDS:
+                            continue
+                        norm_src = cand if cand in compiled_sources else _norm_cmake_relpath(current_source_dir, cand)
+                        if norm_src is not None and _is_compiled_cmake_source(norm_src):
+                            if evidence not in compiled_sources[norm_src]:
+                                compiled_sources[norm_src].append(evidence)
+            elif name == "target_sources" and len(args) >= 2:
+                raw_items: list[str] = []
+                for item_arg in args[1:]:
+                    if item_arg.upper() == "FILE_SET":
+                        break
+                    if item_arg.upper() not in _CMAKE_SKIP_TARGET_KEYWORDS:
+                        raw_items.append(item_arg)
+                for cand in _expand_cmake_tokens(
+                    raw_items, root=root, current_source_dir=current_source_dir,
+                    list_dir=list_dir, variables=variables,
+                ):
+                    if cand.upper() in _CMAKE_SKIP_TARGET_KEYWORDS:
+                        continue
+                    norm_src = cand if cand in compiled_sources else _norm_cmake_relpath(current_source_dir, cand)
+                    if norm_src is not None and _is_compiled_cmake_source(norm_src):
+                        if evidence not in compiled_sources[norm_src]:
+                            compiled_sources[norm_src].append(evidence)
+            elif name in {"target_link_libraries", "add_dependencies"} and len(args) >= 2:
+                for dep in args[1:]:
+                    if dep.upper() not in {"PUBLIC", "PRIVATE", "INTERFACE", "LINK_PUBLIC",
+                                           "LINK_PRIVATE", "LINK_INTERFACE_LIBRARIES",
+                                           "OPTIMIZED", "DEBUG", "GENERAL"}:
+                        linked_targets.add(dep)
+
+    for drive in unit.get("drives", ()):
+        if isinstance(drive, Mapping) and drive.get("via") == "add_subdirectory" and not drive.get("unresolved"):
+            d_path = str(drive.get("path") or "")
+            if d_path and d_path != root:
+                ev = str(drive.get("evidence") or "drives:add_subdirectory")
+                if ev not in added_subdirs[d_path]:
+                    added_subdirs[d_path].append(ev)
+    for point in unit.get("build_points", ()):
+        if isinstance(point, Mapping) and point.get("kind") not in {"imported", "alias"}:
+            ev = str(point.get("evidence") or "build_points")
+            if point.get("name"):
+                declared_targets.add(str(point["name"]))
+            for src in point.get("sources", ()):
+                src_str = str(src)
+                if _is_compiled_cmake_source(src_str) and ev not in compiled_sources[src_str]:
+                    compiled_sources[src_str].append(ev)
+
+    return {
+        "has_project": has_project,
+        "added_subdirs": dict(added_subdirs),
+        "exclude_subdirs": dict(exclude_subdirs),
+        "compiled_sources": dict(compiled_sources),
+        "declared_targets": declared_targets,
+        "linked_targets": linked_targets,
+    }
+
+
+def _is_active_cmake_parent(
+    unit: Mapping[str, Any],
+    *,
+    abstained_ids: Collection[str] = (),
+    child_has_recipe: bool = False,
+) -> bool:
+    if unit.get("build_system") != "cmake":
+        return False
+    if unit.get("disabled") is True or unit.get("enabled", True) is False:
+        return False
+    if unit.get("disposition") in {"unsupported", "rejected"}:
+        return False
+    if unit.get("build_mode") in {"skipped_policy", "unsupported_platform", "source-only"}:
+        return False
+    if native_build_capability_gap(unit) is not None:
+        return False
+    uid = str(unit.get("build_unit_id") or "")
+    if uid and uid in abstained_ids and child_has_recipe:
+        return False
+    return True
+
+
+def _partition_cmake_units(
+    units: Sequence[Mapping[str, Any]],
+    files: Sequence[Mapping[str, Any]] = (),
+    *,
+    extra_documents: Sequence[Mapping[str, Any]] = (),
+    abstained_ids: Collection[str] = (),
+    recipe_ids: Collection[str] = (),
+    catalog_units_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Deterministically subsume child CMake units covered by an active ancestor CMake unit."""
+    unit_list = list(units)
+    cmake_units = [
+        u for u in unit_list
+        if isinstance(u, Mapping) and u.get("build_system") == "cmake" and isinstance(u.get("build_unit_id"), str)
+    ]
+    if len(cmake_units) < 2:
+        return unit_list, []
+
+    docs_by_path: dict[str, str] = {}
+    for collection in (unit_list, tuple(catalog_units_by_id.values()) if catalog_units_by_id else ()):
+        for u in collection:
+            if not isinstance(u, Mapping):
+                continue
+            for doc in u.get("descriptor_package", {}).get("documents", ()):
+                if isinstance(doc, Mapping) and isinstance(doc.get("path"), str) and isinstance(doc.get("content"), str):
+                    docs_by_path.setdefault(doc["path"], doc["content"])
+    for doc in extra_documents:
+        if isinstance(doc, Mapping) and isinstance(doc.get("path"), str) and isinstance(doc.get("content"), str):
+            docs_by_path.setdefault(doc["path"], doc["content"])
+
+    inventory_paths = sorted({
+        *(str(item["path"]) for item in files if isinstance(item, Mapping) and isinstance(item.get("path"), str)),
+        *docs_by_path.keys(),
+    })
+
+    def _enriched(u: Mapping[str, Any]) -> Mapping[str, Any]:
+        if catalog_units_by_id and u["build_unit_id"] in catalog_units_by_id:
+            return {**catalog_units_by_id[u["build_unit_id"]], **u}
+        return u
+
+    ordered_cmake = sorted(
+        cmake_units,
+        key=lambda u: (
+            0 if str(u.get("root") or ".") == "." else str(u.get("root")).count("/") + 1,
+            str(u.get("root") or "."),
+            str(u["build_unit_id"]),
+        ),
+    )
+    coverage_by_id = {
+        str(u["build_unit_id"]): _cmake_unit_coverage(_enriched(u), docs_by_path, inventory_paths)
+        for u in ordered_cmake
+    }
+    all_cmake_roots = {str(u.get("root") or ".") for u in ordered_cmake}
+    abstained_set, recipe_set = set(abstained_ids), set(recipe_ids)
+    subsumed_by_id: dict[str, dict[str, Any]] = {}
+
+    for p_idx, parent in enumerate(ordered_cmake):
+        parent_id = str(parent["build_unit_id"])
+        if parent_id in subsumed_by_id:
+            continue
+        parent_root = str(parent.get("root") or ".")
+        parent_cov = coverage_by_id[parent_id]
+        for child in ordered_cmake[p_idx + 1:]:
+            child_id = str(child["build_unit_id"])
+            if child_id == parent_id or child_id in subsumed_by_id:
+                continue
+            child_root = str(child.get("root") or ".")
+            if child_root == parent_root or not _under(child_root, parent_root):
+                continue
+            if not _is_active_cmake_parent(
+                parent, abstained_ids=abstained_set, child_has_recipe=(child_id in recipe_set)
+            ):
+                continue
+            child_cov = coverage_by_id[child_id]
+            via: str | None = None
+            evidence: list[str] = []
+            if child_root in parent_cov["added_subdirs"]:
+                via = "add_subdirectory"
+                evidence = sorted(set(parent_cov["added_subdirs"][child_root]))
+            elif child_root in parent_cov["exclude_subdirs"] and (
+                not child_cov["has_project"]
+                or bool(parent_cov["linked_targets"] & child_cov["declared_targets"])
+            ):
+                via = "add_subdirectory"
+                evidence = sorted(set(parent_cov["exclude_subdirs"][child_root]))
+            else:
+                deeper_roots = [
+                    r for r in all_cmake_roots
+                    if r != child_root and _under(r, child_root) and r not in child_cov["added_subdirs"]
+                ]
+                child_src_dir = f"{child_root}/src"
+                matched_evs: list[str] = []
+                matched_srcs: list[str] = []
+                for src_path, src_evs in sorted(parent_cov["compiled_sources"].items()):
+                    if not _under(src_path, child_root):
+                        continue
+                    if any(_under(src_path, dr) for dr in deeper_roots):
+                        continue
+                    if _under(src_path, child_src_dir) or src_path in child_cov["compiled_sources"]:
+                        matched_srcs.append(src_path)
+                        matched_evs.extend(src_evs)
+                if matched_srcs:
+                    via = "parent_compiled_sources"
+                    evidence = list(dict.fromkeys([*matched_evs[:8], *matched_srcs[:8]]))
+            if via is not None:
+                markers = child.get("markers") or ()
+                child_manifest = copy.deepcopy(markers[0]) if markers else None
+                ev_summary = ", ".join(evidence[:4])
+                note = (
+                    f"Subsumed redundant child CMake build unit '{child_id}' at '{child_root}' "
+                    f"into authoritative parent CMake build unit '{parent_id}' at '{parent_root}' "
+                    f"via {via}" + (f" ({ev_summary})" if ev_summary else "") + "."
+                )
+                subsumed_by_id[child_id] = {
+                    "build_unit_id": child_id,
+                    "root": child_root,
+                    "build_system": "cmake",
+                    "manifest": child_manifest,
+                    "subsumed_by": parent_id,
+                    "parent_root": parent_root,
+                    "provenance": "deterministic-cmake-subsumption",
+                    "via": via,
+                    "evidence": evidence,
+                    "note": note,
+                }
+
+    if not subsumed_by_id:
+        return unit_list, []
+    active = [
+        u for u in unit_list
+        if not (isinstance(u, Mapping) and str(u.get("build_unit_id", "")) in subsumed_by_id)
+    ]
+    ordered_records = [
+        subsumed_by_id[uid]
+        for uid in sorted(subsumed_by_id, key=lambda k: (subsumed_by_id[k]["root"], k))
+    ]
+    return active, ordered_records
+
+
+def _sync_topology_cmake_subsumption(
+    topology: dict[str, Any],
+    subsumed_records: Sequence[Mapping[str, Any]],
+    *,
+    dropped_recipe_ids: Collection[str] = (),
+) -> None:
+    """Prune subsumed child CMake units from topology lists and update cross-references cleanly."""
+    existing_by_id = {
+        str(item["build_unit_id"]): dict(item)
+        for item in topology.get("subsumed_build_units", ())
+        if isinstance(item, Mapping) and isinstance(item.get("build_unit_id"), str)
+    }
+    for rec in subsumed_records:
+        existing_by_id[str(rec["build_unit_id"])] = copy.deepcopy(dict(rec))
+    dropped_set = set(dropped_recipe_ids)
+    for uid, rec in existing_by_id.items():
+        if uid in dropped_set:
+            rec["dropped_standalone_recipe"] = True
+
+    merged_records = [
+        existing_by_id[uid]
+        for uid in sorted(existing_by_id, key=lambda k: (str(existing_by_id[k].get("root", "")), k))
+    ]
+    subsumed_map = {str(rec["build_unit_id"]): str(rec["subsumed_by"]) for rec in merged_records}
+    subsumed_root_map = {str(rec["root"]): str(rec["parent_root"]) for rec in merged_records}
+
+    if subsumed_map:
+        topology["build_actions"] = [
+            action for action in topology.get("build_actions", ())
+            if str(action.get("build_unit_id", "")) not in subsumed_map
+        ]
+        for action in topology["build_actions"]:
+            if "parallel_with" in action and isinstance(action["parallel_with"], list):
+                own_id = str(action.get("build_unit_id", ""))
+                remapped = [subsumed_map.get(str(peer), str(peer)) for peer in action["parallel_with"]]
+                action["parallel_with"] = list(dict.fromkeys(p for p in remapped if p != own_id))
+
+        children_by_parent: dict[str, list[str]] = defaultdict(list)
+        notes_by_parent: dict[str, list[str]] = defaultdict(list)
+        for rec in merged_records:
+            p_uid = str(rec["subsumed_by"])
+            children_by_parent[p_uid].append(str(rec["build_unit_id"]))
+            notes_by_parent[p_uid].append(str(rec["note"]))
+
+        kept_systems = []
+        for sys_entry in topology.get("build_systems", ()):
+            sys_uid = str(sys_entry.get("build_unit_id", ""))
+            if sys_uid and sys_uid in subsumed_map:
+                continue
+            updated_sys = dict(sys_entry)
+            if sys_uid in children_by_parent:
+                updated_sys["subsumed_build_units"] = sorted(set(children_by_parent[sys_uid]))
+                updated_sys["note"] = " ".join(notes_by_parent[sys_uid])
+            kept_systems.append(updated_sys)
+        topology["build_systems"] = kept_systems
+
+        active_roots = {str(action.get("root", "")) for action in topology["build_actions"]}
+        updated_rels = []
+        for rel in topology.get("relationships", ()):
+            if (isinstance(rel, Mapping) and rel.get("kind") == "component_build_root"
+                    and str(rel.get("build_root", "")) in subsumed_root_map
+                    and str(rel.get("build_root", "")) not in active_roots):
+                new_rel = {**dict(rel), "build_root": subsumed_root_map[str(rel["build_root"])]}
+                if new_rel not in updated_rels:
+                    updated_rels.append(new_rel)
+            elif rel not in updated_rels:
+                updated_rels.append(rel)
+        topology["relationships"] = updated_rels
+
+    if merged_records or "subsumed_build_units" in topology:
+        topology["subsumed_build_units"] = merged_records
+
+
 def _component_paths(files: tuple[Mapping[str, Any], ...], components: tuple[Mapping[str, Any], ...]) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {str(item["component_id"]): [] for item in components}
     for item in files:
@@ -84,6 +848,9 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
         prefixes.append({"prefix": prefix, "file_count": len(values), "sample": samples})
     languages = Counter(str(item.get("language") or "Other") for item in files)
     component_paths = _component_paths(files, components)
+    active_build_units, subsumed_build_units = _partition_cmake_units(
+        catalog.get("build_units", ()), files
+    )
     summary = {
         "schema": SUMMARY_SCHEMA,
         "source_fingerprint": catalog["source_fingerprint"],
@@ -101,8 +868,9 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
         "recognized_build_files": list(catalog["build_files"]),
         "compile_databases": list(catalog["compile_databases"]),
         "accepted_artifacts": list(catalog.get("accepted_artifacts", ())),
-        "build_units": copy.deepcopy(list(catalog.get("build_units", ()))),
+        "build_units": copy.deepcopy(active_build_units),
         "catalog_gaps": list(catalog.get("gaps", ())),
+        **({"subsumed_build_units": subsumed_build_units} if subsumed_build_units else {}),
     }
     summary["summary_sha256"] = "0" * 64
     def item_count() -> int:
@@ -263,11 +1031,12 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
         else:
             skipped.append({"scanner_id": tool_id, "reason": "no accepted catalog input satisfies deterministic applicability",
                             "mandatory": tool_id in MANDATORY_BASELINE})
+    active_units, subsumed_units = _partition_cmake_units(catalog.get("build_units", ()), files)
     systems = [{"build_system": unit["build_system"], "root": unit["root"],
                 "manifest": unit["markers"][0] if unit.get("markers") else None,
                 "build_unit_id": unit["build_unit_id"],
                 "provenance": unit.get("provenance", "deterministic-marker"), "confidence": "high"}
-               for unit in catalog.get("build_units", ())]
+               for unit in active_units]
     compile_databases = [{"path": item["path"], "sha256": item["sha256"], "status": "cataloged"}
                          for item in catalog["compile_databases"]]
     component_values = []
@@ -315,7 +1084,7 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
                                   if "parallel_with" in item else {}),
                                "recipe": None, "requires_inference": item["build_system"] != "unity",
                                "executable": False}
-                              for item in catalog.get("build_units", ())],
+                              for item in active_units],
             "compile_databases": compile_databases,
             "compile_units": [{"compile_database": item["path"], "status": "cataloged-unexpanded"}
                               for item in compile_databases],
@@ -332,12 +1101,35 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
         "coverage_gaps": list(dict.fromkeys(gaps)), "model": {"status": "NOT_NEEDED", "proposal_sha256": None},
         "history_priority": history_priority(history, catalog),
     }
+    if subsumed_units:
+        _sync_topology_cmake_subsumption(plan["build_topology"], subsumed_units)
     _publish_build_graph(plan)
     return plan
 
 
 def _publish_build_graph(plan: dict[str, Any]) -> None:
     topology = plan["build_topology"]
+    actions = topology.get("build_actions", ())
+    if sum(1 for a in actions if isinstance(a, Mapping) and a.get("build_system") == "cmake") >= 2:
+        recipe_ids = {
+            str(a["build_unit_id"]) for a in actions
+            if isinstance(a, Mapping) and isinstance(a.get("build_unit_id"), str) and a.get("recipe") is not None
+        }
+        null_ids = {
+            str(a["build_unit_id"]) for a in actions
+            if isinstance(a, Mapping) and isinstance(a.get("build_unit_id"), str) and a.get("recipe") is None
+        }
+        _, extra_subsumed = _partition_cmake_units(
+            actions,
+            extra_documents=plan.get("planning_evidence", ()),
+            abstained_ids=null_ids,
+            recipe_ids=recipe_ids,
+        )
+        if extra_subsumed:
+            _sync_topology_cmake_subsumption(
+                topology, extra_subsumed,
+                dropped_recipe_ids=(recipe_ids & {str(r["build_unit_id"]) for r in extra_subsumed}),
+            )
     environment = plan.get("build_environment")
     graph, bundle, refinement = compile_planning_topology(
         topology["build_actions"], source_fingerprint=plan["source_fingerprint"],
@@ -537,7 +1329,12 @@ def validate_proposal(proposal: Mapping[str, Any], *, catalog: Mapping[str, Any]
             errors.extend(f"build_recipes[{index}]: {error}" for error in validate_build_recipe(recipe, units[unit_id]))
         if seen_recipes & abstained:
             errors.append("unit cannot have both a recipe and an abstention")
-        missing = sorted(set(units) - seen_recipes - abstained)
+        active_units, _ = _partition_cmake_units(
+            catalog.get("build_units", ()), catalog.get("files", ()),
+            abstained_ids=abstained, recipe_ids=seen_recipes,
+        )
+        required_unit_ids = {str(item["build_unit_id"]) for item in active_units}
+        missing = sorted(required_unit_ids - seen_recipes - abstained)
         if missing:
             errors.append("build_recipes omitted accepted build units: " + ", ".join(missing[:8]))
     return errors
@@ -570,6 +1367,53 @@ def merge_proposal(plan: Mapping[str, Any], proposal: Mapping[str, Any], catalog
             if relation not in result["build_topology"]["relationships"]:
                 result["build_topology"]["relationships"].append(relation)
     recipes = index_nodes_by_id(proposal["build_recipes"])
+    abstained_ids = {
+        str(item["build_unit_id"]) for item in proposal.get("abstentions", ())
+        if isinstance(item, Mapping) and isinstance(item.get("build_unit_id"), str)
+    }
+    catalog_units = index_nodes_by_id(catalog.get("build_units", ()))
+    active_cat_units, subsumed_cat = _partition_cmake_units(
+        catalog.get("build_units", ()), catalog.get("files", ()),
+        extra_documents=result.get("planning_evidence", ()),
+        abstained_ids=abstained_ids, recipe_ids=set(recipes),
+        catalog_units_by_id=catalog_units,
+    )
+    existing_action_ids = {str(a.get("build_unit_id", "")) for a in result["build_topology"]["build_actions"]}
+    default_variant = dict.fromkeys(VARIANT_FIELDS)
+    for item in active_cat_units:
+        uid = str(item["build_unit_id"])
+        if uid not in existing_action_ids:
+            result["build_topology"]["build_actions"].append({
+                "action": "configure-and-build", "root": item["root"],
+                "family": item["family"], "build_system": item["build_system"],
+                "build_unit_id": uid,
+                "markers": list(item.get("markers", ())),
+                "descriptor_package": dict(item.get("descriptor_package", {})),
+                "project_type": item.get("project_type", "generic"),
+                "descriptor_facts": dict(item.get("descriptor_facts", {})),
+                "engine": dict(item.get("engine", {})),
+                "engine_project": dict(item.get("engine_project", {})),
+                "required_image_profile": item.get("required_image_profile", item["family"]),
+                "build_variant": dict(item.get("build_variant", default_variant)),
+                **({"capture_authority": item["capture_authority"]} if "capture_authority" in item else {}),
+                **({"parallel_with": list(item["parallel_with"])} if "parallel_with" in item else {}),
+                "recipe": None, "requires_inference": item["build_system"] != "unity",
+                "executable": False,
+            })
+            result["build_topology"]["build_systems"].append({
+                "build_system": item["build_system"], "root": item["root"],
+                "manifest": item["markers"][0] if item.get("markers") else None,
+                "build_unit_id": uid,
+                "provenance": item.get("provenance", "deterministic-marker"), "confidence": "high",
+            })
+    if subsumed_cat:
+        result["build_topology"].pop("subsumed_build_units", None)
+        _sync_topology_cmake_subsumption(
+            result["build_topology"], subsumed_cat,
+            dropped_recipe_ids=(set(recipes) & {str(r["build_unit_id"]) for r in subsumed_cat}),
+        )
+    else:
+        result["build_topology"].pop("subsumed_build_units", None)
     for action in result["build_topology"]["build_actions"]:
         recipe = recipes.get(action.get("build_unit_id"))
         if recipe is not None:
@@ -1059,10 +1903,32 @@ def validate_plan(plan: Mapping[str, Any], catalog: Mapping[str, Any]) -> None:
         raise ValueError("analysis planning may not authorize executable build actions")
     units = index_nodes_by_id(catalog.get("build_units", ()))
     default_variant = dict.fromkeys(VARIANT_FIELDS)
-    action_ids = [str(action.get("build_unit_id", ""))
-                  for action in plan.get("build_topology", {}).get("build_actions", [])]
-    if len(action_ids) != len(set(action_ids)) or set(action_ids) != set(units):
+    raw_actions = plan.get("build_topology", {}).get("build_actions", [])
+    action_ids = [str(action.get("build_unit_id", "")) for action in raw_actions]
+    plan_recipe_ids = {
+        str(action.get("build_unit_id", ""))
+        for action in raw_actions
+        if isinstance(action, Mapping) and action.get("recipe") is not None
+    }
+    plan_null_ids = set(units) - plan_recipe_ids
+    active_units, _ = _partition_cmake_units(
+        catalog.get("build_units", ()), catalog.get("files", ()),
+        abstained_ids=plan_null_ids, recipe_ids=plan_recipe_ids,
+        catalog_units_by_id=units,
+    )
+    expected_units = index_nodes_by_id(active_units)
+    if len(action_ids) != len(set(action_ids)) or set(action_ids) != set(expected_units):
         raise ValueError("analysis plan must account for every accepted build unit exactly once")
+    recorded_subsumed = plan.get("build_topology", {}).get("subsumed_build_units")
+    if recorded_subsumed is not None:
+        if not isinstance(recorded_subsumed, list) or any(
+            not isinstance(item, Mapping)
+            or str(item.get("build_unit_id", "")) not in units
+            or str(item.get("build_unit_id", "")) in expected_units
+            or str(item.get("subsumed_by", "")) not in expected_units
+            for item in recorded_subsumed
+        ):
+            raise ValueError("analysis plan subsumed_build_units differs from accepted catalog CMake coverage")
     for action in plan.get("build_topology", {}).get("build_actions", []):
         unit_id = str(action.get("build_unit_id", ""))
         if unit_id not in units:

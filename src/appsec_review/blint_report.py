@@ -28,9 +28,29 @@ METADATA_SUFFIX = "-metadata.json"
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 MAX_ITEMS = 20_000
 # Hardening facts kept from each per-binary metadata file (the rest — strings, symbols — is large).
-METADATA_FIELDS = ("file_path", "binary_type", "exe_type", "file_type", "machine_type", "is_pie",
-                   "has_nx", "relro", "static", "is_shared_library", "has_canary", "fortify",
-                   "llvm_target_tuple")
+_DIRECT_METADATA_FIELDS = (
+    "file_path", "binary_type", "exe_type", "file_type", "machine_type",
+    "is_pie", "has_nx", "relro", "static", "stripped", "rpath", "runpath",
+    "is_shared_library", "has_canary", "fortify", "llvm_target_tuple",
+)
+METADATA_FIELDS = (
+    *_DIRECT_METADATA_FIELDS,
+    "canary", "pie", "nx", "fortify_source", "has_rpath", "has_runpath",
+    "dso", "shared_library", "security_properties",
+)
+_PROPERTY_MAPPINGS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("has_canary", ("canary", "has_canary"), ("has_canary", "canary")),
+    ("is_pie", ("pie", "is_pie"), ("is_pie", "pie")),
+    ("has_nx", ("nx", "has_nx"), ("has_nx", "nx")),
+    ("relro", ("relro",), ("relro",)),
+    ("fortify", ("fortify", "fortify_source"), ("fortify", "fortify_source")),
+    ("static", ("static",), ("static",)),
+    ("stripped", ("stripped",), ("stripped",)),
+    ("rpath", ("rpath", "has_rpath"), ("rpath", "has_rpath")),
+    ("runpath", ("runpath", "has_runpath"), ("runpath", "has_runpath")),
+    ("is_shared_library", ("dso", "shared_library", "is_shared_library"),
+     ("is_shared_library", "dso", "shared_library")),
+)
 FINDING_FIELDS = ("id", "title", "severity", "filename", "exe_name", "exe_type")
 
 
@@ -38,6 +58,58 @@ def _load(path: Path) -> Any:
     if path.stat().st_size > MAX_REPORT_BYTES:
         raise ValueError(f"blint report exceeds the parser byte bound: {path.name}")
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _first_non_none(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def _copy_security_properties(raw_props: Mapping[str, Any]) -> dict[str, Any]:
+    props: dict[str, Any] = {}
+    for key, value in raw_props.items():
+        if not isinstance(key, str):
+            continue
+        if value is None or isinstance(value, (bool, int, float)):
+            props[key] = value
+        elif isinstance(value, str):
+            props[key] = value[:1024]
+        elif isinstance(value, list) and all(
+            item is None or isinstance(item, (bool, int, float, str)) for item in value[:64]
+        ):
+            props[key] = [item[:1024] if isinstance(item, str) else item for item in value[:64]]
+    for short_key, legacy_key in (("canary", "has_canary"), ("pie", "is_pie"), ("nx", "has_nx")):
+        if _first_non_none(props, (short_key,)) is None:
+            alias_val = _first_non_none(props, (legacy_key,))
+            if alias_val is not None:
+                props[short_key] = alias_val
+    return props
+
+
+def _assemble_metadata(report_name: str, document: Mapping[str, Any]) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "report": report_name,
+        **{key: document[key] for key in _DIRECT_METADATA_FIELDS if key in document},
+    }
+    for canonical, _, top_keys in _PROPERTY_MAPPINGS:
+        if entry.get(canonical) is None:
+            fallback = _first_non_none(document, top_keys)
+            if fallback is not None:
+                entry[canonical] = fallback
+    raw_props = document.get("security_properties")
+    if isinstance(raw_props, Mapping):
+        props = _copy_security_properties(raw_props)
+        for canonical, prop_keys, _ in _PROPERTY_MAPPINGS:
+            value = _first_non_none(props, prop_keys)
+            if value is not None:
+                entry[canonical] = value
+        for short_key, canonical in (("canary", "has_canary"), ("pie", "is_pie"), ("nx", "has_nx")):
+            if _first_non_none(props, (short_key,)) is None and entry.get(canonical) is not None:
+                props[short_key] = entry[canonical]
+        entry["security_properties"] = props
+    return entry
 
 
 def _items(document: Any, key: str) -> tuple[list[dict[str, Any]], bool, int]:
@@ -68,8 +140,7 @@ def assemble(reports_dir: Path) -> dict[str, Any]:
         document = _load(path)
         if not isinstance(document, Mapping):
             raise ValueError(f"blint metadata report is malformed: {path.name}")
-        analyzed.append({"report": path.name,
-                         **{key: document.get(key) for key in METADATA_FIELDS if key in document}})
+        analyzed.append(_assemble_metadata(path.name, document))
     return {"schema": SCHEMA, "findings": findings, "finding_count": len(findings),
             "reviews": reviews, "analyzed": analyzed, "analyzed_count": len(analyzed),
             "truncated": finding_truncated or review_truncated or len(metadata_paths) > MAX_ITEMS,

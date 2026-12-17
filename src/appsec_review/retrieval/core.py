@@ -1702,7 +1702,7 @@ class RetrievalCore:
         "query_input_surfaces": ("precomputed",),
         "query_owasp_gaps": ("precomputed",),
         "query_doc_drift": ("precomputed", "observations"),
-        "query_sca_reachability": ("precomputed", "observations", "inventory"),
+        "query_sca_reachability": ("precomputed", "components", "observations", "inventory"),
         "query_sanitizer_readiness": ("build_security", "inventory"),
         "query_code_graph": ("graph",),
         "query_cpg_slice": ("analysis",),
@@ -1711,7 +1711,7 @@ class RetrievalCore:
         "query_syntax": ("analysis",),
         "query_cfg_function": ("analysis",),
         "query_guard_dominators": ("analysis",),
-        "query_debug_symbols": ("compiled", "graph"),
+        "query_debug_symbols": ("debug_symbols", "compiled", "graph"),
         "list_codeql_databases": ("graph",),
         "query_codeql_neighborhood": ("graph", "precomputed"),
     }
@@ -3272,6 +3272,7 @@ class RetrievalCore:
         predicate: Callable[[Mapping[str, Any], Mapping[str, Any]], bool],
         *, subject: str | None = None, path: str | None = None,
         limit: int = 20, cursor: str | None = None,
+        artifact_fallback: Callable[[float], tuple[list[tuple[str, dict[str, Any], set[str]]], list[str]] | None] | None = None,
     ) -> dict[str, Any]:
         from contextlib import ExitStack, closing
         import heapq
@@ -3300,17 +3301,63 @@ class RetrievalCore:
                 shard for shard in self.indexes.get("precomputed", ())
                 if shard.get("producer", {}).get("query_set") == query_set
             ]
-            if not shards:
-                gaps.append(f"precomputed query set {query_set} is unavailable")
             # Merge ordered shard cursors, retaining one lookahead per shard. The existing
             # configured result ceiling also bounds Python predicate work in each scan page.
             pending = []
             scanned = 0
             with ExitStack() as stack:
+                opened_shards: list[tuple[str, Mapping[str, Any], sqlite3.Connection]] = []
+                has_precomputed_rows = False
                 for shard in shards:
                     self._check_deadline(deadline)
                     shard_id = str(shard.get("shard_id", "default"))
                     database = stack.enter_context(closing(self._database(shard, deadline)))
+                    if artifact_fallback is not None and not has_precomputed_rows:
+                        if database.execute(
+                            "SELECT 1 FROM entities WHERE kind='precomputed_fact' LIMIT 1"
+                        ).fetchone() is not None:
+                            has_precomputed_rows = True
+                    opened_shards.append((shard_id, shard, database))
+
+                if artifact_fallback is not None and not has_precomputed_rows:
+                    fallback_data = artifact_fallback(deadline)
+                    if fallback_data is not None:
+                        fallback_rows, fallback_gaps = fallback_data
+                        gaps.extend(fallback_gaps)
+                        remaining = [
+                            entry for entry in fallback_rows
+                            if (entry[1]["identity"], entry[0]) > (position[0], position[1])
+                            and (subject is None or subject in entry[2])
+                            and (path is None or entry[1]["payload"].get("subject_path") == path)
+                        ]
+                        idx = 0
+                        while idx < len(remaining) and scanned < self.limits.max_results and len(found) < limit:
+                            self._check_deadline(deadline)
+                            shard_id, item, _subjects = remaining[idx]
+                            idx += 1
+                            scanned += 1
+                            payload = item["payload"]
+                            result_obj = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
+                            matches = predicate(payload, result_obj)
+                            self._check_deadline(deadline)
+                            identity = item["identity"]
+                            if matches:
+                                found.append(item)
+                                page_cursors.append(self._cursor(offset + len(found), request_hash,
+                                                                 position=[identity, shard_id]))
+                            else:
+                                page_cursors[-1] = self._cursor(offset + len(found), request_hash,
+                                                               position=[identity, shard_id])
+                        has_more = idx < len(remaining)
+                        scan_truncated = has_more and scanned == self.limits.max_results and len(found) < limit
+                        if scan_truncated:
+                            gaps.append(f"precomputed candidate scan bound of {self.limits.max_results} reached; "
+                                        "more candidates remain, continue with the cursor")
+                        return found, gaps, has_more, offset, scan_truncated, page_cursors
+
+                if not shards:
+                    gaps.append(f"precomputed query set {query_set} is unavailable")
+                for shard_id, shard, database in opened_shards:
                     clauses = ["e.kind='precomputed_fact'",
                                "(e.identity > ? OR (e.identity = ? AND ? > ?))"]
                     values: list[Any] = [position[0], position[0], shard_id, position[1]]
@@ -3410,6 +3457,216 @@ class RetrievalCore:
             subject=subject, path=None, limit=limit, cursor=cursor,
         )
 
+    def _load_sealed_owasp_control_gaps(
+        self, deadline: float,
+    ) -> tuple[list[tuple[str, dict[str, Any], set[str]]], list[str]] | None:
+        from appsec_review.jobs.artifacts import OWASP_CONTROL_GAPS
+        from appsec_review.owasp_workbench.engine import OWASP_GAP_SCHEMA
+        from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
+        self._check_deadline(deadline)
+        resolved_inputs = resolve_artifact_inputs(self.run_root, OWASP_CONTROL_GAPS)
+        if not resolved_inputs:
+            return None
+
+        run_root_resolved = self.run_root.resolve()
+        docs: list[tuple[str, str, Mapping[str, Any]]] = []
+        has_gap_rows = False
+        for resolved in resolved_inputs:
+            self._check_deadline(deadline)
+            art_path = resolved.path.resolve()
+            if run_root_resolved not in art_path.parents or not art_path.is_file():
+                raise RetrievalIntegrityError("OWASP control-gap artifact escapes run root or is missing")
+            doc_sha = file_sha256(art_path)
+            try:
+                doc = json.loads(art_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise RetrievalIntegrityError("OWASP control-gap artifact is unreadable or malformed JSON") from exc
+            if not isinstance(doc, Mapping) or doc.get("schema") != OWASP_GAP_SCHEMA:
+                raise RetrievalIntegrityError("unsupported OWASP control-gap artifact schema")
+            if doc.get("run_id") != self.run_id:
+                raise RetrievalIntegrityError("OWASP control-gap artifact belongs to another run")
+            if doc.get("control_gaps"):
+                has_gap_rows = True
+            docs.append((resolved.instance, doc_sha, doc))
+
+        component_identities: dict[str, str] = {}
+        if has_gap_rows:
+            for comp_shard in self.indexes.get("components", ()):
+                self._check_deadline(deadline)
+                with closing(self._database(comp_shard, deadline)) as comp_db:
+                    for comp_row in comp_db.execute(
+                        "SELECT native_id, identity FROM entities WHERE kind='component' ORDER BY identity"
+                    ):
+                        if comp_row["native_id"] and comp_row["identity"]:
+                            component_identities.setdefault(str(comp_row["native_id"]), str(comp_row["identity"]))
+
+        allow_observations = (
+            self.selection is None
+            or any(idx == "observations" for _job, idx in self.selection.producer_indexes)
+        )
+        snapshot = str(self.manifest["target_snapshot"])
+        by_key: dict[tuple[str, str], tuple[str, dict[str, Any], set[str]]] = {}
+        fallback_gaps: list[str] = []
+
+        for instance_name, doc_sha, doc in docs:
+            self._check_deadline(deadline)
+            assessment_mode = str(doc.get("assessment_mode") or "")
+            if assessment_mode != "assessment":
+                fallback_gaps.append(
+                    f"owasp_control_gaps/{instance_name}: assessment_unavailable: "
+                    "accepted OWASP publication is qualification-only, not target assessment"
+                )
+            doc_cov_gaps: list[str] = []
+            for cg in doc.get("coverage_gaps") or ():
+                if isinstance(cg, Mapping):
+                    msg = f"{cg.get('row_id', 'unknown')}: {cg.get('code', 'gap')}: {cg.get('summary', '')}"
+                    doc_cov_gaps.append(msg)
+                    fallback_gaps.append(f"owasp_control_gaps/{instance_name}: {msg}")
+
+            shard_id = f"owasp-control-gaps-{instance_name}"
+            for gap_row in doc.get("control_gaps") or ():
+                self._check_deadline(deadline)
+                if not isinstance(gap_row, Mapping):
+                    continue
+                row_id = str(gap_row.get("row_id") or "")
+                control_identity = str(gap_row.get("control_identity") or "")
+                component_id_val = str(gap_row.get("component_id") or "")
+                if not (row_id and control_identity and component_id_val):
+                    continue
+
+                evidence_items: list[dict[str, Any]] = []
+                primary_path: str | None = None
+                span_source_ids: set[str] = set()
+                for span in gap_row.get("subject_spans") or ():
+                    if not isinstance(span, Mapping):
+                        continue
+                    ev_ref = span.get("evidence_reference")
+                    if not isinstance(ev_ref, Mapping) or ev_ref.get("schema") != "appsec-review/owasp-evidence-reference/1":
+                        continue
+                    src_id = ev_ref.get("source_identity") or span.get("ref")
+                    if not isinstance(src_id, str):
+                        continue
+                    try:
+                        parsed_src = LogicalIdentity.parse(src_id)
+                    except (ValueError, TypeError):
+                        continue
+                    pub = ev_ref.get("publication") if isinstance(ev_ref.get("publication"), Mapping) else {}
+                    if not allow_observations and (
+                        parsed_src.kind is EntityKind.TOOL_OBSERVATION or pub.get("index") == "observations"
+                    ):
+                        continue
+                    raw_span_path = span.get("path")
+                    if raw_span_path is None and isinstance(ev_ref.get("locator"), Mapping):
+                        raw_span_path = ev_ref["locator"].get("path")
+                    norm_span_path: str | None = None
+                    if isinstance(raw_span_path, str) and raw_span_path.strip():
+                        try:
+                            norm_span_path = normalize_relative_path(raw_span_path)
+                        except ValueError:
+                            norm_span_path = None
+                    if primary_path is None and norm_span_path is not None:
+                        primary_path = norm_span_path
+                    span_source_ids.add(parsed_src.value)
+                    ev_entry: dict[str, Any] = {
+                        "source_identity": parsed_src.value,
+                        "resolved": True,
+                        "resolution_gap": None,
+                    }
+                    if span.get("citation_type"):
+                        ev_entry["citation_type"] = str(span["citation_type"])
+                    if norm_span_path is not None:
+                        ev_entry["source_path"] = norm_span_path
+                    if type(span.get("start_line")) is int and span["start_line"] >= 1:
+                        ev_entry["start_line"] = span["start_line"]
+                    if type(span.get("end_line")) is int and span["end_line"] >= 1:
+                        ev_entry["end_line"] = span["end_line"]
+                    evidence_items.append(ev_entry)
+
+                fact_key = {"row": row_id, "control": control_identity, "component": component_id_val}
+                entity_id = LogicalIdentity.derive(
+                    EntityKind.PRECOMPUTED_FACT,
+                    snapshot,
+                    {"query_set": "control_evidence", "key": fact_key},
+                ).value
+                native_id = hashlib.sha256(canonical_json(fact_key)).hexdigest()[:32]
+                asvs_id = str(gap_row.get("asvs_id") or control_identity.split(":")[-1])
+                cwe_ids = [str(c) for c in (gap_row.get("cwe_ids") or ()) if isinstance(c, str) and c]
+                mechanisms = [str(m) for m in (gap_row.get("mechanisms") or ()) if isinstance(m, str) and m]
+                verdict = str(gap_row.get("control_status") or gap_row.get("verdict") or "")
+                verification_status = str(gap_row.get("verification_status") or "")
+                lead_eligible = bool(gap_row.get("lead_eligible", False))
+                subj_identity = component_identities.get(component_id_val)
+
+                result_body = {
+                    "gap_id": str(gap_row.get("gap_id") or f"owasp-gap:{row_id[:24]}"),
+                    "row_id": row_id,
+                    "control_identity": control_identity,
+                    "asvs_id": asvs_id,
+                    "component_id": component_id_val,
+                    "applicability": "applicable",
+                    "control_status": verdict,
+                    "verification_status": verification_status,
+                    "assessment_mode": assessment_mode,
+                    "lead_eligible": lead_eligible,
+                    "production_eligible": lead_eligible,
+                    "provisional": True,
+                    **(
+                        {"verified_gap": True}
+                        if (
+                            assessment_mode == "assessment"
+                            and verdict == "not_satisfied"
+                            and verification_status == "independently_assessed"
+                            and evidence_items
+                        )
+                        else {}
+                    ),
+                    "cwe_ids": cwe_ids,
+                    "rule_cwe": cwe_ids,
+                    "mechanisms": mechanisms,
+                    "message": "; ".join(mechanisms)[:1024],
+                    "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
+                    "evidence_truncated": 0,
+                    "unresolved_evidence": 0,
+                    "evidence": evidence_items,
+                }
+                raw_payload = {
+                    "schema": FACT_SCHEMA,
+                    "query_set": "control_evidence",
+                    "fact_type": "fact",
+                    "rule_version": "owasp-control-gap/1",
+                    "subject_identity": subj_identity,
+                    "subject_path": primary_path,
+                    "result": result_body,
+                    "basis": "sealed job_owasp_control_assessment owasp_control_gaps artifact",
+                    "upstream": [{
+                        "name": "owasp/owasp_control_gaps",
+                        "shard_id": instance_name,
+                        "sha256": doc_sha,
+                    }],
+                    "coverage_status": "partial" if doc_cov_gaps else "complete",
+                    "gaps": doc_cov_gaps[:20],
+                    "authority": "computed from accepted run-owned evidence; a fact or link is not a tool finding",
+                }
+                safe_payload = self._safe_payload(raw_payload)
+                item: dict[str, Any] = {
+                    "identity": entity_id,
+                    "kind": EntityKind.PRECOMPUTED_FACT.value,
+                    "native_id": native_id,
+                    "name": f"{control_identity} {component_id_val}"[:512],
+                    "payload": safe_payload,
+                    "index": "precomputed",
+                    "artifact_reference": {"index": "precomputed", "identity": entity_id},
+                    "shard_id": shard_id,
+                }
+                row_subjects = {entity_id, *span_source_ids}
+                if subj_identity is not None:
+                    row_subjects.add(subj_identity)
+                by_key.setdefault((entity_id, shard_id), (shard_id, item, row_subjects))
+
+        ordered_rows = [by_key[k] for k in sorted(by_key)]
+        return ordered_rows, fallback_gaps
+
     def query_owasp_gaps(
         self, *, subject: str | None = None, component_id: str | None = None,
         control_id: str | None = None, status: str | None = None,
@@ -3439,7 +3696,8 @@ class RetrievalCore:
                 return False
             if control_id is not None:
                 cid = str(res.get("control_identity") or "")
-                if cid != control_id and not cid.endswith(":" + control_id):
+                asvs = str(res.get("asvs_id") or "")
+                if cid != control_id and not cid.endswith(":" + control_id) and asvs != control_id:
                     return False
             if status is not None and res.get("control_status") != status:
                 return False
@@ -3449,6 +3707,7 @@ class RetrievalCore:
         return self._query_precomputed_filtered(
             "query_owasp_gaps", "control_evidence", params, pred,
             subject=subject, limit=limit, cursor=cursor,
+            artifact_fallback=self._load_sealed_owasp_control_gaps,
         )
 
     def query_doc_drift(
@@ -3691,7 +3950,7 @@ class RetrievalCore:
             ]
             dep_shards = [
                 (idx_name, s)
-                for idx_name in ("observations", "inventory")
+                for idx_name in ("components", "observations", "inventory")
                 for s in self.indexes.get(idx_name, ())
                 if s.get("producer", {}).get("job") == "job_dependency_intelligence"
             ]

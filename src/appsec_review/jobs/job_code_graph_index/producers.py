@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,29 @@ def _base(scope: Mapping[str, Any], producer: Producer, fact: str) -> dict[str, 
             "fact": fact}
 
 
+def _flow_distance(payload: Mapping[str, Any]) -> int | None:
+    for key in ("distance", "sink_distance"):
+        raw = payload.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        if isinstance(raw, int):
+            if raw >= 0:
+                return raw
+        elif isinstance(raw, float):
+            if math.isfinite(raw) and raw >= 0:
+                return int(raw)
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if text.isdigit():
+                return int(text)
+    return None
+
+
+def _flow_sort_key(row: Mapping[str, Any]) -> tuple[int, int, str]:
+    distance = _flow_distance(row["payload"])
+    return (0, distance, row["identity"]) if distance is not None else (1, 0, row["identity"])
+
+
 def _flow_rows(shard_set: ShardSet, shards: Sequence[Mapping[str, Any]], scope: Mapping[str, Any], snapshot: str,
                out: ProducerRows) -> None:
     if not shards:
@@ -106,7 +130,7 @@ def _flow_rows(shard_set: ShardSet, shards: Sequence[Mapping[str, Any]], scope: 
         return
     rows = [row for row in shard_set.entities(shards, kinds=(EntityKind.IR_ENTITY.value,))
             if isinstance(row["payload"].get("flow"), Mapping)]
-    rows.sort(key=lambda row: (int(row["payload"].get("distance", 0) or 0), row["identity"]))
+    rows.sort(key=_flow_sort_key)
     if len(rows) > MAX_FLOW_FUNCTIONS:
         out.gaps.append(f"limit_reached: flow graphs are published for the {MAX_FLOW_FUNCTIONS} nearest of "
                         f"{len(rows)} LLVM IR functions")
@@ -115,7 +139,7 @@ def _flow_rows(shard_set: ShardSet, shards: Sequence[Mapping[str, Any]], scope: 
         payload = {**_base(scope, Producer.LLVM_IR, "flow"), "function": row["name"],
                    "names": _names(row["name"], source.get("qualified_name")),
                    "linkage_name": source.get("linkage_name"), "compile_unit_id": source.get("compile_unit_id"),
-                   "distance": source.get("distance"), "seeded": bool(source.get("seeded")),
+                   "distance": _flow_distance(source), "seeded": bool(source.get("seeded")),
                    "flow": source["flow"],
                    "source_cfg": source["source_cfg"] if isinstance(source.get("source_cfg"), Mapping) else None}
         out.entities.append(_record(row, snapshot, payload, text=f"flow {row['name']}"))
