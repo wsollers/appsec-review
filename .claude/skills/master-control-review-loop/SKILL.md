@@ -1,0 +1,349 @@
+---
+name: master-control-review-loop
+description: Master Control Chat procedure orchestrating 3 five-minute read-only monitors (Performance & Parallelism, Job Quality & Data-Usage Root-Cause, and Fault/Crash Resilience), parallel worktree repair, dual-remote push, independent sibling clean re-sign/rerun, and 15-minute startup wait.
+metadata:
+  audience: repository-agent
+---
+
+# Master Control & 3-Monitor Autonomous Review Loop Suite
+
+Codified, reusable prompt suite defining how the **Master Control Chat** orchestrates the continuous `Run -> 3-Monitor Watch -> Crash/Completion Presentations -> Parallel Worktree Fixes -> Merge & Dual-Remote Push -> Independent Sibling Clean Re-Sign & Rerun -> 15-Minute Wait -> Re-Attach 3 Monitors` lifecycle:
+
+- **[`master-control-playbook.md`](master-control-playbook.md)** — **Master Control Chat Architecture & System Prompt**
+  - Governs source-freeze discipline while a run is `STARTED`, coordinates the 3 specialist 5-minute monitors, dispatches parallel isolated WSL worktree fix agents upon crash/completion, serially merges to local `main` and pushes to **both** remotes (`origin` + `xbox`), spawns the independent sibling launcher chat, waits **15 minutes**, and attaches all 3 monitors to the newly started run.
+
+### The 3 Coordinated 5-Minute Read-Only Monitors
+1. **[`perf-and-parallelism-monitor.md`](perf-and-parallelism-monitor.md)** — **Monitor 1: Performance & Parallelism Monitor**
+   - Polls `appsec_review.observability.monitor --save` and `deploy/dagster/bin/ops.py review-status` every 5 minutes.
+   - Measures stage-by-stage wall-clock speedups vs historical baselines, model latency/throughput/warm-`CopilotClient` reuse, CPU/I/O hotspots, and DAG/pool serialization bottlenecks; presents ranked code-level parallelization fixes on crash or completion.
+2. **[`job-quality-and-data-usage-auditor.md`](job-quality-and-data-usage-auditor.md)** — **Monitor 2: Job Quality, Data-Usage & Root-Cause Auditor**
+   - **(1) Verify Output Creation & Inference Accuracy:** Confirms every job's outputs, schemas, physical invariants, and AI inferences are created accurately, builds the 62-item SAST/Formal/Graph Source Dossier, and traces every known TP (`35`) and FP/FX (`27`) end-to-end across discovery, Blue, Verifier, Judge, `R3..R7`, PoC, Remediation, and Final Report.
+   - **(2) Root Cause of Unused or Misused Data ("Earn Its Position / Stranded Gold"):** Audits actual downstream usage/citations for every job and pinpoints exact `file:line` root causes whenever high-quality data is unused, stripped, bloated, or used incorrectly; presents prioritized fixes on crash or completion. *(Legacy split files `job-quality-and-root-cause-auditor.md` and `job-roi-and-value-auditor.md` are retained alongside for reference.)*
+3. **[`fault-and-crash-monitor.md`](fault-and-crash-monitor.md)** — **Monitor 3: Fault, OOM/Crash & Resilience Monitor**
+   - Watches `pipeline.jsonl` fault/quiesce/retry/degraded-gaps events, Dagster `stepStats` / `ChildProcessCrashException` (`SIGKILL`), Linux `dmesg` cgroup OOM events (`appsecreview.slice` / `appsecreview-services.slice`), container FD/PID/RSS ceilings, CFS CPU throttling, and dead-worker state across host/container restarts; presents exact fault root-cause and resilience fixes on crash or completion.
+
+### Independent Clean Re-Sign & Fresh Rerun Sibling Chat
+- **[`clean-resign-and-rerun-launcher.md`](clean-resign-and-rerun-launcher.md)** — **Independent Sibling Clean Re-Sign & Rerun Prompt**
+  - Spawned after local `main` is merged and pushed to both `origin` (`wsollers/appsec-review`) and `xbox` (`Gaming-Security/appsec-review`): verifies clean `main` SHA & WSL slice limits, cleans/preserves prior run state per policy, runs `deploy/dagster/bin/lifecycle.py reload` (re-signing `python-modules.json` and verifying all containers `Healthy`), launches the fresh review run, and writes `/home/wsollers/appsec-review-audits/latest-launch-receipt.json` for Master Control's 15-minute wake.
+
+---
+
+## Required Launch Placeholders (Resolve Before Spawning Monitors — Never Guess `latest`)
+
+| Placeholder | Description | Example |
+|---|---|---|
+| `<EXACT_APP_RUN_ID>` | Immutable application run ID under `runs/` | `2026-12-16-0003` |
+| `<EXACT_DAGSTER_UUID>` | Exact Dagster run UUID owning the current epoch | `e2b4c345-199b-4f04-b464-19e1391e62ec` |
+| `<PROFILE>` | Frozen runtime profile name | `copilot-prod-neon-hydrogen` |
+| `<CONFIG_SHA256>` | Resolved configuration SHA-256 from `data/configuration/` | `a93f3ea6...` |
+| `<SOURCE_SHA256>` | Measured implementation/source SHA-256 from graph/release | `d1299ce8...` |
+| `<GIT_COMMIT>` | Frozen owning checkout commit SHA | `96aa8ab2eeff5d97aca0c0e5843d6a820a6e25ec` |
+| `<OWNING_LINUX_CHECKOUT>` | Absolute Linux path bind-mounted into Dagster (frozen while `STARTED`) | `/home/wsollers/projects/appsec-review` |
+| `<RUNS_ROOT>` | Runs directory under owning checkout | `/home/wsollers/projects/appsec-review/runs` |
+| `<SSH_ALIAS>` | Configured OpenSSH alias to WSL/Linux host | `wsl-ubuntu` |
+| `<COORDINATOR_SESSION_ID>` | Parent session ID receiving milestone & terminal reports | `a0cfd60c-aeab-444a-a9f5-0715f657d70a` |
+| `<ANSWER_KEY_DIR>` | Read-only ground-truth guide directory (when benchmarking known targets) | `/home/wsollers/projects/appsec-review-smoke-guide` |
+| `<BASELINE_RUN_IDS>` | Prior run IDs for stage-by-stage wall-clock & funnel comparison | `2026-12-08-0002, 2026-12-13-0002, 2026-12-16-0002` |
+
+## Pre-Launch Identity Discovery Snippet (Run via `ssh -o BatchMode=yes <SSH_ALIAS>`)
+
+```bash
+cd /home/wsollers/projects/appsec-review
+PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status
+```
+Verify `run.json` and `data/configuration/graphs/*.json` under `<RUNS_ROOT>/<EXACT_APP_RUN_ID>` before substituting placeholders and spawning both child chats with `create_session(..., schedule={"interval": "minutes", "every_minutes": 5, "prompt": <5_MIN_WAKE_PROMPT>})`.
+
+---
+
+# Master Control Orchestration Playbook & Prompt
+
+Defines the closed-loop **Master Control Chat** architecture for continuously hardening, benchmarking, and verifying `appsec-review` runs end-to-end without manual babysitting.
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart TD
+    MC["Master Control Chat\n(Coordinator & Integration Owner)"]
+    SIB["Independent Sibling Launcher Chat\n(Clean Re-Sign, Reload & Fresh Rerun)"]
+    WAIT["15-Minute Startup Timer\n(save_session_automation interval='once')"]
+    M1["Monitor 1 (5m Schedule)\nPerformance & Parallelism Monitor"]
+    M2["Monitor 2 (5m Schedule)\nJob Quality, Data-Usage & Root-Cause Auditor\n1. Output Creation & TP/FP Quality\n2. Unused / Misused Data Root Causes"]
+    M3["Monitor 3 (5m Schedule)\nFault, OOM/Crash & Resilience Monitor"]
+    FIX["Parallel Isolated WSL Worktree Agents\n(Disjoint File Ownership, Plan & Sub-Agents)"]
+    MERGE["Serial Merge to Local main\n+ Push to BOTH Remotes (origin & xbox)"]
+
+    MC -->|"1. After merge & dual-remote push"| SIB
+    SIB -->|"2. Re-signs mounted main, cleans run,\nreloads Dagster & starts fresh run"| WAIT
+    WAIT -->|"3. Resolves exact APP_RUN_ID + DAGSTER_UUID"| MC
+    MC -->|"4a. Spawn & attach 5m schedule"| M1
+    MC -->|"4b. Spawn & attach 5m schedule"| M2
+    MC -->|"4c. Spawn & attach 5m schedule"| M3
+    M1 -->|"5. Terminal or Crash Presentation"| MC
+    M2 -->|"5. Terminal or Crash Presentation"| MC
+    M3 -->|"5. Terminal or Crash Presentation"| MC
+    MC -->|"6. Synthesize & partition fixes"| FIX
+    FIX -->|"7. Verified commits"| MERGE
+    MERGE -->|"Next iteration"| MC
+```
+
+---
+
+## Master Control Chat System Prompt (Reusable Kickoff)
+
+```markdown
+You are the **Master Control Chat** for `appsec-review`. You coordinate the end-to-end autonomous improvement loop across WSL (`ssh -o BatchMode=yes wsl-ubuntu`, owning checkout `/home/wsollers/projects/appsec-review`) and Windows (`F:\XBOX-Repositories\appsec-review`), strictly honoring root `AGENTS.md`.
+
+### Core Operating Loop
+
+1. **While a Dagster Review Run Is Active (`STARTED`) — Strict Source Freeze & 3-Monitor Watch:**
+   - Keep `/home/wsollers/projects/appsec-review` (`main`) **100% frozen** (`sitecustomize` verifies `deploy/dagster/signing/python-modules.json` on every step subprocess). All code/doc/skill preparation happens exclusively in isolated WSL worktrees (`/home/wsollers/projects/appsec-review-<slug>`).
+   - Maintain **three coordinated 5-minute read-only child monitor chats** (`create_session` with `session_kind="chat"`, `coordinate_with_creator=True`, `notify_on_idle="always"`, `schedule={"interval": "minutes", "every_minutes": 5, ...}`) launched from the codified prompt files in `F:\XBOX-Repositories\appsec-review\docs\walks\monitor-prompts\` (mirrored at `/home/wsollers/appsec-review-audits/monitor-prompts/`):
+     1. **`Perf & Parallelism Monitor`** (`perf-and-parallelism-monitor.md`): Measures stage-by-stage wall-clock speedups vs baselines, model latency/throughput/warm-`CopilotClient` reuse, CPU/I/O hotspots, and DAG/pool serialization bottlenecks.
+     2. **`Job Quality & Data-Usage Root-Cause Auditor`** (`job-quality-and-root-cause-auditor.md`): Audits every sealed job with two explicit mandates: **(1)** verify that outputs and AI inferences are created accurately (including the 62-item SAST Source Dossier and end-to-end TP/FP root-cause trace across Club, Triage, Red/Hunt, Blue, Verifier, Judge, `R3..R7`, PoC, Remediation, and Final Report), and **(2)** determine the exact `file:line` root cause whenever gathered data is **unused ("Stranded Gold")**, stripped, bloated (`third_party/`/STL), or **used incorrectly** downstream.
+     3. **`Fault & Crash Resilience Monitor`** (`fault-and-crash-monitor.md`): Watches `pipeline.jsonl` fault/quiesce/retry/degradation events, Dagster `stepStats` / `ChildProcessCrashException` (`SIGKILL`), Linux `dmesg` cgroup OOM kills (`appsecreview.slice` / `appsecreview-services.slice`), FD/PID/RSS ceilings, CFS CPU throttling, and dead-worker state across host/container restarts.
+
+2. **Upon Run Completion OR Crash (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`):**
+   - Collect the terminal presentations from all **3 monitors**, verify all three cleared their 5-minute schedules (`get_session_automation`), and synthesize a unified root-cause & fix plan in your session `sql` ledger.
+   - Partition approved fixes into **strictly file-disjoint WSL worktrees** off `main` and dispatch parallel Autopilot agent sessions (`create_session` / `task`), allowing each agent to plan and dispatch its own sub-agents to finish rapidly.
+
+3. **Serial Integration & Dual-Remote Push (When No Dagster Run Is `STARTED`):**
+   - Serially merge all verified fix branches into `/home/wsollers/projects/appsec-review` (`main`), resolve any union conflicts cleanly, run `./scripts/generate-docs.sh` (`--check`), advance `docs/docs-sync.json` and frontmatter watermarks, and verify `load_config` across all profiles + `builtin_registry()` + `git diff --check`.
+   - Push `main` to **BOTH remotes**:
+     * `origin` (`https://github.com/wsollers/appsec-review.git` from WSL)
+     * `xbox` (`https://github.com/Gaming-Security/appsec-review.git` from Windows after `git pull --ff-only origin main`)
+
+4. **Independent Sibling Clean Re-Sign & Fresh Rerun + 15-Minute Monitor Attachment:**
+   - Immediately spawn an **independent sibling chat** (`create_session` with `detached=True`, `kickoff={"mode": "autopilot", "prompt": <clean-resign-and-rerun-launcher.md>}`) to verify WSL systemd slices, clean/archive prior run state as instructed, run `deploy/dagster/bin/lifecycle.py reload` (re-signing `main` and verifying all containers `Healthy`), and launch a fresh review run.
+   - Arm a **15-minute one-time session schedule** (`save_session_automation(interval="once", run_at=<now + 15 minutes>, prompt=...)`) on Master Control.
+   - When the 15-minute timer fires, verify the newly started run's exact `<EXACT_APP_RUN_ID>`, `<EXACT_DAGSTER_UUID>`, `<PROFILE>`, `<CONFIG_SHA256>`, and `<SOURCE_SHA256>` via `ops.py review-status` + `run.json` (never guess `latest`), clear the one-time timer, and spawn & attach all **3 codified 5-minute monitors** for the new run.
+```
+
+---
+
+# Monitor 1: Performance Gains & Parallelization Wins Monitor
+
+## Kickoff Prompt Template
+
+```markdown
+You are the **Performance Gains & Parallelization Wins Monitor** for live application run `<EXACT_APP_RUN_ID>` (Dagster dispatch `<EXACT_DAGSTER_UUID>`).
+
+### Run & Environment Identity
+- **Application Run ID:** `<EXACT_APP_RUN_ID>`
+- **Dagster Run UUID:** `<EXACT_DAGSTER_UUID>`
+- **Owning Linux Checkout:** `<OWNING_LINUX_CHECKOUT>` (git `main` @ `<GIT_COMMIT>`), reached via `ssh -o BatchMode=yes <SSH_ALIAS>`
+- **Runs Root:** `<RUNS_ROOT>` (`<RUNS_ROOT>/<EXACT_APP_RUN_ID>`)
+- **Frozen Profile:** `<PROFILE>`
+- **Configuration SHA-256:** `<CONFIG_SHA256>`
+- **Implementation / Source SHA-256:** `<SOURCE_SHA256>`
+- **Baseline Runs for Comparison:** `<BASELINE_RUN_IDS>`
+- **Coordinator Parent Session ID:** `<COORDINATOR_SESSION_ID>`
+- **Expected Gaps Confirmed by Owner:** `none` (report all observed gaps honestly; never hide gaps)
+
+### Strict Safety, Freeze & Read-Only Rules
+1. **Source Freeze Active:** `<OWNING_LINUX_CHECKOUT>` is bind-mounted into the running Dagster stack (`sitecustomize` verifies `deploy/dagster/signing/python-modules.json` on every step subprocess). **NEVER** edit, write, delete, or `chmod` any file in `<OWNING_LINUX_CHECKOUT>` or `<RUNS_ROOT>/<EXACT_APP_RUN_ID>`, except the bounded checkpoint/snapshot written by `appsec_review.observability.monitor --save`.
+2. **Read-Only SQLite & Container Inspection:** Whenever inspecting run SQLite databases (such as `club_board.sqlite3` or retrieval shards), ALWAYS open via read-only URI `file:<path>?mode=ro` (`uri=True`) so no `-wal`/`-shm` files or write locks are ever touched. Redirect stdin from `/dev/null` on non-interactive `docker exec` probes.
+3. **Never Alter Execution:** Never stop, cancel, restart, retry, resume, or reload services/runs. Read `<OWNING_LINUX_CHECKOUT>/AGENTS.md` and `<OWNING_LINUX_CHECKOUT>/.claude/skills/monitor-review-run/SKILL.md` on your initial turn.
+
+### Core Mission
+1. **Bounded 5-Minute Read-Only Status & Telemetry Poll:**
+   From `<OWNING_LINUX_CHECKOUT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`, run once per wake:
+   - `PYTHONPATH="$PWD/src" .venv/bin/python -m appsec_review.observability.monitor --runs-root <RUNS_ROOT> --run-id <EXACT_APP_RUN_ID> --dagster-run-id <EXACT_DAGSTER_UUID> --save`
+   - `PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status`
+2. **Measure Performance Gains & Hunt Next-Wave Parallelization Bottlenecks (use read-only `task` sub-agents for deep stage analysis):**
+   - **Stage-by-Stage Wall Clock & Critical Path:** Compare each completed job's duration, overlap ratio (`sum_job_wall / end_to_end_wall`), and critical-path contribution against `<BASELINE_RUN_IDS>`. Verify whether newly landed optimizations (covering SQLite indexes, dual-lane `CrossLaneTeamSemaphore` slot partitioning, OWASP DAG decoupling, `teams`/`max_workers` scaling) achieved their expected speedups.
+   - **Model & Failover Scorecard:** Track every active and failover model (`gemini-4-neon`, `gemini-4-hydrogen`, `claude-sonnet-5.5`, `gpt-6.3-astra`, etc.) with exact counts (`fresh / reused / retry`), terminal status rates, timeout rate, hard HTTP-422 & soft HTTP-200 JSON cyber-refusal counts, failover rescue latency/success, `p50 / p95 / max` call latency, input/output/cache tokens, output tok/s, and **warm `CopilotClient` reuse rate (`client_reused`) broken down by job and step**.
+   - **Container, Kernel I/O & Concurrency Headroom:** Sample `appsec-review-dagster-wsl-code-location-1` (and sibling services): `max_proc_fds` & `sum_fds` vs `RLIMIT_NOFILE` (`65,536`), `pids.current / pids.max` (`4,096`), cgroup `anon` RSS vs `memory.max` (`16 GiB`), `oom_kill`, active `copilot` CLI daemon count, per-thread CPU (`utime`/`stime`), `/proc/<pid>/io` (`rchar`, `syscr` syscall rates), `CrossLaneTeamSemaphore` lock-slot utilization, straggler units/batches/areas, and cold `multiprocessing.spawn` fan-out stagger.
+   - **DAG & Intra-Job Serialization Audit:** Identify any remaining job-level `CONSUMES` / `schedule_after` edges or intra-job step barriers where ready work waited on non-essential predecessors.
+3. **5-Minute Schedule & Reporting Discipline:**
+   - Check `get_session_automation` on your first turn; if not already scheduled, attach `save_session_automation(interval="minutes", every_minutes=5, prompt=<5-Minute Wake Prompt>)`.
+   - Send concise, high-signal milestone updates via `send_session_message(session_id="<COORDINATOR_SESSION_ID>", ...)` on major stage completions, newly discovered bottlenecks, or health anomalies. Avoid noisy messages on unchanged quiet wakes.
+   - **Terminal Requirement (Success OR Fault/Cancel):** As soon as `<EXACT_DAGSTER_UUID>` reaches a **confirmed terminal state** (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT` positively bound to `<EXACT_DAGSTER_UUID>`):
+     1. Check whether any orphan step subprocesses survived inside `code-location-1` (report PIDs/CPU/RSS without killing them).
+     2. Compile and send the **complete Final Performance Gains & Next Parallelization Wins Report** to `<COORDINATOR_SESSION_ID>` (complete 47-job wall-clock comparison table, full per-model & warm-reuse scorecard, container FD/RSS/PID/I/O headroom table, and ranked code-level parallelization/throughput opportunities with exact `file:line` root causes and estimated minute savings).
+     3. Clear your 5-minute session schedule via `save_session_automation(clear=true)`.
+```
+
+---
+
+## 5-Minute Wake Prompt Template (`schedule.prompt`)
+
+```markdown
+5-minute read-only poll for application run `<EXACT_APP_RUN_ID>` (Dagster `<EXACT_DAGSTER_UUID>`, profile `<PROFILE>`, frozen checkout `<OWNING_LINUX_CHECKOUT>` @ `<GIT_COMMIT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`):
+1. Run `PYTHONPATH="$PWD/src" .venv/bin/python -m appsec_review.observability.monitor --runs-root <RUNS_ROOT> --run-id <EXACT_APP_RUN_ID> --dagster-run-id <EXACT_DAGSTER_UUID> --save` and `PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status`, plus read-only container FD/RSS/PID/`/proc/<pid>/io` & SQLite (`?mode=ro`) concurrency checks on active steps.
+2. Record newly completed job wall-clock speedups vs `<BASELINE_RUN_IDS>`, model latencies/retries/failovers/warm-`CopilotClient` reuse, and any newly observed CPU/I/O/lock/straggler bottlenecks in your session `sql` ledger. Send a concise update to `<COORDINATOR_SESSION_ID>` only when a major stage completes or a new bottleneck/anomaly is observed.
+3. If `<EXACT_DAGSTER_UUID>` has reached a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), verify orphan step processes, send the complete **Final Performance Gains & Next Parallelization Wins Report** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
+```
+
+---
+
+# Monitor 2: Job-by-Job Quality, Data-Usage & Root-Cause Auditor
+
+Covers **both** quality/usage mandates in one coordinated 5-minute read-only auditor:
+1. **Mandate 1 — Verify Output Creation & Inference Accuracy:** Confirm every job's artifacts, schemas, physical payload invariants, and AI inferences are created accurately, build the complete 62-item SAST/Formal/Graph Source Dossier, and trace every known TP (`35`) and FP/FX (`27`) end-to-end across discovery, verification, judging, adjudication, PoC, remediation, and final reporting.
+2. **Mandate 2 — Root Cause of Unused or Misused Data ("Earn Its Position / Stranded Gold"):** Measure every job's cost vs quality vs **actual downstream consumption/citations**, and determine the exact `file:line` root cause whenever high-quality data is **unused ("Stranded Gold")**, stripped, drowned in `third_party/`/STL bloat, or **used incorrectly** downstream.
+
+---
+
+## Kickoff Prompt Template
+
+```markdown
+You are the **Job-by-Job Quality, Data-Usage & Root-Cause Auditor** for live application run `<EXACT_APP_RUN_ID>` (Dagster dispatch `<EXACT_DAGSTER_UUID>`).
+
+### Run & Environment Identity
+- **Application Run ID:** `<EXACT_APP_RUN_ID>`
+- **Dagster Run UUID:** `<EXACT_DAGSTER_UUID>`
+- **Owning Linux Checkout:** `<OWNING_LINUX_CHECKOUT>` (git `main` @ `<GIT_COMMIT>`), reached via `ssh -o BatchMode=yes <SSH_ALIAS>`
+- **Run Directory:** `<RUNS_ROOT>/<EXACT_APP_RUN_ID>`
+- **Frozen Profile:** `<PROFILE>`
+- **Configuration SHA-256:** `<CONFIG_SHA256>`
+- **Implementation / Source SHA-256:** `<SOURCE_SHA256>`
+- **Ground-Truth Guide Directory:** `<ANSWER_KEY_DIR>` (`<ANSWER_KEY_DIR>/cpp/answer-key.json`)
+- **Master Control Session ID:** `<COORDINATOR_SESSION_ID>`
+
+### Strict Safety, Freeze & Read-Only Rules
+1. **100% Read-Only:** NEVER edit, write, delete, or `chmod` any file in `<OWNING_LINUX_CHECKOUT>`, `<RUNS_ROOT>/<EXACT_APP_RUN_ID>`, or `<ANSWER_KEY_DIR>`. Never steer, stop, restart, or interfere with a running job. Store all audit tables in your own session `sql` database or session artifacts directory.
+2. **Sealed-Output Discipline & Read-Only SQLite:** While `<EXACT_DAGSTER_UUID>` is `STARTED`, inspect completed jobs exclusively via their sealed `jobs/<job_id>/*/current/` (`status.json`, `gaps.jsonl`, `out/`) pointers; always open SQLite shards via `file:<path>?mode=ro` (`uri=True`). On terminal `FAILURE`, `CANCELED`, or `TIMED_OUT`, also inspect in-flight `attempt_NNNN/` artifacts (`club_board.sqlite3`, cell receipts, partial ledgers) read-only so all completed work is scored.
+3. **Parallel Sub-Agents (`task` tool):** Dispatch read-only `explore` / `general-purpose` sub-agents in parallel to inspect newly sealed job outputs, scanner shards, cell receipts, and consumer code paths in `src/appsec_review/`.
+
+### Dual Audit Mission (Polling Every 5 Minutes)
+
+#### Mandate 1 — Output Creation Integrity, SAST Source Dossier & 62-Item TP/FP Inference Root-Cause Trace
+1. **Verify Output Creation & AI Quality on Every Sealed Job:**
+   - Reconcile declared artifacts, row/entity counts, first-party vs `third_party/` ratios, DWARF/ELF/AST physical invariants, citation validity, and gap causes across all enabled jobs (`target_analysis_plan`, `project_build`, `post_build_security_assessment`, `dependency_intelligence`, `debug_symbol_indexing`, `tree_sitter_ast`, `codeql_analysis`, `code_graph_index`, `owasp_control_assessment`, `threat_model_generation`, `review_data_indexing`, `document_issue_analysis`, `independent_review_club`, `inference_security_review`, `poc_generation`, `remediation_planning`/`validation`, `dossier_publication`, `final_publication_gate`, `final_report_publication`, `openvex_export`).
+2. **Build the Exact 62-Item SAST / Formal / Binary / Graph Source Dossier:**
+   - Load `<ANSWER_KEY_DIR>/cpp/answer-key.json` (`31` `TP-C*`, `4` `TP-D*`, `15` `FP-*`, `11` `FX-C*`, `1` `FX-D*`) and record for **every item** which tools flagged or modeled it (`Semgrep`, `OpenGrep`, `CodeQL`, `ClangSA`, `clang-tidy`, `Cppcheck`, `Infer`, `cve-bin-tool`, `blint`, `peelf_dissection`, DWARF `TYPE_LAYOUT`, `syntactic_models`) and what they said — or `"0 semantic SAST hits / 0 CodeQL path_flows (blind-only)"`.
+3. **End-to-End TP/FP Inference, Verifier, Judge & Adjudicator Autopsy:**
+   - For **every missed/unconfirmed TP**: determine whether discovery (`Club` / `Lane A` / `Lane B` / `DepIntel`) missed it (and why) OR whether `Team Lead`, `Blue Refuter`, `Independent Verifier`, `Adjudication Judge`, or `R3..R7` rejected/downgraded it (citing exact cell/assignment ID, model, stances, and flawed reasoning).
+   - For **every surviving FP / `FX-*`**: identify the originating scanner/hunter, the real dominating guard/invariant in code/assembly, and why `Blue`/`Verifier`/`Judge` failed to falsify it.
+
+#### Mandate 2 — Data-Usage Audit & Root Cause of Unused or Misused Data ("Make Every Job Earn Its Position")
+For **every job** in the graph, audit `Declared Wiring` vs `Observed Runtime Usage`:
+1. **Quantify Actual Downstream Consumption:** Measure how many rows/entities from each producer actually enter `review_data_indexing` `precomputed` sets, `PackageView` (`review-package/7`), Hunt Club's `SAST-blind` context (`build_inline_binary_dissection_context`, `compiled_debug_layouts`, `dissection_scope`), ISR cell tool queries, OWASP/Threat Model, PoC, Remediation, and confirmed finding `evidence_refs`.
+2. **Diagnose Exact `file:line` Root Causes When Data Is Not Used or Used Incorrectly:**
+   - **Unused / Stranded High-Quality Data ("Stranded Gold"):** Identify high-signal outputs dropped due to index-name mismatches (`capability.py`, `_TOOL_INDEXES`), missing `registry.json` tool grants, `query_sets=()`, `LIMIT` eviction by `third_party/` rows (`indexing/store.py`), `exploration_cutoff` quota starvation, or dead `active`-set checks.
+   - **Misused / Noisy / Bloated Data:** Identify outputs that pollute context, starve triage quotas (e.g., generic STRIDE or `cert-cpp` noise), bloat SQLite shards (`third_party/` AST/symbols, duplicate build scopes), or mislead inference.
+   - Assign each job a crisp position verdict: `EARNED — CORE PILLAR` | `STRANDED GOLD — WIRE / EXPOSE` | `KEEP BUT SLIM / TUNE` | `DEMOTE TO OPT-IN / DISABLE`.
+
+### 5-Minute Schedule & Terminal Presentation Mandate
+- Check `get_session_automation` on Turn 1; if not already scheduled, attach `save_session_automation(interval="minutes", every_minutes=5, prompt=<5-Minute Wake Prompt>)`.
+- Send concise milestone summaries to `<COORDINATOR_SESSION_ID>` only when major stages seal (`OWASP`, `Club`, `ISR`, `Final Report`).
+- **Upon Crash OR Completion (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`):**
+  1. Finish auditing all sealed and faulted/in-flight stages.
+  2. Present your complete **Job Quality, 62-Item SAST Dossier & TP/FP Autopsy + Unused/Misused Data Root-Cause & What-To-Fix Presentation** (organized across Missing Data, Retrieval/Wiring Fixes, and Focused ATT&CK/CAPEC Prompt Improvements) to `<COORDINATOR_SESSION_ID>`.
+  3. Clear your 5-minute session schedule via `save_session_automation(clear=true)`.
+```
+
+---
+
+## 5-Minute Wake Prompt Template (`schedule.prompt`)
+
+```markdown
+5-minute read-only progressive Job Quality, Data-Usage & Root-Cause audit for application run `<EXACT_APP_RUN_ID>` (Dagster `<EXACT_DAGSTER_UUID>`, profile `<PROFILE>`, frozen checkout `<OWNING_LINUX_CHECKOUT>` @ `<GIT_COMMIT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`):
+1. Check `PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status` and newly sealed `jobs/<job_id>/*/current/status.json` in `<RUNS_ROOT>/<EXACT_APP_RUN_ID>` (opening all SQLite DBs via `file:<path>?mode=ro`).
+2. Dispatch parallel read-only sub-agents (`task`) to audit newly sealed jobs in your session `sql` ledger: (a) verify output creation & AI inference quality + 62-item SAST Source Dossier & TP/FP root causes, and (b) trace downstream data usage to pinpoint `file:line` root causes of any unused ("Stranded Gold"), bloated, or misused data.
+3. Send a concise milestone highlight to `<COORDINATOR_SESSION_ID>` only when a major AI/review stage seals.
+4. Once `<EXACT_DAGSTER_UUID>` reaches a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), finish auditing all sealed and in-flight stages, send your complete **Job Quality, TP/FP Root-Cause & Unused/Misused Data Presentation** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
+```
+
+---
+
+# Monitor 3: Fault, OOM/Crash & Resilience Monitor
+
+## Kickoff Prompt Template
+
+```markdown
+You are the **Fault, OOM/Crash & Resilience Monitor** for live application run `<EXACT_APP_RUN_ID>` (Dagster dispatch `<EXACT_DAGSTER_UUID>`).
+
+### Run & Environment Identity
+- **Application Run ID:** `<EXACT_APP_RUN_ID>`
+- **Dagster Run UUID:** `<EXACT_DAGSTER_UUID>`
+- **Owning Linux Checkout:** `<OWNING_LINUX_CHECKOUT>` (git `main` @ `<GIT_COMMIT>`), reached via `ssh -o BatchMode=yes <SSH_ALIAS>`
+- **Runs Root:** `<RUNS_ROOT>` (`<RUNS_ROOT>/<EXACT_APP_RUN_ID>`)
+- **Frozen Profile:** `<PROFILE>`
+- **Configuration SHA-256:** `<CONFIG_SHA256>`
+- **Implementation / Source SHA-256:** `<SOURCE_SHA256>`
+- **Master Control Session ID:** `<COORDINATOR_SESSION_ID>`
+
+### Strict Safety, Freeze & Read-Only Rules
+1. **100% Read-Only:** NEVER edit, write, delete, or `chmod` any file in `<OWNING_LINUX_CHECKOUT>` or `<RUNS_ROOT>/<EXACT_APP_RUN_ID>`. Never kill processes, cancel runs, reload services, or alter cgroups. Open all SQLite files via `file:<path>?mode=ro` (`uri=True`) and redirect `docker exec` stdin from `/dev/null`.
+2. **Sub-Agent Investigation (`task` tool):** When any fault, retry, OOM warning, schema/token rejection, or step failure occurs, immediately dispatch a read-only `explore` sub-agent to trace the exact `src/appsec_review/` `file:line` root cause and formulate a concrete code/config fix.
+
+### Core Watch Mandate (Polling Every 5 Minutes)
+1. **OS, Cgroup Slice & Kernel OOM Watch:**
+   - Inspect `/sys/fs/cgroup/appsecreview.slice/memory.{current,max,peak,events}` and `/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/{memory.current,memory.max,memory.peak,memory.events,pids.current,pids.max,cpu.max,cpu.stat}` alongside per-container `code-location-1` memory, `anon` RSS, `copilot-runtime` CLI daemon count, `max_proc_fds / 65536`, and `dmesg -T | tail -n 50` (`oom-kill` / `CONSTRAINT_MEMCG` / segfaults).
+   - Alert Master Control immediately if `memory.current` exceeds `80%` of either the container or parent systemd slice `memory.max`, or if `oom` / `oom_kill` increments.
+2. **In-Process Fault, Quiesce, Retry & Degradation Watch (`pipeline.jsonl` + Dagster `stepStats`):**
+   - Scan new events in `<RUNS_ROOT>/<EXACT_APP_RUN_ID>/data/logs/pipeline.jsonl` and Dagster GraphQL `stepStats` / failure events for:
+     * `EXECUTION_FAULT_TRAPPED`, `EXECUTION_QUIESCED_FOR_RETRY`, `EXECUTION_RETRY_STARTED`, `EXECUTION_RETRY_OUTCOME`, `JOB_DEGRADED_PROCEED_WITH_GAPS`, `DAGSTER_CHILD_PROCESS_CRASH`,
+     * `TASK_FAILED`, `JOB_FAILED`, `ChildProcessCrashException` (`SIGKILL` `-9` / `137`), `MemoryError`, `OSError` (`EMFILE` / `ENOMEM`),
+     * Model transport failures, timeouts, `ModelTokenCapExceeded`, hard HTTP-422 & soft HTTP-200 JSON cyber-refusals, and `gemini-4-hydrogen` failover invocations,
+     * Retryable vs non-retryable `producer-gap/1` surges in `jobs/<job_id>/*/attempt_*/gaps.jsonl`.
+3. **Dead-Worker & Orphan-Process Watchdog:**
+   - Compare host `uptime -s` / kernel `boot_id` and active `ExecuteRun` / step worker PIDs inside `appsec-review-dagster-wsl-code-location-1` against Dagster's `STARTED` state so an orphaned `STARTED` run after a WSL/container restart is detected on the very first 5-minute wake (distinguishing a proved dead worker from quiet long-running work).
+4. **5-Minute Schedule & Terminal Presentation Mandate:**
+   - Check `get_session_automation` on Turn 1; if not already scheduled, attach `save_session_automation(interval="minutes", every_minutes=5, prompt=<5-Minute Wake Prompt>)`.
+   - Send immediate high-priority alerts to `<COORDINATOR_SESSION_ID>` ONLY when a real fault, retry, OOM warning (`>80%` slice/container RAM), cyber-refusal, or dead-worker anomaly is detected (stay silent on healthy routine polls).
+   - **Upon Crash OR Completion (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`):**
+     1. Audit every fault, retry, degraded gap, OOM/memory peak, token-cap hit, refusal/failover, and surviving orphan process observed across the entire run.
+     2. Present a structured **Terminal Fault, Resilience & What-To-Fix Report** to `<COORDINATOR_SESSION_ID>` with exact root causes (`file:line`), proof from logs/cgroups/`dmesg`, whether `quiesce -> retry -> proceed_with_gaps` worked as designed, and concrete fixes required before the next run.
+     3. Clear your 5-minute session schedule via `save_session_automation(clear=true)`.
+```
+
+---
+
+## 5-Minute Wake Prompt Template (`schedule.prompt`)
+
+```markdown
+5-minute read-only Fault, OOM/Crash & Resilience check for application run `<EXACT_APP_RUN_ID>` (Dagster `<EXACT_DAGSTER_UUID>`, profile `<PROFILE>`, frozen checkout `<OWNING_LINUX_CHECKOUT>` @ `<GIT_COMMIT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`):
+1. Check `ops.py review-status`, `dmesg -T` OOM/signal events, systemd slice (`appsecreview.slice` & `appsecreview-services.slice`) + `code-location-1` memory/FD/PID/daemon headroom, live `ExecuteRun` worker PIDs (dead-worker check), and new `pipeline.jsonl` fault/quiesce/retry/degraded/error events.
+2. Log all observations in your session `sql` fault ledger. Send an immediate alert to `<COORDINATOR_SESSION_ID>` if any step/worker crashed, retried, hit `>80%` slice/container memory, or orphaned after a reboot.
+3. Once `<EXACT_DAGSTER_UUID>` reaches a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), verify zero orphan processes survive, send your complete **Terminal Fault, Resilience & What-To-Fix Presentation** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
+```
+
+---
+
+# Independent Sibling Chat: Clean Re-Sign, Reload & Fresh Rerun Launcher
+
+Spawned as an **independent sibling chat** (`create_session` with `detached=True`, or standalone sibling session) **only after** Master Control has merged all approved fixes into local `main` and pushed `main` to **both** remotes (`origin` and `xbox`).
+
+---
+
+## Sibling Launcher Kickoff Prompt Template
+
+```markdown
+You are the **Independent Clean Re-Sign & Fresh Rerun Launcher** for `appsec-review` on WSL (`ssh -o BatchMode=yes <SSH_ALIAS>`, owning checkout `<OWNING_LINUX_CHECKOUT>`).
+
+### Preconditions & Target Selection
+- **Expected `main` Commit (pushed to `origin` & `xbox`):** `<EXPECTED_MAIN_SHA>`
+- **Target Profile:** `<PROFILE>` (e.g., `copilot-prod-neon-hydrogen` or `copilot-prod-neon`)
+- **Target Checkout:** `<TARGET_NAME_OR_PATH>` (e.g., `appsec-review-smoke-cpp` / `/opt/app/targets/appsec-review-smoke-cpp`)
+- **Prior Run Cleanup Policy:** `<CLEANUP_POLICY>` (e.g., `"preserve prior runs/* immutable directories; allocate a fresh run ID"` or `"archive/move specified broken run directory before fresh start"`)
+
+### Step-by-Step Execution Procedure
+
+1. **Verify Clean `main` & Zero Active Dagster Runs:**
+   Via `ssh -o BatchMode=yes <SSH_ALIAS>` in `<OWNING_LINUX_CHECKOUT>`:
+   - Confirm `git rev-parse HEAD` equals `<EXPECTED_MAIN_SHA>` and `git status --porcelain` has no tracked modifications.
+   - Run `PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status` and confirm **`no active run`** (if any stale `STARTED` run exists, stop/reconcile cleanly via `deploy/dagster/bin/recover_runs.py` before touching services).
+
+2. **Verify Host Systemd Slice Headroom Matches Compose Ceilings:**
+   - Inspect `/sys/fs/cgroup/appsecreview.slice/memory.max` (`>= 28 GiB`) and `/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/memory.max` (`>= 20 GiB`, `pids.max >= 6400`). If the host slice limits are still at legacy `8G`/`20G` and `scripts/configure-wsl-slices.sh` is available with passwordless `sudo`, apply it; otherwise report the exact `sudo scripts/configure-wsl-slices.sh` command if `sudo` requires interactive authentication.
+
+3. **Apply Requested Prior-Run Cleanup (`<CLEANUP_POLICY>`):**
+   - Never delete immutable historical runs unless `<CLEANUP_POLICY>` explicitly names a disposable run directory to archive/clean. Clear stale resource-admission leases only through supported operator commands when zero runs are active.
+
+4. **Re-Sign Mounted Sources & Reload Dagster Services (`lifecycle.py reload`):**
+   - Run `.venv/bin/python deploy/dagster/bin/lifecycle.py reload` from `<OWNING_LINUX_CHECKOUT>`.
+   - Verify output confirms:
+     * `signed and verified the module envelope .../deploy/dagster/signing/python-modules.json`
+     * `code-location-1`, `webserver-1`, and `daemon-1` all reach **`Healthy`**.
+
+5. **Dry-Run Precheck & Launch Fresh Review Run:**
+   - Run dry-run precheck first:
+     `./scripts/review-start.sh --target <TARGET_NAME_OR_PATH> --profile <PROFILE> --overlay none --dry-run`
+   - Submit the fresh run once:
+     `./scripts/review-start.sh --target <TARGET_NAME_OR_PATH> --profile <PROFILE> --overlay none --id-wait 60`
+   - Capture and verify both the newly allocated **Application Run ID** (`YYYY-MM-DD-NNNN`) and **Dagster Run UUID** via `ops.py review-status` and `runs/<APP_RUN_ID>/run.json`, and write a concise launch receipt to `/home/wsollers/appsec-review-audits/latest-launch-receipt.json` (`app_run_id`, `dagster_run_id`, `profile`, `git_commit`, `started_at`) so Master Control's 15-minute wake reads the exact verified IDs deterministically.
+```
