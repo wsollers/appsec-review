@@ -80,9 +80,9 @@ TOOL_INDEXES: Mapping[str, frozenset[str]] = {
     "query_call_paths": frozenset({"analysis"}),
     "query_threat_boundaries": frozenset({"precomputed"}),
     "query_owasp_gaps": frozenset({"precomputed"}),
-    "query_doc_drift": frozenset({"observations"}),
+    "query_doc_drift": frozenset({"precomputed", "observations"}),
     "query_engineering_signals": frozenset({"precomputed"}),
-    "query_sca_reachability": frozenset({"components"}),
+    "query_sca_reachability": frozenset({"precomputed", "components", "observations", "inventory"}),
     "query_sanitizer_readiness": frozenset({"inventory"}),
 }
 INDEX_PARAMETER_TOOLS = frozenset({"search", "find", "coverage"})
@@ -559,11 +559,7 @@ class CellCapability:
             elif not requested or set(requested) - set(self.indexes):
                 return deny("index_not_granted", "requested index is not granted")
         elif tool in TOOL_INDEXES:
-            if self.scanner_blind:
-                effective_tool_indexes = TOOL_INDEXES[tool] - SCANNER_BLIND_FORBIDDEN_INDEXES
-                if not effective_tool_indexes or not (effective_tool_indexes & set(self.indexes)):
-                    return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
-            elif not TOOL_INDEXES[tool] <= set(self.indexes):
+            if not tool_has_granted_index(tool, self.indexes, scanner_blind=self.scanner_blind):
                 return deny("index_not_granted", f"{tool} reads indexes not granted to this cell")
         if tool == QUERY_DEBUG_SYMBOLS and parameters.get("mode") == "graph_links" and GRAPH_INDEX not in self.indexes:
             return deny("index_not_granted", "debug-symbol graph_links also requires the graph index")

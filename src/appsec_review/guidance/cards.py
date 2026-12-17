@@ -311,7 +311,7 @@ _DATASETS = {
                               for job in ("job_test_coverage", "job_profile_data"))),
     "dependency_advisories": (_Source("precomputed", query_set="dependency_advisories"),
                               *(_Source(index, job="job_dependency_intelligence")
-                                for index in ("observations", "inventory"))),
+                                for index in ("components", "observations", "inventory"))),
     "sanitizer_readiness": tuple(_Source(index, projection="sanitizer_readiness")
                                 for index in ("build_security", "inventory")),
 }
@@ -382,16 +382,32 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
             populations[name]["kinds_measured"] = not unknown and all(c is not None for c in counts)
             populations[name]["known_producers"] = sorted(p for p in producers if isinstance(p, str)
                                                          and re.fullmatch(r"job_[a-z0-9_]+", p))
+    if ("precomputed" in admitted
+            and populations.get("control_evidence", {}).get("known_row_count", 0) == 0
+            and hasattr(core, "_load_sealed_owasp_control_gaps")):
+        import time as _time
+        sealed = core._load_sealed_owasp_control_gaps(_time.monotonic() + 5.0)
+        if sealed is not None:
+            sealed_rows, sealed_gaps = sealed
+            if sealed_rows:
+                ce = populations["control_evidence"]
+                ce["row_count"] = len(sealed_rows)
+                ce["known_row_count"] = len(sealed_rows)
+                ce["coverage_gap_count"] = len(sealed_gaps)
+                ce["availability"] = "partial" if sealed_gaps else "available"
+                ce["gap"] = "producer_coverage_gap" if sealed_gaps else None
+                ce["producer"] = "job_owasp_control_assessment"
     return populations
 
 
 def populated_review_tools(candidates: Sequence[str], indexes: Sequence[str], population: Mapping[str, Any]
                            ) -> tuple[str, ...]:
     """Only narrow the caller's role allowlist; the capability still enforces every request."""
-    from appsec_review.review.capability import TOOL_INDEXES
+    from appsec_review.review.capability import SCANNER_BLIND_FORBIDDEN_INDEXES, TOOL_INDEXES, tool_has_granted_index
+    scanner_blind = not bool(set(indexes) & SCANNER_BLIND_FORBIDDEN_INDEXES)
     generic = {"expand", "find", "search", "trace", "resolve_evidence"}
     return tuple(sorted(tool for tool in set(candidates)
-                        if TOOL_INDEXES.get(tool, frozenset()).issubset(indexes)
+                        if (tool not in TOOL_INDEXES or tool_has_granted_index(tool, indexes, scanner_blind=scanner_blind))
                         and (tool == "coverage" and bool(indexes) or
                              population[_TOOL_DATASET.get(tool, "indexed_entities")]["known_row_count"] > 0
                              and (tool in generic or tool in _TOOL_DATASET))))

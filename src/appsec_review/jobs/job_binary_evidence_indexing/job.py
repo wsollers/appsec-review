@@ -19,7 +19,7 @@ are binary-derived data, never instructions.
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -72,6 +72,12 @@ from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExec
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
+from appsec_review.storage.validation import (
+    current_validation,
+    observed_digest,
+    remember_digest,
+    validation_scope,
+)
 
 
 JOB_ID = "job_binary_evidence_indexing"
@@ -100,6 +106,13 @@ SETTINGS = ("max_functions_per_binary", "max_call_sites_per_binary", "max_import
 MANAGED_TOOLS = {"CIL": "ILSpy (ilspycmd)", "JVM": "jadx or CFR", "Dalvik": "jadx"}
 _ADDRESS = re.compile(r"0x[0-9a-f]{1,16}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _run_validation_scope(root: Path):
+    resolved = Path(root)
+    if not resolved.is_dir() or current_validation(resolved) is not None:
+        return nullcontext()
+    return validation_scope(resolved)
 
 
 def _target_snapshot(job: Any, fallback: str | None = None) -> str:
@@ -942,13 +955,18 @@ def _publish_binary_indexes(
                 builder.add_coverage(f"binary:{scope_id}"[:256], "unavailable", reason)
         else:
             builder.add_coverage("binary", "unavailable", empty_reason)
-        sha = builder.build()
+        sha, _ = builder.build_or_reuse()
+        remember_digest(unit.job.run_root, cov_path, sha)
         indexes.append(IndexIdentity(
             "binary", INDEX_SCHEMA, sha, fingerprint,
             cov_path.relative_to(unit.job.run_root).as_posix(),
             {"job": JOB_ID, "unit": unit.unit_id, "coverage_only": True},
             tuple(bounded_gap_messages(gaps, 1000)), shard_id,
         ))
+    for item in results:
+        idx_ident = item.get("index_identity")
+        if isinstance(idx_ident, Mapping) and isinstance(idx_ident.get("relative_path"), str) and isinstance(idx_ident.get("sha256"), str):
+            remember_digest(unit.job.run_root, Path(unit.job.run_root) / idx_ident["relative_path"], idx_ident["sha256"])
     manifest_path = _job_output_file(unit.job, BINARY_EVIDENCE_SUMMARY, "index-manifest.json")
     write_manifest(
         manifest_path,
@@ -957,8 +975,13 @@ def _publish_binary_indexes(
         target_root=getattr(unit.job, "target_root", None) or getattr(unit.job, "repository_root", None) or Path(),
         indexes=indexes,
     )
-    load_verified_manifest(unit.job.run_root, manifest_path, file_sha256(manifest_path))
-    return artifact(unit.job.run_root, manifest_path)
+    manifest_sha = observed_digest(unit.job.run_root, manifest_path)
+    load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
+    return {
+        "path": manifest_path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+        "sha256": manifest_sha,
+        "size_bytes": manifest_path.stat().st_size,
+    }
 
 
 def load_accepted_binary_evidence(run_root: Path) -> Mapping[str, Any]:
@@ -1001,77 +1024,145 @@ def _validate(context, _result) -> None:
 
 def build_job() -> Job:
     def load(unit: UnitContext) -> Mapping[str, Any]:
-        _settings(unit)
-        document, handoff_sha = accepted_binary_evidence(unit.job.run_root)
-        resolved = [item for item in document["binaries"] if item.get("status") == "resolved"]
-        unavailable = {str(item["binary_id"]): f"binary_decompilation_unavailable: {item.get('reason', '')}"[:500]
-                       for item in document["binaries"] if item.get("status") != "resolved"}
-        for entry in resolved:
-            if (not _SHA256.fullmatch(str(entry.get("manifest_sha256"))) or
-                    not _SHA256.fullmatch(str(entry.get("identity")))):
-                raise ValueError(f"binary {entry.get('binary_id')}: intake record has no publication identity")
-            verified_publication(document, entry)
-        unit.job.events.write("BINARY_EVIDENCE_PUBLICATIONS_LOADED", resolved=len(resolved),
-                              unavailable=len(unavailable))
-        return {"upstream": {"intake_handoff_sha256": handoff_sha},
-                "binaries": [{key: entry[key] for key in ("binary_id", "binary_sha256", "identity", "manifest_sha256")}
-                             for entry in resolved],
-                "unavailable": unavailable}
+        with _run_validation_scope(unit.job.run_root):
+            _settings(unit)
+            document, handoff_sha = accepted_binary_evidence(unit.job.run_root)
+            resolved = [item for item in document["binaries"] if item.get("status") == "resolved"]
+            unavailable = {
+                str(item["binary_id"]): f"binary_decompilation_unavailable: {item.get('reason', '')}"[:500]
+                for item in document["binaries"]
+                if item.get("status") != "resolved"
+            }
+            if not resolved and not unavailable:
+                unit.job.events.write("BINARY_EVIDENCE_PUBLICATIONS_LOADED", resolved=0, unavailable=0)
+                return {
+                    "upstream": {"intake_handoff_sha256": handoff_sha},
+                    "binaries": [],
+                    "unavailable": {},
+                    "terminal_status": "NOT_APPLICABLE",
+                }
+            for entry in resolved:
+                if (
+                    not _SHA256.fullmatch(str(entry.get("manifest_sha256")))
+                    or not _SHA256.fullmatch(str(entry.get("identity")))
+                ):
+                    raise ValueError(f"binary {entry.get('binary_id')}: intake record has no publication identity")
+                verified_publication(document, entry)
+            unit.job.events.write(
+                "BINARY_EVIDENCE_PUBLICATIONS_LOADED",
+                resolved=len(resolved),
+                unavailable=len(unavailable),
+            )
+            return {
+                "upstream": {"intake_handoff_sha256": handoff_sha},
+                "binaries": [
+                    {key: entry[key] for key in ("binary_id", "binary_sha256", "identity", "manifest_sha256")}
+                    for entry in resolved
+                ],
+                "unavailable": unavailable,
+            }
 
     def index(unit: UnitContext) -> Mapping[str, Any]:
-        limits = _settings(unit)
-        document, _ = accepted_binary_evidence(unit.job.run_root)
-        planned = unit.output("load.accepted_publications")
-        entries = {str(item["binary_id"]): item for item in document["binaries"] if item.get("status") == "resolved"}
-        if sorted(entries) != sorted(str(item["binary_id"]) for item in planned["binaries"]):
-            raise ValueError("frozen binary publications changed between load and index")
-        results = [index_binary(unit, document, entries[binary_id], limits) for binary_id in sorted(entries)]
-        gaps = [gap for item in results for gap in item["gaps"]]
-        gaps.extend(f"{binary_id}: {reason}" for binary_id, reason in sorted(planned["unavailable"].items()))
-        status = ("NOT_APPLICABLE" if not results and not planned["unavailable"] else
-                  "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED")
-        return {"binaries": results, "gaps": gaps, "terminal_status": status}
+        with _run_validation_scope(unit.job.run_root):
+            limits = _settings(unit)
+            document, _ = accepted_binary_evidence(unit.job.run_root)
+            planned = unit.output("load.accepted_publications")
+            entries = {
+                str(item["binary_id"]): item
+                for item in document["binaries"]
+                if item.get("status") == "resolved"
+            }
+            if sorted(entries) != sorted(str(item["binary_id"]) for item in planned["binaries"]):
+                raise ValueError("frozen binary publications changed between load and index")
+            if not entries and not planned["unavailable"]:
+                return {"binaries": [], "gaps": [], "terminal_status": "NOT_APPLICABLE"}
+            results = [index_binary(unit, document, entries[binary_id], limits) for binary_id in sorted(entries)]
+            gaps = [gap for item in results for gap in item["gaps"]]
+            gaps.extend(f"{binary_id}: {reason}" for binary_id, reason in sorted(planned["unavailable"].items()))
+            status = "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"
+            return {"binaries": results, "gaps": gaps, "terminal_status": status}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
-        loaded, indexed = unit.output("load.accepted_publications"), unit.output("index.binaries")
-        manifest = _publish_binary_indexes(
-            unit,
-            results=indexed["binaries"],
-            unavailable=loaded["unavailable"],
-            gaps=indexed["gaps"],
-            empty_reason="no binaries are configured for review",
-        )
-        counts = {key: sum(int(item["counts"][key]) for item in indexed["binaries"])
-                  for key in ("functions", "located_functions", "call_sites", "located_call_sites",
-                              "imports", "strings", "relations")}
-        summary_doc = {
-            "schema": SCHEMA,
-            "upstream": loaded["upstream"],
-            "counts": counts,
-            "binaries": indexed["binaries"],
-            "unavailable": loaded["unavailable"],
-            "index_manifest": manifest,
-            "gaps": indexed["gaps"],
-        }
-        summary_path = _job_write_json(unit.job, BINARY_EVIDENCE_SUMMARY, "binary-evidence-index-summary.json", summary_doc)
-        unit.job.events.write("BINARY_EVIDENCE_INDEX_COMPLETED", **counts, gap_count=len(indexed["gaps"]))
-        return {"schema": SCHEMA, "artifact": artifact(unit.job.run_root, summary_path),
-                "index_manifest": manifest, "item_count": counts["functions"], "counts": counts,
-                "gaps": indexed["gaps"], "terminal_status": indexed["terminal_status"]}
+        with _run_validation_scope(unit.job.run_root):
+            loaded, indexed = unit.output("load.accepted_publications"), unit.output("index.binaries")
+            manifest = _publish_binary_indexes(
+                unit,
+                results=indexed["binaries"],
+                unavailable=loaded["unavailable"],
+                gaps=indexed["gaps"],
+                empty_reason="no binaries are configured for review",
+            )
+            counts = {
+                key: sum(int(item["counts"][key]) for item in indexed["binaries"])
+                for key in (
+                    "functions",
+                    "located_functions",
+                    "call_sites",
+                    "located_call_sites",
+                    "imports",
+                    "strings",
+                    "relations",
+                )
+            }
+            summary_doc = {
+                "schema": SCHEMA,
+                "upstream": loaded["upstream"],
+                "counts": counts,
+                "binaries": indexed["binaries"],
+                "unavailable": loaded["unavailable"],
+                "index_manifest": manifest,
+                "gaps": indexed["gaps"],
+            }
+            summary_path = _job_write_json(
+                unit.job, BINARY_EVIDENCE_SUMMARY, "binary-evidence-index-summary.json", summary_doc
+            )
+            summary_sha = observed_digest(unit.job.run_root, summary_path)
+            summary_art = {
+                "path": summary_path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix(),
+                "sha256": summary_sha,
+                "size_bytes": summary_path.stat().st_size,
+            }
+            unit.job.events.write("BINARY_EVIDENCE_INDEX_COMPLETED", **counts, gap_count=len(indexed["gaps"]))
+            return {
+                "schema": SCHEMA,
+                "artifact": summary_art,
+                "index_manifest": manifest,
+                "item_count": counts["functions"],
+                "counts": counts,
+                "gaps": indexed["gaps"],
+                "terminal_status": indexed["terminal_status"],
+            }
 
     units = (
         Unit("load.accepted_publications", load),
         Unit("index.binaries", index, ("load.accepted_publications",)),
         Unit("acceptance.publish_handoff", publish, ("load.accepted_publications", "index.binaries")),
     )
+    executor = UnitExecutor(units)
+
+    def execute(context: Any) -> Mapping[str, Any]:
+        with _run_validation_scope(context.run_root):
+            return executor.execute(context)
+
+    def transform_result(_context: Any, result: Mapping[str, Any]) -> Mapping[str, Any]:
+        pub = (result.get("outputs") or {}).get("acceptance.publish_handoff")
+        if (
+            isinstance(pub, Mapping)
+            and pub.get("terminal_status") == "NOT_APPLICABLE"
+            and result.get("status") == "SUCCEEDED"
+        ):
+            return {**result, "terminal_status": "NOT_APPLICABLE"}
+        return result
+
     return Job(
         JOB_ID,
         "binary_evidence_indexing",
-        UnitExecutor(units).execute,
+        execute,
         input_validators=(_validate,),
         schema_identity=SCHEMA,
         implementation_identity=None,
         units=units,
+        result_transform=transform_result,
         produces=PRODUCES,
         strict_gaps=False,
         consumes=CONSUMES,

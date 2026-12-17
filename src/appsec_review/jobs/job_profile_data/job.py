@@ -57,7 +57,7 @@ from appsec_review.retrieval import (
     index_fingerprint,
     write_manifest,
 )
-from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.retrieval.model import canonical_json
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import (
@@ -115,6 +115,10 @@ _SUPPORTED = frozenset({"folded-stacks", "perf-script", "callgrind", "llvm-sampl
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _DEFAULT_FILE_SHA256 = file_sha256
 _DEFAULT_ACCEPTED_HANDOFF = accepted_handoff
+_DEFAULT_LOAD_ACCEPTED_ARTIFACT_INDEX = load_accepted_artifact_index
+_SKIPPED_BUILD_STATUSES = frozenset({"NOT_APPLICABLE", "SKIPPED_NA", "SKIPPED_POLICY"})
+_PRUNED_DISCOVERY_DIRS = frozenset({".git", ".hg", ".svn", "__pycache__"})
+_PROFILE_INDEX_SELECTION = IndexSelection((("job_profile_data", "analysis"),))
 
 
 class ProfileIntegrityError(ValueError):
@@ -523,7 +527,11 @@ def discover_profile_candidates(
     with _run_validation_scope(resolved_run):
         for root_str, dirnames, filenames in os.walk(resolved_ws, followlinks=False):
             root_path = Path(root_str)
-            dirnames[:] = sorted(d for d in dirnames if not (root_path / d).is_symlink())
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if d not in _PRUNED_DISCOVERY_DIRS and not (root_path / d).is_symlink()
+            )
             for fname in sorted(filenames):
                 rel_ws = (
                     (root_path.relative_to(resolved_ws) / fname).as_posix()
@@ -624,6 +632,60 @@ def _has_artifact_indexing(run_root: Path) -> bool:
     if (Path(run_root) / "data" / "jobs" / "job_artifact_indexing" / "latest.json").is_file():
         return accepted_handoff(run_root, "job_artifact_indexing") is not None
     return False
+
+
+def _load_artifact_index_fast(run_root: Path) -> Mapping[str, Any]:
+    """Load accepted artifact-indexing summary without hashing all upstream SQLite shards on zero profile inputs."""
+    if (
+        _has_custom_accepted_handoff()
+        or load_accepted_artifact_index is not _DEFAULT_LOAD_ACCEPTED_ARTIFACT_INDEX
+        or (Path(run_root) / "data" / "jobs" / "job_artifact_indexing" / "latest.json").is_file()
+    ):
+        return load_accepted_artifact_index(run_root)
+    accepted = accepted_handoff(run_root, "job_artifact_indexing")
+    handoff_sha = accepted.sha256 if accepted is not None else ""
+    for candidate in resolve_artifact_inputs(run_root, replace(ARTIFACT_INDEX_SUMMARY, optional=True)):
+        if candidate.path.name == "index-manifest.json":
+            continue
+        document = candidate.read_json()
+        if isinstance(document, Mapping) and document.get("schema") == "appsec-review/artifact-indexing/1":
+            manifest = document.get("index_manifest")
+            if not isinstance(manifest, Mapping):
+                raise ProfileIntegrityError("artifact-indexing publication is unavailable")
+            _safe_file(run_root, manifest, "artifact-indexing manifest")
+            return {
+                **document,
+                "handoff_sha256": handoff_sha or _observed_file_digest(run_root, candidate.path),
+            }
+    return load_accepted_artifact_index(run_root)
+
+
+def _load_verified_manifest_zero_input(
+    run_root: Path,
+    path: Path,
+    expected_sha256: str,
+) -> tuple[Mapping[str, Any], str]:
+    try:
+        raw_doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw_doc = None
+    can_select = (
+        not _is_custom_sha256()
+        and isinstance(raw_doc, Mapping)
+        and raw_doc.get("run_id") == Path(run_root).resolve().name
+        and isinstance(raw_doc.get("indexes"), list)
+        and all(
+            isinstance(item, Mapping)
+            and isinstance(item.get("producer"), Mapping)
+            and isinstance(item["producer"].get("job"), str)
+            for item in raw_doc["indexes"]
+        )
+    )
+    if can_select:
+        return load_verified_manifest(
+            run_root, path, expected_sha256, selection=_PROFILE_INDEX_SELECTION
+        )
+    return load_verified_manifest(run_root, path, expected_sha256)
 
 
 def _resolve_catalog_manifest(run_root: Path) -> Mapping[str, Any] | None:
@@ -808,6 +870,9 @@ def ingest_profile_artifacts(
                 key=lambda item: (str(item.get("path", "")), str(item.get("sha256", ""))),
             )
             if not candidates:
+                status = str(receipt.get("terminal_status") or "").upper()
+                if status in _SKIPPED_BUILD_STATUSES:
+                    continue
                 empty_gap = "missing_profile_data: accepted build receipt has no execution-profile artifact"
                 units.append(
                     {
@@ -1150,8 +1215,22 @@ def build_job() -> Job:
                 if _has_language_build(run_root)
                 else None
             )
+            slim_receipts = (
+                [
+                    _slim_profile_receipt(item)
+                    for item in language.get("receipts", ())
+                    if isinstance(item, Mapping)
+                ]
+                if language is not None
+                else []
+            )
+            has_any_candidates = any(item["artifacts"] for item in slim_receipts)
             artifacts = (
-                load_accepted_artifact_index(run_root)
+                (
+                    load_accepted_artifact_index(run_root)
+                    if has_any_candidates
+                    else _load_artifact_index_fast(run_root)
+                )
                 if _has_artifact_indexing(run_root)
                 else None
             )
@@ -1184,29 +1263,31 @@ def build_job() -> Job:
                     "artifact_indexing_unavailable: job_artifact_indexing producer disabled"
                 )
                 upstream_manifest = _fallback_upstream_manifest(unit, catalog_manifest)
-            slim_receipts = (
-                [
-                    _slim_profile_receipt(item)
-                    for item in language.get("receipts", ())
-                    if isinstance(item, Mapping)
-                ]
-                if language is not None
-                else []
-            )
+            applicable_receipts = [
+                item
+                for item in slim_receipts
+                if item["artifacts"]
+                or str(item.get("terminal_status") or "").upper() not in _SKIPPED_BUILD_STATUSES
+            ]
             return {
-                "receipts": slim_receipts,
+                "receipts": applicable_receipts,
                 "upstream_handoffs": upstream_handoffs,
                 "upstream_manifest": upstream_manifest,
                 "gaps": load_gaps,
+                **({"terminal_status": "NOT_APPLICABLE"} if not applicable_receipts and not load_gaps else {}),
             }
 
     def normalize(unit: UnitContext) -> Mapping[str, Any]:
         with _run_validation_scope(unit.job.run_root):
-            return ingest_profile_artifacts(
+            loaded = unit.output("load.accepted_inputs")
+            result = ingest_profile_artifacts(
                 unit.job.run_root,
-                unit.output("load.accepted_inputs")["receipts"],
+                loaded["receipts"],
                 bounds=_settings(unit),
             )
+            if not result["units"] and not result["gaps"] and not loaded.get("gaps"):
+                return {**result, "terminal_status": "NOT_APPLICABLE"}
+            return result
 
     def index(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
@@ -1214,10 +1295,15 @@ def build_job() -> Job:
             loaded = unit.output("load.accepted_inputs")
             normalized = unit.output("normalize.profile_data")
             upstream_identity = loaded["upstream_manifest"]
+            has_profile_reports = any(value.get("reports") for value in normalized["units"])
             prior_path = _safe_file(run_root, upstream_identity, "artifact-index manifest")
             _sync_manifest_and_shards_stat_guard(run_root, prior_path)
-            prior, _ = load_verified_manifest(
-                run_root, prior_path, str(upstream_identity["sha256"])
+            prior, _ = (
+                load_verified_manifest(run_root, prior_path, str(upstream_identity["sha256"]))
+                if has_profile_reports
+                else _load_verified_manifest_zero_input(
+                    run_root, prior_path, str(upstream_identity["sha256"])
+                )
             )
             _record_manifest_stat_guards(run_root, prior_path, prior)
             existing = [
@@ -1343,13 +1429,18 @@ def build_job() -> Job:
                 upstream_manifests=(upstream_identity,),
             )
             manifest_sha = _observed_file_digest(run_root, manifest_path)
-            verified_doc, _ = load_verified_manifest(run_root, manifest_path, manifest_sha)
+            verified_doc, _ = (
+                load_verified_manifest(run_root, manifest_path, manifest_sha)
+                if has_profile_reports
+                else _load_verified_manifest_zero_input(run_root, manifest_path, manifest_sha)
+            )
             _record_manifest_stat_guards(run_root, manifest_path, verified_doc)
             gaps = list(dict.fromkeys([*loaded.get("gaps", ()), *normalized["gaps"]]))
             return {
                 "indexes": [asdict(item) for item in current],
                 "index_manifest": _artifact(unit, manifest_path, known_sha256=manifest_sha),
                 "gaps": gaps,
+                **({"terminal_status": "NOT_APPLICABLE"} if not normalized["units"] and not gaps else {}),
             }
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
@@ -1412,6 +1503,16 @@ def build_job() -> Job:
         with _run_validation_scope(context.run_root):
             return executor.execute(context)
 
+    def transform_result(_context: JobContext, result: Mapping[str, Any]) -> Mapping[str, Any]:
+        pub = (result.get("outputs") or {}).get("acceptance.publish_handoff")
+        if (
+            isinstance(pub, Mapping)
+            and pub.get("terminal_status") == "NOT_APPLICABLE"
+            and result.get("status") == "SUCCEEDED"
+        ):
+            return {**result, "terminal_status": "NOT_APPLICABLE"}
+        return result
+
     implementation = None
     return Job(
         "job_profile_data",
@@ -1422,6 +1523,7 @@ def build_job() -> Job:
         implementation_identity=implementation,
         validation_identity=implementation,
         units=units,
+        result_transform=transform_result,
         produces=PRODUCES,
         strict_gaps=False,
         consumes=CONSUMES,
