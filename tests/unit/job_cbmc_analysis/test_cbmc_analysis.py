@@ -20,7 +20,7 @@ IMAGE = "sha256:" + "c" * 64
 
 
 def settings(**overrides):
-    return CbmcSettings(image_id=IMAGE, **overrides)
+    return CbmcSettings(image_id=IMAGE, **{"enabled": True, **overrides})
 
 
 def outcome(status="SUCCESS", *, name="f.pointer_dereference.1", trace=False):

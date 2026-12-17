@@ -27,6 +27,7 @@ from .collection import COLLECTION_GRAPH, publication_prefix
 PROFILE_TAG = "appsec/profile"
 OVERLAY_TAG = "appsec/overlay"
 NO_BUILD_TAG = "appsec/no_build"
+CBMC_TAG = "appsec/cbmc"
 NO_OVERLAY = "none"
 
 
@@ -39,6 +40,19 @@ def _no_build_from_tags(tags: Mapping[str, str]) -> bool:
     if raw in {"false", "0", ""}:
         return False
     raise ValueError(f"{NO_BUILD_TAG} must be 'true' or 'false': {tags[NO_BUILD_TAG]!r}")
+
+
+def _cbmc_from_tags(tags: Mapping[str, str]) -> bool | None:
+    if CBMC_TAG not in tags:
+        return None
+    raw = str(tags[CBMC_TAG]).strip().lower()
+    if raw == "":
+        return None
+    if raw in {"true", "1"}:
+        return True
+    if raw in {"false", "0"}:
+        return False
+    raise ValueError(f"{CBMC_TAG} must be 'true' or 'false': {tags[CBMC_TAG]!r}")
 SELECTION_SOURCE = "run_tags"
 ACCEPTANCE_DIRECTORY = ("test", "acceptance")
 _CACHE_LIMIT = 8
@@ -95,7 +109,7 @@ class RunConfigurations:
 
     def __init__(self, base: AppConfig):
         self.base = base
-        self._cache: dict[tuple[str, str, str, bool, bool], AppConfig] = {}
+        self._cache: dict[tuple[str, str, str, bool, bool, bool | None], AppConfig] = {}
         self._lock = threading.Lock()
 
     def for_tags(self, tags: Mapping[str, str], *, collection_only: bool = False) -> AppConfig:
@@ -111,23 +125,32 @@ class RunConfigurations:
             if native_execution_requested():
                 raise ValueError("native execution pins one configuration and resource budget per operator "
                                  "contract; a per-run no-build override is refused")
+        tag_cbmc = _cbmc_from_tags(tags)
+        if tag_cbmc is not None and tag_cbmc != self.base.cbmc_override:
+            from .native_dagster import native_execution_requested
+            if native_execution_requested():
+                raise ValueError("native execution pins one configuration and resource budget per operator "
+                                 "contract; a per-run CBMC override is refused")
         selection = requested_selection(self.base, tags)
         if (
             selection is None
             and target == self.base.compiler_target
             and collection_only == self.base.collection_only
             and not tag_no_build
+            and (tag_cbmc is None or tag_cbmc == self.base.cbmc_override)
         ):
             return self.base
+        effective_cbmc = tag_cbmc if tag_cbmc is not None else self.base.cbmc_override
         profile, overlay = selection or (self.base.profile, _base_overlay(self.base))
-        key = (profile, str(overlay) if overlay is not None else "", target.value, collection_only, tag_no_build)
+        key = (profile, str(overlay) if overlay is not None else "", target.value, collection_only, tag_no_build, effective_cbmc)
         with self._lock:
             cached = self._cache.get(key)
         if cached is not None:
             return cached
         resolved = replace(load_config(self.base.source_path, profile=profile, overlay=key[1],
                                        compiler_target=target.value, collection_only=collection_only,
-                                       no_build=tag_no_build),
+                                       no_build=tag_no_build, cbmc=effective_cbmc,
+                                       _use_cbmc_env=False),
                            selection_source=SELECTION_SOURCE)
         if collection_only:
             from appsec_review.runtime.selection import active_job_ids
@@ -156,10 +179,15 @@ def reject_run_selection(config: AppConfig, tags: Mapping[str, str], job_name: s
     """For jobs whose executor is fixed at definition time: refuse a tag selecting another configuration."""
     target = compiler_target(tags.get(COMPILER_TARGET_TAG, config.compiler_target.value))
     tag_no_build = _no_build_from_tags(tags)
+    tag_cbmc = _cbmc_from_tags(tags)
     if (
         requested_selection(config, tags) is not None
         or target != config.compiler_target
         or (tag_no_build and not config.no_build)
+        or (tag_cbmc is not None and tag_cbmc != config.cbmc_override)
     ):
-        raise ValueError(f"{job_name} uses the code location's configuration ({config.profile}); "
-                         f"launch it without {PROFILE_TAG}/{OVERLAY_TAG}/{COMPILER_TARGET_TAG}/{NO_BUILD_TAG} tags that select another")
+        raise ValueError(
+            f"{job_name} uses the code location's configuration ({config.profile}); "
+            f"launch it without {PROFILE_TAG}/{OVERLAY_TAG}/{COMPILER_TARGET_TAG}/{NO_BUILD_TAG}/{CBMC_TAG} "
+            "tags that select another"
+        )

@@ -3,7 +3,7 @@ title: "Starting an appsec review: features and flags"
 kind: "operations"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_codeql_analysis", "job_cpg_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
+jobs: ["job_cbmc_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
 last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ---
 # Starting an appsec review: features and flags
@@ -118,6 +118,8 @@ These are **`review-start` script options**, not `appsec-review start` options.
 | `-Profile prod` | `--profile prod` | New runs inherit the container's profile (`dev` if unset). Choose `prod`, `copilot-prod` or `copilot-carbon-prod` explicitly for production models/budgets. A same-family profile change is per run; changing Claude/Copilot family requires a stack restart. |
 | `-CompilerTarget clang\|msvc` | `--compiler-target clang\|msvc` | Selects the frozen native debug-symbol lane; default `clang`. Resume restores the recorded choice. To compile with MSVC, configure the separate [Windows build profile](windows-msvc-build.md). |
 | `-Overlay none` | `--overlay none` | New runs inherit the container's capacity overlay. `none` explicitly disables it for this run. A file must be under `test/acceptance`; it may change review-team count, Dagster pools, and `review_policy.resources.*`, not models, assurance, or feature gates. |
+| `-NoBuild` | `--no-build` | **Off by default.** Runs a source-only review (`appsec/no_build=true`, `build_capture.mode=disabled`) without executing target builds. Cannot combine with `-Cbmc` / `--cbmc`. |
+| `-Cbmc` / `-NoCbmc` | `--cbmc` / `--no-cbmc` | **Disabled by default** (`jobs.job_cbmc_analysis.settings.enabled = false`). `-Cbmc` / `--cbmc` sets `appsec/cbmc=true` and requires a stack started with CBMC in `wave1_review` (`stack-restart --cbmc` / `-Cbmc`); `-NoCbmc` / `--no-cbmc` sets `appsec/cbmc=false`, policy-skipping `job_cbmc_analysis` (`SKIPPED_POLICY`) on a CBMC-enabled stack. |
 | `-Recording off` | `--recording off` | Inherits the container's model recording mode; unset means off. Choices: `off`, `record`, `replay`. Must match the container, so change it with `stack-restart --recording` first. Replay also needs a replay directory that the standard Compose deployment does not pass; use the [local parity procedure](../processes/local-dagster-parity.md), not this launch sequence, for replay. |
 | `-StopOnFirstError` | `--stop-on-first-error` | **Off by default.** Fresh runs only. Freezes a no-retry safety policy that closes admission on the first unexpected failure. Requires matching deployed code and Linux peer-authenticated Unix sockets; native-broker cancellation is not commissioned for this mode. See [first-error policy](operator-scripts.md#opt-in-first-error-policy). |
 | `-NoProbe` | `--no-probe` | **Off by default.** Skips the model login probe that otherwise runs last, before the submission intent is written. Without it an unanswered probe refuses the launch (exit 3) and records nothing. Use it only when the probe itself is the problem; a run whose model login is broken fails at its first job. |
@@ -174,6 +176,7 @@ their frozen configuration.
 | Source history and acquired review metadata | Local Git discovery is automatic; `jobs.job_source_history_analysis.settings.github.enabled = "auto"`. | No second repository-wiring flag for `start --system` or `start --target`. GitHub enrichment needs an eligible identity and the configured token; explicit `false` denies it. Acquired review records are reused by default unless change-context review policy denies or overrides them. See [source-history operations](source-history-analysis.md). |
 | Full assessment branches | Both drivers include enabled CI configuration analysis, post-build security assessment, OWASP control assessment and security tagging. | Choose the direct or Dagster route for its execution/operations boundary, not different semantic job membership. |
 | ASan/UBSan rebuild evidence | `jobs.job_sanitizer_build.settings.enabled = true` | No opt-in needed. Rebuilds accepted native units; does **not** execute produced binaries. See [sanitizer builds](sanitizer-build.md). |
+| CBMC bounded model checking | `jobs.job_cbmc_analysis.settings.enabled = false` | Disabled by default (CBMC `goto-cc` supports C/C++98 only and unconstrained function-entry harnesses). Opt in via base or profile TOML (`enabled = true`), `APPSEC_REVIEW_CBMC=true` (`stack-restart --cbmc` / `-Cbmc`), or `--cbmc` (`-Cbmc`) on CLI / `review-start`. See [CBMC operations](job_cbmc_analysis.md#enabling-and-disabling-cbmc). |
 | SVF points-to cross-checks | `jobs.job_svf_alias_analysis.settings.enabled = false` | Set `true` and provision the pinned SVF image and accepted C/C++ inputs. See [SVF analysis](svf-alias-analysis.md). |
 | PoC unit-test generation | `jobs.job_poc_generation.settings.enabled = true`; `settings.build.compile_check = true` | Automatic pre-gate inclusion; historical disabled runs remain disabled. Multi-language static/Python-AST checks plus Clang AST policy checks and offline C/C++ object/sanitizer compile replay run without linking or execution. See [PoC generation](poc-generation.md). |
 | Remediation and dossiers | Planning, nonexecuting validation and dossier publication are enabled for new runs. | They precede the final gate; validation requires planning. Frozen historical configurations are unchanged. See [remediation](remediation.md) and [dossiers](dossier-publication.md). |
@@ -214,8 +217,10 @@ appsec-review --profile prod start --target .\targets\your-app
 application run id. Global `--profile` and
 `--config PATH-OR-FILE-URI` go **before** `start`; `--config` defaults to `appsec-review.toml`.
 `APPSEC_REVIEW_PROFILE` supplies the profile when `--profile` is omitted, otherwise `dev` is used.
-The direct CLI can load a capacity overlay through `APPSEC_REVIEW_CONFIG_OVERLAY`, but it has no
-`start --overlay`, `--recording`, `--stop-on-first-error`, `--dry-run`, or `--run-id` flags.
+The direct CLI accepts `--no-build` and `--cbmc` / `--no-cbmc` on `start`, `quick-review`, and
+`run` (and honors `APPSEC_REVIEW_CBMC=true|false`), can load a capacity overlay through
+`APPSEC_REVIEW_CONFIG_OVERLAY`, and has no `start --overlay`, `--recording`,
+`--stop-on-first-error`, `--dry-run`, or `--run-id` flags.
 
 Use the separate resume commands for an existing direct run:
 

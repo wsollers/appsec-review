@@ -21,6 +21,8 @@ param(
     [double]$IdWait,
     [switch]$CollectionOnly,
     [switch]$NoBuild,
+    [switch]$Cbmc,
+    [switch]$NoCbmc,
     [switch]$StopOnFirstError,
     [switch]$NoProbe,
     [switch]$DryRun,

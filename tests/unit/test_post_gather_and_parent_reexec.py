@@ -332,7 +332,7 @@ def test_scoped_source_repair_with_real_app_config(tmp_path: Path, monkeypatch: 
         retained_handoffs,
     )
     assert resolved_target == target_dir
-    assert len(active_deps) == 47
+    assert len(active_deps) == 46
     assert repair is not None
     assert len(repair["decisions"]) == 12
     assert repair["decisions"][0] == {"job_id": "job_review_package_assembly", "decision": "REEXECUTE"}

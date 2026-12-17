@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.config import OVERLAY_ENVIRONMENT, PROFILE_ENVIRONMENT, load_config
+from appsec_review.config import CBMC_ENVIRONMENT, OVERLAY_ENVIRONMENT, PROFILE_ENVIRONMENT, load_config
 from appsec_review.config.assurance import ResourceBudget
 from appsec_review.config.run_selection import (
     OVERLAY_TAG, PROFILE_TAG, RunConfigurations, reject_run_selection, requested_selection,
@@ -27,7 +27,7 @@ CAPACITY = "[orchestration.dagster.pools]\ninference_teams = 1\n"
 
 @pytest.fixture(autouse=True)
 def _clean_environment(monkeypatch):
-    for name in (PROFILE_ENVIRONMENT, OVERLAY_ENVIRONMENT):
+    for name in (PROFILE_ENVIRONMENT, OVERLAY_ENVIRONMENT, CBMC_ENVIRONMENT):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -78,12 +78,17 @@ def test_collection_preserves_the_full_profiles_publication_prefix(checkout: Pat
     from appsec_review.runtime.selection import active_job_ids
 
     recipe = checkout / "appsec-review.toml"
+    default_collection = load_config(recipe, profile=profile, collection_only=True)
+    assert default_collection.collection_only
+    with pytest.raises(CollectionUnavailable, match="job_cbmc_analysis: scanner-seeded counterexample traces"):
+        load_config(recipe, profile=profile, collection_only=True, cbmc=True)
+    original = recipe.read_text(encoding="utf-8")
+    stanza = "\nenabled = false\ntag = \"appsec-review/tool-cbmc:6.11.0\""
+    assert original.count(stanza) == 1
+    recipe.write_text(original.replace(stanza, stanza.replace("enabled = false", "enabled = true")), encoding="utf-8")
     with pytest.raises(CollectionUnavailable, match="job_cbmc_analysis: scanner-seeded counterexample traces"):
         load_config(recipe, profile=profile, collection_only=True)
-    original = recipe.read_text()
-    stanza = "[jobs.job_cbmc_analysis.settings]\nenabled = true"
-    assert original.count(stanza) == 1
-    recipe.write_text(original.replace(stanza, stanza.replace("true", "false")))
+    recipe.write_text(original, encoding="utf-8")
     configs = RunConfigurations(load_config(recipe, profile=profile))
     review = configs.for_run(SimpleNamespace(job_name="wave1_review", tags={"collection_only": "true"}))
     collection = configs.for_run(SimpleNamespace(job_name=COLLECTION_GRAPH, tags={}))

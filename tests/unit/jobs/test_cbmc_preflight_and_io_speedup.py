@@ -70,7 +70,7 @@ SNAPSHOT = "f" * 64
 
 
 def _settings(**overrides: Any) -> CbmcSettings:
-    return CbmcSettings(image_id=IMAGE, **overrides)
+    return CbmcSettings(image_id=IMAGE, **{"enabled": True, **overrides})
 
 
 def _goto_functions_text(fn_name: str, *, container_file: str, start_line: int = 1, end_line: int = 4) -> bytes:

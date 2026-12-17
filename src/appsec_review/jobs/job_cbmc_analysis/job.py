@@ -562,6 +562,24 @@ def _merge_seed_lists(existing: Sequence[Mapping[str, Any]], incoming: Sequence[
 
 def plan(context: Any, settings: CbmcSettings) -> dict[str, Any]:
     with _run_validation_scope(context.run_root):
+        if not settings.enabled:
+            manifest_path, manifest_sha = resolve_context_manifest(context)
+            manifest_doc, _ = load_verified_manifest(
+                context.run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION,
+            )
+            snapshot = _snapshot(context)
+            if manifest_doc["target_snapshot"] != snapshot:
+                raise ValueError("CBMC input manifest belongs to a different target snapshot")
+            bound = {"path": manifest_path.relative_to(context.run_root).as_posix(), "sha256": manifest_sha}
+            return {
+                "schema": "appsec-review/cbmc-plan/1",
+                "target_snapshot": snapshot,
+                "input_manifest": bound,
+                "work": [],
+                "omitted": {"scopes": 0, "translation_units": 0, "seeds": 0},
+                "gaps": [],
+                "eligible_scopes": 0,
+            }
         manifest, scopes, unavailable, shards = _inputs(context)
         partitions = {scope.case_id: _partition_scope(scope) for scope in scopes}
         seeds = seeding.extract_seeds(
@@ -723,6 +741,18 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
         )
         if manifest_doc["target_snapshot"] != snapshot:
             raise ValueError("CBMC input manifest belongs to a different target snapshot")
+        if not settings.enabled:
+            return {
+                "schema": "appsec-review/cbmc-analysis/1",
+                "target_snapshot": document["target_snapshot"],
+                "settings": asdict(settings),
+                "results": [],
+                "gaps": [],
+                "omitted": document["omitted"],
+                "executions": [],
+                "source_artifacts": [],
+                "counts": {},
+            }
         scopes, _ = _accepted_cpp_scopes_for_snapshot(unit.job, snapshot) if document["work"] else ((), {})
         by_id = {scope.scope_id: scope for scope in scopes}
         engine = Analysis(unit, settings, executor_factory=executor_factory)
@@ -992,7 +1022,9 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
             # A selected function analysis is never whole-project coverage, even when every property passed.
             status = "partial" if any(item["property_count"] for item in document["results"]) else "unavailable"
             reason = "Finding-seeded function-entry models only; no whole-program or caller-reachability conclusion."
-            if not document["results"]:
+            if not settings.enabled:
+                reason = "CBMC bounded analysis disabled by policy (settings.enabled = false); this is not clean coverage."
+            elif not document["results"]:
                 reason = "No eligible seeded C/C++ work was attempted; this is not clean coverage."
             elif status == "unavailable":
                 reason = "No CBMC property results were accepted; failed or omitted work is not clean coverage."
@@ -1032,7 +1064,8 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
         coverage_unavailable = bool(deduped_gaps) and not any(
             item["property_count"] for item in document["results"]
         )
-        status = (ProducerStatus.COMPLETED_WITH_GAPS if deduped_gaps else
+        status = (ProducerStatus.SKIPPED_POLICY if not settings.enabled else
+                  ProducerStatus.COMPLETED_WITH_GAPS if deduped_gaps else
                   ProducerStatus.SUCCEEDED if document["results"] else ProducerStatus.NOT_APPLICABLE)
         summary = {"schema": SUMMARY_SCHEMA, "target_snapshot": snapshot, "plan": plan_ref,
                    "analysis": analysis_ref, "counts": counts, "omitted": document["omitted"],
@@ -1042,7 +1075,8 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
         return {"schema": SUMMARY_SCHEMA, "artifact": reference, "artifacts": artifacts,
                 "index_manifest": manifest_ref,
                 "item_count": len(document["results"]), "gaps": deduped_gaps, "terminal_status": status,
-                **({"coverage_disposition": CoverageDisposition.UNAVAILABLE} if coverage_unavailable else {})}
+                **({"coverage_disposition": CoverageDisposition.SKIPPED_POLICY} if not settings.enabled
+                   else {"coverage_disposition": CoverageDisposition.UNAVAILABLE} if coverage_unavailable else {})}
 
 
 def _validate(context: Any, result: Mapping[str, Any] | None) -> None:
@@ -1072,8 +1106,13 @@ def _validate(context: Any, result: Mapping[str, Any] | None) -> None:
 def build_job(*, executor_factory=None) -> Job:
     def load(unit: UnitContext):
         with _run_validation_scope(unit.job.run_root):
-            document = plan(unit.job, CbmcSettings.from_mapping(unit.job.config.settings))
+            settings = CbmcSettings.from_mapping(unit.job.config.settings)
+            document = plan(unit.job, settings)
             reference = _write(unit, _job_output_file(unit.job, CBMC_PLAN, "plan.json"), document)
+            if not settings.enabled:
+                return {"artifact": reference, "artifacts": _collect_artifacts(unit.job.run_root, document),
+                        "gaps": [], "terminal_status": ProducerStatus.SKIPPED_POLICY,
+                        "coverage_disposition": CoverageDisposition.SKIPPED_POLICY}
             unavailable = bool(document["gaps"]) and not document["work"]
             return {"artifact": reference, "artifacts": _collect_artifacts(unit.job.run_root, document),
                     "gaps": document["gaps"], "terminal_status":
@@ -1082,12 +1121,17 @@ def build_job(*, executor_factory=None) -> Job:
 
     def run(unit: UnitContext):
         with _run_validation_scope(unit.job.run_root):
+            settings = CbmcSettings.from_mapping(unit.job.config.settings)
             source = _read(unit, unit.output("load.accepted_inputs")["artifact"])
-            document = analyze(unit, source, CbmcSettings.from_mapping(unit.job.config.settings), executor_factory)
+            document = analyze(unit, source, settings, executor_factory)
             reference = _write(unit, _job_output_file(unit.job, CBMC_RAW, "analysis.json"), document)
             unit.job.events.write("CBMC_ANALYSIS_COMPLETED", unit_id=unit.unit_id,
                                   counts=document["counts"], execution_count=len(document["executions"]),
                                   gap_count=len(document["gaps"]))
+            if not settings.enabled:
+                return {"artifact": reference, "artifacts": _collect_artifacts(unit.job.run_root, document),
+                        "gaps": [], "terminal_status": ProducerStatus.SKIPPED_POLICY,
+                        "coverage_disposition": CoverageDisposition.SKIPPED_POLICY}
             unavailable = bool(document["gaps"]) and not any(
                 item["property_count"] for item in document["results"]
             )

@@ -375,7 +375,7 @@ hash-pinned asset verification via `containers/build.py`:
 | **Compiled C/C++ AST, IR & Infer** | `tool-native-cpp`, `tool-infer` | `job_cpp_compiled_analysis` | Enabled | Captured build graph (`cpp_build_graph`), Clang AST (`clang_ast`), LLVM IR (`llvm_ir`), Facebook Infer interprocedural memory/null/resource observations (`infer_observations`) |
 | **Clang Static Analyzer & Tidy** | `tool-clang-static-analysis` | `job_clang_static_analysis` | Enabled | Path-sensitive Clang Static Analyzer + `clang-tidy` bugprone/security/CERT diagnostics (`clang_static_observations`) |
 | **C/C++ Symbol Index** | `tool-clangd-indexer` | `job_cpp_symbol_index` | Enabled | Build-accurate `clangd` definitions, references, call hierarchy, and macro/type relations (`clangd_symbols`) |
-| **Bounded Model Checking** | `tool-cbmc` | `job_cbmc_analysis` | Enabled | Finding-seeded CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
+| **Bounded Model Checking** | `tool-cbmc` | `job_cbmc_analysis` | **Disabled** (opt-in: `--cbmc`, `APPSEC_REVIEW_CBMC=true`, or TOML `enabled = true`) | Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
 | **Sanitizer Build Readiness** | `buildenv-native-toolchain` / `audit-buildenv-cpp` | `job_sanitizer_build` | Enabled | Isolated `ASan`/`UBSan` native rebuild verification and ELF instrumentation inventory (`sanitizer_build_index`; never executes binaries) |
 | **Debug Symbol Indexing** | Build image LLVM readers / `tool-native-cpp` | `job_debug_symbol_indexing` | Enabled | Build-bound DWARF and native PDB symbol/address/inlining tables (`normalized_symbols`) |
 | **Headless Binary Dissection & Flow Graphs** | `tool-exe-viewer` (`peelf_viewer` v1.1.0) | `job_post_build_security_assessment`, `job_detailed_finding_report` | Enabled | Offline `--clr`, `--rtti`, `--trace-to` (`peelf_trace/1`), and `--dissect` (`peelf_dissection/1`) first-party `BINARY_FUNCTION` indexing (`build_security`), `PackageView` `M*` rows, `PocBrief` `compiled_functions`, remediation `compiled_binary_facts`, Club `module_binary_dissection`, `binary-evidence` skill routing, and `3b`/`3c` binary call-fanout/CFG diagrams |
@@ -392,7 +392,7 @@ hash-pinned asset verification via `containers/build.py`:
 
 | Language / Target Family | Isolated Build & Capture | Source SAST & Linters | CodeQL Pack | AST / CFG / Graph | Deep Compiled / Formal / Binary | PoC & Patch Validation |
 | --- | --- | --- | --- | --- | --- | --- |
-| **C / C++ (Linux)** | `job_project_build` + `job_language_build` + `job_sanitizer_build` (`compile_commands` capture + bounded derived images) | Semgrep, OpenGrep, SEI CERT, Cppcheck | `cpp` + CERT + graph export | Tree-sitter AST/CFG, `clangd`, Clang AST, LLVM IR, Alternate CPG (+ opt-in SVF/Joern) | Clang Static Analyzer, `clang-tidy`, Infer, CBMC, DWARF, Blint, `cve-bin-tool`, Native SBOM | Clang AST policy + optional `-fsyntax-only` / object replay; `native_syntax` patch check |
+| **C / C++ (Linux)** | `job_project_build` + `job_language_build` + `job_sanitizer_build` (`compile_commands` capture + bounded derived images) | Semgrep, OpenGrep, SEI CERT, Cppcheck | `cpp` + CERT + graph export | Tree-sitter AST/CFG, `clangd`, Clang AST, LLVM IR, Alternate CPG (+ opt-in SVF/Joern) | Clang Static Analyzer, `clang-tidy`, Infer, opt-in CBMC (`--cbmc`), DWARF, Blint, `cve-bin-tool`, Native SBOM | Clang AST policy + optional `-fsyntax-only` / object replay; `native_syntax` patch check |
 | **C / C++ (Windows MSVC)** | Opt-in separately commissioned Windows MSVC worker ([guide](operations/windows-msvc-build.md)) | Semgrep, OpenGrep, SEI CERT, Cppcheck | `cpp` (when captured) | Tree-sitter AST/CFG, Alternate CPG | Native PDB symbol indexing (`--compiler-target msvc`), PE Blint | Static/lexical checks (unless Linux Clang unit applies) |
 | **Java / Kotlin (JVM)** | Gradle & Maven (`jvm_build_actions` + bytecode artifacts) | Semgrep, OpenGrep, SEI CERT, PMD, SpotBugs, MobSFScan | `java` + graph export | Tree-sitter AST/CFG, Alternate CPG | Archive/JAR indexing, SCA call reachability | Lexical policy + blinded semantic review |
 | **Python** | Isolated `python` buildenv + wheel/venv capture | Semgrep, OpenGrep | `python` + graph export | Tree-sitter AST/CFG, Alternate CPG | Python `ast` syntax check + SCA reachability | Python AST parser check + blinded semantic review |
@@ -630,6 +630,10 @@ scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln
 
 # Switch between profiles within the same provider family (Copilot <-> Copilot) per run without restarting:
 scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
+
+# Optional: enable CBMC bounded model checking in the stack graph (--cbmc), or skip it per run (--no-cbmc):
+scripts/stack-restart.sh --profile copilot-prod-hybrid --cbmc
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --cbmc
 ```
 
 *(Switching between Claude and Copilot provider families requires `scripts/stack-restart.sh --profile <new-profile>`.)*
@@ -641,7 +645,7 @@ scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
 appsec-review quick-review targets/appsec-multi-vuln --profile copilot-fast-triage --max-workers 4
 appsec-review quick-review targets/my-cpp-app --profile copilot-prod-neon --decompile-binaries
 
-# Full explicit CLI graph start:
+# Full explicit CLI graph start (add --cbmc to opt into CBMC, or --no-build for source-only):
 appsec-review --profile copilot-prod-neon start --target targets/appsec-multi-vuln
 # Optional native PDB symbol lane (defaults to clang/DWARF):
 appsec-review --profile copilot-prod-neon start --target targets/my-cpp-app --compiler-target msvc

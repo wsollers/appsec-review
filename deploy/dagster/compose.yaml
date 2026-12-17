@@ -14,6 +14,8 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_CONFIG_OVERLAY: ${APPSEC_REVIEW_CONFIG_OVERLAY:-}
   # Runtime profile: dev by default; all explicit choices are in docs/operations/model-profiles.md.
   APPSEC_REVIEW_PROFILE: ${APPSEC_REVIEW_PROFILE:-dev}
+  # Optional CBMC bounded model checking override (true/false); empty uses profile/base TOML (false by default).
+  APPSEC_REVIEW_CBMC: ${APPSEC_REVIEW_CBMC:-}
   # The implementation-release manifest the code-location start measures from the mounted checkout
   # (docs/architecture/deployment-image-and-source-mount.md); every service reads this one copy.
   APPSEC_REVIEW_RELEASE_MANIFEST: /var/dagster/release/implementation-release.json

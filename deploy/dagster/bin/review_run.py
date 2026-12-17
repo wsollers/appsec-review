@@ -82,7 +82,8 @@ def write_submission(root: Path, record: dict) -> None:
 def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
                         recording: str, image_id: str, project: str, url: str,
                         application_run_id: str | None, compiler_target: str = "clang",
-                        collection_only: bool = False, no_build: bool = False) -> dict:
+                        collection_only: bool = False, no_build: bool = False,
+                        cbmc: bool | None = None) -> dict:
     if compiler_target not in ("clang", "msvc"):
         raise ValueError("compiler_target must be clang or msvc")
     def git_identity(path: Path, *, target_checkout: bool = False) -> str:
@@ -132,6 +133,7 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
             "overlay": overlay, "recording": recording, "compiler_target": compiler_target,
             **({"collection_only": True} if collection_only else {}),
             **({"no_build": True} if no_build else {}),
+            **({"cbmc": cbmc} if cbmc is not None else {}),
         },
     }
 
@@ -189,7 +191,8 @@ def host_pins_identity(root: Path) -> str:
     return load_host_pins(root).sha256
 
 
-def effective_configuration(path: Path, *, profile: str | None = None, no_build: bool = False) -> dict:
+def effective_configuration(path: Path, *, profile: str | None = None, no_build: bool = False,
+                            cbmc: bool | None = None) -> dict:
     from appsec_review.config.host_pins import apply_host_pins, load_host_pins
     import tomllib
     document = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -199,8 +202,14 @@ def effective_configuration(path: Path, *, profile: str | None = None, no_build:
             prof_doc = tomllib.loads(profile_path.read_text(encoding="utf-8"))
             if isinstance(prof_doc.get("build_capture"), dict) and "mode" in prof_doc["build_capture"]:
                 document.setdefault("build_capture", {})["mode"] = prof_doc["build_capture"]["mode"]
+            prof_cbmc = prof_doc.get("jobs", {}).get("job_cbmc_analysis", {}).get("settings", {})
+            if isinstance(prof_cbmc, dict) and isinstance(prof_cbmc.get("enabled"), bool):
+                if "job_cbmc_analysis" in document.get("jobs", {}):
+                    document["jobs"]["job_cbmc_analysis"].setdefault("settings", {})["enabled"] = prof_cbmc["enabled"]
     if no_build:
         document.setdefault("build_capture", {})["mode"] = "disabled"
+    if cbmc is not None and "job_cbmc_analysis" in document.get("jobs", {}):
+        document["jobs"]["job_cbmc_analysis"].setdefault("settings", {})["enabled"] = bool(cbmc)
     apply_host_pins(document, load_host_pins(path.parent))
     return document
 
@@ -308,13 +317,15 @@ def show_run(run: dict) -> None:
 
 def submit(run_id: str, url: str, *,
            stop_on_first_error: bool = False, no_probe: bool = False,
-           collection_only: bool = False, no_build: bool = False) -> None:
+           collection_only: bool = False, no_build: bool = False,
+           cbmc: bool | None = None) -> None:
     import ops
 
     args = ops.build_parser().parse_args(["review-start", "--url", url, "--id-wait", "0"])
     args.dagster_run_id = run_id
     args.collection_only = collection_only
     args.no_build = no_build
+    args.cbmc = cbmc
     args.stop_on_first_error = stop_on_first_error
     args.no_probe = no_probe  # default: the same model login probe review-start runs before the intent
     ops.cmd_review_start(args)
@@ -332,6 +343,11 @@ def main() -> int:
     parser.add_argument("--collection-only", action="store_true", help="submit only through catalog publication")
     parser.add_argument("--no-build", action="store_true",
                         help="submit a source-only review without executing target builds")
+    cbmc_group = parser.add_mutually_exclusive_group()
+    cbmc_group.add_argument("--cbmc", dest="cbmc", action="store_true", default=None,
+                            help="enable job_cbmc_analysis for this review")
+    cbmc_group.add_argument("--no-cbmc", dest="cbmc", action="store_false", default=None,
+                            help="disable job_cbmc_analysis for this review")
     parser.add_argument("--no-probe", action="store_true",
                         help="submit only: skip the model login probe that runs before the submission is recorded")
     args = parser.parse_args()
@@ -351,7 +367,7 @@ def main() -> int:
                 reconcile_submission(run_id, args.url)
                 return 0
             submit(run_id, args.url, stop_on_first_error=args.stop_on_first_error, no_probe=args.no_probe,
-                   collection_only=args.collection_only, no_build=args.no_build)
+                   collection_only=args.collection_only, no_build=args.no_build, cbmc=args.cbmc)
         except ops.OpsError as error:
             print(f"error: {error}", file=sys.stderr, flush=True)
             return error.code

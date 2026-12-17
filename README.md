@@ -71,9 +71,10 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   [`job_dossier_publication`](docs/operations/dossier-publication.md) builds protected developer
   dossiers (up to `128 MiB`); and [`job_openvex_export`](docs/operations/openvex-export.md) emits
   standalone affected-only OpenVEX statements.
-- **Seeded formal & multi-platform build lanes:** [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
-  ([operations](docs/operations/job_cbmc_analysis.md)) explores accepted C/C++ scanner seeds as
-  conditional review context. Build discovery separates recipe-independent whole-bundle **graph/2**
+- **Seeded formal & multi-platform build lanes:** Opt-in [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
+  ([operations](docs/operations/job_cbmc_analysis.md), disabled by default; enable via `--cbmc`,
+  `APPSEC_REVIEW_CBMC=true`, or TOML `jobs.job_cbmc_analysis.settings.enabled = true`) explores
+  accepted C/C++ scanner seeds as conditional review context. Build discovery separates recipe-independent whole-bundle **graph/2**
   from immutable selection/refinement receipts ([build topology](docs/architecture/build-topology-and-iterations.md),
   [static build-environment analysis](docs/operations/build-environment-analysis.md)). Windows C++
   targets can opt into a separately commissioned [native MSVC worker](docs/operations/windows-msvc-build.md).
@@ -733,9 +734,11 @@ its transitive `Job.consumes` / `schedule_after` descendants so they re-execute 
 Other options: the global `--config <path-or-file-URI>` and `--profile <name>` (before the
 subcommand) select configuration and model profile; `logs` also filters by `--step`, `--task`, and
 `--attempt`; `plan-resume` and `plan-repair` accept `--restart-from-job <job-id>`;
-`appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries]`
+`start`, `quick-review`, and `run` also accept `--no-build` (source-only review) and
+`--cbmc` / `--no-cbmc` (or `APPSEC_REVIEW_CBMC=true|false`) to override `job_cbmc_analysis`
+(disabled by default); `appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries] [--no-build] [--cbmc|--no-cbmc]`
 runs or resumes a local review without Dagster/Postgres; and
-`appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule]` dispatches one job,
+`appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule] [--no-build] [--cbmc|--no-cbmc]` dispatches one job,
 optionally into an existing run. Five further subcommands run outside a review graph:
 `appsec-review export-github --run-id <id> [--output-dir <dir>] [--repo owner/repo] [--pr <N>] [--commit-sha <sha>] [--ref <ref>] [--diff-file <patch>]`
 (exports `appsec-review/github-export-bundle/1` PR review comments, GitHub Issues, and Code

@@ -1910,7 +1910,10 @@ name = "cbmc_analysis"
 workers = 1
 
 [jobs.job_cbmc_analysis.settings]
-enabled = true
+# Disabled by default: CBMC goto-cc supports C/C++98 only and checks unconstrained function-entry
+# harnesses. Opt in via jobs.job_cbmc_analysis.settings.enabled = true (base or profile TOML),
+# APPSEC_REVIEW_CBMC=true (or stack-restart --cbmc), or --cbmc on CLI / review-start.
+enabled = false
 tag = "appsec-review/tool-cbmc:6.11.0"
 max_scopes = 512
 max_seeds_per_scope = 512
