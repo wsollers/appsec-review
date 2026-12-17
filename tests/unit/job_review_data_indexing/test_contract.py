@@ -93,8 +93,8 @@ def test_datasets_and_contract_match_registry_and_central_configuration() -> Non
     assert built.always_execute is False
     assert built.propagate_handoff is True
     assert "job_threat_model_generation" in built.schedule_after
-    assert "job_owasp_control_assessment" not in built.schedule_after
-    assert "job_owasp_control_assessment" not in built.upstream_jobs
+    assert "job_owasp_control_assessment" in built.schedule_after
+    assert "job_owasp_control_assessment" in built.upstream_jobs
     assert "job_sanitizer_build" in built.upstream_jobs
     assert "job_codeql_analysis" in built.upstream_jobs
 

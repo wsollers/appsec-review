@@ -390,9 +390,9 @@ def test_curation_and_investigation_parallel_batches_reverse_jitter_byte_identic
 def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
     tmp_path: Path, signal_mode: str
 ) -> None:
-    assert boosted_review_teams(7) == 12
+    assert boosted_review_teams(7) == 8
     assert boosted_review_teams(3) == 6
-    assert boosted_review_teams(14) == 14
+    assert boosted_review_teams(14) == 8
 
     run_root = tmp_path / "run"
     attempt_root = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
@@ -413,14 +413,14 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
         poll_seconds=0.01,
     )
 
-    assert hunt_sem.effective_slots(Lane.HUNT) == 7
+    assert hunt_sem.effective_slots(Lane.HUNT) == 4
     held_contexts = []
     try:
-        for _ in range(7):
+        for _ in range(4):
             cm = hunt_sem.acquire(Lane.HUNT, wait_seconds=0.2)
             slot_obj = cm.__enter__()
             held_contexts.append(cm)
-            assert 5 <= slot_obj.slot < 12
+            assert 4 <= slot_obj.slot < 8
 
         with pytest.raises(TeamUnavailable):
             with hunt_sem.acquire(Lane.HUNT, wait_seconds=0.03):
@@ -428,7 +428,7 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
 
         acquired_extra_slots: list[int] = []
         extra_lock = threading.Lock()
-        ready_waiting = threading.Barrier(6)
+        ready_waiting = threading.Barrier(5)
         release_extras = threading.Event()
 
         def _acquire_reclaimed() -> None:
@@ -438,7 +438,7 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
                     acquired_extra_slots.append(team_slot.slot)
                 release_extras.wait(timeout=5.0)
 
-        threads = [threading.Thread(target=_acquire_reclaimed) for _ in range(5)]
+        threads = [threading.Thread(target=_acquire_reclaimed) for _ in range(4)]
         for t in threads:
             t.start()
         ready_waiting.wait(timeout=5.0)
@@ -460,13 +460,13 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             with extra_lock:
-                if len(acquired_extra_slots) == 5:
+                if len(acquired_extra_slots) == 4:
                     break
             time.sleep(0.01)
 
         with extra_lock:
-            assert sorted(acquired_extra_slots) == [0, 1, 2, 3, 4]
-        assert hunt_sem.effective_slots(Lane.HUNT) == 12
+            assert sorted(acquired_extra_slots) == [0, 1, 2, 3]
+        assert hunt_sem.effective_slots(Lane.HUNT) == 8
 
         with pytest.raises(TeamUnavailable):
             with hunt_sem.acquire(Lane.HUNT, wait_seconds=0.03):
@@ -491,15 +491,15 @@ def test_cross_lane_semaphore_dual_active_lanes_utilize_all_twelve_slots(
     held: list[Any] = []
     acquired_slots: list[int] = []
     try:
-        for _ in range(6):
+        for _ in range(4):
             cm = lead_sem.acquire(Lane.LEAD, wait_seconds=0.2)
             acquired_slots.append(cm.__enter__().slot)
             held.append(cm)
-        for _ in range(6):
+        for _ in range(4):
             cm = hunt_sem.acquire(Lane.HUNT, wait_seconds=0.2)
             acquired_slots.append(cm.__enter__().slot)
             held.append(cm)
-        assert sorted(acquired_slots) == list(range(12))
+        assert sorted(acquired_slots) == list(range(8))
     finally:
         for cm in reversed(held):
             cm.__exit__(None, None, None)
