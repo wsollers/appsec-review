@@ -11,6 +11,7 @@ from typing import Any
 
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
 from appsec_review.debug_symbols.contract import AddressRange, RecordKind, SourceSpan, SymbolRecord
+from appsec_review.debug_symbols.filtering import is_system_or_builtin_path, is_third_party_path
 
 
 _DIE = re.compile(r"^0x([0-9a-fA-F]+):(\s+)(DW_TAG_\w+|NULL)\s*$")
@@ -22,10 +23,9 @@ _SYSTEM_SOURCE_ROOTS = ("/usr", "/lib", "/lib64", "/install")
 
 
 def _is_system_source(span: SourceSpan | None) -> bool:
-    if span is None or not span.path or not span.path.startswith("/") or span.path.startswith("//"):
+    if span is None or not span.path:
         return False
-    normalized = posixpath.normpath(span.path)
-    return any(normalized == root or normalized.startswith(root + "/") for root in _SYSTEM_SOURCE_ROOTS)
+    return is_system_or_builtin_path(span.path)
 
 
 def _compose_dir(directory: str, path: str) -> str:
@@ -288,6 +288,27 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
     def name(die):
         return _string(inherited(die, "name"))
 
+    def qualified_name(die):
+        owner_die, _ = inherited_with_owner(die, "name")
+        leaf = name(die)
+        if not leaf or "/" in leaf or "\\" in leaf:
+            return ""
+        parts = [leaf]
+        cur = owner_die.parent
+        depth_guard = 0
+        while cur is not None and depth_guard < limits["max_depth"]:
+            depth_guard += 1
+            if cur.tag in ("compile_unit", "skeleton_unit", "partial_unit", "type_unit"):
+                break
+            if cur.tag in ("namespace", "structure_type", "class_type", "union_type"):
+                scope_part = _string(cur.attrs.get("name", ""))
+                if scope_part and "/" not in scope_part and "\\" not in scope_part:
+                    parts.append(scope_part)
+            cur = cur.parent
+        if len(parts) <= 1:
+            return ""
+        return "::".join(reversed(parts))
+
     def unit(die):
         while die.parent:
             die = die.parent
@@ -340,6 +361,43 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             type_cache[reference] = result
         return result
 
+    def type_size_and_bounds(reference, seen=()):
+        if reference is None or reference == 0 or reference in seen or len(seen) >= limits["max_depth"]:
+            return None, []
+        tdie = dies.get(reference)
+        if tdie is None:
+            return None, []
+        direct_size = _number(tdie.attrs.get("byte_size", ""))
+        if tdie.tag == "array_type":
+            bounds = []
+            for child in tdie.children:
+                if child.tag != "subrange_type":
+                    continue
+                cnt = _number(child.attrs.get("count", ""))
+                if cnt is None:
+                    lb = _number(child.attrs.get("lower_bound", ""), 0)
+                    ub = _number(child.attrs.get("upper_bound", ""))
+                    if lb is not None and ub is not None and ub >= lb:
+                        cnt = ub - lb + 1
+                if isinstance(cnt, int) and cnt > 0:
+                    bounds.append(cnt)
+            if direct_size is None and bounds:
+                inner_ref = _number(inherited(tdie, "type"))
+                elem_size, _ = type_size_and_bounds(inner_ref, (*seen, reference))
+                if isinstance(elem_size, int) and elem_size > 0:
+                    prod = elem_size
+                    for b in bounds:
+                        prod *= b
+                    direct_size = prod
+            return direct_size, bounds
+        if tdie.tag in ("pointer_type", "reference_type", "rvalue_reference_type", "ptr_to_member_type"):
+            return (direct_size if isinstance(direct_size, int) and direct_size > 0 else 8), []
+        if tdie.tag in ("const_type", "volatile_type", "restrict_type", "typedef", "atomic_type"):
+            inner_ref = _number(inherited(tdie, "type"))
+            inner_size, inner_bounds = type_size_and_bounds(inner_ref, (*seen, reference))
+            return (direct_size if isinstance(direct_size, int) and direct_size > 0 else inner_size), inner_bounds
+        return (direct_size if isinstance(direct_size, int) and direct_size >= 0 else None), []
+
     def intervals(die):
         ranges = die.attrs.get("ranges", "")
         result = tuple(AddressRange(int(a, 16), int(b, 16)) for a, b in _INTERVAL.findall(ranges))
@@ -389,6 +447,9 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                 "variadic": "..." in parameters,
             }
             metadata["linkage_name"] = _string(inherited(die, "linkage_name"))
+            qname = qualified_name(die)
+            if qname:
+                metadata["qualified_name"] = qname
             if not ranges:
                 gaps.add("functions_without_address_ranges")
             records.append(SymbolRecord(die.key, RecordKind.SYMBOL, name(die), ranges,
@@ -398,6 +459,15 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             while parent and parent.tag not in ("subprogram", "inlined_subroutine"):
                 parent = parent.parent
             metadata["abstract_origin"] = _number(die.attrs.get("abstract_origin", ""))
+            qname = qualified_name(die)
+            if qname:
+                metadata["qualified_name"] = qname
+            inline_decl = source(die, "decl")
+            if inline_decl is not None and inline_decl.path:
+                if is_system_or_builtin_path(inline_decl.path):
+                    metadata["inlinee_is_system"] = True
+                elif is_third_party_path(inline_decl.path):
+                    metadata["inlinee_is_third_party"] = True
             ranges = intervals(die)
             if not ranges:
                 gaps.add("inline_ranges_unavailable")
@@ -424,12 +494,26 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                 offset = 0 if die.tag == "union_type" and not location else _number(location)
                 if offset is None:
                     gaps.add("type_member_location_unavailable")
-                members.append({
+                mtype_ref = _number(inherited(child, "type"))
+                msize, mbounds = type_size_and_bounds(mtype_ref)
+                member_entry = {
                     "name": name(child), "offset": offset,
-                    "type": type_name(_number(inherited(child, "type"))),
+                    "type": type_name(mtype_ref),
                     "bit_size": _number(child.attrs.get("bit_size", "")),
                     "data_bit_offset": _number(child.attrs.get("data_bit_offset", "")),
-                })
+                }
+                if isinstance(msize, int) and msize > 0:
+                    member_entry["byte_size"] = msize
+                if mbounds:
+                    member_entry["array_bounds"] = mbounds
+                members.append(member_entry)
+            qname = qualified_name(die)
+            if qname:
+                metadata["qualified_name"] = qname
+            if die.tag in ("pointer_type", "typedef"):
+                inner_ref = _number(inherited(die, "type"))
+                if inner_ref is not None:
+                    metadata["target_type"] = type_name(inner_ref)
             metadata.update({
                 "type_kind": die.tag, "byte_size": byte_size,
                 "members": members,

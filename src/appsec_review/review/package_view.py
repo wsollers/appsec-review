@@ -37,6 +37,11 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
+from appsec_review.debug_symbols.inlining import (
+    MAX_COMPILED_DEBUG_BYTES,
+    MAX_COMPILED_DEBUG_RECORDS,
+    build_compiled_debug_layouts,
+)
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
@@ -65,6 +70,8 @@ UNIT_CONTEXT_FILE = "unit_context.jsonl"
 _FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE)
 PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
 PEELF_DISSECTION_ROLE = "peelf_dissection"
+COMPILED_DEBUG_LAYOUT_ROLE = "compiled_debug_layout"
+COMPILED_INLINE_FRAME_ROLE = "compiled_inline_frame"
 CONTRACT_CHUNK_ROLE = "contract_chunk"
 DFD_PEER_ROUTE_ROLE = "dfd_peer_route"
 _BINARY_FUNCTION_PREFIX = "asr:binary_function:"
@@ -108,6 +115,7 @@ class PackageView:
     lead_refs: tuple[str, ...]                           # lead observation ids, in L order
     packaged_refs: frozenset[str]                        # every identity the stored package names
     texts: Mapping[str, str] = field(default_factory=dict)   # X label -> the material gap it names
+    compiled_debug_layouts: tuple[Mapping[str, Any], ...] = ()
 
     def table(self, extra_known: Iterable[str] = ()) -> LabelTable:
         return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known), texts=self.texts)
@@ -127,7 +135,12 @@ class PackageView:
                 labels[f"{prefix}{count}"] = ref
                 by_ref[ref] = f"{prefix}{count}"
             added[ref] = by_ref[ref]
-        return replace(self, labels=labels, packaged_refs=self.packaged_refs | frozenset(added)), added
+        return replace(
+            self,
+            labels=labels,
+            packaged_refs=self.packaged_refs | frozenset(added),
+            compiled_debug_layouts=self.compiled_debug_layouts,
+        ), added
 
     @property
     def view_sha256(self) -> str:
@@ -169,6 +182,7 @@ class _Builder:
         self._names: dict[str, str | None] = {}
         self.extra_gaps: list[str] = []
         self.locator_paths: set[str] = set()
+        self._rendered_source_rows: tuple[Mapping[str, Any], ...] = ()
         # path -> (start, end) lines of ``secret`` leads: the literal there never reaches the model (secret-redaction/1)
         self.secret_lines: dict[str, list[tuple[int, int]]] = {}
 
@@ -238,6 +252,11 @@ class _Builder:
         return rows
 
     def source_rows(self, leads: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+        rows, gaps = self._build_source_rows(leads)
+        self._rendered_source_rows = tuple(rows)
+        return rows, gaps
+
+    def _build_source_rows(self, leads: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
         """The anchor lead's function span (or dataflow slice) and the declarations of the types it mentions, plus
         the gaps found.
 
@@ -590,6 +609,181 @@ class _Builder:
         candidates.sort(key=lambda pair: pair[0])
         return [row for _, row in candidates[:MAX_PEELF_DISSECTION_ROWS]]
 
+    def compiled_debug_layouts(
+        self,
+        source_rows: Sequence[Mapping[str, Any]] | None = None,
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+        if self.core is None:
+            return [], ()
+        raw_core = self.core
+        seen_cores: set[int] = set()
+        while raw_core is not None and id(raw_core) not in seen_cores:
+            seen_cores.add(id(raw_core))
+            nxt = getattr(raw_core, "_core", None)
+            if nxt is None:
+                nxt = getattr(raw_core, "_raw", None)
+            if nxt is None:
+                break
+            raw_core = nxt
+        raw_indexes = getattr(raw_core, "indexes", None)
+        if (
+            not isinstance(raw_indexes, Mapping)
+            or not raw_indexes.get("debug_symbols")
+            or not hasattr(raw_core, "_database")
+        ):
+            return [], ()
+
+        eff_source_rows = self._rendered_source_rows if source_rows is None else source_rows
+        scope = self.package.get("scope") if isinstance(self.package.get("scope"), Mapping) else {}
+        op = scope.get("operation") if isinstance(scope.get("operation"), Mapping) else None
+        campaign = self.package.get("campaign_area") if isinstance(self.package.get("campaign_area"), Mapping) else None
+        fn = self.neighborhood.get("function") if isinstance(self.neighborhood.get("function"), Mapping) else None
+        sl = self.neighborhood.get("slice") if isinstance(self.neighborhood.get("slice"), Mapping) else None
+
+        source_ids: list[str] = []
+        seen_sids: set[str] = set()
+
+        def _add_sid(val: Any) -> None:
+            if (
+                isinstance(val, str)
+                and val.startswith(("asr:source_file:", "asr:source_span:"))
+                and val not in seen_sids
+            ):
+                seen_sids.add(val)
+                source_ids.append(val)
+
+        for sid in scope.get("source_ids") or ():
+            _add_sid(sid)
+        if op is not None:
+            _add_sid(op.get("source_id"))
+        for srow in eff_source_rows:
+            if isinstance(srow, Mapping):
+                _add_sid(srow.get("ref"))
+        if not source_ids:
+            for eid in (self.package.get("retrieval") or {}).get("entity_ids") or ():
+                _add_sid(eid)
+                if len(source_ids) >= 16:
+                    break
+
+        path_set: set[str] = set()
+
+        def _add_path(val: Any) -> None:
+            if isinstance(val, str) and val.strip() and _is_native_source_path(val):
+                path_set.add(val.strip())
+
+        for p in sorted(self.locator_paths):
+            _add_path(p)
+        for srow in eff_source_rows:
+            if isinstance(srow, Mapping):
+                _add_path(srow.get("path"))
+        if fn is not None:
+            _add_path(fn.get("path"))
+        if sl is not None:
+            for item in sl.get("functions") or ():
+                if isinstance(item, Mapping):
+                    _add_path(item.get("path"))
+        if op is not None:
+            _add_path(op.get("path"))
+        if campaign is not None:
+            for item in campaign.get("functions") or ():
+                if isinstance(item, Mapping):
+                    _add_path(item.get("path"))
+            for item in campaign.get("entry_points") or ():
+                if isinstance(item, Mapping):
+                    _add_path(item.get("path"))
+        for sid in source_ids[:16]:
+            loc = self.location(sid)
+            if isinstance(loc, Mapping):
+                _add_path(loc.get("path"))
+        native_paths = sorted(path_set)
+
+        fn_names: list[str] = []
+        if fn is not None and isinstance(fn.get("name"), str) and fn["name"].strip():
+            fn_names.append(fn["name"].strip())
+        if campaign is not None:
+            for item in campaign.get("functions") or ():
+                if isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"].strip():
+                    cand_fn = item["name"].strip()
+                    if cand_fn not in fn_names:
+                        fn_names.append(cand_fn)
+
+        type_cands: list[str] = []
+        seen_types: set[str] = set()
+
+        def _add_type(tname: str) -> None:
+            cleaned_t = tname.strip()
+            if cleaned_t and cleaned_t not in seen_types:
+                seen_types.add(cleaned_t)
+                type_cands.append(cleaned_t)
+
+        for srow in eff_source_rows:
+            if not isinstance(srow, Mapping):
+                continue
+            role = str(srow.get("role") or "")
+            if role.startswith("type:") and len(role) > 5:
+                _add_type(role[5:])
+            raw_lines: list[str] = []
+            for entry in srow.get("text") or ():
+                if isinstance(entry, str) and "| " in entry and not entry.startswith("...| "):
+                    raw_lines.append(entry.split("| ", 1)[1])
+            if raw_lines:
+                for cand in type_names(raw_lines, 1, len(raw_lines), limit=16):
+                    _add_type(cand)
+
+        if not eff_source_rows and source_ids:
+            for sid in source_ids[:4]:
+                located, _ = self.source(sid)
+                if isinstance(located, Mapping):
+                    loc_obj = located.get("location") if isinstance(located.get("location"), Mapping) else {}
+                    loc_path = str(loc_obj.get("path") or "")
+                    if not _is_native_source_path(loc_path):
+                        continue
+                    flines = located.get("lines") or ()
+                    if not flines:
+                        continue
+                    if (
+                        fn is not None
+                        and fn.get("path") == loc_path
+                        and isinstance(fn.get("start_line"), int)
+                        and 1 <= int(fn["start_line"]) <= len(flines)
+                    ):
+                        first_ln, last_ln, _ = function_extent(
+                            flines,
+                            int(fn["start_line"]),
+                            loc_path,
+                            max_lines=self.limits.max_source_lines,
+                        )
+                    else:
+                        first_ln, last_ln = 1, min(len(flines), self.limits.max_source_lines)
+                    for cand in type_names(flines, first_ln, last_ln, limit=16):
+                        _add_type(cand)
+
+        if not native_paths and not source_ids and not fn_names and not type_cands:
+            return [], ()
+
+        raw_layouts, raw_refs = build_compiled_debug_layouts(
+            self.core,
+            source_paths=native_paths,
+            source_ids=source_ids,
+            function_names=fn_names,
+            type_candidates=type_cands,
+            max_records=MAX_COMPILED_DEBUG_RECORDS,
+            max_bytes=MAX_COMPILED_DEBUG_BYTES,
+        )
+        if not raw_layouts:
+            return [], ()
+        cleaned_layouts = [_sanitize_compiled_debug_record(rec) for rec in raw_layouts]
+        while (
+            cleaned_layouts
+            and len(
+                json.dumps(cleaned_layouts, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            )
+            > MAX_COMPILED_DEBUG_BYTES
+        ):
+            cleaned_layouts.pop()
+        cleaned_refs = tuple(str(rec["ref"]) for rec in cleaned_layouts)
+        return cleaned_layouts, cleaned_refs
+
     def contract_and_peer_rows(
         self,
         source_rows: Sequence[Mapping[str, Any]],
@@ -858,6 +1052,56 @@ def _format_peelf_summary(item: Mapping[str, Any], payload: Mapping[str, Any]) -
     return cleaned[:MAX_PEELF_SUMMARY_CHARS]
 
 
+def _clean_debug_text(text: str) -> str:
+    return redact_source_line(text, assignments=False).replace(_TOOL_OBS_PREFIX, "")
+
+
+def _sanitize_compiled_debug_record(rec: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(rec)
+    for key in ("name", "summary", "inlined_into", "type_kind"):
+        if isinstance(out.get(key), str):
+            out[key] = _clean_debug_text(out[key])
+    if isinstance(out.get("members"), Sequence) and not isinstance(out.get("members"), (str, bytes, bytearray)):
+        clean_members: list[dict[str, Any]] = []
+        for member in out["members"]:
+            if isinstance(member, Mapping):
+                cm = dict(member)
+                for mkey in ("name", "type"):
+                    if isinstance(cm.get(mkey), str):
+                        cm[mkey] = _clean_debug_text(cm[mkey])
+                clean_members.append(cm)
+        out["members"] = clean_members
+    return out
+
+
+def _compiled_debug_view_fields(rec: Mapping[str, Any]) -> dict[str, Any]:
+    kind = str(rec["kind"])
+    out: dict[str, Any] = {
+        "kind": kind,
+        "name": _clean_debug_text(str(rec.get("name") or "")),
+        "summary": _clean_debug_text(str(rec.get("summary") or "")),
+    }
+    if kind == "type_layout":
+        if isinstance(rec.get("byte_size"), int) and not isinstance(rec.get("byte_size"), bool):
+            out["byte_size"] = int(rec["byte_size"])
+        if isinstance(rec.get("type_kind"), str) and rec["type_kind"]:
+            out["type_kind"] = _clean_debug_text(str(rec["type_kind"]))
+        if isinstance(rec.get("members"), Sequence) and not isinstance(rec.get("members"), (str, bytes, bytearray)):
+            out["members"] = [dict(m) for m in rec["members"] if isinstance(m, Mapping)]
+        if isinstance(rec.get("members_omitted"), int) and rec["members_omitted"] > 0:
+            out["members_omitted"] = int(rec["members_omitted"])
+    else:
+        if isinstance(rec.get("inlined_into"), str) and rec["inlined_into"]:
+            out["inlined_into"] = _clean_debug_text(str(rec["inlined_into"]))
+    src_path = rec.get("source_path") or rec.get("path")
+    if isinstance(src_path, str) and src_path:
+        out["path"] = src_path
+    line = rec.get("line")
+    if isinstance(line, int) and not isinstance(line, bool) and line > 0:
+        out["line"] = line
+    return out
+
+
 def _gap_text(gap: Mapping[str, Any]) -> str:
     return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"[:300]
 
@@ -1008,6 +1252,8 @@ def build_view(
     scanner_blind: bool = False,
 ) -> PackageView:
     """Build the labelled, budgeted view of ``package`` (routing fields are set by the caller per cell)."""
+    raw_package = package
+    granted_entity_ids = set((raw_package.get("retrieval") or {}).get("entity_ids") or ())
     if scanner_blind:
         package = _sanitize_package_for_blind_view(package)
     builder = _Builder(package, core, limits)
@@ -1092,6 +1338,23 @@ def build_view(
     ]
     memory.extend(peelf_rows)
     dissection_refs = {row["ref"] for row in peelf_rows}
+    existing_memory_refs.update(dissection_refs)
+
+    compiled_layouts, compiled_debug_refs = builder.compiled_debug_layouts(source)
+    for rec in compiled_layouts:
+        ref = str(rec["ref"])
+        if granted_entity_ids and ref not in granted_entity_ids:
+            continue
+        if ref in neighborhood_refs or ref in lead_refs or ref in existing_memory_refs:
+            continue
+        existing_memory_refs.add(ref)
+        role = COMPILED_DEBUG_LAYOUT_ROLE if rec.get("kind") == "type_layout" else COMPILED_INLINE_FRAME_ROLE
+        memory.append({"ref": ref, "role": role, **_compiled_debug_view_fields(rec)})
+    build_debug_items: list[tuple[str, dict[str, Any]]] = (
+        [(str(rec["ref"]), _compiled_debug_view_fields(rec)) for rec in compiled_layouts]
+        if nb.get("build") and compiled_layouts
+        else []
+    )
 
     contract_peer_refs: set[str] = set()
     if unit_reference is None and package.get("kind") == "hunt":
@@ -1203,6 +1466,14 @@ def build_view(
         if nb.get("build"):
             build = {"label": label("B", nb["build"]["ref"]), **{k: v for k, v in nb["build"].items() if k not in
                                                                   {"rule", "ref"}}}
+            if build_debug_items:
+                build["compiled_debug_layouts"] = [
+                    {
+                        **({"label": m_label} if (m_label := by_ref.get(ref)) else {}),
+                        **item,
+                    }
+                    for ref, item in build_debug_items
+                ]
         gap_texts = [*inline_gaps, *local_gaps]
         dropped = {key: value for key, value in omitted.items() if value}
         if dropped:
@@ -1288,6 +1559,10 @@ def build_view(
             omitted["control_assessment"] = control_tier
             continue
         for section in TRIM_ORDER:
+            if section == "memory" and build_debug_items:
+                build_debug_items.pop()
+                omitted["compiled_debug_layouts"] = omitted.get("compiled_debug_layouts", 0) + 1
+                break
             if rows[section]:
                 rows[section].pop()
                 omitted[section] = omitted.get(section, 0) + 1
@@ -1308,7 +1583,10 @@ def build_view(
             *lead_refs,
             *dissection_refs,
             *contract_peer_refs,
-        }))
+            *compiled_debug_refs,
+        }),
+        compiled_debug_layouts=tuple(compiled_layouts),
+    )
 
 
 def build_package_view(
@@ -1376,6 +1654,8 @@ def audit_scanner_blind_leakage(
 
 
 __all__ = [
+    "COMPILED_DEBUG_LAYOUT_ROLE",
+    "COMPILED_INLINE_FRAME_ROLE",
     "CONTRACT_CHUNK_ROLE",
     "DFD_PEER_ROUTE_ROLE",
     "GAP_VIEW_RULE",

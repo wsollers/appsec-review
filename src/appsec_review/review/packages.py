@@ -52,6 +52,7 @@ named gap; a membership or integrity failure raises :class:`IntegrityError`.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import closing
 import copy
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -61,6 +62,12 @@ import json
 from pathlib import Path
 from typing import Callable, Any
 
+from appsec_review.debug_symbols.filtering import (
+    is_stdlib_or_compiler_symbol,
+    is_system_or_builtin_path,
+    is_third_party_path,
+    strip_type_decorators,
+)
 from appsec_review.graph.contract import FAMILY_KINDS, GRAPH_INDEX, Family, GraphSettings
 from appsec_review.graph.settings import run_graph_settings
 from appsec_review.review.artifact_context import ArtifactContext
@@ -1856,6 +1863,412 @@ def cluster_leads(leads: Iterable[Lead], enclosing: Callable[[str | None, int | 
     return [tuple(members) for _open, members, _classes, _sinks in groups]
 
 
+MAX_DEBUG_ENTITIES_PER_SOURCE = 32
+_DEBUG_AGGREGATE_TYPE_KINDS = frozenset({
+    "structure_type",
+    "class_type",
+    "union_type",
+    "array_type",
+    "typedef",
+    "LF_STRUCTURE",
+    "LF_CLASS",
+    "LF_UNION",
+    "LF_ARRAY",
+})
+_DEBUG_PRIMITIVE_TYPE_KINDS = frozenset({"base_type", "pointer_type", "enumeration_type", "LF_ENUM"})
+
+
+def _debug_path_variants(raw_path: str | None, vendored_globs: Sequence[str] = ()) -> tuple[str, ...]:
+    if not isinstance(raw_path, str):
+        return ()
+    cleaned = raw_path.strip().replace("\\", "/").lstrip("/")
+    if (
+        not cleaned
+        or is_system_or_builtin_path(raw_path)
+        or is_system_or_builtin_path(cleaned)
+        or is_third_party_path(raw_path, vendored_globs)
+        or is_third_party_path(cleaned, vendored_globs)
+    ):
+        return ()
+    variants = (
+        (cleaned, cleaned.removeprefix("source/"))
+        if cleaned.startswith("source/")
+        else (cleaned, f"source/{cleaned}")
+    )
+    out: list[str] = []
+    for item in variants:
+        if item and item not in out:
+            out.append(item)
+    return tuple(out)
+
+
+def _debug_sig_type_tokens(sig: Any) -> set[str]:
+    if not isinstance(sig, Mapping):
+        return set()
+    tokens: set[str] = set()
+    for raw in (sig.get("return_type"), *(sig.get("parameter_types") or ())):
+        if isinstance(raw, str) and raw:
+            cleaned = strip_type_decorators(raw)
+            if cleaned and not cleaned.startswith("<"):
+                tokens.add(cleaned)
+                tokens.add(cleaned.split("::")[-1])
+    return tokens
+
+
+class _DebugSymbolContext:
+    """Accepted first-party ``debug_symbols`` entity ids indexed by file/source_id for ``retrieval.entity_ids``."""
+
+    def __init__(self, scope: AcceptedScope):
+        shards = sorted(scope.select(lambda shard: shard["name"] == "debug_symbols"), key=shard_key)
+        self.available = bool(shards)
+        self._vendored = scope.dispositions.vendored
+        self._by_path: dict[str, tuple[str, ...]] = {}
+        self._by_source_id: dict[str, tuple[str, ...]] = {}
+        self._by_fn_name: dict[str, tuple[str, ...]] = {}
+        self._shard_by_entity: dict[str, str] = {}
+        if not shards:
+            return
+
+        first_party_path_by_sid = {
+            sf.identity: sf.path for sf in scope.source_files if sf.disposition == FIRST_PARTY
+        }
+        outside_sids = {sf.identity for sf in scope.source_files if sf.disposition != FIRST_PARTY}
+        outside_paths = {sf.path for sf in scope.source_files if sf.disposition != FIRST_PARTY}
+        sid_by_path: dict[str, str] = {}
+        for sid, path in first_party_path_by_sid.items():
+            for pv in _debug_path_variants(path, self._vendored):
+                sid_by_path.setdefault(pv, sid)
+
+        layout_buckets: dict[
+            tuple[str, str],
+            list[tuple[tuple[int, int, str, str], tuple[str, int], str]],
+        ] = defaultdict(list)
+        inline_buckets: dict[
+            tuple[str, str],
+            list[tuple[tuple[int, str, int, str, str], tuple[str, str, str, int], str]],
+        ] = defaultdict(list)
+
+        store = scope.store
+        for shard in shards:
+            shard_sha = scope.shard_sha256(shard)
+            shard_rows: list[tuple[str, str, str, str | None, str, str | None, str, Mapping[str, Any], str | None, int | None]] = []
+            used_sql = False
+            if hasattr(store, "_open_shard"):
+                with closing(store._open_shard(shard)) as db:
+                    has_ds = (
+                        db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='debug_symbol_records'"
+                        ).fetchone()
+                        is not None
+                    )
+                    if has_ds:
+                        used_sql = True
+                        sql = (
+                            "SELECT d.identity, d.artifact_identity, d.record_kind, d.source_identity, "
+                            "d.native_key, d.parent_key, e.name, e.payload_json, l.path, l.start_line "
+                            "FROM debug_symbol_records d "
+                            "JOIN entities e ON e.identity = d.identity "
+                            "LEFT JOIN locations l ON l.entity_id = d.identity "
+                            "WHERE d.record_kind IN ('compilation_unit', 'symbol', 'type_layout', 'inline_frame') "
+                            "ORDER BY d.identity"
+                        )
+                        for eid, art_id, rkind, src_id, nkey, pkey, ename, pjson, lpath, sline in db.execute(sql):
+                            try:
+                                pdata = json.loads(pjson) if pjson else {}
+                            except ValueError:
+                                continue
+                            if isinstance(pdata, Mapping):
+                                shard_rows.append((
+                                    str(eid),
+                                    str(art_id or ""),
+                                    str(rkind or ""),
+                                    src_id if isinstance(src_id, str) else None,
+                                    str(nkey or ""),
+                                    pkey if isinstance(pkey, str) else None,
+                                    str(ename or ""),
+                                    pdata,
+                                    lpath if isinstance(lpath, str) else None,
+                                    sline if isinstance(sline, int) and not isinstance(sline, bool) else None,
+                                ))
+            if not used_sql:
+                for row in store.entities((shard,), kinds=("compile_unit", "symbol", "ir_entity")):
+                    pdata = row["payload"] if isinstance(row.get("payload"), Mapping) else {}
+                    rkind = str(pdata.get("record_kind") or "")
+                    if rkind not in {"compilation_unit", "symbol", "type_layout", "inline_frame"}:
+                        continue
+                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                    lpath = loc.get("path") if isinstance(loc.get("path"), str) else None
+                    sline = loc.get("start_line")
+                    shard_rows.append((
+                        str(row["identity"]),
+                        str(pdata.get("artifact_identity") or ""),
+                        rkind,
+                        pdata.get("source_identity") if isinstance(pdata.get("source_identity"), str) else None,
+                        str(pdata.get("native_key") or ""),
+                        pdata.get("parent_key") if isinstance(pdata.get("parent_key"), str) else None,
+                        str(row.get("name") or ""),
+                        pdata,
+                        lpath,
+                        sline if isinstance(sline, int) and not isinstance(sline, bool) else None,
+                    ))
+
+            parent_map: dict[tuple[str, str], tuple[str, str | None, str]] = {}
+            for _eid, art_id, rkind, _src_id, nkey, pkey, ename, _pdata, _lpath, _sline in shard_rows:
+                if art_id and nkey:
+                    parent_map[(art_id, nkey)] = (rkind, pkey, ename)
+
+            def _ancestors(art_id: str, start_pkey: str | None) -> tuple[set[str], set[str], str]:
+                cu_keys: set[str] = set()
+                sym_keys: set[str] = set()
+                nearest_sym = ""
+                if not art_id or not start_pkey:
+                    return cu_keys, sym_keys, nearest_sym
+                cu_keys.add(start_pkey)
+                seen: set[str] = set()
+                cur: str | None = start_pkey
+                while cur is not None and cur not in seen:
+                    seen.add(cur)
+                    info = parent_map.get((art_id, cur))
+                    if info is None:
+                        break
+                    p_rkind, p_next, p_ename = info
+                    if p_rkind == "compilation_unit":
+                        cu_keys.add(cur)
+                    elif p_rkind == "symbol":
+                        sym_keys.add(cur)
+                        if not nearest_sym and p_ename:
+                            nearest_sym = p_ename
+                    cur = p_next
+                return cu_keys, sym_keys, nearest_sym
+
+            cu_keys_by_pair: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+            sym_keys_by_pair: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+            sig_type_keys: dict[str, set[tuple[str, str]]] = defaultdict(set)
+
+            for _eid, art_id, rkind, src_id, nkey, pkey, ename, pdata, lpath, _sline in shard_rows:
+                if rkind not in {"compilation_unit", "symbol"}:
+                    continue
+                eff_path = lpath or (pdata.get("source_path") if isinstance(pdata.get("source_path"), str) else None)
+                if isinstance(eff_path, str) and eff_path:
+                    if is_system_or_builtin_path(eff_path) or is_third_party_path(eff_path, self._vendored):
+                        continue
+                    rel_clean = eff_path.strip().replace("\\", "/").lstrip("/").removeprefix("source/")
+                    if rel_clean in outside_paths:
+                        continue
+                if src_id in outside_sids:
+                    continue
+                tkeys: set[tuple[str, str]] = set()
+                for pv in _debug_path_variants(eff_path, self._vendored):
+                    if pv.removeprefix("source/") not in outside_paths:
+                        tkeys.add(("p", pv))
+                    if pv in sid_by_path:
+                        tkeys.add(("s", sid_by_path[pv]))
+                if isinstance(src_id, str) and src_id.startswith(("asr:source_file:", "asr:source_span:")):
+                    tkeys.add(("s", src_id))
+                    if src_id in first_party_path_by_sid:
+                        for pv in _debug_path_variants(first_party_path_by_sid[src_id], self._vendored):
+                            tkeys.add(("p", pv))
+                if rkind == "symbol" and ename.strip():
+                    qname = str(pdata.get("qualified_name") or "")
+                    lname = str(pdata.get("linkage_name") or "")
+                    if not is_stdlib_or_compiler_symbol(ename.strip(), linkage_name=lname, qualified_name=qname):
+                        unqual = ename.strip().split("::")[-1]
+                        if unqual:
+                            tkeys.add(("f", unqual))
+                if not tkeys:
+                    continue
+                if rkind == "compilation_unit" and art_id and nkey:
+                    cu_keys_by_pair[(art_id, nkey)] |= tkeys
+                elif rkind == "symbol" and art_id and nkey:
+                    sym_keys_by_pair[(art_id, nkey)] |= tkeys
+                    cu_cands, _, _ = _ancestors(art_id, pkey)
+                    for ck in cu_cands:
+                        cu_keys_by_pair[(art_id, ck)] |= tkeys
+                    for tok in _debug_sig_type_tokens(pdata.get("signature")):
+                        sig_type_keys[tok] |= tkeys
+
+            for eid, art_id, rkind, src_id, _nkey, pkey, ename, pdata, lpath, sline in shard_rows:
+                if rkind not in {"type_layout", "inline_frame"}:
+                    continue
+                if not eid.startswith("asr:ir_entity:"):
+                    continue
+                try:
+                    LogicalIdentity.parse(eid)
+                except ValueError:
+                    continue
+                eff_path = lpath or (pdata.get("source_path") if isinstance(pdata.get("source_path"), str) else None)
+                if isinstance(eff_path, str) and eff_path:
+                    if is_system_or_builtin_path(eff_path) or is_third_party_path(eff_path, self._vendored):
+                        continue
+                    rel_clean = eff_path.strip().replace("\\", "/").lstrip("/").removeprefix("source/")
+                    if rel_clean in outside_paths:
+                        continue
+                if src_id in outside_sids:
+                    continue
+
+                direct_tkeys: set[tuple[str, str]] = set()
+                for pv in _debug_path_variants(eff_path, self._vendored):
+                    if pv.removeprefix("source/") not in outside_paths:
+                        direct_tkeys.add(("p", pv))
+                    if pv in sid_by_path:
+                        direct_tkeys.add(("s", sid_by_path[pv]))
+                if isinstance(src_id, str) and src_id.startswith(("asr:source_file:", "asr:source_span:")):
+                    direct_tkeys.add(("s", src_id))
+                    if src_id in first_party_path_by_sid:
+                        for pv in _debug_path_variants(first_party_path_by_sid[src_id], self._vendored):
+                            direct_tkeys.add(("p", pv))
+
+                cu_cands, sym_cands, nearest_sym = _ancestors(art_id, pkey)
+                qname = str(pdata.get("qualified_name") or "").strip()
+                lname = str(pdata.get("linkage_name") or "").strip()
+
+                if rkind == "type_layout":
+                    if not eff_path and is_stdlib_or_compiler_symbol(
+                        ename, linkage_name=lname, qualified_name=qname
+                    ):
+                        continue
+                    tkind = str(pdata.get("type_kind") or "structure_type")
+                    if tkind in _DEBUG_PRIMITIVE_TYPE_KINDS or tkind not in _DEBUG_AGGREGATE_TYPE_KINDS:
+                        continue
+                    disp = (qname or ename).strip()[:160]
+                    if not disp or disp.startswith(("source-name-sha256:", "<")):
+                        continue
+                    bsize = pdata.get("byte_size") if pdata.get("byte_size") is not None else pdata.get("size_bytes")
+                    if not isinstance(bsize, int) or isinstance(bsize, bool) or bsize <= 0:
+                        continue
+                    raw_members = pdata.get("members") if isinstance(pdata.get("members"), (list, tuple)) else ()
+                    valid_members = [m for m in raw_members if isinstance(m, Mapping)]
+                    if tkind == "typedef" and not valid_members and not pdata.get("dimensions"):
+                        continue
+                    buf_prio = (
+                        0
+                        if any(m.get("array_bounds") or "[" in str(m.get("type") or "") for m in valid_members)
+                        else 1
+                    )
+                    named_tkeys: set[tuple[str, str]] = set()
+                    for probe in (ename, ename.split("::")[-1], qname, qname.split("::")[-1]):
+                        if probe:
+                            named_tkeys |= sig_type_keys.get(probe, set())
+                    cu_tkeys: set[tuple[str, str]] = set()
+                    for ck in cu_cands:
+                        cu_tkeys |= cu_keys_by_pair.get((art_id, ck), set())
+                    for sk in sym_cands:
+                        cu_tkeys |= sym_keys_by_pair.get((art_id, sk), set())
+                    tier0 = direct_tkeys | named_tkeys
+                    tier1 = cu_tkeys - tier0
+                    if not tier0 and not tier1:
+                        continue
+                    self._shard_by_entity[eid] = shard_sha
+                    dedup_tl = (disp, int(bsize))
+                    for tk in tier0:
+                        layout_buckets[tk].append(((0, buf_prio, disp, eid), dedup_tl, eid))
+                    for tk in tier1:
+                        layout_buckets[tk].append(((1, buf_prio, disp, eid), dedup_tl, eid))
+                else:
+                    if pdata.get("inlinee_is_system") is True or pdata.get("inlinee_is_third_party") is True:
+                        continue
+                    if is_stdlib_or_compiler_symbol(ename, linkage_name=lname, qualified_name=qname):
+                        continue
+                    disp = (qname or ename).strip()[:160]
+                    if not disp or disp.startswith(("source-name-sha256:", "<")):
+                        continue
+                    sym_tkeys: set[tuple[str, str]] = set()
+                    for sk in sym_cands:
+                        sym_tkeys |= sym_keys_by_pair.get((art_id, sk), set())
+                    cu_tkeys_if: set[tuple[str, str]] = set()
+                    for ck in cu_cands:
+                        cu_tkeys_if |= cu_keys_by_pair.get((art_id, ck), set())
+                    tier0_if = direct_tkeys
+                    tier1_if = (sym_tkeys | cu_tkeys_if) - tier0_if
+                    if not tier0_if and not tier1_if:
+                        continue
+                    self._shard_by_entity[eid] = shard_sha
+                    raw_line = sline if sline is not None else pdata.get("line")
+                    line_val = int(raw_line) if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else 0
+                    path_str = eff_path[:240] if isinstance(eff_path, str) and eff_path else ""
+                    dedup_if = (disp, nearest_sym[:160], path_str, line_val)
+                    for tk in tier0_if:
+                        inline_buckets[tk].append(((0, path_str, line_val, disp, eid), dedup_if, eid))
+                    for tk in tier1_if:
+                        inline_buckets[tk].append(((1, path_str, line_val, disp, eid), dedup_if, eid))
+
+        for tk in sorted(set(layout_buckets) | set(inline_buckets)):
+            seen_tl: set[tuple[str, int]] = set()
+            deduped_tl: list[tuple[tuple[int, int, str, str], str]] = []
+            for skey, dkey, eid in layout_buckets.get(tk, ()):
+                if dkey not in seen_tl:
+                    seen_tl.add(dkey)
+                    deduped_tl.append((skey, eid))
+            deduped_tl.sort(key=lambda pair: pair[0])
+
+            seen_if: set[tuple[str, str, str, int]] = set()
+            deduped_if: list[tuple[tuple[int, str, int, str, str], str]] = []
+            for skey_if, dkey_if, eid in inline_buckets.get(tk, ()):
+                if dkey_if not in seen_if:
+                    seen_if.add(dkey_if)
+                    deduped_if.append((skey_if, eid))
+            deduped_if.sort(key=lambda pair: pair[0])
+
+            inline_quota = (
+                min(len(deduped_if), 8)
+                if deduped_tl
+                else min(len(deduped_if), MAX_DEBUG_ENTITIES_PER_SOURCE)
+            )
+            layout_quota = MAX_DEBUG_ENTITIES_PER_SOURCE - inline_quota
+            pool = [
+                *(eid for _, eid in deduped_tl[:layout_quota]),
+                *(eid for _, eid in deduped_if[:inline_quota]),
+                *(eid for _, eid in deduped_tl[layout_quota:]),
+                *(eid for _, eid in deduped_if[inline_quota:]),
+            ]
+            chosen: list[str] = []
+            seen_eids: set[str] = set()
+            for eid in pool:
+                if len(chosen) >= MAX_DEBUG_ENTITIES_PER_SOURCE:
+                    break
+                if eid not in seen_eids:
+                    seen_eids.add(eid)
+                    chosen.append(eid)
+            if not chosen:
+                continue
+            final_tuple = tuple(sorted(chosen))
+            kind_tag, val = tk
+            if kind_tag == "p":
+                self._by_path[val] = final_tuple
+            elif kind_tag == "s":
+                self._by_source_id[val] = final_tuple
+            elif kind_tag == "f":
+                self._by_fn_name[val] = final_tuple
+
+    def for_scope(
+        self,
+        *,
+        source_ids: Iterable[str] = (),
+        paths: Iterable[str] = (),
+        function_names: Iterable[str] = (),
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        if not self.available:
+            return (), ()
+        matched: set[str] = set()
+        for sid in source_ids:
+            if isinstance(sid, str) and sid in self._by_source_id:
+                matched.update(self._by_source_id[sid])
+        for raw_p in paths:
+            for pv in _debug_path_variants(raw_p, self._vendored):
+                if pv in self._by_path:
+                    matched.update(self._by_path[pv])
+        for fn in function_names:
+            if isinstance(fn, str) and fn.strip():
+                unqual = fn.strip().split("::")[-1]
+                if unqual in self._by_fn_name:
+                    matched.update(self._by_fn_name[unqual])
+        if not matched:
+            return (), ()
+        ordered = tuple(sorted(matched))
+        shards = tuple(sorted({self._shard_by_entity[eid] for eid in ordered if eid in self._shard_by_entity}))
+        return ordered, shards
+
+
 class _Assembler:
     def __init__(self, scope: AcceptedScope, settings: PackageSettings, collection: LeadCollection,
                  cwe_reference: CweReference | None = None, graph_settings: GraphSettings | None = None,
@@ -1896,6 +2309,7 @@ class _Assembler:
         self.reference_weaknesses = _reference_weaknesses(scope)
         self.graph = GraphContext(scope)
         self.memory = MemoryContext(scope, max_entries=settings.max_memory_context_entries)
+        self.debug_symbols = _DebugSymbolContext(scope)
         self.bounded_analysis = BoundedAnalysisContext(scope)
         self.routing_tags: dict[str, list[ContextEntry]] = defaultdict(list)
         # Collation facets (T-5008) by subject logical id, path and component id: tag, basis, ids.
@@ -2354,9 +2768,46 @@ class _Assembler:
         assessments = [lead.control_assessment for lead, *_ in leads if lead.control_assessment is not None]
         assessments.extend(item.control_assessment for item in context if item.control_assessment is not None)
         underlying = [item for assessment in assessments for item in assessment["evidence"] if item["resolved"]]
+        debug_sids: list[str] = [
+            *scope_record.get("source_ids", ()),
+            *(item["source_identity"] for item in underlying),
+        ]
+        debug_paths: list[str] = [lead.path for lead, *_ in leads if lead.path]
+        debug_fns: list[str] = []
+        if isinstance(op := scope_record.get("operation"), Mapping):
+            if isinstance(op.get("path"), str):
+                debug_paths.append(op["path"])
+            if isinstance(op.get("source_id"), str):
+                debug_sids.append(op["source_id"])
+        if isinstance(neighborhood, Mapping):
+            if isinstance(fn_rec := neighborhood.get("function"), Mapping):
+                if isinstance(fn_rec.get("path"), str):
+                    debug_paths.append(fn_rec["path"])
+                if isinstance(fn_rec.get("name"), str):
+                    debug_fns.append(fn_rec["name"])
+            if isinstance(sl_rec := neighborhood.get("slice"), Mapping):
+                for sfn in sl_rec.get("functions", ()):
+                    if isinstance(sfn, Mapping) and isinstance(sfn.get("path"), str):
+                        debug_paths.append(sfn["path"])
+        if isinstance(campaign, Mapping):
+            for cfn in campaign.get("functions", ()):
+                if isinstance(cfn, Mapping):
+                    if isinstance(cfn.get("path"), str):
+                        debug_paths.append(cfn["path"])
+                    if isinstance(cfn.get("name"), str):
+                        debug_fns.append(cfn["name"])
+            for cep in campaign.get("entry_points", ()):
+                if isinstance(cep, Mapping) and isinstance(cep.get("path"), str):
+                    debug_paths.append(cep["path"])
+        debug_entity_ids, debug_shards = self.debug_symbols.for_scope(
+            source_ids=debug_sids,
+            paths=debug_paths,
+            function_names=debug_fns,
+        )
         entities = sorted({*lead_ids, *scope_record["source_ids"], *scope_record["artifact_ids"],
                            *(item.id for item in context), *artifact_refs,
-                           *(item["source_identity"] for item in underlying)})
+                           *(item["source_identity"] for item in underlying),
+                           *debug_entity_ids})
         if unit_context is not None:
             unit_entities = set(unit_context.document["entity_ids"])
             entities = [item for item in entities if item not in unit_entities]
@@ -2364,6 +2815,7 @@ class _Assembler:
             entities = [item for item in entities if not item.startswith("asr:tool_observation:")]
         shard_hashes = sorted({*(item[0].shard_sha256 for item in leads),
                                *(item.shard_sha256 for item in context if item.shard_sha256), *graph_shards,
+                               *debug_shards,
                                *(item["publication"]["sha256"] for item in underlying),
                                *(assessment["workbench_reference"]["manifest_sha256"] for assessment in assessments),
                                *(self.correlation_hashes if any(item[0].family in {"source_sast", "codeql"}
@@ -2753,9 +3205,21 @@ class _Assembler:
             if unit.operation is not None
             else []
         )
+        unit_debug_paths = list(unit.paths)
+        unit_debug_sids = list(unit.source_ids)
+        if isinstance(unit.operation, Mapping):
+            if isinstance(unit.operation.get("path"), str):
+                unit_debug_paths.append(unit.operation["path"])
+            if isinstance(unit.operation.get("source_id"), str):
+                unit_debug_sids.append(unit.operation["source_id"])
+        unit_debug_ids, _ = self.debug_symbols.for_scope(
+            source_ids=unit_debug_sids,
+            paths=unit_debug_paths,
+        )
         entity_ids = sorted({*unit.source_ids, *op_anchors, *(item.id for item in context),
                              *(item["source_identity"] for item in underlying),
-                             *(identity for row in facets["tags"] for identity in row["entity_ids"])})
+                             *(identity for row in facets["tags"] for identity in row["entity_ids"]),
+                             *unit_debug_ids})
         if scanner_blind:
             entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
         # Pure content, with no run or manifest identity: the same accepted facts give the same document
