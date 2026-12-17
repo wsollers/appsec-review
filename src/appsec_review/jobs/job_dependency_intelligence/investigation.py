@@ -19,8 +19,16 @@ import xml.etree.ElementTree as ET
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .curation import (
+    _GENERIC as _CURATION_GENERIC,
+    _evidence_peer_owners,
+    _is_specific_code_or_metadata_file,
+    _named_path,
+    _unique as _unique_records,
+)
 from .discovery import (
-    _Discovery, _domain, _normalized_name, _physical_lines, _reference, _relative, _text, _within,
+    _HEADERS, _MACRO_PREFIX_ALIASES, _Discovery, _domain, _normalized_name,
+    _physical_lines, _reference, _relative, _text, _within,
 )
 from .native_inference_contracts import (
     INVESTIGATION_SCHEMA, METADATA_SCHEMA, PLAN_SCHEMA, InvestigationResult,
@@ -203,7 +211,10 @@ def _split_curated_group(
         paths: set[str] = set()
         for item in members:
             curation = item.get("metadata", {}).get("curation")
-            if not isinstance(curation, Mapping) or curation.get("conservative") is not False:
+            if not isinstance(curation, Mapping) or (
+                curation.get("conservative") is not False
+                and curation.get("disambiguated") is not True
+            ):
                 return [(candidates, None)]
             raw_paths = curation.get("supporting_paths")
             if not isinstance(raw_paths, list) or not raw_paths or not all(
@@ -439,7 +450,11 @@ def _facts(read: _Read, name: str, fingerprint: str, bounds: NativeInferenceBoun
         selector = parser.evidence[fact["evidence_id"]]["selector"]
         span = (path, selector["start_line"], selector["end_line"])
         spans = (span,) if is_header or suffix == ".cmake" else tuple(sorted(set([span, *identity_spans])))
-        direct = not parser.release_incomplete and not parser.version_conflicts
+        subj_incomplete = any(
+            _names_compatible(subj_key[3], fact["name"])
+            for subj_key in parser.subject_release_incomplete
+        )
+        direct = not parser.release_incomplete and not subj_incomplete and not parser.version_conflicts
         if (fact["role"] == "document" and "." not in fact["value"]
                 and re.fullmatch(r"\d{4}", fact["value"])
                 and not re.search(r"\b(?:Version\s*:|version\s+|v\d)", read.lines[span[1] - 1], re.I)):
@@ -874,7 +889,7 @@ class _Investigation:
         ))
         plan = self.request("plan", payload)
         if plan is None:
-            if self.last_failure_kind is not None and discovery_header_paths:
+            if discovery_header_paths:
                 self._apply_deterministic_headers_only(scope, name, domain, candidate["root_id"], candidates, discovery_header_paths)
             return
         if (set(plan) != {"schema", "candidate_id", "files", "version_patterns"}
@@ -1161,7 +1176,19 @@ class _Investigation:
             identity_value = candidate["native_name"]
             if identity["value"] and _normalized_name(identity["value"]) == _normalized_name(identity_value):
                 identity_value = identity["value"]
-            candidate["identity"] = _merge(identity, [(identity_value, True, direct_ids)])
+            if (
+                identity["status"] == "conflicted"
+                and identity["value"] is None
+                and _normalized_name(identity_value) in {_normalized_name(alt) for alt in identity["alternatives"]}
+            ):
+                candidate["identity"] = {
+                    "value": identity_value,
+                    "status": "corroborated",
+                    "evidence_ids": direct_ids,
+                    "alternatives": [],
+                }
+            else:
+                candidate["identity"] = _merge(identity, [(identity_value, True, direct_ids)])
         candidate.pop("purl", None)
         if claims["purl"]["status"] == "corroborated":
             if candidate["identity"]["status"] == "conflicted":
@@ -1196,6 +1223,186 @@ class _Investigation:
         candidate["evidence_ids"] = sorted(set(candidate["evidence_ids"]) |
                                            {key for claim in claims.values() for key in claim["evidence_ids"]})
 
+    def _expand_multi_component_group(
+        self, domain: str, root_id: str, root: str, group: list[NativeCandidate],
+    ) -> tuple[list[tuple[list[NativeCandidate], set[str] | None]], bool, bool]:
+        by_name: dict[str, list[NativeCandidate]] = defaultdict(list)
+        for item in group:
+            by_name[_normalized_name(item["native_name"])].append(item)
+        peer_names = sorted(by_name)
+        peer_set = set(peer_names)
+        is_marked_ambiguous = (
+            any(c["identity"]["status"] == "conflicted" for c in group)
+            or any(
+                g["kind"] == "ambiguous_root"
+                and g["scope"] in {root, *(c["candidate_id"] for c in group)}
+                for g in self.discovery["gaps"]
+            )
+        )
+        has_explicit_nonconservative_overlap = any(
+            isinstance(c.get("metadata", {}).get("curation"), Mapping)
+            and c["metadata"]["curation"].get("conservative") is False
+            and not c["metadata"]["curation"].get("disambiguated", False)
+            for c in group
+        )
+        if has_explicit_nonconservative_overlap and not is_marked_ambiguous:
+            return [(group, None)], False, False
+
+        if not root.startswith("@command/") and not has_explicit_nonconservative_overlap:
+            reverse_aliases = {target: prefix for prefix, target in _MACRO_PREFIX_ALIASES.items()}
+            local_paths = sorted(
+                path for (f_dom, f_rid, path) in self.files
+                if f_dom == domain and f_rid == root_id and _within(path, root)
+            )
+            root_leaf = PurePosixPath(root).name if root != "." else ""
+            root_owners = [cname for cname in peer_names if root_leaf and _named_path(cname, [root_leaf])]
+            enclosing_owner = root_owners[0] if len(root_owners) == 1 else None
+            partitioned: dict[str, set[str]] = {cname: set() for cname in peer_names}
+            direct_ev_paths: dict[str, set[str]] = {cname: set() for cname in peer_names}
+            shared_paths: set[str] = set()
+            aborted = False
+            for path in local_paths:
+                ev_owners: set[str] = set()
+                for cname, members in by_name.items():
+                    for src in members:
+                        for claim_field in ("release", "upstream"):
+                            for eid in src[claim_field]["evidence_ids"]:
+                                if eid in self.evidence and self.evidence[eid]["path"] == path:
+                                    ev_owners.add(cname)
+                for ev in self.evidence.values():
+                    if ev["domain"] == domain and ev["root_id"] == root_id and ev["path"] == path:
+                        ev_owners.update(_evidence_peer_owners(ev, peer_set, reverse_aliases))
+                if len(ev_owners) > 1:
+                    shared_paths.add(path)
+                    continue
+                if len(ev_owners) == 1:
+                    owner = next(iter(ev_owners))
+                    partitioned[owner].add(path)
+                    direct_ev_paths[owner].add(path)
+                    continue
+                rel_path = (
+                    path[len(root) + 1:]
+                    if root != "." and path.startswith(root + "/")
+                    else (PurePosixPath(path).name if path == root else path)
+                )
+                exact_matches = [
+                    cname for cname in peer_names
+                    if _named_path(cname, [rel_path])
+                    or (cname in reverse_aliases and _named_path(reverse_aliases[cname], [rel_path]))
+                ]
+                if len(exact_matches) > 1:
+                    aborted = True
+                    break
+                if len(exact_matches) == 1:
+                    partitioned[exact_matches[0]].add(path)
+                    continue
+                rel_stems = [
+                    re.sub(r"[^a-z0-9]", "", PurePosixPath(part).stem.casefold())
+                    for part in rel_path.split("/")
+                    if part.casefold() not in _CURATION_GENERIC
+                ]
+                prefix_scores: list[tuple[int, str]] = []
+                for cname in peer_names:
+                    tokens = [re.sub(r"[^a-z0-9]", "", cname.casefold())]
+                    if cname in reverse_aliases:
+                        tokens.append(re.sub(r"[^a-z0-9]", "", reverse_aliases[cname].casefold()))
+                    best = max(
+                        (
+                            len(tok)
+                            for tok in tokens
+                            if len(tok) >= 2 and any(stem.startswith(tok) for stem in rel_stems)
+                        ),
+                        default=0,
+                    )
+                    if best > 0:
+                        prefix_scores.append((best, cname))
+                if prefix_scores:
+                    top_len = max(score for score, _ in prefix_scores)
+                    top_owners = [cname for score, cname in prefix_scores if score == top_len]
+                    if len(top_owners) > 1:
+                        aborted = True
+                        break
+                    partitioned[top_owners[0]].add(path)
+                    continue
+                if enclosing_owner is not None and PurePosixPath(path).suffix.casefold() not in _HEADERS:
+                    partitioned[enclosing_owner].add(path)
+
+            if (
+                not aborted
+                and all(bool(partitioned[cname]) for cname in peer_names)
+                and sum(len(v) for v in partitioned.values()) == len(set().union(*partitioned.values()))
+                and all(
+                    any(
+                        _is_specific_code_or_metadata_file(
+                            p, root, cname, reverse_aliases, direct_ev_paths[cname]
+                        )
+                        for p in partitioned[cname]
+                    )
+                    for cname in peer_names
+                )
+            ):
+                splits: list[tuple[list[NativeCandidate], set[str] | None]] = []
+                for cname in peer_names:
+                    scoped_set = set(partitioned[cname])
+                    members = by_name[cname]
+                    for cand in members:
+                        for claim_field in ("release", "upstream"):
+                            kept = [
+                                eid for eid in cand[claim_field]["evidence_ids"]
+                                if eid in self.evidence
+                                and self.evidence[eid]["path"] not in shared_paths
+                                and (
+                                    self.evidence[eid]["path"] in scoped_set
+                                    or self.evidence[eid]["domain"] == "run"
+                                )
+                            ]
+                            if cand[claim_field]["evidence_ids"] and not kept:
+                                cand[claim_field] = _unknown()
+                                if claim_field == "release":
+                                    cand["metadata"].pop("version", None)
+                                else:
+                                    cand["metadata"].pop("repository_url", None)
+                                    cand["repository"] = None
+                            elif kept != cand[claim_field]["evidence_ids"]:
+                                cand[claim_field]["evidence_ids"] = kept
+                        scoped_eids = sorted(
+                            eid for eid in cand["evidence_ids"]
+                            if eid in self.evidence
+                            and self.evidence[eid]["path"] not in shared_paths
+                            and (
+                                self.evidence[eid]["path"] in scoped_set
+                                or self.evidence[eid]["path"] == root
+                                or self.evidence[eid]["domain"] == "run"
+                            )
+                        )
+                        if scoped_eids:
+                            cand["evidence_ids"] = scoped_eids
+                            cand["observations"] = _unique_records([
+                                row for row in cand["observations"]
+                                if "evidence_id" not in row or row["evidence_id"] in set(scoped_eids)
+                            ])
+                        if (
+                            cand["identity"]["status"] == "conflicted"
+                            and cand["identity"]["value"] is None
+                            and cname in {_normalized_name(alt) for alt in cand["identity"]["alternatives"]}
+                        ):
+                            id_eids = (
+                                [eid for eid in cand["identity"]["evidence_ids"] if eid in set(cand["evidence_ids"])]
+                                or list(cand["evidence_ids"])
+                            )
+                            cand["identity"] = {
+                                "value": cname,
+                                "status": "inferred",
+                                "evidence_ids": sorted(set(id_eids)),
+                                "alternatives": [],
+                            }
+                    splits.append((members, scoped_set))
+                return splits, True, False
+
+        if is_marked_ambiguous:
+            return [(by_name[cname], None) for cname in peer_names], False, True
+        return [(group, None)], False, False
+
     def run(self) -> InvestigationResult:
         candidates = self.discovery["candidates"]
         self.metrics["input_candidates"] = len(candidates)
@@ -1218,12 +1425,22 @@ class _Investigation:
             if domain is not None:
                 self.domains[id(candidate)] = domain
                 groups[domain, candidate["root_id"], candidate["package_root"]].append(candidate)
+        disambiguated_roots: set[str] = set()
+        shared_ambiguous_groups: list[tuple[str, list[NativeCandidate]]] = []
         work_items: list[tuple[str, list[NativeCandidate], set[str] | None]] = []
-        for (domain, _, _), group in sorted(groups.items()):
-            work_items.extend(
-                (domain, sub_group, allowed_paths)
-                for sub_group, allowed_paths in _split_curated_group(group)
+        for (domain, root_id, root), group in sorted(groups.items()):
+            curated_splits = _split_curated_group(group)
+            if len(curated_splits) > 1 or len({_normalized_name(c["native_name"]) for c in group}) <= 1:
+                work_items.extend((domain, sub_group, allowed_paths) for sub_group, allowed_paths in curated_splits)
+                continue
+            expanded, cleared_root, shared_ambiguous = self._expand_multi_component_group(
+                domain, root_id, root, group
             )
+            if cleared_root:
+                disambiguated_roots.add(root)
+            if shared_ambiguous:
+                shared_ambiguous_groups.append((root, group))
+            work_items.extend((domain, sub_group, allowed_paths) for sub_group, allowed_paths in expanded)
         active_items = work_items[:self.bounds.component_limit]
         overflow_items = work_items[self.bounds.component_limit:]
         if self.propose is None or self.max_workers == 1 or len(active_items) <= 1:
@@ -1298,6 +1515,27 @@ class _Investigation:
         for _domain, group, _allowed_paths in overflow_items:
             self.metrics["omitted_candidates"] += len(group)
             self.gap("bounds", group[0]["candidate_id"], "component_limit: investigation omitted")
+        for root, group in shared_ambiguous_groups:
+            if all(c["identity"]["status"] == "corroborated" for c in group):
+                disambiguated_roots.add(root)
+            else:
+                self.gap(
+                    "ambiguous_root",
+                    group[0]["candidate_id"],
+                    "multiple named components share one physical package root",
+                )
+        if disambiguated_roots:
+            self.discovery["gaps"] = [
+                item for item in self.discovery["gaps"]
+                if not (
+                    item["scope"] in disambiguated_roots
+                    and (item["kind"], item["detail"]) in {
+                        ("identity_conflict", "multiple package names at one locality"),
+                        ("identity_conflict", "incompatible literal claims retained"),
+                        ("ambiguous_root", "multiple package identities share a locality"),
+                    }
+                )
+            ]
         for candidate in candidates:
             purl = candidate.get("purl")
             if purl is None:

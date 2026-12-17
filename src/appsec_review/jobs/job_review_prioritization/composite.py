@@ -20,10 +20,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.retrieval import EntityKind
+from appsec_review.retrieval.observations import classify as _classify_obs, native_severity_of, scanner_of
 from appsec_review.storage import canonical_json
 
 from .inputs import accepted_handoff, has_handoff, producer_entities, read_json
@@ -32,6 +33,19 @@ from .inputs import accepted_handoff, has_handoff, producer_entities, read_json
 PRIORITIZATION_SIGNALS_SCHEMA = "appsec-review/review-prioritization-signals/1"
 COMPOSITE_SCORE_IDENTITY = "appsec-review/composite-prioritization-score/1"
 HUNT_PRIORITY_REASON_ZERO_SAST = "high_surface_zero_sast_coverage"
+VENDOR_DIR_SEGMENTS = frozenset({
+    "third_party", "third-party", "thirdparty",
+    "3rdparty", "3rd_party", "3rd-party",
+    "vendor", "vendors", "vendored",
+    "node_modules", "bower_components",
+    "external", "externals", "extern",
+})
+_EXCLUDED_DISPOSITION_NAMES = frozenset({
+    "vendored", "third_party", "third-party", "thirdparty",
+    "sdk", "generated", "test",
+})
+_STYLISTIC_CPPCHECK_SEVERITIES = frozenset({"style", "performance", "portability", "information"})
+_NON_SOURCE_SAST_CLASSES = frozenset({"secret", "dependency", "configuration", "inventory", "binary", "diagnostic"})
 _SEVERITIES = ("critical", "high", "medium", "low")
 _SURFACE_FEATURES = (
     "ingress",
@@ -137,6 +151,43 @@ def _norm_path(raw: Any) -> str:
     while text.startswith("./"):
         text = text[2:]
     return text.lstrip("/")
+
+
+def is_third_party_path(raw: str | None) -> bool:
+    norm = _norm_path(raw)
+    if not norm or norm.startswith("@generated/"):
+        return False
+    return any(seg.lower() in VENDOR_DIR_SEGMENTS for seg in PurePosixPath(norm).parts[:-1])
+
+
+def _item_is_first_party(
+    item_or_path: Mapping[str, Any] | str | None,
+    is_first_party: Callable[[str | None], bool] | None,
+) -> bool:
+    if isinstance(item_or_path, Mapping):
+        raw_path = item_or_path.get("path")
+        if (
+            item_or_path.get("vendored") is True
+            or item_or_path.get("is_third_party") is True
+            or item_or_path.get("first_party") is False
+        ):
+            return False
+        disp = str(item_or_path.get("disposition") or "").strip().lower()
+        if disp in _EXCLUDED_DISPOSITION_NAMES:
+            return False
+        if str(item_or_path.get("scope_role") or "").strip().lower() in {"third_party", "vendored"}:
+            return False
+        comp = str(item_or_path.get("component_id") or "").strip().lower()
+        if comp.startswith(("disposition:vendored", "disposition:third_party", "third_party:", "vendor:")) or comp in VENDOR_DIR_SEGMENTS:
+            return False
+    else:
+        raw_path = item_or_path
+    norm = _norm_path(raw_path) or None
+    if norm and is_third_party_path(norm):
+        return False
+    if is_first_party is not None:
+        return bool(is_first_party(norm))
+    return True
 
 
 def _norm_severity(raw: Any, default: str = "medium") -> str:
@@ -653,44 +704,100 @@ def _load_sca_reachability(
     return status, ordered, file_reach, site_reach
 
 
-def _collect_sast_spans(
+def _is_stylistic_or_non_sast(payload: Mapping[str, Any]) -> bool:
+    try:
+        scanner = scanner_of(payload)
+        if scanner == "tool-cppcheck" and native_severity_of(payload).strip().lower() in _STYLISTIC_CPPCHECK_SEVERITIES:
+            return True
+        if _classify_obs(payload) in _NON_SOURCE_SAST_CLASSES:
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _collect_sast_evidence(
     run_root: Path, semantic_doc: Mapping[str, Any], sources: Mapping[str, Any],
-) -> dict[str, list[tuple[int, int]]]:
-    spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
-    semgrep_list = [
+) -> tuple[dict[str, list[tuple[int, int]]], dict[str, list[tuple[int, int]]], set[str]]:
+    file_spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    unattributed_spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    function_ids: set[str] = set()
+
+    def add_loc(loc: Mapping[str, Any] | None, *, unattributed: bool = True) -> None:
+        if not isinstance(loc, Mapping):
+            return
+        p = _norm_path(loc.get("path"))
+        raw_s = loc.get("start_line")
+        if raw_s is None:
+            raw_s = loc.get("line")
+        raw_e = loc.get("end_line") or raw_s
+        if p and isinstance(raw_s, int) and not isinstance(raw_s, bool) and raw_s >= 1:
+            s = int(raw_s)
+            e = max(s, int(raw_e) if isinstance(raw_e, int) and not isinstance(raw_e, bool) else s)
+            file_spans[p].add((s, e))
+            if unattributed:
+                unattributed_spans[p].add((s, e))
+
+    def ingest_observation(entity: Mapping[str, Any], *, skip_multistep_flows: bool = False) -> None:
+        payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else {}
+        if _is_stylistic_or_non_sast(payload):
+            return
+        flows = [st for st in (payload.get("flows") or ()) if isinstance(st, Mapping)]
+        if skip_multistep_flows and len(flows) >= 2:
+            return
+        add_loc(entity.get("location") if isinstance(entity.get("location"), Mapping) else None)
+        add_loc(payload.get("location") if isinstance(payload.get("location"), Mapping) else None)
+        for step in flows:
+            add_loc(step.get("location") if isinstance(step.get("location"), Mapping) else step)
+        for step in payload.get("bug_path") or ():
+            if isinstance(step, Mapping):
+                add_loc(step.get("location") if isinstance(step.get("location"), Mapping) else step)
+
+    signal_lists = [
         *(semantic_doc.get("semgrep_signals") or ()),
         *(((semantic_doc.get("semgrep") or {}).get("signals")) or ()),
+        *(semantic_doc.get("clangsa_signals") or ()),
+        *(semantic_doc.get("clang_static_signals") or ()),
+        *(semantic_doc.get("sast_signals") or ()),
+        *(semantic_doc.get("codeql_signals") or ()),
     ]
-    for sig in semgrep_list:
+    for sig in signal_lists:
         if isinstance(sig, Mapping):
-            p = _norm_path(sig.get("path"))
-            s = sig.get("start_line")
-            e = sig.get("end_line") or s
-            if p and isinstance(s, int) and s >= 1:
-                spans[p].add((s, max(s, int(e) if isinstance(e, int) else s)))
+            fn_id = sig.get("function_id")
+            has_fn = isinstance(fn_id, str) and bool(fn_id)
+            if has_fn:
+                function_ids.add(fn_id)
+            add_loc(sig, unattributed=not has_fn)
+
     codeql_list = [
         *(semantic_doc.get("semantic_paths") or ()),
         *(((semantic_doc.get("codeql") or {}).get("paths")) or ()),
     ]
     for cpath in codeql_list:
         if isinstance(cpath, Mapping):
+            path_fns: list[str] = []
+            for fn_key in ("source_function", "sink_function"):
+                fn_id = cpath.get(fn_key)
+                if isinstance(fn_id, str) and fn_id:
+                    path_fns.append(fn_id)
+            for fn_id in cpath.get("flow_functions") or ():
+                if isinstance(fn_id, str) and fn_id:
+                    path_fns.append(fn_id)
+            function_ids.update(path_fns)
+            unattr = not bool(path_fns)
             for endpoint in ("sink", "source"):
                 node = cpath.get(endpoint)
                 if isinstance(node, Mapping):
-                    p = _norm_path(node.get("path"))
-                    s = node.get("start_line")
-                    e = node.get("end_line") or s
-                    if p and isinstance(s, int) and s >= 1:
-                        spans[p].add((s, max(s, int(e) if isinstance(e, int) else s)))
+                    add_loc(node, unattributed=unattr)
             for step in cpath.get("flow_steps") or ():
-                loc = step.get("location") if isinstance(step, Mapping) else None
-                if isinstance(loc, Mapping):
-                    p = _norm_path(loc.get("path"))
-                    s = loc.get("start_line")
-                    e = loc.get("end_line") or s
-                    if p and isinstance(s, int) and s >= 1:
-                        spans[p].add((s, max(s, int(e) if isinstance(e, int) else s)))
-    if bool(sources.get("semgrep", True)) and has_handoff(run_root, "job_evidence_collection"):
+                if isinstance(step, Mapping):
+                    add_loc(step.get("location") if isinstance(step.get("location"), Mapping) else None,
+                            unattributed=unattr)
+
+    semgrep_enabled = bool(sources.get("semgrep", True))
+    codeql_enabled = bool(sources.get("codeql", True))
+
+    if semgrep_enabled and has_handoff(run_root, "job_evidence_collection"):
         handoff, _ = accepted_handoff(run_root, "job_evidence_collection")
         outputs = handoff.get("outputs") or {}
         mf_key_name = (
@@ -707,13 +814,8 @@ def _collect_sast_spans(
             if cdoc.get("schema") != "appsec-review/corroborated-sast-evidence/1":
                 raise ValueError("scanner corroboration schema mismatch")
             for cl in cdoc.get("clusters", ()) or ():
-                loc = cl.get("location") if isinstance(cl, Mapping) else None
-                if isinstance(loc, Mapping):
-                    p = _norm_path(loc.get("path"))
-                    s = loc.get("start_line")
-                    e = loc.get("end_line") or s
-                    if p and isinstance(s, int) and s >= 1:
-                        spans[p].add((s, max(s, int(e) if isinstance(e, int) else s)))
+                if isinstance(cl, Mapping):
+                    add_loc(cl.get("location") if isinstance(cl.get("location"), Mapping) else None)
         if isinstance(out.get("index_manifest"), Mapping):
             from appsec_review.indexing.store import ShardSet
             from appsec_review.retrieval.index import load_verified_manifest
@@ -722,28 +824,64 @@ def _collect_sast_spans(
             store = ShardSet(run_root, document["indexes"])
             for entity in store.entities(store.select(index="observations", job="job_evidence_collection"),
                                          kinds=(EntityKind.TOOL_OBSERVATION.value,)):
-                loc = entity.get("location")
-                if isinstance(loc, Mapping):
-                    p = _norm_path(loc.get("path"))
-                    raw_s = loc.get("start_line")
-                    raw_e = loc.get("end_line") or raw_s
-                    if p and isinstance(raw_s, int) and raw_s >= 1:
-                        s = int(raw_s)
-                        e = max(s, int(raw_e) if isinstance(raw_e, int) else s)
-                        spans[p].add((s, e))
-    return {p: sorted(vals) for p, vals in spans.items()}
+                ingest_observation(entity)
+
+    for obs_job, obs_enabled in (
+        ("job_codeql_analysis", codeql_enabled),
+        ("job_clang_static_analysis", semgrep_enabled or codeql_enabled),
+    ):
+        if not obs_enabled or not has_handoff(run_root, obs_job):
+            continue
+        try:
+            obs_handoff, _ = accepted_handoff(run_root, obs_job)
+            obs_outputs = obs_handoff.get("outputs") or {}
+            obs_pub = obs_outputs.get("acceptance.publish_handoff") or next(
+                (val for key, val in sorted(obs_outputs.items())
+                 if key.endswith(".acceptance.publish_handoff") and isinstance(val, Mapping)),
+                {},
+            )
+            manifest = obs_pub.get("index_manifest") if isinstance(obs_pub, Mapping) else None
+            if isinstance(manifest, Mapping) and manifest.get("path") and manifest.get("sha256"):
+                from appsec_review.indexing.store import ShardSet
+                from appsec_review.retrieval.index import load_verified_manifest
+                obs_doc, _ = load_verified_manifest(run_root, run_root / manifest["path"], manifest["sha256"])
+                obs_store = ShardSet(run_root, obs_doc["indexes"])
+                for entity in obs_store.entities(obs_store.select(index="observations", job=obs_job),
+                                                 kinds=(EntityKind.TOOL_OBSERVATION.value,)):
+                    ingest_observation(entity, skip_multistep_flows=(obs_job == "job_codeql_analysis" and bool(codeql_list)))
+        except (OSError, KeyError, ValueError):
+            continue
+
+    return (
+        {p: sorted(vals) for p, vals in file_spans.items()},
+        {p: sorted(vals) for p, vals in unattributed_spans.items()},
+        function_ids,
+    )
+
+
+def _collect_sast_spans(
+    run_root: Path, semantic_doc: Mapping[str, Any], sources: Mapping[str, Any],
+) -> dict[str, list[tuple[int, int]]]:
+    f_spans, _, _ = _collect_sast_evidence(run_root, semantic_doc, sources)
+    return f_spans
+
+
+def _sast_overlap_count(
+    spans: Mapping[str, list[tuple[int, int]]], path: str, start_line: int | None = None, end_line: int | None = None,
+) -> int:
+    file_spans = spans.get(_norm_path(path))
+    if not file_spans:
+        return 0
+    if start_line is None:
+        return len(file_spans)
+    hi = end_line if isinstance(end_line, int) and end_line >= start_line else start_line
+    return sum(1 for s, e in file_spans if s <= hi and e >= start_line)
 
 
 def _has_sast_overlap(
     spans: Mapping[str, list[tuple[int, int]]], path: str, start_line: int | None = None, end_line: int | None = None,
 ) -> bool:
-    file_spans = spans.get(_norm_path(path))
-    if not file_spans:
-        return False
-    if start_line is None:
-        return True
-    hi = end_line if isinstance(end_line, int) and end_line >= start_line else start_line
-    return any(s <= hi and e >= start_line for s, e in file_spans)
+    return _sast_overlap_count(spans, path, start_line, end_line) > 0
 
 
 def _surface_count(features: Mapping[str, Any]) -> int:
@@ -808,6 +946,28 @@ def _rerank(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
+def _rerank_functions(
+    items: list[dict[str, Any]],
+    tier_by_id: Mapping[str, tuple[int, int]],
+) -> list[dict[str, Any]]:
+    ordered = sorted(
+        items,
+        key=lambda item: (
+            -tier_by_id.get(item["item_id"], (0, 0))[0],
+            -item["raw_score"],
+            -tier_by_id.get(item["item_id"], (0, 0))[1],
+            -item["boundary_total"],
+            -item["feature_coverage"],
+            item["path"],
+            item.get("start_line") or 0,
+            item.get("name") or "",
+        ),
+    )
+    for position, item in enumerate(ordered, 1):
+        item["rank"] = position
+    return ordered
+
+
 def apply_composite_prioritization(
     run_root: Path,
     *,
@@ -822,6 +982,15 @@ def apply_composite_prioritization(
     cfg = CompositePrioritizationSettings.from_settings(settings)
     normalization = score_normalization(settings)
     sources = settings.get("sources") if isinstance(settings.get("sources"), Mapping) else {}
+    p_weights = settings.get("priority_weights") if isinstance(settings.get("priority_weights"), Mapping) else None
+
+    def feature_active(key: str) -> bool:
+        if p_weights is None:
+            return True
+        return float(p_weights.get(key, 0.0) or 0.0) > 0.0
+
+    def first_party_path(path: str | None) -> bool:
+        return _item_is_first_party(path, is_first_party)
 
     cc_status, cc_files, cc_func_names, cc_func_spans = _load_change_context(run_root, cfg.enable_change_context)
     tc_status, tc_files = _load_test_coverage(run_root, cfg.enable_test_coverage)
@@ -829,17 +998,28 @@ def apply_composite_prioritization(
     ci_status, ci_leads = _load_ci_leads(run_root, cfg.enable_ci_configuration)
     art_status, art_leads = _load_artifact_leads(run_root, cfg.enable_artifact_security)
     sca_status, sca_leads, sca_files, sca_sites = _load_sca_reachability(
-        run_root, cfg.enable_dependency_intelligence, is_first_party=is_first_party,
+        run_root, cfg.enable_dependency_intelligence, is_first_party=first_party_path,
     )
-    if is_first_party is not None:
-        ranked_files = [item for item in ranked_files if is_first_party(_norm_path(item.get("path")) or None)]
-        ranked_functions = [item for item in ranked_functions if is_first_party(_norm_path(item.get("path")) or None)]
-        ci_leads = [lead for lead in ci_leads if is_first_party(lead.get("path"))]
-        art_leads = [lead for lead in art_leads if is_first_party(lead.get("path"))]
-    sast_spans = _collect_sast_spans(run_root, semantic_doc, sources) if cfg.enable_sast_silence_hunt else {}
+
+    ranked_files = [item for item in ranked_files if _item_is_first_party(item, is_first_party)]
+    ranked_functions = [item for item in ranked_functions if _item_is_first_party(item, is_first_party)]
+    ci_leads = [lead for lead in ci_leads if _item_is_first_party(lead, is_first_party)]
+    art_leads = [lead for lead in art_leads if _item_is_first_party(lead, is_first_party)]
+
+    collect_sast = (
+        bool(sources.get("semgrep", True))
+        or bool(sources.get("codeql", True))
+        or bool(semantic_doc)
+        or cfg.enable_sast_silence_hunt
+    )
+    file_sast_spans, fn_sast_spans, sast_function_ids = (
+        _collect_sast_evidence(run_root, semantic_doc, sources) if collect_sast else ({}, {}, set())
+    )
 
     boosted_units = 0
     hunt_candidates: list[dict[str, Any]] = []
+    hunt_surface_tier: dict[str, int] = {}
+    function_tiers: dict[str, tuple[int, int]] = {}
 
     def score_item(item: dict[str, Any], scope: str) -> None:
         nonlocal boosted_units
@@ -848,6 +1028,27 @@ def apply_composite_prioritization(
         start_line = item.get("start_line") if scope == "function" else None
         end_line = item.get("end_line") if scope == "function" else None
         name = str(item.get("name") or "") if scope == "function" else None
+        fn_id = item.get("function_id") if scope == "function" else None
+
+        sem_paths = int(features.get("semantic_path") or 0) if feature_active("semantic_path") else 0
+        sinks = int(features.get("sink") or 0) if feature_active("sink") else 0
+        priv = int(features.get("privilege_shift") or 0) if feature_active("privilege_shift") else 0
+        ingress = int(features.get("ingress") or 0) if feature_active("ingress") else 0
+        wrappers = int(features.get("sensitive_wrapper") or 0) if feature_active("sensitive_wrapper") else 0
+        parsers = int(features.get("parser") or 0) if feature_active("parser") else 0
+        mutations = int(features.get("state_mutation") or 0) if feature_active("state_mutation") else 0
+        surf = _surface_count(features)
+
+        overlap_hits = _sast_overlap_count(
+            file_sast_spans if scope == "file" else fn_sast_spans, path, start_line, end_line
+        )
+        explicit_sast = sum(
+            int(features.get(k) or 0)
+            for k in ("sast_hits", "codeql_hits", "clangsa_hits", "taint_paths", "taint")
+            if int(features.get(k) or 0) > 0
+        )
+        fn_sast_hit = isinstance(fn_id, str) and fn_id in sast_function_ids
+        sast_covered = sem_paths > 0 or explicit_sast > 0 or fn_sast_hit or overlap_hits > 0
 
         cc_factor = cc_files.get(path, 0.0)
         if scope == "function":
@@ -864,7 +1065,7 @@ def apply_composite_prioritization(
 
         uncov_ratio = _uncovered_factor(tc_files, path, name=name, start_line=start_line, end_line=end_line)
         comp_factor = _complexity_factor(features)
-        surf_bonus = 0.25 if _surface_count(features) > 0 else 0.0
+        surf_bonus = 0.25 if surf > 0 else 0.0
         uncov_boost = round(
             cfg.uncovered_risk_boost * uncov_ratio * _clamp01(comp_factor + surf_bonus),
             6,
@@ -893,14 +1094,32 @@ def apply_composite_prioritization(
                 sca_factor = sca_files[path] * 0.35
         sca_boost = round(cfg.sca_reachability_boost * sca_factor, 6)
 
+        if scope == "function":
+            has_dangerous_sink = (sinks > 0) or (priv > 0)
+            has_boundary = (ingress > 0 and (wrappers > 0 or parsers > 0 or mutations > 0)) or sca_boost > 0.0 or wrappers > 0
+            if not sast_covered and not has_dangerous_sink and not has_boundary:
+                damping = 0.25 if surf > 0 else 0.0
+                cc_boost = round(cc_boost * damping, 6)
+                uncov_boost = round(uncov_boost * damping, 6)
+                prof_boost = round(prof_boost * damping, 6)
+            if sem_paths > 0 or (sast_covered and has_dangerous_sink):
+                tier = 4
+            elif sast_covered:
+                tier = 3
+            elif has_dangerous_sink:
+                tier = 2
+            elif has_boundary:
+                tier = 1
+            else:
+                tier = 0
+            evidence_strength = sem_paths * 4 + overlap_hits * 2 + explicit_sast * 2 + int(fn_sast_hit) * 2 + sinks + priv + ingress
+            function_tiers[item["item_id"]] = (tier, evidence_strength)
+
         hunt_boost = 0.0
         if cfg.enable_sast_silence_hunt:
             cyc = int(features.get("cyclomatic") or 0)
             cog = int(features.get("cognitive") or 0)
-            surf = _surface_count(features)
-            sem_paths = int(features.get("semantic_path") or 0)
             is_complex = max(cyc, cog) >= cfg.sast_silence_min_complexity
-            sast_covered = sem_paths > 0 or _has_sast_overlap(sast_spans, path, start_line, end_line)
             if is_complex and surf > 0 and not sast_covered:
                 ext_reach = (int(features.get("ingress") or 0) + int(features.get("public_api") or 0)) > 0
                 reach_mul = 1.0 if ext_reach else 0.75
@@ -912,13 +1131,15 @@ def apply_composite_prioritization(
         if not math.isfinite(base_score) or not 0.0 <= base_score <= 1.0:
             raise ValueError("review prioritization base score must be finite and in [0, 1]")
         item["base_score"] = base_score
+        # sast_silence_hunt_boost applies strictly to hunt_queue, never inflating top_files / top_functions.
         item["composite_modifiers"] = {
             "change_context_boost": cc_boost,
             "uncovered_risk_boost": uncov_boost,
             "profile_hotpath_boost": prof_boost,
             "sca_reachability_boost": sca_boost,
-            "sast_silence_hunt_boost": hunt_boost,
+            "sast_silence_hunt_boost": 0.0,
         }
+        item.pop("hunt_priority_reason", None)
         total_boost = round(math.fsum(item["composite_modifiers"].values()), 6)
         item["raw_score"] = round(math.fsum((base_score, *item["composite_modifiers"].values())), 6)
         # Do not round the quotient again: distinct raw priorities must not acquire artificial ties.
@@ -928,7 +1149,18 @@ def apply_composite_prioritization(
         if total_boost > 0.0:
             boosted_units += 1
         if hunt_boost > 0.0:
-            item["hunt_priority_reason"] = HUNT_PRIORITY_REASON_ZERO_SAST
+            hc_modifiers = {
+                **item["composite_modifiers"],
+                "sast_silence_hunt_boost": hunt_boost,
+            }
+            hc_raw_score = round(math.fsum((base_score, *hc_modifiers.values())), 6)
+            hc_score = hc_raw_score / normalization["maximum"]
+            if (int(features.get("sink") or 0) + int(features.get("privilege_shift") or 0)) > 0:
+                hunt_surface_tier[item["item_id"]] = 2
+            elif (int(features.get("ingress") or 0) + int(features.get("sensitive_wrapper") or 0)) > 0 or sca_boost > 0.0:
+                hunt_surface_tier[item["item_id"]] = 1
+            else:
+                hunt_surface_tier[item["item_id"]] = 0
             hunt_candidates.append({
                 "item_id": item["item_id"],
                 "scope": scope,
@@ -938,10 +1170,10 @@ def apply_composite_prioritization(
                 "language": item.get("language"),
                 "start_line": item.get("start_line"),
                 "end_line": item.get("end_line"),
-                "score": item["score"],
-                "raw_score": item["raw_score"],
+                "score": hc_score,
+                "raw_score": hc_raw_score,
                 "base_score": base_score,
-                "composite_modifiers": dict(item["composite_modifiers"]),
+                "composite_modifiers": hc_modifiers,
                 "sast_silence_hunt_boost": hunt_boost,
                 "hunt_priority_reason": HUNT_PRIORITY_REASON_ZERO_SAST,
             })
@@ -952,14 +1184,21 @@ def apply_composite_prioritization(
         score_item(fnitem, "function")
 
     reranked_files = _rerank(ranked_files)
-    reranked_functions = _rerank(ranked_functions)
+    reranked_functions = _rerank_functions(ranked_functions, function_tiers)
     rank_by_id = {it["item_id"]: it["rank"] for it in (*reranked_files, *reranked_functions)}
     for hc in hunt_candidates:
         if hc["item_id"] in rank_by_id:
             hc["rank"] = rank_by_id[hc["item_id"]]
     hunt_queue = sorted(
         hunt_candidates,
-        key=lambda x: (-x["raw_score"], 0 if x["scope"] == "function" else 1, x["path"], x.get("start_line") or 0, x["item_id"]),
+        key=lambda x: (
+            -hunt_surface_tier.get(x["item_id"], 0),
+            -x["raw_score"],
+            0 if x["scope"] == "function" else 1,
+            x["path"],
+            x.get("start_line") or 0,
+            x["item_id"],
+        ),
     )
     promoted_leads = [*ci_leads, *art_leads, *sca_leads]
     telemetry = {

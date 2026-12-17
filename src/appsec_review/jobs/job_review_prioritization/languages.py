@@ -119,6 +119,20 @@ SPECS: dict[str, LanguageSpec] = {
         switches=frozenset({"switch_statement"}), cases=frozenset({"switch_case"}),
         catches=frozenset({"catch_clause"}), ternaries=frozenset({"ternary_expression"}),
         labeled_jumps=frozenset({"break_statement", "continue_statement"}), calls=_JS_CALLS),
+    "python": LanguageSpec(
+        "python", "Python",
+        frozenset({"function_definition", "async_function_definition", "lambda"}),
+        frozenset({"lambda"}),
+        {"class_definition": "name"},
+        frozenset({"if_statement"}),
+        else_if_types=frozenset({"elif_clause"}),
+        loops=frozenset({"for_statement", "while_statement", "for_in_clause"}),
+        switches=frozenset({"match_statement"}),
+        multiway={"match_statement": frozenset({"case_clause"})},
+        guards=frozenset({"if_clause"}),
+        catches=frozenset({"except_clause", "except_group_clause"}),
+        ternaries=frozenset({"conditional_expression"}),
+        calls={"call": "function"}),
     "rust": LanguageSpec(
         "rust", "Rust", frozenset({"function_item", "closure_expression"}), frozenset({"closure_expression"}),
         {"impl_item": "type", "trait_item": "name", "mod_item": "name"}, frozenset({"if_expression"}),
@@ -164,6 +178,107 @@ for _grammar, _language in (("typescript", "TypeScript"), ("tsx", "TSX")):
         catches=_base.catches, ternaries=_base.ternaries, labeled_jumps=_base.labeled_jumps,
         calls=_base.calls)
 
+_CANONICAL_SCORED_LANGUAGES: dict[str, str] = {
+    "C": "c",
+    "C++": "cpp",
+    "C/C++": "cpp",
+    "Java": "java",
+    "C#": "csharp",
+    "Go": "go",
+    "JavaScript": "javascript",
+    "JSX": "javascript",
+    "TypeScript": "typescript",
+    "TSX": "tsx",
+    "Python": "python",
+    "Rust": "rust",
+    "PHP": "php",
+    "Ruby": "ruby",
+}
+_LANGUAGE_ALIASES: dict[str, str] = {
+    **{k.lower(): v for k, v in _CANONICAL_SCORED_LANGUAGES.items()},
+    "c": "c",
+    "cpp": "cpp",
+    "c++": "cpp",
+    "c/c++": "cpp",
+    "cxx": "cpp",
+    "cc": "cpp",
+    "java": "java",
+    "csharp": "csharp",
+    "c#": "csharp",
+    "cs": "csharp",
+    "go": "go",
+    "golang": "go",
+    "javascript": "javascript",
+    "js": "javascript",
+    "jsx": "javascript",
+    "mjs": "javascript",
+    "cjs": "javascript",
+    "typescript": "typescript",
+    "ts": "typescript",
+    "mts": "typescript",
+    "cts": "typescript",
+    "tsx": "tsx",
+    "python": "python",
+    "py": "python",
+    "pyi": "python",
+    "python3": "python",
+    "rust": "rust",
+    "rs": "rust",
+    "php": "php",
+    "ruby": "ruby",
+    "rb": "ruby",
+}
+
+
+class _ScoredLanguageMap(dict[str, str]):
+    """Case-insensitive and alias-aware catalog-language -> Tree-sitter grammar map."""
+
+    @staticmethod
+    def _lookup_alias(key: object) -> str | None:
+        if not isinstance(key, str):
+            return None
+        norm = key.strip().lower()
+        return _LANGUAGE_ALIASES.get(norm)
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or self._lookup_alias(key) is not None
+
+    def __getitem__(self, key: str) -> str:
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        alias = self._lookup_alias(key)
+        if alias is not None:
+            return alias
+        raise KeyError(key)
+
+    def get(self, key: str, default: str | None = None) -> str | None:  # type: ignore[override]
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        alias = self._lookup_alias(key)
+        return alias if alias is not None else default
+
+
+SCORED_LANGUAGES: dict[str, str] = _ScoredLanguageMap(_CANONICAL_SCORED_LANGUAGES)
+
+
+def normalize_grammar(raw: str | None) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    norm = raw.strip().lower()
+    if norm in SPECS:
+        return norm
+    return SCORED_LANGUAGES.get(norm)
+
+
+def resolve_grammar(language: str | None, path: str | None = None) -> str | None:
+    if language is None:
+        return None
+    grammar = SCORED_LANGUAGES.get(str(language))
+    if grammar in {"javascript", "typescript"} and isinstance(path, str) and path.lower().endswith(".tsx"):
+        return "tsx"
+    return grammar
+
+
 # Grammars inside the Tree-sitter producer that this batch does not score.
-UNSCORED_GRAMMARS = frozenset({"python"})
+UNSCORED_GRAMMARS: frozenset[str] = frozenset()
 CONDITION_FIELDS = frozenset({"condition", "value", "initializer", "update", "right", "left", "subject"})

@@ -14,7 +14,10 @@ from typing import Any, Literal
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
-from .discovery import _MACRO_PREFIX_ALIASES, _domain, _reference, _relative, _text, _within
+from .discovery import (
+    _DEFINE, _HEADERS, _MACRO_PREFIX_ALIASES, _domain, _header_lines,
+    _macro_subject, _physical_lines, _reference, _relative, _text, _within,
+)
 from .native_inference_contracts import (
     CURATION_SCHEMA, CurationResult, CuratedComponent, NativeInferenceBounds,
     NativeInferenceError, NativeInferenceOverCap, Propose, SdkGroup, inference_identity,
@@ -100,6 +103,66 @@ def _listed(label: str, values: Sequence[str], limit: int = 5) -> str:
     shown = ", ".join(values[:limit])
     more = f" (+{len(values) - limit} more)" if len(values) > limit else ""
     return f"{label}: {shown}{more}"
+
+
+_PATH_ONLY_EVIDENCE_KINDS = frozenset({
+    "vendored_path", "header_path", "source_inventory_entry",
+    "unsupported_metadata", "catalog_path", "license_observation",
+})
+
+
+def _evidence_peer_owners(
+    ev: Mapping[str, Any], peer_set: set[str], reverse_aliases: Mapping[str, str],
+) -> set[str]:
+    """Return normalized component names in ``peer_set`` directly named by ``ev`` (ignoring C comments)."""
+    kind = str(ev.get("kind") or "")
+    if kind in _PATH_ONLY_EVIDENCE_KINDS:
+        return set()
+    raw_val = str(ev.get("value") or "")
+    if kind in {"macro_version", "macro_version_tuple"}:
+        phys = [(line, (0, len(line), idx, idx)) for idx, line in enumerate(_physical_lines(raw_val), 1)]
+        masked, _ = _header_lines(phys) if phys else ([], False)
+        owners: set[str] = set()
+        for parsed, _, _ in masked:
+            m_def = _DEFINE.match(parsed)
+            if not m_def:
+                continue
+            subj = _macro_subject(m_def.group(1))
+            if subj is not None:
+                norm_s = _normalized(subj)
+                if norm_s in peer_set:
+                    owners.add(norm_s)
+        return owners
+    ev_tokens = {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", raw_val)}
+    matched: set[str] = set()
+    for cname in peer_set:
+        ctokens = {cname} | ({reverse_aliases[cname]} if cname in reverse_aliases else set())
+        if ctokens & ev_tokens:
+            matched.add(cname)
+    return matched
+
+
+def _is_specific_code_or_metadata_file(
+    path: str, root: str, cname: str, reverse_aliases: Mapping[str, str],
+    direct_ev_paths: set[str],
+) -> bool:
+    pure = PurePosixPath(path)
+    lower_name = pure.name.casefold()
+    suffix = pure.suffix.casefold()
+    rel_path = (
+        path[len(root) + 1:]
+        if root != "." and path.startswith(root + "/")
+        else (pure.name if path == root else path)
+    )
+    if _named_path(cname, [rel_path]) or (
+        cname in reverse_aliases and _named_path(reverse_aliases[cname], [rel_path])
+    ):
+        return True
+    if path in direct_ev_paths and (
+        suffix in _HEADERS or lower_name.endswith((".pc", "config.cmake", "-config.cmake"))
+    ):
+        return True
+    return False
 
 
 def _named_path(name: str, paths: Sequence[str]) -> bool:
@@ -704,31 +767,33 @@ class _Curation:
             for eid in source[claim_field]["evidence_ids"]
             if eid in self.evidence and self.evidence[eid]["path"] in local_set
         }
-        if not own_eids and not _named_path(name, local_basenames):
+        reverse_aliases = {target: prefix for prefix, target in _MACRO_PREFIX_ALIASES.items()}
+        if (
+            not own_eids
+            and not _named_path(name, local_basenames)
+            and not (name in reverse_aliases and _named_path(reverse_aliases[name], local_basenames))
+        ):
             return False
         peers = [
             peer for peer_id, peer in self.sources.items()
             if peer["root_id"] == root_id and peer["package_root"] == root
             and self.domains.get(peer_id) == domain and _normalized(peer["native_name"]) != name
         ]
-        reverse_aliases = {target: prefix for prefix, target in _MACRO_PREFIX_ALIASES.items()}
-        path_only_kinds = {"vendored_path", "header_path", "source_inventory_entry", "unsupported_metadata", "catalog_path"}
+        peer_alts = {_normalized(peer["native_name"]) for peer in peers}
         for peer in peers:
             alt = _normalized(peer["native_name"])
             for claim_field in ("release", "upstream"):
                 for eid in peer[claim_field]["evidence_ids"]:
                     if eid in self.evidence and self.evidence[eid]["path"] in local_set:
                         return False
-            if _named_path(alt, local_basenames):
+            if _named_path(alt, local_basenames) or (
+                alt in reverse_aliases and _named_path(reverse_aliases[alt], local_basenames)
+            ):
                 return False
-            alt_tokens = {alt}
-            if alt in reverse_aliases:
-                alt_tokens.add(reverse_aliases[alt])
+        if peer_alts:
             for ev in self.evidence.values():
-                if (ev["domain"] == domain and ev["root_id"] == root_id
-                        and ev["path"] in local_set and ev["kind"] not in path_only_kinds):
-                    ev_tokens = {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", str(ev["value"]))}
-                    if alt_tokens & ev_tokens:
+                if ev["domain"] == domain and ev["root_id"] == root_id and ev["path"] in local_set:
+                    if _evidence_peer_owners(ev, peer_alts, reverse_aliases):
                         return False
         return True
 
@@ -791,13 +856,9 @@ class _Curation:
             curation = cand["metadata"]["curation"]
             by_locality[curation["domain"], cand["root_id"], cand["package_root"]].append(cand)
         reverse_aliases = {target: prefix for prefix, target in _MACRO_PREFIX_ALIASES.items()}
-        path_only_kinds = {
-            "vendored_path", "header_path", "source_inventory_entry",
-            "unsupported_metadata", "catalog_path", "license_observation",
-        }
         touched_components: set[str] = set()
         for (domain, root_id, root), eff_cands in sorted(by_locality.items()):
-            if len(eff_cands) < 2:
+            if len(eff_cands) < 2 or root.startswith("@command/"):
                 continue
             local_source_ids = [
                 sid for sid, src in self.sources.items()
@@ -805,13 +866,7 @@ class _Curation:
                 and src["root_id"] == root_id
                 and src["package_root"] == root
             ]
-            if any(sid in (self.uncertain | self.omitted) for sid in local_source_ids):
-                continue
-            if any(
-                cand["metadata"]["curation"]["conservative"]
-                or not cand["metadata"]["curation"]["supporting_paths"]
-                for cand in eff_cands
-            ):
+            if any(sid in self.omitted for sid in local_source_ids):
                 continue
             by_name = {cand["native_name"]: cand for cand in sorted(eff_cands, key=lambda row: row["native_name"])}
             peer_names = sorted(by_name)
@@ -819,21 +874,33 @@ class _Curation:
                 continue
             peer_set = set(peer_names)
             local_sources = [self.sources[sid] for sid in sorted(local_source_ids)]
-            all_paths = sorted({
-                path for cand in eff_cands
-                for path in cand["metadata"]["curation"]["supporting_paths"]
-            })
+            cand_pools: dict[str, set[str]] = {}
+            for cname in peer_names:
+                cand = by_name[cname]
+                explicit_paths = set(cand["metadata"]["curation"]["supporting_paths"])
+                if explicit_paths:
+                    cand_pools[cname] = explicit_paths
+                else:
+                    cand_pools[cname] = {
+                        path
+                        for sid in cand["metadata"]["curation"]["source_candidate_ids"]
+                        if sid in self.context
+                        for path in self.context[sid]["context_paths"]
+                        if (domain, root_id, path) in self.files
+                    }
+            if any(not cand_pools[cname] for cname in peer_names):
+                continue
+            all_paths = sorted(set().union(*cand_pools.values()))
             root_leaf = PurePosixPath(root).name if root != "." and not root.startswith("@command/") else ""
             root_owners = [cname for cname in peer_names if root_leaf and _named_path(cname, [root_leaf])]
             enclosing_owner = root_owners[0] if len(root_owners) == 1 else None
 
             partitioned: dict[str, set[str]] = {cname: set() for cname in peer_names}
+            direct_ev_paths_by_peer: dict[str, set[str]] = {cname: set() for cname in peer_names}
+            shared_multi_owner_paths: set[str] = set()
             aborted = False
             for path in all_paths:
-                citers = [
-                    cname for cname in peer_names
-                    if path in by_name[cname]["metadata"]["curation"]["supporting_paths"]
-                ]
+                citers = [cname for cname in peer_names if path in cand_pools[cname]]
                 ev_owners: set[str] = set()
                 for src in local_sources:
                     sname = _normalized(src["native_name"])
@@ -843,24 +910,16 @@ class _Curation:
                                 if eid in self.evidence and self.evidence[eid]["path"] == path:
                                     ev_owners.add(sname)
                 for ev in self.evidence.values():
-                    if (
-                        ev["domain"] == domain
-                        and ev["root_id"] == root_id
-                        and ev["path"] == path
-                        and ev["kind"] not in path_only_kinds
-                    ):
-                        ev_tokens = {tok.casefold() for tok in re.findall(r"[A-Za-z0-9]+", str(ev["value"]))}
-                        for cname in peer_set:
-                            ctokens = {cname} | ({reverse_aliases[cname]} if cname in reverse_aliases else set())
-                            if ctokens & ev_tokens:
-                                ev_owners.add(cname)
+                    if ev["domain"] == domain and ev["root_id"] == root_id and ev["path"] == path:
+                        ev_owners.update(_evidence_peer_owners(ev, peer_set, reverse_aliases))
                 if len(ev_owners) > 1:
-                    aborted = True
-                    break
+                    shared_multi_owner_paths.add(path)
+                    continue
                 if len(ev_owners) == 1:
                     owner = next(iter(ev_owners))
                     if owner in citers:
                         partitioned[owner].add(path)
+                        direct_ev_paths_by_peer[owner].add(path)
                     continue
 
                 rel_path = (
@@ -914,11 +973,26 @@ class _Curation:
                 if len(citers) == 1:
                     partitioned[citers[0]].add(path)
                 elif enclosing_owner is not None and enclosing_owner in citers:
-                    partitioned[enclosing_owner].add(path)
+                    if (
+                        not by_name[enclosing_owner]["metadata"]["curation"]["conservative"]
+                        or PurePosixPath(path).suffix.casefold() not in _HEADERS
+                    ):
+                        partitioned[enclosing_owner].add(path)
 
             if aborted or any(not partitioned[cname] for cname in peer_names):
                 continue
             if sum(len(paths) for paths in partitioned.values()) != len(set().union(*partitioned.values())):
+                continue
+            if any(
+                by_name[cname]["metadata"]["curation"]["conservative"]
+                and not any(
+                    _is_specific_code_or_metadata_file(
+                        p, root, cname, reverse_aliases, direct_ev_paths_by_peer[cname]
+                    )
+                    for p in partitioned[cname]
+                )
+                for cname in peer_names
+            ):
                 continue
             if not all(
                 self._isolated_locality_identity(
@@ -940,6 +1014,26 @@ class _Curation:
                 local_set = set(scoped_paths)
                 same_name = [src for src in local_sources if _normalized(src["native_name"]) == cname]
                 cand["metadata"]["curation"]["supporting_paths"] = scoped_paths
+                cand["metadata"]["curation"]["disambiguated"] = True
+                for claim_field in ("release", "upstream"):
+                    kept_claim_eids = [
+                        eid for eid in cand[claim_field]["evidence_ids"]
+                        if eid in self.evidence
+                        and self.evidence[eid]["path"] not in shared_multi_owner_paths
+                        and (
+                            self.evidence[eid]["path"] in local_set
+                            or self.evidence[eid]["domain"] == "run"
+                        )
+                    ]
+                    if cand[claim_field]["evidence_ids"] and not kept_claim_eids:
+                        cand[claim_field] = _unknown()
+                        if claim_field == "release":
+                            cand["metadata"].pop("version", None)
+                        else:
+                            cand["metadata"].pop("repository_url", None)
+                            cand["repository"] = None
+                    elif kept_claim_eids != cand[claim_field]["evidence_ids"]:
+                        cand[claim_field]["evidence_ids"] = kept_claim_eids
                 eids = set(cand["evidence_ids"])
                 for sid in cand["metadata"]["curation"]["source_candidate_ids"]:
                     if sid in self.context:
@@ -957,6 +1051,7 @@ class _Curation:
                 scoped_eids = sorted(
                     eid for eid in eids
                     if eid in self.evidence
+                    and self.evidence[eid]["path"] not in shared_multi_owner_paths
                     and (
                         self.evidence[eid]["path"] in local_set
                         or self.evidence[eid]["path"] == root
@@ -1033,7 +1128,7 @@ class _Curation:
         for (root_id, root), root_sources in by_root.items():
             if not any(src["identity"]["status"] == "conflicted" for src in root_sources):
                 continue
-            if any(src["candidate_id"] in (self.uncertain | self.omitted) for src in root_sources):
+            if any(src["candidate_id"] in self.omitted for src in root_sources):
                 continue
             eff_at_root = [
                 cand for cand in self.effective.values()
@@ -1041,7 +1136,10 @@ class _Curation:
             ]
             if not eff_at_root or any(
                 cand["identity"]["status"] == "conflicted"
-                or cand["metadata"].get("curation", {}).get("conservative", True)
+                or (
+                    cand["metadata"].get("curation", {}).get("conservative", True)
+                    and not cand["metadata"].get("curation", {}).get("disambiguated", False)
+                )
                 for cand in eff_at_root
             ):
                 continue

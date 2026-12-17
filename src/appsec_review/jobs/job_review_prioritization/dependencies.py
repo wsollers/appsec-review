@@ -150,12 +150,44 @@ def extract(source: SourceFile, spec: LanguageSpec) -> tuple[list[dict[str, Any]
                 value = _literal(source, named[0] if named else None)
                 records.append(_record(node, "ruby_require_relative" if name == "require_relative" else
                                        "ruby_require", value, dynamic=value is None))
+        elif grammar == "python":
+            if kind == "import_statement":
+                for item in node.named_children():
+                    target = item.child("name") if item.type == "aliased_import" else item
+                    if target is not None and target.type == "dotted_name":
+                        spec_val = text(target, 512).strip().replace(" ", "")
+                        if spec_val:
+                            records.append(_record(node, "python_import", spec_val))
+            elif kind == "import_from_statement":
+                mod_node = node.child("module_name")
+                mod_spec = text(mod_node, 512).strip().replace(" ", "") if mod_node is not None else ""
+                imported_names: list[str] = []
+                for item in node.fields("name"):
+                    target = item.child("name") if item.type == "aliased_import" else item
+                    if target is not None and target.type == "dotted_name":
+                        nm = text(target, 256).strip().replace(" ", "")
+                        if nm:
+                            imported_names.append(nm)
+                if mod_spec:
+                    rec = _record(node, "python_from_import", mod_spec)
+                    if imported_names:
+                        rec["names"] = imported_names
+                    records.append(rec)
     return records, declarations
 
 
 def import_modules(records: Iterable[Mapping[str, Any]]) -> frozenset[str]:
     """Specifiers a file imports, used to qualify unqualified heuristic calls."""
-    return frozenset(str(item["specifier"]) for item in records if item.get("specifier"))
+    modules: set[str] = set()
+    for item in records:
+        spec = item.get("specifier")
+        if not spec:
+            continue
+        spec_str = str(spec)
+        modules.add(spec_str)
+        if item.get("kind") in {"python_import", "python_from_import"} and not spec_str.startswith("."):
+            modules.add(spec_str.split(".", 1)[0])
+    return frozenset(modules)
 
 
 def _rust_module_path(path: str, crate_src: str) -> list[str] | None:
@@ -369,6 +401,60 @@ class GraphBuilder:
             return {**outcome, "method": "rust-module-path-not-found"}
         if kind == "rust_extern_crate":
             return {**outcome, "status": "external", "method": "rust-extern-crate"}
+        if kind in {"python_import", "python_from_import"}:
+            names = [str(n) for n in (record.get("names") or ()) if isinstance(n, str) and n]
+            if specifier.startswith("."):
+                dots = len(specifier) - len(specifier.lstrip("."))
+                rest = specifier[dots:]
+                base_dir = directory
+                for _ in range(dots - 1):
+                    if not base_dir:
+                        return {**outcome, "method": "python-relative-beyond-root"}
+                    base_dir = posixpath.dirname(base_dir)
+                targets: list[str] = []
+                if rest:
+                    rel_base = posixpath.normpath(posixpath.join(base_dir, *rest.split("."))) if base_dir else "/".join(rest.split("."))
+                    for nm in names:
+                        sub_base = posixpath.join(rel_base, *nm.split("."))
+                        for cand in (sub_base + ".py", posixpath.join(sub_base, "__init__.py")):
+                            if cand in self.inventory and cand != path:
+                                targets.append(cand)
+                    if not targets:
+                        for cand in (rel_base + ".py", posixpath.join(rel_base, "__init__.py")):
+                            if cand in self.inventory and cand != path:
+                                targets.append(cand)
+                else:
+                    for nm in names:
+                        sub_base = posixpath.normpath(posixpath.join(base_dir, *nm.split("."))) if base_dir else "/".join(nm.split("."))
+                        for cand in (sub_base + ".py", posixpath.join(sub_base, "__init__.py")):
+                            if cand in self.inventory and cand != path:
+                                targets.append(cand)
+                    if not targets:
+                        init_cand = posixpath.join(base_dir, "__init__.py") if base_dir else "__init__.py"
+                        if init_cand in self.inventory and init_cand != path:
+                            targets.append(init_cand)
+                if targets:
+                    return found(targets, "python-relative", 1.0)
+                return {**outcome, "method": "python-relative-not-found"}
+            parts = [seg for seg in specifier.split(".") if seg]
+            targets = []
+            for prefix in ("", "src"):
+                mod_base = posixpath.join(prefix, *parts) if prefix else "/".join(parts)
+                for nm in names:
+                    sub_base = posixpath.join(mod_base, *nm.split("."))
+                    for cand in (sub_base + ".py", posixpath.join(sub_base, "__init__.py")):
+                        if cand in self.inventory and cand != path:
+                            targets.append(cand)
+                for cand in (mod_base + ".py", posixpath.join(mod_base, "__init__.py")):
+                    if cand in self.inventory and cand != path:
+                        targets.append(cand)
+            if not targets and directory and len(parts) == 1:
+                same_dir = posixpath.join(directory, parts[0] + ".py")
+                if same_dir in self.inventory and same_dir != path:
+                    targets.append(same_dir)
+            if targets:
+                return found(targets, "python-module", 1.0)
+            return {**outcome, "status": "external", "method": "python-external"}
         return {**outcome, "status": "unresolved", "method": f"unsupported-import-kind:{grammar}"}
 
     def build(self, components: Mapping[str, str | None]) -> dict[str, Any]:

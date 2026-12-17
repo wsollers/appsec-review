@@ -13,7 +13,8 @@ from .languages import BITWISE, LanguageSpec
 from .rules import (
     ANNOTATIONS, CALL_RULES, COMMENT_SUPPRESSIONS, CSHARP_INGRESS_PROPERTIES, GO_INGRESS_FIELDS,
     GO_INGRESS_OBJECTS, HEURISTIC, JAVA_COMPILER_KEYS, JS_INGRESS_OBJECTS, JS_INGRESS_PROPERTIES,
-    JS_ROUTE_RECEIVERS, OBSERVED, PHP_SUPERGLOBALS, ROUTE_VERBS, RUBY_INGRESS_OBJECTS, RULES_IDENTITY,
+    JS_ROUTE_RECEIVERS, OBSERVED, PHP_SUPERGLOBALS, PY_INGRESS_ATTRIBUTES, PY_INGRESS_OBJECTS,
+    PY_ROUTE_RECEIVERS, ROUTE_VERBS, RUBY_INGRESS_OBJECTS, RULES_IDENTITY,
     RUST_INGRESS_EXTRACTORS,
     RUST_ROUTE_ATTRIBUTES, RUST_SCHEMA_DERIVES, SECURITY_MARKERS, CallRule,
 )
@@ -26,6 +27,7 @@ _RECEIVER_FIELDS = {
     "field_expression": ("value", "field"), "member_access_expression": ("expression", "name"),
     "scoped_identifier": ("path", "name"), "qualified_identifier": ("scope", "name"),
     "qualified_name": ("prefix", "name"), "generic_function": ("function", None),
+    "attribute": ("object", "attribute"),
 }
 _CALL_RECEIVERS = {"method_invocation": "object", "member_call_expression": "object",
                    "nullsafe_member_call_expression": "object", "scoped_call_expression": "scope",
@@ -34,7 +36,7 @@ _CREATION = frozenset({"object_creation_expression", "new_expression"})
 _STRINGS = frozenset({"string", "string_literal", "interpreted_string_literal", "raw_string_literal",
                       "encapsed_string", "template_string", "verbatim_string_literal"})
 _SLICING = frozenset({"subscript_expression", "index_expression", "slice_expression", "element_access_expression",
-                      "array_access"})
+                      "array_access", "subscript"})
 _CPP_STREAM = re.compile(r"(?i)(^|::|\.)(std::)?(cout|cerr|clog|wcout|\w*stream\w*|os|out|ss|log\w*)$")
 _ANNOTATION_TYPES = frozenset({"marker_annotation", "annotation", "attribute", "decorator"})
 _RUST_ATTRIBUTES = frozenset({"attribute_item", "inner_attribute_item"})
@@ -60,16 +62,19 @@ class CallFact:
 
 def _strip(text: str) -> str:
     value = text.strip()
-    for prefix in ("@\"", "r\"", "b\""):
+    for prefix in ("@\"", "r\"", "b\"", "f\"", "r'", "b'", "f'"):
         if value.startswith(prefix):
             value = value[len(prefix) - 1:]
+    for triple in ("\"\"\"", "'''"):
+        if len(value) >= 6 and value.startswith(triple) and value.endswith(triple):
+            return value[3:-3]
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'`":
         return value[1:-1]
     return value
 
 
 def _arguments(node: Node) -> tuple[Node, ...]:
-    holder = node.child("arguments")
+    holder = node.child("arguments") or next((item for item in node.children if item.type == "argument_list"), None)
     if holder is None:
         return ()
     values = []
@@ -91,7 +96,7 @@ def call_fact(source: SourceFile, node: Node, spec: LanguageSpec) -> CallFact | 
     if node.type in _CREATION:
         words = _WORD.findall(source.text(target, 256))
         simple = words[-1] if words else ""
-    elif node.type in _CALL_RECEIVERS:
+    elif node.type in _CALL_RECEIVERS and not (node.type == "call" and field == "function"):
         simple = source.text(target, 128).strip()
         holder = node.child(_CALL_RECEIVERS[node.type])
         receiver = source.text(holder, 256) if holder is not None else ""
@@ -178,6 +183,8 @@ def _next_unit(node: Node, spec: LanguageSpec, units: UnitIndex) -> str | None:
             return None
         if item.type == "export_statement":
             item = item.child("declaration") or item
+        elif item.type == "decorated_definition":
+            item = item.child("definition") or item
         return units.starting_at(item) if item.type in spec.units else None
     return None
 
@@ -227,7 +234,7 @@ class Extractor:
                 fact = call_fact(self.source, node, self.spec)
                 if fact is not None:
                     self._call(fact)
-            if kind in _ANNOTATION_TYPES or kind in _RUST_ATTRIBUTES:
+            if (kind in _ANNOTATION_TYPES and not (self.spec.grammar == "python" and kind == "attribute")) or kind in _RUST_ATTRIBUTES:
                 self._annotation(node)
             self._syntax(node)
         self._unit_heuristics()
@@ -268,6 +275,8 @@ class Extractor:
             return
         if self.spec.grammar in {"javascript", "typescript", "tsx"} and not set(fact.segments) & JS_ROUTE_RECEIVERS:
             return
+        if self.spec.grammar == "python" and not set(fact.segments) & PY_ROUTE_RECEIVERS:
+            return
         first = fact.arguments[0]
         if first.type not in _STRINGS or not _strip(self.source.text(first, 512)).startswith("/"):
             return
@@ -297,6 +306,10 @@ class Extractor:
                 any(marker in texts[0] for marker in ("NoopHostnameVerifier", "ALLOW_ALL")) or
                 self._returns_true(fact.arguments[0])):
             insecure = "hostname_verification_disabled"
+        elif self.spec.grammar == "python" and (
+                name == "_create_unverified_context"
+                or any(re.fullmatch(r"verify\s*=\s*False", t) for t in texts)):
+            insecure = "tls_peer_verification_disabled"
         if insecure:
             self.signal(fact.node, f"privilege.insecure_verification.{name}", "privilege_shift",
                         "insecure_verification", OBSERVED, detail={"setting": insecure, "callee": name})
@@ -333,9 +346,11 @@ class Extractor:
                 self.signal(node, "annotation.schema", "public_api", "schema", OBSERVED, function_id=owner)
             return
         target = node.child("name")
+        call_node: Node | None = None
         if node.type == "decorator":
             target = next((item for item in node.named_children()), None)
-            if target is not None and target.type == "call_expression":
+            if target is not None and target.type in {"call_expression", "call"}:
+                call_node = target
                 target = target.child("function")
         if target is None:
             return
@@ -345,9 +360,9 @@ class Extractor:
         name = words[-1]
         if grammar == "csharp" and name.endswith("Attribute") and name != "Attribute":
             name = name[:-len("Attribute")]
-        holder = node.child("arguments") or next(
+        holder = node.child("arguments") or (call_node.child("arguments") if call_node is not None else None) or next(
             (item for item in node.children if item.type in {"attribute_argument_list", "annotation_argument_list",
-                                                             "arguments"}), None)
+                                                             "arguments", "argument_list"}), None)
         arguments = self.source.text(holder, 1024) if holder is not None else ""
         owner = self.units.containing(node.start, node.end) or _next_unit(node, self.spec, self.units)
         if name in {"SuppressWarnings", "SuppressFBWarnings", "SuppressMessage", "SuppressLint"}:
@@ -537,6 +552,27 @@ class Extractor:
             parent = node.parent
             if parent is not None and parent.type == "method_declaration":
                 self.signal(parent, "wrapper.ffi.java-native", "sensitive_wrapper", "ffi", OBSERVED, function_id=owner)
+        elif grammar == "python" and kind == "attribute":
+            obj, attr = node.child("object"), node.child("attribute")
+            if obj is not None and attr is not None and (
+                    node.parent is None or node.parent.type != "call" or node.field != "function"):
+                obj_name = text(obj, 32).strip().split(".")[-1]
+                attr_name = text(attr, 32).strip()
+                if obj_name in PY_INGRESS_OBJECTS and attr_name in PY_INGRESS_ATTRIBUTES:
+                    self.signal(node, "ingress.request-property", "ingress", "untrusted_input", HEURISTIC,
+                                detail={"property": attr_name})
+                elif (obj_name == "os" and attr_name == "environ") or (obj_name == "sys" and attr_name == "argv"):
+                    self.signal(node, "ingress.process-env", "ingress", "untrusted_input", OBSERVED,
+                                detail={"property": f"{obj_name}.{attr_name}"})
+        elif grammar == "python" and kind == "assignment":
+            left, right = node.child("left"), node.child("right")
+            if left is not None and right is not None:
+                words = _WORD.findall(text(left, 256))
+                last = words[-1] if words else ""
+                rtxt = text(right, 64).strip()
+                if (last == "check_hostname" and rtxt == "False") or (last == "verify_mode" and "CERT_NONE" in rtxt):
+                    self.signal(node, "privilege.insecure_verification.python-ssl", "privilege_shift",
+                                "insecure_verification", OBSERVED, detail={"setting": last})
 
     def _go_declaration(self, node: Node) -> None:
         package = next((item for item in self.source.root.children if item.type == "package_clause"), None)
@@ -650,7 +686,7 @@ class Extractor:
                     if operator in {"<<", ">>"} and self.spec.grammar == "cpp" and self._stream_shift(item):
                         continue
                     counters["bitwise"] += 1
-                elif operator == "~" and item.type == "unary_expression":
+                elif operator == "~" and item.type in {"unary_expression", "unary_operator"}:
                     counters["bitwise"] += 1
             total = sum(counters.values())
             sloc = max(1, int(unit["sloc"]))

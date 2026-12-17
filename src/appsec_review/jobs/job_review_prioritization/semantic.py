@@ -24,8 +24,25 @@ SEMGREP_CATEGORIES = frozenset({"ingress", "sink", "privilege_shift", "sensitive
                                 "custom_parsing", "public_api", "validator", "parser", "middleware"})
 # Catalog language -> CodeQL extractor language covering it.
 CODEQL_LANGUAGES = {"C": "cpp", "C++": "cpp", "C/C++": "cpp", "Java": "java", "C#": "csharp", "Go": "go",
-                    "JavaScript": "javascript", "TypeScript": "javascript", "TSX": "javascript", "Rust": "rust",
-                    "Ruby": "ruby"}
+                    "JavaScript": "javascript", "JSX": "javascript", "TypeScript": "javascript", "TSX": "javascript",
+                    "Python": "python", "Rust": "rust", "Ruby": "ruby"}
+_CODEQL_ALIASES = {
+    **{k.lower(): v for k, v in CODEQL_LANGUAGES.items()},
+    "c": "cpp", "cpp": "cpp", "c++": "cpp", "c/c++": "cpp",
+    "java": "java", "csharp": "csharp", "c#": "csharp", "cs": "csharp",
+    "go": "go", "golang": "go",
+    "javascript": "javascript", "js": "javascript", "jsx": "javascript",
+    "typescript": "javascript", "ts": "javascript", "tsx": "javascript",
+    "python": "python", "py": "python",
+    "rust": "rust", "rs": "rust",
+    "ruby": "ruby", "rb": "ruby",
+}
+
+
+def _codeql_language(language: str | None) -> str | None:
+    if not isinstance(language, str) or not language.strip():
+        return None
+    return CODEQL_LANGUAGES.get(language) or _CODEQL_ALIASES.get(language.strip().lower())
 
 
 def _semgrep_pack(repository_root: Path) -> Mapping[str, Any]:
@@ -114,7 +131,12 @@ def codeql_paths(run_root: Path, *, limit: int, step_limit: int = 128) -> dict[s
         return {"status": "UNAVAILABLE", "paths": [], "languages": {},
                 "gaps": ["semantic_paths_unavailable: CodeQL analysis has no accepted handoff"]}
     handoff, handoff_sha = accepted_handoff(run_root, "job_codeql_analysis")
-    output = handoff.get("outputs", {}).get("acceptance.publish_handoff", {})
+    outputs = handoff.get("outputs", {})
+    output = outputs.get("acceptance.publish_handoff") or next(
+        (val for key, val in sorted(outputs.items())
+         if key.endswith(".acceptance.publish_handoff") and isinstance(val, Mapping)),
+        {},
+    )
     summary = read_json(run_root, output["artifact"])
     scopes = list(summary.get("scopes", ()))
     languages: dict[str, str] = {}
@@ -219,7 +241,7 @@ def file_coverage(codeql: Mapping[str, Any], path: str, language: str,
     if codeql.get("status") not in {"SUCCEEDED", "PARTIAL"}:
         return list(codeql.get("gaps") or ("semantic_paths_unavailable",))
     matching = [scope for scope in codeql.get("scopes", ())
-                if scope.get("language") == CODEQL_LANGUAGES.get(language)
+                if scope.get("language") == _codeql_language(language)
                 and isinstance(scope.get("root"), str)
                 and (scope["root"] in ("", ".") or path == scope["root"]
                      or path.startswith(scope["root"].rstrip("/") + "/"))

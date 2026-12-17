@@ -46,7 +46,7 @@ _ANONYMOUS_BINDINGS = {
     "assignment_expression": ("left",), "pair": ("key",), "keyed_element": ("key",),
     "public_field_definition": ("name",), "field_definition": ("property", "name"),
     "short_var_declaration": ("left",), "property_declaration": ("name",),
-    "assignment": ("left",),
+    "assignment": ("left",), "keyword_argument": ("name",),
 }
 
 
@@ -231,7 +231,7 @@ def callee_name(source: SourceFile, node: Node, spec: LanguageSpec) -> str | Non
         return None
     if target.type in _NAME_TYPES or not target.children:
         return source.text(target, 256).strip()
-    for name_field in ("name", "field", "property", "member"):
+    for name_field in ("name", "field", "property", "member", "attribute"):
         candidate = target.child(name_field)
         if candidate is not None:
             return source.text(candidate, 256).strip()
