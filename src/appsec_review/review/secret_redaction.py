@@ -6,13 +6,16 @@ match, so the only place a literal can still reach a model is the source excerpt
 reads the target file. :func:`redact_source_line` replaces the literal on the lead's line(s) with
 ``<redacted:n chars>`` and keeps everything else on the line (names, operators, call structure).
 
-The scanner does not report the literal's column, so the rule is deliberately conservative on the flagged line:
-every quoted string body, every unquoted value after ``=`` or ``:``, and every remaining long token that mixes
-digits with other characters is replaced. A flagged multi-line span (a private key block) is replaced line by
-line. Over-redaction on a flagged line is accepted; a literal that survives is not.
+General source scanning (:func:`redact_code_secrets`, :func:`redact_source_text`) is syntax-safe and
+span-preserving: it never redacts source identifiers, dictionary/JSON lookup keys, HTTP auth scheme names,
+JWT/JWS/PKCE algorithm constants, or short low-entropy words unless an explicit scanner-reported secret value
+matches, and it preserves exact line counts, trailing whitespace, and trailing newlines so line/byte spans
+never drift.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
+import math
 import re
 
 REDACTION_RULE = "appsec-review/secret-redaction/1"
@@ -23,26 +26,47 @@ _PROSE_QUOTED = re.compile(
     r"""(?P<dq>"(?P<dbody>(?:\\.|[^"\n])+)")|(?<![A-Za-z0-9_])(?P<sq>'(?P<sbody>(?:\\.|[^'\n])+)')(?![A-Za-z0-9_])"""
 )
 _INLINE_BACKTICK = re.compile(r"`(?P<code>[^`\n]+)`")
-_ASSIGNED = re.compile(r"""(?P<head>(?<!:)[=:](?!:)\s*)(?P<value>[^\s,;"'`<>()\[\]{}]{6,})""")
+_ASSIGNED = re.compile(r"""(?P<head>(?<!:)[=:](?!:|=)\s*)(?P<value>[^\s,;"'`<>()\[\]{}]{6,})""")
 _SECRET_KEY_TERM = re.compile(
     r"(?i)(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|"
     r"client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key|"
     r"(?:^|(?<=[_.-]))auth(?:$|(?=[_.-])))"
 )
+_NON_SECRET_LHS_SUFFIX = re.compile(
+    r"(?i)(?:[_.-](?:endpoint|endpoints|url|urls|uri|uris|path|paths|dir|file|filename|"
+    r"header|headers|scheme|schemes|type|types|alg|algorithm|algorithms|method|methods|"
+    r"field|fields|column|table|name|names|env|var|count|len|length|min_length|max_length|"
+    r"ttl|timeout|exp|expiry|expires|expires_in|at|enabled|disabled|required|policy|"
+    r"regex|pattern|format|prefix|suffix|scope|scopes|issuer|audience|error|msg|message|"
+    r"validator|handler|provider|service|store|cache|bucket|table_name))$"
+)
 _SECRET_NAME_ASSIGNED = re.compile(
-    r"""(?i)(?P<head>\b(?:[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?auth(?:[_.-][A-Za-z0-9_.-]+)?)\s*(?P<op>=|:|=>|:=)\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
+    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|oauth|bearer|cookie|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?auth(?:[_.-][A-Za-z0-9_.-]+)?)\s*(?P<op>=|:|=>|:=)\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
 )
-_BEARER = re.compile(r"(?i)\b(?P<head>(?:bearer|basic|token)\s+)(?P<value>[A-Za-z0-9._~+/=-]{4,512})")
-_BASIC_AUTH_URL = re.compile(r"(?P<head>https?://[^/\s:@]+:)(?P<value>[^@\s/]+)(?=@)")
+_CODE_SECRET_ASSIGNED = re.compile(
+    r"""(?i)(?P<head>(?<![A-Za-z0-9_.-])["']?(?P<lhs>[A-Za-z0-9_.-]*(?:secret|password|passwd|pwd|token|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|authorization|bearer|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|hmac[_-]?key|passphrase)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]+[_.-])?(?:auth[_-]?key|auth[_-]?token|auth[_-]?secret))["']?\s*(?P<op>=|:|=>|:=)\s*)(?:(?P<q>["'])(?P<qval>(?:\\.|(?!(?P=q)).)+)(?P=q)|(?P<uval>[^\s,;"'`<>()\[\]{}]+))"""
+)
+_PROSE_BEARER = re.compile(r"(?i)\b(?P<head>(?:bearer|basic|token)\s+)(?P<value>[A-Za-z0-9._~+/=-]{4,512})")
+_CODE_BEARER = re.compile(
+    r"(?P<head>(?:(?i:authorization)\s*:\s*(?i:bearer|basic|token)|(?:\bBearer|\bBEARER))\s+)"
+    r"(?P<value>[A-Za-z0-9._~+/=-]{20,512})"
+)
+_BASIC_AUTH_URL = re.compile(r"(?P<head>https?://[^/\s:@\"'`]+:)(?P<value>[^@\s/\"'`]+)(?=@)")
 _KNOWN_SECRET_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{12,}|"
-    r"sk_(?:live|test)_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|"
-    r"AKIA[0-9A-Z]{8,}|ASIA[0-9A-Z]{8,}|AIza[0-9A-Za-z_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
-    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?)\b"
+    r"\b(?:"
+    r"gh[pousr]_[A-Za-z0-9_]{16,}"
+    r"|github_pat_[A-Za-z0-9_]{16,}"
+    r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9_]{12,}"
+    r"|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{12,}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?"
+    r")\b"
 )
-_STRING_SECRET_INNER = re.compile(
+_PROSE_SECRET_INNER = re.compile(
     r"(?i)(?:secret|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|"
-    r"session[_-]?key|credential|authorization\s*:|bearer\s+|BEGIN [A-Z0-9 ]*PRIVATE KEY)"
+    r"session[_-]?key|credential|authorization\s*:|bearer\s+[A-Za-z0-9._~+/=-]{12,}|BEGIN [A-Z0-9 ]*PRIVATE KEY)"
 )
 _TOKEN = re.compile(r"[A-Za-z0-9+/_\-=.]{20,}")
 _CANONICAL_ID_TOKEN = re.compile(
@@ -59,6 +83,47 @@ _PROSE_COLON_STOPWORDS = frozenset({
     "so", "that", "the", "their", "then", "there", "these", "this", "those", "to", "true", "false",
     "unassessed", "unknown", "was", "were", "when", "where", "which", "while", "with", "without",
 })
+_NON_SECRET_CONSTANTS = frozenset({
+    "bearer", "basic", "digest", "negotiate", "ntlm", "hoba", "mutual", "vapid", "token",
+    "authorization", "proxy-authorization", "www-authenticate", "proxy-authenticate",
+    "cookie", "set-cookie", "x-api-key", "x-auth-token", "x-csrf-token", "x-xsrf-token",
+    "content-type", "accept", "user-agent", "cache-control", "application/json",
+    "application/x-www-form-urlencoded", "application/jwt", "application/octet-stream",
+    "true", "false", "null", "nullptr", "none", "nil", "undefined",
+    "redacted", "[redacted]", "<redacted>",
+})
+_CRYPTO_ALG_RE = re.compile(
+    r"^(?:"
+    r"(?:RS|HS|ES|PS)(?:256|384|512)K?"
+    r"|Ed(?:DSA|25519|448)"
+    r"|S(?:256|384|512)"
+    r"|plain"
+    r"|SHA-?(?:1|224|256|384|512|3-256|3-384|3-512)"
+    r"|(?:AWS4-)?HMAC-SHA-?(?:1|224|256|384|512)"
+    r"|A(?:128|192|256)(?:GCM|KW|GCMKW|CBC(?:-HS(?:256|384|512))?)"
+    r"|AES-(?:128|192|256)-(?:GCM|CBC|CTR|CFB|OFB)"
+    r"|RSA(?:-OAEP(?:-256|-384|-512)?|1_5|-PSS)"
+    r"|ECDH-ES(?:\+A(?:128|192|256)KW)?"
+    r"|PBES2-HS(?:256|384|512)\+A(?:128|192|256)KW"
+    r"|ChaCha20-Poly1305"
+    r")$",
+    re.IGNORECASE,
+)
+_BENIGN_TECH_TOKEN_DIGITS = re.compile(
+    r"(?i)(?:^|(?<=[_.-]))(?:oauth2|http[123]|web3|sha(?:1|224|256|384|512)|"
+    r"(?:rs|hs|es|ps)(?:256|384|512)|ed25519|x25519|aes(?:128|192|256)|"
+    r"base(?:16|32|58|64)|utf(?:8|16|32)|u?int(?:8|16|32|64|128)|float(?:32|64)|"
+    r"crc(?:16|32|64)|md5|lz4|bzip2|argon2(?:id|i|d)?|pbkdf2|pkcs(?:1|7|8|11|12)|"
+    r"x509|ipv[46]|x86_64|arm64|aarch64|s256|v[0-9]{1,2})(?:$|(?=[_.-]))"
+)
+_CODE_SYMBOL_CHAIN = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::|->)[A-Za-z_][A-Za-z0-9_]*)*$"
+)
+_SUBSCRIPT_BEFORE_RE = re.compile(r"[A-Za-z0-9_)\]}]\s*\[\s*$")
+_LOOKUP_CALL_BEFORE_RE = re.compile(
+    r"(?:\bgetenv|\benviron\.get|\.get|\.pop|\.setdefault|\.has_key|\.contains|\.find|\.at|\.value|\.header)\s*\(\s*$"
+)
+_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 _PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
@@ -68,7 +133,223 @@ def placeholder(length: int) -> str:
 
 
 def _already(value: str) -> bool:
-    return value.startswith(_MARK)
+    return _MARK in value
+
+
+def _split_line_parts(line: str) -> tuple[str, str, str]:
+    """Return ``(indent, body, trailing_ws_and_eol)`` without losing whitespace or line endings."""
+    eol_idx = len(line)
+    if line.endswith("\r\n"):
+        eol_idx -= 2
+    elif line.endswith(("\n", "\r")):
+        eol_idx -= 1
+    eol = line[eol_idx:]
+    content = line[:eol_idx]
+    stripped_left = content.lstrip(" \t")
+    indent = content[:len(content) - len(stripped_left)]
+    body = stripped_left.rstrip(" \t")
+    trailing_ws = stripped_left[len(body):]
+    return indent, body, trailing_ws + eol
+
+
+def _shannon_entropy(value: str) -> float:
+    if not value:
+        return 0.0
+    length = len(value)
+    counts: dict[str, int] = {}
+    for ch in value:
+        counts[ch] = counts.get(ch, 0) + 1
+    return -sum((count / length) * math.log2(count / length) for count in counts.values())
+
+
+def _valid_known_secret_match(token: str) -> bool:
+    if token.startswith("sk-") and not token.startswith(("sk_live_", "sk_test_")):
+        tail = token[3:]
+        for prefix in ("proj-", "svcacct-"):
+            if tail.startswith(prefix):
+                tail = tail[len(prefix):]
+                break
+        return any(c.isdigit() for c in tail) and any(c.isupper() for c in tail)
+    return True
+
+
+def _redact_known_tokens(text: str) -> str:
+    def _sub(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if _already(tok) or not _valid_known_secret_match(tok):
+            return tok
+        return placeholder(len(tok))
+
+    return _KNOWN_SECRET_TOKEN.sub(_sub, text)
+
+
+def _is_non_secret_protocol_or_alg(value: str) -> bool:
+    trimmed = value.strip()
+    if not trimmed:
+        return True
+    if trimmed.lower() in _NON_SECRET_CONSTANTS:
+        return True
+    if _CRYPTO_ALG_RE.fullmatch(trimmed):
+        return True
+    return False
+
+
+def _is_quoted_lookup_or_key_context(body: str, start: int, end: int, inner: str) -> bool:
+    if _KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner):
+        return False
+    if _PRIVATE_KEY_BEGIN.search(inner):
+        return False
+    before = body[:start]
+    after = body[end:].lstrip(" \t")
+    if after.startswith("]") and _SUBSCRIPT_BEFORE_RE.search(before):
+        return True
+    before_trimmed = before.rstrip(" \t")
+    if after.startswith(":") and not after.startswith("::") and (
+        not before_trimmed or before_trimmed[-1] in "{,(["
+    ):
+        return True
+    if (after.startswith(")") or after.startswith(",")) and _LOOKUP_CALL_BEFORE_RE.search(before):
+        return True
+    return False
+
+
+def _is_safe_code_identifier(core: str) -> bool:
+    if not core or (_KNOWN_SECRET_TOKEN.search(core) and _valid_known_secret_match(core)):
+        return False
+    if re.search(r"[0-9a-fA-F]{16,}", core):
+        return False
+    if not _CODE_SYMBOL_CHAIN.fullmatch(core):
+        return False
+    cleaned = _BENIGN_TECH_TOKEN_DIGITS.sub("x", core)
+    if not any(ch.isdigit() for ch in cleaned):
+        return True
+    if "_" in core and (core == core.lower() or core == core.upper()):
+        digit_count = sum(ch.isdigit() for ch in cleaned)
+        return digit_count <= 2
+    return False
+
+
+def _is_safe_snake_identifier(core: str) -> bool:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", core) or "_" not in core:
+        return False
+    if _KNOWN_SECRET_TOKEN.search(core) and _valid_known_secret_match(core):
+        return False
+    if re.search(r"[0-9a-fA-F]{16,}", core):
+        return False
+    cleaned = _BENIGN_TECH_TOKEN_DIGITS.sub("x", core)
+    return sum(ch.isdigit() for ch in cleaned) <= 2
+
+
+def _is_safe_prose_snake_identifier(core: str) -> bool:
+    return bool(
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", core)
+        and "_" in core
+        and not _KNOWN_SECRET_TOKEN.search(core)
+        and not _SECRET_KEY_TERM.search(core)
+        and not re.search(r"[0-9a-fA-F]{16,}", core)
+    )
+
+
+def _is_unquoted_code_expression(line_body: str, val_start: int, val_end: int, uval: str) -> bool:
+    if _already(uval) or _is_non_secret_protocol_or_alg(uval):
+        return True
+    if uval.isdigit() or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", uval):
+        return True
+    rest = line_body[val_end:].lstrip(" \t")
+    if rest.startswith(("(", "[", ".", "->", "::")):
+        return True
+    if _KNOWN_SECRET_TOKEN.search(uval) and _valid_known_secret_match(uval):
+        return False
+    if re.fullmatch(r"[0-9a-fA-F]{24,}", uval):
+        return False
+    if _is_safe_code_identifier(uval):
+        return True
+    if len(uval) < 12:
+        return True
+    return False
+
+
+def _is_genuine_code_secret_literal(value: str, *, on_secret_lhs: bool) -> bool:
+    if not value or _already(value):
+        return False
+    if _PRIVATE_KEY_BEGIN.search(value):
+        return True
+    if _KNOWN_SECRET_TOKEN.search(value) and _valid_known_secret_match(value):
+        return True
+    if _is_non_secret_protocol_or_alg(value) or _is_charset_table(value):
+        return False
+    if _CANONICAL_ID_TOKEN.fullmatch(value) or _CANONICAL_FULL_REF.fullmatch(value):
+        return False
+    if len(value) < 12:
+        return False
+    if any(ch.isspace() for ch in value):
+        return False
+    if _URL_SCHEME_RE.match(value):
+        return bool(_BASIC_AUTH_URL.search(value))
+    if value.startswith(("/", "./", "../", "~/")):
+        return False
+    if "_" in value and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+        if value == value.lower() or value == value.upper():
+            if _is_safe_snake_identifier(value):
+                return False
+    if re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z]+)*", value) and not on_secret_lhs:
+        return False
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", value) and not any(c.isdigit() for c in value):
+        return False
+    if on_secret_lhs:
+        if re.fullmatch(r"[0-9a-fA-F]{16,}", value):
+            return True
+        classes = (
+            int(any(c.islower() for c in value))
+            + int(any(c.isupper() for c in value))
+            + int(any(c.isdigit() for c in value))
+            + int(any(not c.isalnum() for c in value))
+        )
+        return classes >= 2 and _shannon_entropy(value) >= 3.0
+    if len(value) < 24 or not re.fullmatch(r"[A-Za-z0-9+/=_-]{24,}", value):
+        return False
+    if not (any(c.isdigit() for c in value) and any(c.isalpha() for c in value)):
+        return False
+    if _is_safe_code_identifier(value):
+        return False
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", value):
+        return True
+    classes = (
+        int(any(c.islower() for c in value))
+        + int(any(c.isupper() for c in value))
+        + int(any(c.isdigit() for c in value))
+        + int(any(c in "+/=" for c in value))
+    )
+    return classes >= 3 and _shannon_entropy(value) >= 3.7
+
+
+def _apply_scanner_secrets(body: str, secrets: tuple[str, ...]) -> str:
+    if not secrets or not body:
+        return body
+    out = body
+    for secret in secrets:
+        if secret not in out:
+            continue
+        pattern = re.compile(
+            rf"""(?P<q>["'`])(?P<qbody>{re.escape(secret)})(?P=q)|(?P<bare>{re.escape(secret)})"""
+        )
+
+        def _repl(match: re.Match[str], sec_len: int = len(secret)) -> str:
+            if match.group("q") is not None:
+                q = match.group("q")
+                return f"{q}{placeholder(sec_len)}{q}"
+            after = out[match.end():].lstrip(" \t")
+            if after.startswith(("=", ":=", ":")) and not after.startswith(("==", "::")):
+                return match.group(0)
+            return placeholder(sec_len)
+
+        out = pattern.sub(_repl, out)
+    return out
+
+
+def _normalize_scanner_secrets(scanner_secrets: Iterable[str]) -> tuple[str, ...]:
+    unique = {s for s in scanner_secrets if isinstance(s, str) and s and not _already(s)}
+    return tuple(sorted(unique, key=len, reverse=True))
 
 
 def assignments_safe_prose_token(core: str) -> bool:
@@ -83,7 +364,7 @@ def _is_benign_prose_kv(core: str) -> bool:
         return False
     if not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,63}", lhs) or _SECRET_KEY_TERM.search(lhs):
         return False
-    if _KNOWN_SECRET_TOKEN.search(rhs) or _STRING_SECRET_INNER.search(rhs):
+    if _KNOWN_SECRET_TOKEN.search(rhs) or _PROSE_SECRET_INNER.search(rhs):
         return False
     return bool(
         rhs.isdigit()
@@ -120,23 +401,29 @@ def _preserve_non_secret_token(full_text: str, start: int, end: int, value: str)
     return False
 
 
-def redact_source_line(
-    text: str, *, whole_line: bool = False, assignments: bool = True, backticks: bool | None = None
+def _redact_single_source_line(
+    line: str,
+    *,
+    whole_line: bool,
+    assignments: bool,
+    backticks: bool | None,
+    secrets: tuple[str, ...],
 ) -> str:
-    """``text`` with credential literals replaced by ``<redacted:n chars>``; indentation is kept.
-
-    When ``assignments=False`` (narrative prose, gap strings, schema/policy labels), Markdown inline-code
-    backticks are preserved unless ``backticks=True`` is explicitly requested; tokens inside backticks are
-    still checked by ``_TOKEN``.
-    """
-    stripped = text.lstrip()
-    indent = text[:len(text) - len(stripped)]
-    body = stripped.rstrip()
+    indent, body, suffix = _split_line_parts(line)
     if not body:
-        return text
+        return line
     if whole_line:
-        return indent + placeholder(len(body))
+        return f"{indent}{placeholder(len(body))}{suffix}"
     redact_backticks = assignments if backticks is None else backticks
+    redacted = _apply_scanner_secrets(body, secrets) if secrets else body
+    redacted = _BASIC_AUTH_URL.sub(
+        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
+        redacted,
+    )
+    redacted = _CODE_BEARER.sub(
+        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
+        redacted,
+    )
 
     def quoted(match: re.Match[str]) -> str:
         inner = match.group("body")
@@ -144,16 +431,28 @@ def redact_source_line(
             return match.group(0)
         if not assignments and _CANONICAL_FULL_REF.fullmatch(inner):
             return match.group(0)
+        if _is_non_secret_protocol_or_alg(inner):
+            return match.group(0)
+        if _is_quoted_lookup_or_key_context(redacted, match.start(), match.end(), inner):
+            return match.group(0)
+        if not assignments:
+            if len(inner) < 12 and not (_KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner)):
+                return match.group(0)
         return f"{match.group('open')}{placeholder(len(inner))}{match.group('open')}"
 
     def assigned(match: re.Match[str]) -> str:
         value = match.group("value")
-        return match.group(0) if _already(value) else f"{match.group('head')}{placeholder(len(value))}"
+        if _already(value):
+            return match.group(0)
+        if _is_unquoted_code_expression(redacted, match.start("value"), match.end("value"), value):
+            return match.group(0)
+        return f"{match.group('head')}{placeholder(len(value))}"
 
     quote_re = _QUOTED if redact_backticks else _QUOTED_NO_BACKTICK
-    redacted = quote_re.sub(quoted, body)
+    redacted = quote_re.sub(quoted, redacted)
     if assignments:
         redacted = _ASSIGNED.sub(assigned, redacted)
+    redacted = _redact_known_tokens(redacted)
 
     def token(match: re.Match[str]) -> str:
         value = match.group(0)
@@ -166,12 +465,56 @@ def redact_source_line(
         mixed = any(char.isdigit() for char in core) and not core.isdigit()
         if not mixed:
             return value
-        if assignments and re.fullmatch(r"[0-9a-f]{64}", core) and redacted[max(0, match.start() - 32):match.start()].endswith(":") and "asr:" in redacted[max(0, match.start() - 32):match.start()]:
+        if _is_safe_code_identifier(core) or _is_charset_table(core):
+            return value
+        if (
+            assignments
+            and re.fullmatch(r"[0-9a-f]{64}", core)
+            and redacted[max(0, match.start() - 32):match.start()].endswith(":")
+            and "asr:" in redacted[max(0, match.start() - 32):match.start()]
+        ):
             return value
         return placeholder(len(core)) + trailing
 
     redacted = _TOKEN.sub(token, redacted)
-    return indent + redacted
+    return f"{indent}{redacted}{suffix}"
+
+
+def redact_source_line(
+    text: str,
+    *,
+    whole_line: bool = False,
+    assignments: bool = True,
+    backticks: bool | None = None,
+    scanner_secrets: Iterable[str] = (),
+) -> str:
+    """``text`` with credential literals replaced by ``<redacted:n chars>``; indentation and newlines are kept.
+
+    When ``assignments=False`` (narrative prose, gap strings, schema/policy labels), Markdown inline-code
+    backticks are preserved unless ``backticks=True`` is explicitly requested; tokens inside backticks are
+    still checked by ``_TOKEN``.
+    """
+    if not text:
+        return text
+    secrets = _normalize_scanner_secrets(scanner_secrets)
+    if "\n" in text or "\r" in text:
+        return "".join(
+            _redact_single_source_line(
+                raw_line,
+                whole_line=whole_line,
+                assignments=assignments,
+                backticks=backticks,
+                secrets=secrets,
+            )
+            for raw_line in text.splitlines(keepends=True)
+        )
+    return _redact_single_source_line(
+        text,
+        whole_line=whole_line,
+        assignments=assignments,
+        backticks=backticks,
+        secrets=secrets,
+    )
 
 
 _ALPHABET_SEQUENCES = (
@@ -183,69 +526,92 @@ _ALPHABET_SEQUENCES = (
 
 
 def _is_charset_table(value: str) -> bool:
-    if _SECRET_KEY_TERM.search(value) or _KNOWN_SECRET_TOKEN.search(value):
+    if _SECRET_KEY_TERM.search(value) or (_KNOWN_SECRET_TOKEN.search(value) and _valid_known_secret_match(value)):
         return False
     if value in {"0123456789abcdef", "0123456789ABCDEF"}:
         return True
-    return any(seq in value for seq in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"))
+    return any(seq in value for seq in _ALPHABET_SEQUENCES[:2])
 
 
-def _is_safe_snake_identifier(core: str) -> bool:
-    return bool(
-        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", core)
-        and "_" in core
-        and not _KNOWN_SECRET_TOKEN.search(core)
-        and not _SECRET_KEY_TERM.search(core)
-        and not re.search(r"[0-9a-fA-F]{16,}", core)
+def _redact_pem_line_preserving_syntax(body: str, *, is_begin: bool, is_end: bool) -> str:
+    if is_begin:
+        begin_match = _PRIVATE_KEY_BEGIN.search(body)
+        if begin_match is not None:
+            prefix = body[:begin_match.start()]
+            rest = body[begin_match.start():]
+            if is_end:
+                end_match = _PRIVATE_KEY_END.search(rest)
+                if end_match is not None:
+                    pem_span = rest[:end_match.end()]
+                    tail = rest[end_match.end():]
+                    return f"{prefix}{placeholder(len(pem_span))}{tail}"
+            return f"{prefix}{placeholder(len(rest))}"
+    if is_end:
+        end_match = _PRIVATE_KEY_END.search(body)
+        if end_match is not None:
+            pem_span = body[:end_match.end()]
+            tail = body[end_match.end():]
+            return f"{placeholder(len(pem_span))}{tail}"
+    for triple in ('"""', "'''"):
+        idx = body.find(triple)
+        if idx >= 0:
+            before = body[:idx]
+            after = body[idx:]
+            return (placeholder(len(before)) if before else "") + after
+    return placeholder(len(body))
+
+
+def _redact_single_code_line(body: str, *, secrets: tuple[str, ...]) -> str:
+    out = _apply_scanner_secrets(body, secrets) if secrets else body
+    out = _BASIC_AUTH_URL.sub(
+        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
+        out,
     )
 
+    def code_bearer(match: re.Match[str]) -> str:
+        val = match.group("value")
+        if _already(val) or _is_safe_code_identifier(val):
+            return match.group(0)
+        return match.group("head") + placeholder(len(val))
 
-def redact_code_secrets(text: str, *, secret_context: bool = False) -> str:
-    """Redact credential literals in non-secret code/patches without corrupting C/C++ syntax."""
-    if "\n" in text:
-        return "\n".join(redact_code_secrets(part, secret_context=secret_context) for part in text.split("\n"))
-    if secret_context:
-        return redact_source_line(text, assignments=True, backticks=True)
-    stripped = text.lstrip()
-    indent = text[:len(text) - len(stripped)]
-    body = stripped.rstrip()
-    if not body:
-        return text
-    if "PRIVATE KEY" in body.upper():
-        return indent + placeholder(len(body))
-
-    out = _BEARER.sub(lambda m: m.group("head") + placeholder(len(m.group("value"))), body)
+    out = _CODE_BEARER.sub(code_bearer, out)
 
     def secret_assign(match: re.Match[str]) -> str:
         head = match.group("head")
+        lhs = match.group("lhs").strip("\"'")
+        op = match.group("op")
+        if _NON_SECRET_LHS_SUFFIX.search(lhs):
+            return match.group(0)
         if match.group("q") is not None:
             q = match.group("q")
             qval = match.group("qval")
-            return match.group(0) if _already(qval) else f"{head}{q}{placeholder(len(qval))}{q}"
+            if _already(qval):
+                return match.group(0)
+            if _is_quoted_lookup_or_key_context(out, match.start("q"), match.end(), qval):
+                return match.group(0)
+            if not _is_genuine_code_secret_literal(qval, on_secret_lhs=True):
+                return match.group(0)
+            return f"{head}{q}{placeholder(len(qval))}{q}"
         uval = match.group("uval")
-        if (
-            _already(uval)
-            or uval in {"true", "false", "null", "nullptr", "None", "True", "False"}
-            or uval.isdigit()
-            or len(uval) < 4
-        ):
+        if op == ":" and "=" in out[match.end():]:
+            return match.group(0)
+        if _is_unquoted_code_expression(out, match.start("uval"), match.end("uval"), uval):
+            return match.group(0)
+        if not _is_genuine_code_secret_literal(uval, on_secret_lhs=True):
             return match.group(0)
         return f"{head}{placeholder(len(uval))}"
 
-    out = _SECRET_NAME_ASSIGNED.sub(secret_assign, out)
-    out = _KNOWN_SECRET_TOKEN.sub(lambda m: m.group(0) if _already(m.group(0)) else placeholder(len(m.group(0))), out)
+    out = _CODE_SECRET_ASSIGNED.sub(secret_assign, out)
+    out = _redact_known_tokens(out)
 
     def secret_quoted(match: re.Match[str]) -> str:
         inner = match.group("body")
         if _already(inner):
             return match.group(0)
-        if _STRING_SECRET_INNER.search(inner) or _KNOWN_SECRET_TOKEN.search(inner):
+        if _is_quoted_lookup_or_key_context(out, match.start(), match.end(), inner):
+            return match.group(0)
+        if _is_genuine_code_secret_literal(inner, on_secret_lhs=False):
             return f"{match.group('open')}{placeholder(len(inner))}{match.group('open')}"
-        if len(inner) >= 24 and re.fullmatch(r"[A-Za-z0-9+/=_-]{24,}", inner):
-            has_digit = any(c.isdigit() for c in inner)
-            has_alpha = any(c.isalpha() for c in inner)
-            if has_digit and has_alpha and not _CANONICAL_ID_TOKEN.fullmatch(inner) and not _is_charset_table(inner):
-                return f"{match.group('open')}{placeholder(len(inner))}{match.group('open')}"
         return match.group(0)
 
     out = _QUOTED_NO_BACKTICK.sub(secret_quoted, out)
@@ -260,12 +626,71 @@ def redact_code_secrets(text: str, *, secret_context: bool = False) -> str:
             return value
         if _is_charset_table(core) or _preserve_non_secret_token(out, match.start(), match.end(), value):
             return value
-        if _is_safe_snake_identifier(core):
+        if _is_safe_code_identifier(core):
+            return value
+        if not _is_genuine_code_secret_literal(core, on_secret_lhs=False):
             return value
         return placeholder(len(core)) + trailing
 
-    out = _TOKEN.sub(bare_token, out)
-    return indent + out
+    return _TOKEN.sub(bare_token, out)
+
+
+def redact_source_text(
+    text: str,
+    *,
+    secret_context: bool = False,
+    scanner_secrets: Iterable[str] = (),
+) -> tuple[str, bool]:
+    """Redact credentials in source text while preserving syntax, line counts, and trailing newlines."""
+    if not text:
+        return text, False
+    if secret_context:
+        redacted = redact_source_line(
+            text,
+            assignments=True,
+            backticks=True,
+            scanner_secrets=scanner_secrets,
+        )
+        return redacted, redacted != text
+    secrets = _normalize_scanner_secrets(scanner_secrets)
+    raw_lines = text.splitlines(keepends=True)
+    out_lines: list[str] = []
+    in_private_key = False
+    for raw_line in raw_lines:
+        indent, body, suffix = _split_line_parts(raw_line)
+        if not body:
+            out_lines.append(raw_line)
+            continue
+        has_begin = bool(_PRIVATE_KEY_BEGIN.search(body))
+        has_end = bool(_PRIVATE_KEY_END.search(body))
+        if has_begin:
+            in_private_key = True
+        if in_private_key or ("PRIVATE KEY-----" in body.upper()):
+            redacted_body = _redact_pem_line_preserving_syntax(
+                body, is_begin=has_begin, is_end=has_end
+            )
+            out_lines.append(f"{indent}{redacted_body}{suffix}")
+            if has_end:
+                in_private_key = False
+            continue
+        redacted_body = _redact_single_code_line(body, secrets=secrets)
+        out_lines.append(f"{indent}{redacted_body}{suffix}")
+    result = "".join(out_lines)
+    return result, result != text
+
+
+def redact_code_secrets(
+    text: str,
+    *,
+    secret_context: bool = False,
+    scanner_secrets: Iterable[str] = (),
+) -> str:
+    """Redact credential literals in non-secret code/patches without corrupting syntax or line spans."""
+    return redact_source_text(
+        text,
+        secret_context=secret_context,
+        scanner_secrets=scanner_secrets,
+    )[0]
 
 
 def _redact_prose_segment(segment: str) -> str:
@@ -283,24 +708,25 @@ def _redact_prose_segment(segment: str) -> str:
             return match.group(0)
         core = value.rstrip(".,;:")
         trailing = value[len(core):]
-        if not core:
+        if not core or _is_non_secret_protocol_or_alg(core):
             return match.group(0)
         prefix = out[max(0, match.start() - 24):match.start()].lower()
         auth_header = bool(re.search(r"authorization\s*:\s*$", prefix))
         scheme = head.strip().lower()
         is_secret = (
             auth_header
-            or bool(_KNOWN_SECRET_TOKEN.search(core))
-            or bool(_STRING_SECRET_INNER.search(core))
+            or bool(_KNOWN_SECRET_TOKEN.search(core) and _valid_known_secret_match(core))
+            or bool(_PROSE_SECRET_INNER.search(core))
             or (
                 scheme == "bearer"
                 and (not core.isalpha() or core != core.lower() or len(core) >= 16)
                 and core.lower() not in _PROSE_COLON_STOPWORDS
+                and not _is_safe_prose_snake_identifier(core)
             )
             or (
                 len(core) >= 8
                 and not _preserve_non_secret_token(out, match.start("value"), match.end("value"), core)
-                and not _is_safe_snake_identifier(core)
+                and not _is_safe_prose_snake_identifier(core)
                 and (
                     (any(c.isdigit() for c in core) and any(c.isalpha() for c in core))
                     or (any(c.isupper() for c in core) and any(c.islower() for c in core) and len(core) >= 12)
@@ -310,27 +736,35 @@ def _redact_prose_segment(segment: str) -> str:
         )
         return f"{head}{placeholder(len(core))}{trailing}" if is_secret else match.group(0)
 
-    out = _BEARER.sub(prose_bearer, out)
+    out = _PROSE_BEARER.sub(prose_bearer, out)
 
     def prose_secret_assign(match: re.Match[str]) -> str:
         head = match.group("head")
+        lhs = match.group("lhs")
         op = match.group("op")
+        if _NON_SECRET_LHS_SUFFIX.search(lhs):
+            return match.group(0)
         if match.group("q") is not None:
             q = match.group("q")
             qval = match.group("qval")
-            return match.group(0) if _already(qval) else f"{head}{q}{placeholder(len(qval))}{q}"
+            if _already(qval) or _is_non_secret_protocol_or_alg(qval):
+                return match.group(0)
+            if _is_quoted_lookup_or_key_context(out, match.start("q"), match.end(), qval):
+                return match.group(0)
+            return f"{head}{q}{placeholder(len(qval))}{q}"
         uval = match.group("uval")
         core = uval.rstrip(".,;:")
         trailing = uval[len(core):]
-        if not core or _already(core):
+        if not core or _already(core) or _is_non_secret_protocol_or_alg(core):
             return match.group(0)
-        if core.lower() in {"true", "false", "null", "nullptr", "none"}:
-            return match.group(0)
+        if _is_unquoted_code_expression(out, match.start("uval"), match.end("uval") - len(trailing), core):
+            if len(core) < 16 or _is_safe_code_identifier(core):
+                return match.group(0)
         if op == ":" and core.lower() in _PROSE_COLON_STOPWORDS:
             return match.group(0)
-        if op == ":" and core.isalpha() and core == core.lower() and len(core) < 12 and not _STRING_SECRET_INNER.search(core):
-            lhs = head.split(":", 1)[0].strip().lower()
-            if lhs in {"token", "cookie", "auth"}:
+        if op == ":" and core.isalpha() and core == core.lower() and len(core) < 12 and not _PROSE_SECRET_INNER.search(core):
+            lhs_clean = head.split(":", 1)[0].strip().lower()
+            if lhs_clean in {"token", "cookie", "auth"}:
                 return match.group(0)
         return f"{head}{placeholder(len(core))}{trailing}"
 
@@ -343,10 +777,15 @@ def _redact_prose_segment(segment: str) -> str:
         else:
             quote = "'"
             inner = match.group("sbody")
-        if _already(inner):
+        if _already(inner) or _is_non_secret_protocol_or_alg(inner):
             return match.group(0)
-        if _STRING_SECRET_INNER.search(inner) or _KNOWN_SECRET_TOKEN.search(inner):
-            return f"{quote}{placeholder(len(inner))}{quote}"
+        if _is_quoted_lookup_or_key_context(out, match.start(), match.end(), inner):
+            return match.group(0)
+        if _PROSE_SECRET_INNER.search(inner) or (_KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner)):
+            if " " not in inner and not _is_safe_code_identifier(inner):
+                return f"{quote}{placeholder(len(inner))}{quote}"
+            if _PRIVATE_KEY_BEGIN.search(inner) or (_KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner)):
+                return f"{quote}{placeholder(len(inner))}{quote}"
         if len(inner) >= 16 and re.fullmatch(r"[A-Za-z0-9+/=_-]{16,}", inner):
             has_digit = any(c.isdigit() for c in inner)
             has_alpha = any(c.isalpha() for c in inner)
@@ -355,13 +794,13 @@ def _redact_prose_segment(segment: str) -> str:
                 and has_alpha
                 and not _is_charset_table(inner)
                 and not _preserve_non_secret_token(inner, 0, len(inner), inner)
-                and not _is_safe_snake_identifier(inner)
+                and not _is_safe_prose_snake_identifier(inner)
             ):
                 return f"{quote}{placeholder(len(inner))}{quote}"
         return match.group(0)
 
     out = _PROSE_QUOTED.sub(prose_quoted, out)
-    out = _KNOWN_SECRET_TOKEN.sub(lambda m: m.group(0) if _already(m.group(0)) else placeholder(len(m.group(0))), out)
+    out = _redact_known_tokens(out)
 
     def prose_bare_token(match: re.Match[str]) -> str:
         value = match.group(0)
@@ -373,7 +812,7 @@ def _redact_prose_segment(segment: str) -> str:
             return value
         if _is_charset_table(core) or _preserve_non_secret_token(out, match.start(), match.end(), value):
             return value
-        if _is_safe_snake_identifier(core):
+        if _is_safe_prose_snake_identifier(core):
             return value
         return placeholder(len(core)) + trailing
 
@@ -384,25 +823,23 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
     """Redact credential literals in narrative prose without corrupting apostrophes, char literals, or IDs."""
     if not text:
         return text
-    lines = text.split("\n")
+    raw_lines = text.splitlines(keepends=True)
     out_lines: list[str] = []
     in_private_key = False
-    for line in lines:
-        stripped = line.lstrip()
-        indent = line[:len(line) - len(stripped)]
-        body = stripped.rstrip()
+    for raw_line in raw_lines:
+        indent, body, suffix = _split_line_parts(raw_line)
         if not body:
-            out_lines.append(line)
+            out_lines.append(raw_line)
             continue
         if _PRIVATE_KEY_BEGIN.search(body):
             in_private_key = True
         if in_private_key or ("PRIVATE KEY-----" in body.upper()):
-            out_lines.append(indent + placeholder(len(body)))
+            out_lines.append(f"{indent}{placeholder(len(body))}{suffix}")
             if _PRIVATE_KEY_END.search(body):
                 in_private_key = False
             continue
         if secret_context:
-            out_lines.append(redact_source_line(line, assignments=True, backticks=False))
+            out_lines.append(redact_source_line(raw_line, assignments=True, backticks=False))
             continue
         parts: list[str] = []
         cursor = 0
@@ -411,8 +848,8 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
             parts.append(f"`{redact_code_secrets(match.group('code'), secret_context=False)}`")
             cursor = match.end()
         parts.append(_redact_prose_segment(body[cursor:]))
-        out_lines.append(indent + "".join(parts))
-    return "\n".join(out_lines)
+        out_lines.append(f"{indent}{''.join(parts)}{suffix}")
+    return "".join(out_lines)
 
 
 def redact_message(text: str | None, *, bound: int = 240) -> str | None:
@@ -430,4 +867,5 @@ __all__ = [
     "redact_message",
     "redact_prose_secrets",
     "redact_source_line",
+    "redact_source_text",
 ]

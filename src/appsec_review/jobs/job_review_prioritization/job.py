@@ -43,16 +43,25 @@ from . import scoring
 from .composite import (
     COMPOSITE_SCORE_IDENTITY,
     PRIORITIZATION_SIGNALS_SCHEMA,
+    VENDOR_DIR_SEGMENTS,
     CompositePrioritizationSettings,
     _completion_status,
     apply_composite_prioritization,
+    is_third_party_path,
     score_normalization,
 )
 from .complexity import COGNITIVE_DEVIATIONS, COGNITIVE_IDENTITY, CYCLOMATIC_IDENTITY, file_summary, function_units
 from .dependencies import GRAPH_IDENTITY, GraphBuilder, extract, import_modules
 from .heuristics import Extractor
 from .inputs import accepted_handoff, has_handoff, read_json
-from .languages import MAPPING_IDENTITY, SPECS, UNSCORED_GRAMMARS
+from .languages import (
+    MAPPING_IDENTITY,
+    SCORED_LANGUAGES,
+    SPECS,
+    UNSCORED_GRAMMARS,
+    normalize_grammar,
+    resolve_grammar,
+)
 from .rules import RULES_IDENTITY
 from .semantic import codeql_paths, file_coverage, semgrep_signals
 from .streaming import FilesDocumentWriter, ShardRowIndex
@@ -185,10 +194,7 @@ INDEX_SETTINGS = {"file_top_fraction": float, "file_top_count": int, "function_t
 # Admission ledger reservation for the in-process syntax_metrics step: (minimum, maximum) per key.
 RESERVATION_SETTINGS = {"cpu": (1, 256), "memory_mb": (1, 1024 * 1024), "io_slots": (0, 256),
                         "admission_timeout_seconds": (1, 7 * 24 * 3600)}
-# Catalog language -> grammar for languages this batch scores (".tsx" files route to the TSX grammar).
-SCORED_LANGUAGES = {"C": "c", "C++": "cpp", "C/C++": "cpp", "Java": "java", "C#": "csharp", "Go": "go",
-                    "JavaScript": "javascript", "TypeScript": "typescript", "Rust": "rust", "PHP": "php",
-                    "Ruby": "ruby"}
+# Catalog language -> grammar for languages this batch scores (case-insensitive via languages.SCORED_LANGUAGES).
 CATEGORY_ORDER = ("privilege_shift", "semantic_path", "sink", "ingress", "sensitive_wrapper", "state_mutation",
                   "custom_parsing", "parser", "middleware", "validator", "suppression", "public_api")
 SKIPPED = {"SKIPPED_NA", "SKIPPED_POLICY"}
@@ -295,12 +301,7 @@ def _settings(context) -> Mapping[str, Any]:
     return settings
 
 
-_VENDOR_DIR_SEGMENTS = frozenset({
-    "third_party", "third-party", "thirdparty",
-    "vendor", "vendors", "vendored",
-    "node_modules", "bower_components",
-    "external", "externals", "extern",
-})
+_VENDOR_DIR_SEGMENTS = VENDOR_DIR_SEGMENTS
 
 
 def _resolve_source_dispositions(run_root: Path, settings: Mapping[str, Any]) -> SourceDispositions | None:
@@ -314,31 +315,52 @@ def _resolve_source_dispositions(run_root: Path, settings: Mapping[str, Any]) ->
             resolved = json.loads(resolved_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             resolved = {}
-        jobs_cfg = resolved.get("jobs") if isinstance(resolved, Mapping) else None
-        if isinstance(jobs_cfg, Mapping):
-            for candidate_job in (JOB_ID, "job_inference_security_review"):
-                job_cfg = jobs_cfg.get(candidate_job)
-                job_settings = job_cfg.get("settings") if isinstance(job_cfg, Mapping) else None
-                raw = job_settings.get("source_dispositions") if isinstance(job_settings, Mapping) else None
-                if raw is not None:
-                    return SourceDispositions.from_mapping(
-                        raw, f"jobs.{candidate_job}.settings.source_dispositions"
-                    )
+        if isinstance(resolved, Mapping):
+            for table_key in ("jobs", "pending_jobs"):
+                jobs_cfg = resolved.get(table_key)
+                if not isinstance(jobs_cfg, Mapping):
+                    continue
+                for candidate_job in (
+                    JOB_ID,
+                    "job_inference_security_review",
+                    "job_tree_sitter_ast",
+                    "job_code_graph_index",
+                    "job_codeql_analysis",
+                ):
+                    job_cfg = jobs_cfg.get(candidate_job)
+                    job_settings = job_cfg.get("settings") if isinstance(job_cfg, Mapping) else None
+                    raw = job_settings.get("source_dispositions") if isinstance(job_settings, Mapping) else None
+                    if raw is not None:
+                        return SourceDispositions.from_mapping(
+                            raw, f"{table_key}.{candidate_job}.settings.source_dispositions"
+                        )
     return None
 
 
 def _file_disposition(
-    path: str, file_record: Mapping[str, Any], dispositions: SourceDispositions | None,
+    path: str,
+    file_record: Mapping[str, Any],
+    dispositions: SourceDispositions | None,
+    *,
+    explicit_settings_dispositions: bool = False,
 ) -> str:
-    explicit = file_record.get("disposition")
-    if explicit in EXCLUDED_DISPOSITIONS:
-        return str(explicit)
-    if explicit == FIRST_PARTY:
-        return FIRST_PARTY
-    if file_record.get("vendored") is True:
+    explicit_raw = file_record.get("disposition")
+    explicit = str(explicit_raw).strip().lower() if isinstance(explicit_raw, str) else ""
+    if explicit in {"vendored", "third_party", "third-party", "thirdparty"}:
         return "vendored"
-    if file_record.get("sdk") is True:
+    if explicit == "sdk" or file_record.get("sdk") is True:
         return "sdk"
+    if (
+        file_record.get("vendored") is True
+        or file_record.get("is_third_party") is True
+        or str(file_record.get("scope_role") or "").strip().lower() in {"third_party", "vendored"}
+    ):
+        return "vendored"
+    comp = str(file_record.get("component_id") or "").strip().lower()
+    if comp.startswith(("disposition:vendored", "disposition:third_party", "third_party:", "vendor:")) or comp in _VENDOR_DIR_SEGMENTS:
+        return "vendored"
+    if is_third_party_path(path):
+        return "vendored"
     is_build_generated = (
         file_record.get("source_domain") == "generated"
         or bool(file_record.get("source_backing"))
@@ -346,29 +368,30 @@ def _file_disposition(
     )
     if is_build_generated:
         if file_record.get("first_party") is False:
-            if file_record.get("test") is True:
+            if file_record.get("test") is True or explicit == "test":
                 return "test"
             return "vendored"
         return FIRST_PARTY
     if file_record.get("first_party") is False:
-        if file_record.get("test") is True:
+        if file_record.get("test") is True or explicit == "test":
             return "test"
-        if file_record.get("generated") is True:
+        if file_record.get("generated") is True or explicit == "generated":
             return "generated"
         return "vendored"
     if file_record.get("first_party") is not True:
         if file_record.get("test") is True or file_record.get("delivery_role") == "test":
             return "test"
-    if dispositions is not None:
+    if dispositions is not None and (explicit_settings_dispositions or dispositions.configured):
         return dispositions.classify(path)
+    if explicit in EXCLUDED_DISPOSITIONS:
+        return explicit
+    if explicit == FIRST_PARTY:
+        return FIRST_PARTY
     if file_record.get("first_party") is not True:
         if file_record.get("metric_vendored") is True:
             return "vendored"
         if file_record.get("metric_test") is True:
             return "test"
-        if file_record.get("vendored") is not False:
-            if any(seg.lower() in _VENDOR_DIR_SEGMENTS for seg in PurePosixPath(path).parts[:-1]):
-                return "vendored"
     return FIRST_PARTY
 
 
@@ -376,16 +399,22 @@ def _path_is_first_party(
     path: str | None,
     files: Mapping[str, Mapping[str, Any]],
     dispositions: SourceDispositions | None,
+    *,
+    explicit_settings_dispositions: bool = False,
 ) -> bool:
     if not path:
         return True
+    if is_third_party_path(path):
+        return False
     if path in files:
-        return _file_disposition(path, files[path], dispositions) == FIRST_PARTY
+        return _file_disposition(
+            path, files[path], dispositions, explicit_settings_dispositions=explicit_settings_dispositions
+        ) == FIRST_PARTY
     if path.startswith("@generated/"):
         return True
-    if dispositions is not None:
+    if dispositions is not None and (explicit_settings_dispositions or dispositions.configured):
         return dispositions.classify(path) == FIRST_PARTY
-    return not any(seg.lower() in _VENDOR_DIR_SEGMENTS for seg in PurePosixPath(path).parts[:-1])
+    return True
 
 
 def _validate_score_contract(ranking: Mapping[str, Any], settings: Mapping[str, Any]) -> None:
@@ -452,7 +481,7 @@ def _load_inputs(run_root: Path) -> dict[str, Any]:
             **scope_fields(item),
             "component_id": _component(fpath, roots),
         }
-        for explicit_key in ("vendored", "first_party", "test", "delivery_role", "disposition"):
+        for explicit_key in ("vendored", "is_third_party", "sdk", "first_party", "test", "delivery_role", "disposition", "scope_role"):
             if explicit_key in item:
                 frecord[explicit_key] = item[explicit_key]
         files[fpath] = frecord
@@ -672,18 +701,31 @@ def build_job() -> Job:
                     for fpath, fval in files.items():
                         flang = fval["language"]
                         paths_by_language[flang].append(fpath)
+                        if isinstance(flang, str):
+                            paths_by_language[flang.strip().lower()].append(fpath)
+                            gram = resolve_grammar(flang, fpath)
+                            if gram is not None:
+                                paths_by_language[f"grammar:{gram}"].append(fpath)
                         if fpath.endswith(".tsx") and flang != "TSX":
                             paths_by_language["TSX"].append(fpath)
                 language = str(disposition.get("language"))
+                disp_gram = resolve_grammar(language)
+                matched_paths = (
+                    paths_by_language.get(language)
+                    or paths_by_language.get(language.strip().lower())
+                    or (paths_by_language.get(f"grammar:{disp_gram}") if disp_gram else None)
+                    or ()
+                )
                 scope_reason = (f"tree-sitter scope {disposition.get('terminal_status')}: "
                                 f"{disposition.get('reason') or 'no shard'}")
-                for path in paths_by_language.get(language, ()):
+                for path in dict.fromkeys(matched_paths):
                     reasons[path].append(scope_reason)
                 continue
             shard_rows.append(disposition["artifact"])
         del tree
         path_gaps: list[tuple[str, str]] = []
         dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
+        explicit_disp_cfg = settings.get("source_dispositions") is not None
         unscored: Counter[str] = Counter()
         skipped: Counter[str] = Counter()
         candidates: list[str] = []
@@ -697,13 +739,15 @@ def build_job() -> Job:
             if not source_in_scope(value):
                 skipped["out_of_delivery_scope"] += 1
                 continue
-            file_disp = _file_disposition(path, value, dispositions)
+            file_disp = _file_disposition(
+                path, value, dispositions, explicit_settings_dispositions=explicit_disp_cfg
+            )
             if file_disp != FIRST_PARTY:
                 skipped[f"disposition:{file_disp}"] += 1
                 if path in excluded:
                     path_gaps.append((path, excluded[path]))
                 continue
-            grammar = SCORED_LANGUAGES.get(str(language))
+            grammar = resolve_grammar(str(language), path)
             if grammar is None:
                 unscored[str(language)] += 1
                 continue
@@ -737,7 +781,8 @@ def build_job() -> Job:
                     rows = index.rows(path)
                     if any(row.get("file_sha256") != value["sha256"] for row in rows):
                         raise ValueError(f"Tree-sitter rows do not match the accepted catalog hash: {path}")
-                    row_grammar = str(rows[0]["location"]["producer_location"].get("grammar"))
+                    raw_row_grammar = str(rows[0]["location"]["producer_location"].get("grammar") or "")
+                    row_grammar = normalize_grammar(raw_row_grammar) or raw_row_grammar
                     if row_grammar in UNSCORED_GRAMMARS or row_grammar not in SPECS:
                         unscored[f"grammar:{row_grammar}"] += 1
                         continue
@@ -846,11 +891,12 @@ def build_job() -> Job:
     def dependency_graph(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit.job)
         dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
+        explicit_disp_cfg = settings.get("source_dispositions") is not None
         files = catalog_files(unit)
         facts = syntax_doc(unit)["files"]
         external_targets = {
             path for path, value in files.items()
-            if _file_disposition(path, value, dispositions) != FIRST_PARTY
+            if _file_disposition(path, value, dispositions, explicit_settings_dispositions=explicit_disp_cfg) != FIRST_PARTY
         }
         builder = GraphBuilder({path: {"grammar": value["grammar"], "imports": value["imports"],
                                        "declarations": value["declarations"]} for path, value in facts.items()},
@@ -934,13 +980,14 @@ def build_job() -> Job:
             return identity
 
         dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
+        explicit_disp_cfg = settings.get("source_dispositions") is not None
         signals = []
         for item in semgrep["signals"]:
             path = item["path"]
             if path not in files or (item.get("file_sha256") and item["file_sha256"] != files[path]["sha256"]):
                 gaps.append(f"{path}: semgrep_signal_not_bound_to_accepted_file")
                 continue
-            if _file_disposition(path, files[path], dispositions) != FIRST_PARTY:
+            if _file_disposition(path, files[path], dispositions, explicit_settings_dispositions=explicit_disp_cfg) != FIRST_PARTY:
                 continue
             item["file_sha256"] = files[path]["sha256"]
             item["function_id"] = owner(item, "semgrep", item["category"])
@@ -1152,6 +1199,7 @@ def build_job() -> Job:
         ranked_files = scoring.rank(file_items, weights, scoring.FILE_FEATURES, population=population)
         ranked_functions = scoring.rank(function_items, weights, scoring.FUNCTION_FEATURES, population=population)
         dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
+        explicit_disp_cfg = settings.get("source_dispositions") is not None
         files = catalog_files(unit)
         ranked_files, ranked_functions, signals_doc = apply_composite_prioritization(
             unit.job.run_root,
@@ -1160,7 +1208,9 @@ def build_job() -> Job:
             semantic_doc=semantic,
             ranked_files=ranked_files,
             ranked_functions=ranked_functions,
-            is_first_party=lambda path: _path_is_first_party(path, files, dispositions),
+            is_first_party=lambda path: _path_is_first_party(
+                path, files, dispositions, explicit_settings_dispositions=explicit_disp_cfg
+            ),
         )
         signals_path = unit.job.output_file(PRIORITIZATION_DOCUMENTS, "prioritization-signals.json")
         atomic_json(signals_path, signals_doc)
@@ -1239,6 +1289,7 @@ def build_job() -> Job:
         for item in semantic["semantic_paths"]:
             evidence_records[item["signal_id"]] = item
         dispositions = _resolve_source_dispositions(unit.job.run_root, settings)
+        explicit_disp_cfg = settings.get("source_dispositions") is not None
         fingerprint = index_fingerprint(
             name="priority", target_snapshot=snapshot,
             producer_artifacts=[
@@ -1248,7 +1299,7 @@ def build_job() -> Job:
             tool_identity={"job": JOB_ID, "score": COMPOSITE_SCORE_IDENTITY, "rules": RULES_IDENTITY,
                            "routing": "priority-routing/1", "checkpoint": "priority-index-checkpoint/1",
                            "score_normalization": ranking["score_normalization"],
-                           "source_dispositions": dispositions.record(),
+                           "source_dispositions": (dispositions or SourceDispositions()).record(),
                            "config": hashlib.sha256(canonical_json(dict(settings))).hexdigest()},
             parser_identity="tree-sitter-accepted-shards", normalizer_identity=MAPPING_IDENTITY + "+" + POLICY_IDENTITY,
             mapping_identity=GRAPH_IDENTITY)
@@ -1447,8 +1498,8 @@ def build_job() -> Job:
                                                            -float(item["confidence"]), item["line"])):
             if edge["from"] not in selected_paths and edge["to"] not in selected_paths:
                 continue
-            if (not _path_is_first_party(edge["from"], files, dispositions)
-                    or not _path_is_first_party(edge["to"], files, dispositions)):
+            if (not _path_is_first_party(edge["from"], files, dispositions, explicit_settings_dispositions=explicit_disp_cfg)
+                    or not _path_is_first_party(edge["to"], files, dispositions, explicit_settings_dispositions=explicit_disp_cfg)):
                 continue
             edge_key = (edge["from"], edge["to"])
             if edge_key in indexed_edges:

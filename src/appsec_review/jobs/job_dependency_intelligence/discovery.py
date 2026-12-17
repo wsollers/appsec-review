@@ -68,7 +68,7 @@ _STANDARD_RUNTIME_LIBRARIES = frozenset({
 })
 _DIRECTIVE = re.compile(r"^\s*#\s*(\w+)\b(.*)")
 _DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\s+(.+?)\s*$")
-_TUPLE_PART_NAMES = "MAJOR|MINOR|PATCH|RELEASE|MICRO|REVISION|SUBMINOR"
+_TUPLE_PART_NAMES = "MAJOR|MINOR|PATCH|RELEASE|MICRO|REVISION|SUBMINOR|SUB"
 _TUPLE = re.compile(rf"([A-Za-z0-9_]+?)_(?:VERSION|VER)_({_TUPLE_PART_NAMES})(?:_N)?")
 _TUPLE_PARTS = {
     "MAJOR": "MAJOR",
@@ -78,6 +78,7 @@ _TUPLE_PARTS = {
     "MICRO": "PATCH",
     "REVISION": "PATCH",
     "SUBMINOR": "PATCH",
+    "SUB": "PATCH",
 }
 # A ``FOO_VERSION`` macro spelled from the numeric tuple is an alias of it, never evaluated.
 _TUPLE_ALIAS = re.compile(
@@ -87,7 +88,28 @@ _HEADER_GUARD_SUFFIX = re.compile(
     r"_(?:H|HH|HPP|HXX|INC|INCLUDED)(?:_(?:INCLUDED|GUARD|\d+|[0-9A-Fa-f]{6,})|_+)?$",
     re.I,
 )
-_PAREN_OR_BARE_INT = re.compile(r"\(\s*(\d+)\s*\)|(\d+)")
+
+
+def _parse_tuple_int_literal(raw: str) -> str | None:
+    """Extract a nonnegative decimal integer from an optional balanced-parentheses literal."""
+    candidate = raw.strip()
+    while candidate.startswith("(") and candidate.endswith(")"):
+        inner = candidate[1:-1].strip()
+        depth = 0
+        balanced = True
+        for ch in inner:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    balanced = False
+                    break
+        if not balanced or depth != 0:
+            break
+        candidate = inner
+    match = re.fullmatch(r"(\d+)(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)?", candidate)
+    return match[1] if match else None
 # The only version-macro prefixes allowed to spell a component name differently (kept tiny).
 _MACRO_PREFIX_ALIASES = {"bz": "bzip2", "xxh": "xxhash"}
 _NON_COMPONENT_VERSION_PREFIXES = frozenset({
@@ -372,6 +394,7 @@ class _Discovery:
         self.explicit_roots: dict[tuple[str, str], set[str]] = defaultdict(set)
         self.incomplete: set[tuple[str, str, str]] = set()
         self.release_incomplete: set[tuple[str, str, str]] = set()
+        self.subject_release_incomplete: set[tuple[str, str, str, str]] = set()
         self.version_conflicts: set[tuple[str, str, str]] = set()
         self.conflict_evidence: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         self.allowed_roots: set[tuple[str, str, str]] = set()
@@ -881,10 +904,12 @@ class _Discovery:
         directives = [(index, _DIRECTIVE.match(line))
                       for index, (line, _, _) in enumerate(header_lines)]
         directives = [(index, match) for index, match in directives if match]
-        # The include guard is the first ``#ifndef X`` / ``#define X`` pair at nesting depth zero;
-        # a balanced prelude such as ``#if defined(__cplusplus)`` ... ``#endif`` may precede it.
-        guard = None
+        # Include guards are depth-zero ``#ifndef X`` / ``#if !defined(X)`` + ``#define X`` blocks
+        # without depth-zero ``#else``/``#elif`` branches; a balanced prelude such as
+        # ``#if defined(__cplusplus)`` ... ``#endif`` or default macro block may precede them.
+        candidate_guards: list[tuple[int, bool, bool]] = []
         depth = 0
+        active_guard: tuple[int, bool, bool, bool] | None = None
         for position, (index, match) in enumerate(directives):
             operator = match[1]
             if depth == 0 and operator in {"ifndef", "if"} and position + 1 < len(directives):
@@ -893,34 +918,59 @@ class _Discovery:
                 if operator == "ifndef":
                     guard_name = raw_cond
                 else:
-                    nd_match = re.fullmatch(r"!\s*defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|\s+([A-Za-z_]\w*))", raw_cond)
+                    nd_match = re.fullmatch(
+                        r"!\s*defined\s*(?:\(\s*([A-Za-z_]\w*)\s*\)|\s+([A-Za-z_]\w*))",
+                        raw_cond,
+                    )
                     guard_name = (nd_match[1] or nd_match[2]) if nd_match else ""
-                if (re.fullmatch(r"[A-Za-z_]\w*", guard_name)
-                        and ("VERSION" not in guard_name.upper() or bool(_HEADER_GUARD_SUFFIX.search(guard_name)))
-                        and following[1] == "define"
-                        and re.fullmatch(rf"{re.escape(guard_name)}(?:\s+\d+)?", following[2].strip())):
-                    guard = index
-                    break
+                def_match = (
+                    re.fullmatch(rf"{re.escape(guard_name)}(?:\s+(\d+))?", following[2].strip())
+                    if guard_name and following[1] == "define"
+                    else None
+                )
+                has_suffix = bool(guard_name and _HEADER_GUARD_SUFFIX.search(guard_name))
+                unit_def = bool(def_match and def_match[1] in {None, "0", "1"})
+                if (
+                    def_match
+                    and re.fullmatch(r"[A-Za-z_]\w*", guard_name)
+                    and ("VERSION" not in guard_name.upper() or has_suffix)
+                ):
+                    active_guard = (index, has_suffix, unit_def, False)
             if operator in {"if", "ifdef", "ifndef"}:
                 depth += 1
+            elif operator in {"else", "elif"} and depth == 1 and active_guard is not None:
+                active_guard = (active_guard[0], active_guard[1], active_guard[2], True)
             elif operator == "endif":
                 if not depth:
                     break
                 depth -= 1
+                if depth == 0 and active_guard is not None:
+                    g_idx, has_sfx, unit_val, had_alt = active_guard
+                    if not had_alt:
+                        candidate_guards.append((g_idx, has_sfx, unit_val))
+                    active_guard = None
+        if active_guard is not None and not active_guard[3]:
+            candidate_guards.append((active_guard[0], active_guard[1], active_guard[2]))
+        suffixed_guards = {idx for idx, has_sfx, _ in candidate_guards if has_sfx}
+        if suffixed_guards:
+            guards = set(suffixed_guards)
+            first_unit = next((idx for idx, _, unit_val in candidate_guards if unit_val), None)
+            if first_unit is not None and first_unit < min(suffixed_guards):
+                guards.add(first_unit)
+        else:
+            guards = {candidate_guards[0][0]} if candidate_guards else set()
         conditions: list[bool] = []
         tuples: dict[str, dict[str, tuple[int, tuple[int, int, int, int], str]]] = defaultdict(dict)
         emitted = False
-        string_version_emitted = False
-        first_fact = len(self.facts)
-        # Subjects of release-shaped macros this file could not read; they make the root's release
-        # incomplete only when they speak about a release this file emits (or when it emits none).
+        string_version_keys: set[str] = set()
+        deferred_base_macros: list[tuple[str, str | None, str, tuple[int, int, int, int], str]] = []
         unread_subjects: list[str] = []
         for index, (parsed, line, span) in enumerate(header_lines):
             directive = _DIRECTIVE.match(parsed)
             if directive:
                 operator = directive[1]
                 if operator in {"if", "ifdef", "ifndef"}:
-                    conditions.append(index == guard and not conditions)
+                    conditions.append(index in guards and not conditions)
                 elif operator in {"else", "elif"} and conditions:
                     conditions[-1] = False
                 elif operator == "endif" and conditions:
@@ -955,8 +1005,11 @@ class _Discovery:
                 continue
             name, version = _KNOWN.get(macro), None
             tuple_match = _TUPLE.fullmatch(macro)
-            int_match = _PAREN_OR_BARE_INT.fullmatch(raw) if tuple_match else None
-            int_digits = (int_match[1] or int_match[2]) if int_match else (raw if re.fullmatch(r"\d+", raw) else None)
+            int_digits = (
+                _parse_tuple_int_literal(raw)
+                if tuple_match
+                else (raw if re.fullmatch(r"\d+", raw) else None)
+            )
             if int_digits is not None and len(int_digits) > 9:
                 unread_subjects.extend([subject] if subject else [])
                 self.unsupported_file(file, "numeric version literal exceeds the supported encoding",
@@ -976,21 +1029,16 @@ class _Discovery:
                 continue
             base_version_macro = re.fullmatch(r"([A-Za-z0-9_]+?)_(?:VERSION|VER)", macro)
             if base_version_macro and (
-                (
-                    re.search(r"\b[A-Za-z0-9_]+_(?:VERSION|VER)_MAJOR(?:_N)?\b", raw)
-                    and re.search(r"\b[A-Za-z0-9_]+_(?:VERSION|VER)_MINOR(?:_N)?\b", raw)
-                )
-                or (
-                    {"MAJOR", "MINOR"} <= set(tuples.get(base_version_macro[1], ()))
-                    and re.search(r"\b" + re.escape(base_version_macro[1]) + r"_(?:LIB_)?(?:VERSION|VER)\w*\b", raw)
-                )
+                re.search(r"\b[A-Za-z0-9_]+_(?:VERSION|VER)_MAJOR(?:_N)?\b", raw)
+                and re.search(r"\b[A-Za-z0-9_]+_(?:VERSION|VER)_MINOR(?:_N)?\b", raw)
             ):
                 self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
                                       span, line, affects_release=False)
                 continue
             if tuple_match and int_digits is not None:
+                prefix_key = tuple_match[1].upper()
                 part = _TUPLE_PARTS[tuple_match[2]]
-                prior = tuples[tuple_match[1]].get(part)
+                prior = tuples[prefix_key].get(part)
                 if prior is not None and prior[0] != int(int_digits):
                     key = file["domain"], file["root_id"], root
                     self.version_conflicts.add(key)
@@ -1002,7 +1050,7 @@ class _Discovery:
                             self.conflict_evidence[key].add(evidence)
                             self.support.append({"domain": file["domain"], "root_id": file["root_id"],
                                                  "root": root, "evidence_id": evidence})
-                tuples[tuple_match[1]][part] = (int(int_digits), span, line)
+                tuples[prefix_key][part] = (int(int_digits), span, line)
                 continue
             if macro == "BOOST_VERSION" and re.fullmatch(r"\d+", raw):
                 packed = int(raw)
@@ -1037,12 +1085,42 @@ class _Discovery:
                 self.emit(file, root, name, "macro_version", line, span, role="header",
                           release=version, strong=macro in _KNOWN)
                 emitted = True
-                string_version_emitted = True
+                string_version_keys.add(_normalized_name(name))
+                if generic_prefix:
+                    string_version_keys.add(generic_prefix[1].casefold())
+                    string_version_keys.add(_normalized_name(_prefix_name(generic_prefix[1])))
+            elif base_version_macro:
+                deferred_base_macros.append((base_version_macro[1].upper(), subject, raw, span, line))
             else:
                 unread_subjects.extend([subject] if subject else [])
                 self.unsupported_file(file, "version macro is not a supported literal", span, line,
                                       affects_release=False)
-        for prefix, values in (() if string_version_emitted else sorted(tuples.items())):
+        complete_tuple_prefixes = {
+            prefix_key
+            for prefix_key, values in tuples.items()
+            if set(values) in ({"MAJOR", "MINOR", "PATCH"}, {"MAJOR", "MINOR"})
+        }
+        for prefix_key, subject, raw, span, line in deferred_base_macros:
+            norm_subj = _normalized_name(_prefix_name(prefix_key))
+            if (
+                prefix_key in complete_tuple_prefixes
+                and re.search(r"\b" + re.escape(prefix_key) + r"_(?:LIB_)?(?:VERSION|VER)\w*\b", raw, re.I)
+            ) or (
+                prefix_key.casefold() in string_version_keys
+                or norm_subj in string_version_keys
+            ):
+                self.unsupported_file(file, "version macro spells the literal version tuple; not evaluated",
+                                      span, line, affects_release=False)
+            else:
+                unread_subjects.extend([subject] if subject else [])
+                self.unsupported_file(file, "version macro is not a supported literal", span, line,
+                                      affects_release=False)
+        for prefix, values in sorted(tuples.items()):
+            if (
+                prefix.casefold() in string_version_keys
+                or _normalized_name(_prefix_name(prefix)) in string_version_keys
+            ):
+                continue
             if set(values) not in ({"MAJOR", "MINOR", "PATCH"}, {"MAJOR", "MINOR"}):
                 for _, span, line in values.values():
                     self.unsupported_file(file, "incomplete literal version tuple", span, line)
@@ -1059,11 +1137,10 @@ class _Discovery:
         if not emitted:
             name = PurePosixPath(root).name if root != "." else PurePosixPath(file["path"]).stem
             self.emit(file, root, name, "header_path", file["path"], (0, 0, 1, 1), role="path")
-        released = {_normalized_name(fact["name"]) for fact in self.facts[first_fact:]
-                    if fact["field"] == "release" and fact["name"]}
-        if unread_subjects and (not released or any(
-                _normalized_name(subject) in released for subject in unread_subjects)):
-            self.release_incomplete.add((file["domain"], file["root_id"], root))
+        for subject in unread_subjects:
+            self.subject_release_incomplete.add(
+                (file["domain"], file["root_id"], root, _normalized_name(subject))
+            )
 
     def metadata(self, file: NativeFile, root: str,
                  lines: Sequence[tuple[str, tuple[int, int, int, int]]]) -> None:
@@ -1216,6 +1293,9 @@ class _Discovery:
                         self.incomplete.add(parent)
                     if key in self.release_incomplete:
                         self.release_incomplete.add(parent)
+                    for subj_key in list(self.subject_release_incomplete):
+                        if subj_key[:3] == key:
+                            self.subject_release_incomplete.add((*parent, subj_key[3]))
                     if key in self.version_conflicts:
                         self.version_conflicts.add(parent)
                         self.conflict_evidence[parent].update(self.conflict_evidence[key])
@@ -1300,7 +1380,8 @@ class _Discovery:
                     for claim in (identity, release, upstream):
                         if claim["status"] == "corroborated":
                             claim["status"] = "inferred"
-                if ((domain, root_id, root) in self.release_incomplete
+                if (((domain, root_id, root) in self.release_incomplete
+                        or (domain, root_id, root, name) in self.subject_release_incomplete)
                         and release["status"] == "corroborated"):
                     release["status"] = "inferred"
                 observations = [{"kind": self.evidence[value]["kind"],

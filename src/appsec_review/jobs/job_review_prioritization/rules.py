@@ -20,7 +20,7 @@ SEMANTIC = "verified_semantic_path"
 
 C_FAMILY = frozenset({"c", "cpp"})
 JS_FAMILY = frozenset({"javascript", "typescript", "tsx"})
-ALL = frozenset({"c", "cpp", "java", "csharp", "go", "javascript", "typescript", "tsx", "rust", "php", "ruby"})
+ALL = frozenset({"c", "cpp", "java", "csharp", "go", "javascript", "typescript", "tsx", "python", "rust", "php", "ruby"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +168,50 @@ CALL_RULES: tuple[CallRule, ...] = (
     _rule("sink.redirect.node", "sink", "redirect", JS_FAMILY, ("redirect",), qualifiers=("res", "response", "ctx", "reply")),
     _rule("sink.redirect.java", "sink", "redirect", {"java"}, ("sendRedirect",), qualifiers=("response", "resp", "res")),
     _rule("sink.redirect.csharp", "sink", "redirect", {"csharp"}, ("Redirect",), qualifiers=("Response",)),
+    _rule("sink.command_exec.python", "sink", "command_exec", {"python"},
+          ("system", "popen", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp",
+           "spawnvpe", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+           "posix_spawn", "posix_spawnp"),
+          qualifiers=("os", "posix"), bare=True, imports=("os", "posix")),
+    _rule("sink.command_exec.python-subprocess", "sink", "command_exec", {"python"},
+          ("Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"),
+          qualifiers=("subprocess",), bare=True, imports=("subprocess",)),
+    _rule("sink.command_exec.python-async", "sink", "command_exec", {"python"},
+          ("create_subprocess_shell", "create_subprocess_exec"), qualifiers=("asyncio", "loop")),
+    _rule("sink.eval.python", "sink", "code_eval", {"python"},
+          ("eval", "exec", "compile", "__import__"), bare=True, qualifiers=("builtins", "__builtins__")),
+    _rule("sink.eval.python-importlib", "sink", "code_eval", {"python"},
+          ("import_module",), qualifiers=("importlib",), bare=True, imports=("importlib",)),
+    _rule("sink.deserialization.python", "sink", "deserialization", {"python"},
+          ("loads", "load", "Unpickler"),
+          qualifiers=("pickle", "_pickle", "cPickle", "dill", "shelve", "marshal", "jsonpickle", "cloudpickle"),
+          bare=True,
+          imports=("pickle", "_pickle", "cPickle", "dill", "shelve", "marshal", "jsonpickle", "cloudpickle")),
+    _rule("sink.deserialization.python-yaml", "sink", "deserialization", {"python"},
+          ("load", "unsafe_load", "full_load", "load_all", "unsafe_load_all"),
+          qualifiers=("yaml",), bare=True, imports=("yaml",)),
+    _rule("sink.sql.python", "sink", "sql", {"python"},
+          ("execute", "executemany", "executescript", "raw", "extra", "text"),
+          qualifiers=_DB + ("cur", "engine", "objects", "sqlalchemy")),
+    _rule("sink.file_path.python", "sink", "file_path", {"python"},
+          ("open", "send_file", "send_from_directory", "FileResponse"),
+          bare=True, qualifiers=("io", "codecs", "os", "pathlib", "Path", "flask", "responses")),
+    _rule("sink.file_path.python-fs", "sink", "file_path", {"python"},
+          ("remove", "unlink", "rename", "replace", "rmtree", "copy", "copyfile", "copy2", "move",
+           "unpack_archive", "extractall", "extract", "read_text", "read_bytes", "write_text", "write_bytes"),
+          qualifiers=("os", "shutil", "tarfile", "zipfile", "tar", "zip", "archive", "path", "Path", "p")),
+    _rule("sink.outbound.python", "sink", "outbound_request", {"python"},
+          ("get", "post", "put", "delete", "patch", "head", "request", "send", "urlopen", "urlretrieve"),
+          qualifiers=("requests", "httpx", "urllib", "request", "urllib3", "aiohttp", "session", "client", "http"),
+          bare=True, imports=("urllib.request", "urllib", "requests", "httpx")),
+    _rule("sink.template.python", "sink", "template_injection", {"python"},
+          ("render_template_string", "from_string", "MakoTemplate"),
+          bare=True, qualifiers=("flask", "jinja2", "env", "environment", "Environment", "Template")),
+    _rule("sink.html.python", "sink", "html_output", {"python"},
+          ("mark_safe", "Markup", "format_html"), bare=True, qualifiers=("safestring", "markupsafe", "html")),
+    _rule("sink.redirect.python", "sink", "redirect", {"python"},
+          ("redirect", "HttpResponseRedirect", "RedirectResponse"),
+          bare=True, qualifiers=("flask", "shortcuts", "http", "responses")),
     # --- untrusted ingress, parsers, validators, middleware ------------------------------------
     _rule("ingress.read.c-family", "ingress", "untrusted_input", C_FAMILY,
           ("recv", "recvfrom", "recvmsg", "fgets", "gets", "scanf", "fscanf", "getenv"), bare=True),
@@ -182,6 +226,11 @@ CALL_RULES: tuple[CallRule, ...] = (
     _rule("ingress.read.php", "ingress", "untrusted_input", {"php"}, ("getallheaders", "apache_request_headers"), bare=True),
     _rule("ingress.read.ruby", "ingress", "untrusted_input", {"ruby"},
           ("params", "cookies", "headers"), bare=True, qualifiers=("request", "controller", "self")),
+    _rule("ingress.read.python", "ingress", "untrusted_input", {"python"},
+          ("input", "getenv"), bare=True, qualifiers=("os",)),
+    _rule("parser.json-python", "parser", "json", {"python"},
+          ("loads", "load"), qualifiers=("json", "orjson", "ujson", "simplejson"),
+          bare=True, imports=("json", "orjson", "ujson", "simplejson")),
     _rule("parser.json", "parser", "json", ALL,
           ("parse", "Unmarshal", "readValue", "readTree", "fromJson", "DeserializeObject", "json_decode", "from_str",
            "from_slice", "from_reader", "Deserialize", "DeserializeAsync"),
@@ -297,6 +346,15 @@ CALL_RULES: tuple[CallRule, ...] = (
     _rule("wrapper.deserialization.rust-serde", "sensitive_wrapper", "deserialization", {"rust"},
           ("from_str", "from_slice", "from_reader", "from_value", "deserialize"),
           qualifiers=("serde_json", "serde_yaml", "bincode", "rmp_serde", "ciborium", "ron", "toml", "postcard", "serde")),
+    _rule("wrapper.xml-python", "sensitive_wrapper", "xml", {"python"},
+          ("fromstring", "XML", "parse", "iterparse", "parseString"),
+          qualifiers=("ET", "etree", "ElementTree", "lxml", "minidom", "pulldom", "sax", "xml")),
+    _rule("wrapper.crypto-python", "sensitive_wrapper", "crypto", {"python"},
+          ("pbkdf2_hmac", "scrypt", "compare_digest", "Fernet", "decode", "encode", "new", "md5", "sha1", "sha256"),
+          qualifiers=("hashlib", "hmac", "Fernet", "cryptography", "jwt", "ssl", "secrets")),
+    _rule("wrapper.ffi-python", "sensitive_wrapper", "ffi", {"python"},
+          ("CDLL", "WinDLL", "PyDLL", "OleDLL", "cast", "string_at", "memmove"),
+          qualifiers=("ctypes", "cdll", "windll"), bare=True, imports=("ctypes",)),
     # --- state mutation ---------------------------------------------------------------------------
     _rule("state.transaction", "state_mutation", "transaction", ALL,
           ("Begin", "BeginTx", "BeginTransaction", "BeginTransactionAsync", "beginTransaction", "startTransaction",
@@ -339,6 +397,8 @@ ROUTE_VERBS = {
     "rust": frozenset({"route", "service"}),
     "php": frozenset({"get", "post", "put", "delete", "patch", "any", "match"}),
     "ruby": frozenset({"get", "post", "put", "delete", "patch", "match", "resources", "root"}),
+    "python": frozenset({"route", "get", "post", "put", "delete", "patch", "options", "head",
+                         "websocket", "api_route", "add_url_rule"}),
 }
 ROUTE_VERBS["typescript"] = ROUTE_VERBS["tsx"] = ROUTE_VERBS["javascript"]
 
@@ -377,15 +437,22 @@ ANNOTATIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "DllImport": (("annotation.ffi", "sensitive_wrapper", "ffi"),),
     "LibraryImport": (("annotation.ffi", "sensitive_wrapper", "ffi"),),
 }
+ANNOTATIONS["csrf_exempt"] = (("annotation.csrf-bypass", "privilege_shift", "access_control_bypass"),)
+ANNOTATIONS["allow_any"] = (("annotation.access-control-bypass", "privilege_shift", "access_control_bypass"),)
 for _verb in ("PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "RequestMapping", "GET", "POST", "PUT",
               "DELETE", "PATCH", "Path", "HttpGet", "HttpPost", "HttpPut", "HttpDelete", "HttpPatch", "Route", "Get",
-              "Post", "Put", "Delete", "Patch"):
+              "Post", "Put", "Delete", "Patch", "route", "get", "post", "put", "delete", "patch", "websocket",
+              "api_route", "api_view", "expose"):
     ANNOTATIONS[_verb] = ANNOTATIONS["GetMapping"]
 RUST_ROUTE_ATTRIBUTES = frozenset({"get", "post", "put", "delete", "patch", "route", "head"})
 RUST_SCHEMA_DERIVES = re.compile(r"\b(Serialize|Deserialize)\b")
 JS_ROUTE_RECEIVERS = frozenset({"app", "router", "server", "api", "routes", "fastify", "route"})
 JS_INGRESS_OBJECTS = frozenset({"req", "request", "ctx"})
 JS_INGRESS_PROPERTIES = frozenset({"body", "query", "params", "headers", "cookies", "files", "rawBody", "file"})
+PY_ROUTE_RECEIVERS = frozenset({"app", "router", "bp", "blueprint", "api", "routes"})
+PY_INGRESS_OBJECTS = frozenset({"request", "req"})
+PY_INGRESS_ATTRIBUTES = frozenset({"args", "form", "values", "json", "data", "files", "headers", "cookies",
+                                   "GET", "POST", "FILES", "COOKIES", "META", "query_params", "path_params", "body"})
 GO_INGRESS_OBJECTS = frozenset({"r", "req", "request"})
 GO_INGRESS_FIELDS = frozenset({"Body", "Form", "PostForm", "MultipartForm", "Header", "URL"})
 CSHARP_INGRESS_PROPERTIES = frozenset({"Query", "Form", "Body", "Headers", "Cookies", "QueryString"})
@@ -441,6 +508,10 @@ COMMENT_SUPPRESSIONS: tuple[SuppressionRule, ...] = (
     _s("suppression.phpstan", r"@phpstan-ignore(-next-line|-line)?\b", "phpstan", "type", "next_line"),
     _s("suppression.rubocop", r"\brubocop:(disable|todo)\b", "rubocop", "lint", "line"),
     _s("suppression.brakeman", r"\bbrakeman\b", "brakeman", "security", "line"),
+    _s("suppression.flake8-noqa", r"#\s*noqa\b", "flake8", "lint", "line"),
+    _s("suppression.mypy", r"#\s*type:\s*ignore\b", "mypy", "type", "line"),
+    _s("suppression.pyright", r"#\s*pyright:\s*ignore\b", "pyright", "type", "line"),
+    _s("suppression.pylint", r"\bpylint:\s*disable\b", "pylint", "lint", "line"),
 )
 # A suppressed rule name with any of these markers is a security-check suppression.
 SECURITY_MARKERS = re.compile(

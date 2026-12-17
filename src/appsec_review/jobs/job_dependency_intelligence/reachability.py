@@ -169,7 +169,26 @@ _RUBY_REQUIRE_RE = re.compile(r"""^\s*require(?:_relative)?\s*\(?\s*['"]([^'"]+)
 _PHP_USE_RE = re.compile(r"^\s*use\s+([A-Za-z_\\][A-Za-z0-9_\\]*)")
 _JAVA_IMPORT_RE = re.compile(r"^\s*import\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.*]*)\s*;")
 _CS_USING_RE = re.compile(r"^\s*using\s+(?:static\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*;")
-_C_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
+_C_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
+_C_HEADER_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".inc"})
+_VENDOR_DIR_SEGMENTS = _VENDOR_SEGMENTS | frozenset({"vendors", "dependencies", "subprojects", "bundled"})
+_GENERIC_C_HEADER_BASENAMES = frozenset({
+    "alloca.h", "assert.h", "common.h", "compat.h", "compiler.h", "complex.h",
+    "config.h", "constants.h", "ctype.h", "debug.h", "defs.h", "dirent.h",
+    "dlfcn.h", "endian.h", "errno.h", "error.h", "errors.h", "export.h",
+    "fcntl.h", "features.h", "fenv.h", "float.h", "forward.h", "getopt.h",
+    "global.h", "globals.h", "helper.h", "helpers.h", "inline.h", "internal.h",
+    "inttypes.h", "iso646.h", "limits.h", "locale.h", "log.h", "logging.h",
+    "macros.h", "main.h", "malloc.h", "math.h", "mem.h", "memory.h", "mutex.h",
+    "os.h", "platform.h", "poll.h", "port.h", "portability.h", "prefix.h",
+    "private.h", "pthread.h", "public.h", "sched.h", "search.h", "semaphore.h",
+    "setjmp.h", "shared.h", "signal.h", "spawn.h", "status.h", "stdalign.h",
+    "stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h",
+    "stdlib.h", "stdnoreturn.h", "string.h", "strings.h", "syslog.h", "system.h",
+    "termios.h", "test.h", "tgmath.h", "thread.h", "threads.h", "time.h",
+    "types.h", "uchar.h", "unistd.h", "util.h", "utility.h", "utils.h",
+    "utime.h", "version.h", "visibility.h", "wchar.h", "wctype.h",
+})
 
 # Native FFI boundary patterns across all 8 required ecosystems:
 # C/C++ extern "C" & dlopen, Python ctypes/cffi, Java JNI, C# P/Invoke DllImport/LibraryImport,
@@ -258,7 +277,7 @@ OsvSnapshotSource = Mapping[str, Any] | None
 
 def _clean_lib_stem(raw: str) -> str:
     base = raw.strip().replace("\\", "/").rsplit("/", 1)[-1]
-    base = re.sub(r"\.(?:so|dll|dylib|a|lib|h|hpp|hh)(?:\.[0-9]+)*$", "", base, flags=re.IGNORECASE)
+    base = re.sub(r"\.(?:so|dll|dylib|a|lib|h|hpp|hh|hxx|inc)(?:\.[0-9]+)*$", "", base, flags=re.IGNORECASE)
     if base.lower().startswith("lib") and len(base) > 3:
         return base[3:].casefold()
     return base.casefold()
@@ -425,18 +444,36 @@ def scan_target_reachability_index(
     if target_root is None or not target_root.is_dir():
         return {"imports": imports, "ffi_sites": ffi_sites,
                 "bound_calls": bound_calls, "source_hashes": source_hashes,
+                "first_party_headers": [], "vendored_headers": [], "all_target_headers": [],
                 "gaps": ["reachability_target_unavailable"]}
 
     candidates: dict[str, Mapping[str, Any]] = {}
+    first_party_headers: set[str] = set()
+    vendored_headers: set[str] = set()
+    all_target_headers: set[str] = set()
     for entry in partition_files:
         if entry.get("domain", "target") != "target":
             continue
         rel = str(entry.get("path") or "")
         safe_path(target_root, rel)
+        norm_rel = rel.replace("\\", "/").strip("/")
+        pure_rel = PurePosixPath(norm_rel) if norm_rel else None
+        is_hdr = bool(
+            pure_rel is not None
+            and not pure_rel.is_absolute()
+            and ".." not in pure_rel.parts
+            and pure_rel.suffix.casefold() in _C_HEADER_EXTENSIONS
+        )
+        if is_hdr:
+            all_target_headers.add(norm_rel)
         if _is_first_party_source(rel):
             if rel in candidates and candidates[rel] != entry:
                 raise ValueError("conflicting accepted reachability source identities")
             candidates[rel] = entry
+            if is_hdr:
+                first_party_headers.add(norm_rel)
+        elif is_hdr:
+            vendored_headers.add(norm_rel)
     if not candidates:
         gaps.append("reachability_partition_empty: no accepted first-party source files")
     if len(candidates) > max_source_files:
@@ -482,7 +519,44 @@ def scan_target_reachability_index(
             gaps.append(f"reachability_symbol_binding_unsupported:{rel_path}")
 
         lines = text.splitlines()
+        is_c_family = suffix in {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
+        in_c_block_comment = False
         for line_no, line in enumerate(lines, start=1):
+            if is_c_family:
+                out_chars: list[str] = []
+                idx = 0
+                in_quote: str | None = None
+                while idx < len(line):
+                    ch = line[idx]
+                    if in_c_block_comment:
+                        if line.startswith("*/", idx):
+                            out_chars.append("  ")
+                            idx += 2
+                            in_c_block_comment = False
+                            continue
+                        out_chars.append(" ")
+                        idx += 1
+                    elif in_quote is not None:
+                        out_chars.append(ch)
+                        if ch == "\\" and idx + 1 < len(line):
+                            out_chars.append(line[idx + 1])
+                            idx += 2
+                            continue
+                        if ch == in_quote:
+                            in_quote = None
+                        idx += 1
+                    elif line.startswith("//", idx):
+                        break
+                    elif line.startswith("/*", idx):
+                        out_chars.append("  ")
+                        idx += 2
+                        in_c_block_comment = True
+                    else:
+                        if ch in {'"', "'"}:
+                            in_quote = ch
+                        out_chars.append(ch)
+                        idx += 1
+                line = "".join(out_chars)
             stripped = line.strip()
             if not stripped:
                 continue
@@ -552,14 +626,24 @@ def scan_target_reachability_index(
             elif suffix in {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}:
                 m_inc = _C_INCLUDE_RE.match(line)
                 if m_inc:
-                    hdr = m_inc.group(1)
+                    inc_delim, hdr = m_inc.group(1), m_inc.group(2).strip()
                     imports.append({
                         "path": rel_path, "line": line_no,
-                        "module": _clean_lib_stem(hdr), "raw_header": hdr, "symbols": [],
+                        "module": _clean_lib_stem(hdr), "raw_header": hdr,
+                        "include_kind": "quote" if inc_delim == '"' else "angle",
+                        "symbols": [],
                     })
 
-    return {"imports": imports, "ffi_sites": ffi_sites,
-            "bound_calls": bound_calls, "source_hashes": source_hashes, "gaps": gaps}
+    return {
+        "imports": imports,
+        "ffi_sites": ffi_sites,
+        "bound_calls": bound_calls,
+        "source_hashes": source_hashes,
+        "first_party_headers": sorted(first_party_headers),
+        "vendored_headers": sorted(vendored_headers),
+        "all_target_headers": sorted(all_target_headers),
+        "gaps": gaps,
+    }
 
 
 def _extract_osv_symbols_and_modules(
@@ -1320,6 +1404,239 @@ def _qualified_advisory_symbols(advisory: Mapping[str, Any]) -> set[str]:
     return symbols
 
 
+def _vendor_root_of(rel_path: str) -> str | None:
+    parts = [p for p in rel_path.replace("\\", "/").split("/") if p and p != "."]
+    roots = [
+        "/".join(parts[:idx + 2])
+        for idx, part in enumerate(parts[:-2])
+        if part.casefold() in _VENDOR_DIR_SEGMENTS
+    ]
+    return roots[-1] if roots else None
+
+
+def _vendor_dir_matches_pkg(dir_name: str, pkg_name: str) -> bool:
+    stripped_dir = re.sub(r"[-_.]v?\d+(?:[._-]\d+)*$", "", dir_name.strip(), flags=re.IGNORECASE)
+    dir_tok = _normalize_pkg_token(stripped_dir)
+    pkg_tok = _normalize_pkg_token(pkg_name)
+    if not dir_tok or not pkg_tok:
+        return False
+    dir_forms = {dir_tok} | ({dir_tok[3:]} if dir_tok.startswith("lib") and len(dir_tok) > 3 else set())
+    pkg_forms = {pkg_tok} | ({pkg_tok[3:]} if pkg_tok.startswith("lib") and len(pkg_tok) > 3 else set())
+    return bool(dir_forms & pkg_forms)
+
+
+def _normalize_rel_header_path(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    norm = raw.replace("\\", "/").strip().strip("/")
+    if not norm or ":" in norm:
+        return None
+    pure = PurePosixPath(norm)
+    if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
+        return None
+    if pure.suffix.casefold() not in _C_HEADER_EXTENSIONS:
+        return None
+    return "/".join(pure.parts)
+
+
+def _resolve_include_paths(including_path: str, raw_header: str) -> tuple[str, str | None]:
+    norm_raw = raw_header.replace("\\", "/").strip()
+    clean_parts: list[str] = []
+    saw_parent = False
+    for part in norm_raw.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            saw_parent = True
+            break
+        clean_parts.append(part)
+    clean_hdr = "/".join(clean_parts) if not saw_parent and clean_parts else norm_raw.strip("/")
+
+    caller_dir = PurePosixPath(including_path.replace("\\", "/")).parent
+    base_parts = [p for p in caller_dir.parts if p not in {"", "."}]
+    escaped = False
+    for part in norm_raw.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if not base_parts:
+                escaped = True
+                break
+            base_parts.pop()
+        else:
+            base_parts.append(part)
+    resolved_rel = "/".join(base_parts) if not escaped and base_parts else None
+    return clean_hdr, resolved_rel
+
+
+def _collect_native_dependency_headers(
+    dependencies: Sequence[Mapping[str, Any]],
+    target_index: Mapping[str, Any],
+) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]:
+    all_headers = [
+        str(p) for p in (target_index.get("all_target_headers") or target_index.get("vendored_headers") or ())
+        if isinstance(p, str) and p
+    ]
+    vendored_headers = [
+        str(p) for p in (target_index.get("vendored_headers") or ())
+        if isinstance(p, str) and p
+    ]
+    explicit_root_names: dict[str, set[str]] = {}
+    dep_explicit_roots: dict[int, set[str]] = {}
+    dep_curated_headers: dict[int, set[str]] = {}
+
+    for idx, dep in enumerate(dependencies):
+        if not _is_native_dependency(dep):
+            continue
+        dep_name = _normalize_pkg_token(str(dep.get("name") or ""))
+        if not dep_name:
+            continue
+        roots: set[str] = set()
+        curated_hdrs: set[str] = set()
+        raw_proot = dep.get("package_root")
+        if isinstance(raw_proot, str) and raw_proot not in {"", "."} and not raw_proot.startswith("@command"):
+            roots.add(raw_proot.replace("\\", "/").strip("/"))
+        nat_cands = list(dep.get("native_candidates") or ())
+        if isinstance(dep.get("native_candidate"), Mapping) and dep["native_candidate"] not in nat_cands:
+            nat_cands.append(dep["native_candidate"])
+        for nc in nat_cands:
+            if not isinstance(nc, Mapping):
+                continue
+            nc_root = nc.get("package_root")
+            if isinstance(nc_root, str) and nc_root not in {"", "."} and not nc_root.startswith("@command"):
+                roots.add(nc_root.replace("\\", "/").strip("/"))
+            curation = nc.get("metadata", {}).get("curation") if isinstance(nc.get("metadata"), Mapping) else None
+            if isinstance(curation, Mapping):
+                for sp in curation.get("supporting_paths") or ():
+                    nh = _normalize_rel_header_path(sp)
+                    if nh:
+                        curated_hdrs.add(nh)
+        for obs in dep.get("observations") or ():
+            if isinstance(obs, Mapping):
+                obs_root = obs.get("package_root")
+                if isinstance(obs_root, str) and obs_root not in {"", "."} and not obs_root.startswith("@command"):
+                    roots.add(obs_root.replace("\\", "/").strip("/"))
+                for pfield in ("path", "location"):
+                    nh = _normalize_rel_header_path(obs.get(pfield))
+                    if nh and _vendor_root_of(nh):
+                        curated_hdrs.add(nh)
+        dep_explicit_roots[idx] = roots
+        dep_curated_headers[idx] = curated_hdrs
+        for r in roots:
+            explicit_root_names.setdefault(r, set()).add(dep_name)
+
+    all_sibling_curated_by_root: dict[str, dict[str, set[str]]] = {}
+    for idx, dep in enumerate(dependencies):
+        if idx not in dep_explicit_roots:
+            continue
+        dep_name = _normalize_pkg_token(str(dep.get("name") or ""))
+        for r in dep_explicit_roots[idx]:
+            all_sibling_curated_by_root.setdefault(r, {}).setdefault(dep_name, set()).update(
+                h for h in dep_curated_headers[idx] if h == r or h.startswith(r + "/")
+            )
+
+    headers_by_dep_id: dict[str, set[str]] = {}
+    roots_by_dep_id: dict[str, set[str]] = {}
+    basename_owners: dict[str, set[str]] = {}
+
+    for idx, dep in enumerate(dependencies):
+        if idx not in dep_explicit_roots:
+            continue
+        dep_id = str(dep.get("dependency_id") or "")
+        dep_name = _normalize_pkg_token(str(dep.get("name") or ""))
+        if not dep_name:
+            continue
+        roots = set(dep_explicit_roots[idx])
+        if not roots:
+            for vh in vendored_headers:
+                vroot = _vendor_root_of(vh)
+                if vroot and _vendor_dir_matches_pkg(PurePosixPath(vroot).name, str(dep.get("name") or "")):
+                    existing_owners = explicit_root_names.get(vroot, set())
+                    if not existing_owners or existing_owners <= {dep_name}:
+                        roots.add(vroot)
+        owned: set[str] = set(dep_curated_headers[idx])
+        for r in roots:
+            names_at_root = explicit_root_names.get(r, {dep_name})
+            root_hdrs = [h for h in all_headers if h.startswith(r + "/")]
+            if len(names_at_root) <= 1:
+                owned.update(root_hdrs)
+            else:
+                by_sib = all_sibling_curated_by_root.get(r, {})
+                own_curated = by_sib.get(dep_name, set())
+                other_curated = set().union(
+                    *(paths for sname, paths in by_sib.items() if sname != dep_name),
+                    set(),
+                )
+                owned.update(own_curated)
+                dep_compact = re.sub(r"[^a-z0-9]", "", dep_name)
+                other_compacts = [
+                    re.sub(r"[^a-z0-9]", "", sname)
+                    for sname in names_at_root if sname != dep_name
+                ]
+                for rh in root_hdrs:
+                    if rh in owned or rh in other_curated:
+                        continue
+                    stem_compact = re.sub(r"[^a-z0-9]", "", PurePosixPath(rh).stem.casefold())
+                    if (
+                        len(dep_compact) >= 2
+                        and stem_compact.startswith(dep_compact)
+                        and not any(len(oc) >= 2 and stem_compact.startswith(oc) for oc in other_compacts)
+                    ):
+                        owned.add(rh)
+        if dep_id:
+            headers_by_dep_id.setdefault(dep_id, set()).update(owned)
+            roots_by_dep_id.setdefault(dep_id, set()).update(roots)
+        for oh in owned:
+            basename_owners.setdefault(PurePosixPath(oh).name.casefold(), set()).add(dep_name)
+
+    return headers_by_dep_id, roots_by_dep_id, basename_owners
+
+
+def _matches_vendored_c_include(
+    imp: Mapping[str, Any],
+    *,
+    owned_headers: set[str],
+    first_party_headers: set[str],
+    first_party_basenames: set[str],
+    basename_owners: Mapping[str, set[str]],
+    stems: set[str],
+    pkg_norm: str,
+) -> bool:
+    raw_header = imp.get("raw_header")
+    if not isinstance(raw_header, str) or not raw_header.strip() or not owned_headers:
+        return False
+    including_path = str(imp.get("path") or "")
+    clean_hdr, resolved_rel = _resolve_include_paths(including_path, raw_header)
+    if imp.get("include_kind") == "quote" and resolved_rel:
+        if resolved_rel in first_party_headers and resolved_rel not in owned_headers:
+            return False
+    owned_lower = {oh.casefold(): oh for oh in owned_headers}
+    if clean_hdr.casefold() in owned_lower:
+        return True
+    if resolved_rel and resolved_rel.casefold() in owned_lower:
+        return True
+    if "/" in clean_hdr:
+        suffix = "/" + clean_hdr.casefold()
+        if any(oh_low.endswith(suffix) for oh_low in owned_lower):
+            if clean_hdr.casefold() not in {fp.casefold() for fp in first_party_headers}:
+                return True
+        return False
+    base_lower = clean_hdr.casefold()
+    if not any(PurePosixPath(oh).name.casefold() == base_lower for oh in owned_headers):
+        return False
+    stem_clean = _clean_lib_stem(clean_hdr)
+    stem_norm = _normalize_pkg_token(stem_clean)
+    stem_matches_pkg = bool(stem_clean in stems or (stem_norm and stem_norm in stems))
+    if base_lower in _GENERIC_C_HEADER_BASENAMES and not stem_matches_pkg:
+        return False
+    owners = basename_owners.get(base_lower, set())
+    if len(owners) > 1 and not stem_matches_pkg:
+        return False
+    if base_lower in first_party_basenames and not stem_matches_pkg:
+        return False
+    return True
+
+
 def classify_advisory_reachability(
     advisory: Mapping[str, Any],
     target_index: Mapping[str, Any],
@@ -1334,12 +1651,78 @@ def classify_advisory_reachability(
 
     imports = target_index.get("imports") or ()
     ffi_sites = target_index.get("ffi_sites") or ()
+    is_native_adv = advisory.get("ecosystem") == "native"
+    first_party_headers = {str(p) for p in (target_index.get("first_party_headers") or ()) if isinstance(p, str)}
+    first_party_basenames = {PurePosixPath(p).name.casefold() for p in first_party_headers}
+    owned_headers: set[str] = set()
+    owned_roots: set[str] = set()
+    basename_owners: Mapping[str, set[str]] = target_index.get("_vendored_basename_owners") or {}
+    if is_native_adv:
+        if "_owned_headers" in advisory:
+            owned_headers = {str(h) for h in (advisory.get("_owned_headers") or ()) if h}
+            owned_roots = {str(r) for r in (advisory.get("_owned_roots") or ()) if r}
+        else:
+            explicit_oh = advisory.get("owned_headers") or ()
+            for raw_oh in explicit_oh:
+                nh = _normalize_rel_header_path(raw_oh)
+                if nh:
+                    owned_headers.add(nh)
+            if not owned_headers:
+                for vh in target_index.get("vendored_headers") or ():
+                    if isinstance(vh, str):
+                        vroot = _vendor_root_of(vh)
+                        if vroot and _vendor_dir_matches_pkg(PurePosixPath(vroot).name, pkg_name):
+                            owned_headers.add(vh)
+                            owned_roots.add(vroot)
+    pkg_norm = _normalize_pkg_token(pkg_name)
 
     matched_imports: list[dict[str, Any]] = []
+    ffi_import_sites: list[dict[str, Any]] = []
+    ffi_mechanisms: set[str] = set()
 
     for imp in imports:
-        if (imp.get("local_module") or _SOURCE_ECOSYSTEM.get(PurePosixPath(str(imp["path"])).suffix.casefold())
+        imp_path = str(imp["path"]).replace("\\", "/")
+        if (imp.get("local_module") or _SOURCE_ECOSYSTEM.get(PurePosixPath(imp_path).suffix.casefold())
                 != advisory.get("ecosystem")):
+            continue
+        if is_native_adv and (
+            imp_path in owned_headers
+            or any(imp_path == r or imp_path.startswith(r + "/") for r in owned_roots)
+        ):
+            continue
+        raw_hdr = imp.get("raw_header")
+        if is_native_adv and isinstance(raw_hdr, str) and raw_hdr.strip():
+            _, resolved_rel = _resolve_include_paths(imp_path, raw_hdr)
+            shadowed_same_dir = bool(
+                imp.get("include_kind") == "quote"
+                and resolved_rel
+                and resolved_rel in first_party_headers
+                and resolved_rel not in owned_headers
+            )
+            mod_raw = str(imp.get("module") or "").casefold()
+            mod_norm = _normalize_pkg_token(mod_raw)
+            mod_parts = {_normalize_pkg_token(p) for p in re.split(r"[./:\\]+", mod_raw) if p}
+            stem_hit = not shadowed_same_dir and bool(
+                mod_raw in stems or mod_norm in stems or (mod_parts & stems)
+            )
+            header_hit = _matches_vendored_c_include(
+                imp,
+                owned_headers=owned_headers,
+                first_party_headers=first_party_headers,
+                first_party_basenames=first_party_basenames,
+                basename_owners=basename_owners,
+                stems=stems,
+                pkg_norm=pkg_norm,
+            )
+            if header_hit or stem_hit:
+                ffi_mechanisms.add("direct_include")
+                matched_imports.append({
+                    "path": str(imp["path"]),
+                    "line": int(imp["line"]),
+                    "symbol": raw_hdr.strip(),
+                    "kind": "package_import",
+                    "ffi_mechanism": "direct_include",
+                })
             continue
         mod_raw = str(imp.get("module") or "").casefold()
         mod_norm = _normalize_pkg_token(mod_raw)
@@ -1352,9 +1735,6 @@ def classify_advisory_reachability(
                 "kind": "package_import",
                 "ffi_mechanism": None,
             })
-
-    ffi_import_sites: list[dict[str, Any]] = []
-    ffi_mechanisms: set[str] = set()
 
     for site in ffi_sites:
         lib_stem = str(site.get("library_stem") or "").casefold()
@@ -1746,8 +2126,13 @@ def evaluate_sca_reachability(
         )
         if cfg.reachability_enabled
         else {"imports": [], "ffi_sites": [], "bound_calls": [], "source_hashes": {},
+              "first_party_headers": [], "vendored_headers": [], "all_target_headers": [],
               "gaps": ["reachability_disabled"]}
     )
+    dep_headers_by_id, dep_roots_by_id, vendored_basename_owners = _collect_native_dependency_headers(
+        dependencies, target_index
+    )
+    target_index = {**target_index, "_vendored_basename_owners": vendored_basename_owners}
     from .integration import format_gap_reason
     gaps.extend(format_gap_reason(gap) for gap in partition_gaps)
     gaps.extend(target_index["gaps"])
@@ -1774,6 +2159,14 @@ def evaluate_sca_reachability(
         if not prepared["_binding_resolved"]:
             verdict, sites, ffi_mechs = REACHABILITY_UNKNOWN, [], []
         else:
+            if prepared.get("ecosystem") == "native":
+                adv_owned_headers: set[str] = set()
+                adv_owned_roots: set[str] = set()
+                for did in prepared["dependency_ids"]:
+                    adv_owned_headers.update(dep_headers_by_id.get(did, ()))
+                    adv_owned_roots.update(dep_roots_by_id.get(did, ()))
+                prepared["_owned_headers"] = sorted(adv_owned_headers)
+                prepared["_owned_roots"] = sorted(adv_owned_roots)
             verdict, sites, ffi_mechs = classify_advisory_reachability(
                 prepared, target_index, max_call_sites=None,
             )
