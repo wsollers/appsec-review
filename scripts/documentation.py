@@ -189,7 +189,7 @@ def recipe_config(root: Path):
         for _, settings, key, tag in configuration_image_settings(raw)
     }
     pins = HostPins(root / "documentation-unbound-pins", serialize_host_pins(bindings, []))
-    config = load_config(root / "appsec-review.toml", profile="dev", overlay="", host_pins=pins)
+    config = load_config(root / "appsec-review.toml", profile="dev", overlay="", host_pins=pins, _use_cbmc_env=False)
     return config, raw
 
 

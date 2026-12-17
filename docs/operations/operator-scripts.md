@@ -39,9 +39,9 @@ entrypoints do not change the existing review status/watch or recovery commands.
 - Scripts print the selected operations before executing them. Displayed tool output
   (for example a failed model probe) has recognized token-like strings replaced by `[redacted]`;
   this is a bounded redaction filter, not a proof about every possible external diagnostic.
-  Four deployment settings are selected for carry-forward/reporting from the container environment
+  Five deployment settings are selected for carry-forward/reporting from the container environment
   (`APPSEC_REVIEW_TARGET`, `APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`,
-  `APPSEC_REVIEW_PROFILE`).
+  `APPSEC_REVIEW_PROFILE`, `APPSEC_REVIEW_CBMC`).
 - Exit codes: `0` success, `1` the operation failed (or the final run status is not successful, or
   the stack is not healthy), `2` usage error, `3` refused by a safety rule, `4` nothing matched the
   id, target or file you named.
@@ -158,8 +158,11 @@ without inference. It does not call Claude or borrow the GitHub CLI account. Fol
 `--target` takes a name under `targets/` or a container path (`/opt/app/targets/...`); `--overlay`
 takes a capacity overlay file under `test/acceptance` (or `none`); `--recording` is `record`, `replay`
 or `off`; `--profile` is `dev` (default), `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
-`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. They set `APPSEC_REVIEW_TARGET`,
-`APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING` and `APPSEC_REVIEW_PROFILE` for the recreate (see
+`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. `--cbmc` and `--no-cbmc` (`-Cbmc` / `-NoCbmc`) set `APPSEC_REVIEW_CBMC=true|false` so the
+code-location includes or omits `job_cbmc_analysis` when compiling `wave1_review` (disabled by
+default). Together they set `APPSEC_REVIEW_TARGET`,
+`APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE` and
+`APPSEC_REVIEW_CBMC` for the recreate (see
 [`../processes/local-dagster-parity.md`](../processes/local-dagster-parity.md)). `replay` additionally
 needs `APPSEC_REVIEW_MODEL_REPLAY_DIR`, which the compose file does not pass; the parity walk replays
 locally instead.
@@ -212,6 +215,14 @@ different explicit choice before submission. The compiler target participates in
 submission identity and resolved configuration hash. It is not a capacity-overlay key,
 does not change the target checkout, and does not provision an MSVC build host.
 See [build-bound debug symbols](../architecture/debug-symbol-indexing.md).
+
+`review-start --cbmc|--no-cbmc` (`-Cbmc` / `-NoCbmc`) controls `job_cbmc_analysis` per run via
+`appsec/cbmc=true|false` (cannot combine `--cbmc` with `--no-build`). Because `job_cbmc_analysis`
+is disabled by default in `appsec-review.toml`, `review-start --cbmc` refuses (exit 3) when the
+running `code-location` compiled `wave1_review` without `job_cbmc_analysis` and directs you to
+`scripts/stack-restart.sh --cbmc` (`.\scripts\stack-restart.ps1 -Wsl -Cbmc`). Conversely, on a
+CBMC-enabled stack, `review-start --no-cbmc` runs per review without restarting the stack
+(`job_cbmc_analysis` short-circuits with `SKIPPED_POLICY`).
 
 Some values stay fixed per container and are refused instead of silently ignored:
 
@@ -288,13 +299,12 @@ assessment is not admitted for collection. Unknown upstream jobs, native executi
 acquisition, external binary publications and development input overrides are also refused.
 The deployment and selected profile must agree on the publication prefix.
 
-For example, on a deployment using `dev` and the standard base recipe **except** for
-`enabled = false` in `[jobs.job_cbmc_analysis.settings]`, preview the collection with
-`scripts/review-start.sh --profile dev --collection-only --dry-run`. That configuration
-has 34 jobs through publication, versus 46 in the entire review. The same setting applies
-to both modes; the flag does not disable CBMC. With the shipped `enabled = true` recipe
-the same preview refuses `job_cbmc_analysis`, while the normal 47-job review remains available.
-This is a base-recipe choice, not a capacity-overlay override.
+With the shipped base recipe (`[jobs.job_cbmc_analysis.settings] enabled = false`), preview
+the collection directly with `scripts/review-start.sh --profile dev --collection-only --dry-run`:
+that configuration has 34 jobs through publication, versus 46 in the default review. When CBMC
+is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 47-job
+review includes `job_cbmc_analysis` and `--collection-only` refuses `job_cbmc_analysis`.
+`--collection-only` never silently disables CBMC; choose the intended CBMC setting explicitly.
 
 The last job is `job_review_data_indexing`. Its accepted, read-only inventory records
 producer identities, input shard hashes, counts and references to named gap streams. The terminal

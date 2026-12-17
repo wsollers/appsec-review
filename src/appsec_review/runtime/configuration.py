@@ -300,7 +300,8 @@ def persist_configuration_revision(config: AppConfig, run_root: Path) -> Configu
                       "overlay": str(config.overlay_path) if config.overlay_path else None,
                       "compiler_target": config.compiler_target.value,
                       "source": config.selection_source,
-                      **({"no_build": True} if config.no_build else {})},
+                      **({"no_build": True} if config.no_build else {}),
+                      **({"cbmc": config.cbmc_override} if config.cbmc_override is not None else {})},
         "operational_changes": changes,
     }
     immutable_bytes(run_root, relative + "/manifest.json", canonical_json(manifest))

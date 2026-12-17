@@ -96,6 +96,10 @@ def _workspace(url: str, document: dict) -> dict:
         if _job_enabled(job_id, value)
     }
     composed = ["wave1_review", "wave1_error_state"]
+    if "job_review_data_indexing" in active_jobs and "job_cbmc_analysis" not in active_jobs:
+        owasp_dyn = (active_jobs.get("job_owasp_control_assessment", {}).get("settings") or {}).get("dynamic_authorized")
+        if not owasp_dyn:
+            composed.append("wave1_collection")
     if "job_ci_configuration_analysis" in active_jobs:
         composed.append("ci_configuration_review")
     if "job_project_build" in active_jobs:

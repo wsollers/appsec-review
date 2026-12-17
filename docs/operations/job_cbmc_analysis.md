@@ -11,8 +11,10 @@ last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
 ## Purpose
 
 `job_cbmc_analysis` adds bounded function-entry analysis to eligible, accepted C/C++ scanner
-leads before review indexing. It is enabled by default, uses no model, and never executes a
-target binary. See the [design and artifact contract](../architecture/cbmc-bounded-analysis.md).
+leads before review indexing. It is **disabled by default** (`settings.enabled = false`:
+CBMC `goto-cc` supports C and C++98 only and checks unconstrained function-entry harnesses),
+uses no model, and never executes a target binary. See the
+[design and artifact contract](../architecture/cbmc-bounded-analysis.md).
 
 ## Provisioning and configuration
 
@@ -47,8 +49,33 @@ the central queue; the analysis launch deadline does not bound earlier input ver
 or later index publication. Guardian cancellation, OOM/fatal execution policy stops and input
 integrity failures propagate; the job does not catch or bypass `ReviewStopped`.
 
-Set `settings.enabled = false` to omit the job from a newly resolved graph. Frozen runs
-retain their original configuration and must not be edited to follow this setting.
+### Enabling and disabling CBMC
+
+CBMC is disabled by default (`[jobs.job_cbmc_analysis.settings] enabled = false`). Enable or
+disable it for a fresh run across four surfaces (in precedence order):
+
+1. **Launch flag (`--cbmc` / `--no-cbmc`, `-Cbmc` / `-NoCbmc`):**
+   - Direct CLI: `appsec-review start --cbmc|--no-cbmc`, `appsec-review quick-review --cbmc|--no-cbmc`,
+     and `appsec-review run --cbmc|--no-cbmc`.
+   - Dagster `review-start`: `scripts/review-start.sh --cbmc|--no-cbmc`
+     (`.\scripts\review-start.ps1 -Wsl -Cbmc|-NoCbmc`), setting the `appsec/cbmc` launch tag.
+     Because Dagster compiles `wave1_review` at code-location startup, `review-start --cbmc`
+     requires a stack started with CBMC enabled (`scripts/stack-restart.sh --cbmc` or
+     `.\scripts\stack-restart.ps1 -Wsl -Cbmc`) and refuses otherwise; `--no-cbmc` on a
+     CBMC-enabled stack short-circuits `load`, `analyze`, and `acceptance` per run with
+     `SKIPPED_POLICY` and zero container launches.
+2. **Environment variable (`APPSEC_REVIEW_CBMC=true|false`):**
+   - Direct CLI or `deploy/dagster/.env` / `scripts/stack-{start,restart,rebuild}.sh --cbmc|--no-cbmc`
+     (`-Cbmc` / `-NoCbmc` in PowerShell), carried across `code-location`, `webserver`, and `daemon`.
+3. **Runtime profile TOML (`profiles/<name>.toml`):**
+   - `[jobs.job_cbmc_analysis.settings]` with `enabled = true` or `enabled = false`.
+4. **Base recipe (`appsec-review.toml`):**
+   - `[jobs.job_cbmc_analysis.settings] enabled = false` (shipped default).
+
+Combining `--no-build` (or a no-build profile) with `--cbmc` is rejected because CBMC requires
+captured `compile_commands.json` scopes. Frozen runs record `selection.cbmc` in
+`data/configuration/manifest.json` when overridden, preserve it across `resume` / `plan-resume` /
+`plan-repair` / parent re-execution, and refuse conflicting overrides.
 Disabling a producer or selecting no eligible seeds never establishes safety.
 
 ## Process
@@ -200,16 +227,16 @@ function-discovery or trace shapes; those remain named real-engine acceptance ga
 
 cbmc_analysis
 
-Job: `job_cbmc_analysis`. Enabled in the dev recipe: **true**.
+Job: `job_cbmc_analysis`. Enabled in the dev recipe: **false**.
 Declarations describe possible work, not successful execution or consumed evidence.
 
 ### Steps and tasks
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1099) |
-| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1083) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1073) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1143) |
+| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1122) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1107) |
 
 ### Accepted input declarations
 
@@ -245,11 +272,11 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_cbmc_analysis/test_cbmc_analysis.py` |
+| unit | `tests/unit/job_cbmc_analysis/test_cbmc_analysis.py`<br>`tests/unit/job_cbmc_analysis/test_cbmc_enable_switch.py` |
 
 ### Dagster placement
 
-Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
+Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
 
 Declared predecessors: `job_codeql_analysis`, `job_clang_static_analysis`.
 

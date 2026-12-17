@@ -99,7 +99,8 @@
     },
     "job_cbmc_analysis": {
       "unit": [
-        "tests/unit/job_cbmc_analysis/test_cbmc_analysis.py"
+        "tests/unit/job_cbmc_analysis/test_cbmc_analysis.py",
+        "tests/unit/job_cbmc_analysis/test_cbmc_enable_switch.py"
       ],
       "integration": [],
       "acceptance": [],

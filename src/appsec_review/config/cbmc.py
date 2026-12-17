@@ -8,7 +8,7 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class CbmcSettings:
-    enabled: bool = True
+    enabled: bool = False
     tag: str = "appsec-review/tool-cbmc:6.11.0"
     image_id: str = ""
     max_scopes: int = 8

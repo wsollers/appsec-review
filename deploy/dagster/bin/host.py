@@ -76,6 +76,20 @@ UNVERIFIED_IMAGE = "sha256:" + "0" * 64
 # The webserver's loopback host port; compose.yaml publishes ${APPSEC_DAGSTER_WEB_PORT:-3000}.
 WEB_PORT_VARIABLE = "APPSEC_DAGSTER_WEB_PORT"
 DEFAULT_WEB_PORT = 3000
+CBMC_VARIABLE = "APPSEC_REVIEW_CBMC"
+
+
+def parse_cbmc_setting(raw: str | None) -> bool | None:
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized:
+        return None
+    if normalized in {"true", "1"}:
+        return True
+    if normalized in {"false", "0"}:
+        return False
+    raise ValueError(f"{CBMC_VARIABLE} must be 'true' or 'false': {raw!r}")
 
 
 def reject_native_environment() -> None:

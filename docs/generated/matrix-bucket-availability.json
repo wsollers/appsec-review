@@ -10169,7 +10169,7 @@
       "gap": [
         "T-157"
       ],
-      "job_enabled": true,
+      "job_enabled": false,
       "mcp_tools": {
         "basis": "coverage index=observations",
         "gaps": [],
@@ -10225,7 +10225,7 @@
       "gap": [
         "T-157"
       ],
-      "job_enabled": true,
+      "job_enabled": false,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -10279,7 +10279,7 @@
       "gap": [
         "T-157"
       ],
-      "job_enabled": true,
+      "job_enabled": false,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
@@ -10333,7 +10333,7 @@
       "gap": [
         "T-157"
       ],
-      "job_enabled": true,
+      "job_enabled": false,
       "mcp_tools": {
         "basis": "find/search index=observations; review-package bounded_analysis context",
         "gaps": [],
@@ -10396,7 +10396,7 @@
       "gap": [
         "T-157"
       ],
-      "job_enabled": true,
+      "job_enabled": false,
       "mcp_tools": {
         "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
         "gaps": [],
