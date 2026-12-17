@@ -578,6 +578,13 @@ def build_job(
             verifier_handoffs_emitted=counts["verifier_handoffs"],
             gap_count=len(gaps),
         )
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            unit.job.run_root,
+            repository_root=repo(unit),
+            stage_hint="independent_review_club",
+        )
         return {
             "schema": JOB_SCHEMA,
             "artifact": handoff_ref,

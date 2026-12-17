@@ -542,10 +542,51 @@ def build_job(*, repository_root: Path | None = None,
                 "markdown": artifact_ref(root, cand_md_path),
                 "html": artifact_ref(root, cand_html_path),
             }
+        from appsec_review.reporting.live_issue_trackers import (
+            render_issue_tracker_artifacts,
+            safe_refresh_run_issue_trackers,
+        )
+
+        assembled_ref = unit.output("report.assemble")["artifact"]
+        safe_refresh_run_issue_trackers(
+            root,
+            include_inflight=False,
+            repository_root=_root(unit),
+            stage_hint="final_report_published",
+            final_report_doc=report,
+            final_report_ref=assembled_ref,
+        )
+        pinned_tracker_epoch = "1970-01-01T00:00:00+00:00"
+        tracker_one = render_issue_tracker_artifacts(
+            root,
+            include_inflight=False,
+            repository_root=_root(unit),
+            observed_at=pinned_tracker_epoch,
+            stage_hint="final_report_published",
+            final_report_doc=report,
+            final_report_ref=assembled_ref,
+        )
+        tracker_two = render_issue_tracker_artifacts(
+            root,
+            include_inflight=False,
+            repository_root=_root(unit),
+            observed_at=pinned_tracker_epoch,
+            stage_hint="final_report_published",
+            final_report_doc=report,
+            final_report_ref=assembled_ref,
+        )
+        if tracker_one["files"] != tracker_two["files"]:
+            raise IntegrityError("issue tracker rendering is not deterministic")
+        tracker_refs: dict[str, dict[str, Any]] = {}
+        for tracker_filename, tracker_bytes in sorted(tracker_one["files"].items()):
+            tracker_path = pub_dir / tracker_filename
+            atomic_bytes(tracker_path, tracker_bytes)
+            tracker_refs[tracker_filename] = artifact_ref(root, tracker_path)
         return {
             "artifact": artifact_ref(unit.job.run_root, path),
             "html": artifact_ref(unit.job.run_root, html_path),
             "executive_candidates": candidate_refs,
+            **({"issue_trackers": tracker_refs} if tracker_refs else {}),
             "settings": settings.identity(),
             "gaps": [],
             "terminal_status": "SUCCEEDED",
@@ -734,6 +775,23 @@ def build_job(*, repository_root: Path | None = None,
                 "html": rendered_cands[cid]["html"],
                 "pdf": pdf_record(cand_receipt, cand_files),
             }
+        from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
+
+        expected_trackers = render_issue_tracker_artifacts(
+            run_root,
+            include_inflight=False,
+            repository_root=_root(unit),
+            observed_at="1970-01-01T00:00:00+00:00",
+            stage_hint="final_report_published",
+            final_report_doc=report,
+            final_report_ref=assembled["artifact"],
+        )["files"]
+        rendered_trackers = rendered.get("issue_trackers") or {}
+        if not isinstance(rendered_trackers, Mapping) or set(rendered_trackers) != set(expected_trackers):
+            raise IntegrityError("issue tracker artifacts are missing or unexpected in report.render output")
+        for tracker_filename, expected_bytes in sorted(expected_trackers.items()):
+            if read_bound(run_root, rendered_trackers[tracker_filename]) != expected_bytes:
+                raise IntegrityError(f"{tracker_filename} is not the deterministic rendering of sealed run outputs")
         # SARIF already carries every gate gap. Reuse those identities and the PDF unit's records
         # so publication and runtime outcome aggregation do not count the same gap again.
         gaps = list(pdf["gaps"]) + list(sarif.gaps)
@@ -756,6 +814,7 @@ def build_job(*, repository_root: Path | None = None,
             "markdown": rendered["artifact"],
             "html": rendered["html"],
             "executive_candidates": published_candidates,
+            **({"issue_trackers": dict(rendered_trackers)} if rendered_trackers else {}),
             "sarif": assembled["sarif"],
             "sarif_result": assembled["sarif_result"],
             "gate_handoff": loaded["gate_handoff"],

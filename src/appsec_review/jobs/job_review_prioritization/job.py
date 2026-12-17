@@ -1648,6 +1648,13 @@ def build_job() -> Job:
             gap_count=len(aggregated),
             **telemetry,
         )
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            unit.job.run_root,
+            repository_root=unit.job.repository_root,
+            stage_hint="review_prioritization",
+        )
         pub_out: dict[str, Any] = {
             "schema": SCHEMA, "artifact": artifact, "index_manifest": indexed["manifest"],
             "item_count": ranking_output["file_count"] + ranking_output["function_count"],

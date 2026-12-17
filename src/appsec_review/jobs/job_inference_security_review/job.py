@@ -1038,6 +1038,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     unit, "sast-alert-accounting-initial.json", sast_initial_doc,
                     artifact=INFERENCE_REVIEW_PACKAGES,
                 )
+                from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+                safe_refresh_run_issue_trackers(
+                    unit.job.run_root,
+                    repository_root=repo(unit),
+                    stage_hint="isr.assemble_lead_packages",
+                )
             return result
         return handler
 
@@ -1152,6 +1159,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 lane_out["hunt_scope_accounting"] = _write(
                     unit, "hunt-scope-accounting.json", hunt_acct.to_json(), artifact=CLAIM_LEDGER
                 )
+            from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+            safe_refresh_run_issue_trackers(
+                run_root,
+                repository_root=repo(unit),
+                stage_hint=f"isr.{lane.value}_review",
+            )
             return lane_out
         return handler
 
@@ -1404,11 +1418,21 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id)
         claim_ledger_dir = unit.job.output_dir(CLAIM_LEDGER)
         head = stages.write_ledger(merged, projection, claim_ledger_dir)
-        return {"artifact": _write(unit, "ledger-head-receipt.json", {**head, "receipts_verified": checked},
-                                   artifact=CLAIM_LEDGER),
-                "ledger": _artifact(unit.job.run_root, claim_ledger_dir / "claim-ledger.jsonl"),
-                "projection": _artifact(unit.job.run_root, claim_ledger_dir / "projection.json"),
-                "ledger_head_sha256": merged.head, "gaps": [], "terminal_status": "SUCCEEDED"}
+        ledger_out = {
+            "artifact": _write(unit, "ledger-head-receipt.json", {**head, "receipts_verified": checked},
+                               artifact=CLAIM_LEDGER),
+            "ledger": _artifact(unit.job.run_root, claim_ledger_dir / "claim-ledger.jsonl"),
+            "projection": _artifact(unit.job.run_root, claim_ledger_dir / "projection.json"),
+            "ledger_head_sha256": merged.head, "gaps": [], "terminal_status": "SUCCEEDED",
+        }
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            unit.job.run_root,
+            repository_root=repo(unit),
+            stage_hint="isr.publish_claim_ledger",
+        )
+        return ledger_out
 
     def compare_approved_questions(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
@@ -1615,6 +1639,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         unit.job.events.write("INFERENCE_REVIEW_PUBLISHED", status=handoff["status"],
                               review_incomplete=accounting.review_incomplete, claim_count=accounting.claims_total,
                               finding_count=len(findings), ledger_head_sha256=projection.head)
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            unit.job.run_root,
+            repository_root=repo(unit),
+            stage_hint="isr.publish_handoff",
+        )
         return {"schema": SCHEMA, "artifact": artifact, "status": handoff["status"],
                 "review_incomplete": accounting.review_incomplete, "ledger_head_sha256": projection.head,
                 "item_count": accounting.claims_total, "gaps": gaps,
@@ -1650,6 +1681,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             )
         if preverify_out is None:
             return {"enabled": False, "propositions_total": 0, "gaps": [], "terminal_status": "SUCCEEDED"}
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            unit.job.run_root,
+            repository_root=repo(unit),
+            stage_hint="isr.club_verification",
+        )
         return preverify_out
 
     units = (

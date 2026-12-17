@@ -471,6 +471,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                               compile_failed_count=counts[COMPILE_FAILED], runtime_verified=False,
                               duration_ms=max(0, round((time.monotonic() - started) * 1000)),
                               execution="not_performed_by_policy")
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            unit.job.run_root,
+            repository_root=services.repo(unit),
+            stage_hint="poc_generation",
+        )
         return {"schema": POC_GENERATION_HANDOFF_SCHEMA, "artifact": reference, "counts": summary["counts"],
                 "item_count": len(candidates),
                 "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}

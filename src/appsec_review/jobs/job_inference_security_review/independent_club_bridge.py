@@ -3208,6 +3208,13 @@ def preverify_independent_club_propositions(
     }
     preverified_path = out_dir / "preverified-propositions.json"
     atomic_json(preverified_path, preverified_doc)
+    from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+    safe_refresh_run_issue_trackers(
+        run_root,
+        repository_root=repository_root,
+        stage_hint="isr.club_verification",
+    )
     return {
         "enabled": True,
         "preverified": _bound_artifact_ref(run_root, preverified_path),
