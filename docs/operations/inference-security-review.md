@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_model_connectivity", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 # Inference security review operations
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index"]
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 # C/C++ index jobs: clangd symbol index and Joern CPG
 

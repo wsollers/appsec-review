@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_artifact_security_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_evidence_collection", "job_post_build_security_assessment"]
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 # Lead coverage audit
 

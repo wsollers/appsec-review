@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly"]
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 # Finding-seeded CBMC bounded analysis
 

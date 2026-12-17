@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_report_publication", "job_inference_security_review"]
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 
 # Decision quality implementation plan

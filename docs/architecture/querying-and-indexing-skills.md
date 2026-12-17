@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_artifact_indexing", "job_binary_evidence_indexing", "job_ci_configuration_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_evidence_collection", "job_inference_security_review", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_prioritization", "job_source_history_analysis", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 # Hosted querying and indexing skills architecture
 

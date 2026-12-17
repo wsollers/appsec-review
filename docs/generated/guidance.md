@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "784476ed58da314ac2092cf8896804f66db2c9c6"
+last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry
@@ -40,9 +40,11 @@ Jobs: `job_inference_security_review`.
   "tools": [
     "find",
     "list_codeql_databases",
+    "query_artifacts",
     "query_build_security",
     "query_call_paths",
     "query_cfg_function",
+    "query_change_context",
     "query_code_graph",
     "query_codeql_neighborhood",
     "query_cpg_slice",
@@ -50,6 +52,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_guard_dominators",
     "query_owasp_gaps",
+    "query_sca_reachability",
     "query_syntax",
     "query_threat_boundaries",
     "read_excerpt",
@@ -143,6 +146,7 @@ Jobs: `job_inference_security_review`.
     "query_build_security",
     "query_call_paths",
     "query_cfg_function",
+    "query_change_context",
     "query_ci_configuration",
     "query_code_graph",
     "query_codeql_neighborhood",
@@ -658,9 +662,11 @@ Jobs: `job_inference_security_review`.
     "coverage",
     "find",
     "list_codeql_databases",
+    "query_artifacts",
     "query_build_security",
     "query_call_paths",
     "query_cfg_function",
+    "query_change_context",
     "query_code_graph",
     "query_codeql",
     "query_codeql_neighborhood",
@@ -753,9 +759,11 @@ Jobs: `job_inference_security_review`.
   "tools": [
     "find",
     "list_codeql_databases",
+    "query_artifacts",
     "query_build_security",
     "query_call_paths",
     "query_cfg_function",
+    "query_change_context",
     "query_code_graph",
     "query_codeql_neighborhood",
     "query_cpg_slice",
@@ -763,6 +771,7 @@ Jobs: `job_inference_security_review`.
     "query_doc_drift",
     "query_guard_dominators",
     "query_owasp_gaps",
+    "query_sca_reachability",
     "query_syntax",
     "query_threat_boundaries",
     "read_excerpt",
@@ -923,9 +932,11 @@ Jobs: `job_inference_security_review`.
   "tools": [
     "find",
     "list_codeql_databases",
+    "query_artifacts",
     "query_build_security",
     "query_call_paths",
     "query_cfg_function",
+    "query_change_context",
     "query_ci_configuration",
     "query_code_graph",
     "query_codeql",
