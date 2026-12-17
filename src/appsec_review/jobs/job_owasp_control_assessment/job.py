@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Mapping, Sequence
-from concurrent.futures import FIRST_EXCEPTION, wait
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextvars import copy_context
 import copy
 from dataclasses import dataclass, field
 import hashlib
@@ -214,7 +215,45 @@ _EVENT_COUNTERS = (
     "known_output_tokens_subtotal", "unknown_usage_attempts", "cost_usd", "duration_ms", "retries",
 )
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
-DEFAULT_DAGSTER_CELL_MAX_WORKERS = 3
+DEFAULT_DAGSTER_CELL_MAX_WORKERS = 2
+
+
+def _reduced_concurrency() -> bool:
+    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+
+
+def _submit_without_worker_scope(pool: ThreadPoolExecutor, fn: Any, *args: Any, **kwargs: Any):
+    from appsec_review.fault_context import activity, fault_context_fields
+    from appsec_review.runtime.execution_safety import operation
+    from appsec_review.storage.validation import (
+        _ACTIVE as _VAL_ACTIVE,
+        bind_validation_copy,
+        reset_validation,
+    )
+
+    parent_validation = _VAL_ACTIVE.get()
+
+    def guarded():
+        token = bind_validation_copy(parent_validation) if parent_validation is not None else None
+        try:
+            with (
+                operation(f"thread.{getattr(fn, '__name__', type(fn).__name__)}"),
+                activity("worker.task"),
+            ):
+                return fn(*args, **kwargs)
+        except BaseException as exc:
+            fault_context_fields(exc)
+            raise
+        finally:
+            try:
+                from appsec_review.retrieval.core import close_current_thread_retrieval_pools
+
+                close_current_thread_retrieval_pools()
+            finally:
+                if token is not None:
+                    reset_validation(token)
+
+    return pool.submit(copy_context().run, guarded)
 FALLBACK_CONTEXT_ROWS = 32
 HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
 ASSESSMENT_HIGH_REASONING_TOKENS_PER_SUBJECT = 1_250
@@ -1056,9 +1095,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         output = {}
         nondispatch = []
         settings = parse_settings(unit.job.config.settings)
-        # T-5013: half the worker's input budget (4 bytes per token) is shared by the batch's packages' evidence;
-        # the obligations' own records come first and the rest stays reachable through expansion.
-        input_bytes = int(unit.job.config.settings["model"]["max_input_tokens"]) * 4
+        # T-5013: half the tighter of worker/reviewer input budgets (4 bytes per token) is shared by the batch's
+        # packages' evidence; the obligations' own records come first and the rest stays reachable through expansion.
+        input_bytes = min(
+            int(unit.job.config.settings["model"]["max_input_tokens"]),
+            int(unit.job.config.settings["models"][settings.reviewer_profile]["max_input_tokens"]),
+        ) * 4
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
             values = [
                 scope_package_context(pkg)
@@ -1177,6 +1219,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 positions: Sequence[int], *, worker_limit: int, batches_dir: Path | None = None,
                 claims_dir: Path | None = None, key_sha: str = "", multiprocess: bool = False,
             ) -> dict[int, dict[str, Any]]:
+                if _reduced_concurrency():
+                    effective_limit = 1
+                elif multiprocess:
+                    effective_limit = min(2, max(1, worker_limit))
+                else:
+                    effective_limit = min(6, max(1, worker_limit))
                 launched_count = sum(1 for pos in positions if _is_launched(pos))
                 base_resolver = None
                 shared_part_pool: PublicationThreadPoolExecutor | None = None
@@ -1184,7 +1232,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     base_resolver = _resolver(unit)
                     _warm_resolver(base_resolver)
                     shared_part_pool = PublicationThreadPoolExecutor(
-                        max_workers=max(1, max(1, worker_limit) * 3),
+                        max_workers=effective_limit,
                         thread_name_prefix="owasp-val-part",
                     )
                 try:
@@ -1201,7 +1249,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         remaining_positions.append(pos)
                     if not remaining_positions:
                         return outcomes
-                    worker_count = min(len(remaining_positions), max(1, worker_limit))
+                    worker_count = min(len(remaining_positions), effective_limit)
                     use_pool = (typed.mode is AssessmentMode.ASSESSMENT
                                 and sum(1 for pos in remaining_positions if _is_launched(pos)) > 1
                                 and worker_count > 1)
@@ -1248,10 +1296,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 if rec is not None:
                                     local[pos] = rec
 
-                        with PublicationThreadPoolExecutor(
+                        with ThreadPoolExecutor(
                             max_workers=worker_count, thread_name_prefix="owasp-validation"
                         ) as pool:
-                            futures = [pool.submit(_worker_loop) for _ in range(worker_count)]
+                            futures = [_submit_without_worker_scope(pool, _worker_loop) for _ in range(worker_count)]
                             pending = set(futures)
                             first_exc: BaseException | None = None
                             while pending:
@@ -1432,13 +1480,14 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 for item in unit.output("batching.partition_work")["work"]["batches"]
             }
             packages_by_batch = unit.output("batching.build_packages")["packages"]
+            verify_workers = max(1, min(max_workers, 2 if _reduced_concurrency() else 6))
             needs_review = any(batch_requires_independent_review(batch) for batch in batches)
             base_resolver = _resolver(unit) if needs_review else None
             review_part_pool: PublicationThreadPoolExecutor | None = None
             if base_resolver is not None:
                 _warm_resolver(base_resolver)
                 review_part_pool = PublicationThreadPoolExecutor(
-                    max_workers=max(1, max_workers),
+                    max_workers=max(1, verify_workers),
                     thread_name_prefix="owasp-rev-part",
                 )
             try:
@@ -1468,7 +1517,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     finally:
                         _close_resolver_thread_pool(batch_resolver)
 
-                reviewed_batches = review_batches(batches, reviewer=review, max_workers=max_workers)
+                reviewed_batches = review_batches(
+                    batches,
+                    reviewer=review,
+                    max_workers=verify_workers,
+                    use_worker_scope=False,
+                )
                 verified = tuple(
                     sorted(
                         (dict(result) for batch in reviewed_batches for result in batch["results"]),

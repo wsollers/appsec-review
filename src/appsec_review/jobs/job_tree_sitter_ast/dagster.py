@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from types import MappingProxyType
 
@@ -137,10 +138,13 @@ def build_dagster_job(config, runner_factory):
         published = publish(claim, parsed)
         return finalize(claim, published)
 
+    reduced_concurrency = os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
     executor = multiprocess_executor.configured({
-        "max_concurrent": config.dagster.max_concurrent,
-        "tag_concurrency_limits": [{"key": "appsec/pool", "value": pool, "limit": limit}
-                                   for pool, limit in sorted(config.dagster.pool_limits.items())],
+        "max_concurrent": 1 if reduced_concurrency else config.dagster.max_concurrent,
+        "tag_concurrency_limits": [
+            {"key": "appsec/pool", "value": pool, "limit": 1 if reduced_concurrency else limit}
+            for pool, limit in sorted(config.dagster.pool_limits.items())
+        ],
     })
     return tree_sitter_graph.to_job(description="Dynamic per-scope Tree-sitter AST production.",
                                     executor_def=executor)

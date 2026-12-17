@@ -8,6 +8,7 @@ import copy
 from dataclasses import asdict, fields
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -17,7 +18,14 @@ from typing import Any
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
-from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
+from appsec_review.inference.errors import (
+    CopilotRoutingError,
+    ExecutionLimit,
+    ModelOutputError,
+    ModelTokenCapExceeded,
+    ProviderError,
+    failure_category,
+)
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import (
     CallContext,
@@ -52,7 +60,12 @@ DEFAULT_MAX_LIST_ITEMS = 40
 DEFAULT_MAX_CITATIONS = 24
 DEFAULT_MAX_HYPOTHESES = 8
 GEMINI_MAX_OBLIGATIONS_PER_PART = 4
-MAX_PART_WORKERS = 4
+COPILOT_SDK_MAX_OBLIGATIONS_PER_PART = 8
+MAX_PART_WORKERS = 2
+
+
+def _reduced_concurrency() -> bool:
+    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
 
 
 def _min_requests_per_turn(settings: OwaspSettings | None = None) -> int:
@@ -540,6 +553,8 @@ def _effective_max_obligations_per_part(profile: Mapping[str, Any], settings: Ow
     model_name = str(profile.get("model") or "").strip().lower()
     if model_name.startswith("gemini"):
         return min(configured, GEMINI_MAX_OBLIGATIONS_PER_PART)
+    if str(profile.get("provider") or "").strip() == "copilot-sdk":
+        return min(configured, COPILOT_SDK_MAX_OBLIGATIONS_PER_PART)
     return configured
 
 
@@ -580,6 +595,8 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                    "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id}
     guidance, text = _package_guidance(repository_root, run_root, batch, role, packages, settings.review_flow)
     budget = int(profile["max_input_tokens"])
+    is_copilot_sdk = str(profile.get("provider") or "").strip() == "copilot-sdk"
+    plan_budget = max(1, (budget * 3) // 4) if (is_copilot_sdk and budget >= 16_000) else budget
 
     def estimate(view: Mapping[str, Any]) -> int:
         # Size staged parts against the evidence-bearing turns; for wire-compacted transports,
@@ -592,7 +609,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
             req = _request(view, batch=batch, role=role, guidance=guidance, text=text,
                            profile=profile, settings=settings, transcript=(), queries=0,
                            turn=0, retry=0, part=None, stage=stage, cleaned_body=cleaned)
-            if str(profile.get("provider")) == "copilot-sdk":
+            if is_copilot_sdk:
                 wire_req, _ = encode_request_for_wire(req)
                 vals.append(estimate_tokens(wire_req))
             else:
@@ -604,16 +621,17 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     parts = plan_parts(
         packages,
         estimate=estimate,
-        budget=budget,
+        budget=plan_budget,
         max_supported_obligations=effective_max_obligations,
     )
     outcomes_by_index: dict[int, dict[str, Any]] = {}
     part_metrics_by_index: dict[int, Mapping[str, int]] = {}
     dispatchable_indices = [idx for idx, part in enumerate(parts) if part.dispatch]
 
-    if len(parts) <= 1 or len(dispatchable_indices) <= 1:
-        for idx in dispatchable_indices:
-            outcomes_by_index[idx] = _investigate_part(
+    def _run_one_part(idx: int) -> tuple[dict[str, Any], Mapping[str, int] | None]:
+        part_resolver = _clone_part_resolver(resolver)
+        try:
+            out = _investigate_part(
                 parts[idx],
                 number=idx,
                 parts=len(parts),
@@ -622,7 +640,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 role=role,
                 profile=profile,
                 settings=settings,
-                resolver=resolver,
+                resolver=part_resolver,
                 infer=infer,
                 guidance=guidance,
                 text=text,
@@ -630,75 +648,28 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 correlation=correlation,
                 rescue_profile=rescue_profile,
             )
-    else:
-        part_worker_count = min(len(parts), len(dispatchable_indices), MAX_PART_WORKERS)
-        inline_idx = dispatchable_indices[0]
-        helper_indices = dispatchable_indices[1:]
-        helper_workers = max(1, min(len(helper_indices), part_worker_count - 1))
-        part_queue: deque[int] = deque(helper_indices)
-        part_queue_lock = threading.Lock()
-        cancel_event = threading.Event()
+            metrics_snap = (
+                dict(part_resolver.metrics)
+                if part_resolver is not resolver and hasattr(part_resolver, "metrics")
+                else None
+            )
+            return out, metrics_snap
+        finally:
+            if part_resolver is not resolver:
+                _close_part_resolver_thread_pool(part_resolver)
 
-        def _run_one_part(idx: int) -> tuple[dict[str, Any], Mapping[str, int] | None]:
-            part_resolver = _clone_part_resolver(resolver)
-            try:
-                out = _investigate_part(
-                    parts[idx],
-                    number=idx,
-                    parts=len(parts),
-                    run_root=run_root,
-                    batch=batch,
-                    role=role,
-                    profile=profile,
-                    settings=settings,
-                    resolver=part_resolver,
-                    infer=infer,
-                    guidance=guidance,
-                    text=text,
-                    log=log,
-                    correlation=correlation,
-                    rescue_profile=rescue_profile,
-                )
-                metrics_snap = (
-                    dict(part_resolver.metrics)
-                    if part_resolver is not resolver and hasattr(part_resolver, "metrics")
-                    else None
-                )
-                return out, metrics_snap
-            finally:
-                if part_resolver is not resolver:
-                    _close_part_resolver_thread_pool(part_resolver)
+    if part_pool is not None:
+        if dispatchable_indices:
+            cancel_event = threading.Event()
 
-        def _part_worker_loop() -> tuple[dict[int, dict[str, Any]], dict[int, Mapping[str, int]]]:
-            local_outcomes: dict[int, dict[str, Any]] = {}
-            local_metrics: dict[int, Mapping[str, int]] = {}
-            while not cancel_event.is_set():
-                with part_queue_lock:
-                    if not part_queue or cancel_event.is_set():
-                        return local_outcomes, local_metrics
-                    idx = part_queue.popleft()
-                out, metrics_snap = _run_one_part(idx)
-                local_outcomes[idx] = out
-                if metrics_snap is not None:
-                    local_metrics[idx] = metrics_snap
-            return local_outcomes, local_metrics
+            def _run_pooled_part(idx: int) -> tuple[dict[str, Any], Mapping[str, int] | None] | None:
+                if cancel_event.is_set():
+                    return None
+                return _run_one_part(idx)
 
-        def _dispatch_with_pool(pool: PublicationThreadPoolExecutor) -> None:
-            futures = [pool.submit(_part_worker_loop) for _ in range(helper_workers)]
+            fut_by_idx = {idx: part_pool.submit(_run_pooled_part, idx) for idx in dispatchable_indices}
+            pending = set(fut_by_idx.values())
             first_exc: BaseException | None = None
-            try:
-                inline_out, inline_metrics = _run_one_part(inline_idx)
-                outcomes_by_index[inline_idx] = inline_out
-                if inline_metrics is not None:
-                    part_metrics_by_index[inline_idx] = inline_metrics
-            except BaseException as exc:
-                first_exc = exc
-                cancel_event.set()
-                with part_queue_lock:
-                    part_queue.clear()
-                for fut in futures:
-                    fut.cancel()
-            pending = set(futures)
             while pending:
                 done, pending = wait(pending, return_when=FIRST_EXCEPTION)
                 for fut in done:
@@ -709,26 +680,104 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                         first_exc = exc
                 if first_exc is not None:
                     cancel_event.set()
-                    with part_queue_lock:
-                        part_queue.clear()
                     for fut in pending:
                         fut.cancel()
+                    if pending:
+                        wait(pending)
                     break
             if first_exc is not None:
                 raise first_exc
-            for fut in futures:
-                sub_outcomes, sub_metrics = fut.result()
-                outcomes_by_index.update(sub_outcomes)
-                part_metrics_by_index.update(sub_metrics)
-
-        if part_pool is not None:
-            _dispatch_with_pool(part_pool)
+            for idx, fut in fut_by_idx.items():
+                res_pair = fut.result()
+                assert res_pair is not None
+                out, metrics_snap = res_pair
+                outcomes_by_index[idx] = out
+                if metrics_snap is not None:
+                    part_metrics_by_index[idx] = metrics_snap
+    else:
+        effective_part_workers = 1 if _reduced_concurrency() else MAX_PART_WORKERS
+        if len(parts) <= 1 or len(dispatchable_indices) <= 1 or effective_part_workers <= 1:
+            for idx in dispatchable_indices:
+                outcomes_by_index[idx] = _investigate_part(
+                    parts[idx],
+                    number=idx,
+                    parts=len(parts),
+                    run_root=run_root,
+                    batch=batch,
+                    role=role,
+                    profile=profile,
+                    settings=settings,
+                    resolver=resolver,
+                    infer=infer,
+                    guidance=guidance,
+                    text=text,
+                    log=log,
+                    correlation=correlation,
+                    rescue_profile=rescue_profile,
+                )
         else:
+            part_worker_count = min(len(parts), len(dispatchable_indices), effective_part_workers)
+            inline_idx = dispatchable_indices[0]
+            helper_indices = dispatchable_indices[1:]
+            helper_workers = max(1, min(len(helper_indices), part_worker_count - 1))
+            part_queue: deque[int] = deque(helper_indices)
+            part_queue_lock = threading.Lock()
+            cancel_event = threading.Event()
+
+            def _part_worker_loop() -> tuple[dict[int, dict[str, Any]], dict[int, Mapping[str, int]]]:
+                local_outcomes: dict[int, dict[str, Any]] = {}
+                local_metrics: dict[int, Mapping[str, int]] = {}
+                while not cancel_event.is_set():
+                    with part_queue_lock:
+                        if not part_queue or cancel_event.is_set():
+                            return local_outcomes, local_metrics
+                        idx = part_queue.popleft()
+                    out, metrics_snap = _run_one_part(idx)
+                    local_outcomes[idx] = out
+                    if metrics_snap is not None:
+                        local_metrics[idx] = metrics_snap
+                return local_outcomes, local_metrics
+
             with PublicationThreadPoolExecutor(
                 max_workers=helper_workers,
                 thread_name_prefix="owasp-part",
             ) as local_pool:
-                _dispatch_with_pool(local_pool)
+                futures = [local_pool.submit(_part_worker_loop) for _ in range(helper_workers)]
+                first_exc = None
+                try:
+                    inline_out, inline_metrics = _run_one_part(inline_idx)
+                    outcomes_by_index[inline_idx] = inline_out
+                    if inline_metrics is not None:
+                        part_metrics_by_index[inline_idx] = inline_metrics
+                except BaseException as exc:
+                    first_exc = exc
+                    cancel_event.set()
+                    with part_queue_lock:
+                        part_queue.clear()
+                    for fut in futures:
+                        fut.cancel()
+                pending = set(futures)
+                while pending:
+                    done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+                    for fut in done:
+                        if fut.cancelled():
+                            continue
+                        exc = fut.exception()
+                        if exc is not None and first_exc is None:
+                            first_exc = exc
+                    if first_exc is not None:
+                        cancel_event.set()
+                        with part_queue_lock:
+                            part_queue.clear()
+                        for fut in pending:
+                            fut.cancel()
+                        break
+                if first_exc is not None:
+                    raise first_exc
+                for fut in futures:
+                    sub_outcomes, sub_metrics = fut.result()
+                    outcomes_by_index.update(sub_outcomes)
+                    part_metrics_by_index.update(sub_metrics)
 
     outcomes: list[dict[str, Any]] = []
     outcomes_by_row: dict[str, list[dict[str, Any]]] = {}
@@ -887,24 +936,31 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     queries = 0
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
+    bonus_compaction_calls = 1 if policy.attempts == 1 else 0
     engine = Execution(
-        timeout_seconds=max(1, int(profile["timeout_seconds"]) * max(1, settings.max_turns * policy.attempts)),
-        max_calls=settings.max_turns * policy.attempts,
+        timeout_seconds=max(
+            1,
+            int(profile["timeout_seconds"]) * max(1, settings.max_turns * policy.attempts + bonus_compaction_calls),
+        ),
+        max_calls=settings.max_turns * policy.attempts + 1,
         context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
     )
     current_view = part.view
     cleaned_current_view = _clean(current_view)
     cleaned_consider_view = _clean(question_view(current_view)) if staged else None
-    is_copilot_sdk = str(profile.get("provider")) == "copilot-sdk"
+    is_copilot_sdk = str(profile.get("provider") or "").strip() == "copilot-sdk"
     max_tokens = int(profile["max_input_tokens"])
     part_tag = number if parts > 1 else None
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
+    compaction_retries_used = 0
     for turn in range(settings.max_turns):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
         prior_retry_error: BaseException | None = None
-        for retry in range(policy.attempts):
+        retry = 0
+        max_turn_attempts = policy.attempts
+        while retry < max_turn_attempts:
             active_stage = staged.stage if staged else None
 
             def build_request(view: Mapping[str, Any], *, precleaned: Mapping[str, Any] | None = None) -> ReviewModelRequest:
@@ -925,13 +981,14 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             cached_body = cleaned_consider_view if active_stage is Stage.CONSIDER else cleaned_current_view
             request = build_request(current_view, precleaned=cached_body)
             estimate, request_sha256 = _measure_request(request)
-            if estimate > max_tokens and (transcript or repair_errors or is_rescue):
+            turn_trim_budget = (max_tokens * 4) // 5 if (is_copilot_sdk and max_tokens >= 16_000) else max_tokens
+            if estimate > turn_trim_budget and (transcript or repair_errors or is_rescue):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
                     estimate=lambda candidate: _measure_request(build_request(candidate))[0],
-                    budget=max_tokens, before=estimate)
-                if trimmed_after <= max_tokens:
+                    budget=turn_trim_budget, before=estimate)
+                if trimmed_after <= max_tokens and trimmed_after < estimate:
                     current_view = trimmed_view
                     cleaned_current_view = _clean(current_view)
                     if staged:
@@ -1051,6 +1108,48 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "batch_id": batch["batch_id"], "cell_id": request.cell_id})
             if proposal is not None:
                 break
+            if (
+                isinstance(retry_error, ModelTokenCapExceeded)
+                and retry_error.dimension == "input"
+                and max_tokens >= 64
+                and not safety.active()
+            ):
+                from .batching import trim as _trim_cap
+
+                observed_tokens = max(int(retry_error.tokens), max_tokens + 1)
+                calibrated_budget = max(
+                    1,
+                    min(
+                        (max_tokens * 4) // 5,
+                        (estimate * max_tokens * 9) // (observed_tokens * 10),
+                    ),
+                )
+                trimmed_view, _, trimmed_after = _trim_cap(
+                    current_view,
+                    estimate=lambda candidate: _measure_request(build_request(candidate))[0],
+                    budget=calibrated_budget,
+                    before=estimate,
+                )
+                if trimmed_after < estimate and (
+                    retry + 1 < max_turn_attempts or compaction_retries_used < 1
+                ):
+                    try:
+                        engine.deadline.remaining()
+                    except ExecutionLimit:
+                        terminal = "execution_deadline"
+                        break
+                    if retry + 1 >= max_turn_attempts:
+                        max_turn_attempts += 1
+                        compaction_retries_used += 1
+                    current_view = trimmed_view
+                    cleaned_current_view = _clean(current_view)
+                    if staged:
+                        cleaned_consider_view = _clean(question_view(current_view))
+                    prior_retry_error = retry_error
+                    retry_reason = failure_category(retry_error).value
+                    retry += 1
+                    continue
+                break
             try:
                 if not engine.retry(retry + 1, retry_error, policy):
                     break
@@ -1063,6 +1162,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     repair_errors = (*repair_errors, cleaned_error)[-4:]
             prior_retry_error = retry_error
             retry_reason = failure_category(retry_error).value
+            retry += 1
         if terminal != "succeeded":
             break
         if proposal["action"] == "final":

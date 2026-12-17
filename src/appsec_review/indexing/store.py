@@ -7,6 +7,7 @@ content is producer data: it is read as rows and never interpreted as instructio
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
@@ -42,7 +43,8 @@ _OMIT_OUTPUT_EXTENSIONS: frozenset[str] = frozenset({
 _MAX_HANDOFF_JSON_BYTES = 32 * 1024 * 1024
 _MAX_INLINE_GUARD_BYTES = 65_536
 _COARSE_CLOCK_WINDOW_NS = 25_000_000
-_MAX_HANDOFF_MEMO_ENTRIES = 512
+_MAX_HANDOFF_MEMO_ENTRIES = 8
+_MAX_HANDOFF_MEMO_BYTES = 4 * 1024 * 1024
 
 FileStatStamp = tuple[str, int, int, int, int, int, int]
 
@@ -121,15 +123,20 @@ def _guard_matches_disk(guard: _TrackedFileGuard, now_ns: int) -> bool:
     live = (real_path, st.st_dev, st.st_ino, stat.S_IMODE(st.st_mode), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     if live != guard.stamp:
         return False
-    if guard.guard_bytes is not None and (
-        (live[3] & 0o222) != 0 or abs(now_ns - live[5]) <= _COARSE_CLOCK_WINDOW_NS
-    ):
-        try:
-            with open(real_path, "rb") as stream:
-                if stream.read(_MAX_INLINE_GUARD_BYTES + 1) != guard.guard_bytes:
+    if (live[3] & 0o222) != 0 or abs(now_ns - live[5]) <= _COARSE_CLOCK_WINDOW_NS:
+        if guard.guard_bytes is not None:
+            try:
+                with open(real_path, "rb") as stream:
+                    if stream.read(_MAX_INLINE_GUARD_BYTES + 1) != guard.guard_bytes:
+                        return False
+            except OSError:
+                return False
+        elif guard.sha256 is not None:
+            try:
+                if file_sha256(Path(real_path)) != guard.sha256:
                     return False
-        except OSError:
-            return False
+            except (OSError, ValueError):
+                return False
     return True
 
 
@@ -163,13 +170,42 @@ def _verify_cached_entry(
     return entry.materialize()
 
 
+def _entry_memo_bytes(entry: _CachedHandoffEntry) -> int:
+    return len(entry.handoff_bytes) + sum(
+        len(g.guard_bytes) for g in entry.file_guards if g.guard_bytes is not None
+    )
+
+
+def _total_memo_bytes() -> int:
+    return sum(
+        _entry_memo_bytes(item)
+        for table in (_HANDOFF_MEMO, _LEGACY_HANDOFF_MEMO)
+        for item in table.values()
+    )
+
+
 def _store_memo_entry(memo: dict[tuple[str, str], _CachedHandoffEntry], key: tuple[str, str], entry: _CachedHandoffEntry) -> None:
+    entry_size = _entry_memo_bytes(entry)
     with _HANDOFF_MEMO_LOCK:
-        if key in memo:
-            memo.pop(key, None)
-        elif len(memo) >= _MAX_HANDOFF_MEMO_ENTRIES:
+        memo.pop(key, None)
+        if entry_size > _MAX_HANDOFF_MEMO_BYTES or _MAX_HANDOFF_MEMO_ENTRIES <= 0:
+            return
+        while memo and (
+            len(memo) >= _MAX_HANDOFF_MEMO_ENTRIES
+            or _total_memo_bytes() + entry_size > _MAX_HANDOFF_MEMO_BYTES
+        ):
             memo.pop(next(iter(memo)), None)
+        other = _LEGACY_HANDOFF_MEMO if memo is _HANDOFF_MEMO else _HANDOFF_MEMO
+        while other and _total_memo_bytes() + entry_size > _MAX_HANDOFF_MEMO_BYTES:
+            other.pop(next(iter(other)), None)
         memo[key] = entry
+
+
+def clear_handoff_memo() -> None:
+    """Clear all in-memory synthetic and legacy handoff cache entries."""
+    with _HANDOFF_MEMO_LOCK:
+        _HANDOFF_MEMO.clear()
+        _LEGACY_HANDOFF_MEMO.clear()
 
 
 def _invalidate_validation_alias(val: Any, stamp: FileStatStamp) -> None:
@@ -199,7 +235,12 @@ def _verified_or_observed_file(
             raw_bytes = path.read_bytes()
         except OSError:
             raw_bytes = None
-    guard_bytes = raw_bytes if (raw_bytes is not None and len(raw_bytes) <= _MAX_INLINE_GUARD_BYTES) else None
+    inline_sha = (
+        hashlib.sha256(raw_bytes).hexdigest()
+        if (raw_bytes is not None and len(raw_bytes) <= _MAX_INLINE_GUARD_BYTES)
+        else None
+    )
+    ret_bytes = raw_bytes if need_bytes else None
 
     if val is not None:
         rkey = ("handoff-file-sha256", before[0], "")
@@ -210,11 +251,11 @@ def _verified_or_observed_file(
             if (
                 isinstance(cached_guard, _TrackedFileGuard)
                 and cached_guard.stamp == before
-                and (guard_bytes is None or cached_guard.guard_bytes is None or cached_guard.guard_bytes == guard_bytes)
+                and (inline_sha is None or cached_guard.sha256 is None or cached_guard.sha256 == inline_sha)
             ):
                 if val.snapshot is not None:
                     verified_digest(resolved_run_root, path, cached_sha)
-                return cached_sha, _TrackedFileGuard(before, cached_sha, guard_bytes), raw_bytes
+                return cached_sha, _TrackedFileGuard(before, cached_sha, None), ret_bytes
             _invalidate_validation_alias(val, before)
 
         if file_sha256 is _ORIG_FILE_SHA256:
@@ -222,25 +263,25 @@ def _verified_or_observed_file(
                 verified = val.snapshot.verify_run_file(path)
                 if verified is not None:
                     sha = verified[1].sha256
-                    guard = _TrackedFileGuard(before, sha, guard_bytes)
+                    guard = _TrackedFileGuard(before, sha, None)
                     with val.lock:
                         val.records[rkey] = (guard, sha)
-                    return sha, guard, raw_bytes
+                    return sha, guard, ret_bytes
             alias_key = (before[1], before[2], before[4], before[5], before[6])
             with val.lock:
                 alias_hit = val.aliases.get(alias_key)
-            if alias_hit is not None and (guard_bytes is None or hashlib.sha256(guard_bytes).hexdigest() == alias_hit):
+            if alias_hit is not None and (inline_sha is None or inline_sha == alias_hit):
                 sha = observed_digest(resolved_run_root, path)
-                guard = _TrackedFileGuard(before, sha, guard_bytes)
+                guard = _TrackedFileGuard(before, sha, None)
                 with val.lock:
                     val.records[rkey] = (guard, sha)
-                return sha, guard, raw_bytes
+                return sha, guard, ret_bytes
             if alias_hit is not None:
                 _invalidate_validation_alias(val, before)
 
         sha = file_sha256(path)
         after = _file_stat_stamp(path)
-        guard = _TrackedFileGuard(after, sha, guard_bytes if after == before else None)
+        guard = _TrackedFileGuard(after, sha, None)
         if after == before:
             try:
                 val.remember(path, sha)
@@ -248,11 +289,11 @@ def _verified_or_observed_file(
                 pass
             with val.lock:
                 val.records[rkey] = (guard, sha)
-        return sha, guard, raw_bytes
+        return sha, guard, ret_bytes
 
     sha = file_sha256(path)
     after = _file_stat_stamp(path)
-    return sha, _TrackedFileGuard(after, sha, guard_bytes if after == before else None), raw_bytes
+    return sha, _TrackedFileGuard(after, sha, None), ret_bytes
 
 
 def _read_tracked_small_json(path: Path) -> tuple[Mapping[str, Any] | None, _TrackedFileGuard | None]:
@@ -262,12 +303,12 @@ def _read_tracked_small_json(path: Path) -> tuple[Mapping[str, Any] | None, _Tra
     except OSError:
         return None, None
     stamp = _file_stat_stamp(path, st)
-    guard_bytes = raw if len(raw) <= _MAX_INLINE_GUARD_BYTES else None
+    sha = hashlib.sha256(raw).hexdigest()
     try:
         loaded = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         loaded = None
-    return (loaded if isinstance(loaded, Mapping) else None), _TrackedFileGuard(stamp, None, guard_bytes)
+    return (loaded if isinstance(loaded, Mapping) else None), _TrackedFileGuard(stamp, sha, None)
 
 
 def digest(value: Any) -> str:
@@ -726,20 +767,31 @@ def open_shard(run_root: Path, shard: Mapping[str, Any], *, selection: IndexSele
     if selection is not None:
         if manifest is None:
             raise ValueError("selected store requires its verified manifest context")
-        return open_selected_shard(
+        database = open_selected_shard(
             run_root,
             shard,
             selection=selection,
             manifest=manifest,
             selection_identity=selection_identity,
         )
+        try:
+            database.execute("PRAGMA cache_size = -2048")
+        except Exception:
+            database.close()
+            raise
+        return database
     root_real = os.path.realpath(run_root)
     root_prefix = os.path.join(root_real, "")
     real_path = os.path.realpath(os.path.join(root_real, str(shard["relative_path"])))
     if real_path == root_real or not real_path.startswith(root_prefix) or not os.path.isfile(real_path):
         raise ValueError(f"index shard is unavailable: {shard_key(shard)}")
     database = sqlite3.connect(f"file:{Path(real_path).as_posix()}?mode=ro&immutable=1", uri=True)
-    database.row_factory = sqlite3.Row
+    try:
+        database.row_factory = sqlite3.Row
+        database.execute("PRAGMA cache_size = -2048")
+    except Exception:
+        database.close()
+        raise
     return database
 
 
@@ -773,7 +825,7 @@ def shard_summary(run_root: Path, shard: Mapping[str, Any], *, selection: IndexS
             return deepcopy(summary)
     opened = (open_shard(run_root, shard) if selection is None else
               open_shard(run_root, shard, selection=selection, manifest=manifest))
-    with opened as database:
+    with closing(opened) as database:
         metadata = dict(database.execute("SELECT key, value FROM metadata"))
         entities = int(database.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
         relations = int(database.execute("SELECT COUNT(*) FROM relations").fetchone()[0])
@@ -790,6 +842,28 @@ def shard_summary(run_root: Path, shard: Mapping[str, Any], *, selection: IndexS
 
 _LOCATION = ("path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line", "start_column",
              "end_column", "mapping_method", "confidence", "ambiguous")
+_THIRD_PARTY_SEGMENTS = (
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "vendor",
+    "vendors",
+    "vendored",
+    "node_modules",
+    "bower_components",
+    "external",
+    "externals",
+    "extern",
+)
+_THIRD_PARTY_SQL_EXPR = (
+    "("
+    + " OR ".join(
+        f"INSTR('/' || LOWER(COALESCE(l.path, '')), '/{seg}/') > 0"
+        for seg in _THIRD_PARTY_SEGMENTS
+    )
+    + " OR COALESCE(json_extract(e.payload_json, '$.disposition'), '') IN ('vendored', 'third_party')"
+    + ")"
+)
 
 
 class ShardSet:
@@ -849,30 +923,53 @@ class ShardSet:
 
     def _entity_rows(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str],
                      limit: int | None, behavior_only: bool = False) -> Iterator[dict[str, Any]]:
-        remaining = limit
-        for shard in sorted(shards, key=shard_key):
-            sql = ("SELECT e.identity, e.kind, e.native_id, e.name, e.text, e.payload_json, "
-                   + ", ".join(f"l.{name}" for name in _LOCATION) +
-                   " FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity")
-            parameters: list[Any] = []
-            if kinds:
-                sql += " WHERE e.kind IN (" + ",".join("?" for _ in kinds) + ")"
-                parameters.extend(kinds)
-            if behavior_only:
-                sql += " AND json_type(e.payload_json, '$.evidence[0].behavior') = 'object'"
+        sorted_shards = sorted(shards, key=shard_key)
+        if limit is not None and limit <= 0:
+            return
+        base_select = (
+            "SELECT e.identity, e.kind, e.native_id, e.name, e.text, e.payload_json, "
+            + ", ".join(f"l.{name}" for name in _LOCATION)
+            + " FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity"
+        )
+        base_clauses: list[str] = []
+        base_params: list[Any] = []
+        if kinds:
+            base_clauses.append("e.kind IN (" + ",".join("?" for _ in kinds) + ")")
+            base_params.extend(kinds)
+        if behavior_only:
+            base_clauses.append("json_type(e.payload_json, '$.evidence[0].behavior') = 'object'")
+
+        if limit is None:
+            sql = base_select
+            if base_clauses:
+                sql += " WHERE " + " AND ".join(base_clauses)
             sql += " ORDER BY e.identity"
-            if remaining is not None:
-                sql += " LIMIT ?"
-                parameters.append(remaining)
-            with self._open_shard(shard) as database:
-                for row in database.execute(sql, parameters):
-                    location = None if row["path"] is None else {name: row[name] for name in _LOCATION}
-                    yield {"identity": row["identity"], "kind": row["kind"], "native_id": row["native_id"],
-                           "name": row["name"], "text": row["text"], "payload": json.loads(row["payload_json"]),
-                           "location": location, "index": shard["name"],
-                           "shard_id": str(shard.get("shard_id", "default")),
-                           "job": shard.get("producer", {}).get("job")}
-                    if remaining is not None:
+            for shard in sorted_shards:
+                with closing(self._open_shard(shard)) as database:
+                    for row in database.execute(sql, base_params):
+                        location = None if row["path"] is None else {name: row[name] for name in _LOCATION}
+                        yield {"identity": row["identity"], "kind": row["kind"], "native_id": row["native_id"],
+                               "name": row["name"], "text": row["text"], "payload": json.loads(row["payload_json"]),
+                               "location": location, "index": shard["name"],
+                               "shard_id": str(shard.get("shard_id", "default")),
+                               "job": shard.get("producer", {}).get("job")}
+            return
+
+        remaining = limit
+        for tp_clause in (f"NOT {_THIRD_PARTY_SQL_EXPR}", _THIRD_PARTY_SQL_EXPR):
+            clauses = [*base_clauses, tp_clause]
+            sql = base_select + " WHERE " + " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?"
+            for shard in sorted_shards:
+                if remaining <= 0:
+                    return
+                with closing(self._open_shard(shard)) as database:
+                    for row in database.execute(sql, [*base_params, remaining]):
+                        location = None if row["path"] is None else {name: row[name] for name in _LOCATION}
+                        yield {"identity": row["identity"], "kind": row["kind"], "native_id": row["native_id"],
+                               "name": row["name"], "text": row["text"], "payload": json.loads(row["payload_json"]),
+                               "location": location, "index": shard["name"],
+                               "shard_id": str(shard.get("shard_id", "default")),
+                               "job": shard.get("producer", {}).get("job")}
                         remaining -= 1
                         if remaining <= 0:
                             return
@@ -884,7 +981,7 @@ class ShardSet:
             if kinds:
                 sql += " WHERE kind IN (" + ",".join("?" for _ in kinds) + ")"
                 parameters.extend(kinds)
-            with self._open_shard(shard) as database:
+            with closing(self._open_shard(shard)) as database:
                 for row in database.execute(sql + " ORDER BY relation_id", parameters):
                     yield {"kind": row["kind"], "source_id": row["source_id"], "target_id": row["target_id"],
                            "exact": bool(row["exact"]), "confidence": float(row["confidence"]),
@@ -894,7 +991,7 @@ class ShardSet:
     def coverage(self, shards: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for shard in sorted(shards, key=shard_key):
-            with self._open_shard(shard) as database:
+            with closing(self._open_shard(shard)) as database:
                 rows.extend({"index": shard["name"], "shard_id": str(shard.get("shard_id", "default")),
                              "area": row["area"], "status": row["status"], "gap": row["gap"]}
                             for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status, gap"))
@@ -903,6 +1000,6 @@ class ShardSet:
     def entity_ids(self) -> set[str]:
         found: set[str] = set()
         for shard in self.shards:
-            with self._open_shard(shard) as database:
+            with closing(self._open_shard(shard)) as database:
                 found.update(str(row[0]) for row in database.execute("SELECT identity FROM entities"))
         return found

@@ -30,7 +30,7 @@ from appsec_review.storage import file_sha256
 from appsec_review.storage.atomic import timed_fsync
 
 from .cfg import CFG_SCHEMA, FileCfgResult, GuardDominator, synthesize_file_cfg, write_scope_cfg_artifacts
-from .model import GrammarLock, Scope
+from .model import GrammarLock, Scope, is_vendor_source_path
 from .projection import DEFINITIONS, project
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.retrieval.syntax_contract import SCHEMA as PROJECTION_SCHEMA
@@ -483,6 +483,7 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
                     cfg_dir: Path | None = None,
                     consume_input: bool = False,
                     sort_chunk_lines: int = DEFAULT_SORT_CHUNK_LINES,
+                    skip_vendor_ast: bool = False,
                     ) -> tuple[Mapping[str, Any], IndexIdentity, Mapping[str, Any]]:
     """Normalize one scope's container output into its ``analysis`` shard.
 
@@ -502,10 +503,26 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
     accepted = {path: str(item["sha256"]) for path, item in sources.items()}
 
     def disposition_of(path: str) -> str:
-        value = sources[path].get("disposition")
+        item = sources[path]
+        value = item.get("disposition")
         if value:
             return str(value)
-        return dispositions.classify(path) if dispositions is not None else FIRST_PARTY
+        ownership_path = str(item.get("workspace_path", path)) if item.get("source_backing") else path
+        return dispositions.classify(ownership_path) if dispositions is not None else FIRST_PARTY
+
+    vendor_paths: dict[str, str] = {}
+    if skip_vendor_ast:
+        for cand_path, cand_item in sources.items():
+            ownership_path = (
+                str(cand_item.get("workspace_path", cand_path))
+                if cand_item.get("source_backing")
+                else cand_path
+            )
+            raw_kind = disposition_of(cand_path)
+            if is_vendor_source_path(ownership_path, disposition=raw_kind) or (
+                ownership_path != cand_path and is_vendor_source_path(cand_path, disposition=raw_kind)
+            ):
+                vendor_paths[cand_path] = raw_kind if raw_kind != FIRST_PARTY else "vendored"
 
     files_by_disposition: dict[str, int] = {}
     nodes_by_disposition: dict[str, int] = {}
@@ -554,6 +571,21 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
             status = str(record.get("status"))
             if record.get("sha256") != accepted[path]:
                 raise ValueError("container output source hash mismatch")
+            if path in vendor_paths:
+                if mutable_sources is not None:
+                    mutable_sources.pop(path, None)
+                if consume_input and isinstance(record, dict):
+                    record.pop("nodes", None)
+                eff_kind = vendor_paths[path]
+                excluded_by_disposition[eff_kind] = excluded_by_disposition.get(eff_kind, 0) + 1
+                excluded_files.append({"path": path, "disposition": eff_kind, "reason": "vendor_ast_skipped"})
+                builder.add_coverage(
+                    path,
+                    "partial",
+                    f"{path}: vendor_ast_skipped; {eff_kind} file skipped from full AST and CFG shard emission "
+                    "(counted, not a gap)",
+                )
+                continue
             kind = disposition_of(path)
             files_by_disposition[kind] = files_by_disposition.get(kind, 0) + 1
             if status == "TRUNCATED":
@@ -864,6 +896,19 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
             del (nodes, ordinals, ids, projection, fn_by_ord, branch_by_ord, ord_to_block,
                  ord_to_guards, base_payload_cache, entity_payload_cache, serialized_guards_cache, file_cfg)
 
+        for path in sorted(set(vendor_paths) - seen_files):
+            seen_files.add(path)
+            if mutable_sources is not None:
+                mutable_sources.pop(path, None)
+            eff_kind = vendor_paths[path]
+            excluded_by_disposition[eff_kind] = excluded_by_disposition.get(eff_kind, 0) + 1
+            excluded_files.append({"path": path, "disposition": eff_kind, "reason": "vendor_ast_skipped"})
+            builder.add_coverage(
+                path,
+                "partial",
+                f"{path}: vendor_ast_skipped; {eff_kind} file skipped from full AST and CFG shard emission "
+                "(counted, not a gap)",
+            )
         missing = sorted(set(accepted) - seen_files)
         gaps.extend(f"{path}: container omitted accepted file" for path in missing)
         for path in missing:

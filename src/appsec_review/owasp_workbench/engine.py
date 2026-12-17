@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import FIRST_EXCEPTION, wait
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextvars import copy_context
 import hashlib
+import os
 from pathlib import PurePosixPath
 import re
 import threading
@@ -712,7 +714,50 @@ def assess_batch(batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]
                         "cost_usd": None, "duration_ms": 0, "retries": 0}}
 
 
-DEFAULT_MAX_WORKERS = 12
+DEFAULT_MAX_WORKERS = 6
+
+
+def _reduced_concurrency() -> bool:
+    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+
+
+def _submit_without_worker_scope(
+    pool: ThreadPoolExecutor,
+    fn: Callable[..., Any],
+    *args: Any,
+    **kwargs: Any,
+):
+    from appsec_review.fault_context import activity, fault_context_fields
+    from appsec_review.runtime.execution_safety import operation
+    from appsec_review.storage.validation import (
+        _ACTIVE as _VAL_ACTIVE,
+        bind_validation_copy,
+        reset_validation,
+    )
+
+    parent_validation = _VAL_ACTIVE.get()
+
+    def guarded():
+        token = bind_validation_copy(parent_validation) if parent_validation is not None else None
+        try:
+            with (
+                operation(f"thread.{getattr(fn, '__name__', type(fn).__name__)}"),
+                activity("worker.task"),
+            ):
+                return fn(*args, **kwargs)
+        except BaseException as exc:
+            fault_context_fields(exc)
+            raise
+        finally:
+            try:
+                from appsec_review.retrieval.core import close_current_thread_retrieval_pools
+
+                close_current_thread_retrieval_pools()
+            finally:
+                if token is not None:
+                    reset_validation(token)
+
+    return pool.submit(copy_context().run, guarded)
 
 
 def batch_requires_independent_review(batch: Mapping[str, Any]) -> bool:
@@ -733,9 +778,11 @@ def review_batches(
     *,
     reviewer: Callable[[Mapping[str, Any]], Mapping[str, Any]],
     max_workers: int = DEFAULT_MAX_WORKERS,
+    use_worker_scope: bool = True,
 ) -> list[dict[str, Any]]:
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
+    effective_workers = min(max_workers, 2 if _reduced_concurrency() else 6)
     items = list(batch_results)
     if not items:
         return []
@@ -748,46 +795,53 @@ def review_batches(
     for idx, batch in enumerate(items):
         if idx not in eligible_set:
             outcomes[idx] = dict(reviewer(batch))
-    worker_count = min(len(eligible_indices), max_workers)
-    if len(eligible_indices) <= 1 or worker_count <= 1:
+    if not eligible_indices:
+        return [outcomes[idx] for idx in range(len(items))]
+    worker_count = max(1, min(len(eligible_indices), effective_workers))
+    if not use_worker_scope and worker_count <= 1:
         for idx in eligible_indices:
             outcomes[idx] = dict(reviewer(items[idx]))
-    else:
-        queue: deque[int] = deque(eligible_indices)
-        queue_lock = threading.Lock()
+        return [outcomes[idx] for idx in range(len(items))]
 
-        def _worker_loop() -> dict[int, dict[str, Any]]:
-            local: dict[int, dict[str, Any]] = {}
-            while True:
-                with queue_lock:
-                    if not queue:
-                        return local
-                    idx = queue.popleft()
-                local[idx] = dict(reviewer(items[idx]))
+    queue: deque[int] = deque(eligible_indices)
+    queue_lock = threading.Lock()
 
-        with PublicationThreadPoolExecutor(
-            max_workers=worker_count,
-            thread_name_prefix="owasp-independent-review",
-        ) as pool:
+    def _worker_loop() -> dict[int, dict[str, Any]]:
+        local: dict[int, dict[str, Any]] = {}
+        while True:
+            with queue_lock:
+                if not queue:
+                    return local
+                idx = queue.popleft()
+            local[idx] = dict(reviewer(items[idx]))
+
+    pool_cls = PublicationThreadPoolExecutor if use_worker_scope else ThreadPoolExecutor
+    with pool_cls(
+        max_workers=worker_count,
+        thread_name_prefix="owasp-independent-review",
+    ) as pool:
+        if use_worker_scope:
             futures = [pool.submit(_worker_loop) for _ in range(worker_count)]
-            pending = set(futures)
-            first_exc: BaseException | None = None
-            while pending:
-                done, pending = wait(pending, return_when=FIRST_EXCEPTION)
-                for fut in done:
-                    exc = fut.exception()
-                    if exc is not None and first_exc is None:
-                        first_exc = exc
-                if first_exc is not None:
-                    with queue_lock:
-                        queue.clear()
-                    for fut in pending:
-                        fut.cancel()
-                    break
+        else:
+            futures = [_submit_without_worker_scope(pool, _worker_loop) for _ in range(worker_count)]
+        pending = set(futures)
+        first_exc: BaseException | None = None
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_EXCEPTION)
+            for fut in done:
+                exc = fut.exception()
+                if exc is not None and first_exc is None:
+                    first_exc = exc
             if first_exc is not None:
-                raise first_exc
-            for fut in futures:
-                outcomes.update(fut.result())
+                with queue_lock:
+                    queue.clear()
+                for fut in pending:
+                    fut.cancel()
+                break
+        if first_exc is not None:
+            raise first_exc
+        for fut in futures:
+            outcomes.update(fut.result())
     return [outcomes[idx] for idx in range(len(items))]
 
 

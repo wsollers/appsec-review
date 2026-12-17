@@ -167,16 +167,19 @@ separates actions, application/model services, and Docker/containerd overhead un
 
 | Slice | CPU ceiling | RAM ceiling | PID ceiling |
 | --- | --- | --- | --- |
-| `appsecreview.slice` | 16 | 20 GiB | 8192 |
+| `appsecreview.slice` | 24 | 28 GiB | 12288 |
 | `appsecreview-actions.slice` | 8 | 10 GiB | 2048 |
-| `appsecreview-services.slice` | 6 | 8 GiB | 4096 |
+| `appsecreview-services.slice` | 16 | 20 GiB | 6400 |
 | `appsecreview-engine.slice` | 2 | 2 GiB | 2048 |
 
-All slices require zero swap. The daemon default cgroup parent routes tool containers into the
-actions slice; service drop-ins put Docker/containerd in the engine slice. Compose explicitly
-routes its five services into the services slice, with individual CPU/RAM/PID ceilings:
-code location 4 / 8 GiB / 2048, PostgreSQL 1 / 1 GiB / 1024, result cache 0.5 / 512 MiB / 256,
-webserver and daemon each 0.5 / 1 GiB / 512. Container memory-plus-swap equals memory.
+All slices require zero swap. `scripts/configure-wsl-slices.sh` is the idempotent slice provisioner
+that writes and verifies all four systemd slice units (`--check` inspects without modifying the
+host) so host slice ceilings always exceed container limits. The daemon default cgroup parent
+routes tool containers into the actions slice; service drop-ins put Docker/containerd in the engine
+slice. Compose explicitly routes its five services into the services slice, with individual
+CPU/RAM/PID ceilings: code location 12 / 14 GiB / 3072, PostgreSQL 1 / 1 GiB / 1024, result cache
+0.5 / 512 MiB / 256, webserver and daemon each 0.5 / 1 GiB / 512. Container memory-plus-swap equals
+memory.
 
 Approval and declared settings are not proof of enforcement. Before launch, inspect effective
 `cpu.max`, `memory.max`, `memory.swap.max`, `pids.max` and actual daemon/service/task membership.

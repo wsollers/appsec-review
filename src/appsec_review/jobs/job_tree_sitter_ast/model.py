@@ -17,6 +17,36 @@ SUPPORTED_LANGUAGES = frozenset({
     "C#", "Python", "PHP", "Ruby", "TSX", "Kotlin", "PowerShell", "Shell",
 })
 
+VENDOR_DIRECTORY_SEGMENTS = frozenset({
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "vendor",
+    "vendors",
+    "vendored",
+    "node_modules",
+    "bower_components",
+    "external",
+    "externals",
+    "extern",
+})
+_VENDOR_DISPOSITIONS = frozenset({"vendored", "third_party"})
+
+
+def is_vendor_source_path(path: str | None, *, disposition: str | None = None) -> bool:
+    """Return True when ``path`` or ``disposition`` identifies third-party/vendor source code."""
+    if isinstance(disposition, str) and disposition.lower() in _VENDOR_DISPOSITIONS:
+        return True
+    if not path:
+        return False
+    raw = str(path).replace("\\", "/")
+    has_trailing_slash = raw.endswith("/")
+    parts = [segment for segment in raw.split("/") if segment and segment != "."]
+    if parts and parts[0].lower() == "@generated":
+        parts = parts[2:] if len(parts) >= 3 else parts[1:]
+    dir_segments = parts if has_trailing_slash else parts[:-1]
+    return any(segment.lower() in VENDOR_DIRECTORY_SEGMENTS for segment in dir_segments)
+
 
 @dataclass(frozen=True, slots=True)
 class GrammarLock:
@@ -149,7 +179,8 @@ def _index_exclusions(
 
 def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
                 max_source_bytes_per_scope: int = 16 * 1024 * 1024,
-                dispositions: SourceDispositions | None = None) -> tuple[Scope, ...]:
+                dispositions: SourceDispositions | None = None,
+                skip_vendor_files: bool = False) -> tuple[Scope, ...]:
     """Route only accepted inventory files into stable project/language source scopes.
 
     Within a scope the files are ordered first-party first (T-5016), then by path, so the container's
@@ -175,6 +206,12 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
             continue
         has_backing = bool(item.get("source_backing"))
         ownership_path = str(item.get("workspace_path", path)) if has_backing else path
+        classified_disposition = classify(ownership_path)
+        if skip_vendor_files and is_vendor_source_path(
+            ownership_path,
+            disposition=str(item.get("disposition") or classified_disposition),
+        ):
+            continue
         owner = comp_exact.get(ownership_path)
         pos = ownership_path.rfind("/")
         while pos != -1:
@@ -217,7 +254,7 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
                 translation_root = project_root
         routed_language = "TSX" if path.lower().endswith(".tsx") else str(language)
         key = (project_id, translation_id, routed_language)
-        buckets.setdefault(key, []).append({**item, **scope_fields(item), "disposition": classify(ownership_path)})
+        buckets.setdefault(key, []).append({**item, **scope_fields(item), "disposition": classified_disposition})
         metadata[key] = (project_root, translation_root)
     all_exclusions, excl_exact, excl_slash = _index_exclusions(catalog.get("gaps", ()))
     relevant_by_root: dict[str, tuple[Mapping[str, Any], ...]] = {}

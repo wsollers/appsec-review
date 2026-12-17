@@ -6,6 +6,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor as Thread
 from dataclasses import asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -37,6 +38,7 @@ from appsec_review.jobs.artifacts import (
     TREE_SITTER_SCOPE_RESULTS,
     TREE_SITTER_TOOL_IO,
 )
+from appsec_review.jobs.delivery_scope import source_in_scope
 from appsec_review.jobs.job_target_catalog.reader import load_accepted_catalog
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.retrieval.core import resolve_context_manifest
@@ -52,7 +54,7 @@ from .cfg import (
     MAX_CFG_FUNCTIONS_PER_FILE,
     cfg_limits_context,
 )
-from .model import GrammarLock, partition_scopes, plan_scopes
+from .model import GrammarLock, is_vendor_source_path, partition_scopes, plan_scopes
 from .normalize import NORMALIZER_SCHEMA
 from .scope_execution import (
     _ParserBatchCache,
@@ -106,7 +108,7 @@ TOPOLOGY = {
 }
 SCHEMA = "appsec-review/tree-sitter-ast/1"
 ExecutorFactory = Callable[[UnitContext], ContainerExecutor]
-_SUMMARY_GAP_SCOPES = frozenset({"generated-source-lane", "catalog-exclusions"})
+_SUMMARY_GAP_SCOPES = frozenset({"generated-source-lane", "catalog-exclusions", "vendor-ast-slimming"})
 
 
 def _gap_reason_text(value: Any) -> str:
@@ -135,7 +137,9 @@ def _disposition_gap_records(
         reasons = [text for gap in value.get("gaps", ()) if (text := _gap_reason_text(gap))]
         reason = value.get("reason")
         if isinstance(reason, str) and reason:
-            if not reasons or (scope_id not in _SUMMARY_GAP_SCOPES and reason not in reasons):
+            if scope_id != "vendor-ast-slimming" and (
+                not reasons or (scope_id not in _SUMMARY_GAP_SCOPES and reason not in reasons)
+            ):
                 reasons.append(reason)
         for text in reasons:
             record = producer_gap(
@@ -303,10 +307,51 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
 
     def route(unit: UnitContext) -> Mapping[str, Any]:
         loaded = unit.output("load.accepted_inputs")
+        accepted = loaded["accepted"]
         settings = unit.job.config.settings
-        scopes = plan_scopes(loaded["accepted"], max_files_per_scope=int(settings["max_files_per_scope"]),
+        disp = job_dispositions(settings)
+        non_vendor_files: list[Any] = []
+        vendor_skipped: list[Mapping[str, Any]] = []
+        vendor_excluded_counts: dict[str, int] = {}
+        for item in accepted.get("files", ()):
+            if not isinstance(item, Mapping):
+                continue
+            path = str(item.get("path", ""))
+            language = item.get("language")
+            if path and language is not None and source_in_scope(item):
+                ownership_path = str(item.get("workspace_path", path)) if item.get("source_backing") else path
+                raw_disp = str(item.get("disposition") or disp.classify(ownership_path))
+                if is_vendor_source_path(ownership_path, disposition=raw_disp) or (
+                    ownership_path != path and is_vendor_source_path(path, disposition=raw_disp)
+                ):
+                    vendor_skipped.append(item)
+                    eff_disp = raw_disp if raw_disp and raw_disp != "first_party" else "vendored"
+                    vendor_excluded_counts[eff_disp] = vendor_excluded_counts.get(eff_disp, 0) + 1
+                    continue
+            non_vendor_files.append(item)
+        vendor_files_skipped = len(vendor_skipped)
+        vendor_bytes_skipped = sum(max(0, int(item.get("size_bytes", 0))) for item in vendor_skipped)
+        vendor_excluded_by_disposition = dict(sorted(vendor_excluded_counts.items()))
+        vendor_slimming_summary = (
+            {
+                "scope_id": "vendor-ast-slimming",
+                "vendor_files_skipped": vendor_files_skipped,
+                "vendor_bytes_skipped": vendor_bytes_skipped,
+                "excluded_by_disposition": vendor_excluded_by_disposition,
+                "reason": (
+                    f"skipped full AST and CFG shard emission for {vendor_files_skipped} "
+                    f"third-party/vendor source file(s) ({vendor_bytes_skipped} bytes); "
+                    "first-party files parsed in full"
+                ),
+            }
+            if vendor_files_skipped > 0
+            else None
+        )
+        routed_catalog = {**accepted, "files": non_vendor_files} if vendor_skipped else accepted
+        scopes = plan_scopes(routed_catalog, max_files_per_scope=int(settings["max_files_per_scope"]),
                              max_source_bytes_per_scope=int(settings["max_source_bytes_per_scope"]),
-                             dispositions=job_dispositions(settings))
+                             dispositions=disp,
+                             skip_vendor_files=True)
         policy_gaps = ()
         if not unit.job.tools.enable_swift:
             swift_scopes = tuple(scope for scope in scopes if is_swift_language(scope.language))
@@ -344,6 +389,10 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         values = [asdict(scope) for scope in runnable]
         return {"scopes": values, "skipped_scopes": list(skipped_scopes), "gaps": gap_records,
                 "scope_count": len(scopes), "runnable_scope_count": len(values),
+                "vendor_files_skipped": vendor_files_skipped,
+                "vendor_bytes_skipped": vendor_bytes_skipped,
+                "vendor_excluded_by_disposition": vendor_excluded_by_disposition,
+                "vendor_slimming_summary": vendor_slimming_summary,
                 "terminal_status": "PARTIAL" if skipped_scopes else "SUCCEEDED"}
 
     def parse_scopes(unit: UnitContext) -> Mapping[str, Any]:
@@ -362,7 +411,11 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                 else None
             )
             cfg_edges = int(settings.get("max_cfg_edges_per_function", MAX_CFG_EDGES_PER_FUNCTION))
-            workers = min(int(settings["workers"]), max(1, len(planned["scopes"])))
+            workers = (
+                1
+                if os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+                else min(int(settings["workers"]), max(1, len(planned["scopes"])))
+            )
             parser_cache = _ParserBatchCache()
             with cfg_limits_context(
                 max_functions_per_file=cfg_fns,
@@ -413,18 +466,46 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         terminal = "PARTIAL" if any(value.get("terminal_status") != "SUCCEEDED" for value in dispositions) else "SUCCEEDED"
         return {"dispositions": dispositions, "gaps": gap_records, "gap_messages": gap_messages,
                 "terminal_status": terminal,
+                "vendor_files_skipped": int(planned.get("vendor_files_skipped", 0)),
+                "vendor_bytes_skipped": int(planned.get("vendor_bytes_skipped", 0)),
+                "vendor_excluded_by_disposition": dict(planned.get("vendor_excluded_by_disposition") or {}),
+                "vendor_slimming_summary": planned.get("vendor_slimming_summary"),
                 "scope_count": planned["scope_count"], "successful_scope_count": sum(
                     value.get("terminal_status") in {"SUCCEEDED", "PARTIAL"} and "index_identity" in value for value in results)}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         parsed = unit.output("parse.dynamic_scopes")
         successful = [value for value in parsed["dispositions"] if "index_identity" in value]
+        vendor_files_skipped = int(parsed.get("vendor_files_skipped", 0)) + sum(
+            int(value.get("vendor_files_skipped", 0)) for value in successful
+        )
+        vendor_bytes_skipped = int(parsed.get("vendor_bytes_skipped", 0)) + sum(
+            int(value.get("vendor_bytes_skipped", 0)) for value in successful
+        )
+        vendor_excluded_route: dict[str, int] = {
+            str(name): int(count)
+            for name, count in (parsed.get("vendor_excluded_by_disposition") or {}).items()
+        }
+        vendor_excluded_all: dict[str, int] = dict(vendor_excluded_route)
+        for value in successful:
+            for name, count in (value.get("vendor_excluded_by_disposition") or {}).items():
+                vendor_excluded_all[str(name)] = vendor_excluded_all.get(str(name), 0) + int(count)
+        vendor_excluded_all = dict(sorted(vendor_excluded_all.items()))
         indexes = [IndexIdentity(**{**value["index_identity"],
                                     "gaps": tuple(value["index_identity"].get("gaps", ()))}) for value in successful]
-        coverage_fingerprint = hashlib.sha256(json.dumps({
+        coverage_payload: dict[str, Any] = {
             "schema": SCHEMA, "attempt_id": unit.job.attempt_id,
             "target_snapshot": unit.job.source_fingerprint, "dispositions": parsed["dispositions"],
-        }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        }
+        if vendor_files_skipped > 0:
+            coverage_payload["vendor_ast_slimming"] = {
+                "vendor_files_skipped": vendor_files_skipped,
+                "vendor_bytes_skipped": vendor_bytes_skipped,
+                "excluded_by_disposition": vendor_excluded_all,
+            }
+        coverage_fingerprint = hashlib.sha256(
+            json.dumps(coverage_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
         if not successful:
             empty_shard_id = f"tree-sitter-coverage-empty-{unit.job.attempt_id}"
             empty_path = unit.job.open_sqlite_output(TREE_SITTER_AST, f"{empty_shard_id}.sqlite")
@@ -448,15 +529,26 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                       "partial" if "index_identity" in value else "unavailable")
             detail = "; ".join(value.get("gaps", ())) or value.get("reason")
             coverage.add_coverage(str(value["scope_id"]), status, detail)
+        if vendor_files_skipped > 0:
+            coverage.add_coverage(
+                "vendor-ast-slimming",
+                "partial",
+                f"skipped full AST and CFG shard emission for {vendor_files_skipped} "
+                f"third-party/vendor source file(s) ({vendor_bytes_skipped} bytes); "
+                "first-party files parsed in full",
+            )
         coverage_sha = coverage.build()
         _remember_file_digest(unit.job.run_root, coverage_path, coverage_sha)
         gap_records = _disposition_gap_records(unit.unit_id, parsed["dispositions"])
         gap_messages = list(parsed.get("gap_messages") or _gap_reasons(gap_records))
+        scope_languages = {str(value["scope_id"]): str(value["language"])
+                           for value in parsed["dispositions"]}
+        if vendor_files_skipped > 0:
+            scope_languages["vendor-ast-slimming"] = "n/a"
         indexes.append(IndexIdentity("analysis", "appsec-review/retrieval-index/2", coverage_sha,
             coverage_fingerprint, coverage_path.relative_to(unit.job.run_root).as_posix(),
             {"job": "job_tree_sitter_ast", "unit": unit.unit_id,
-             "scope_languages": {str(value["scope_id"]): str(value["language"])
-                                 for value in parsed["dispositions"]}}, tuple(gap_messages),
+             "scope_languages": scope_languages}, tuple(gap_messages),
             f"tree-sitter-coverage-{unit.job.attempt_id}"))
         _invalidate_mode_changed_paths(
             unit.job.run_root,
@@ -492,11 +584,41 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
             for value in successful
             for lang in (value.get("counts", {}).get("cfg_languages") or ())
         })
+        if vendor_files_skipped > 0:
+            counts["vendor_files_skipped"] = vendor_files_skipped
+            counts["vendor_bytes_skipped"] = vendor_bytes_skipped
         dispositions: dict[str, dict[str, int]] = {"files": {}, "nodes": {}, "excluded_files": {}}
         for value in successful:
             for table, entries in (value.get("counts", {}).get("dispositions") or {}).items():
                 for name, count in entries.items():
                     dispositions.setdefault(table, {})[name] = dispositions.get(table, {}).get(name, 0) + int(count)
+        for name, count in vendor_excluded_route.items():
+            dispositions["excluded_files"][name] = dispositions["excluded_files"].get(name, 0) + int(count)
+        vendor_ast_slimming = (
+            parsed.get("vendor_slimming_summary")
+            if isinstance(parsed.get("vendor_slimming_summary"), Mapping)
+            and int(parsed.get("vendor_files_skipped", 0)) == vendor_files_skipped
+            and vendor_files_skipped > 0
+            else (
+                {
+                    "scope_id": "vendor-ast-slimming",
+                    "vendor_files_skipped": vendor_files_skipped,
+                    "vendor_bytes_skipped": vendor_bytes_skipped,
+                    "excluded_by_disposition": vendor_excluded_all,
+                    "reason": (
+                        f"skipped full AST and CFG shard emission for {vendor_files_skipped} "
+                        f"third-party/vendor source file(s) ({vendor_bytes_skipped} bytes); "
+                        "first-party files parsed in full"
+                    ),
+                }
+                if vendor_files_skipped > 0
+                else {
+                    "vendor_files_skipped": 0,
+                    "vendor_bytes_skipped": 0,
+                    "excluded_by_disposition": {},
+                }
+            )
+        )
         document = {"schema": SCHEMA, "target_snapshot": unit.job.source_fingerprint,
                     "generated_sources": unit.output("load.accepted_inputs")["accepted"].get("generated_sources", []),
                     "language_build_handoff_sha256": unit.output("load.accepted_inputs")["accepted"].get(
@@ -505,6 +627,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                     "asset_lock": unit.output("load.accepted_inputs")["asset_lock"],
                     "normalizer_schema": NORMALIZER_SCHEMA, "dispositions": parsed["dispositions"],
                     "counts": counts, "source_dispositions": dispositions,
+                    "vendor_ast_slimming": vendor_ast_slimming,
                     "gaps": gap_messages, "index_manifest": manifest,
                     "terminal_status": parsed["terminal_status"]}
         artifact_path = unit.job.output_file(TREE_SITTER_ACCEPTANCE, "accepted-tree-sitter-ast.json")
