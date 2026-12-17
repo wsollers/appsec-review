@@ -6,6 +6,7 @@ from collections.abc import Mapping as _MappingBase
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -15,11 +16,12 @@ from typing import Any, Callable, TypeVar
 
 from appsec_review.config import AppConfig
 from appsec_review.inference.recording import unit_scope
-from appsec_review.interchange import TASK_RECEIPT_SCHEMA
+from appsec_review.interchange import GapCode, ProducerStatus, TASK_RECEIPT_SCHEMA, producer_gap
 from appsec_review.observability import EventLog, PipelineLog
 from appsec_review.observability.diagnostics import inventory_error_fields
 from appsec_review.observability.spans import configure_operation_sampling, operation_span
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime import oom_guard as oom_guard_mod
 from appsec_review.runtime.artifacts import (
     ATTEMPT_DIR_RE,
     Artifact,
@@ -32,6 +34,7 @@ from appsec_review.runtime.artifacts import (
     split_unit_task_step,
     unit_step_dir,
     unlink_current_symlink,
+    unseal_tree,
     validate_instance_name,
     write_instance_status,
     write_run_metadata,
@@ -540,9 +543,10 @@ def _materialize_retrieval_manifest_slow(
 
 
 class JobRunner:
-    def __init__(self, config: AppConfig):
+    def __init__(self, config: AppConfig, *, oom_guard: bool | None = None):
         _ensure_nofile_soft_limit()
         self.config = config
+        self._oom_guard = oom_guard
         self.runs = RunStore(config.runtime.runs_dir)
         configure_operation_sampling(
             progress_interval_seconds=getattr(
@@ -714,6 +718,8 @@ class JobRunner:
             from dataclasses import replace as dc_replace
 
             job_cfg = dc_replace(job_cfg, job_id=job.job_id, name=job.name)
+        if oom_guard_mod.is_reduced_concurrency_enabled():
+            job_cfg = oom_guard_mod.clamp_job_config_concurrency(job_cfg)
         target = claim.get("target_root")
         manifest_rel = claim.get("input_manifest_path")
         val_snap_rel = claim.get("validation_snapshot_path")
@@ -971,8 +977,34 @@ class JobRunner:
                 return unit
         raise KeyError(f"unknown job unit: {job.job_id}.{unit_id}")
 
+    def _oom_guard_enabled(
+        self, claim: Mapping[str, Any], *, explicit: bool | None = None
+    ) -> bool:
+        if oom_guard_mod.in_isolated_worker():
+            return False
+        if explicit is not None:
+            return bool(explicit)
+        if self._oom_guard is not None:
+            return bool(self._oom_guard)
+        if "oom_guard" in claim:
+            return bool(claim["oom_guard"])
+        raw_env = os.environ.get(oom_guard_mod.OOM_GUARD_ENV, "").strip().lower()
+        if raw_env in {"1", "true", "yes", "on"}:
+            return True
+        if raw_env in {"0", "false", "no", "off"}:
+            return False
+        orchestration = dict(claim.get("orchestration") or {})
+        return orchestration.get("system") == "dagster" and not bool(
+            claim.get("_in_process_dagster")
+        )
+
     def execute_or_reuse_unit(
-        self, job: Job, claim: Mapping[str, Any], unit_id: str
+        self,
+        job: Job,
+        claim: Mapping[str, Any],
+        unit_id: str,
+        *,
+        oom_guard: bool | None = None,
     ) -> Mapping[str, Any]:
         context = self._context(job, claim)
         if claim.get("reused"):
@@ -981,18 +1013,14 @@ class JobRunner:
             if result_path.is_file():
                 return json.loads(result_path.read_text(encoding="utf-8"))
             return {"terminal_status": "SUCCEEDED", "reused": True}
-        return self.execute_unit(job, claim, unit_id)
+        return self.execute_unit(job, claim, unit_id, oom_guard=oom_guard)
 
-    def execute_unit(
-        self, job: Job, claim: Mapping[str, Any], unit_id: str
-    ) -> Mapping[str, Any]:
-        _ensure_nofile_soft_limit()
-        context = self._context(job, claim)
-        unit = self._unit(job, unit_id)
-        task_id, step_id = split_unit_task_step(unit.unit_id)
-        unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
-        unit_events = EventLog(unit_root / "logs" / "events.jsonl")
-
+    def _collect_unit_predecessors(
+        self,
+        job: Job,
+        context: JobContext,
+        unit_id: str,
+    ) -> tuple[dict[str, tuple[Path, str | None]], list[str]]:
         by_unit_id = {candidate.unit_id: candidate for candidate in job.units}
         transitive_deps: list[str] = []
         seen_deps: set[str] = set()
@@ -1007,18 +1035,99 @@ class JobRunner:
                     _visit_dep(parent_uid)
                     transitive_deps.append(parent_uid)
 
-        _visit_dep(unit.unit_id)
+        _visit_dep(unit_id)
         predecessor_entries: dict[str, tuple[Path, str | None]] = {}
+        degraded_predecessors: list[str] = []
         for dep_id in transitive_deps:
             dep_root = unit_step_dir(context.attempt_root, dep_id)
             dep_status_path = dep_root / "status.json"
             dep_result_path = dep_root / "result.json"
             if not dep_status_path.is_file() or not dep_result_path.is_file():
-                raise ValueError(f"predecessor unit {dep_id} did not complete before {unit.unit_id}")
+                raise ValueError(f"predecessor unit {dep_id} did not complete before {unit_id}")
             dep_status = json.loads(dep_status_path.read_text(encoding="utf-8"))
             if dep_status.get("status") != "SUCCEEDED":
                 raise ValueError(f"predecessor unit {dep_id} failed ({dep_status.get('status')})")
             predecessor_entries[dep_id] = (dep_result_path, dep_status.get("result_sha256"))
+            if dep_status.get("degraded_after_retry_fault") is True:
+                degraded_predecessors.append(dep_id)
+            else:
+                try:
+                    dep_doc = json.loads(dep_result_path.read_text(encoding="utf-8"))
+                    if isinstance(dep_doc, Mapping) and dep_doc.get("degraded_after_retry_fault") is True:
+                        degraded_predecessors.append(dep_id)
+                except (OSError, ValueError):
+                    pass
+        return predecessor_entries, degraded_predecessors
+
+    def _write_degraded_unit_receipt(
+        self,
+        job: Job,
+        context: JobContext,
+        unit: Any,
+        *,
+        gap_record: Mapping[str, Any],
+        started_at: str,
+        traceback_text: str = "",
+        upstream_degraded_units: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        task_id, step_id = split_unit_task_step(unit.unit_id)
+        unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
+        unit_events = EventLog(unit_root / "logs" / "events.jsonl")
+        if traceback_text:
+            (unit_root / "traceback.txt").write_text(traceback_text, encoding="utf-8")
+        context.record_gap(
+            gap_record,
+            unit_id=unit.unit_id,
+            code=GapCode.PRODUCER_REPORTED_GAP.value,
+            retryable=False,
+        )
+        context.close_gap_streams()
+        degraded_result = oom_guard_mod.build_degraded_unit_output(
+            job=job,
+            unit_id=unit.unit_id,
+            gap_record=gap_record,
+            upstream_degraded_units=upstream_degraded_units,
+        )
+        result_path = unit_root / "result.json"
+        atomic_json(result_path, degraded_result)
+        result_sha = file_sha256(result_path)
+        completed = datetime.now(timezone.utc).isoformat()
+        receipt = {
+            "schema": TASK_RECEIPT_SCHEMA,
+            "unit_id": unit.unit_id,
+            "step_id": step_id,
+            "task_id": task_id,
+            "status": "SUCCEEDED",
+            "degraded_after_retry_fault": True,
+            "started_at": started_at,
+            "completed_at": completed,
+            "dependencies": list(unit.dependencies),
+            "result_sha256": result_sha,
+        }
+        atomic_json(unit_root / "status.json", receipt)
+        disposition = ProducerStatus.COMPLETED_WITH_GAPS.value
+        context.events.write("TASK_COMPLETED_WITH_GAPS", unit_id=unit.unit_id, disposition=disposition)
+        unit_events.write("TASK_COMPLETED_WITH_GAPS", unit_id=unit.unit_id, disposition=disposition)
+        return degraded_result
+
+    def _execute_unit_core(
+        self,
+        job: Job,
+        claim: Mapping[str, Any],
+        unit_id: str,
+        predecessor_entries: Mapping[str, tuple[Path, str | None]],
+    ) -> Mapping[str, Any]:
+        _ensure_nofile_soft_limit()
+        context = self._context(job, claim)
+        unit = self._unit(job, unit_id)
+        task_id, step_id = split_unit_task_step(unit.unit_id)
+        unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
+        unit_events = EventLog(unit_root / "logs" / "events.jsonl")
+
+        for stale_name in ("result.json", "traceback.txt"):
+            stale_file = unit_root / stale_name
+            if stale_file.is_file():
+                stale_file.unlink(missing_ok=True)
 
         started = datetime.now(timezone.utc).isoformat()
         running = {
@@ -1099,11 +1208,196 @@ class JobRunner:
             unit_events.write("TASK_FAILED", unit_id=unit.unit_id, error_type=type(exc).__name__, **ref)
             raise
 
-    def execute_handler_attempt(
+    def execute_unit(
+        self,
+        job: Job,
+        claim: Mapping[str, Any],
+        unit_id: str,
+        *,
+        oom_guard: bool | None = None,
+    ) -> Mapping[str, Any]:
+        _ensure_nofile_soft_limit()
+        context = self._context(job, claim)
+        unit = self._unit(job, unit_id)
+        predecessor_entries, degraded_predecessors = self._collect_unit_predecessors(
+            job, context, unit.unit_id
+        )
+        if degraded_predecessors:
+            started_at = datetime.now(timezone.utc).isoformat()
+            unit_events = EventLog(unit_step_dir(context.attempt_root, unit.unit_id) / "logs" / "events.jsonl")
+            context.events.write("TASK_STARTED", unit_id=unit.unit_id)
+            unit_events.write("TASK_STARTED", unit_id=unit.unit_id)
+            upstream_gap = producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                (
+                    f"{job.job_id}.{unit.unit_id} degraded to COMPLETED_WITH_GAPS after retry fault "
+                    f"in upstream unit(s): {', '.join(degraded_predecessors)}"
+                ),
+                unit_id=unit.unit_id,
+                retryable=False,
+            )
+            return self._write_degraded_unit_receipt(
+                job,
+                context,
+                unit,
+                gap_record=upstream_gap,
+                started_at=started_at,
+                upstream_degraded_units=degraded_predecessors,
+            )
+
+        if not self._oom_guard_enabled(claim, explicit=oom_guard):
+            return self._execute_unit_core(job, claim, unit_id, predecessor_entries)
+
+        started_at = datetime.now(timezone.utc).isoformat()
+        unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
+        orchestration = dict(claim.get("orchestration") or {})
+        guarded = oom_guard_mod.execute_with_oom_guard(
+            lambda: self._execute_unit_core(job, claim, unit_id, predecessor_entries),
+            run_root=context.run_root,
+            attempt_root=context.attempt_root,
+            run_id=context.run_id,
+            job_id=job.job_id,
+            attempt_id=context.attempt_id,
+            unit_id=unit.unit_id,
+            trigger=context.trigger,
+            orchestrator=str(orchestration.get("system") or "dagster"),
+            cleanup_dirs=(unit_root,),
+            scratch_root=unit_root / ".oom_guard",
+        )
+        if not guarded.degraded:
+            return dict(guarded.value)
+
+        assert guarded.first_fault is not None and guarded.second_fault is not None
+        gap_record = oom_guard_mod.build_retry_fault_gap(
+            job_id=job.job_id,
+            unit_id=unit.unit_id,
+            first_fault=guarded.first_fault,
+            second_fault=guarded.second_fault,
+        )
+        combined_trace = "\n".join((
+            f"=== Attempt 1 ({guarded.first_fault.fault_type}) ===",
+            guarded.first_fault.traceback_text.rstrip("\n"),
+            f"=== Attempt 2 ({guarded.second_fault.fault_type}) ===",
+            guarded.second_fault.traceback_text.rstrip("\n"),
+            "",
+        ))
+        return self._write_degraded_unit_receipt(
+            job,
+            context,
+            unit,
+            gap_record=gap_record,
+            started_at=started_at,
+            traceback_text=combined_trace,
+        )
+
+    def _seal_degraded_attempt(
+        self,
+        job: Job,
+        context: JobContext,
+        claim: Mapping[str, Any],
+        base_result: Mapping[str, Any],
+        *,
+        degraded_units: Sequence[str],
+        extra_gaps: Sequence[Mapping[str, Any]] = (),
+        traceback_text: str = "",
+    ) -> Mapping[str, Any]:
+        if traceback_text:
+            trace = context.attempt_root / "logs" / "traceback.txt"
+            trace.parent.mkdir(parents=True, exist_ok=True)
+            trace.write_text(traceback_text, encoding="utf-8")
+        for gap_rec in extra_gaps:
+            context.record_gap(
+                gap_rec,
+                unit_id=degraded_units[0] if degraded_units else "job.execute",
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
+        context.close_gap_streams()
+        oom_guard_mod.repair_truncated_gaps_stream(context.attempt_root)
+        if (context.attempt_root / "out").exists():
+            unseal_tree(context.attempt_root / "out")
+        recorded_gaps = [g.as_dict() for g in iter_instance_gaps(context.attempt_root)]
+        if not recorded_gaps:
+            fallback_gap = producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{job.job_id} degraded to COMPLETED_WITH_GAPS after retry fault",
+                unit_id=degraded_units[0] if degraded_units else "job.execute",
+                retryable=False,
+            )
+            context.record_gap(
+                fallback_gap,
+                unit_id=degraded_units[0] if degraded_units else "job.execute",
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
+            context.close_gap_streams()
+            recorded_gaps = [g.as_dict() for g in iter_instance_gaps(context.attempt_root)]
+
+        with publication_scope(context):
+            try:
+                transformed = dict(job.finalize_result(context, base_result))
+            except BaseException as exc:
+                if oom_guard_mod.is_fail_closed_exception(exc):
+                    raise
+                transformed = dict(base_result)
+            synthesized = oom_guard_mod.synthesize_degraded_job_artifacts(
+                job, context, recorded_gaps
+            )
+            result: dict[str, Any] = {
+                **transformed,
+                "schema": transformed.get("schema") or job.schema_identity,
+                "status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+                "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+                "degraded_after_retry_fault": True,
+                "degraded_units": list(degraded_units),
+                "synthesized_artifacts": synthesized,
+                "gaps": recorded_gaps,
+            }
+            validator_notes: list[str] = []
+            for validator in job.output_validators:
+                try:
+                    validator(context, result)
+                except BaseException as val_exc:
+                    if oom_guard_mod.is_fail_closed_exception(val_exc):
+                        raise
+                    validator_notes.append(f"{type(val_exc).__name__}: {val_exc}"[:256])
+            if validator_notes:
+                result["degraded_validator_notes"] = validator_notes
+            atomic_json(context.attempt_root / "result.json", result)
+            outcome = self._seal_and_publish_attempt(job, context, claim, result)
+
+        orchestration = dict(claim.get("orchestration") or {})
+        PipelineLog(context.run_root).write(
+            "JOB_DEGRADED_PROCEED_WITH_GAPS",
+            run_id=context.run_id,
+            job_id=job.job_id,
+            attempt_id=context.attempt_id,
+            level="WARNING",
+            trigger=context.trigger,
+            orchestrator=str(orchestration.get("system") or "dagster"),
+            message=(
+                f"{job.job_id} ({context.attempt_id}) degraded to COMPLETED_WITH_GAPS "
+                f"after retry fault; synthesized {len(synthesized)} placeholder artifact(s)"
+            ),
+            details={
+                "job_id": job.job_id,
+                "attempt_id": context.attempt_id,
+                "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+                "gap_count": outcome["status"]["gap_count"],
+                "degraded_units": list(degraded_units),
+                "synthesized_artifacts": synthesized,
+            },
+        )
+        return outcome
+
+    def _execute_handler_attempt_core(
         self, job: Job, claim: Mapping[str, Any]
     ) -> Mapping[str, Any]:
         _ensure_nofile_soft_limit()
         context = self._context(job, claim)
+        committed = self._already_committed_outcome(job, context)
+        if committed is not None:
+            return committed
         try:
             with (
                 publication_scope(context),
@@ -1127,6 +1421,115 @@ class JobRunner:
         except BaseException as exc:
             self._fail_attempt(context, claim, exc)
             raise
+
+    def _already_committed_outcome(
+        self, job: Job, context: JobContext
+    ) -> Mapping[str, Any] | None:
+        current_dir = resolve_current_attempt(context.run_root, job.job_id, "default")
+        if current_dir is None or current_dir.name != context.attempt_id:
+            return None
+        status_doc = read_instance_status(context.run_root, job.job_id, "default")
+        if not isinstance(status_doc, Mapping):
+            return None
+        term = str(status_doc.get("terminal_status") or "")
+        if term not in {"SUCCEEDED", "COMPLETED_WITH_GAPS", "NOT_APPLICABLE"}:
+            return None
+        result_path = context.attempt_root / "result.json"
+        result_doc = (
+            json.loads(result_path.read_text(encoding="utf-8"))
+            if result_path.is_file()
+            else {}
+        )
+        return {
+            "run_id": context.run_id,
+            "attempt_id": context.attempt_id,
+            "status": {**status_doc, "status": term, "trigger": context.trigger},
+            "result": result_doc,
+            "attempt_root": str(context.attempt_root),
+            "instances": ["default"],
+            "handoff_sha256": context.attempt_id,
+        }
+
+    def _reset_failed_attempt_status_for_retry(self, attempt_root: Path) -> None:
+        oom_guard_mod.repair_truncated_gaps_stream(attempt_root)
+        status_path = attempt_root / "status.json"
+        already_completed = False
+        if status_path.is_file():
+            try:
+                doc = json.loads(status_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                doc = {}
+            if isinstance(doc, Mapping) and doc.get("terminal_status") in {
+                "SUCCEEDED",
+                "COMPLETED_WITH_GAPS",
+                "NOT_APPLICABLE",
+            }:
+                already_completed = True
+            elif isinstance(doc, Mapping) and doc.get("terminal_status") == "FAILED":
+                try:
+                    os.chmod(status_path, 0o600)
+                except OSError:
+                    pass
+                status_path.unlink(missing_ok=True)
+        if not already_completed and (attempt_root / "out").exists():
+            unseal_tree(attempt_root / "out")
+
+    def execute_handler_attempt(
+        self,
+        job: Job,
+        claim: Mapping[str, Any],
+        *,
+        oom_guard: bool | None = None,
+    ) -> Mapping[str, Any]:
+        if not self._oom_guard_enabled(claim, explicit=oom_guard):
+            return self._execute_handler_attempt_core(job, claim)
+
+        context = self._context(job, claim)
+        orchestration = dict(claim.get("orchestration") or {})
+
+        def _run_attempt() -> Mapping[str, Any]:
+            self._reset_failed_attempt_status_for_retry(context.attempt_root)
+            return self._execute_handler_attempt_core(job, claim)
+
+        guarded = oom_guard_mod.execute_with_oom_guard(
+            _run_attempt,
+            run_root=context.run_root,
+            attempt_root=context.attempt_root,
+            run_id=context.run_id,
+            job_id=job.job_id,
+            attempt_id=context.attempt_id,
+            unit_id="job.handler",
+            trigger=context.trigger,
+            orchestrator=str(orchestration.get("system") or "dagster"),
+            cleanup_dirs=(context.attempt_root,),
+        )
+        if not guarded.degraded:
+            return dict(guarded.value)
+
+        assert guarded.first_fault is not None and guarded.second_fault is not None
+        self._reset_failed_attempt_status_for_retry(context.attempt_root)
+        gap_rec = oom_guard_mod.build_retry_fault_gap(
+            job_id=job.job_id,
+            unit_id="job.handler",
+            first_fault=guarded.first_fault,
+            second_fault=guarded.second_fault,
+        )
+        combined_trace = "\n".join((
+            f"=== Attempt 1 ({guarded.first_fault.fault_type}) ===",
+            guarded.first_fault.traceback_text.rstrip("\n"),
+            f"=== Attempt 2 ({guarded.second_fault.fault_type}) ===",
+            guarded.second_fault.traceback_text.rstrip("\n"),
+            "",
+        ))
+        return self._seal_degraded_attempt(
+            job,
+            context,
+            claim,
+            {"schema": job.schema_identity},
+            degraded_units=("job.handler",),
+            extra_gaps=(gap_rec,),
+            traceback_text=combined_trace,
+        )
 
     def fail_attempt(self, job: Job, claim: Mapping[str, Any], exc: BaseException) -> None:
         self._fail_attempt(self._context(job, claim), claim, exc)
@@ -1184,7 +1587,65 @@ class JobRunner:
             **ref,
         )
 
-    def finalize_attempt(self, job: Job, claim: Mapping[str, Any]) -> Mapping[str, Any]:
+    def _finalize_units_core(self, job: Job, claim: Mapping[str, Any]) -> Mapping[str, Any]:
+        context = self._context(job, claim)
+        committed = self._already_committed_outcome(job, context)
+        if committed is not None:
+            return committed
+        receipts: dict[str, Mapping[str, Any]] = {}
+        outputs: dict[str, Mapping[str, Any]] = {}
+        degraded_units: list[str] = []
+        try:
+            for unit in job.units:
+                root = unit_step_dir(context.attempt_root, unit.unit_id)
+                status_path = root / "status.json"
+                result_path = root / "result.json"
+                if not status_path.is_file() or not result_path.is_file():
+                    raise ValueError(f"unit has no terminal receipt: {unit.unit_id}")
+                receipt = json.loads(status_path.read_text(encoding="utf-8"))
+                expected_sha = receipt.get("result_sha256")
+                raw = result_path.read_bytes()
+                if receipt.get("status") != "SUCCEEDED" or (
+                    isinstance(expected_sha, str)
+                    and hashlib.sha256(raw).hexdigest() != expected_sha
+                ):
+                    raise ValueError(f"unit result integrity failed: {unit.unit_id}")
+                decoded_out = json.loads(raw.decode("utf-8"))
+                receipts[unit.unit_id] = receipt
+                outputs[unit.unit_id] = decoded_out
+                if (
+                    receipt.get("degraded_after_retry_fault") is True
+                    or (isinstance(decoded_out, Mapping) and decoded_out.get("degraded_after_retry_fault") is True)
+                ):
+                    degraded_units.append(unit.unit_id)
+
+            summarized = UnitExecutor.summarize(job.units, receipts, outputs)
+            if degraded_units:
+                return self._seal_degraded_attempt(
+                    job,
+                    context,
+                    claim,
+                    summarized,
+                    degraded_units=degraded_units,
+                )
+
+            with publication_scope(context):
+                result = dict(job.finalize_result(context, summarized))
+                for validator in job.output_validators:
+                    validator(context, result)
+                atomic_json(context.attempt_root / "result.json", result)
+                return self._seal_and_publish_attempt(job, context, claim, result)
+        except BaseException as exc:
+            self._fail_attempt(context, claim, exc)
+            raise
+
+    def finalize_attempt(
+        self,
+        job: Job,
+        claim: Mapping[str, Any],
+        *,
+        oom_guard: bool | None = None,
+    ) -> Mapping[str, Any]:
         context = self._context(job, claim)
         if claim.get("reused"):
             status_doc = read_instance_status(context.run_root, job.job_id, "default") or {}
@@ -1210,38 +1671,56 @@ class JobRunner:
             }
 
         if not job.units:
-            return self.execute_handler_attempt(job, claim)
+            return self.execute_handler_attempt(job, claim, oom_guard=oom_guard)
 
-        receipts: dict[str, Mapping[str, Any]] = {}
-        outputs: dict[str, Mapping[str, Any]] = {}
-        try:
-            for unit in job.units:
-                root = unit_step_dir(context.attempt_root, unit.unit_id)
-                status_path = root / "status.json"
-                result_path = root / "result.json"
-                if not status_path.is_file() or not result_path.is_file():
-                    raise ValueError(f"unit has no terminal receipt: {unit.unit_id}")
-                receipt = json.loads(status_path.read_text(encoding="utf-8"))
-                expected_sha = receipt.get("result_sha256")
-                raw = result_path.read_bytes()
-                if receipt.get("status") != "SUCCEEDED" or (
-                    isinstance(expected_sha, str)
-                    and hashlib.sha256(raw).hexdigest() != expected_sha
-                ):
-                    raise ValueError(f"unit result integrity failed: {unit.unit_id}")
-                receipts[unit.unit_id] = receipt
-                outputs[unit.unit_id] = json.loads(raw.decode("utf-8"))
+        if not self._oom_guard_enabled(claim, explicit=oom_guard):
+            return self._finalize_units_core(job, claim)
 
-            summarized = UnitExecutor.summarize(job.units, receipts, outputs)
-            with publication_scope(context):
-                result = dict(job.finalize_result(context, summarized))
-                for validator in job.output_validators:
-                    validator(context, result)
-                atomic_json(context.attempt_root / "result.json", result)
-                return self._seal_and_publish_attempt(job, context, claim, result)
-        except BaseException as exc:
-            self._fail_attempt(context, claim, exc)
-            raise
+        orchestration = dict(claim.get("orchestration") or {})
+
+        def _run_finalize() -> Mapping[str, Any]:
+            self._reset_failed_attempt_status_for_retry(context.attempt_root)
+            return self._finalize_units_core(job, claim)
+
+        guarded = oom_guard_mod.execute_with_oom_guard(
+            _run_finalize,
+            run_root=context.run_root,
+            attempt_root=context.attempt_root,
+            run_id=context.run_id,
+            job_id=job.job_id,
+            attempt_id=context.attempt_id,
+            unit_id="finalize",
+            trigger=context.trigger,
+            orchestrator=str(orchestration.get("system") or "dagster"),
+            cleanup_dirs=(context.attempt_root,),
+        )
+        if not guarded.degraded:
+            return dict(guarded.value)
+
+        assert guarded.first_fault is not None and guarded.second_fault is not None
+        self._reset_failed_attempt_status_for_retry(context.attempt_root)
+        gap_rec = oom_guard_mod.build_retry_fault_gap(
+            job_id=job.job_id,
+            unit_id="finalize",
+            first_fault=guarded.first_fault,
+            second_fault=guarded.second_fault,
+        )
+        combined_trace = "\n".join((
+            f"=== Attempt 1 ({guarded.first_fault.fault_type}) ===",
+            guarded.first_fault.traceback_text.rstrip("\n"),
+            f"=== Attempt 2 ({guarded.second_fault.fault_type}) ===",
+            guarded.second_fault.traceback_text.rstrip("\n"),
+            "",
+        ))
+        return self._seal_degraded_attempt(
+            job,
+            context,
+            claim,
+            {"schema": job.schema_identity},
+            degraded_units=("finalize",),
+            extra_gaps=(gap_rec,),
+            traceback_text=combined_trace,
+        )
 
     def _seal_and_publish_attempt(
         self,
