@@ -67,6 +67,20 @@ def action_timeout(settings: RuntimeSettings, action: str) -> int:
             "query": settings.query_timeout_seconds}[action]
 
 
+EXPORT_BATCH_TIMEOUT_FRACTION = 0.65
+
+
+def batch_export_timeout_seconds(export_timeout_seconds: int) -> int:
+    """Inner batch deadline (~65% of outer export timeout) reserving headroom for BQRS salvage and fallback."""
+    if (
+        isinstance(export_timeout_seconds, bool)
+        or not isinstance(export_timeout_seconds, int)
+        or export_timeout_seconds < 1
+    ):
+        raise ValueError("CodeQL export timeout must be a positive integer")
+    return max(1, int(export_timeout_seconds * EXPORT_BATCH_TIMEOUT_FRACTION))
+
+
 def compile_cache_volume(image: "CodeQLImage", run_root: Path) -> str:
     """Compilation cache shared across runs, keyed by declarations rather than supplied payloads.
 
@@ -863,6 +877,7 @@ class CodeQLExecutor:
              "tmp_executable": executable_tmp,
              "cap_drop": ["ALL"], "no_new_privileges": True, "threads": threads,
              "ram_mb": ram_mb, "timeout_seconds": timeout,
+             **({"batch_timeout_seconds": batch_export_timeout_seconds(timeout)} if action == "export" else {}),
              "runner_source": self.image.runner_source, "runner_release_id": self.image.runner_release_id,
              "output_bytes": self.settings.output_bytes, "capture_mode": "head-tail",
              "database_storage": ("readonly-clump-bind" if database_source is not None else
@@ -917,7 +932,9 @@ class GraphExportIntegrityError(ValueError):
 
 def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock: str, language: str,
                            output_dir: str, scope_file: str, seeds_file: str, row_limit: int,
-                           max_bytes: int, threads: int, ram_mb: int) -> tuple[str, ...]:
+                           max_bytes: int, threads: int, ram_mb: int,
+                           batch_timeout_seconds: int | None = None,
+                           export_timeout_seconds: int | None = None) -> tuple[str, ...]:
     """Runner argv for the ``export`` action; every path is relative to the execution scratch.
 
     ``scope_file`` (``<mode>,<depth>``) and ``seeds_file`` (``<path>,<start_line>,<end_line>`` rows)
@@ -931,10 +948,25 @@ def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock
     for value in (row_limit, max_bytes, threads, ram_mb):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError("CodeQL export bounds must be positive integers")
+    extra: list[str] = []
+    for flag, optional_val in (
+        ("--batch-timeout-seconds", batch_timeout_seconds),
+        ("--export-timeout-seconds", export_timeout_seconds),
+    ):
+        if optional_val is not None:
+            if isinstance(optional_val, bool) or not isinstance(optional_val, int) or optional_val < 1:
+                raise ValueError("CodeQL export timeout bounds must be positive integers")
+            extra.extend((flag, str(optional_val)))
+    if (
+        batch_timeout_seconds is not None
+        and export_timeout_seconds is not None
+        and batch_timeout_seconds > export_timeout_seconds
+    ):
+        raise ValueError("CodeQL inner batch timeout cannot exceed outer export timeout")
     return ("--database", database, "--pack", pack, "--columns", columns, "--asset-lock", asset_lock,
             "--language", language, "--output-dir", output_dir, "--scope-file", scope_file,
             "--seeds-file", seeds_file, "--row-limit", str(row_limit),
-            "--max-bytes", str(max_bytes), "--threads", str(threads), "--ram", str(ram_mb))
+            "--max-bytes", str(max_bytes), "--threads", str(threads), "--ram", str(ram_mb), *extra)
 
 
 def graph_compile_arguments(*, pack: str, columns: str, asset_lock: str, language: str,

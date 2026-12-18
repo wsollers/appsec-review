@@ -13,12 +13,16 @@ import argparse
 from collections.abc import Callable, Sequence
 import csv
 import hashlib
+import inspect
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -28,6 +32,7 @@ EXPORT_SCHEMA = "appsec-review/codeql-graph-export/1"
 EXPORT_MANIFEST_SCHEMA = "appsec-review/codeql-graph-export-manifest/1"
 EXPORT_COLUMNS_SCHEMA = "appsec-review/codeql-graph-export-columns/1"
 EXPORT_SCOPE_MODES = ("whole_program", "seeded")
+DEFAULT_BATCH_TIMEOUT_FRACTION = 0.65
 SEEDED_REQUIRED_REPORTS = frozenset({"seed_functions", "neighborhood"})
 _COLUMN_TYPES: dict[str, type] = {"string": str, "int": int}
 
@@ -141,10 +146,53 @@ def _run_compile(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> 
     return seconds
 
 
-def _run_queries_process(
-    argv: list[str], *, cwd: Path, environment: dict[str, str]
-) -> tuple[int, dict[str, int]]:
-    """Run ``codeql database run-queries`` streaming stderr and extracting per-query eval_ms."""
+def _terminate_process_group(
+    process: subprocess.Popen[Any], *, grace_seconds: float = 5.0
+) -> None:
+    """Terminate and reap the CodeQL CLI and child JVM process group (SIGTERM -> SIGKILL)."""
+    pgid: int | None = None
+    if os.name != "nt" and hasattr(os, "killpg"):
+        try:
+            pgid = os.getpgid(process.pid)
+            os.killpg(pgid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                process.terminate()
+            except OSError:
+                pass
+    else:
+        try:
+            process.terminate()
+        except OSError:
+            pass
+    try:
+        process.wait(timeout=max(0.02, float(grace_seconds)))
+    except subprocess.TimeoutExpired:
+        pass
+    if pgid is not None:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    if process.poll() is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+    try:
+        process.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run_process(
+    argv: list[str],
+    *,
+    cwd: Path,
+    environment: dict[str, str],
+    timeout_seconds: float | None = None,
+) -> tuple[int, dict[str, int], bool]:
+    """Run ``codeql database run-queries`` in an isolated process group with optional inner deadline."""
     process = subprocess.Popen(
         argv,
         cwd=cwd,
@@ -153,29 +201,65 @@ def _run_queries_process(
         stderr=subprocess.PIPE,
         text=True,
         errors="replace",
+        start_new_session=(os.name != "nt"),
     )
     timings_by_name: dict[str, int] = {}
     assert process.stderr is not None
-    for line in process.stderr:
-        sys.stderr.write(line)
-        text = line.strip()
-        evaluated = _EVALUATED.match(text)
-        if evaluated is not None:
-            raw_target = evaluated.group(4).rstrip(".")
-            dur = _duration_ms(evaluated.group(3))
-            if dur is not None:
-                stem = PurePosixPath(raw_target).stem
-                timings_by_name[f"{stem}.ql"] = dur
-                timings_by_name[raw_target] = dur
-            continue
-        cached = _CACHED.match(text)
-        if cached is not None:
-            raw_target = cached.group(3).rstrip(".")
-            if raw_target.endswith(".bqrs"):
-                stem = PurePosixPath(raw_target).stem
-                timings_by_name[f"{stem}.ql"] = 0
-                timings_by_name[raw_target] = 0
-    return process.wait(), timings_by_name
+
+    def _drain_stderr() -> None:
+        assert process.stderr is not None
+        for line in process.stderr:
+            sys.stderr.write(line)
+            text = line.strip()
+            evaluated = _EVALUATED.match(text)
+            if evaluated is not None:
+                raw_target = evaluated.group(4).rstrip(".")
+                dur = _duration_ms(evaluated.group(3))
+                if dur is not None:
+                    stem = PurePosixPath(raw_target).stem
+                    timings_by_name[f"{stem}.ql"] = dur
+                    timings_by_name[raw_target] = dur
+                continue
+            cached = _CACHED.match(text)
+            if cached is not None:
+                raw_target = cached.group(3).rstrip(".")
+                if raw_target.endswith(".bqrs"):
+                    stem = PurePosixPath(raw_target).stem
+                    timings_by_name[f"{stem}.ql"] = 0
+                    timings_by_name[raw_target] = 0
+
+    reader = threading.Thread(target=_drain_stderr, name="codeql-export-stderr", daemon=True)
+    reader.start()
+    timed_out = False
+    if timeout_seconds is None:
+        code = process.wait()
+        reader.join(timeout=5.0)
+        return code, timings_by_name, False
+    try:
+        code = process.wait(timeout=max(0.001, float(timeout_seconds)))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        grace = min(5.0, max(0.05, float(timeout_seconds) * 0.25))
+        _terminate_process_group(process, grace_seconds=grace)
+        code = process.returncode if process.returncode is not None else 124
+    reader.join(timeout=2.0)
+    if timed_out and code == 0:
+        code = 124
+    return code, timings_by_name, timed_out
+
+
+def _run_queries_process(
+    argv: list[str],
+    *,
+    cwd: Path,
+    environment: dict[str, str],
+    timeout_seconds: float | None = None,
+) -> tuple[int, dict[str, int]]:
+    """Run ``codeql database run-queries`` streaming stderr and extracting per-query eval_ms."""
+    code, timings, _ = _run_process(
+        argv, cwd=cwd, environment=environment, timeout_seconds=timeout_seconds
+    )
+    return code, timings
 
 
 _DEFAULT_RUN = _run
@@ -315,27 +399,54 @@ def _compile_pack(
     return seconds, max(0, int((time.monotonic() - started) * 1000))
 
 
+def _accepts_timeout_kwarg(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == "timeout_seconds":
+            return True
+    return False
+
+
 def _invoke_run_queries(
     argv: list[str],
     *,
     cwd: Path,
     environment: dict[str, str],
     run_fn: Callable[..., None] | None,
-) -> tuple[int, dict[str, int], str | None]:
-    """Execute one ``database run-queries`` command, returning ``(exit_code, timings, error_msg)``."""
+    timeout_seconds: float | None = None,
+) -> tuple[int, dict[str, int], str | None, bool]:
+    """Execute one ``database run-queries`` command, returning ``(exit_code, timings, error_msg, timed_out)``."""
     effective_run = run_fn if run_fn is not None else (_run if _run is not _DEFAULT_RUN else None)
     if effective_run is not None:
         try:
-            effective_run(argv, cwd=cwd, environment=environment)
-            return 0, {}, None
+            if timeout_seconds is not None and _accepts_timeout_kwarg(effective_run):
+                effective_run(argv, cwd=cwd, environment=environment, timeout_seconds=timeout_seconds)
+            else:
+                effective_run(argv, cwd=cwd, environment=environment)
+            return 0, {}, None, False
+        except (subprocess.TimeoutExpired, TimeoutError) as exc:
+            detail = str(exc) or f"CodeQL child process timed out after {timeout_seconds}s"
+            return 124, {}, detail, True
         except subprocess.CalledProcessError as exc:
-            return exc.returncode or 1, {}, str(exc)
+            return exc.returncode or 1, {}, str(exc), False
         except RuntimeError as exc:
-            matched = re.search(r"exited\s+(-?\d+)", str(exc))
-            code = int(matched.group(1)) if matched else 1
-            return (code if code != 0 else 1), {}, str(exc)
-    code, timings = _run_queries_process(argv, cwd=cwd, environment=environment)
-    return code, timings, (None if code == 0 else f"CodeQL child process exited {code}")
+            text = str(exc)
+            is_timeout = "timed out" in text.lower()
+            matched = re.search(r"exited\s+(-?\d+)", text)
+            code = int(matched.group(1)) if matched else (124 if is_timeout else 1)
+            return (code if code != 0 else 1), {}, text, is_timeout
+    code, timings, timed_out = _run_process(
+        argv, cwd=cwd, environment=environment, timeout_seconds=timeout_seconds
+    )
+    error_msg = (
+        f"CodeQL child process timed out after {timeout_seconds:.1f}s"
+        if timed_out and timeout_seconds is not None
+        else ("CodeQL child process timed out" if timed_out else (None if code == 0 else f"CodeQL child process exited {code}"))
+    )
+    return code, timings, error_msg, timed_out
 
 
 def _bqrs_valid_for_queries(
@@ -350,6 +461,8 @@ def _bqrs_valid_for_queries(
     if not bqrs.is_file() or bqrs.is_symlink():
         return None
     try:
+        if bqrs.stat().st_size <= 0:
+            return None
         info = json.loads(
             capture_fn(
                 [codeql_bin, "bqrs", "info", "--format=json", "--", str(bqrs)],
@@ -406,6 +519,43 @@ def export(
     seeds_path = _scratch_path(scratch_root, args.seeds_file, strict=True)
     if args.row_limit < 1 or args.max_bytes < 1:
         raise ValueError("CodeQL export bounds must be positive")
+    raw_batch_timeout = getattr(args, "batch_timeout_seconds", None)
+    raw_export_timeout = getattr(args, "export_timeout_seconds", None)
+    for raw_t in (raw_batch_timeout, raw_export_timeout):
+        if raw_t is not None and (
+            isinstance(raw_t, bool)
+            or not isinstance(raw_t, (int, float))
+            or not math.isfinite(float(raw_t))
+            or float(raw_t) <= 0
+        ):
+            raise ValueError("CodeQL export timeout bounds must be positive numbers")
+    export_started = time.monotonic()
+    outer_timeout: float | None = (
+        float(raw_export_timeout)
+        if raw_export_timeout is not None
+        else (
+            float(raw_batch_timeout) / DEFAULT_BATCH_TIMEOUT_FRACTION
+            if raw_batch_timeout is not None
+            else None
+        )
+    )
+    batch_timeout: float | None = (
+        float(raw_batch_timeout)
+        if raw_batch_timeout is not None
+        else (
+            max(1.0, float(outer_timeout) * DEFAULT_BATCH_TIMEOUT_FRACTION)
+            if outer_timeout is not None
+            else None
+        )
+    )
+    if batch_timeout is not None and outer_timeout is not None and batch_timeout > outer_timeout:
+        raise ValueError("CodeQL inner batch timeout cannot exceed outer export timeout")
+    outer_deadline: float | None = (
+        export_started + outer_timeout if outer_timeout is not None else None
+    )
+    decode_reserve: float = (
+        min(60.0, max(0.05, outer_timeout * 0.08)) if outer_timeout is not None else 0.0
+    )
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
     if lock.get("schema") != "appsec-review/codeql-assets-lock/2":
         raise ValueError("CodeQL asset lock schema is unsupported")
@@ -448,6 +598,7 @@ def export(
     info_cache: dict[Path, dict[str, Any]] = {}
     sha_cache: dict[Path, str] = {}
     failed_files: dict[str, dict[str, Any]] = {}
+    salvaged_files: list[str] = []
     fallback_gaps: list[str] = []
     batch_fallback = False
 
@@ -465,58 +616,90 @@ def export(
         str(database_path),
         *(str(pack / _safe_relative(file)) for file in query_files),
     ]
-    batch_code, batch_timings, batch_error = _invoke_run_queries(
-        batch_argv, cwd=scratch_root, environment=environment, run_fn=run_fn
+    batch_code, batch_timings, batch_error, batch_timed_out = _invoke_run_queries(
+        batch_argv,
+        cwd=scratch_root,
+        environment=environment,
+        run_fn=run_fn,
+        timeout_seconds=batch_timeout,
     )
     batch_elapsed = max(0, int((time.monotonic() - batch_started) * 1000))
 
-    if batch_code == 0:
+    if batch_code == 0 and not batch_timed_out:
         missing_after_batch = [
             file
             for file in query_files
             if not (results / _safe_relative(file).with_suffix(".bqrs")).is_file()
             or (results / _safe_relative(file).with_suffix(".bqrs")).is_symlink()
+            or (results / _safe_relative(file).with_suffix(".bqrs")).stat().st_size <= 0
         ]
     else:
         missing_after_batch = list(query_files)
 
-    if batch_code == 0 and not missing_after_batch:
+    if batch_code == 0 and not batch_timed_out and not missing_after_batch:
         for file in query_files:
             fname = Path(file).name
             evaluate_ms[file] = batch_timings.get(
                 fname, batch_timings.get(file, batch_elapsed)
             )
-    elif len(query_files) == 1 and batch_code != 0:
-        raise RuntimeError(batch_error or f"CodeQL child process exited {batch_code}")
-    elif missing_after_batch:
-        if len(query_files) > 1:
-            batch_fallback = True
-            for file in query_files:
-                bqrs = results / _safe_relative(file).with_suffix(".bqrs")
-                if batch_code == 0 and file not in missing_after_batch:
+    else:
+        # Pass 1: inspect results directory first to validate & salvage every non-empty completed .bqrs file.
+        remaining_files: list[str] = []
+        for file in query_files:
+            bqrs = results / _safe_relative(file).with_suffix(".bqrs")
+            if batch_code == 0 and not batch_timed_out and file not in missing_after_batch:
+                fname = Path(file).name
+                evaluate_ms[file] = batch_timings.get(
+                    fname, batch_timings.get(file, batch_elapsed)
+                )
+                continue
+            if bqrs.exists() or bqrs.is_symlink():
+                valid_info = _bqrs_valid_for_queries(
+                    bqrs,
+                    queries_by_file[file],
+                    codeql_bin=resolved_codeql,
+                    scratch=scratch_root,
+                    environment=environment,
+                    capture_fn=effective_capture,
+                )
+                if valid_info is not None:
+                    info_cache[bqrs] = valid_info
+                    salvaged_files.append(file)
                     fname = Path(file).name
                     evaluate_ms[file] = batch_timings.get(
                         fname, batch_timings.get(file, batch_elapsed)
                     )
                     continue
-                if batch_code != 0 and bqrs.exists():
-                    valid_info = _bqrs_valid_for_queries(
-                        bqrs,
-                        queries_by_file[file],
-                        codeql_bin=resolved_codeql,
-                        scratch=scratch_root,
-                        environment=environment,
-                        capture_fn=effective_capture,
-                    )
-                    if valid_info is not None:
-                        info_cache[bqrs] = valid_info
-                        fname = Path(file).name
-                        evaluate_ms[file] = batch_timings.get(
-                            fname, batch_timings.get(file, batch_elapsed)
+                if not bqrs.is_symlink() and bqrs.is_file():
+                    bqrs.unlink()
+            remaining_files.append(file)
+
+        if len(query_files) == 1 and remaining_files:
+            raise RuntimeError(batch_error or f"CodeQL child process exited {batch_code}")
+
+        if remaining_files and len(query_files) > 1:
+            batch_fallback = True
+            # Pass 2: bounded per-query fallback ONLY for the remaining incomplete queries.
+            for idx, file in enumerate(remaining_files):
+                bqrs = results / _safe_relative(file).with_suffix(".bqrs")
+                per_query_timeout: float | None = None
+                if outer_deadline is not None:
+                    avail = outer_deadline - decode_reserve - time.monotonic()
+                    if avail <= 0:
+                        q_ids = [q["query_id"] for q in queries_by_file[file]]
+                        detail = "remaining export time budget exhausted after batch timeout"
+                        failed_files[file] = {
+                            "query_file": file,
+                            "query_ids": q_ids,
+                            "exit_code": 124,
+                            "timed_out": True,
+                            "reason": detail,
+                        }
+                        fallback_gaps.append(
+                            f"CodeQL graph export query {file} ({', '.join(q_ids)}) timed out during per-query fallback ({detail})"
                         )
                         continue
-                    if not bqrs.is_symlink() and bqrs.is_file():
-                        bqrs.unlink()
+                    per_query_timeout = avail / max(1, len(remaining_files) - idx)
                 single_started = time.monotonic()
                 single_argv = [
                     resolved_codeql,
@@ -531,27 +714,63 @@ def export(
                     str(database_path),
                     str(pack / _safe_relative(file)),
                 ]
-                single_code, single_timings, single_err = _invoke_run_queries(
-                    single_argv, cwd=scratch_root, environment=environment, run_fn=run_fn
+                single_code, single_timings, single_err, single_timed_out = _invoke_run_queries(
+                    single_argv,
+                    cwd=scratch_root,
+                    environment=environment,
+                    run_fn=run_fn,
+                    timeout_seconds=per_query_timeout,
                 )
                 single_elapsed = max(0, int((time.monotonic() - single_started) * 1000))
-                if single_code != 0:
+                if single_timed_out or single_code != 0:
+                    if not bqrs.is_symlink() and bqrs.is_file():
+                        bqrs.unlink()
                     q_ids = [q["query_id"] for q in queries_by_file[file]]
-                    detail = single_err or f"exit {single_code}"
+                    detail = single_err or (
+                        f"timed out after {per_query_timeout:.1f}s"
+                        if single_timed_out and per_query_timeout is not None
+                        else f"exit {single_code}"
+                    )
                     failed_files[file] = {
                         "query_file": file,
                         "query_ids": q_ids,
                         "exit_code": single_code,
+                        **({"timed_out": True} if single_timed_out else {}),
                         "reason": detail,
                     }
+                    verb = "timed out" if single_timed_out else "failed"
                     fallback_gaps.append(
-                        f"CodeQL graph export query {file} ({', '.join(q_ids)}) failed during per-query fallback ({detail})"
+                        f"CodeQL graph export query {file} ({', '.join(q_ids)}) {verb} during per-query fallback ({detail})"
                     )
                 else:
-                    fname = Path(file).name
-                    evaluate_ms[file] = single_timings.get(
-                        fname, single_timings.get(file, single_elapsed)
+                    valid_info = _bqrs_valid_for_queries(
+                        bqrs,
+                        queries_by_file[file],
+                        codeql_bin=resolved_codeql,
+                        scratch=scratch_root,
+                        environment=environment,
+                        capture_fn=effective_capture,
                     )
+                    if valid_info is None:
+                        if not bqrs.is_symlink() and bqrs.is_file():
+                            bqrs.unlink()
+                        q_ids = [q["query_id"] for q in queries_by_file[file]]
+                        detail = "per-query fallback exited 0 without a valid non-empty .bqrs output"
+                        failed_files[file] = {
+                            "query_file": file,
+                            "query_ids": q_ids,
+                            "exit_code": 1,
+                            "reason": detail,
+                        }
+                        fallback_gaps.append(
+                            f"CodeQL graph export query {file} ({', '.join(q_ids)}) failed during per-query fallback ({detail})"
+                        )
+                    else:
+                        info_cache[bqrs] = valid_info
+                        fname = Path(file).name
+                        evaluate_ms[file] = single_timings.get(
+                            fname, single_timings.get(file, single_elapsed)
+                        )
 
     if len(failed_files) == len(query_files):
         first_err = next(iter(failed_files.values()))["reason"]
@@ -681,8 +900,12 @@ def export(
         "scope": scope,
         "exports": sorted(rows_manifest, key=lambda item: item["query_id"]),
     }
-    if batch_fallback:
+    if batch_fallback or batch_timed_out or salvaged_files:
         manifest_doc["batch_fallback"] = True
+    if batch_timed_out:
+        manifest_doc["batch_timed_out"] = True
+    if salvaged_files:
+        manifest_doc["salvaged_queries"] = sorted(salvaged_files)
     if failed_files:
         manifest_doc["failed_queries"] = [
             failed_files[k] for k in sorted(failed_files)
@@ -735,7 +958,25 @@ def parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--max-bytes", type=int, required=True)
     export_parser.add_argument("--threads", type=int, required=True)
     export_parser.add_argument("--ram", type=int, required=True)
+    export_parser.add_argument("--batch-timeout-seconds", type=_positive_seconds, default=None)
+    export_parser.add_argument("--export-timeout-seconds", type=_positive_seconds, default=None)
     return value
+
+
+def _positive_seconds(raw: str) -> int | float:
+    text = raw.strip()
+    if text.isdigit():
+        val_i = int(text)
+        if val_i < 1:
+            raise argparse.ArgumentTypeError("timeout seconds must be positive")
+        return val_i
+    try:
+        val_f = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("timeout seconds must be numeric") from exc
+    if not math.isfinite(val_f) or val_f <= 0:
+        raise argparse.ArgumentTypeError("timeout seconds must be positive")
+    return val_f
 
 
 def main(argv: Sequence[str] | None = None) -> int:
