@@ -127,7 +127,7 @@ AST_ENTITY_KINDS = AST_CALLABLE_KINDS | {"VarDecl", "RecordDecl", "CallExpr", "D
                                         "FieldDecl", "ParmVarDecl", "TypedefDecl"}
 BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/5", "ast": "clang-ast/8",
                    "ir": "llvm-ir/5",
-                   "infer": "infer-cpp-adapter/4",
+                   "infer": "infer-cpp-adapter/5",
                    "binary": "elf-symbols/5"}
 BINARY_SYMBOL_LIMIT = 250_000
 BINARY_RECORDS_MAX_BYTES = 512 * 1024 * 1024
@@ -1452,8 +1452,125 @@ def _run_replay_with_dedup(
     return replay_artifact, execution
 
 
-def _infer_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
-    rows = container_compile_database(catalog["mapping"]["root"], catalog["compile_commands"])
+THIRD_PARTY_CPP_DIR_SEGMENTS: frozenset[str] = frozenset({
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "3rdparty",
+    "3rd_party",
+    "3rd-party",
+    "vendor",
+    "vendors",
+    "vendored",
+    "external",
+    "externals",
+    "extern",
+    "deps",
+    "node_modules",
+    "bower_components",
+})
+CPPCHECK_DEFAULT_IGNORE_DIRS: tuple[str, ...] = (
+    "third_party",
+    "vendor",
+    "external",
+    "deps",
+    "node_modules",
+)
+# Infer uses OCaml Str regex syntax and treats leading "^" as option negation.
+INFER_SKIP_THIRD_PARTY_REGEX: str = (
+    r"\(\|.*/\)\("
+    + r"\|".join(sorted(THIRD_PARTY_CPP_DIR_SEGMENTS))
+    + r"\)/.*"
+)
+
+
+def is_third_party_cpp_path(raw_path: str | None) -> bool:
+    """Return True when ``raw_path`` resolves inside a third-party/vendor source directory."""
+    if not raw_path:
+        return False
+    raw = str(raw_path).strip().replace("\\", "/")
+    if not raw:
+        return False
+    trailing_slash = raw.endswith("/")
+    stripped = raw
+    for prefix in ("/target/source/", "/scratch/source/", "/target/", "/scratch/"):
+        if stripped.startswith(prefix):
+            stripped = stripped[len(prefix):]
+            break
+    while stripped.startswith("./"):
+        stripped = stripped[2:]
+    stripped = stripped.lstrip("/")
+    if stripped.lower().startswith("@generated/"):
+        gen_parts = [seg for seg in stripped.split("/") if seg and seg != "."]
+        stripped = "/".join(gen_parts[2:] if len(gen_parts) >= 3 else gen_parts[1:])
+    parts = [seg for seg in stripped.split("/") if seg and seg != "."]
+    if not parts:
+        return False
+    dir_parts = parts if trailing_slash else parts[:-1]
+    return any(seg.lower() in THIRD_PARTY_CPP_DIR_SEGMENTS for seg in dir_parts)
+
+
+def filter_first_party_compile_commands(
+    rows: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Drop third-party/vendor translation units while retaining 100% of 1st-party TUs and include flags."""
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        target_path = row.get("target_path")
+        file_path = row.get("file")
+        if (
+            (isinstance(target_path, str) and is_third_party_cpp_path(target_path))
+            or (isinstance(file_path, str) and is_third_party_cpp_path(file_path))
+        ):
+            continue
+        kept.append(dict(row))
+    return kept
+
+
+def cppcheck_third_party_ignore_args(
+    ignore_dirs: Iterable[str] | None = None,
+) -> tuple[str, ...]:
+    """Build deterministic ``-i <dir>`` CLI ignore flags excluding third-party/vendor trees from cppcheck."""
+    dirs = tuple(dict.fromkeys(str(d).strip().strip("/") for d in (ignore_dirs or CPPCHECK_DEFAULT_IGNORE_DIRS) if str(d).strip().strip("/")))
+    out: list[str] = []
+    for item in dirs:
+        out.extend(("-i", item))
+    return tuple(out)
+
+
+def filter_first_party_cpp_findings(
+    records: Iterable[Mapping[str, Any]],
+    *,
+    path_keys: Sequence[str] = ("target_path", "path", "file"),
+) -> list[dict[str, Any]]:
+    """Post-filter cppcheck/infer findings whose normalized path resolves into third_party/vendor trees."""
+    kept: list[dict[str, Any]] = []
+    for rec in records:
+        if not isinstance(rec, Mapping):
+            continue
+        candidates: list[str] = []
+        for key in path_keys:
+            val = rec.get(key)
+            if isinstance(val, str) and val:
+                candidates.append(val)
+        loc = rec.get("location")
+        if isinstance(loc, Mapping):
+            loc_path = loc.get("path")
+            if isinstance(loc_path, str) and loc_path:
+                candidates.append(loc_path)
+        if any(is_third_party_cpp_path(path) for path in candidates):
+            continue
+        kept.append(dict(rec))
+    return kept
+
+
+def _rewrite_compiled_sast_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
+    first_party_commands = filter_first_party_compile_commands(catalog.get("compile_commands", ()))
+    if not first_party_commands:
+        return []
+    rows = container_compile_database(catalog["mapping"]["root"], first_party_commands)
     flags = ("--sysroot=", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I")
     for row in rows:
         args = row.get("arguments")
@@ -1488,6 +1605,14 @@ def _infer_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
             seen_rows.add(sig)
             deduped.append(row)
     return deduped
+
+
+def _infer_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return _rewrite_compiled_sast_database(catalog)
+
+
+def _cppcheck_compile_database(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return _rewrite_compiled_sast_database(catalog)
 
 
 _INFER_SUBPROCESS_SIGNAL_RE = re.compile(
@@ -1679,6 +1804,7 @@ def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
             "--pulse-max-heap", str(INFER_PULSE_MAX_HEAP_WORDS),
             "--timeout", INFER_PROCEDURE_TIMEOUT_SECONDS,
             "--compaction-if-heap-greater-equal-to-GB", INFER_COMPACTION_HEAP_GB,
+            "--skip-analysis-in-path", INFER_SKIP_THIRD_PARTY_REGEX,
             "--results-dir", "/scratch/infer-out",
             "--compilation-database", "/scratch/compile_commands.json",
         ),
@@ -1766,11 +1892,10 @@ def _infer_cache_key(
     image_fp = _executor_cache_identity(catalog, executor_factory, "tool-infer")
     compiled_sources = sorted(
         (str(cmd.get("file", "")), str(cmd.get("source_sha256", "")))
-        for cmd in catalog.get("compile_commands", ())
-        if isinstance(cmd, Mapping)
+        for cmd in filter_first_party_compile_commands(catalog.get("compile_commands", ()))
     )
     return hashlib.sha256(canonical_json({
-        "schema": "appsec-review/cpp-infer-cache-key/1",
+        "schema": "appsec-review/cpp-infer-cache-key/2",
         "infer_rows": list(infer_rows),
         "compiled_sources": compiled_sources,
         "headers": headers_fp[0],
@@ -3132,7 +3257,17 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         stats_text = stats_path.read_text(encoding="utf-8", errors="replace")
     diagnostics = _parse_infer_analysis_diagnostics(log_text, stats_text)
 
-    expected_count = len({str(item["target_path"]) for item in catalog["compile_commands"]})
+    first_party_commands = filter_first_party_compile_commands(catalog["compile_commands"])
+    expected_count = len({str(item["target_path"]) for item in first_party_commands})
+    if (
+        expected_count == 0
+        and captured_count is None
+        and execution.get("exit_code") in (None, 0)
+        and not execution.get("timed_out")
+        and not oom_killed
+        and subprocess_signal is None
+    ):
+        captured_count = 0
     has_progress = bool(diagnostics["started_files"] or diagnostics["done_files"])
     incomplete_progress = False
     if captured_count is None:
@@ -3184,6 +3319,7 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     target_root = unit.job.target_root or Path()
     case_root = _case_root(unit, case_id)
     count = 0
+    filtered_third_party = 0
     unresolved_observations = 0
     for ordinal, record in enumerate(records):
         raw_path = str(record.get("file", "")).replace("\\", "/")
@@ -3192,6 +3328,9 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         source = by_relative.get(relative)
         build_source = by_build.get(stripped) if source is None and stripped.startswith("build/") else None
         if source is None and build_source is None:
+            if is_third_party_cpp_path(relative or stripped or raw_path):
+                filtered_third_party += 1
+                continue
             unresolved_observations += 1
             gaps.append(f"Infer observation path did not resolve to accepted source: {raw_path[:512]}")
             continue
@@ -3199,6 +3338,9 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         column = int(record.get("column", 1)) if str(record.get("column", "1")).isdigit() else 1
         if source is not None:
             target_path = str(source["target_path"])
+            if is_third_party_cpp_path(target_path):
+                filtered_third_party += 1
+                continue
             source_sha256 = str(source["sha256"])
             verified = verified_targets.get(target_path)
             if verified is None:
@@ -3290,6 +3432,7 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     )
     result.update(
         observation_count=count,
+        filtered_third_party_observations=filtered_third_party,
         expected_source_files=expected_count,
         captured_source_files=captured_count,
         oom_killed=oom_killed,

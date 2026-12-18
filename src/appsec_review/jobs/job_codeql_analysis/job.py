@@ -28,7 +28,7 @@ from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
     CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
     RUNNER_CONTAINER_PATH,
-    action_resources, action_timeout, compile_cache_volume,
+    action_resources, action_timeout, batch_export_timeout_seconds, compile_cache_volume,
     graph_compile_arguments, graph_export_arguments, load_asset_lock,
     load_graph_exports,
 )
@@ -1033,20 +1033,43 @@ def _export_identity(database: Mapping[str, Any], profile: Mapping[str, Any],
     })).hexdigest()
 
 
-EXPORT_MAX_THREADS = 3
-EXPORT_MAX_RAM_MB = 2560
+EXPORT_MAX_THREADS = 6
+EXPORT_MAX_RAM_MB = 6144
 
 
 class _ExportRuntimeSettings:
-    """Right-sized runtime resource view so >=3 ``codeql-graph-export`` scopes fit concurrently."""
+    """Right-sized runtime resource view clamped safely to configured container/slice ceilings."""
 
     __slots__ = ("_base", "threads", "ram_mb", "compile_threads", "compile_ram_mb")
 
-    def __init__(self, base: Any) -> None:
+    def __init__(self, base: Any, *, budget: Any = None) -> None:
         raw_threads, raw_ram = action_resources(base, "export")
         self._base = base
-        self.threads = min(raw_threads, EXPORT_MAX_THREADS)
-        self.ram_mb = min(raw_ram, EXPORT_MAX_RAM_MB)
+        threads_ceiling = EXPORT_MAX_THREADS
+        ram_ceiling = EXPORT_MAX_RAM_MB
+        for attr in ("max_threads", "container_cpus", "slice_cpus"):
+            val = getattr(base, attr, None)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                threads_ceiling = min(threads_ceiling, val)
+        for attr in ("max_ram_mb", "container_memory_mb", "slice_memory_mb"):
+            val = getattr(base, attr, None)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 512:
+                ram_ceiling = min(ram_ceiling, val)
+        if budget is not None:
+            b_cpu = getattr(budget, "cpu", None)
+            if isinstance(b_cpu, int) and not isinstance(b_cpu, bool) and b_cpu >= 1:
+                threads_ceiling = min(threads_ceiling, b_cpu)
+            b_mem = getattr(budget, "memory_mb", None)
+            if isinstance(b_mem, int) and not isinstance(b_mem, bool) and b_mem >= 512:
+                staging = getattr(budget, "staging_memory_mb", 0)
+                staging_mb = (
+                    staging
+                    if isinstance(staging, int) and not isinstance(staging, bool) and staging > 0
+                    else 0
+                )
+                ram_ceiling = min(ram_ceiling, max(512, b_mem - 1024 - staging_mb))
+        self.threads = max(1, min(raw_threads, threads_ceiling))
+        self.ram_mb = max(512, min(raw_ram, ram_ceiling))
         self.compile_threads = self.threads
         self.compile_ram_mb = self.ram_mb
 
@@ -1054,8 +1077,11 @@ class _ExportRuntimeSettings:
         return getattr(self._base, name)
 
 
-def _export_execution_settings(settings: Any) -> _ExportRuntimeSettings:
-    return settings if isinstance(settings, _ExportRuntimeSettings) else _ExportRuntimeSettings(settings)
+def _export_execution_settings(settings: Any, *, budget: Any = None) -> _ExportRuntimeSettings:
+    if isinstance(settings, _ExportRuntimeSettings) and budget is None:
+        return settings
+    base = settings._base if isinstance(settings, _ExportRuntimeSettings) else settings
+    return _ExportRuntimeSettings(base, budget=budget)
 
 
 _BATCH_EXPORT_SCRIPT_NAME = "_batch_export_runner.py"
@@ -1063,7 +1089,10 @@ _CONTAINER_BATCH_EXPORT_PATH = f"/scratch/export/{_BATCH_EXPORT_SCRIPT_NAME}"
 
 
 def _rewrite_export_docker_command(
-    command: Sequence[str], *, precompiled: bool = True
+    command: Sequence[str],
+    *,
+    precompiled: bool = True,
+    timeout_seconds: int | None = None,
 ) -> tuple[str, ...]:
     """Rewrite a ``CodeQLExecutor`` ``export`` container invocation to run the staged batch runner."""
     tokens = [str(token) for token in command]
@@ -1071,12 +1100,27 @@ def _rewrite_export_docker_command(
         return tuple(tokens)
     for idx in range(len(tokens) - 1):
         if tokens[idx] == RUNNER_CONTAINER_PATH and tokens[idx + 1] == "export":
+            tail = tokens[idx + 2:]
+            timeout_flags: list[str] = []
+            if (
+                timeout_seconds is not None
+                and not isinstance(timeout_seconds, bool)
+                and isinstance(timeout_seconds, int)
+                and timeout_seconds >= 1
+            ):
+                if "--batch-timeout-seconds" not in tail:
+                    timeout_flags.extend(
+                        ("--batch-timeout-seconds", str(batch_export_timeout_seconds(timeout_seconds)))
+                    )
+                if "--export-timeout-seconds" not in tail:
+                    timeout_flags.extend(("--export-timeout-seconds", str(timeout_seconds)))
             replacement = [
                 _CONTAINER_BATCH_EXPORT_PATH,
                 "export",
                 *(("--precompiled",) if precompiled else ()),
+                *timeout_flags,
             ]
-            return tuple([*tokens[:idx], *replacement, *tokens[idx + 2:]])
+            return tuple([*tokens[:idx], *replacement, *tail])
     return tuple(tokens)
 
 
@@ -1086,7 +1130,9 @@ def _batch_export_docker_runner(
     underlying = base_runner or _default_container_runner
 
     def _runner(command: Sequence[str], timeout_seconds: int) -> tuple[int, bytes, bytes, bool]:
-        rewritten = _rewrite_export_docker_command(command, precompiled=precompiled)
+        rewritten = _rewrite_export_docker_command(
+            command, precompiled=precompiled, timeout_seconds=timeout_seconds
+        )
         return underlying(rewritten, timeout_seconds)
 
     return _runner
@@ -1434,15 +1480,24 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         shutil.rmtree(staging, ignore_errors=True)
         return {**base, "export_status": "FAILED", "export_identity": identity,
                 "export_execution": compiled["execution"], "gaps": compiled["gaps"]}
-    if isinstance(executor, _RuntimeCodeQLExecutor):
+    is_runtime_executor = isinstance(executor, _RuntimeCodeQLExecutor)
+    if is_runtime_executor:
         _stage_batch_export_runner(staging, _runtime_user(unit))
     export_threads, export_ram_mb = action_resources(exec_settings, "export")
+    outer_export_timeout = action_timeout(exec_settings, "export") if is_runtime_executor else None
+    inner_batch_timeout = (
+        batch_export_timeout_seconds(outer_export_timeout)
+        if outer_export_timeout is not None
+        else None
+    )
     argv = graph_export_arguments(
         database="export/database", pack="export/pack", columns="export/columns.json",
         asset_lock="export/assets.lock.json", language=scope.language, output_dir="exports",
         row_limit=settings.export_queries.row_limit, max_bytes=settings.export_queries.max_bytes,
         threads=export_threads, ram_mb=export_ram_mb, scope_file=f"export/{SCOPE_FILE}",
-        seeds_file=f"export/{SEEDS_FILE}")
+        seeds_file=f"export/{SEEDS_FILE}",
+        batch_timeout_seconds=inner_batch_timeout,
+        export_timeout_seconds=outer_export_timeout)
     unit.job.events.write("TOOL_INVOCATION_STARTED", **event, image_id=image.image_id)
     if "database_source" in inspect.signature(executor.execute).parameters:
         result = executor.execute("export", argv, scratch_root=scope_root, database_source=db_dir)
@@ -1485,9 +1540,10 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
     if published_exports_root.exists():
         shutil.rmtree(published_exports_root)
     os.replace(raw_exports_root, published_exports_root)
-    atomic_json(checkpoint_path, {"schema": EXPORT_CHECKPOINT_SCHEMA, "identity": identity,
-                "terminal_status": "SUCCEEDED",
-                "manifest_sha256": file_sha256(published_exports_root / EXPORT_MANIFEST_NAME)})
+    if not manifest.get("failed_queries"):
+        atomic_json(checkpoint_path, {"schema": EXPORT_CHECKPOINT_SCHEMA, "identity": identity,
+                    "terminal_status": "SUCCEEDED",
+                    "manifest_sha256": file_sha256(published_exports_root / EXPORT_MANIFEST_NAME)})
     return _export_success(unit, base, identity, published_exports_root, manifest, documents,
                            reused=False, execution=execution,
                            seeded=_seeded_record(settings, scope_seeds, plan, documents))
@@ -1945,7 +2001,7 @@ def build_job() -> Job:
         shared_seeds = None
         shared_seed_lock = threading.Lock()
 
-        export_runtime = _export_execution_settings(settings)
+        export_runtime = _export_execution_settings(settings, budget=budget)
 
         def admitted(action, function, *args, scope_id, query_profile=None):
             effective_settings = export_runtime if action == "export" else settings
@@ -2211,8 +2267,8 @@ def build_job() -> Job:
                    "non_applicable": list(plan_value.non_applicable), "gaps": gaps,
                    "processing_decisions": processing_decisions,
                    "observation_count": normalized["observation_count"], "security_findings": [],
-                   **({"subsumed_scopes": [dict(item) for item in plan_value.subsumed_scopes]}
-                      if plan_value.subsumed_scopes else {})}
+                   **({"subsumed_scopes": [dict(item) for item in getattr(plan_value, "subsumed_scopes", ())]}
+                      if getattr(plan_value, "subsumed_scopes", ()) else {})}
         summary_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "summary.json")
         artifact = _json_artifact(unit.job.run_root, summary_path, summary)
         unit.job.events.write("CODEQL_SCOPES_RECORDED", unit_id=unit.unit_id,

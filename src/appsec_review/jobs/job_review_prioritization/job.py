@@ -13,7 +13,7 @@ from appsec_review.interchange import bounded_gap_messages
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict
 import hashlib
 import json
@@ -198,6 +198,300 @@ RESERVATION_SETTINGS = {"cpu": (1, 256), "memory_mb": (1, 1024 * 1024), "io_slot
 CATEGORY_ORDER = ("privilege_shift", "semantic_path", "sink", "ingress", "sensitive_wrapper", "state_mutation",
                   "custom_parsing", "parser", "middleware", "validator", "suppression", "public_api")
 SKIPPED = {"SKIPPED_NA", "SKIPPED_POLICY"}
+SEMGREP_ENGINE_FAMILY = "semgrep_family"
+_SEMGREP_FAMILY_ALIASES = frozenset({"semgrep", "tool-semgrep", "opengrep", "tool-opengrep"})
+_CODEQL_FAMILY_ALIASES = frozenset({"codeql", "tool-codeql", "codeql-sarif", "job_codeql_analysis"})
+_CLANGSA_FAMILY_ALIASES = frozenset({
+    "clang-static-analyzer",
+    "clang-static-analysis",
+    "tool-clang-static-analysis",
+    "clangsa",
+})
+
+
+def corroborating_tool_family(tool_name: str | None) -> str:
+    """Normalize scanner identifiers into independent rule-engine families."""
+    token = str(tool_name or "").strip().lower()
+    if not token:
+        return ""
+    token = token.split(":", 1)[0].strip()
+    if not token:
+        return ""
+    if token in _SEMGREP_FAMILY_ALIASES:
+        return SEMGREP_ENGINE_FAMILY
+    if token in _CODEQL_FAMILY_ALIASES:
+        return "codeql"
+    if token in _CLANGSA_FAMILY_ALIASES:
+        return "clang-static-analysis"
+    return token.removeprefix("tool-")
+
+
+def independent_corroborating_families(tools: Iterable[str | None]) -> tuple[str, ...]:
+    """Return sorted distinct independent rule-engine families across ``tools``."""
+    return tuple(sorted({fam for raw in tools if (fam := corroborating_tool_family(raw))}))
+
+
+def count_corroborating_tool_families(tools: Iterable[str | None]) -> int:
+    """Count independent corroborating engine families (semgrep + opengrep == 1, semgrep + codeql == 2)."""
+    return len(independent_corroborating_families(tools))
+
+
+def _spans_overlap_or_bucket(
+    start_a: int, end_a: int, start_b: int, end_b: int, *, bucket_lines: int = 5
+) -> bool:
+    lo_a, hi_a = min(start_a, end_a), max(start_a, end_a)
+    lo_b, hi_b = min(start_b, end_b), max(start_b, end_b)
+    if lo_a <= hi_b and lo_b <= hi_a:
+        return True
+    return abs(lo_a - lo_b) <= bucket_lines or abs(hi_a - hi_b) <= bucket_lines
+
+
+def normalize_corroborated_sast_cluster(
+    cluster: Mapping[str, Any],
+    *,
+    extra_tools: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Normalize a SAST corroboration cluster to count independent engine families while preserving raw tools."""
+    raw_scanners = sorted(
+        {
+            str(scanner).strip()
+            for scanner in (*(cluster.get("corroborating_scanners") or ()), *extra_tools)
+            if str(scanner).strip()
+        }
+    )
+    families = independent_corroborating_families(raw_scanners)
+    normalized = dict(cluster)
+    normalized["corroborating_scanners"] = raw_scanners
+    normalized["corroborating_tool_families"] = list(families)
+    normalized["raw_corroboration_count"] = len(raw_scanners)
+    normalized["corroboration_count"] = len(families)
+    normalized["multi_tool_corroborated"] = len(families) >= 2
+    return normalized
+
+
+def corroborate_sast_loci(
+    observations: Iterable[Mapping[str, Any]],
+    *,
+    bucket_lines: int = 5,
+) -> list[dict[str, Any]]:
+    """Group raw SAST observations by locus while preserving all raw observations and normalizing tool families."""
+    groups: list[dict[str, Any]] = []
+    for obs in observations:
+        if not isinstance(obs, Mapping):
+            continue
+        loc = obs.get("location") if isinstance(obs.get("location"), Mapping) else obs
+        raw_path = str(loc.get("path") or obs.get("path") or "").strip().replace("\\", "/").lstrip("/")
+        if not raw_path:
+            continue
+        s_line = int(loc.get("start_line") or loc.get("line") or 1)
+        e_line = max(s_line, int(loc.get("end_line") or s_line))
+        tool = str(
+            obs.get("tool")
+            or obs.get("tool_id")
+            or obs.get("scanner")
+            or obs.get("producer")
+            or ""
+        ).strip()
+        cwe = str(obs.get("cwe_family") or obs.get("cwe") or "").strip()
+        matched = None
+        for candidate in groups:
+            if candidate["path"] != raw_path:
+                continue
+            if cwe and candidate["cwe_family"] and cwe != candidate["cwe_family"]:
+                continue
+            if _spans_overlap_or_bucket(
+                candidate["start_line"], candidate["end_line"], s_line, e_line, bucket_lines=bucket_lines
+            ):
+                matched = candidate
+                break
+        if matched is None:
+            matched = {
+                "path": raw_path,
+                "start_line": s_line,
+                "end_line": e_line,
+                "cwe_family": cwe or None,
+                "raw_tools": [],
+                "observations": [],
+            }
+            groups.append(matched)
+        else:
+            matched["start_line"] = min(matched["start_line"], s_line)
+            matched["end_line"] = max(matched["end_line"], e_line)
+            if not matched["cwe_family"] and cwe:
+                matched["cwe_family"] = cwe
+        if tool:
+            matched["raw_tools"].append(tool)
+        matched["observations"].append(dict(obs))
+
+    results: list[dict[str, Any]] = []
+    for grp in groups:
+        raw_scanners = sorted(set(grp["raw_tools"]))
+        families = independent_corroborating_families(raw_scanners)
+        results.append({
+            "path": grp["path"],
+            "start_line": grp["start_line"],
+            "end_line": grp["end_line"],
+            "cwe_family": grp["cwe_family"],
+            "corroborating_scanners": raw_scanners,
+            "corroborating_tool_families": list(families),
+            "raw_corroboration_count": len(raw_scanners),
+            "corroboration_count": len(families),
+            "multi_tool_corroborated": len(families) >= 2,
+            "observations": grp["observations"],
+        })
+    results.sort(
+        key=lambda item: (
+            -item["corroboration_count"],
+            item["path"],
+            item["start_line"],
+            item["end_line"],
+        )
+    )
+    return results
+
+
+def normalize_corroborated_sast_evidence(
+    document: Mapping[str, Any],
+    *,
+    codeql_loci: Iterable[tuple[str, int, int]] = (),
+    is_first_party: Callable[[str | None], bool] | None = None,
+) -> dict[str, Any]:
+    """Normalize ``corroborated-sast-evidence/1`` clusters so twin-engine Semgrep+OpenGrep counts as 1 family."""
+    codeql_by_path: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for c_path, c_start, c_end in codeql_loci:
+        norm_c = str(c_path or "").strip().replace("\\", "/").lstrip("/")
+        if norm_c and c_start >= 1:
+            codeql_by_path[norm_c].append((c_start, max(c_start, c_end)))
+
+    normalized_clusters: list[dict[str, Any]] = []
+    twin_only_clusters = 0
+    for raw_cluster in document.get("clusters", ()) or ():
+        if not isinstance(raw_cluster, Mapping):
+            continue
+        loc = raw_cluster.get("location") if isinstance(raw_cluster.get("location"), Mapping) else None
+        c_path = str(loc.get("path") or "").strip().replace("\\", "/").lstrip("/") if loc is not None else ""
+        if c_path and is_first_party is not None and not is_first_party(c_path):
+            continue
+        extra: list[str] = []
+        if c_path and loc is not None and c_path in codeql_by_path:
+            s_ln = int(loc.get("start_line") or loc.get("line") or 1)
+            e_ln = max(s_ln, int(loc.get("end_line") or s_ln))
+            if any(
+                _spans_overlap_or_bucket(s_ln, e_ln, q_s, q_e)
+                for q_s, q_e in codeql_by_path[c_path]
+            ):
+                extra.append("codeql")
+        norm_cl = normalize_corroborated_sast_cluster(raw_cluster, extra_tools=extra)
+        if norm_cl["raw_corroboration_count"] >= 2 and norm_cl["corroboration_count"] == 1:
+            twin_only_clusters += 1
+        normalized_clusters.append(norm_cl)
+
+    normalized_clusters.sort(
+        key=lambda item: (
+            -int(item["corroboration_count"]),
+            -(1 if item.get("dataflow_trace") is not None else 0),
+            str(((item.get("location") or {}).get("path")) or ""),
+            int(((item.get("location") or {}).get("start_line")) or 0),
+            str(item.get("cluster_id") or ""),
+        )
+    )
+    corroborated_multi_family = sum(
+        1 for item in normalized_clusters if int(item["corroboration_count"]) >= 2
+    )
+    raw_telemetry = document.get("telemetry") if isinstance(document.get("telemetry"), Mapping) else {}
+    telemetry = {
+        **dict(raw_telemetry),
+        "raw_corroborated_clusters": int(raw_telemetry.get("corroborated_clusters", 0)),
+        "corroborated_clusters": corroborated_multi_family,
+        "twin_engine_single_family_clusters": twin_only_clusters,
+    }
+    return {
+        **dict(document),
+        "cluster_count": len(normalized_clusters),
+        "clusters": normalized_clusters,
+        "telemetry": telemetry,
+    }
+
+
+
+def _collect_codeql_corroboration_loci(
+    run_root: Path,
+    semantic_paths: Sequence[Mapping[str, Any]],
+    *,
+    codeql_enabled: bool,
+) -> list[tuple[str, int, int]]:
+    loci: set[tuple[str, int, int]] = set()
+    for path_item in semantic_paths:
+        if not isinstance(path_item, Mapping):
+            continue
+        for endpoint_key in ("source", "sink"):
+            node = path_item.get(endpoint_key)
+            if isinstance(node, Mapping) and node.get("path") and isinstance(node.get("start_line"), int):
+                s_ln = int(node["start_line"])
+                e_ln = max(s_ln, int(node.get("end_line") or s_ln))
+                loci.add((str(node["path"]), s_ln, e_ln))
+    if codeql_enabled and has_handoff(run_root, "job_codeql_analysis"):
+        try:
+            from .inputs import producer_entities
+            cql_handoff, _ = accepted_handoff(run_root, "job_codeql_analysis")
+            cql_outputs = cql_handoff.get("outputs") or {}
+            cql_pub = cql_outputs.get("acceptance.publish_handoff") or next(
+                (val for key, val in sorted(cql_outputs.items())
+                 if key.endswith(".acceptance.publish_handoff") and isinstance(val, Mapping)),
+                {},
+            )
+            if isinstance(cql_pub, Mapping) and isinstance(cql_pub.get("index_manifest"), Mapping):
+                for _shard, entity in producer_entities(
+                    run_root, cql_pub["index_manifest"], job="job_codeql_analysis", kind="tool_observation"
+                ):
+                    loc = entity.get("location") if isinstance(entity.get("location"), Mapping) else None
+                    if loc is None and isinstance(entity.get("payload"), Mapping):
+                        loc = entity["payload"].get("location") if isinstance(entity["payload"].get("location"), Mapping) else None
+                    if isinstance(loc, Mapping) and loc.get("path") and isinstance(loc.get("start_line"), int):
+                        s_ln = int(loc["start_line"])
+                        e_ln = max(s_ln, int(loc.get("end_line") or s_ln))
+                        loci.add((str(loc["path"]), s_ln, e_ln))
+        except (OSError, KeyError, ValueError):
+            pass
+    return sorted(loci)
+
+
+def _load_normalized_corroborated_sast(
+    run_root: Path,
+    settings: Mapping[str, Any],
+    *,
+    semantic_paths: Sequence[Mapping[str, Any]],
+    is_first_party: Callable[[str | None], bool],
+) -> dict[str, Any]:
+    sources = settings.get("sources") if isinstance(settings.get("sources"), Mapping) else {}
+    if not sources.get("semgrep", True):
+        return {"status": "SKIPPED_POLICY", "clusters": [], "telemetry": {"corroborated_clusters": 0}}
+    if not has_handoff(run_root, "job_evidence_collection"):
+        return {"status": "UNAVAILABLE", "clusters": [], "telemetry": {"corroborated_clusters": 0}}
+    try:
+        from appsec_review.indexing.sast import read_scanner_output, scanner_handoff_payload
+        handoff, _ = accepted_handoff(run_root, "job_evidence_collection")
+        document = scanner_handoff_payload(run_root, handoff)
+        corr_ref = (document or {}).get("corroborated_sast_evidence")
+        if not isinstance(corr_ref, Mapping):
+            return {"status": "UNAVAILABLE", "clusters": [], "telemetry": {"corroborated_clusters": 0}}
+        cdoc = read_scanner_output(run_root, handoff, "corroborated_sast_evidence", corr_ref)
+        if cdoc.get("schema") != "appsec-review/corroborated-sast-evidence/1":
+            raise ValueError("scanner corroboration schema mismatch")
+        codeql_loci = _collect_codeql_corroboration_loci(
+            run_root, semantic_paths, codeql_enabled=bool(sources.get("codeql", True))
+        )
+        normalized = normalize_corroborated_sast_evidence(
+            cdoc, codeql_loci=codeql_loci, is_first_party=is_first_party
+        )
+        return {
+            "status": "SUCCEEDED",
+            "clusters": normalized["clusters"],
+            "telemetry": normalized["telemetry"],
+            "codeql_loci": [list(item) for item in codeql_loci],
+        }
+    except (OSError, KeyError, ValueError):
+        return {"status": "UNAVAILABLE", "clusters": [], "telemetry": {"corroborated_clusters": 0}}
 
 
 def _rel(run_root: Path, path: Path) -> str:
@@ -1024,10 +1318,21 @@ def build_job() -> Job:
             if file_gaps and codeql["status"] == "SUCCEEDED":
                 codeql["status"] = "PARTIAL"
             gaps = list(dict.fromkeys([*gaps, *codeql["gaps"]]))
+        for sig_item in signals:
+            sig_item["tool_family"] = corroborating_tool_family(str(sig_item.get("producer") or "semgrep"))
+        corroborated_sast = _load_normalized_corroborated_sast(
+            unit.job.run_root,
+            settings,
+            semantic_paths=paths,
+            is_first_party=lambda p: _path_is_first_party(
+                p, files, dispositions, explicit_settings_dispositions=explicit_disp_cfg
+            ),
+        )
         gaps = list(dict.fromkeys(gaps))
         document = {"schema": "appsec-review/review-prioritization-semantic/1",
                     "semgrep": {key: value for key, value in semgrep.items() if key != "signals"},
                     "codeql": {key: value for key, value in codeql.items() if key != "paths"},
+                    "corroborated_sast": corroborated_sast,
                     "semgrep_signals": signals, "semantic_paths": paths}
         return {"artifact": _write(unit, "semantic-evidence.json", document), "semgrep_status": semgrep["status"],
                 "codeql_status": codeql["status"], "signal_count": len(signals), "path_count": len(paths),
@@ -1111,6 +1416,16 @@ def build_job() -> Job:
         for item in semantic["semantic_paths"]:
             for end in {step["location"]["path"] for step in item["flow_steps"]}:
                 paths_by_file[end].append(item)
+        corroborated_sast = semantic.get("corroborated_sast") if isinstance(semantic.get("corroborated_sast"), Mapping) else {}
+        corr_clusters_by_file: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for cl in corroborated_sast.get("clusters", ()) or ():
+            if isinstance(cl, Mapping) and isinstance(cl.get("location"), Mapping) and cl["location"].get("path"):
+                c_p = str(cl["location"]["path"]).strip().replace("\\", "/").lstrip("/")
+                corr_clusters_by_file[c_p].append(cl)
+        codeql_loci_by_file: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for raw_locus in corroborated_sast.get("codeql_loci", ()) or ():
+            if isinstance(raw_locus, list) and len(raw_locus) == 3:
+                codeql_loci_by_file[str(raw_locus[0])].append((int(raw_locus[1]), int(raw_locus[2])))
         scored = str(settings["scored_threshold"])
         file_items: list[dict[str, Any]] = []
         function_items: list[dict[str, Any]] = []
@@ -1125,8 +1440,31 @@ def build_job() -> Job:
             inherited = {"afferent_coupling": coupling.get("afferent_coupling"),
                          "efferent_coupling": coupling.get("efferent_coupling"),
                          "instability": coupling.get("instability"), "history_hotspot": hotspot}
-            semgrep_counts = Counter(item["category"] for item in semgrep_by_file.get(path, ()))
+            deduped_file_semgrep = {
+                (
+                    corroborating_tool_family(str(sig.get("producer") or "semgrep")),
+                    str(sig["category"]),
+                    str(sig["rule_id"]),
+                    int(sig["start_line"]),
+                    int(sig["end_line"]),
+                    sig.get("start_column"),
+                    sig.get("end_column"),
+                    sig.get("start_byte"),
+                    sig.get("end_byte"),
+                ): sig["category"]
+                for sig in semgrep_by_file.get(path, ())
+            }
+            semgrep_counts = Counter(deduped_file_semgrep.values())
             file_paths = paths_by_file.get(path, [])
+            file_raw_scanners: set[str] = set()
+            for cl in corr_clusters_by_file.get(path, ()):
+                file_raw_scanners.update(str(s) for s in (cl.get("corroborating_scanners") or ()) if str(s))
+            for sig in semgrep_by_file.get(path, ()):
+                file_raw_scanners.add(str(sig.get("producer") or "semgrep"))
+            if file_paths or codeql_loci_by_file.get(path):
+                file_raw_scanners.add("codeql")
+            file_scanners_sorted = sorted(file_raw_scanners)
+            file_families = list(independent_corroborating_families(file_scanners_sorted))
             features = {
                 "cyclomatic": record["cyclomatic_max"], "cognitive": record["cognitive_max"],
                 "complexity_density": record["complexity_density"],
@@ -1146,6 +1484,10 @@ def build_job() -> Job:
                                "canonical_artifact_identity": record.get("canonical_artifact_identity"),
                                "language": record["language"], "component_id": record["component_id"],
                                "start_line": 1, "features": features, "evidence": list(dict.fromkeys(evidence)),
+                               "corroborating_scanners": file_scanners_sorted,
+                               "corroborating_tool_families": file_families,
+                               "corroborating_tool_count": len(file_families),
+                               "multi_tool_corroborated": len(file_families) >= 2,
                                "coupling_lower_bound": coupling.get("coupling_lower_bound", False),
                                "semantic_path_lower_bound": bool(semantic_gaps),
                                "gaps": [*record["gaps"], *coupling_gaps, *semantic_gaps]})
@@ -1157,10 +1499,41 @@ def build_job() -> Job:
                 semgrep_owned = [signal for signal in semgrep_by_file.get(path, ()) if signal["function_id"] == function_id]
                 owned_paths = [value for value in file_paths
                                if function_id in value.get("flow_functions", ())]
+                deduped_unit_semgrep = {
+                    (
+                        corroborating_tool_family(str(sig.get("producer") or "semgrep")),
+                        str(sig["category"]),
+                        str(sig["rule_id"]),
+                        int(sig["start_line"]),
+                        int(sig["end_line"]),
+                        sig.get("start_column"),
+                        sig.get("end_column"),
+                        sig.get("start_byte"),
+                        sig.get("end_byte"),
+                    ): sig["category"]
+                    for sig in semgrep_owned
+                }
+                unit_semgrep_counts = Counter(deduped_unit_semgrep.values())
                 signal_counts = {
-                    name: int(item["signal_counts"].get(name, 0)) +
-                    sum(1 for signal in semgrep_owned if signal["category"] == name)
+                    name: int(item["signal_counts"].get(name, 0)) + unit_semgrep_counts.get(name, 0)
                     for name in scoring.SIGNAL_FEATURES}
+                fn_s = int(item["start_line"])
+                fn_e = max(fn_s, int(item["end_line"]))
+                fn_raw_scanners: set[str] = set()
+                for cl in corr_clusters_by_file.get(path, ()):
+                    cl_loc = cl.get("location") if isinstance(cl.get("location"), Mapping) else {}
+                    cl_s = int(cl_loc.get("start_line") or cl_loc.get("line") or 1)
+                    cl_e = max(cl_s, int(cl_loc.get("end_line") or cl_s))
+                    if cl_s <= fn_e and cl_e >= fn_s:
+                        fn_raw_scanners.update(str(s) for s in (cl.get("corroborating_scanners") or ()) if str(s))
+                for sig in semgrep_owned:
+                    fn_raw_scanners.add(str(sig.get("producer") or "semgrep"))
+                if owned_paths or any(
+                    q_s <= fn_e and q_e >= fn_s for q_s, q_e in codeql_loci_by_file.get(path, ())
+                ):
+                    fn_raw_scanners.add("codeql")
+                fn_scanners_sorted = sorted(fn_raw_scanners)
+                fn_families = list(independent_corroborating_families(fn_scanners_sorted))
                 unit_features = {
                     "cyclomatic": item["cyclomatic"], "cognitive": item["cognitive"],
                     "complexity_density": item["complexity_density"],
@@ -1185,6 +1558,10 @@ def build_job() -> Job:
                     "end_byte": item["end_byte"], "start_column": item["start_column"], "end_column": item["end_column"],
                     "anonymous": item["anonymous"], "parent_function": item["parent_function"],
                     "features": unit_features, "evidence": list(dict.fromkeys(links)),
+                    "corroborating_scanners": fn_scanners_sorted,
+                    "corroborating_tool_families": fn_families,
+                    "corroborating_tool_count": len(fn_families),
+                    "multi_tool_corroborated": len(fn_families) >= 2,
                     "metrics": {key: item[key] for key in (
                         "sloc", "cyclomatic_with_error_propagation", "cyclomatic_without_error_propagation",
                         "error_propagation", "decisions", "increments", "max_nesting", "recursive", "parse_error",
@@ -1243,6 +1620,12 @@ def build_job() -> Job:
                     "promoted_leads": signals_doc["promoted_leads"],
                     "hunt_queue": signals_doc["hunt_queue"],
                     "telemetry": signals_doc["telemetry"],
+                    "sast_corroboration": {
+                        "status": corroborated_sast.get("status", "UNAVAILABLE"),
+                        "telemetry": dict(corroborated_sast.get("telemetry") or {}),
+                        "multi_family_files": sum(1 for item in ranked_files if item.get("multi_tool_corroborated")),
+                        "multi_family_functions": sum(1 for item in ranked_functions if item.get("multi_tool_corroborated")),
+                    },
                     "selection": {"files": file_count, "functions": function_count},
                     "files": ranked_files, "functions": ranked_functions}
         return {"artifact": _write(unit, "priority.json", document),
@@ -1584,6 +1967,11 @@ def build_job() -> Job:
                                                    "missing_features", "composite_modifiers")}
             if item.get("hunt_priority_reason"):
                 base["hunt_priority_reason"] = item["hunt_priority_reason"]
+            if item.get("corroborating_scanners"):
+                base["corroborating_scanners"] = list(item["corroborating_scanners"])
+                base["corroborating_tool_families"] = list(item.get("corroborating_tool_families") or ())
+                base["corroborating_tool_count"] = int(item.get("corroborating_tool_count") or 0)
+                base["multi_tool_corroborated"] = bool(item.get("multi_tool_corroborated"))
             return base
 
         # The index unit declared its own gaps; this unit has none of its own and carries the aggregate.
