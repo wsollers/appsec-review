@@ -1106,10 +1106,128 @@ class JobRunner:
             "result_sha256": result_sha,
         }
         atomic_json(unit_root / "status.json", receipt)
+        if job.job_id == "job_inference_security_review" and unit.unit_id in {
+            "lead_review.teams",
+            "hunt_review.teams",
+        }:
+            try:
+                from appsec_review.jobs.job_inference_security_review.teams import (
+                    write_lane_completed_marker,
+                )
+
+                lane_name = unit.unit_id.split("_review.", 1)[0]
+                write_lane_completed_marker(context.attempt_root, lane_name, status="FAILED")
+            except Exception:  # noqa: BLE001
+                pass
         disposition = ProducerStatus.COMPLETED_WITH_GAPS.value
         context.events.write("TASK_COMPLETED_WITH_GAPS", unit_id=unit.unit_id, disposition=disposition)
         unit_events.write("TASK_COMPLETED_WITH_GAPS", unit_id=unit.unit_id, disposition=disposition)
         return degraded_result
+
+    def _salvage_or_write_degraded_unit(
+        self,
+        job: Job,
+        context: JobContext,
+        unit: Any,
+        predecessor_entries: Mapping[str, tuple[Path, str | None]],
+        *,
+        gap_record: Mapping[str, Any],
+        started_at: str,
+        traceback_text: str = "",
+    ) -> Mapping[str, Any]:
+        salvage_fn = getattr(unit.handler, "salvage_degraded", None)
+        if not callable(salvage_fn):
+            return self._write_degraded_unit_receipt(
+                job,
+                context,
+                unit,
+                gap_record=gap_record,
+                started_at=started_at,
+                traceback_text=traceback_text,
+            )
+
+        task_id, step_id = split_unit_task_step(unit.unit_id)
+        unit_root = unit_step_dir(context.attempt_root, unit.unit_id)
+        unit_root.mkdir(parents=True, exist_ok=True)
+        unit_events = EventLog(unit_root / "logs" / "events.jsonl")
+        if traceback_text:
+            (unit_root / "traceback.txt").write_text(traceback_text, encoding="utf-8")
+        context.record_gap(
+            gap_record,
+            unit_id=unit.unit_id,
+            code=GapCode.PRODUCER_REPORTED_GAP.value,
+            retryable=False,
+        )
+        unit_context = UnitContext(
+            job=context,
+            unit_id=unit.unit_id,
+            step_id=step_id,
+            task_id=task_id,
+            unit_root=unit_root,
+            outputs=_LazyUnitOutputs(predecessor_entries),
+        )
+        try:
+            with (
+                publication_scope(context),
+                unit_scope(
+                    run_root=context.run_root,
+                    job_id=job.job_id,
+                    repository_root=self.config.runtime.repository_root,
+                    target_root=context.target_root,
+                ),
+            ):
+                salvaged = dict(
+                    salvage_fn(
+                        unit_context,
+                        reason=str(gap_record.get("reason") or "degraded_after_retry_fault"),
+                        gap_record=gap_record,
+                    )
+                )
+                salvaged["terminal_status"] = ProducerStatus.COMPLETED_WITH_GAPS.value
+                salvaged.pop("degraded_after_retry_fault", None)
+                for validator in unit.output_validators:
+                    validator(unit_context, salvaged)
+            raw_gaps = salvaged.get("gaps")
+            if isinstance(raw_gaps, Sequence) and not isinstance(raw_gaps, (str, bytes)):
+                for gap in raw_gaps:
+                    context.record_gap(gap, unit_id=unit.unit_id)
+            context.close_gap_streams()
+            result_path = unit_root / "result.json"
+            atomic_json(result_path, salvaged)
+            result_sha = file_sha256(result_path)
+            completed = datetime.now(timezone.utc).isoformat()
+            receipt = {
+                "schema": TASK_RECEIPT_SCHEMA,
+                "unit_id": unit.unit_id,
+                "step_id": step_id,
+                "task_id": task_id,
+                "status": "SUCCEEDED",
+                "started_at": started_at,
+                "completed_at": completed,
+                "dependencies": list(unit.dependencies),
+                "result_sha256": result_sha,
+            }
+            atomic_json(unit_root / "status.json", receipt)
+            disposition = ProducerStatus.COMPLETED_WITH_GAPS.value
+            context.events.write(
+                "TASK_COMPLETED_WITH_GAPS", unit_id=unit.unit_id, disposition=disposition
+            )
+            unit_events.write(
+                "TASK_COMPLETED_WITH_GAPS", unit_id=unit.unit_id, disposition=disposition
+            )
+            return salvaged
+        except BaseException as exc:
+            context.close_gap_streams()
+            if oom_guard_mod.is_fail_closed_exception(exc):
+                raise
+            return self._write_degraded_unit_receipt(
+                job,
+                context,
+                unit,
+                gap_record=gap_record,
+                started_at=started_at,
+                traceback_text=traceback_text + "\n" + "".join(traceback.format_exception(exc)),
+            )
 
     def _execute_unit_core(
         self,
@@ -1282,10 +1400,11 @@ class JobRunner:
             guarded.second_fault.traceback_text.rstrip("\n"),
             "",
         ))
-        return self._write_degraded_unit_receipt(
+        return self._salvage_or_write_degraded_unit(
             job,
             context,
             unit,
+            predecessor_entries,
             gap_record=gap_record,
             started_at=started_at,
             traceback_text=combined_trace,
@@ -1354,6 +1473,46 @@ class JobRunner:
                 "synthesized_artifacts": synthesized,
                 "gaps": recorded_gaps,
             }
+            if job.job_id == "job_inference_security_review":
+                outputs_map = dict(result.get("outputs") or {})
+                existing_pub = outputs_map.get("publication.publish_handoff")
+                has_valid_pub = (
+                    isinstance(existing_pub, Mapping)
+                    and not existing_pub.get("degraded_after_retry_fault")
+                    and isinstance(existing_pub.get("artifact"), Mapping)
+                    and isinstance(existing_pub["artifact"].get("path"), str)
+                    and isinstance(existing_pub["artifact"].get("sha256"), str)
+                )
+                if not has_valid_pub:
+                    def _rel_ref(rel_under_out: str) -> dict[str, str] | None:
+                        p = (context.attempt_root / "out" / rel_under_out).resolve()
+                        if p.is_file():
+                            return {
+                                "path": p.relative_to(context.run_root.resolve()).as_posix(),
+                                "sha256": file_sha256(p),
+                            }
+                        return None
+
+                    outputs_map["publication.publish_handoff"] = {
+                        "schema": oom_guard_mod.DEGRADED_REVIEW_HANDOFF_SCHEMA,
+                        "job_id": job.job_id,
+                        "unit_id": "publication.publish_handoff",
+                        "status": "DEGRADED",
+                        "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+                        "degraded_after_retry_fault": True,
+                        "degraded_units": list(degraded_units),
+                        "review_incomplete": True,
+                        "item_count": 0,
+                        "artifact": _rel_ref("scores_and_findings/degraded-inference-review-handoff.json"),
+                        "claim_ledger": _rel_ref("claim_ledger/claim-ledger.jsonl"),
+                        "projection": _rel_ref("claim_ledger/projection.json"),
+                        "coverage_matrix": _rel_ref("claim_ledger/coverage-matrix.json"),
+                        "gaps": [
+                            str(g.get("reason") or g)[:300] if isinstance(g, Mapping) else str(g)[:300]
+                            for g in recorded_gaps
+                        ],
+                    }
+                    result["outputs"] = outputs_map
             validator_notes: list[str] = []
             for validator in job.output_validators:
                 try:

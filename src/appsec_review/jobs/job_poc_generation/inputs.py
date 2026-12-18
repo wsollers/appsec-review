@@ -54,6 +54,8 @@ class VerifiedInputs:
     package_records: Mapping[str, Mapping[str, Any]]     # package_id -> {path, sha256, lane}
     language_build_handoff_sha256: str | None = None
     bindings: tuple[dict[str, str], ...] = ()
+    degraded_after_retry_fault: bool = False
+    degraded_reason: str | None = None
 
     def identity(self) -> dict[str, Any]:
         return {"run_id": self.run_id,
@@ -74,6 +76,28 @@ def verify_inputs(run_root: Path, *, review_schemas: SchemaSet,
                                                     max_packages=max_packages)
     document = verified.document
     inputs = document["inputs"]
+    if verified.degraded_after_retry_fault or document.get("degraded_after_retry_fault") is True:
+        manifest_ref = document.get("_manifest_ref")
+        _require(
+            isinstance(manifest_ref, Mapping)
+            and isinstance(manifest_ref.get("path"), str)
+            and isinstance(manifest_ref.get("sha256"), str),
+            "degraded accepted review lacks a verifiable manifest reference",
+        )
+        return VerifiedInputs(
+            str(document["run_id"]),
+            dict(inputs["job_handoff"]),
+            dict(inputs["review_handoff"]),
+            str(document["review"]["status"]),
+            str(manifest_ref["sha256"]),
+            str(manifest_ref["path"]),
+            (),
+            {},
+            {},
+            bindings=tuple(document["bindings"]),
+            degraded_after_retry_fault=True,
+            degraded_reason=verified.degraded_reason or str(document.get("degraded_reason") or "degraded_after_retry_fault"),
+        )
     review = read_bound_json(run_root, inputs["review_handoff"])
     outputs = read_job_outputs(run_root, inputs["job_handoff"])
     # The accepted handoff keeps only each unit's artifact reference; the accepted scope is that artifact.

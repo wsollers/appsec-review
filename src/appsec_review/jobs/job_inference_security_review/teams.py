@@ -35,6 +35,7 @@ from collections import defaultdict
 from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
+import importlib
 import json
 import os
 import re
@@ -185,7 +186,19 @@ from appsec_review.review.judge import (
     JUDGE_PERSONA, JUDGE_TASK, PROVENANCE, blue_side, present, red_affirms, red_side, selected,
     side_assignment,
 )
-from appsec_review.review.ledger import EvidenceRequestOutcome, LedgerWriter, gap_json
+from appsec_review.review.ledger import (
+    EvidenceRequestOutcome,
+    LedgerWriter,
+    cell_from_json,
+    cell_json,
+    claim_from_json,
+    claim_json,
+    gap_from_json,
+    gap_json,
+    judge_verdict_json,
+    relation_from_json,
+    relation_json,
+)
 from appsec_review.review import hunter_activity
 from appsec_review.review.lead_triage import menu_effective_severity
 from appsec_review.graph.contract import (
@@ -230,25 +243,41 @@ from appsec_review.review.teams import (
     TeamSlot,
     TeamUnavailable,
 )
-from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, WarrantScope, warrant_json
+from appsec_review.review.warrants import (
+    PredicateWarrant,
+    WARRANT_RULE_VERSION,
+    WarrantScope,
+    warrant_from_json,
+    warrant_json,
+)
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
 
 from .schemas import SchemaSet
 from .evidence_fulfillment import (
+    MAX_COVERAGE_GAPS_SUMMARY_BYTES,
     attach_querying_skill_to_bundle,
     fulfill_evidence_requests,
+    summarize_coverage_gaps_bounded,
 )
 
 LANE_SCHEMA = "appsec-review/inference-review-lane/1"
 LANE_COMPLETED_SCHEMA = "appsec-review/inference-review-lane-completed/1"
+SETTLED_CLAIM_SPOOL_SCHEMA = "appsec-review/settled-lane-claim/1"
 MAX_CROSS_LANE_REVIEW_TEAMS = 8
 MAX_DUAL_LANE_BASE_TEAMS = 4
 REDUCED_CONCURRENCY_MAX_TEAMS = 2
+MAX_FULFILLED_EVIDENCE_BYTES = 256 * 1024
+MAX_ROUTED_VIEW_BYTES = 256 * 1024
 
 
 def _reduced_concurrency_enabled() -> bool:
-    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def boosted_review_teams(review_teams: int) -> int:
@@ -334,10 +363,17 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         super().__init__(root, slots, wait_seconds=wait_seconds, poll_seconds=poll_seconds)
         if isinstance(boosted_slots, bool):
             raise ValueError(f"boosted review team slots must be an integer between 1 and {MAX_TEAMS}")
+        unreduced_boosted = (
+            min(2 * max(1, int(slots)), MAX_CROSS_LANE_REVIEW_TEAMS)
+            if boosted_slots is None
+            else int(boosted_slots)
+        )
         raw_boosted = boosted_review_teams(slots) if boosted_slots is None else int(boosted_slots)
         if type(raw_boosted) is not int or not 1 <= raw_boosted <= MAX_TEAMS:
             raise ValueError(f"boosted review team slots must be an integer between 1 and {MAX_TEAMS}")
-        if _reduced_concurrency_enabled():
+        self._reduced = _reduced_concurrency_enabled()
+        self._full_boosted_slots = max(1, min(unreduced_boosted, MAX_TEAMS))
+        if self._reduced:
             self.boosted_slots = min(raw_boosted, REDUCED_CONCURRENCY_MAX_TEAMS)
             self.base_slots = (
                 1 if (slots > 1 and self.boosted_slots >= 2) else min(slots, self.boosted_slots)
@@ -431,6 +467,22 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
             return tuple(range(self.base_slots))
         return tuple(range(self.boosted_slots - 1, self.boosted_slots - self.base_slots - 1, -1))
 
+    def lock_slots(self, lane: Lane | str) -> tuple[int, ...]:
+        """Physical lock-file slot indices for ``lane``.
+
+        Under ``APPSEC_REVIEW_REDUCED_CONCURRENCY=1``, ``hunt`` locks from the top of the unreduced
+        cross-lane ceiling (e.g. ``team-07`` / ``team-07..06``) so a reduced-concurrency ``hunt_review``
+        retry never collides with an active normal-concurrency ``lead_review`` holding ``team-00..03``.
+        """
+        selected = Lane(lane)
+        if not self._reduced:
+            return self.candidate_slots(selected)
+        limit = self.boosted_slots if self.is_sibling_completed(selected) else self.base_slots
+        if selected is Lane.LEAD:
+            return tuple(range(limit))
+        top = max(limit, self._full_boosted_slots)
+        return tuple(range(top - 1, top - limit - 1, -1))
+
     def mark_lane_completed(
         self,
         lane: Lane | str,
@@ -448,7 +500,7 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         return marker
 
     def _try_any_for(self, lane: Lane) -> tuple[int, FileLock] | None:
-        for slot in self.candidate_slots(lane):
+        for slot in self.lock_slots(lane):
             lock = FileLock(self.slot_path(slot))
             try:
                 lock.__enter__()
@@ -1060,6 +1112,7 @@ class TeamResult:
     withdrawn_claims: dict[str, BudgetDisposition] = field(default_factory=dict)
     cutoff_obligation_ids: set[str] = field(default_factory=set)
     obligations: tuple[EvidenceObligation, ...] = ()
+    terminal_obligations_reconciled: bool = False
     launched: bool = False
     stage_transitions: tuple[StageTransitionEvent, ...] = ()
     counts: dict[str, int] = field(default_factory=lambda: {"cells_run": 0, "cells_reused": 0,
@@ -1135,9 +1188,127 @@ def _claim_view(claim: Claim, *, statement: bool, labels: Mapping[str, str] | No
     return view
 
 
+def _bound_fulfilled_evidence(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    max_bytes: int = MAX_FULFILLED_EVIDENCE_BYTES,
+) -> list[dict[str, Any]]:
+    """Strip per-citation raw ``coverage_gaps`` and enforce a hard serialized UTF-8 byte ceiling."""
+    normalized: list[dict[str, Any]] = []
+    for raw_item in items:
+        if not isinstance(raw_item, Mapping):
+            continue
+        item_copy = dict(raw_item)
+        folded_gaps: list[Any] = []
+        raw_item_gaps = item_copy.pop("coverage_gaps", None)
+        if isinstance(raw_item_gaps, Sequence) and not isinstance(raw_item_gaps, (str, bytes)):
+            folded_gaps.extend(raw_item_gaps)
+        clean_cits: list[dict[str, Any]] = []
+        for raw_cit in item_copy.get("resolved_citations", ()) or ():
+            if not isinstance(raw_cit, Mapping):
+                continue
+            cit_copy = dict(raw_cit)
+            cit_gaps = cit_copy.pop("coverage_gaps", None)
+            if isinstance(cit_gaps, Sequence) and not isinstance(cit_gaps, (str, bytes)):
+                folded_gaps.extend(cit_gaps)
+            clean_cits.append(cit_copy)
+        item_copy["resolved_citations"] = clean_cits
+        if folded_gaps and "coverage_gaps_summary" not in item_copy:
+            summary = summarize_coverage_gaps_bounded(
+                folded_gaps,
+                max_bytes=MAX_COVERAGE_GAPS_SUMMARY_BYTES,
+            )
+            if summary is not None:
+                item_copy["coverage_gaps_summary"] = summary
+        elif isinstance(item_copy.get("coverage_gaps_summary"), Mapping):
+            raw_sum_bytes = canonical_json(item_copy["coverage_gaps_summary"])
+            if len(raw_sum_bytes) > MAX_COVERAGE_GAPS_SUMMARY_BYTES:
+                cnt = int(item_copy["coverage_gaps_summary"].get("count") or 0)
+                item_copy["coverage_gaps_summary"] = {"count": cnt, "unique_codes": []}
+        normalized.append(item_copy)
+
+    if len(canonical_json(normalized)) <= max_bytes:
+        return normalized
+
+    # Pass 1: shorten citation summaries and questions progressively.
+    for summary_cap, q_cap in ((160, 240), (80, 120), (0, 80)):
+        for entry in normalized:
+            if "question" in entry and isinstance(entry["question"], str):
+                entry["question"] = entry["question"][:q_cap]
+            for cit in entry.get("resolved_citations", ()):
+                if "summary" in cit and isinstance(cit["summary"], str):
+                    cit["summary"] = cit["summary"][:summary_cap]
+        if len(canonical_json(normalized)) <= max_bytes:
+            return normalized
+
+    # Pass 2: cap citations per request to 1.
+    for entry in normalized:
+        cits = entry.get("resolved_citations", ())
+        if isinstance(cits, list) and len(cits) > 1:
+            entry["omitted_citations"] = len(cits) - 1
+            entry["resolved_citations"] = cits[:1]
+    if len(canonical_json(normalized)) <= max_bytes:
+        return normalized
+
+    # Pass 3: drop trailing items deterministically until strictly <= max_bytes.
+    while normalized and len(canonical_json(normalized)) > max_bytes:
+        normalized.pop()
+    return normalized
+
+
+def _bound_routed_view(
+    doc: Mapping[str, Any],
+    *,
+    max_bytes: int = MAX_ROUTED_VIEW_BYTES,
+) -> dict[str, Any]:
+    """Enforce a hard serialized UTF-8 byte ceiling on routed ``PackageView`` documents."""
+    bounded = dict(doc)
+    if len(canonical_json(bounded)) <= max_bytes:
+        return bounded
+
+    bounded["view_truncated"] = True
+    # Trim dynamic expansion / excerpt lists largest-first while preserving core identity fields.
+    list_keys = [
+        "scope_additions",
+        "excerpts",
+        "snippets",
+        "files",
+        "source_files",
+        "facts",
+        "observations",
+        "lead_menu",
+        "entities",
+    ]
+    for key in list_keys:
+        val = bounded.get(key)
+        if not isinstance(val, list) or not val:
+            continue
+        cur_list = list(val)
+        while cur_list and len(canonical_json(bounded)) > max_bytes:
+            step = max(1, len(cur_list) // 2)
+            cur_list = cur_list[: len(cur_list) - step]
+            bounded[key] = cur_list
+        if len(canonical_json(bounded)) <= max_bytes:
+            return bounded
+
+    # Fallback: trim any remaining large strings or lists/mappings other than core routing keys.
+    protected = {"schema", "package_id", "kind", "lane", "persona", "stack_profile", "view_truncated"}
+    for key in sorted(k for k in list(bounded.keys()) if k not in protected):
+        if len(canonical_json(bounded)) <= max_bytes:
+            break
+        val = bounded[key]
+        if isinstance(val, str) and len(val) > 256:
+            bounded[key] = val[:256]
+        elif isinstance(val, list) and val:
+            bounded[key] = []
+        elif isinstance(val, Mapping) and len(canonical_json(val)) > 1024:
+            bounded[key] = {}
+    return bounded
+
+
 def _routed(view: PackageView, routing: Mapping[str, Any], persona: str) -> dict[str, Any]:
-    """The view document of one cell: the package view plus the cell\'s persona and stack profile."""
-    return {**view.document, "persona": persona, "stack_profile": routing.get("stack")}
+    """The view document of one cell: the package view plus the cell's persona and stack profile."""
+    return _bound_routed_view({**view.document, "persona": persona, "stack_profile": routing.get("stack")})
 
 
 def _admission_summary(candidates: set[str], capability: CellCapability, population: Mapping[str, Any],
@@ -1219,16 +1390,28 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
     guidance = ctx.bundle(role=role, persona=persona, stack=stack, task=task, lane=work.lane,
                           capability=capability, population=population)
     schema = RESULT_SCHEMAS[role]
+    bounded_task_input = dict(task_input)
+    if isinstance(bounded_task_input.get("package"), Mapping):
+        bounded_task_input["package"] = _bound_routed_view(bounded_task_input["package"])
+    if "fulfilled_evidence" in bounded_task_input and isinstance(
+        bounded_task_input["fulfilled_evidence"], Sequence
+    ):
+        bounded_fe = _bound_fulfilled_evidence(bounded_task_input["fulfilled_evidence"])
+        if bounded_fe:
+            bounded_task_input["fulfilled_evidence"] = bounded_fe
+        else:
+            bounded_task_input.pop("fulfilled_evidence", None)
+    bounded_work_fe = _bound_fulfilled_evidence(work.fulfilled_evidence) if work.fulfilled_evidence else []
     spec = CellSpec(
         manifest_sha256=ctx.core.manifest_sha256, lane=work.lane, package_id=work.package_id,
         package_sha256=work.sha256, claim_id=claim.claim_id if claim else None, role=role, persona=persona,
-        stack_profile=stack, strategy=strategy, task=task, task_input=dict(task_input), round=work.round_index,
+        stack_profile=stack, strategy=strategy, task=task, task_input=bounded_task_input, round=work.round_index,
         round_delta_sha256=sha256_hex({**{"round": work.round_index, "known_claims": work.known_claims,
                                           "prior_claim_ids": work.prior_claim_ids,
                                           "pending_requests": work.pending_requests,
                                           "active_claim_limit": work.active_claim_limit},
-                                       **({"fulfilled_evidence": work.fulfilled_evidence}
-                                          if work.fulfilled_evidence else {})}),
+                                       **({"fulfilled_evidence": bounded_work_fe}
+                                          if bounded_work_fe else {})}),
         evidence_set=tuple(sorted(set(granted_entities))),
         guidance_bundle_sha256=guidance["bundle"]["sha256"], guidance_text=guidance["text"],
         provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
@@ -2278,14 +2461,14 @@ def _red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
     requests = [{key: value for key, value in item.items() if key != "anchors"}
                 | {"anchors": [labels[identity] for identity in item["anchors"]]}
                 for item in work.pending_requests]
-    fulfilled = [
+    fulfilled = _bound_fulfilled_evidence([
         {**dict(item),
          "resolved_citations": [
              {**dict(cit), "label": labels.get(str(cit["entity_id"]), "?")}
              for cit in item.get("resolved_citations", ())
          ]}
         for item in work.fulfilled_evidence
-    ]
+    ])
     extra_input = {"fulfilled_evidence": fulfilled} if fulfilled else {}
     if work.lane is Lane.LEAD:
         document = _routed(view, routing, routing["persona"])
@@ -3128,6 +3311,84 @@ def _borrow_or_create_pool(
         yield pool
 
 
+def _shutdown_idle_copilot_daemons() -> None:
+    """Shut down any idle Copilot CLI worker-pool daemons immediately after LLM stages finish."""
+    for module_name in (
+        "appsec_review.inference",
+        "appsec_review.inference.copilot_sdk",
+        "appsec_review.inference._copilot_worker",
+    ):
+        try:
+            mod = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        shutdown_fn = getattr(mod, "shutdown_copilot_worker_pool", None)
+        if callable(shutdown_fn):
+            try:
+                shutdown_fn()
+            except Exception:  # noqa: BLE001
+                pass
+            break
+
+
+def requeue_orphaned_claimed_tickets(spool: AtomicMaildirSpool) -> int:
+    """Move any orphaned ``<stage>_claimed/<ticket>.<worker>`` files back into ``<stage>_inbox/``.
+
+    When an isolated worker process is terminated by OOM ``SIGKILL`` mid-flight and retried,
+    claimed tickets left in ``*_claimed/`` would otherwise remain stranded forever.
+    """
+    spool_root = Path(spool.root)
+    if not spool_root.is_dir():
+        return 0
+    staging_dir = spool_root / "staging"
+    if staging_dir.is_dir():
+        for partial in sorted(staging_dir.iterdir()):
+            if partial.is_file():
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    requeued = 0
+    for claimed_dir in sorted(spool_root.glob("*_claimed")):
+        if not claimed_dir.is_dir():
+            continue
+        stage = claimed_dir.name[: -len("_claimed")]
+        inbox_dir = spool_root / f"{stage}_inbox"
+        done_dir = spool_root / f"{stage}_done"
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        for orphan in sorted(claimed_dir.iterdir()):
+            if not orphan.is_file():
+                continue
+            name = orphan.name
+            json_idx = name.find(".json")
+            base_name = name[: json_idx + 5] if json_idx != -1 else name
+            if (done_dir / base_name).is_file():
+                try:
+                    orphan.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+            dest = inbox_dir / base_name
+            if dest.is_file():
+                try:
+                    orphan.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+            try:
+                os.replace(orphan, dest)
+                requeued += 1
+            except OSError:
+                continue
+    return requeued
+
+
+def _open_maildir_spool(spool_root: Path) -> AtomicMaildirSpool:
+    spool = AtomicMaildirSpool(spool_root, fsync=False)
+    requeue_orphaned_claimed_tickets(spool)
+    return spool
+
+
 @contextmanager
 def _lane_worker_pools(ctx: ReviewContext, *, lane: Lane, boosted_teams: int) -> Iterator[None]:
     teams_cfg = ctx.settings.teams
@@ -3139,20 +3400,23 @@ def _lane_worker_pools(ctx: ReviewContext, *, lane: Lane, boosted_teams: int) ->
     )
     judge_workers = max(1, boosted_teams * max(1, int(judge_cfg.workers) if judge_cfg else 1))
     prev_red, prev_review, prev_judge = ctx._red_pool, ctx._review_pool, ctx._judge_pool
-    with (
-        ThreadPoolExecutor(max_workers=red_workers, thread_name_prefix=f"{lane.value}-red") as red_pool,
-        ThreadPoolExecutor(max_workers=review_workers, thread_name_prefix=f"{lane.value}-review") as review_pool,
-        ThreadPoolExecutor(max_workers=judge_workers, thread_name_prefix=f"{lane.value}-judge") as judge_pool,
-    ):
-        ctx._red_pool = red_pool
-        ctx._review_pool = review_pool
-        ctx._judge_pool = judge_pool
-        try:
-            yield
-        finally:
-            ctx._red_pool = prev_red
-            ctx._review_pool = prev_review
-            ctx._judge_pool = prev_judge
+    try:
+        with (
+            ThreadPoolExecutor(max_workers=red_workers, thread_name_prefix=f"{lane.value}-red") as red_pool,
+            ThreadPoolExecutor(max_workers=review_workers, thread_name_prefix=f"{lane.value}-review") as review_pool,
+            ThreadPoolExecutor(max_workers=judge_workers, thread_name_prefix=f"{lane.value}-judge") as judge_pool,
+        ):
+            ctx._red_pool = red_pool
+            ctx._review_pool = review_pool
+            ctx._judge_pool = judge_pool
+            try:
+                yield
+            finally:
+                ctx._red_pool = prev_red
+                ctx._review_pool = prev_review
+                ctx._judge_pool = prev_judge
+    finally:
+        _shutdown_idle_copilot_daemons()
 
 
 def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], reds: list[_Cell],
@@ -3940,17 +4204,17 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
         else base_workers
     )
     try:
-        with _lane_worker_pools(ctx, lane=lane, boosted_teams=boosted_workers):
-            if _use_streaming_pipeline(ctx):
-                teams = _run_packages_streaming(
-                    ctx,
-                    lane,
-                    ordered,
-                    launches=launches,
-                    package_allocation_lane=package_allocation[lane],
-                    spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
-                )
-            else:
+        if _use_streaming_pipeline(ctx):
+            teams = _run_packages_streaming(
+                ctx,
+                lane,
+                ordered,
+                launches=launches,
+                package_allocation_lane=package_allocation[lane],
+                spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
+            )
+        else:
+            with _lane_worker_pools(ctx, lane=lane, boosted_teams=boosted_workers):
                 limiter = _DynamicStageLimiter(
                     base_limit=base_workers,
                     boosted_limit=boosted_workers,
@@ -3991,6 +4255,11 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
     finally:
         if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
             ctx.semaphore.mark_lane_completed(lane, status=lane_completed_status)
+        elif inferred_attempt_root is not None:
+            try:
+                write_lane_completed_marker(inferred_attempt_root, lane, status=lane_completed_status)
+            except OSError:
+                pass
     _signal(signal_dir, lane, ordered, allocation, queue_empty=True)
     return _seal(ctx, lane, teams, allocation, ledger_path, stream)
 
@@ -4114,17 +4383,327 @@ def _ordered_packages(packages: Sequence[PackageWork]) -> list[PackageWork]:
     return elevated + interleaved + lower + ordinary
 
 
-def lane_failure(lane: Lane, packages: Sequence[PackageWork], reason: str, ledger_path: Path, stream: str, *,
-                 warrants_enabled: bool = False) -> dict[str, Any]:
-    """A lane that could not start: every package is a gapped package and the shard records it."""
-    teams = []
-    for work in sorted(packages, key=lambda item: (item.rank, item.package_id)):
+def _judge_verdict_from_json(raw: Mapping[str, Any]) -> JudgeVerdict:
+    return JudgeVerdict(
+        verdict_id=str(raw["verdict_id"]),
+        claim_id=str(raw["claim_id"]),
+        verdict=JudgeVerdictValue(str(raw["verdict"])),
+        per_predicate=tuple(
+            JudgePredicateVerdict(
+                Predicate(str(item["predicate"])),
+                JudgeVerdictValue(str(item["verdict"])),
+                tuple(sorted(str(c) for c in item.get("cites", ()))),
+            )
+            for item in raw.get("per_predicate", ())
+        ),
+        reason=str(raw.get("reason", "")),
+        cell_id=str(raw["cell_id"]),
+        judge_model_distinct=bool(raw.get("judge_model_distinct", False)),
+    )
+
+
+def _receipt_exists_with_sha(receipts_root: Path | None, cell_id: str, expected_sha: str | None) -> bool:
+    if expected_sha is None or receipts_root is None or not receipts_root.is_dir():
+        return True
+    cell_dir = receipts_root / cell_id
+    if not cell_dir.is_dir():
+        return False
+    for candidate in sorted(cell_dir.glob("attempt-*.json")):
+        if candidate.is_file():
+            try:
+                if file_sha256(candidate) == expected_sha:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def harvest_settled_spool_claims(
+    spool_root: Path | None,
+    *,
+    lane: Lane,
+    packages_by_id: Mapping[str, PackageWork],
+    receipts_root: Path | None = None,
+) -> tuple[dict[str, TeamResult], int]:
+    """Harvest valid ``settled_done/*.json`` claim records written to ``spool_root`` before a lane fault."""
+    if spool_root is None:
+        return {}, 0
+    done_dir = Path(spool_root) / "settled_done"
+    if not done_dir.is_dir():
+        return {}, 0
+
+    salvaged: dict[str, TeamResult] = {}
+    salvaged_claims_seen: set[tuple[str, str]] = set()
+
+    for done_file in sorted(done_dir.glob("*.json")):
+        if not done_file.is_file():
+            continue
+        try:
+            raw_doc = json.loads(done_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw_doc, Mapping):
+            continue
+        payload = raw_doc.get("payload") if isinstance(raw_doc.get("payload"), Mapping) else raw_doc
+        if not isinstance(payload, Mapping) or payload.get("kind") != "settled":
+            continue
+        pkg_id = str(payload.get("package_id") or "")
+        work = packages_by_id.get(pkg_id)
+        if work is None or not isinstance(payload.get("claim"), Mapping):
+            continue
+        try:
+            claim = claim_from_json(payload["claim"])
+            if claim.lane is not lane or claim.package_id != pkg_id:
+                continue
+            cells = [cell_from_json(c) for c in payload.get("cells", ()) if isinstance(c, Mapping)]
+            relations = [relation_from_json(r) for r in payload.get("relations", ()) if isinstance(r, Mapping)]
+            warrants = [warrant_from_json(w) for w in payload.get("warrants", ()) if isinstance(w, Mapping)]
+            verdicts = [_judge_verdict_from_json(v) for v in payload.get("judge_verdicts", ()) if isinstance(v, Mapping)]
+            claim_gaps = [gap_from_json(g) for g in payload.get("gaps", ()) if isinstance(g, Mapping)]
+        except Exception:  # noqa: BLE001
+            continue
+
+        if any(c.lane is not lane or c.package_id != pkg_id for c in cells):
+            continue
+        if not all(_receipt_exists_with_sha(receipts_root, c.cell_id, c.receipt_sha256) for c in cells):
+            continue
+
+        cell_id_set = {c.cell_id for c in cells}
+        raw_reqs = [dict(r) for r in payload.get("requests", ()) if isinstance(r, Mapping)]
+        referenced_cells = {
+            *claim.origin_cell_ids,
+            *(r.producing_cell_id for r in relations),
+            *(v.cell_id for v in verdicts),
+            *(str(req.get("origin_cell_id") or "") for req in raw_reqs if req.get("claim_id") == claim.claim_id),
+        }
+        if not referenced_cells.issubset(cell_id_set):
+            continue
+
+        team = salvaged.get(pkg_id)
+        if team is None:
+            team = TeamResult(
+                work.package_id,
+                lane,
+                work.unit_key,
+                leads=_lead_ids(work),
+                package_entities=frozenset(work.entities),
+                warrant_scope=_warrant_scope(work),
+                launched=True,
+            )
+            salvaged[pkg_id] = team
+
+        if isinstance(payload.get("routing"), Mapping) and not team.routing:
+            team.routing = dict(payload["routing"])
+
+        existing_claim_ids = {c.claim_id for c in team.claims}
+        if claim.claim_id not in existing_claim_ids:
+            team.claims.append(claim)
+            salvaged_claims_seen.add((pkg_id, claim.claim_id))
+
+        existing_cell_ids = {c.cell_id for c in team.cells}
+        for cell_rec in cells:
+            if cell_rec.cell_id not in existing_cell_ids:
+                existing_cell_ids.add(cell_rec.cell_id)
+                team.cells.append(cell_rec)
+
+        existing_cap_ids = {str(c.get("cell_id")) for c in team.capabilities}
+        for cap in payload.get("capabilities", ()):
+            if isinstance(cap, Mapping) and str(cap.get("cell_id") or "") in existing_cell_ids:
+                cid_str = str(cap["cell_id"])
+                if cid_str not in existing_cap_ids:
+                    existing_cap_ids.add(cid_str)
+                    team.capabilities.append(dict(cap))
+        for cell_rec in cells:
+            if cell_rec.cell_id not in existing_cap_ids:
+                existing_cap_ids.add(cell_rec.cell_id)
+                team.capabilities.append({"cell_id": cell_rec.cell_id, "role": cell_rec.role.value, "round": 0})
+
+        existing_rel_ids = {r.relation_id for r in team.relations}
+        for rel in relations:
+            if rel.relation_id not in existing_rel_ids:
+                existing_rel_ids.add(rel.relation_id)
+                team.relations.append(rel)
+
+        for war in warrants:
+            team.warrants.setdefault(war.relation_id, war)
+
+        existing_req_ids = {str(r.get("request_id")) for r in team.requests}
+        for req in raw_reqs:
+            rid = str(req.get("request_id") or "")
+            if rid and rid not in existing_req_ids:
+                existing_req_ids.add(rid)
+                team.requests.append(req)
+
+        existing_verdict_ids = {v.verdict_id for v in team.judge_verdicts}
+        for ver in verdicts:
+            if ver.verdict_id not in existing_verdict_ids:
+                existing_verdict_ids.add(ver.verdict_id)
+                team.judge_verdicts.append(ver)
+
+        if isinstance(payload.get("judging"), Mapping) and payload["judging"]:
+            team.judging.setdefault(claim.claim_id, dict(payload["judging"]))
+
+        raw_indep = payload.get("independence")
+        if isinstance(raw_indep, list) and raw_indep:
+            cur_indep = team.independence.setdefault(claim.claim_id, [])
+            seen_vcids = {str(x.get("verifier_cell_id")) for x in cur_indep if isinstance(x, Mapping)}
+            for item in raw_indep:
+                if isinstance(item, Mapping) and str(item.get("verifier_cell_id") or "") not in seen_vcids:
+                    seen_vcids.add(str(item.get("verifier_cell_id") or ""))
+                    cur_indep.append(dict(item))
+
+        raw_vgaps = payload.get("verifier_gaps")
+        if isinstance(raw_vgaps, list) and raw_vgaps:
+            cur_vgaps = team.verifier_gaps.setdefault(claim.claim_id, [])
+            seen_vgids = {str(x.get("gap_id")) for x in cur_vgaps if isinstance(x, Mapping)}
+            for item in raw_vgaps:
+                if isinstance(item, Mapping) and str(item.get("gap_id") or "") not in seen_vgids:
+                    seen_vgids.add(str(item.get("gap_id") or ""))
+                    cur_vgaps.append(dict(item))
+
+        for b_item in payload.get("poc_basis", ()):
+            if isinstance(b_item, Mapping):
+                key = (str(b_item.get("claim_id")), str(b_item.get("cell_id")))
+                if not any((str(x.get("claim_id")), str(x.get("cell_id"))) == key for x in team.poc_basis):
+                    team.poc_basis.append(dict(b_item))
+
+        for s_item in payload.get("chain_seeds", ()):
+            if isinstance(s_item, Mapping) and str(s_item.get("cell_id") or "") in existing_cell_ids:
+                key = (str(s_item.get("package_id")), str(s_item.get("cell_id")), str(s_item.get("seed_local_id")))
+                if not any(
+                    (str(x.get("package_id")), str(x.get("cell_id")), str(x.get("seed_local_id"))) == key
+                    for x in team.chain_seeds
+                ):
+                    team.chain_seeds.append(dict(s_item))
+
+        for t_item in payload.get("triage", ()):
+            if isinstance(t_item, Mapping) and t_item.get("claim_id") == claim.claim_id:
+                if not any(x.get("claim_id") == claim.claim_id for x in team.triage):
+                    team.triage.append(dict(t_item))
+
+        for a_item in payload.get("audit_proposals", ()):
+            if isinstance(a_item, Mapping) and str(a_item.get("cell_id") or "") in existing_cell_ids:
+                key = (int(a_item.get("round", 0)), str(a_item.get("cell_id")), str(a_item.get("proposal_ref")))
+                if not any(
+                    (int(x.get("round", 0)), str(x.get("cell_id")), str(x.get("proposal_ref"))) == key
+                    for x in team.audit_proposals
+                ):
+                    team.audit_proposals.append(dict(a_item))
+
+        for le_item in payload.get("lead_entries", ()):
+            if isinstance(le_item, (list, tuple)) and len(le_item) == 3 and str(le_item[0]) in existing_cell_ids:
+                tup = (str(le_item[0]), str(le_item[1]), str(le_item[2]))
+                if tup not in team.lead_entries:
+                    team.lead_entries.append(tup)
+
+        for cov_item in payload.get("coverage", ()):
+            if isinstance(cov_item, Mapping):
+                c_cid = cov_item.get("cell_id")
+                if c_cid is None or str(c_cid) in existing_cell_ids:
+                    if dict(cov_item) not in team.coverage:
+                        team.coverage.append(dict(cov_item))
+
+        raw_ha = payload.get("hunter_assignments")
+        if isinstance(raw_ha, Mapping):
+            for ha_cid, ha_doc in raw_ha.items():
+                if str(ha_cid) in existing_cell_ids and isinstance(ha_doc, Mapping):
+                    team.hunter_assignments.setdefault(str(ha_cid), dict(ha_doc))
+
+        existing_gap_ids = {g.gap_id for g in team.gaps}
+        for g_obj in claim_gaps:
+            if g_obj.gap_id not in existing_gap_ids:
+                existing_gap_ids.add(g_obj.gap_id)
+                team.gaps.append(g_obj)
+
+    for pkg_id, team in salvaged.items():
+        team.claims.sort(key=lambda c: c.claim_id)
+        team.cells.sort(key=lambda c: c.cell_id)
+        team.relations.sort(key=lambda r: r.relation_id)
+        team.judge_verdicts.sort(key=lambda v: v.verdict_id)
+        team.counts["cells_run"] = sum(1 for c in team.cells if c.status is not CellStatus.NOT_LAUNCHED)
+        max_round = max((int(c.get("round", 0)) for c in team.capabilities), default=0)
+        accepted_ids = sorted(c.claim_id for c in team.claims)
+        team.rounds = [{
+            "round": max_round,
+            "state_sha256": sha256_hex({"salvaged_claims": accepted_ids}),
+            "stable_rounds": 0,
+            "accepted_claim_ids": accepted_ids,
+            "variant_seed_ids": [],
+            "seed_sha256": sha256_hex([]),
+            "stop_reason": "lane_salvaged_after_fault",
+        }]
+
+    return salvaged, len(salvaged_claims_seen)
+
+
+def lane_failure(
+    lane: Lane,
+    packages: Sequence[PackageWork],
+    reason: str,
+    ledger_path: Path,
+    stream: str,
+    *,
+    warrants_enabled: bool = False,
+    spool_root: Path | None = None,
+    receipts_root: Path | None = None,
+    ctx: ReviewContext | None = None,
+) -> dict[str, Any]:
+    """Seal a degraded lane while harvesting any valid ``settled_done/*.json`` claims already spooled."""
+    ordered_works = sorted(packages, key=lambda item: (item.rank, item.package_id))
+    effective_spool = (
+        Path(spool_root)
+        if spool_root is not None
+        else Path(ledger_path).parent / f"{lane.value}-handoff-spool"
+    )
+    salvaged_by_pkg, salvaged_claim_count = harvest_settled_spool_claims(
+        effective_spool,
+        lane=lane,
+        packages_by_id={w.package_id: w for w in ordered_works},
+        receipts_root=receipts_root,
+    )
+    teams: list[TeamResult] = []
+    unreviewed_packages: list[str] = []
+    for work in ordered_works:
+        salvaged_team = salvaged_by_pkg.get(work.package_id)
+        if salvaged_team is not None:
+            salvaged_team.gaps.append(
+                make_gap(
+                    GapClass.WORKER_GAP,
+                    work.package_id,
+                    f"lane degraded after partial settlement ({len(salvaged_team.claims)} claim(s) salvaged): {reason}",
+                )
+            )
+            teams.append(salvaged_team)
+            continue
+        unreviewed_packages.append(work.package_id)
         team = TeamResult(work.package_id, lane, work.unit_key, leads=_lead_ids(work),
                           package_entities=frozenset(work.entities), warrant_scope=_warrant_scope(work))
         team.gaps.append(make_gap(GapClass.WORKER_GAP, work.package_id, f"lane failure: {reason}"))
+        if lane is Lane.HUNT:
+            team.coverage.append({
+                "unit_key": work.unit_key,
+                "package_id": work.package_id,
+                "round": 0,
+                "strategy": None,
+                "persona": None,
+                "status": "gap",
+                "cell_id": None,
+                "reason": f"lane_failure:{reason}"[:200],
+            })
         teams.append(team)
-    return _seal(None, lane, teams, {Lane.LEAD: 0, Lane.HUNT: 0}, ledger_path, stream,
-                 warrants_enabled=warrants_enabled)
+    sealed = _seal(
+        ctx,
+        lane,
+        teams,
+        {Lane.LEAD: sum(1 for t in teams if t.launched and lane is Lane.LEAD),
+         Lane.HUNT: sum(1 for t in teams if t.launched and lane is Lane.HUNT)},
+        ledger_path,
+        stream,
+        warrants_enabled=warrants_enabled,
+    )
+    sealed["salvaged_claims"] = salvaged_claim_count
+    sealed["unreviewed_packages"] = unreviewed_packages
+    return sealed
 
 
 def _signal(signal_dir: Path, lane: Lane, ordered: Sequence[PackageWork], allocation: Mapping[Lane, int], *,
@@ -4158,12 +4737,30 @@ def _seal(ctx: ReviewContext | None, lane: Lane, teams: Sequence[TeamResult], al
             writer.judge_verdict(verdict, round=cell_rounds.get(verdict.cell_id, 0))
         terminal_round = max(cell_rounds.values(), default=0)
         stop_reason = team.rounds[-1].get("stop_reason") if team.rounds else None
-        reconciled_obs = list(
-            _reconcile_team(
-                ctx, team, current_round=terminal_round, terminal=True,
-                gaps=team.gaps, round_stop_reason=stop_reason,
-            )
+        admitted_claim_ids = {claim.claim_id for claim in team.claims}
+        admitted_req_ids = {
+            str(item["request_id"])
+            for item in team.requests
+            if item.get("claim_id") in admitted_claim_ids
+        }
+        covered_by_existing = {
+            rid for ob in team.obligations for rid in ob.origin_request_ids
+        }
+        can_reuse_terminal_obs = (
+            team.terminal_obligations_reconciled
+            and (not admitted_req_ids or bool(team.obligations))
+            and all(ob.state is not ObligationState.OPEN for ob in team.obligations)
+            and admitted_req_ids.issubset(covered_by_existing)
         )
+        if can_reuse_terminal_obs:
+            reconciled_obs = list(team.obligations)
+        else:
+            reconciled_obs = list(
+                _reconcile_team(
+                    ctx, team, current_round=terminal_round, terminal=True,
+                    gaps=team.gaps, round_stop_reason=stop_reason,
+                )
+            )
         final_obs: list[EvidenceObligation] = []
         req_to_ob: dict[str, EvidenceObligation] = {}
         for ob in reconciled_obs:
@@ -4176,7 +4773,7 @@ def _seal(ctx: ReviewContext | None, lane: Lane, teams: Sequence[TeamResult], al
             for req_id in ob.origin_request_ids:
                 req_to_ob[req_id] = ob
         team.obligations = tuple(final_obs)
-        admitted_claim_ids = {claim.claim_id for claim in team.claims}
+        team.terminal_obligations_reconciled = True
         for request in sorted({item["request_id"]: item for item in team.requests}.values(),
                               key=lambda item: item["request_id"]):
             if request["claim_id"] not in admitted_claim_ids:
@@ -4917,6 +5514,286 @@ def _record_streaming_team_failure(pkg_state: _StreamingPackageState, exc: BaseE
                 failed.coverage.append(_coverage_row(work, cell))
 
 
+def _build_settled_claim_spool_payload(
+    pkg_state: _StreamingPackageState,
+    claim_id: str,
+    *,
+    bounce_index: int,
+    stop_reason: str,
+) -> dict[str, Any]:
+    """Build a self-contained ``settled-lane-claim/1`` snapshot so ``lane_failure()`` can salvage it."""
+    base_payload: dict[str, Any] = {
+        "schema": SETTLED_CLAIM_SPOOL_SCHEMA,
+        "kind": "settled",
+        "lane": pkg_state.work.lane.value,
+        "package_id": pkg_state.work.package_id,
+        "unit_key": pkg_state.work.unit_key,
+        "claim_id": claim_id,
+        "bounce_index": bounce_index,
+        "stop_reason": stop_reason,
+    }
+    try:
+        with pkg_state.lock:
+            cs = pkg_state.claims_by_id.get(claim_id)
+            if cs is None or not cs.admitted:
+                return base_payload
+            claim = cs.claim
+            support = int(cs.support)
+            verifier_runs = list(cs.verifier_runs)
+            judge_runs = list(cs.judge_runs)
+            unselected_judging = dict(cs.unselected_judging) if cs.unselected_judging is not None else None
+            all_rels_map = dict(cs.all_relations)
+            for rel in pkg_state.result.relations:
+                if rel.claim_id == claim_id:
+                    all_rels_map.setdefault(rel.relation_id, rel)
+            all_wars_map = dict(cs.all_warrants)
+            for war in pkg_state.result.warrants.values():
+                if war.claim_id == claim_id:
+                    all_wars_map.setdefault(war.relation_id, war)
+            all_reqs_map = dict(cs.all_requests)
+            for req in pkg_state.result.requests:
+                if req.get("claim_id") == claim_id and req.get("request_id"):
+                    all_reqs_map.setdefault(str(req["request_id"]), dict(req))
+            cells_snapshot = list(pkg_state.result.cells)
+            caps_snapshot = [dict(c) for c in pkg_state.result.capabilities]
+            poc_snapshot = [dict(b) for b in pkg_state.result.poc_basis if b.get("claim_id") == claim_id]
+            seeds_snapshot = [dict(s) for s in pkg_state.result.chain_seeds]
+            triage_snapshot = [dict(t) for t in pkg_state.result.triage if t.get("claim_id") == claim_id]
+            audit_snapshot = [dict(a) for a in pkg_state.result.audit_proposals]
+            lead_entries_snapshot = list(pkg_state.result.lead_entries)
+            cov_snapshot = [dict(c) for c in pkg_state.result.coverage]
+            ha_snapshot = {k: dict(v) for k, v in pkg_state.result.hunter_assignments.items()}
+            gaps_snapshot = list(pkg_state.result.gaps)
+            routing_snapshot = {k: v for k, v in pkg_state.routing.items() if k != "gaps"}
+            reds_records = [c.record for c in pkg_state.reds if c.record is not None]
+
+        ctx = pkg_state.ctx
+        indep_rows: list[dict[str, Any]] = []
+        vgap_rows: list[dict[str, Any]] = []
+        extra_gaps: list[Gap] = []
+        extra_rels: list[EvidenceRelation] = []
+        verdicts: list[JudgeVerdict] = []
+        judging_doc: dict[str, Any] | None = unselected_judging
+
+        for b_idx, _blues, verifier, ver_found, _prov in sorted(verifier_runs, key=lambda row: row[0]):
+            reds_up_to_b = cs.canonical_red_cells_up_to(b_idx)
+            blues_up_to_b = cs.blue_cells_up_to(b_idx)
+            prior_vers = cs.prior_verifiers_before(b_idx)
+            narrs_up_to_b = cs.narratives_up_to(b_idx)
+            verifier_model_distinct = model_distinct(
+                _actor(verifier), [_actor(c) for c in reds_up_to_b]
+            )
+            if (
+                verifier.record is None
+                or verifier.record.status is not CellStatus.SUCCEEDED
+                or verifier.outcome is None
+                or verifier.outcome.result is None
+            ):
+                terminal = [
+                    gap
+                    for gap in (verifier.outcome.gaps if verifier.outcome else ())
+                    if gap.gap_class is not GapClass.AUTHORITY_ERROR
+                ]
+                vgap_rows = [gap_json(gap) for gap in terminal]
+                indep_rows.append({
+                    "verifier_cell_id": verifier.cell_id,
+                    "independent": False,
+                    "provider_distinct": False,
+                    "verifier_model_distinct": verifier_model_distinct,
+                    "review_id": None,
+                    "gap_ids": sorted(gap.gap_id for gap in terminal),
+                    "status": verifier.record.status.value if verifier.record else CellStatus.NOT_LAUNCHED.value,
+                })
+                continue
+            others = [_actor(c) for c in (*reds_up_to_b, *blues_up_to_b, *prior_vers)]
+            markers = [*narrs_up_to_b, *(o.actor_id for o in others)]
+            marker_digest = sha256_hex(sorted(set(markers)))
+            request_bytes, replayed_check = _verifier_request_evidence(ctx, verifier, markers, marker_digest)
+            independent, indep_gaps = verify_independence(
+                _actor(verifier),
+                others,
+                request_bytes,
+                markers,
+                ver_found,
+                required_predicates_for(claim),
+                {verifier.record.receipt_sha256} if verifier.record.receipt_sha256 else set(),
+                claim_id=claim_id,
+                round=b_idx,
+                replayed_request_check=replayed_check,
+            )
+            extra_gaps.extend(indep_gaps)
+            actor = _actor(verifier)
+            check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+            has_verified_request_check = (
+                (request_bytes is not None or replayed_check is not None) and check_path.is_file()
+            )
+            indep_rows.append({
+                "verifier_cell_id": verifier.cell_id,
+                "independent": independent,
+                "provider_distinct": provider_distinct(actor, others),
+                "verifier_model_distinct": verifier_model_distinct,
+                "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim_id}),
+                "gap_ids": sorted(gap.gap_id for gap in indep_gaps),
+                "status": verifier.record.status.value,
+                "audit": {
+                    "schema": "appsec-review/verifier-structure-capture/1",
+                    "actor_distinct": all(actor.actor_id != other.actor_id for other in others),
+                    "conversation_fresh": bool(actor.conversation_id)
+                    and all(actor.conversation_id != other.conversation_id for other in others),
+                    "prior_response_absent": actor.prior_response_sha256 is None,
+                    "shared_actor_cache_absent": actor.cache_key is None
+                    or all(actor.cache_key != other.cache_key for other in others),
+                    "request_check": (
+                        {
+                            "path": check_path.relative_to(ctx.run_root).as_posix(),
+                            "sha256": file_sha256(check_path),
+                        }
+                        if has_verified_request_check
+                        else None
+                    ),
+                    "request_markers_absent": (
+                        not any(
+                            marker.encode("utf-8") in request_bytes
+                            for marker in [*markers, *(other.actor_id for other in others)]
+                        )
+                        if verifier.requests and request_bytes is not None
+                        else None
+                    ),
+                },
+            })
+
+        judge_settings = getattr(ctx.settings, "judge", None)
+        judge_profile = _profile_for(ctx, Role.ADJUDICATION_JUDGE) if judge_settings is not None else None
+        if judge_runs and judge_profile is not None:
+            j_cells: list[str] = []
+            j_results: list[dict[str, Any]] = []
+            for b_idx, plan, j_found, j_failed in sorted(judge_runs, key=lambda row: (row[0], row[1].index)):
+                reds_up_to_b = cs.canonical_red_cells_up_to(b_idx)
+                plan.markers = _blindness_markers(ctx, (*reds_up_to_b, *plan.blues), judge_profile)
+                j_cell = plan.cell
+                j_cells.append(j_cell.cell_id)
+                entry: dict[str, Any] = {
+                    "cell_id": j_cell.cell_id,
+                    "status": j_cell.record.status.value if j_cell.record else CellStatus.NOT_LAUNCHED.value,
+                    "verdict": None,
+                    "judge_model_distinct": None,
+                }
+                j_results.append(entry)
+                if (
+                    j_cell.record is None
+                    or j_cell.record.status is not CellStatus.SUCCEEDED
+                    or j_cell.outcome is None
+                    or j_cell.outcome.result is None
+                ):
+                    continue
+                blind_ok, why = _judge_request_blind(plan)
+                if not blind_ok:
+                    extra_gaps.append(make_gap(GapClass.AUTHORITY_ERROR, claim_id, why))
+                    continue
+                doc = j_cell.outcome.result
+                named = {
+                    role.value
+                    for role in (judge_settings.require_distinct_from_roles if judge_settings else ())
+                }
+                compared = [
+                    _actor(other)
+                    for other in (*reds_up_to_b, *plan.blues)
+                    if other.spec.role.value in named
+                ]
+                distinct = model_distinct(_actor(j_cell), compared)
+                verdict = JudgeVerdict(
+                    verdict_id=make_id("judge_verdict", 1, {"claim_id": claim_id, "cell_id": j_cell.cell_id}),
+                    claim_id=claim_id,
+                    verdict=JudgeVerdictValue(doc["verdict"]),
+                    per_predicate=tuple(
+                        JudgePredicateVerdict(
+                            Predicate(name),
+                            JudgeVerdictValue(item["verdict"]),
+                            tuple(sorted(item["cites"])),
+                        )
+                        for name, item in sorted(doc["per_predicate"].items())
+                    ),
+                    reason=str(doc["reason"]),
+                    cell_id=j_cell.cell_id,
+                    judge_model_distinct=distinct,
+                )
+                verdicts.append(verdict)
+                extra_rels.extend(j_found)
+                extra_gaps.extend(j_failed)
+                entry.update(
+                    verdict=verdict.verdict.value,
+                    judge_model_distinct=distinct,
+                    verdict_id=verdict.verdict_id,
+                )
+            judging_doc = {"selected": True, "cells": j_cells, "results": j_results}
+
+        for er in extra_rels:
+            if er.claim_id == claim_id:
+                all_rels_map.setdefault(er.relation_id, er)
+
+        by_cell_id: dict[str, CellRecord] = {rec.cell_id: rec for rec in (*reds_records, *cells_snapshot)}
+        for r_cell in cs.canonical_red_cells_up_to(bounce_index):
+            if r_cell.record is not None:
+                by_cell_id.setdefault(r_cell.cell_id, r_cell.record)
+        for b_cell in cs.blue_cells_up_to(bounce_index):
+            if b_cell.record is not None:
+                by_cell_id.setdefault(b_cell.cell_id, b_cell.record)
+        for _b_idx, _blues, v_cell, _vf, _pr in verifier_runs:
+            if v_cell.record is not None:
+                by_cell_id.setdefault(v_cell.cell_id, v_cell.record)
+        for _b_idx, plan, _jf, _jfail in judge_runs:
+            if plan.cell.record is not None:
+                by_cell_id.setdefault(plan.cell.cell_id, plan.cell.record)
+
+        needed_cell_ids: set[str] = {
+            *(rec.cell_id for rec in reds_records),
+            *claim.origin_cell_ids,
+            *(r.producing_cell_id for r in all_rels_map.values()),
+            *(str(req.get("origin_cell_id") or "") for req in all_reqs_map.values()),
+            *(str(row.get("verifier_cell_id") or "") for row in indep_rows),
+            *(v.cell_id for v in verdicts),
+            *(c.cell_id for c in by_cell_id.values() if c.claim_id == claim_id),
+        }
+        needed_cell_ids.discard("")
+        selected_cells = [by_cell_id[cid] for cid in sorted(needed_cell_ids) if cid in by_cell_id]
+        selected_cell_id_set = {c.cell_id for c in selected_cells}
+        caps_by_id = {str(c.get("cell_id")): c for c in caps_snapshot if str(c.get("cell_id")) in selected_cell_id_set}
+        relevant_gaps: dict[str, Gap] = {}
+        for g_obj in (*gaps_snapshot, *extra_gaps, *cs.norm_gaps.values(), *cs.red_relation_gaps):
+            if g_obj.subject_id in {claim_id, pkg_state.work.package_id, *selected_cell_id_set}:
+                relevant_gaps[g_obj.gap_id] = g_obj
+
+        rich_payload = {
+            **base_payload,
+            "support": support,
+            "routing": routing_snapshot,
+            "claim": claim_json(claim),
+            "cells": [cell_json(c) for c in selected_cells],
+            "capabilities": [caps_by_id[cid] for cid in sorted(caps_by_id)],
+            "relations": [relation_json(all_rels_map[rid]) for rid in sorted(all_rels_map)],
+            "warrants": [warrant_json(all_wars_map[rid]) for rid in sorted(all_wars_map)],
+            "requests": [all_reqs_map[rid] for rid in sorted(all_reqs_map)],
+            "judge_verdicts": [judge_verdict_json(v) for v in sorted(verdicts, key=lambda item: item.verdict_id)],
+            "judging": judging_doc,
+            "independence": indep_rows,
+            "verifier_gaps": vgap_rows,
+            "poc_basis": [b for b in poc_snapshot if str(b.get("cell_id") or "") in selected_cell_id_set],
+            "chain_seeds": [s for s in seeds_snapshot if str(s.get("cell_id") or "") in selected_cell_id_set],
+            "triage": triage_snapshot,
+            "audit_proposals": [a for a in audit_snapshot if str(a.get("cell_id") or "") in selected_cell_id_set],
+            "lead_entries": [list(le) for le in lead_entries_snapshot if str(le[0]) in selected_cell_id_set],
+            "coverage": [
+                c for c in cov_snapshot if c.get("cell_id") is None or str(c.get("cell_id")) in selected_cell_id_set
+            ],
+            "hunter_assignments": {k: v for k, v in ha_snapshot.items() if k in selected_cell_id_set},
+            "gaps": [gap_json(relevant_gaps[gid]) for gid in sorted(relevant_gaps)],
+        }
+        canonical_json(rich_payload)
+        return rich_payload
+    except Exception:  # noqa: BLE001
+        return base_payload
+
+
 def _settle_streaming_claim(
     coord: _StreamingCoordinator,
     pkg_state: _StreamingPackageState,
@@ -4945,20 +5822,20 @@ def _settle_streaming_claim(
         detail=stop_reason,
     )
     if coord.spool is not None:
+        settled_payload = _build_settled_claim_spool_payload(
+            pkg_state,
+            claim_id,
+            bounce_index=bounce_index,
+            stop_reason=stop_reason,
+        )
         sref = coord.spool.publish(
             "settled",
-            {
-                "kind": "settled",
-                "package_id": pkg_state.work.package_id,
-                "claim_id": claim_id,
-                "bounce_index": bounce_index,
-                "stop_reason": stop_reason,
-            },
+            settled_payload,
             priority=0,
         )
         sclaimed = coord.spool.claim_by_ref(sref)
         if sclaimed is not None:
-            coord.spool.complete(sclaimed)
+            coord.spool.complete(sclaimed, result_payload=settled_payload)
 
 
 def _extract_red_cell_outputs(
@@ -6538,15 +7415,19 @@ def _on_streaming_judge_settle_inner(
             e for e in fulfillment.extra_entities if not (blind and str(e).startswith(TOOL_OBSERVATION_PREFIX))
         )
         clean_fulfilled_items = tuple(
-            {
-                **dict(item),
-                "resolved_citations": [
-                    dict(cit)
-                    for cit in item.get("resolved_citations", ())
-                    if not (blind and str(cit.get("entity_id", "")).startswith(TOOL_OBSERVATION_PREFIX))
-                ],
-            }
-            for item in fulfillment.fulfilled_items
+            _bound_fulfilled_evidence(
+                [
+                    {
+                        **dict(item),
+                        "resolved_citations": [
+                            dict(cit)
+                            for cit in item.get("resolved_citations", ())
+                            if not (blind and str(cit.get("entity_id", "")).startswith(TOOL_OBSERVATION_PREFIX))
+                        ],
+                    }
+                    for item in fulfillment.fulfilled_items
+                ]
+            )
         )
 
         with pkg_state.lock:
@@ -6815,7 +7696,7 @@ def _on_streaming_reanalysis_inner(
             | {"anchors": [labels.get(str(eid), "?") for eid in item.get("anchors", ())]}
             for item in reanalysis_work.pending_requests
         ]
-        fulfilled_labelled = [
+        fulfilled_labelled = _bound_fulfilled_evidence([
             {
                 **dict(item),
                 "resolved_citations": [
@@ -6824,7 +7705,7 @@ def _on_streaming_reanalysis_inner(
                 ],
             }
             for item in reanalysis_work.fulfilled_evidence
-        ]
+        ])
         ticket_view = {
             "bounce_index": ticket.bounce_index,
             "claim_id": claim_id,
@@ -7336,6 +8217,19 @@ def _finalize_streaming_package(
             )
         )
     _canonicalize_team_result(pkg_state)
+    terminal_round = max(
+        (int(cap.get("round", 0)) for cap in result.capabilities),
+        default=max_r,
+    )
+    result.obligations = _reconcile_team(
+        ctx,
+        result,
+        current_round=terminal_round,
+        terminal=True,
+        gaps=result.gaps,
+        round_stop_reason=stop,
+    )
+    result.terminal_obligations_reconciled = True
 
 
 def _canonicalize_team_result(pkg_state: _StreamingPackageState) -> None:
@@ -7488,7 +8382,7 @@ def _run_packages_streaming(
     spool: AtomicMaildirSpool | None = None
     if to_seed:
         if spool_root is not None:
-            spool = AtomicMaildirSpool(spool_root, fsync=False)
+            spool = _open_maildir_spool(spool_root)
         teams_cfg = ctx.settings.teams
         base_teams = (
             max(1, ctx.semaphore.base_slots)
@@ -7536,24 +8430,26 @@ def _run_packages_streaming(
             pass
         analysis_workers = boosted_teams
         judging_workers = boosted_judging
-        pipeline = CooperatingStagePipeline(
-            analysis_workers=analysis_workers,
-            judging_workers=judging_workers,
-            on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
-            on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
-            on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
-            on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
-            spool=spool,
-            name_prefix=f"{lane.value}-coop",
-        )
-        transitions = pipeline.run(
-            to_seed,
-            spool_serializer=(
-                (lambda ps: {"kind": "discovery", "package_id": ps.work.package_id, "lane": lane.value})
-                if spool is not None
-                else None
-            ),
-        )
+        with _lane_worker_pools(ctx, lane=lane, boosted_teams=boosted_teams):
+            pipeline = CooperatingStagePipeline(
+                analysis_workers=analysis_workers,
+                judging_workers=judging_workers,
+                on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
+                on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
+                on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
+                on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+                spool=spool,
+                name_prefix=f"{lane.value}-coop",
+            )
+            transitions = pipeline.run(
+                to_seed,
+                spool_serializer=(
+                    (lambda ps: {"kind": "discovery", "package_id": ps.work.package_id, "lane": lane.value})
+                    if spool is not None
+                    else None
+                ),
+            )
+        # Worker pools & CLI daemons have exited; reconcile package state purely in Python.
         for ps in to_seed:
             _finalize_streaming_package(ps, transitions)
 
@@ -7585,28 +8481,29 @@ def _run_team_streaming(
         if isinstance(receipts_root, Path)
         else None
     )
-    spool = AtomicMaildirSpool(spool_root, fsync=False) if spool_root is not None else None
+    spool = _open_maildir_spool(spool_root) if spool_root is not None else None
     coord = _StreamingCoordinator(ctx, work.lane, spool)
     teams_cfg = ctx.settings.teams
     judging_workers = max(2, max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)))
-    pipeline = CooperatingStagePipeline(
-        analysis_workers=1,
-        judging_workers=judging_workers,
-        on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
-        on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
-        on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
-        on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
-        spool=spool,
-        name_prefix=f"{work.lane.value}-team-coop",
-    )
-    transitions = pipeline.run(
-        [ps],
-        spool_serializer=(
-            (lambda item: {"kind": "discovery", "package_id": item.work.package_id, "lane": work.lane.value})
-            if spool is not None
-            else None
-        ),
-    )
+    with _lane_worker_pools(ctx, lane=work.lane, boosted_teams=1):
+        pipeline = CooperatingStagePipeline(
+            analysis_workers=1,
+            judging_workers=judging_workers,
+            on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
+            on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
+            on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
+            on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+            spool=spool,
+            name_prefix=f"{work.lane.value}-team-coop",
+        )
+        transitions = pipeline.run(
+            [ps],
+            spool_serializer=(
+                (lambda item: {"kind": "discovery", "package_id": item.work.package_id, "lane": work.lane.value})
+                if spool is not None
+                else None
+            ),
+        )
     _finalize_streaming_package(ps, transitions)
     try:
         ctx._last_stage_transitions = transitions

@@ -117,12 +117,33 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         priority_ranking = build_priority_ranking_record(candidates, max_candidates=configured.bounds.max_candidates)
         SchemaSet(repo(unit) / RANKING_SCHEMA_ROOT).validate("priority-ranking", priority_ranking)
         priority_ref = write_json(unit, "priority-ranking.json", priority_ranking)
+        gaps: list[str] = []
+        if review.get("degraded_after_retry_fault") is True:
+            deg_msg = (
+                "upstream_review_degraded_after_retry_fault: "
+                + str(review.get("degraded_reason") or "job_inference_security_review degraded after retry fault")[:220]
+            )
+            gaps.append(deg_msg)
+            from appsec_review.interchange import GapCode, producer_gap
+
+            unit.job.record_gap(
+                producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    deg_msg,
+                    unit_id=unit.unit_id,
+                    retryable=False,
+                ),
+                unit_id=unit.unit_id,
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
         unit.job.events.write("REMEDIATION_PLANNING_INPUTS_VERIFIED", confirmed_count=len(candidates),
                               admitted_count=min(len(candidates), configured.bounds.max_candidates),
                               omitted_count=max(0, len(candidates) - configured.bounds.max_candidates),
                               supported_excluded_count=len(review["partition"]["supported"]))
         return {"artifact": write_json(unit, "inputs.json", {"review": review, "candidates": candidates, "priority_ranking": priority_ref}),
-                "item_count": len(candidates), "gaps": [], "terminal_status": "SUCCEEDED"}
+                "item_count": len(candidates), "gaps": gaps,
+                "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 
     def _assess_inner(unit: UnitContext) -> Mapping[str, Any]:
         configured, root = settings(unit), unit.job.run_root
@@ -328,7 +349,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
             if row["plan"] is not None:
                 verify_plan(unit.job.run_root, row["plan"], review_handoff=review["inputs"]["review_handoff"],
                             finding=row["finding"], schemas=schemas)
-        gaps = sorted({gap for row in rows for gap in row["gap_ids"]})
+        loaded_gaps = list(unit.output("load.verify_inputs").get("gaps") or ())
+        gaps = sorted({*(gap for row in rows for gap in row["gap_ids"]), *loaded_gaps})
         summary = {"schema": REMEDIATION_PLANNING_SCHEMA, "run_id": review["run_id"],
                    "upstream": {"review_handoff": review["inputs"]["review_handoff"], "poc_handoff": None},
                    "items": rows, "gaps": gaps}

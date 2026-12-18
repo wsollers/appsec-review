@@ -41,10 +41,21 @@ def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
         raise IntegrityError(f"accepted remediation planning summary schema mismatch: {'; '.join(errors[:3])}")
     effective_review = merge_promoted_club_review(run_root, review)
     expected = [binding(item) for item in confirmed_findings(effective_review)]
+    expected_item_gaps = sorted({gap for row in summary["items"] for gap in row["gap_ids"]})
+    is_degraded_upstream = effective_review.get("degraded_after_retry_fault") is True
+    gaps_valid = (
+        summary["gaps"] == expected_item_gaps
+        or (
+            is_degraded_upstream
+            and not summary["items"]
+            and isinstance(summary.get("gaps"), list)
+            and all(isinstance(g, str) and g for g in summary["gaps"])
+        )
+    )
     if (summary["run_id"] != run_root.name or summary["upstream"]["review_handoff"] != effective_review["inputs"]["review_handoff"]
             or [item["finding"] for item in summary["items"]] != expected
             or output["item_count"] != len(expected) or output["gaps"] != summary["gaps"]
-            or summary["gaps"] != sorted({gap for row in summary["items"] for gap in row["gap_ids"]})):
+            or not gaps_valid):
         raise IntegrityError("accepted planning input has cross-review mixing or inexact candidate accounting")
     for row in summary["items"]:
         if row["status"] == "proposal_generated" and row["plan"] is None:

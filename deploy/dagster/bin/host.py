@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 import argparse
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -77,6 +78,125 @@ UNVERIFIED_IMAGE = "sha256:" + "0" * 64
 WEB_PORT_VARIABLE = "APPSEC_DAGSTER_WEB_PORT"
 DEFAULT_WEB_PORT = 3000
 CBMC_VARIABLE = "APPSEC_REVIEW_CBMC"
+EFFECTIVE_MEMORY_MAX_VARIABLE = "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"
+DEFAULT_SLICE_MEMORY_MAX_PATHS: tuple[Path, ...] = (
+    Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/memory.max"),
+    Path("/sys/fs/cgroup/appsecreview.slice/memory.max"),
+)
+_MEM_UNIT_FACTORS = {
+    "": 1,
+    "b": 1,
+    "k": 1024,
+    "kb": 1024,
+    "kib": 1024,
+    "m": 1024**2,
+    "mb": 1024**2,
+    "mib": 1024**2,
+    "g": 1024**3,
+    "gb": 1024**3,
+    "gib": 1024**3,
+    "t": 1024**4,
+    "tb": 1024**4,
+    "tib": 1024**4,
+}
+_MEM_LIMIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]{0,3})\s*$")
+
+
+def parse_mem_limit_bytes(raw: str | int | None) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    if not text or text.lower() == "max":
+        return None
+    if text.isdigit():
+        val = int(text)
+        return val if 0 < val < (1 << 60) else None
+    match = _MEM_LIMIT_RE.match(text)
+    if match is None:
+        return None
+    unit = match.group(2).lower()
+    factor = _MEM_UNIT_FACTORS.get(unit)
+    if factor is None:
+        return None
+    val = int(float(match.group(1)) * factor)
+    return val if 0 < val < (1 << 60) else None
+
+
+def compose_code_location_mem_limit_bytes(compose_path: Path) -> int | None:
+    try:
+        lines = Path(compose_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    in_code_location = False
+    code_indent: int | None = None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if not in_code_location:
+            if stripped == "code-location:":
+                in_code_location = True
+                code_indent = indent
+            continue
+        if code_indent is not None and indent <= code_indent:
+            break
+        if stripped.startswith("mem_limit:"):
+            _, _, raw_val = stripped.partition(":")
+            raw_val = raw_val.split("#", 1)[0].strip().strip("'\"")
+            return parse_mem_limit_bytes(raw_val)
+    return None
+
+
+def resolve_effective_memory_max_bytes(
+    *,
+    slice_paths: Sequence[Path] = DEFAULT_SLICE_MEMORY_MAX_PATHS,
+    compose_path: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[int | None, str | None]:
+    """Read live host systemd slice ``memory.max`` and warn when lower than ``compose.yaml`` ``mem_limit``."""
+    slice_candidates: list[tuple[Path, int]] = []
+    for spath in slice_paths:
+        try:
+            raw = Path(spath).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        parsed = parse_mem_limit_bytes(raw)
+        if parsed is not None:
+            slice_candidates.append((Path(spath), parsed))
+
+    live_slice_bytes = min((val for _, val in slice_candidates), default=None)
+    live_slice_path = next((p for p, val in slice_candidates if val == live_slice_bytes), None)
+    compose_mem_bytes = (
+        compose_code_location_mem_limit_bytes(compose_path)
+        if compose_path is not None
+        else None
+    )
+    env_override = (
+        parse_mem_limit_bytes(environ.get(EFFECTIVE_MEMORY_MAX_VARIABLE))
+        if environ is not None
+        else None
+    )
+
+    candidates = [v for v in (live_slice_bytes, compose_mem_bytes, env_override) if v is not None]
+    effective_bytes: int | None = None
+    if live_slice_bytes is not None or env_override is not None:
+        effective_bytes = min(candidates) if candidates else None
+
+    warning: str | None = None
+    if (
+        live_slice_bytes is not None
+        and compose_mem_bytes is not None
+        and live_slice_bytes < compose_mem_bytes
+    ):
+        warning = (
+            f"WARNING: live host cgroup {live_slice_path} memory.max is "
+            f"{live_slice_bytes} bytes ({live_slice_bytes / 2**30:.2f} GiB), lower than "
+            f"compose.yaml code-location mem_limit {compose_mem_bytes} bytes "
+            f"({compose_mem_bytes / 2**30:.2f} GiB); exporting "
+            f"{EFFECTIVE_MEMORY_MAX_VARIABLE}={effective_bytes}"
+        )
+    return effective_bytes, warning
 
 
 def parse_cbmc_setting(raw: str | None) -> bool | None:

@@ -222,6 +222,25 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         ):
             raise IntegrityError("accepted review differs from the PoC attempt's upstream identity")
         gaps: list[str] = []
+        if verified.degraded_after_retry_fault:
+            deg_msg = (
+                f"upstream_review_degraded_after_retry_fault: "
+                f"{(verified.degraded_reason or 'job_inference_security_review degraded after retry fault')[:220]}"
+            )
+            gaps.append(deg_msg)
+            from appsec_review.interchange import GapCode, producer_gap
+
+            unit.job.record_gap(
+                producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    deg_msg,
+                    unit_id=unit.unit_id,
+                    retryable=False,
+                ),
+                unit_id=unit.unit_id,
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
         planned: list[dict[str, Any]] = []
         omitted: list[str] = []
         language_sha = None

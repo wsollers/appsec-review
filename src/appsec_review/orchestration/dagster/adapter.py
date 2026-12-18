@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace as dc_replace
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import stat
 import traceback
+from types import MappingProxyType
 from typing import Any
 
 from dagster import (
@@ -349,6 +351,58 @@ def _pool_for(unit_id: str, job_id: str | None = None) -> str:
     return "lifecycle" if unit_id.startswith("__") else "application"
 
 
+MIN_PARALLEL_INFERENCE_TEAMS_POOL = 3
+
+
+def _promote_inference_teams_pool(cfg: AppConfig) -> AppConfig:
+    """Ensure Dagster's ``inference_teams`` op-concurrency pool has >=3 slots when parallel lanes are enabled.
+
+    ``club_verification.verify_propositions``, ``hunt_review.teams``, and ``lead_review.teams`` all map to
+    ``inference_teams``; keeping at least 3 op slots prevents ``club_verification`` from starving ``lead_review``
+    while ``CrossLaneTeamSemaphore`` still strictly bounds actual LLM team concurrency. Explicit single-slot
+    overrides (``inference_teams = 1``) remain untouched.
+    """
+    cur = cfg.dagster.pool_limits.get("inference_teams")
+    if cur is None or int(cur) < 2 or int(cur) >= MIN_PARALLEL_INFERENCE_TEAMS_POOL:
+        return cfg
+    updated_limits = MappingProxyType({
+        **dict(cfg.dagster.pool_limits),
+        "inference_teams": MIN_PARALLEL_INFERENCE_TEAMS_POOL,
+    })
+    return dc_replace(cfg, dagster=dc_replace(cfg.dagster, pool_limits=updated_limits))
+
+
+class _ExecutorRunConfigurations:
+    """Adapter around ``RunConfigurations`` applying the 3-slot ``inference_teams`` floor for Dagster's executor."""
+
+    def __init__(self, inner: RunConfigurations) -> None:
+        self._inner = inner
+        self.base = _promote_inference_teams_pool(inner.base)
+
+    def for_run(self, dagster_run: Any) -> AppConfig:
+        return _promote_inference_teams_pool(self._inner.for_run(dagster_run))
+
+    def for_tags(self, tags: Mapping[str, str] | None) -> AppConfig:
+        return _promote_inference_teams_pool(self._inner.for_tags(tags))
+
+
+def _sync_instance_inference_teams_pool(instance: Any, cfg: AppConfig) -> None:
+    """Raise any persisted Dagster instance op-concurrency limit on ``inference_teams`` from 2 to >=3."""
+    raw = cfg.dagster.pool_limits.get("inference_teams")
+    if raw is None or int(raw) < 2:
+        return
+    target = max(MIN_PARALLEL_INFERENCE_TEAMS_POOL, int(raw))
+    els = getattr(instance, "event_log_storage", None)
+    if els is None or not callable(getattr(els, "get_pool_limits", None)):
+        return
+    try:
+        limits = {p.name: p.limit for p in els.get_pool_limits()}
+        if "inference_teams" in limits and int(limits["inference_teams"]) < target:
+            els.set_concurrency_slots("inference_teams", target)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _build_dagster_graph(
     name: str,
     jobs: tuple[Job, ...],
@@ -409,6 +463,8 @@ def _build_dagster_graph(
             @guarded_op(configs)
             def begin(context, **inputs):
                 run_cfg = configs.for_run(context.dagster_run)
+                if selected.job_id == "job_inference_security_review":
+                    _sync_instance_inference_teams_pool(context.instance, run_cfg)
                 upstream_values = [dict(value) for value in inputs.values()]
                 run_ids = {str(value.get("run_id")) for value in upstream_values if value.get("run_id")}
                 if len(run_ids) > 1:
@@ -610,16 +666,20 @@ def _build_dagster_graph(
                                 assert guarded.first_fault is not None and guarded.second_fault is not None
                                 fallback_runner = JobRunner(run_cfg, oom_guard=False)
                                 fallback_ctx = fallback_runner._context(selected_job, correlated)
+                                pred_entries, _ = fallback_runner._collect_unit_predecessors(
+                                    selected_job, fallback_ctx, selected_unit.unit_id
+                                )
                                 gap_rec = oom_guard_mod.build_retry_fault_gap(
                                     job_id=selected_job.job_id,
                                     unit_id=selected_unit.unit_id,
                                     first_fault=guarded.first_fault,
                                     second_fault=guarded.second_fault,
                                 )
-                                output = fallback_runner._write_degraded_unit_receipt(
+                                output = fallback_runner._salvage_or_write_degraded_unit(
                                     selected_job,
                                     fallback_ctx,
                                     selected_unit,
+                                    pred_entries,
                                     gap_record=gap_rec,
                                     started_at=str(correlated.get("started_at") or datetime.now(timezone.utc).isoformat()),
                                 )
@@ -891,7 +951,7 @@ def _build_dagster_graph(
 
     return generated_graph.to_job(
         description=f"Application-owned immutable directory pipeline exposed as the {name} Dagster DAG.",
-        executor_def=execution_definition(configs),
+        executor_def=execution_definition(_ExecutorRunConfigurations(configs)),
     )
 
 

@@ -27,6 +27,7 @@ x-dagster-environment: &dagster-environment
   # APPSEC_UNSIGNED_MODULES=1 on a development host. The `-` form passes an empty value through.
   APPSEC_REVIEW_REQUIRE_SIGNED_MODULES: ${APPSEC_SIGNED_MODULES:-1}
   APPSEC_REVIEW_MODULE_SIGNATURE: ${APPSEC_MODULE_SIGNATURE-/opt/appsec-review/signing/python-modules.json}
+  APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES: ${APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES:-}
 
 x-dagster-service: &dagster-service
   # The exact image ID that lifecycle.py start/reload verified on this host against the trusted keys;

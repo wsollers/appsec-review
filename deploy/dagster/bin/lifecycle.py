@@ -21,9 +21,10 @@ import tempfile
 import tomllib
 from typing import Mapping
 
-from host import (IMAGE_SERVICES, IMAGE_VARIABLE, actual_platform, compose_environment, deployment_profile,
-                  image_tag, image_target, non_launching_environment, provider_overlay, read_environment,
-                  reject_native_environment, reject_other_deployments, validate_deployment)
+from host import (EFFECTIVE_MEMORY_MAX_VARIABLE, IMAGE_SERVICES, IMAGE_VARIABLE, actual_platform, compose_environment,
+                  deployment_profile, image_tag, image_target, non_launching_environment, provider_overlay,
+                  read_environment, reject_native_environment, reject_other_deployments,
+                  resolve_effective_memory_max_bytes, validate_deployment)
 from image_signing import IMAGE_ID, Runner, SigningError, SigningSettings, sign_image, sign_modules, verify_image
 
 
@@ -185,6 +186,14 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
         # that create containers fix the code-location's GITHUB_TOKEN.
         environment = {**compose_environment(environ), **settings.compose_environment(), **modules,
                        IMAGE_VARIABLE: image_id}
+        eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
+            compose_path=deployment / "compose.yaml",
+            environ=environ,
+        )
+        if mem_warning is not None:
+            print(mem_warning, file=sys.stderr, flush=True)
+        if eff_mem_bytes is not None:
+            environment[EFFECTIVE_MEMORY_MAX_VARIABLE] = str(eff_mem_bytes)
         try:
             environment["APPSEC_BENCHMARK_CATALOG"] = benchmark_catalog(repository)
         except (OSError, ValueError) as exc:

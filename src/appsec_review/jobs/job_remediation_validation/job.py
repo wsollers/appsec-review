@@ -237,13 +237,34 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         configured = settings(unit)
         review = load_review(unit.job.run_root, repo(unit), configured.bounds)
         reference, planning = load_planning(unit.job.run_root, review, SchemaSet(repo(unit) / SCHEMA_ROOT))
+        gaps: list[str] = []
+        if review.get("degraded_after_retry_fault") is True:
+            deg_msg = (
+                "upstream_review_degraded_after_retry_fault: "
+                + str(review.get("degraded_reason") or "job_inference_security_review degraded after retry fault")[:220]
+            )
+            gaps.append(deg_msg)
+            from appsec_review.interchange import GapCode, producer_gap
+
+            unit.job.record_gap(
+                producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    deg_msg,
+                    unit_id=unit.unit_id,
+                    retryable=False,
+                ),
+                unit_id=unit.unit_id,
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
         unit.job.events.write("REMEDIATION_VALIDATION_INPUTS_VERIFIED", confirmed_count=len(planning["items"]),
                               admitted_count=min(len(planning["items"]), configured.bounds.max_candidates),
                               omitted_count=max(0, len(planning["items"]) - configured.bounds.max_candidates),
                               proposal_count=sum(row["status"] == "proposal_generated" for row in planning["items"]))
         return {"artifact": write_json(unit, "inputs.json", {"review": review, "planning": planning,
                                                            "planning_handoff": reference}),
-                "item_count": len(planning["items"]), "gaps": [], "terminal_status": "SUCCEEDED"}
+                "item_count": len(planning["items"]), "gaps": gaps,
+                "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 
     def validate_one(unit: UnitContext, index: int, item: Mapping[str, Any], document: Mapping[str, Any],
                      builds: AcceptedBuilds, configured: RemediationValidationSettings,
@@ -767,7 +788,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                     if check["artifact"] is not None:
                         resolve_bound(root, check["artifact"])
                 resolve_bound(root, record["cleanup"])
-        gaps = sorted({gap for row in rows for gap in row["gap_ids"]})
+        loaded_gaps = list(unit.output("load.verify_inputs").get("gaps") or ())
+        gaps = sorted({*(gap for row in rows for gap in row["gap_ids"]), *loaded_gaps})
         summary = {"schema": REMEDIATION_VALIDATION_SUMMARY_SCHEMA, "run_id": root.name,
                    "upstream": {"review_handoff": fresh["inputs"]["review_handoff"],
                                 "planning_handoff": document["planning_handoff"], "poc_handoff": None},

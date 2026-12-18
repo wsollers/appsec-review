@@ -34,10 +34,12 @@ if TYPE_CHECKING:
 
 OOM_GUARD_ENV = "APPSEC_REVIEW_OOM_GUARD"
 REDUCED_CONCURRENCY_ENV = "APPSEC_REVIEW_REDUCED_CONCURRENCY"
+EFFECTIVE_MEMORY_MAX_BYTES_ENV = "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"
 OOM_WORKER_PID_ENV = "APPSEC_REVIEW_OOM_WORKER_PID"
 OOM_WORKER_START_METHOD_ENV = "APPSEC_REVIEW_OOM_WORKER_START_METHOD"
 OOM_QUIESCE_MAX_SECONDS_ENV = "APPSEC_REVIEW_OOM_QUIESCE_MAX_SECONDS"
 OOM_QUIESCE_POLL_SECONDS_ENV = "APPSEC_REVIEW_OOM_QUIESCE_POLL_SECONDS"
+DEGRADED_REVIEW_HANDOFF_SCHEMA = "appsec-review/degraded-review-handoff/1"
 
 OOM_SCORE_ADJ_TARGET = 500
 DEFAULT_QUIESCE_MAX_WAIT_SECONDS = 12.0
@@ -324,39 +326,92 @@ def _candidate_cgroup_dirs(
     return dirs
 
 
+def _parse_positive_memory_bytes(raw: str | int | None) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    if not text or text == "max":
+        return None
+    try:
+        val = int(text)
+    except ValueError:
+        return None
+    if val >= (1 << 60) or val <= 0:
+        return None
+    return val
+
+
+def _ancestor_cgroup_chain(cg_dir: Path, cgroup_root: Path) -> list[Path]:
+    """Return ``cg_dir`` followed by every parent directory up to ``cgroup_root`` inclusive."""
+    resolved_root = cgroup_root.resolve()
+    cur = cg_dir.resolve()
+    chain: list[Path] = []
+    while True:
+        if cur.is_dir() and cur not in chain:
+            chain.append(cur)
+        if cur == resolved_root or cur.parent == cur:
+            break
+        if resolved_root not in cur.parents:
+            break
+        cur = cur.parent
+    if resolved_root.is_dir() and resolved_root not in chain:
+        chain.append(resolved_root)
+    return chain
+
+
 def sample_memory_telemetry(
     *,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     meminfo_path: Path = Path("/proc/meminfo"),
     proc_cgroup_path: Path = Path("/proc/self/cgroup"),
+    env: Mapping[str, str] | None = None,
 ) -> MemorySnapshot:
-    """Sample cgroup v2 memory counters (with ancestor limit fallback) and /proc/meminfo."""
-    candidates = _candidate_cgroup_dirs(Path(cgroup_root), Path(proc_cgroup_path))
-    mem_current: int | None = None
-    mem_max: int | None = None
-    mem_peak: int | None = None
-    oom_count: int | None = None
-    oom_kill_count: int | None = None
+    """Sample cgroup v2 memory counters (taking min(memory.max) across ancestors + env) and /proc/meminfo."""
+    root_path = Path(cgroup_root)
+    candidates = _candidate_cgroup_dirs(root_path, Path(proc_cgroup_path))
+    expanded_dirs: list[Path] = []
+    for cand in candidates:
+        for anc in _ancestor_cgroup_chain(cand, root_path):
+            if anc not in expanded_dirs:
+                expanded_dirs.append(anc)
 
-    for cg_dir in candidates:
+    mem_current: int | None = None
+    mem_max_candidates: list[int] = []
+    mem_peak: int | None = None
+    oom_counts: list[int] = []
+    oom_kill_counts: list[int] = []
+
+    for cg_dir in expanded_dirs:
         if mem_current is None:
             mem_current = _parse_int_file(cg_dir / "memory.current")
-        if mem_max is None:
-            mem_max = _parse_int_file(cg_dir / "memory.max")
+        parsed_max = _parse_int_file(cg_dir / "memory.max")
+        if parsed_max is not None and parsed_max > 0:
+            mem_max_candidates.append(parsed_max)
         if mem_peak is None:
             mem_peak = _parse_int_file(cg_dir / "memory.peak")
-        if oom_count is None or oom_kill_count is None:
-            ev_oom, ev_kill = _parse_memory_events(cg_dir / "memory.events")
-            if oom_count is None and ev_oom is not None:
-                oom_count = ev_oom
-            if oom_kill_count is None and ev_kill is not None:
-                oom_kill_count = ev_kill
+        ev_oom, ev_kill = _parse_memory_events(cg_dir / "memory.events")
+        if ev_oom is not None:
+            oom_counts.append(ev_oom)
+        if ev_kill is not None:
+            oom_kill_counts.append(ev_kill)
+
+    oom_count = max(oom_counts) if oom_counts else None
+    oom_kill_count = max(oom_kill_counts) if oom_kill_counts else None
 
     # cgroup v1 fallback when v2 files are absent
     if mem_current is None:
-        mem_current = _parse_int_file(Path(cgroup_root) / "memory" / "memory.usage_in_bytes")
-    if mem_max is None:
-        mem_max = _parse_int_file(Path(cgroup_root) / "memory" / "memory.limit_in_bytes")
+        mem_current = _parse_int_file(root_path / "memory" / "memory.usage_in_bytes")
+    if not mem_max_candidates:
+        v1_max = _parse_int_file(root_path / "memory" / "memory.limit_in_bytes")
+        if v1_max is not None and v1_max > 0:
+            mem_max_candidates.append(v1_max)
+
+    source_env = os.environ if env is None else env
+    env_max = _parse_positive_memory_bytes(source_env.get(EFFECTIVE_MEMORY_MAX_BYTES_ENV))
+    if env_max is not None:
+        mem_max_candidates.append(env_max)
+
+    mem_max = min(mem_max_candidates) if mem_max_candidates else None
 
     mem_avail, mem_total = _parse_meminfo(Path(meminfo_path))
     return MemorySnapshot(
@@ -1510,6 +1565,7 @@ def synthesize_degraded_job_artifacts(
             "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
             "status": ProducerStatus.COMPLETED_WITH_GAPS.value,
             "degraded": True,
+            "degraded_after_retry_fault": True,
             "gaps": [dict(g) if isinstance(g, Mapping) else {"reason": str(g)} for g in gap_records],
         }
         filename = _placeholder_filename_for_artifact(artifact)
@@ -1522,6 +1578,67 @@ def synthesize_degraded_job_artifacts(
             dest = context.output_file(artifact, filename)
             atomic_bytes(dest, raw_bytes)
         synthesized.append(artifact.name)
+
+    if job.job_id == "job_inference_security_review":
+        by_name = {art.name: art for art in job.produces}
+        scores_art = by_name.get("scores_and_findings")
+        ledger_art = by_name.get("claim_ledger")
+        if scores_art is not None:
+            degraded_handoff_path = out_root / scores_art.name / "degraded-inference-review-handoff.json"
+            if not degraded_handoff_path.is_file():
+                context.write_json(
+                    scores_art,
+                    "degraded-inference-review-handoff.json",
+                    {
+                        "schema": DEGRADED_REVIEW_HANDOFF_SCHEMA,
+                        "run_id": context.run_id,
+                        "job_id": job.job_id,
+                        "attempt_id": context.attempt_id,
+                        "status": "DEGRADED",
+                        "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+                        "degraded_after_retry_fault": True,
+                        "review_incomplete": True,
+                        "gaps": [
+                            dict(g) if isinstance(g, Mapping) else {"reason": str(g)}
+                            for g in gap_records
+                        ],
+                    },
+                )
+        if ledger_art is not None:
+            ledger_jsonl = out_root / ledger_art.name / "claim-ledger.jsonl"
+            if not ledger_jsonl.is_file():
+                context.write_jsonl(ledger_art, "claim-ledger.jsonl", ())
+            proj_path = out_root / ledger_art.name / "projection.json"
+            if not proj_path.is_file():
+                context.write_json(
+                    ledger_art,
+                    "projection.json",
+                    {
+                        "schema": "appsec-review/claim-ledger-projection/1",
+                        "run_id": context.run_id,
+                        "degraded_after_retry_fault": True,
+                        "claims": [],
+                        "relations": {},
+                        "gaps": [],
+                    },
+                )
+            cov_path = out_root / ledger_art.name / "coverage-matrix.json"
+            if not cov_path.is_file():
+                context.write_json(
+                    ledger_art,
+                    "coverage-matrix.json",
+                    {
+                        "schema": "appsec-review/inference-review-coverage-matrix/1",
+                        "run_id": context.run_id,
+                        "degraded_after_retry_fault": True,
+                        "rows": [],
+                        "summary": {},
+                        "statement": (
+                            "upstream inference review degraded after retry fault; "
+                            "zero coverage certified"
+                        ),
+                    },
+                )
 
     # Carry forward verified upstream shards when synthesizing an index_manifest placeholder.
     carried_identities: list[IndexIdentity] = []
@@ -1615,6 +1732,8 @@ def synthesize_degraded_job_artifacts(
 __all__ = [
     "DEFAULT_QUIESCE_MAX_WAIT_SECONDS",
     "DEFAULT_QUIESCE_POLL_INTERVAL_SECONDS",
+    "DEGRADED_REVIEW_HANDOFF_SCHEMA",
+    "EFFECTIVE_MEMORY_MAX_BYTES_ENV",
     "FaultRecord",
     "GuardedExecutionOutcome",
     "MemorySnapshot",

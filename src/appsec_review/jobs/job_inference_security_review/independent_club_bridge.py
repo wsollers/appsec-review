@@ -2180,6 +2180,15 @@ def preverify_independent_club_propositions(
         }
         verifier_tools = tuple(sorted(verifier_role_tools | {EXPAND_TOOL}))
         verifier_profile = settings.profile_for(Role.INDEPENDENT_VERIFIER)
+        raw_models = getattr(settings, "models", None)
+        raw_fallback_profile = raw_models.get("fallback") if isinstance(raw_models, Mapping) else None
+        fallback_profile = (
+            raw_fallback_profile
+            if raw_fallback_profile is not None and getattr(raw_fallback_profile, "enabled", True)
+            else None
+        )
+        if not getattr(verifier_profile, "enabled", True) and fallback_profile is not None:
+            verifier_profile = fallback_profile
         binary_present = bool(board_doc.get("binary_evidence_present", False)) or has_binary_or_dissection_evidence(
             blind_raw_core
         )
@@ -2267,13 +2276,25 @@ def preverify_independent_club_propositions(
         for prop in propositions:
             pre_area_entry = area_by_id.get(prop.area_id, {})
             pre_area_paths = tuple(str(p) for p in pre_area_entry.get("source_paths", ()))
+            pre_stack = _infer_stack_profile(pre_area_paths)
             _get_or_pin_bundle(
-                _infer_stack_profile(pre_area_paths),
+                pre_stack,
                 default_granted_tools,
                 int(verifier_profile.max_queries),
                 int(verifier_profile.max_turns),
                 default_page_size,
             )
+            if fallback_profile is not None and (
+                int(fallback_profile.max_queries),
+                int(fallback_profile.max_turns),
+            ) != (int(verifier_profile.max_queries), int(verifier_profile.max_turns)):
+                _get_or_pin_bundle(
+                    pre_stack,
+                    default_granted_tools,
+                    int(fallback_profile.max_queries),
+                    int(fallback_profile.max_turns),
+                    default_page_size,
+                )
 
         entity_meta_cache: dict[str, dict[str, Any]] = {}
         entity_meta_lock = threading.RLock()
@@ -2426,43 +2447,129 @@ def preverify_independent_club_propositions(
                 return existing_fut.result()
             assert own_fut is not None
             try:
-                verifier_core = _BlindVerifierCore(
-                    blind_raw_core,
-                    read_view_sha256=expected_read_view,
-                    capability=capability,
-                )
-                captured_requests: list[bytes] = []
+                def _run_verifier_once(
+                    active_spec: CellSpec,
+                    active_cap: CellCapability,
+                    req_log: list[bytes],
+                    *,
+                    attempts_cap: int,
+                ) -> CellOutcome:
+                    active_core = _BlindVerifierCore(
+                        blind_raw_core,
+                        read_view_sha256=expected_read_view,
+                        capability=active_cap,
+                    )
 
-                def _capturing_infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
-                    captured_requests.append(json.dumps(asdict(req), sort_keys=True, default=str).encode("utf-8"))
-                    return infer(req, timeout_seconds=timeout_seconds)
+                    def _capturing_infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+                        req_log.append(json.dumps(asdict(req), sort_keys=True, default=str).encode("utf-8"))
+                        return infer(req, timeout_seconds=timeout_seconds)
+
+                    return run_cell(
+                        active_spec,
+                        infer=_capturing_infer,
+                        core=active_core,
+                        capability=active_cap,
+                        receipts_root=cells_dir,
+                        validate_final=lambda final, expected_cid=claim.claim_id: (
+                            schemas.errors("verifier-result", final)
+                            + (["result names a different claim"] if final.get("claim_id") != expected_cid else [])
+                        ),
+                        max_attempts=attempts_cap,
+                        retry_on_timeout=retry.retry_on_timeout,
+                        retry_on_provider_error=retry.retry_on_provider_error,
+                        retry_on_invalid_output=retry.retry_on_invalid_output,
+                        backoff_seconds=retry.backoff_seconds,
+                        execution_context=CallContext(
+                            run_root,
+                            unit.job.run_id,
+                            "job_inference_security_review",
+                            unit.job.attempt_id,
+                            call_step_id,
+                            call_task_id,
+                            package_id=active_spec.package_id,
+                        ),
+                    )
 
                 retry = settings.retry
-                outcome: CellOutcome = run_cell(
-                    spec,
-                    infer=_capturing_infer,
-                    core=verifier_core,
-                    capability=capability,
-                    receipts_root=cells_dir,
-                    validate_final=lambda final, expected_cid=claim.claim_id: (
-                        schemas.errors("verifier-result", final)
-                        + (["result names a different claim"] if final.get("claim_id") != expected_cid else [])
-                    ),
-                    max_attempts=retry.max_attempts,
-                    retry_on_timeout=retry.retry_on_timeout,
-                    retry_on_provider_error=retry.retry_on_provider_error,
-                    retry_on_invalid_output=retry.retry_on_invalid_output,
-                    backoff_seconds=retry.backoff_seconds,
-                    execution_context=CallContext(
-                        run_root,
-                        unit.job.run_id,
-                        "job_inference_security_review",
-                        unit.job.attempt_id,
-                        call_step_id,
-                        call_task_id,
-                        package_id=spec.package_id,
-                    ),
+                captured_requests: list[bytes] = []
+                active_spec = spec
+                active_cid = cid
+                outcome: CellOutcome = _run_verifier_once(
+                    active_spec,
+                    capability,
+                    captured_requests,
+                    attempts_cap=retry.max_attempts,
                 )
+
+                def _executed_model_from_outcome(cell_out: CellOutcome, default_spec: CellSpec) -> tuple[str, str]:
+                    if cell_out.receipt_paths:
+                        with contextlib.suppress(OSError, ValueError):
+                            rec_doc = json.loads(cell_out.receipt_paths[-1].read_text(encoding="utf-8"))
+                            eff_mod = rec_doc.get("effective_model") or rec_doc.get("model")
+                            eff_prov = rec_doc.get("provider") or default_spec.provider
+                            if isinstance(eff_mod, str) and eff_mod:
+                                return str(eff_prov), eff_mod
+                    return default_spec.provider, default_spec.model
+
+                executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
+                if (
+                    outcome.record.status is not CellStatus.SUCCEEDED
+                    and outcome.record.status is not CellStatus.NOT_LAUNCHED
+                    and not any(g.gap_class is GapClass.AUTHORITY_ERROR for g in outcome.gaps)
+                    and fallback_profile is not None
+                    and (executed_provider, executed_model) != (fallback_profile.provider, fallback_profile.model)
+                    and (active_spec.provider, active_spec.model) != (fallback_profile.provider, fallback_profile.model)
+                ):
+                    fb_capability = CellCapability.issue(
+                        run_id=unit.job.run_id,
+                        manifest_sha256=scope.manifest_sha256,
+                        package_id=active_spec.package_id,
+                        package_sha256=active_spec.package_sha256,
+                        role=Role.INDEPENDENT_VERIFIER,
+                        round=round_index,
+                        tools=capability.tools,
+                        indexes=capability.indexes,
+                        entities=granted_entities,
+                        entity_prefixes=capability.entity_prefixes,
+                        graph_scopes=capability.graph_scopes,
+                        max_queries=fallback_profile.max_queries,
+                        max_turns=fallback_profile.max_turns,
+                        page_size=capability.page_size,
+                        max_depth=capability.max_depth,
+                        max_result_bytes=capability.max_result_bytes,
+                        read_view_sha256=expected_read_view,
+                        scanner_blind=True,
+                    )
+                    fb_bundle_sha, fb_prompt_text = _get_or_pin_bundle(
+                        active_spec.stack_profile,
+                        tuple(sorted(name for name in fb_capability.tools if name != EXPAND_TOOL)),
+                        fb_capability.max_queries,
+                        fb_capability.max_turns,
+                        fb_capability.page_size,
+                    )
+                    fb_spec = replace(
+                        active_spec,
+                        guidance_bundle_sha256=fb_bundle_sha,
+                        guidance_text=fb_prompt_text,
+                        provider=fallback_profile.provider,
+                        model=fallback_profile.model,
+                        reasoning=fallback_profile.reasoning,
+                        max_input_tokens=fallback_profile.max_input_tokens,
+                        max_output_tokens=fallback_profile.max_output_tokens,
+                        timeout_seconds=fallback_profile.timeout_seconds,
+                    )
+                    fb_requests: list[bytes] = []
+                    fb_outcome = _run_verifier_once(
+                        fb_spec,
+                        fb_capability,
+                        fb_requests,
+                        attempts_cap=max(1, min(2, int(retry.max_attempts))),
+                    )
+                    outcome = fb_outcome
+                    active_spec = fb_spec
+                    active_cid = fb_outcome.record.cell_id
+                    captured_requests = fb_requests
+                    executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
 
                 club_origin_actors = [
                     ActorRecord(
@@ -2481,10 +2588,10 @@ def preverify_independent_club_propositions(
                 )
                 all_origin_actors = [*club_origin_actors, *prior_verifier_actors]
                 verifier_actor = ActorRecord(
-                    actor_id=make_id("actor", 1, {"cell_id": cid}),
-                    provider=verifier_profile.provider,
-                    model=verifier_profile.model,
-                    conversation_id=cid,
+                    actor_id=make_id("actor", 1, {"cell_id": active_cid}),
+                    provider=executed_provider,
+                    model=executed_model,
+                    conversation_id=active_cid,
                 )
                 v_model_distinct = model_distinct(verifier_actor, origin_reds)
                 v_provider_distinct = provider_distinct(verifier_actor, club_origin_actors)
@@ -2517,7 +2624,7 @@ def preverify_independent_club_propositions(
                                 predicate=r_pred,
                                 kind=r_kind,
                                 entity_id=entity_id,
-                                producing_cell_id=cid,
+                                producing_cell_id=active_cid,
                                 retrieval_receipt_sha256=receipt_sha if entity_id in seen_ids else None,
                                 role=Role.INDEPENDENT_VERIFIER.value,
                                 scope=w_scope,
@@ -2535,7 +2642,7 @@ def preverify_independent_club_propositions(
                                 predicate=r_pred,
                                 kind=r_kind,
                                 entity_id=entity_id,
-                                producing_cell_id=cid,
+                                producing_cell_id=active_cid,
                                 retrieval_receipt_sha256=receipt_sha if entity_id in seen_ids else None,
                                 role=Role.INDEPENDENT_VERIFIER.value,
                             )
@@ -2555,14 +2662,14 @@ def preverify_independent_club_propositions(
                     markers_sha = sha256_hex(all_markers)
                     request_bytes = b"\n".join(captured_requests) if captured_requests else None
                     if request_bytes is not None:
-                        sidecar = cells_dir / cid / f"independence-attempt-{outcome.record.attempts}.json"
+                        sidecar = cells_dir / active_cid / f"independence-attempt-{outcome.record.attempts}.json"
                         contains_marker = any(m.encode("utf-8") in request_bytes for m in all_markers if m)
                         request_check_ref = _publish_request_check(
                             run_root,
                             sidecar,
                             {
                                 "schema": "appsec-review/verifier-request-check/1",
-                                "cell_id": cid,
+                                "cell_id": active_cid,
                                 "attempt": outcome.record.attempts,
                                 "markers_sha256": markers_sha,
                                 "request_sha256s": [sha256_hex(b.decode("utf-8")) for b in captured_requests],
@@ -2658,6 +2765,19 @@ def preverify_independent_club_propositions(
                 ),
             }
 
+            origin_reds_for_prop = _select_club_origin_red_actors(
+                prop.origin_actor_records,
+                blue_attempt_ids=blue_attempt_ids,
+            )
+            selected_profile = verifier_profile
+            if fallback_profile is not None and origin_reds_for_prop:
+                primary_probe = ActorRecord("probe-primary", verifier_profile.provider, verifier_profile.model, "probe-primary")
+                fallback_probe = ActorRecord("probe-fallback", fallback_profile.provider, fallback_profile.model, "probe-fallback")
+                if not model_distinct(primary_probe, origin_reds_for_prop) and model_distinct(
+                    fallback_probe, origin_reds_for_prop
+                ):
+                    selected_profile = fallback_profile
+
             pkg_id = f"independent_club:{prop.proposition_id}"
             pkg_sha = sha256_hex(clean_view)
             capability = CellCapability.issue(
@@ -2672,8 +2792,8 @@ def preverify_independent_club_propositions(
                 entities=state.granted_entities,
                 entity_prefixes=DISSECTION_ENTITY_PREFIXES,
                 graph_scopes=state.effective_graph_scopes,
-                max_queries=verifier_profile.max_queries,
-                max_turns=verifier_profile.max_turns,
+                max_queries=selected_profile.max_queries,
+                max_turns=selected_profile.max_turns,
                 page_size=effective_page_size,
                 max_depth=effective_max_depth,
                 max_result_bytes=effective_max_result_bytes,
@@ -2709,6 +2829,19 @@ def preverify_independent_club_propositions(
                     "granted_entities": list(state.granted_entities),
                 })
             )
+            extra_spec_kwargs: dict[str, Any] = {}
+            if fallback_profile is not None and (selected_profile.provider, selected_profile.model) != (
+                fallback_profile.provider,
+                fallback_profile.model,
+            ):
+                spec_field_names = getattr(CellSpec, "__dataclass_fields__", {})
+                for fname, fval in (
+                    ("fallback_provider", fallback_profile.provider),
+                    ("fallback_model", fallback_profile.model),
+                    ("fallback_reasoning", fallback_profile.reasoning),
+                ):
+                    if fname in spec_field_names:
+                        extra_spec_kwargs[fname] = fval
             spec = CellSpec(
                 manifest_sha256=scope.manifest_sha256,
                 lane=Lane.HUNT,
@@ -2726,12 +2859,12 @@ def preverify_independent_club_propositions(
                 evidence_set=state.granted_entities,
                 guidance_bundle_sha256=bundle_sha,
                 guidance_text=prompt_text,
-                provider=verifier_profile.provider,
-                model=verifier_profile.model,
-                reasoning=verifier_profile.reasoning,
-                max_input_tokens=verifier_profile.max_input_tokens,
-                max_output_tokens=verifier_profile.max_output_tokens,
-                timeout_seconds=verifier_profile.timeout_seconds,
+                provider=selected_profile.provider,
+                model=selected_profile.model,
+                reasoning=selected_profile.reasoning,
+                max_input_tokens=selected_profile.max_input_tokens,
+                max_output_tokens=selected_profile.max_output_tokens,
+                timeout_seconds=selected_profile.timeout_seconds,
                 output_schema=VERIFIER_OUTPUT_SCHEMA,
                 validator_version=BRIDGE_VALIDATOR_VERSION,
                 view=state.slice_view,
@@ -2741,6 +2874,7 @@ def preverify_independent_club_propositions(
                     claim_id=expected_claim,
                     schema_errors=schemas.errors,
                 ),
+                **extra_spec_kwargs,
             )
             cid = cell_fingerprint(spec, capability)
             cell_run = _execute_verifier_cell(
@@ -2753,6 +2887,7 @@ def preverify_independent_club_propositions(
                 round_index=state.round_index,
                 prior_verifier_actors=state.prior_verifier_actors,
             )
+            cid = cell_run.outcome.record.cell_id
 
             work = _VerifiedPropositionWork(
                 idx=state.idx,
