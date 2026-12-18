@@ -523,10 +523,60 @@ def partition_cppcheck_sources(
     return c_files, cpp_files, cpp_headers
 
 
+_CPPCHECK_VENDOR_SEGMENTS = VENDOR_DIRECTORY_SEGMENTS | frozenset({
+    "deps",
+    "3rdparty",
+    "3rd_party",
+    "3rd-party",
+})
+
+
+def _is_cppcheck_vendor_path(path: str | None, *, disposition: str | None = None) -> bool:
+    if is_vendor_source_path(path, disposition=disposition):
+        return True
+    if not path:
+        return False
+    raw = str(path).replace("\\", "/").removeprefix("/target/").removeprefix("/scratch/inputs/")
+    trailing = raw.endswith("/")
+    parts = [seg for seg in raw.split("/") if seg and seg != "."]
+    dir_parts = parts if trailing else parts[:-1]
+    return any(seg.lower() in _CPPCHECK_VENDOR_SEGMENTS for seg in dir_parts)
+
+
+def _cppcheck_vendor_ignore_args(paths: Iterable[str]) -> tuple[str, ...]:
+    ignored_roots: set[str] = set()
+    for raw in paths:
+        if not _is_cppcheck_vendor_path(raw):
+            continue
+        parts = [seg for seg in str(raw).replace("\\", "/").lstrip("/").split("/") if seg and seg != "."]
+        for idx, part in enumerate(parts[:-1]):
+            if part.lower() in _CPPCHECK_VENDOR_SEGMENTS:
+                ignored_roots.add("/target/" + "/".join(parts[: idx + 1]))
+                break
+    out: list[str] = []
+    for root in sorted(ignored_roots):
+        out.extend(("-i", root))
+    return tuple(out)
+
+
 def _cppcheck(catalog: ScanCatalog) -> Applicability:
-    files = _paths(catalog, lambda path, item: supports_path("tool-cppcheck", path))
-    if not files:
+    all_files = _paths(catalog, lambda path, item: supports_path("tool-cppcheck", path))
+    if not all_files:
         return Applicability(False, "target catalog contains no C/C++ source files", (), "cpp_source")
+    files = _paths(
+        catalog,
+        lambda path, item: supports_path("tool-cppcheck", path)
+        and not _is_cppcheck_vendor_path(
+            path, disposition=item.get("disposition") if isinstance(item, Mapping) else None
+        ),
+    )
+    if not files:
+        return Applicability(
+            False,
+            f"all {len(all_files)} C/C++ input(s) are under excluded third-party/vendor directories",
+            (),
+            "cpp_source",
+        )
     families: dict[str, tuple[str, ...]] = {}
     gaps: list[str] = []
     compile_paths = tuple(sorted(str(item.get("path")) for item in catalog.compile_commands
@@ -536,8 +586,12 @@ def _cppcheck(catalog: ScanCatalog) -> Applicability:
         payload = _safe_catalog_file(catalog, compile_paths[0], limit=8 * 1024 * 1024)
         try:
             document = json.loads(payload.decode("utf-8")) if payload is not None else None
-            if isinstance(document, list) and any(isinstance(item, Mapping) and item.get("file")
-                                                  for item in document):
+            if isinstance(document, list) and any(
+                isinstance(item, Mapping)
+                and item.get("file")
+                and not _is_cppcheck_vendor_path(str(item.get("file")))
+                for item in document
+            ):
                 accepted = compile_paths[0]
         except (UnicodeError, json.JSONDecodeError):
             accepted = None
@@ -568,11 +622,20 @@ CPPCHECK_FIXED_ARGS = ("-j", "2", "--inline-suppr", "--xml", "--xml-version=2", 
 
 
 def _cppcheck_args(executable: str, selection: Applicability, profile: CppcheckProfile) -> tuple[str, ...]:
+    first_party_files = tuple(path for path in selection.files if not _is_cppcheck_vendor_path(path))
     if selection.families.get("compile_database"):
-        return (executable, *profile.argv_fragment, *CPPCHECK_FIXED_ARGS, "--project=/inputs/compile_commands.json")
+        ignore_args = _cppcheck_vendor_ignore_args(selection.files) if first_party_files else ()
+        return (
+            executable,
+            *profile.argv_fragment,
+            *ignore_args,
+            *CPPCHECK_FIXED_ARGS,
+            "--project=/inputs/compile_commands.json",
+        )
     language = ("--language=c++",) if selection.families.get("language") == ("c++",) else ()
+    target_files = first_party_files if first_party_files else selection.files[:1]
     return (executable, *profile.argv_fragment, *language, *CPPCHECK_FIXED_ARGS,
-            *(_target(path) for path in selection.files))
+            *(_target(path) for path in target_files))
 
 
 def _pmd(catalog: ScanCatalog) -> Applicability:
@@ -1803,10 +1866,14 @@ def _cppcheck_parser(payload: bytes) -> list[dict[str, Any]]:
         if rule in input_errors:
             input_file = error.get("file0")
             path = location_path or input_file
+            if _is_cppcheck_vendor_path(location_path) or _is_cppcheck_vendor_path(input_file):
+                continue
             subject = f"{path}; input {input_file}" if input_file and input_file != path else path
             records.append({"gap_only": True, "rule_id": rule, "path": location_path, "_native_selector": selector,
                             "coverage_gap": f"Cppcheck {rule}: {input_errors[rule]}" +
                                             (f" ({subject})" if subject else "")})
+            continue
+        if _is_cppcheck_vendor_path(location_path):
             continue
         record = {
             "rule_id": rule, "message": error.get("verbose") or error.get("msg", ""),

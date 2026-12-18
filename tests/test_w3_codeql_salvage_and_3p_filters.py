@@ -691,3 +691,259 @@ def test_review_prioritization_treats_semgrep_plus_opengrep_as_one_family_and_se
     assert rs_item["corroborating_tool_count"] == 2
     assert rs_item["multi_tool_corroborated"] is True
     assert ranking["sast_corroboration"]["telemetry"]["corroborated_clusters"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 4. job_evidence_collection: tool-cppcheck 3P exclusion & semgrep_family corroboration
+# ---------------------------------------------------------------------------
+
+
+def test_evidence_collection_cppcheck_excludes_third_party_and_vendor_retaining_1p(
+    tmp_path: Path,
+) -> None:
+    from appsec_review.jobs.job_evidence_collection.adapters import (
+        Applicability,
+        ScanCatalog,
+        adapter_registry,
+    )
+    from appsec_review.jobs.job_evidence_collection.evidence import (
+        build_envelope,
+        corroborate_sast_records,
+    )
+    from appsec_review.provenance import json_selector, retain_native_output, select_native
+    from appsec_review.storage import shared as shared_storage
+
+    target = tmp_path / "target"
+    source_map = {
+        "src/session.cpp": "int session(int *p) { return *p; }\n",
+        "src/codec.h": "#pragma once\n#include <string_view>\nclass Codec {};\n",
+        "third_party/bzip2/compress.c": "int bz(int *p) { return *p; }\n",
+        "third_party/cjson/cJSON.c": "int cj(int *p) { return *p; }\n",
+        "third_party/lz4/lib/lz4frame.c": "int lz(int *p) { return *p; }\n",
+        "third_party/studio_compat/httplib.h": "#pragma once\nclass Server {};\n",
+        "vendor/zlib/inflate.c": "int zl(int *p) { return *p; }\n",
+        "deps/uv/loop.c": "int uv(int *p) { return *p; }\n",
+    }
+    catalog_entries = []
+    for rel, text in sorted(source_map.items()):
+        fpath = target / rel
+        fpath.parent.mkdir(parents=True, exist_ok=True)
+        raw = text.encode("utf-8")
+        fpath.write_bytes(raw)
+        catalog_entries.append({"path": rel, "sha256": hashlib.sha256(raw).hexdigest()})
+
+    catalog = ScanCatalog(
+        source_fingerprint="f" * 64,
+        handoff_sha256="a" * 64,
+        files=tuple(catalog_entries),
+        projects=(),
+        target_root=target,
+    )
+    cpp_adapter = adapter_registry()["tool-cppcheck"]
+
+    # 1. Source-mode applicability excludes all third_party/vendor/deps files and keeps 1P C/C++ + cpp_headers
+    sel = cpp_adapter.applicability(catalog)
+    assert sel.applicable is True
+    assert sel.files == ("src/codec.h", "src/session.cpp")
+    assert sel.families.get("cpp_headers") == ("src/codec.h",)
+
+    # Vendor-only catalog marks cppcheck not applicable
+    vendor_only = ScanCatalog(
+        source_fingerprint="f" * 64,
+        handoff_sha256="a" * 64,
+        files=tuple(e for e in catalog_entries if not e["path"].startswith("src/")),
+        projects=(),
+        target_root=target,
+    )
+    assert cpp_adapter.applicability(vendor_only).applicable is False
+
+    # 2. _cppcheck_args strips vendor paths if an upstream plan included them, and emits -i in --project mode
+    mixed_plan_sel = Applicability(
+        True,
+        "deterministic catalog applicability",
+        tuple(e["path"] for e in catalog_entries),
+        "cpp_source_without_build_context",
+        families=sel.families,
+    )
+    src_argv = cpp_adapter.argv("/opt/cppcheck/bin/cppcheck", mixed_plan_sel)
+    assert src_argv[-2:] == ("/target/src/codec.h", "/target/src/session.cpp")
+    assert not any("third_party" in tok or "vendor" in tok or "deps" in tok for tok in src_argv)
+
+    db_sel = Applicability(
+        True,
+        "compile db",
+        tuple(e["path"] for e in catalog_entries),
+        "cpp_compile_database",
+        families={"compile_database": ("compile_commands.json",)},
+    )
+    db_argv = cpp_adapter.argv("/opt/cppcheck/bin/cppcheck", db_sel)
+    assert "--project=/inputs/compile_commands.json" in db_argv
+    assert "-i" in db_argv and "/target/third_party" in db_argv and "/target/vendor" in db_argv
+
+    # 3. _cppcheck_parser drops 3P findings (e.g. included 3P headers) and 3P syntaxErrors while keeping 1P hits
+    xml_payload = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<results version="2"><cppcheck version="2.22.0"/><errors>'
+        '<error id="deallocuse" severity="error" msg="UAF" verbose="UAF" cwe="416">'
+        '<location file="/target/src/session.cpp" line="1" column="5"/></error>'
+        '<error id="negativeIndex" severity="error" msg="3P bz2" verbose="3P bz2" cwe="787">'
+        '<location file="/target/third_party/bzip2/compress.c" line="1" column="5"/></error>'
+        '<error id="syntaxError" severity="error" msg="3P syntax" verbose="3P syntax">'
+        '<location file="/target/third_party/studio_compat/httplib.h" line="1" column="1"/></error>'
+        "</errors></results>\n"
+    ).encode("utf-8")
+    parsed = cpp_adapter.parse(xml_payload)
+    assert [r["rule_id"] for r in parsed] == ["deallocuse"]
+
+    # 4. build_envelope & corroborate_sast_records also drop residual tool-cppcheck vendor findings
+    attempt_dir = tmp_path / "attempt_0001"
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    owner = shared_storage.SharedArtifacts(
+        tmp_path,
+        attempt_dir,
+        {"job_id": "job_evidence_collection", "attempt_id": "attempt_0001"},
+    )
+    exec_json = tmp_path / "execution.json"
+    exec_json.write_text("{}", encoding="utf-8")
+    raw_out = tmp_path / "output.json"
+    raw_out.write_text(json.dumps({"results": [{"id": 0}, {"id": 1}]}), encoding="utf-8")
+    retained = retain_native_output(
+        tmp_path,
+        raw_out,
+        parser_identity="undeclared",
+        complete=True,
+        native_result_count=2,
+        execution_reference={
+            "path": "execution.json",
+            "sha256": hashlib.sha256(b"{}").hexdigest(),
+            "size_bytes": 2,
+        },
+        owner=owner,
+    )
+    env = build_envelope(
+        tool={"id": "tool-cppcheck"},
+        target_fingerprint="f" * 64,
+        applicability={"applicable": True},
+        coverage_scope={"kind": "cpp_source_without_build_context"},
+        gaps=(),
+        raw_artifacts=(),
+        parser_identity="cppcheck-xml-diagnostics/1",
+        observations=[
+            {
+                "rule_id": "nullPointer",
+                "severity": "error",
+                "category": "source_sast",
+                "message": "3P null",
+                "path": "/target/third_party/cjson/cJSON.c",
+                "start_line": 1,
+                "end_line": 1,
+                "rule_mapping": {"cwe": "CWE-476"},
+                "_native_refs": [select_native(retained, json_selector("results", 0)).as_dict()],
+            },
+            {
+                "rule_id": "deallocuse",
+                "severity": "error",
+                "category": "source_sast",
+                "message": "1P UAF",
+                "path": "/target/src/session.cpp",
+                "start_line": 1,
+                "end_line": 1,
+                "rule_mapping": {"cwe": "CWE-416"},
+                "_native_refs": [select_native(retained, json_selector("results", 1)).as_dict()],
+            },
+        ],
+        cataloged_paths={e["path"] for e in catalog_entries},
+        terminal_status="SUCCEEDED",
+        run_root=tmp_path,
+    )
+    assert [r["location"]["path"] for r in env["records"]] == ["src/session.cpp"]
+    corr = corroborate_sast_records({"tool-cppcheck": env}, target_fingerprint="f" * 64)
+    assert [c["location"]["path"] for c in corr["clusters"]] == ["src/session.cpp"]
+
+
+def test_evidence_collection_corroborate_sast_records_dedups_semgrep_opengrep_family() -> None:
+    from appsec_review.jobs.job_evidence_collection.evidence import corroborate_sast_records
+
+    corr_schema = json.loads(
+        (ROOT / "docs" / "schemas" / "evidence-collection" / "corroborated-sast-evidence.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    doc = corroborate_sast_records(
+        {
+            "tool-semgrep": {
+                "records": [
+                    {
+                        "native_rule_id": "cpp.sqli",
+                        "severity": "HIGH",
+                        "category": "source_sast",
+                        "message": "SQLi twin",
+                        "location": {"path": "app/src/economy.cpp", "start_line": 20, "end_line": 21},
+                        "rule_mapping": {"cwe": "CWE-89"},
+                    },
+                    {
+                        "native_rule_id": "cpp.uaf",
+                        "severity": "HIGH",
+                        "category": "source_sast",
+                        "message": "UAF corroborated",
+                        "location": {"path": "app/src/session.cpp", "start_line": 50, "end_line": 50},
+                        "rule_mapping": {"cwe": "CWE-416"},
+                    },
+                ],
+                "telemetry": {"raw_scanner_findings": 2},
+            },
+            "tool-opengrep": {
+                "records": [
+                    {
+                        "native_rule_id": "cert.sqli",
+                        "severity": "HIGH",
+                        "category": "source_sast",
+                        "message": "SQLi twin",
+                        "location": {"path": "app/src/economy.cpp", "start_line": 20, "end_line": 21},
+                        "rule_mapping": {"cwe": "CWE-89"},
+                    },
+                    {
+                        "native_rule_id": "cert.uaf",
+                        "severity": "HIGH",
+                        "category": "source_sast",
+                        "message": "UAF corroborated",
+                        "location": {"path": "app/src/session.cpp", "start_line": 50, "end_line": 50},
+                        "rule_mapping": {"cwe": "CWE-416"},
+                    },
+                ],
+                "telemetry": {"raw_scanner_findings": 2},
+            },
+            "tool-cppcheck": {
+                "records": [
+                    {
+                        "native_rule_id": "deallocuse",
+                        "severity": "HIGH",
+                        "category": "source_sast",
+                        "message": "Use after free",
+                        "location": {"path": "app/src/session.cpp", "start_line": 50, "end_line": 50},
+                        "rule_mapping": {"cwe": "CWE-416"},
+                    }
+                ],
+                "telemetry": {"raw_scanner_findings": 1},
+            },
+        },
+        target_fingerprint="f" * 64,
+    )
+    jsonschema.validate(doc, corr_schema)
+
+    # Genuine 2-family cluster (cppcheck + semgrep_family) ranks #1; twin-only cluster does not inflate corroborated_clusters!
+    assert doc["telemetry"]["corroborated_clusters"] == 1
+    assert [c["location"]["path"] for c in doc["clusters"]] == [
+        "app/src/session.cpp",
+        "app/src/economy.cpp",
+    ]
+    multi_cl, twin_cl = doc["clusters"]
+    assert multi_cl["corroborating_scanners"] == ["tool-cppcheck", "tool-opengrep", "tool-semgrep"]
+    assert multi_cl["corroborating_tool_families"] == ["cppcheck", "semgrep_family"]
+    assert multi_cl["corroborating_family_count"] == 2
+    assert multi_cl["multi_tool_corroborated"] is True
+
+    assert twin_cl["corroborating_scanners"] == ["tool-opengrep", "tool-semgrep"]
+    assert twin_cl["corroborating_tool_families"] == ["semgrep_family"]
+    assert twin_cl["corroborating_family_count"] == 1
+    assert twin_cl["multi_tool_corroborated"] is False

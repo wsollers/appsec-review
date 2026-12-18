@@ -16,8 +16,53 @@ from appsec_review.provenance import common_metadata, merge_native_references
 
 
 SECRET_FIELDS = {"secret", "match", "password", "token", "apikey", "api_key", "private_key"}
-SEMGREP_VENDOR_EXCLUDED_TOOLS = frozenset({"tool-semgrep", "tool-opengrep"})
+VENDOR_EXCLUDED_SAST_TOOLS = frozenset({
+    "tool-semgrep",
+    "tool-opengrep",
+    "tool-cppcheck",
+    "cppcheck",
+})
+SEMGREP_VENDOR_EXCLUDED_TOOLS = VENDOR_EXCLUDED_SAST_TOOLS
+SEMGREP_ENGINE_FAMILY = "semgrep_family"
+_SEMGREP_FAMILY_SCANNERS = frozenset({"semgrep", "tool-semgrep", "opengrep", "tool-opengrep"})
+_EXTRA_VENDOR_SEGMENTS = VENDOR_DIRECTORY_SEGMENTS | frozenset({
+    "deps",
+    "3rdparty",
+    "3rd_party",
+    "3rd-party",
+})
 NORMALIZER_IDENTITY = "static-evidence/5"
+
+
+def _is_excluded_vendor_sast_path(path: str | None) -> bool:
+    if is_vendor_source_path(path):
+        return True
+    if not path:
+        return False
+    raw = str(path).replace("\\", "/").removeprefix("/target/").removeprefix("/scratch/inputs/")
+    trailing = raw.endswith("/")
+    parts = [seg for seg in raw.split("/") if seg and seg != "."]
+    dir_parts = parts if trailing else parts[:-1]
+    return any(seg.lower() in _EXTRA_VENDOR_SEGMENTS for seg in dir_parts)
+
+
+def corroborating_scanner_family(scanner_id: str | None) -> str:
+    """Normalize scanner IDs into independent rule-engine families (semgrep + opengrep -> semgrep_family)."""
+    token = str(scanner_id or "").strip().lower().split(":", 1)[0].strip()
+    if not token:
+        return ""
+    if token in _SEMGREP_FAMILY_SCANNERS:
+        return SEMGREP_ENGINE_FAMILY
+    if token in {"codeql", "tool-codeql", "codeql-sarif", "job_codeql_analysis"}:
+        return "codeql"
+    if token in {"clang-static-analyzer", "clang-static-analysis", "tool-clang-static-analysis", "clangsa"}:
+        return "clang-static-analysis"
+    return token.removeprefix("tool-")
+
+
+def independent_scanner_families(scanners: Iterable[str | None]) -> tuple[str, ...]:
+    """Return sorted distinct independent rule-engine families across ``scanners``."""
+    return tuple(sorted({fam for raw in scanners if (fam := corroborating_scanner_family(raw))}))
 _ASSIGNMENT = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*([\"']?)([^\s,;\"']+)\2"
 )
@@ -295,9 +340,10 @@ def _representative_rank(
 def _cluster_priority(entry: Mapping[str, Any]) -> tuple[Any, ...]:
     rec = entry["record"]
     return (
-        -len(entry["scanners"]),
+        -len(independent_scanner_families(entry["scanners"])),
         -(1 if rec.get("dataflow_trace") is not None else 0),
         -_SEVERITY_RANK.get(str(rec.get("severity") or "UNKNOWN"), 0),
+        -len(entry["scanners"]),
         -len(entry["rule_ids"]),
         _record_order(rec),
     )
@@ -322,11 +368,11 @@ def build_envelope(
 
     for observation in observations:
         obs_tool_id = str(observation.get("tool_id") or observation.get("scanner_id") or default_tool_id)
-        if obs_tool_id in SEMGREP_VENDOR_EXCLUDED_TOOLS:
+        if obs_tool_id in VENDOR_EXCLUDED_SAST_TOOLS:
             raw_obs_path = observation.get("path")
             if isinstance(raw_obs_path, str):
                 rel_obs_path = raw_obs_path.removeprefix("/target/").removeprefix("/scratch/inputs/")
-                if is_vendor_source_path(rel_obs_path):
+                if _is_excluded_vendor_sast_path(rel_obs_path):
                     continue
         raw_scanner_findings += 1
         obs_gaps: list[str] = []
@@ -452,14 +498,19 @@ def build_envelope(
                 None,
             )
         scanners_sorted = sorted(entry["scanners"])
+        families_sorted = list(independent_scanner_families(scanners_sorted))
         rules_sorted = sorted(entry["rule_ids"])
         if len(rules_sorted) > 1 or len(scanners_sorted) > 1:
             record["corroborating_scanners"] = scanners_sorted
             record["corroboration_count"] = len(scanners_sorted)
+            record["corroborating_tool_families"] = families_sorted
+            record["corroborating_family_count"] = len(families_sorted)
+            record["multi_tool_corroborated"] = len(families_sorted) >= 2
             record["scanner_rule_ids"] = rules_sorted
             if entry["cwe_family"] is not None:
                 record["cwe_family"] = entry["cwe_family"]
-            corroborated_clusters += 1
+            if len(families_sorted) >= 2:
+                corroborated_clusters += 1
             without_id = {k: v for k, v in record.items() if k != "evidence_id"}
             record["evidence_id"] = "evidence-" + hashlib.sha256(canonical_json(without_id)).hexdigest()[:24]
 
@@ -543,11 +594,11 @@ def corroborate_sast_records(
     for tool_id in sorted(tool_envelopes):
         envelope = tool_envelopes[tool_id]
         raw_env_records = [rec for rec in (envelope.get("records") or ()) if isinstance(rec, Mapping)]
-        if tool_id in SEMGREP_VENDOR_EXCLUDED_TOOLS:
+        if tool_id in VENDOR_EXCLUDED_SAST_TOOLS:
             env_records = [
                 rec
                 for rec in raw_env_records
-                if not is_vendor_source_path(
+                if not _is_excluded_vendor_sast_path(
                     str((rec.get("location") or {}).get("path") or "")
                     if isinstance(rec.get("location"), Mapping)
                     else None
@@ -690,9 +741,10 @@ def corroborate_sast_records(
         ranked = sorted(
             by_scope[scope],
             key=lambda item: (
-                -len(item["scanners"]),
+                -len(independent_scanner_families(item["scanners"])),
                 -(1 if item["dataflow_trace"] is not None else 0),
                 -_SEVERITY_RANK.get(item["severity"], 0),
+                -len(item["scanners"]),
                 str((item["location"] or {}).get("path") or ""),
                 int((item["location"] or {}).get("start_line") or 0),
                 int((item["location"] or {}).get("end_line") or 0),
@@ -704,6 +756,7 @@ def corroborate_sast_records(
         )
         for item in ranked[:cap]:
             corroborating_scanners = sorted(item["scanners"])
+            corroborating_families = list(independent_scanner_families(corroborating_scanners))
             scanner_rule_ids = sorted(item["rule_ids"])
             cluster_payload: dict[str, Any] = {
                 "cwe_family": item["cwe_family"], "severity": item["severity"],
@@ -711,6 +764,9 @@ def corroborate_sast_records(
                 "location": item["location"],
                 "corroborating_scanners": corroborating_scanners,
                 "corroboration_count": len(corroborating_scanners),
+                "corroborating_tool_families": corroborating_families,
+                "corroborating_family_count": len(corroborating_families),
+                "multi_tool_corroborated": len(corroborating_families) >= 2,
                 "scanner_rule_ids": scanner_rule_ids,
                 "dataflow_trace": item["dataflow_trace"],
             }
@@ -724,7 +780,7 @@ def corroborate_sast_records(
             emitted.append({"cluster_id": cluster_id, **cluster_payload})
 
     corroborated_clusters = sum(
-        1 for item in emitted if item["corroboration_count"] > 1 or len(item["scanner_rule_ids"]) > 1
+        1 for item in emitted if item["corroborating_family_count"] >= 2
     )
     taint_traces_preserved = sum(1 for item in emitted if item.get("dataflow_trace") is not None)
     return {
