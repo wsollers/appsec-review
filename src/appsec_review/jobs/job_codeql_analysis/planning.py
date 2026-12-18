@@ -31,6 +31,7 @@ _LANGUAGE_SUFFIXES: Mapping[str, frozenset[str]] = {
 }
 _COMPILED_FAMILIES = {"native": "cpp", "go": "go", "java": "java", "dotnet": "csharp"}
 _SOURCE_FAMILIES = {"node": "javascript", "python": "python", "rust": "rust"}
+_INTERPRETED_CODEQL_LANGUAGES = frozenset({"javascript", "python", "ruby"})
 _NATIVE_COMPONENT_FAMILIES = frozenset({"node", "python"})
 _DOTNET_UNSUPPORTED = {".vb": "Visual Basic", ".fs": "F#", ".fsx": "F#"}
 _WORKFLOW_PREFIXES = (".github/workflows/",)
@@ -189,9 +190,10 @@ class CodeQLPlan:
     gaps: tuple[str, ...]
     non_applicable: tuple[Mapping[str, str], ...]
     decisions: tuple[Mapping[str, Any], ...] = ()
+    subsumed_scopes: tuple[Mapping[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "schema": self.schema,
             "source_fingerprint": self.source_fingerprint,
             "extractor_inventory": list(self.extractor_inventory),
@@ -200,6 +202,9 @@ class CodeQLPlan:
             "non_applicable": [dict(item) for item in self.non_applicable],
             "decisions": [dict(item) for item in self.decisions],
         }
+        if self.subsumed_scopes:
+            result["subsumed_scopes"] = [dict(item) for item in self.subsumed_scopes]
+        return result
 
 
 def _applicability_facts(*, project_id: str, language: str, family: str, root: str,
@@ -275,6 +280,206 @@ def _skipped_receipt_reason(receipt: Mapping[str, Any]) -> str:
     return "accepted language build unit skipped as not applicable"
 
 
+def _root_depth_key(root: str) -> tuple[int, str]:
+    normalized = _path(root)
+    return (0 if normalized == "." else normalized.count("/") + 1, normalized)
+
+
+def _common_ancestor_root(roots: Sequence[str]) -> str:
+    normalized = [_path(r) for r in roots]
+    if not normalized or "." in normalized:
+        return "."
+    split_parts = [r.split("/") for r in normalized]
+    common: list[str] = []
+    for group in zip(*split_parts):
+        if len(set(group)) == 1:
+            common.append(group[0])
+        else:
+            break
+    return "/".join(common) if common else "."
+
+
+def subsume_interpreted_roots(
+    project_roots: Sequence[str],
+    loose_dirs: Sequence[str],
+    *,
+    language: str,
+    established_parent_roots: Iterable[str] = (),
+) -> tuple[tuple[str, ...], tuple[str, ...], list[dict[str, Any]]]:
+    """Deterministically subsume nested interpreted roots under their parent root per language.
+
+    1. Nested ``project_roots`` under an ancestor ``project_root`` of the same language collapse
+       into that ancestor while preserving distinct sibling project roots.
+    2. Loose directories covered by an active ``project_root`` or an ancestor loose directory
+       collapse into that ancestor.
+    3. Multiple sibling loose directories sharing a non-root LCA (e.g. ``svc/api`` + ``svc/tests``)
+       or sharing an established parent root (e.g. ``app``, ``storage``, ``tests`` beneath ``.``)
+       collapse into that single parent root (``3 -> 1``), while distinct top-level roots without
+       a shared parent root remain separate.
+    """
+    established = {_path(r) for r in established_parent_roots}
+    subsumed: list[dict[str, Any]] = []
+
+    ordered_projects = sorted({_path(r) for r in project_roots}, key=_root_depth_key)
+    kept_projects: list[str] = []
+    for candidate in ordered_projects:
+        ancestor = next((p for p in kept_projects if p != candidate and _under(candidate, p)), None)
+        if ancestor is not None:
+            subsumed.append({
+                "language": language,
+                "root": candidate,
+                "parent_root": ancestor,
+                "provenance": "deterministic-interpreted-subsumption",
+                "via": "ancestor_project_root",
+            })
+        else:
+            kept_projects.append(candidate)
+
+    ordered_loose = sorted(
+        {
+            _path(d)
+            for d in loose_dirs
+            if not any(_under(_path(d), pr) for pr in kept_projects)
+        },
+        key=_root_depth_key,
+    )
+    pass1_loose: list[str] = []
+    for candidate in ordered_loose:
+        ancestor = next((p for p in pass1_loose if p != candidate and _under(candidate, p)), None)
+        if ancestor is not None:
+            subsumed.append({
+                "language": language,
+                "root": candidate,
+                "parent_root": ancestor,
+                "provenance": "deterministic-interpreted-subsumption",
+                "via": "ancestor_directory",
+            })
+        else:
+            pass1_loose.append(candidate)
+
+    by_top_segment: dict[str, list[str]] = {}
+    for directory in pass1_loose:
+        seg = directory.split("/", 1)[0]
+        by_top_segment.setdefault(seg, []).append(directory)
+
+    pass2_loose: list[str] = []
+    for seg in sorted(by_top_segment):
+        group = by_top_segment[seg]
+        if seg != "." and len(group) >= 2:
+            lca = _common_ancestor_root(group)
+            if lca != ".":
+                for child in group:
+                    if child != lca:
+                        subsumed.append({
+                            "language": language,
+                            "root": child,
+                            "parent_root": lca,
+                            "provenance": "deterministic-interpreted-subsumption",
+                            "via": "common_ancestor_directory",
+                        })
+                pass2_loose.append(lca)
+                continue
+        pass2_loose.extend(group)
+
+    if len(pass2_loose) >= 2:
+        lca = _common_ancestor_root(pass2_loose)
+        if lca != "." or lca in established:
+            via = "parent_repository_root" if lca == "." else "common_ancestor_directory"
+            for child in pass2_loose:
+                if child != lca:
+                    subsumed.append({
+                        "language": language,
+                        "root": child,
+                        "parent_root": lca,
+                        "provenance": "deterministic-interpreted-subsumption",
+                        "via": via,
+                    })
+            pass2_loose = [lca]
+
+    return (
+        tuple(sorted(kept_projects)),
+        tuple(sorted(dict.fromkeys(pass2_loose))),
+        subsumed,
+    )
+
+
+def _subsumed_interpreted_receipts(
+    receipts: Sequence[Mapping[str, Any]],
+    *,
+    normalized_files: Sequence[Mapping[str, Any]],
+    modes: Mapping[str, str],
+    inventory: Sequence[str],
+    configuration_sha256: str,
+    build_capture_disabled: bool,
+) -> dict[str, dict[str, str]]:
+    """Identify nested interpreted source-mode receipts covered by an active ancestor receipt."""
+    usable_by_language: dict[str, list[tuple[str, str]]] = {}
+    inventory_set = set(inventory)
+    for receipt in receipts:
+        if not isinstance(receipt, Mapping):
+            continue
+        family = str(receipt.get("family", ""))
+        language = _SOURCE_FAMILIES.get(family)
+        if language not in _INTERPRETED_CODEQL_LANGUAGES:
+            continue
+        build_unit = str(receipt.get("build_unit_id", ""))
+        if not build_unit:
+            continue
+        receipt_status = str(receipt.get("terminal_status") or "").upper()
+        if receipt_status in {"SKIPPED_NA", "SKIPPED_POLICY"} or (
+            build_capture_disabled and receipt_status not in _USABLE_BUILD_STATUSES
+        ):
+            continue
+        if receipt_status not in _USABLE_BUILD_STATUSES or not receipt.get("workspace"):
+            continue
+        if not isinstance(receipt.get("commands"), list) or uses_windows_container(receipt):
+            continue
+        if language not in inventory_set:
+            continue
+        try:
+            root = _path(receipt.get("root"))
+        except ValueError:
+            continue
+        selected = _language_files(normalized_files, root, language)
+        if not selected:
+            continue
+        decision = _decide(
+            project_id=build_unit,
+            language=language,
+            family=family,
+            root=root,
+            files=selected,
+            material=True,
+            capabilities=("codeql-source",),
+            language_modes=modes,
+            configuration_sha256=configuration_sha256,
+        )
+        if decision.action is ApplicabilityAction.RUN and decision.selected_capability != "build":
+            usable_by_language.setdefault(language, []).append((root, build_unit))
+
+    subsumed_map: dict[str, dict[str, str]] = {}
+    for language, candidates in usable_by_language.items():
+        if len(candidates) < 2:
+            continue
+        ordered = sorted(candidates, key=lambda pair: (*_root_depth_key(pair[0]), pair[1]))
+        active_parents: list[tuple[str, str]] = []
+        for root, unit_id in ordered:
+            ancestor = next(
+                (p for p in active_parents if p[1] != unit_id and (p[0] == root or _under(root, p[0]))),
+                None,
+            )
+            if ancestor is not None:
+                subsumed_map[unit_id] = {
+                    "language": language,
+                    "root": root,
+                    "parent_root": ancestor[0],
+                    "subsumed_by": ancestor[1],
+                }
+            else:
+                active_parents.append((root, unit_id))
+    return subsumed_map
+
+
 def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, Any]],
                       receipts: Sequence[Mapping[str, Any]], supported_extractors: Iterable[str],
                       source_image_id: str,
@@ -282,7 +487,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                       language_modes: Mapping[str, str] | None = None,
                       configuration_sha256: str = "0" * 64,
                       enable_swift: bool = False,
-                      build_capture_disabled: bool = False) -> CodeQLPlan:
+                      build_capture_disabled: bool = False,
+                      parent_roots: Iterable[str] = ()) -> CodeQLPlan:
     """Map accepted scopes using the extractor inventory reported by the pinned CLI."""
     inventory = tuple(sorted(set(str(value) for value in supported_extractors)))
     if not source_fingerprint:
@@ -295,10 +501,19 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     covered_paths: set[str] = set()
     decisions: list[Mapping[str, Any]] = []
     non_applicable: list[Mapping[str, str]] = []
+    subsumed_scopes: list[dict[str, Any]] = []
     modes = dict(language_modes or {
         "cpp": "build", "go": "build", "java": "build", "csharp": "build",
         "javascript": "source", "python": "source", "ruby": "source", "rust": "source", "actions": "source",
     })
+    subsumed_receipts = _subsumed_interpreted_receipts(
+        receipts,
+        normalized_files=normalized_files,
+        modes=modes,
+        inventory=inventory,
+        configuration_sha256=configuration_sha256,
+        build_capture_disabled=build_capture_disabled,
+    )
 
     seen_build_units: set[str] = set()
     for receipt in sorted(receipts, key=lambda item: str(item.get("build_unit_id", ""))):
@@ -395,6 +610,28 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                         language="cpp", source_languages=_source_labels("cpp", native_files),
                         mode="manual", root=root, files=native_files, receipt=receipt,
                         environment_identity=_environment_identity(receipt)))
+        if build_unit in subsumed_receipts:
+            sub_info = subsumed_receipts[build_unit]
+            reason = (
+                f"subsumed by parent {language} scope {sub_info['subsumed_by']} "
+                f"at {sub_info['parent_root']}"
+            )
+            non_applicable.append({
+                "language": language,
+                "status": "SKIPPED_NA",
+                "reason": reason,
+            })
+            subsumed_scopes.append({
+                "language": language,
+                "root": root,
+                "parent_root": sub_info["parent_root"],
+                "build_unit_id": build_unit,
+                "subsumed_by": sub_info["subsumed_by"],
+                "provenance": "deterministic-interpreted-subsumption",
+                "via": "ancestor_build_unit",
+            })
+            covered_paths.update(item["path"] for item in selected)
+            continue
         decision = _decide(
             project_id=build_unit, language=language, family=family, root=root,
             files=selected, material=True,
@@ -471,6 +708,16 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     # receipt. Prefer accepted project roots; Python and loose source fall back to one repository
     # scope so every accepted byte is covered exactly once.
     accepted_roots = tuple(sorted({_path(project.get("root")) for project in projects}))
+    established_parents = {
+        *accepted_roots,
+        *(
+            _path(receipt.get("root"))
+            for receipt in receipts
+            if isinstance(receipt, Mapping) and receipt.get("root") is not None
+        ),
+        *(_path(root) for root in parent_roots),
+        *((".",) if any("/" not in _path(item.get("path")) for item in normalized_files) else ()),
+    }
     source_image_identity = source_image_id.removeprefix("sha256:")
     for language in ("javascript", "python", "ruby", "rust"):
         remaining = tuple(item for item in _files_for(normalized_files, ".", _LANGUAGE_SUFFIXES[language])
@@ -492,14 +739,25 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
         if language not in inventory:
             gaps.append(f"{language}: accepted source exists but the runtime reported no extractor")
             continue
-        project_roots = tuple(root for root in accepted_roots
-                              if any(_under(item["path"], root) for item in remaining))
-        loose_roots = tuple(sorted({PurePosixPath(item["path"]).parent.as_posix()
-                                    for item in remaining
-                                    if not any(_under(item["path"], root) for root in project_roots)}))
+        raw_project_roots = tuple(root for root in accepted_roots
+                                  if any(_under(item["path"], root) for item in remaining))
+        raw_loose_roots = tuple(sorted({PurePosixPath(item["path"]).parent.as_posix()
+                                        for item in remaining
+                                        if not any(_under(item["path"], root) for root in raw_project_roots)}))
+        pending_subsumed: list[dict[str, Any]] = []
+        if language in _INTERPRETED_CODEQL_LANGUAGES:
+            project_roots, loose_roots, pending_subsumed = subsume_interpreted_roots(
+                raw_project_roots,
+                raw_loose_roots,
+                language=language,
+                established_parent_roots=established_parents,
+            )
+        else:
+            project_roots, loose_roots = raw_project_roots, raw_loose_roots
         roots = (*project_roots, *loose_roots)
         assigned: set[str] = set()
-        for root in roots:
+        scope_id_by_root: dict[str, str] = {}
+        for root in sorted(roots, key=_root_depth_key):
             selected = tuple(item for item in remaining
                              if item["path"] not in assigned and _under(item["path"], root))
             if not selected:
@@ -511,10 +769,30 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                     gaps.extend(rust_gaps)
                     assigned.update(item["path"] for item in selected)
                     continue
-            scopes.append(_scope(language=language, source_languages=source_languages, mode="none",
+            built_scope = _scope(language=language, source_languages=source_languages, mode="none",
                                  root=root, files=selected, receipt=None,
-                                 environment_identity=source_image_identity))
+                                 environment_identity=source_image_identity)
+            scopes.append(built_scope)
+            scope_id_by_root[root] = built_scope.scope_id
             assigned.update(item["path"] for item in selected)
+        for sub_entry in pending_subsumed:
+            resolved_parent = sub_entry["parent_root"]
+            while resolved_parent not in scope_id_by_root:
+                higher = next(
+                    (
+                        other["parent_root"]
+                        for other in pending_subsumed
+                        if other["root"] == resolved_parent and other["parent_root"] != resolved_parent
+                    ),
+                    None,
+                )
+                if higher is None:
+                    break
+                resolved_parent = higher
+            enriched = {**sub_entry, "parent_root": resolved_parent}
+            if resolved_parent in scope_id_by_root:
+                enriched["subsumed_by"] = scope_id_by_root[resolved_parent]
+            subsumed_scopes.append(enriched)
         if len(assigned) != len(remaining):
             raise ValueError(f"CodeQL {language} source partition left accepted files unassigned")
 
@@ -605,8 +883,15 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     ordered = tuple(sorted(scopes, key=lambda item: (item.language, item.root, item.scope_id)))
     if len(ordered) != len({item.scope_id for item in ordered}):
         raise ValueError("CodeQL plan contains duplicate independent scope identities")
+    ordered_subsumed = tuple(
+        sorted(
+            subsumed_scopes,
+            key=lambda item: (str(item.get("language", "")), str(item.get("root", "")), str(item.get("via", ""))),
+        )
+    )
     return CodeQLPlan(PLAN_SCHEMA, source_fingerprint, inventory, ordered,
-                      tuple(dict.fromkeys(gaps)), tuple(non_applicable), tuple(decisions))
+                      tuple(dict.fromkeys(gaps)), tuple(non_applicable), tuple(decisions),
+                      ordered_subsumed)
 
 
 EXPORT_PLAN_SCHEMA = "appsec-review/codeql-graph-export-plan/1"

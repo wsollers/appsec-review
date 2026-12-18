@@ -50,7 +50,12 @@ from appsec_review.jobs.job_evidence_collection.adapters import (
     semgrep_rule_languages,
     semgrep_unscanned_inputs,
 )
-from appsec_review.jobs.job_evidence_collection.evidence import NORMALIZER_IDENTITY, build_envelope, corroborate_sast_records
+from appsec_review.jobs.job_evidence_collection.evidence import (
+    NORMALIZER_IDENTITY,
+    build_envelope,
+    corroborate_sast_records,
+    is_vendor_source_path,
+)
 from appsec_review.jobs.job_target_analysis_plan import load_accepted_plan
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind,
@@ -164,6 +169,50 @@ def _bounded_head(target_root: Path | None) -> Callable[[str], bytes | None]:
         except OSError:
             return None
     return read
+
+
+def _filter_vendor_sast_inputs(
+    selection: Applicability,
+    adapter: ToolAdapter,
+    catalog: ScanCatalog,
+) -> tuple[Applicability, tuple[InputDecision, ...]]:
+    """Exclude third-party/vendor/extern paths for Semgrep and OpenGrep (matching job_tree_sitter_ast)."""
+    if not selection.files or adapter.tool_id not in SEI_CERT_TOOLS:
+        return selection, ()
+    dispositions = {
+        str(item["path"]): item.get("disposition")
+        for item in catalog.files
+        if isinstance(item, Mapping) and "path" in item
+    }
+    kept: list[str] = []
+    skipped: list[InputDecision] = []
+    for path in selection.files:
+        if is_vendor_source_path(path, disposition=dispositions.get(path)):
+            skipped.append(
+                InputDecision(
+                    path,
+                    adapter.tool_id,
+                    ReasonCode.TOOL_REPORTED_UNSUPPORTED_INPUT,
+                    "excluded third-party/vendor source directory",
+                )
+            )
+        else:
+            kept.append(path)
+    if not skipped:
+        return selection, ()
+    count = len(skipped)
+    if kept:
+        reason = f"{selection.reason}; {count} third-party/vendor input(s) excluded"
+        return (
+            Applicability(True, reason, tuple(kept), selection.coverage_kind, selection.gaps, selection.families),
+            tuple(skipped),
+        )
+    reason = f"all {count} planned input(s) are under excluded third-party/vendor directories"
+    policy_gaps = tuple(gap for gap in selection.gaps if gap == SWIFT_KNOWN_GAP)
+    return (
+        Applicability(False, reason, (), selection.coverage_kind, policy_gaps, selection.families),
+        tuple(skipped),
+    )
 
 
 def _filter_supported_inputs(selection: Applicability, adapter: ToolAdapter,
@@ -317,6 +366,7 @@ def plan_applicability(run_root: Path) -> list[dict[str, Any]]:
             applicability = Applicability(bool(planned), selections[tool_id]["reason"], planned,
                                           applicability.coverage_kind, applicability.gaps,
                                           applicability.families)
+            applicability, _ = _filter_vendor_sast_inputs(applicability, adapter, catalog)
         values.append({"tool_id": tool_id, "capability": adapter.capability, **applicability.as_dict()})
     return values
 
@@ -1173,7 +1223,9 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         selection = Applicability(
             selection.applicable, selection.reason, selection.files, selection.coverage_kind,
             (*selection.gaps, SWIFT_KNOWN_GAP), selection.families)
-    selection, not_applicable = _filter_supported_inputs(selection, adapter, unit.job.target_root)
+    selection, vendor_not_applicable = _filter_vendor_sast_inputs(selection, adapter, catalog)
+    selection, format_not_applicable = _filter_supported_inputs(selection, adapter, unit.job.target_root)
+    not_applicable = (*vendor_not_applicable, *format_not_applicable)
     if adapter.tool_id == "tool-grype" and unit.job.tools.disable_grype:
         gap = "Grype coverage was configured disabled by tools.disable_grype"
         envelope, path = _write_evidence(

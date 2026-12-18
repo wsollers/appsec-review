@@ -381,5 +381,77 @@ def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Map
     return [Part((packages[0],), trimmed, after, False, {row_id: (gap,)})]
 
 
-__all__ = ["Part", "READING_RULE", "REQUEST_RULE", "TRIM_TIERS", "assemble", "estimate_tokens", "plan_parts",
-           "trim"]
+def count_supported_obligations(packages: Sequence[Mapping[str, Any]]) -> int:
+    return sum(
+        1 for pkg in packages for item in pkg.get("proof_obligations", ()) if item.get("supported")
+    )
+
+
+def halve_part(
+    part: Part,
+    *,
+    estimate: Callable[[Mapping[str, Any]], int],
+    budget: int,
+) -> list[Part] | None:
+    """Split a multi-obligation ``Part`` into two non-empty halves (``N -> N/2``) for output-cap retry.
+
+    Returns ``None`` when ``part`` carries ``<= 1`` supported obligation so single-obligation parts
+    never recurse infinitely.
+    """
+    packages = list(part.packages)
+    total_supported = count_supported_obligations(packages)
+    if total_supported <= 1:
+        return None
+    per_pkg_supported = [
+        sum(1 for item in pkg.get("proof_obligations", ()) if item.get("supported"))
+        for pkg in packages
+    ]
+    non_empty_pkg_indices = [idx for idx, count in enumerate(per_pkg_supported) if count > 0]
+    if len(non_empty_pkg_indices) >= 2:
+        target_half = total_supported // 2
+        best_mid = non_empty_pkg_indices[0] + 1
+        best_dist = abs(sum(per_pkg_supported[:best_mid]) - target_half)
+        for cand_mid in range(non_empty_pkg_indices[0] + 1, non_empty_pkg_indices[-1] + 1):
+            left_sup = sum(per_pkg_supported[:cand_mid])
+            right_sup = total_supported - left_sup
+            if left_sup < 1 or right_sup < 1:
+                continue
+            dist = abs(left_sup - target_half)
+            if dist < best_dist:
+                best_dist = dist
+                best_mid = cand_mid
+        left_pkgs = packages[:best_mid]
+        right_pkgs = packages[best_mid:]
+    else:
+        target_idx = non_empty_pkg_indices[0]
+        target_pkg = packages[target_idx]
+        all_obs = list(target_pkg.get("proof_obligations", ()))
+        supported = [item for item in all_obs if item.get("supported")]
+        unsupported = [item for item in all_obs if not item.get("supported")]
+        if len(supported) <= 1:
+            return None
+        middle = len(supported) // 2
+        left_target = _slice_package_obligations(target_pkg, [*supported[:middle], *unsupported])
+        right_target = _slice_package_obligations(target_pkg, supported[middle:])
+        companion_before = packages[:target_idx]
+        companion_after = packages[target_idx + 1:]
+        left_pkgs = [*companion_before, left_target, *companion_after]
+        right_pkgs = [right_target]
+    return [
+        *plan_parts(left_pkgs, estimate=estimate, budget=budget),
+        *plan_parts(right_pkgs, estimate=estimate, budget=budget),
+    ]
+
+
+__all__ = [
+    "Part",
+    "READING_RULE",
+    "REQUEST_RULE",
+    "TRIM_TIERS",
+    "assemble",
+    "count_supported_obligations",
+    "estimate_tokens",
+    "halve_part",
+    "plan_parts",
+    "trim",
+]

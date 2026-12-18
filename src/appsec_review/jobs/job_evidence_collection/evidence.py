@@ -6,12 +6,17 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Callable, Iterable, Mapping
 
+from appsec_review.jobs.job_tree_sitter_ast.model import (
+    VENDOR_DIRECTORY_SEGMENTS,
+    is_vendor_source_path,
+)
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import reference
 from appsec_review.provenance import common_metadata, merge_native_references
 
 
 SECRET_FIELDS = {"secret", "match", "password", "token", "apikey", "api_key", "private_key"}
+SEMGREP_VENDOR_EXCLUDED_TOOLS = frozenset({"tool-semgrep", "tool-opengrep"})
 NORMALIZER_IDENTITY = "static-evidence/5"
 _ASSIGNMENT = re.compile(
     r"(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*([\"']?)([^\s,;\"']+)\2"
@@ -316,9 +321,15 @@ def build_envelope(
     normalized: list[tuple[dict[str, Any], list[dict[str, Any]], str, tuple[str, ...], tuple[str, ...]]] = []
 
     for observation in observations:
+        obs_tool_id = str(observation.get("tool_id") or observation.get("scanner_id") or default_tool_id)
+        if obs_tool_id in SEMGREP_VENDOR_EXCLUDED_TOOLS:
+            raw_obs_path = observation.get("path")
+            if isinstance(raw_obs_path, str):
+                rel_obs_path = raw_obs_path.removeprefix("/target/").removeprefix("/scratch/inputs/")
+                if is_vendor_source_path(rel_obs_path):
+                    continue
         raw_scanner_findings += 1
         obs_gaps: list[str] = []
-        obs_tool_id = str(observation.get("tool_id") or observation.get("scanner_id") or default_tool_id)
         references = merge_native_references(observation.get("_native_refs", ()))
         if not references:
             obs_gaps.append("provenance_unavailable: observation has no retained native result")
@@ -531,10 +542,25 @@ def corroborate_sast_records(
     inputs: list[tuple[str, Mapping[str, Any]]] = []
     for tool_id in sorted(tool_envelopes):
         envelope = tool_envelopes[tool_id]
-        env_records = list(envelope.get("records") or ())
+        raw_env_records = [rec for rec in (envelope.get("records") or ()) if isinstance(rec, Mapping)]
+        if tool_id in SEMGREP_VENDOR_EXCLUDED_TOOLS:
+            env_records = [
+                rec
+                for rec in raw_env_records
+                if not is_vendor_source_path(
+                    str((rec.get("location") or {}).get("path") or "")
+                    if isinstance(rec.get("location"), Mapping)
+                    else None
+                )
+            ]
+            dropped_vendor = len(raw_env_records) - len(env_records)
+        else:
+            env_records = raw_env_records
+            dropped_vendor = 0
         env_telemetry = envelope.get("telemetry") if isinstance(envelope.get("telemetry"), Mapping) else {}
-        raw_scanner_findings += max(len(env_records), int(env_telemetry.get("raw_scanner_findings", len(env_records))))
-        inputs.extend((tool_id, rec) for rec in env_records if isinstance(rec, Mapping))
+        raw_reported = max(0, int(env_telemetry.get("raw_scanner_findings", len(raw_env_records))) - dropped_vendor)
+        raw_scanner_findings += max(len(env_records), raw_reported)
+        inputs.extend((tool_id, rec) for rec in env_records)
     for tool_id, rec in sorted(
         inputs,
         key=lambda item: (_record_order(item[1]), item[0], canonical_json(item[1].get("common"))),

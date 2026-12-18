@@ -1,0 +1,750 @@
+#!/usr/bin/env python3
+"""Batched CodeQL graph-export runner with per-query isolation fallback.
+
+This module uses only the Python standard library so it can both be imported
+directly by ``appsec_review.jobs.job_codeql_analysis`` (and offline unit tests)
+and be executed standalone inside the read-only CodeQL runtime container at
+``/scratch/export/_batch_export_runner.py``.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable, Sequence
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+import time
+from typing import Any
+
+
+CODEQL = "/opt/codeql/codeql"
+EXPORT_SCHEMA = "appsec-review/codeql-graph-export/1"
+EXPORT_MANIFEST_SCHEMA = "appsec-review/codeql-graph-export-manifest/1"
+EXPORT_COLUMNS_SCHEMA = "appsec-review/codeql-graph-export-columns/1"
+EXPORT_SCOPE_MODES = ("whole_program", "seeded")
+SEEDED_REQUIRED_REPORTS = frozenset({"seed_functions", "neighborhood"})
+_COLUMN_TYPES: dict[str, type] = {"string": str, "int": int}
+
+_COMPILED = re.compile(r"^Done \[\d+/\d+ comp (?:(\d+)m)?([\d.]+)s\] (\S+?)\.?$")
+_EVALUATED = re.compile(
+    r"^\[(\d+)/(\d+) eval ([\dhms.]+)\] Evaluation done; writing results to (\S+?)\.?$"
+)
+_CACHED = re.compile(r"^\[(\d+)/(\d+)\] Found in cache: (\S+?)\.?$")
+_DURATION = re.compile(r"(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?")
+
+
+def _canonical(value: object) -> bytes:
+    return (
+        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+    ).encode("utf-8")
+
+
+def _safe_relative(value: str) -> Path:
+    logical = PurePosixPath(value)
+    if not logical.parts or logical.is_absolute() or ".." in logical.parts:
+        raise ValueError("CodeQL path is invalid")
+    return Path(*logical.parts)
+
+
+def _scratch_path(scratch: Path, value: str, *, strict: bool) -> Path:
+    path = (scratch / _safe_relative(value)).resolve(strict=strict)
+    if scratch not in path.parents:
+        raise ValueError("CodeQL export path escaped scratch")
+    return path
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _duration_ms(token: str) -> int | None:
+    if token.endswith("ms") and token[:-2].isdigit():
+        return int(token[:-2])
+    matched = _DURATION.fullmatch(token)
+    if not token or matched is None:
+        return None
+    hours, minutes, seconds = matched.groups()
+    return int(
+        round((int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0)) * 1000)
+    )
+
+
+def _environment(scratch_root: Path | None = None) -> dict[str, str]:
+    value = dict(os.environ)
+    home = (scratch_root / ".codeql-home") if scratch_root is not None else Path("/scratch/.codeql-home")
+    value.update(
+        {"HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC"}
+    )
+    home.mkdir(parents=True, exist_ok=True)
+    cache = Path("/codeql-cache")
+    if cache.is_dir():
+        link = home / ".codeql" / "compile-cache"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(cache)
+    return value
+
+
+def _run(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> None:
+    completed = subprocess.run(
+        argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, check=False
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"CodeQL child process exited {completed.returncode}")
+
+
+def _capture(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> bytes:
+    completed = subprocess.run(
+        argv,
+        cwd=cwd,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(f"CodeQL child process exited {completed.returncode}")
+    return completed.stdout
+
+
+def _run_compile(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> dict[str, float]:
+    process = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+    )
+    seconds: dict[str, float] = {}
+    assert process.stderr is not None
+    for line in process.stderr:
+        sys.stderr.write(line)
+        matched = _COMPILED.match(line.strip())
+        if matched:
+            seconds[Path(matched.group(3)).name] = int(matched.group(1) or 0) * 60 + float(
+                matched.group(2)
+            )
+    if process.wait() != 0:
+        raise RuntimeError(f"CodeQL child process exited {process.returncode}")
+    return seconds
+
+
+def _run_queries_process(
+    argv: list[str], *, cwd: Path, environment: dict[str, str]
+) -> tuple[int, dict[str, int]]:
+    """Run ``codeql database run-queries`` streaming stderr and extracting per-query eval_ms."""
+    process = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+    )
+    timings_by_name: dict[str, int] = {}
+    assert process.stderr is not None
+    for line in process.stderr:
+        sys.stderr.write(line)
+        text = line.strip()
+        evaluated = _EVALUATED.match(text)
+        if evaluated is not None:
+            raw_target = evaluated.group(4).rstrip(".")
+            dur = _duration_ms(evaluated.group(3))
+            if dur is not None:
+                stem = PurePosixPath(raw_target).stem
+                timings_by_name[f"{stem}.ql"] = dur
+                timings_by_name[raw_target] = dur
+            continue
+        cached = _CACHED.match(text)
+        if cached is not None:
+            raw_target = cached.group(3).rstrip(".")
+            if raw_target.endswith(".bqrs"):
+                stem = PurePosixPath(raw_target).stem
+                timings_by_name[f"{stem}.ql"] = 0
+                timings_by_name[raw_target] = 0
+    return process.wait(), timings_by_name
+
+
+_DEFAULT_RUN = _run
+
+
+def export_queries(columns: dict[str, Any], language: str) -> list[dict[str, Any]]:
+    """Return the validated ordered export queries for ``language``."""
+    if (
+        columns.get("schema") != EXPORT_COLUMNS_SCHEMA
+        or columns.get("export_schema") != EXPORT_SCHEMA
+    ):
+        raise ValueError("CodeQL export columns contract is unsupported")
+    queries = columns["languages"][language]["queries"]
+    if not isinstance(queries, list) or not queries:
+        raise ValueError("CodeQL export columns contract has no queries")
+    seen: set[str] = set()
+    for item in queries:
+        names = [column["name"] for column in item["columns"]]
+        if (
+            item["query_id"] in seen
+            or item["result_set"] != item["query_id"]
+            or not names
+            or len(set(names)) != len(names)
+            or any(column["type"] not in _COLUMN_TYPES for column in item["columns"])
+        ):
+            raise ValueError("CodeQL export columns contract is invalid")
+        seen.add(item["query_id"])
+    return queries
+
+
+def decoded_tuples(decoded: dict[str, Any], result_set: str) -> list[Any]:
+    """Extract tuple rows of ``result_set`` from ``codeql bqrs decode --format=json`` output."""
+    value = decoded.get(result_set, decoded)
+    tuples = value.get("tuples") if isinstance(value, dict) else None
+    if not isinstance(tuples, list):
+        raise ValueError(f"CodeQL decoded result set {result_set} is invalid")
+    return tuples
+
+
+def export_document(
+    query: dict[str, Any],
+    tuples: list[Any],
+    *,
+    total_rows: int,
+    row_limit: int,
+    bqrs_sha256: str,
+) -> dict[str, Any]:
+    """Build one ``appsec-review/codeql-graph-export/1`` object from decoded BQRS tuples."""
+    columns = query["columns"]
+    if len(tuples) > row_limit or total_rows < len(tuples):
+        raise ValueError(f"CodeQL export {query['query_id']} decoded more rows than its bound")
+    rows: list[list[Any]] = []
+    for row in tuples:
+        if not isinstance(row, list) or len(row) != len(columns):
+            raise ValueError(f"CodeQL export {query['query_id']} row does not match its columns")
+        for cell, column in zip(row, columns):
+            expected = _COLUMN_TYPES[column["type"]]
+            if isinstance(cell, bool) or not isinstance(cell, expected):
+                raise ValueError(
+                    f"CodeQL export {query['query_id']} column {column['name']} is not "
+                    f"a primitive {column['type']}"
+                )
+        rows.append(list(row))
+    rows.sort(key=lambda row: tuple(str(value) for value in row))
+    return {
+        "schema": EXPORT_SCHEMA,
+        "query_id": query["query_id"],
+        "columns": [column["name"] for column in columns],
+        "rows": rows,
+        "row_count": total_rows,
+        "truncated": total_rows > len(rows),
+        "bqrs_sha256": bqrs_sha256,
+    }
+
+
+def _read_export_scope(scope_path: Path, seeds_path: Path) -> dict[str, Any]:
+    with scope_path.open(newline="", encoding="utf-8") as stream:
+        scope_rows = [row for row in csv.reader(stream) if row]
+    if len(scope_rows) != 1 or len(scope_rows[0]) != 2:
+        raise ValueError("CodeQL export scope file must hold exactly one <mode>,<depth> row")
+    mode, depth_text = scope_rows[0]
+    if mode not in EXPORT_SCOPE_MODES or not depth_text.isascii() or not depth_text.isdigit():
+        raise ValueError("CodeQL export scope file has an unsupported mode or depth")
+    with seeds_path.open(newline="", encoding="utf-8") as stream:
+        seed_rows = [row for row in csv.reader(stream) if row]
+    seeds: set[tuple[str, int, int]] = set()
+    for row in seed_rows:
+        if (
+            len(row) != 3
+            or not row[0]
+            or any(not value.isascii() or not value.isdigit() for value in row[1:])
+            or not 1 <= int(row[1]) <= int(row[2])
+        ):
+            raise ValueError("CodeQL export seeds file rows must be <path>,<start_line>,<end_line>")
+        seeds.add((row[0], int(row[1]), int(row[2])))
+    if mode == "whole_program" and seeds:
+        raise ValueError("CodeQL export seeds file must be empty in whole_program mode")
+    return {"mode": mode, "depth": int(depth_text), "seed_count": len(seeds)}
+
+
+def _verify_export_pack(entry: dict[str, Any], pack: Path, columns_path: Path) -> None:
+    suite = pack / _safe_relative(entry["query_suite"])
+    if not pack.is_dir() or pack.is_symlink() or any(
+        not path.is_file() or path.is_symlink()
+        for path in (pack / "qlpack.yml", suite, columns_path)
+    ):
+        raise ValueError("supplied CodeQL export pack is unavailable")
+
+
+def _compile_pack(
+    codeql_bin: str,
+    pack: Path,
+    query_files: Sequence[str],
+    *,
+    threads: int,
+    ram: int,
+    scratch: Path,
+    environment: dict[str, str],
+    compile_fn: Callable[..., dict[str, float]],
+) -> tuple[dict[str, float], int]:
+    started = time.monotonic()
+    seconds = compile_fn(
+        [
+            codeql_bin,
+            "query",
+            "compile",
+            "--threads",
+            str(threads),
+            "--ram",
+            str(ram),
+            "--",
+            *(str(pack / _safe_relative(file)) for file in query_files),
+        ],
+        cwd=scratch,
+        environment=environment,
+    )
+    return seconds, max(0, int((time.monotonic() - started) * 1000))
+
+
+def _invoke_run_queries(
+    argv: list[str],
+    *,
+    cwd: Path,
+    environment: dict[str, str],
+    run_fn: Callable[..., None] | None,
+) -> tuple[int, dict[str, int], str | None]:
+    """Execute one ``database run-queries`` command, returning ``(exit_code, timings, error_msg)``."""
+    effective_run = run_fn if run_fn is not None else (_run if _run is not _DEFAULT_RUN else None)
+    if effective_run is not None:
+        try:
+            effective_run(argv, cwd=cwd, environment=environment)
+            return 0, {}, None
+        except subprocess.CalledProcessError as exc:
+            return exc.returncode or 1, {}, str(exc)
+        except RuntimeError as exc:
+            matched = re.search(r"exited\s+(-?\d+)", str(exc))
+            code = int(matched.group(1)) if matched else 1
+            return (code if code != 0 else 1), {}, str(exc)
+    code, timings = _run_queries_process(argv, cwd=cwd, environment=environment)
+    return code, timings, (None if code == 0 else f"CodeQL child process exited {code}")
+
+
+def _bqrs_valid_for_queries(
+    bqrs: Path,
+    file_queries: Sequence[dict[str, Any]],
+    *,
+    codeql_bin: str,
+    scratch: Path,
+    environment: dict[str, str],
+    capture_fn: Callable[..., bytes],
+) -> dict[str, Any] | None:
+    if not bqrs.is_file() or bqrs.is_symlink():
+        return None
+    try:
+        info = json.loads(
+            capture_fn(
+                [codeql_bin, "bqrs", "info", "--format=json", "--", str(bqrs)],
+                cwd=scratch,
+                environment=environment,
+            )
+        )
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if not isinstance(info, dict):
+        return None
+    result_sets = info.get("result-sets", ())
+    if not isinstance(result_sets, list):
+        return None
+    for query in file_queries:
+        sets = [item for item in result_sets if isinstance(item, dict) and item.get("name") == query["result_set"]]
+        if len(sets) != 1 or len(sets[0].get("columns", ())) != len(query["columns"]):
+            return None
+        total = sets[0].get("rows")
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            return None
+    return info
+
+
+def export(
+    args: argparse.Namespace,
+    scratch: Path | None = None,
+    *,
+    codeql_bin: str | None = None,
+    run_fn: Callable[..., None] | None = None,
+    compile_fn: Callable[..., dict[str, float]] | None = None,
+    capture_fn: Callable[..., bytes] | None = None,
+    env_fn: Callable[[], dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Run all graph-export queries in a single batched ``database run-queries`` pass per DB.
+
+    If the batched invocation fails or leaves any ``.bqrs`` missing when multiple query files
+    are present, falls back cleanly to per-query ``database run-queries`` so transient multi-query
+    incompatibilities recover seamlessly and a single broken query is isolated as a named gap
+    without blinding the remaining graph-export families.
+    """
+    resolved_codeql = codeql_bin or CODEQL
+    effective_compile = compile_fn or _run_compile
+    effective_capture = capture_fn or _capture
+    effective_decode_run = run_fn or _run
+    scratch_root = (scratch or Path("/scratch")).resolve(strict=True)
+    effective_env = env_fn or (lambda: _environment(scratch_root))
+    database_path = _scratch_path(scratch_root, args.database, strict=True)
+    pack = _scratch_path(scratch_root, args.pack, strict=True)
+    columns_path = _scratch_path(scratch_root, args.columns, strict=True)
+    lock_path = _scratch_path(scratch_root, args.asset_lock, strict=True)
+    output = _scratch_path(scratch_root, args.output_dir, strict=False)
+    scope_path = _scratch_path(scratch_root, args.scope_file, strict=True)
+    seeds_path = _scratch_path(scratch_root, args.seeds_file, strict=True)
+    if args.row_limit < 1 or args.max_bytes < 1:
+        raise ValueError("CodeQL export bounds must be positive")
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    if lock.get("schema") != "appsec-review/codeql-assets-lock/2":
+        raise ValueError("CodeQL asset lock schema is unsupported")
+    entry = lock.get("export_query_packs", {}).get(args.language)
+    if not isinstance(entry, dict):
+        raise ValueError(f"CodeQL asset lock has no {args.language} export pack")
+    _verify_export_pack(entry, pack, columns_path)
+    scope = _read_export_scope(scope_path, seeds_path)
+    queries = export_queries(json.loads(columns_path.read_text(encoding="utf-8")), args.language)
+    if output.exists() and any(output.iterdir()):
+        raise ValueError("CodeQL export output directory is not empty")
+    output.mkdir(parents=True, exist_ok=True)
+    environment = effective_env()
+
+    query_files = list(dict.fromkeys(query["query_file"] for query in queries))
+    queries_by_file: dict[str, list[dict[str, Any]]] = {}
+    for query in queries:
+        queries_by_file.setdefault(query["query_file"], []).append(query)
+
+    if getattr(args, "precompiled", False):
+        compile_seconds, compile_ms = {}, 0
+    else:
+        compile_seconds, compile_ms = _compile_pack(
+            resolved_codeql,
+            pack,
+            query_files,
+            threads=args.threads,
+            ram=args.ram,
+            scratch=scratch_root,
+            environment=environment,
+            compile_fn=effective_compile,
+        )
+
+    external = [
+        f"--external=exportScope={scope_path}",
+        f"--external=exportSeed={seeds_path}",
+    ]
+    results = database_path / "results" / Path(*PurePosixPath(entry["query_pack"]).parts)
+    evaluate_ms: dict[str, int] = {}
+    info_cache: dict[Path, dict[str, Any]] = {}
+    sha_cache: dict[Path, str] = {}
+    failed_files: dict[str, dict[str, Any]] = {}
+    fallback_gaps: list[str] = []
+    batch_fallback = False
+
+    batch_started = time.monotonic()
+    batch_argv = [
+        resolved_codeql,
+        "database",
+        "run-queries",
+        "--threads",
+        str(args.threads),
+        "--ram",
+        str(args.ram),
+        *external,
+        "--",
+        str(database_path),
+        *(str(pack / _safe_relative(file)) for file in query_files),
+    ]
+    batch_code, batch_timings, batch_error = _invoke_run_queries(
+        batch_argv, cwd=scratch_root, environment=environment, run_fn=run_fn
+    )
+    batch_elapsed = max(0, int((time.monotonic() - batch_started) * 1000))
+
+    if batch_code == 0:
+        missing_after_batch = [
+            file
+            for file in query_files
+            if not (results / _safe_relative(file).with_suffix(".bqrs")).is_file()
+            or (results / _safe_relative(file).with_suffix(".bqrs")).is_symlink()
+        ]
+    else:
+        missing_after_batch = list(query_files)
+
+    if batch_code == 0 and not missing_after_batch:
+        for file in query_files:
+            fname = Path(file).name
+            evaluate_ms[file] = batch_timings.get(
+                fname, batch_timings.get(file, batch_elapsed)
+            )
+    elif len(query_files) == 1 and batch_code != 0:
+        raise RuntimeError(batch_error or f"CodeQL child process exited {batch_code}")
+    elif missing_after_batch:
+        if len(query_files) > 1:
+            batch_fallback = True
+            for file in query_files:
+                bqrs = results / _safe_relative(file).with_suffix(".bqrs")
+                if batch_code == 0 and file not in missing_after_batch:
+                    fname = Path(file).name
+                    evaluate_ms[file] = batch_timings.get(
+                        fname, batch_timings.get(file, batch_elapsed)
+                    )
+                    continue
+                if batch_code != 0 and bqrs.exists():
+                    valid_info = _bqrs_valid_for_queries(
+                        bqrs,
+                        queries_by_file[file],
+                        codeql_bin=resolved_codeql,
+                        scratch=scratch_root,
+                        environment=environment,
+                        capture_fn=effective_capture,
+                    )
+                    if valid_info is not None:
+                        info_cache[bqrs] = valid_info
+                        fname = Path(file).name
+                        evaluate_ms[file] = batch_timings.get(
+                            fname, batch_timings.get(file, batch_elapsed)
+                        )
+                        continue
+                    if not bqrs.is_symlink() and bqrs.is_file():
+                        bqrs.unlink()
+                single_started = time.monotonic()
+                single_argv = [
+                    resolved_codeql,
+                    "database",
+                    "run-queries",
+                    "--threads",
+                    str(args.threads),
+                    "--ram",
+                    str(args.ram),
+                    *external,
+                    "--",
+                    str(database_path),
+                    str(pack / _safe_relative(file)),
+                ]
+                single_code, single_timings, single_err = _invoke_run_queries(
+                    single_argv, cwd=scratch_root, environment=environment, run_fn=run_fn
+                )
+                single_elapsed = max(0, int((time.monotonic() - single_started) * 1000))
+                if single_code != 0:
+                    q_ids = [q["query_id"] for q in queries_by_file[file]]
+                    detail = single_err or f"exit {single_code}"
+                    failed_files[file] = {
+                        "query_file": file,
+                        "query_ids": q_ids,
+                        "exit_code": single_code,
+                        "reason": detail,
+                    }
+                    fallback_gaps.append(
+                        f"CodeQL graph export query {file} ({', '.join(q_ids)}) failed during per-query fallback ({detail})"
+                    )
+                else:
+                    fname = Path(file).name
+                    evaluate_ms[file] = single_timings.get(
+                        fname, single_timings.get(file, single_elapsed)
+                    )
+
+    if len(failed_files) == len(query_files):
+        first_err = next(iter(failed_files.values()))["reason"]
+        raise RuntimeError(f"CodeQL graph export failed for all queries: {first_err}")
+
+    written = 0
+    rows_manifest: list[dict[str, Any]] = []
+    for query in queries:
+        qfile = query["query_file"]
+        if qfile in failed_files:
+            continue
+        bqrs = results / _safe_relative(qfile).with_suffix(".bqrs")
+        if not bqrs.is_file() or bqrs.is_symlink():
+            raise ValueError(f"CodeQL export result for {qfile} is missing")
+        info = info_cache.get(bqrs)
+        if info is None:
+            info = json.loads(
+                effective_capture(
+                    [resolved_codeql, "bqrs", "info", "--format=json", "--", str(bqrs)],
+                    cwd=scratch_root,
+                    environment=environment,
+                )
+            )
+            info_cache[bqrs] = info
+        sets = [
+            item
+            for item in info.get("result-sets", ())
+            if item.get("name") == query["result_set"]
+        ]
+        if len(sets) != 1 or len(sets[0].get("columns", ())) != len(query["columns"]):
+            raise ValueError(
+                f"CodeQL export result set {query['result_set']} differs from its contract"
+            )
+        total = sets[0].get("rows")
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            raise ValueError(
+                f"CodeQL export result set {query['result_set']} row count is invalid"
+            )
+        decoded_path = output / f".{query['query_id']}.decoded.json"
+        started = time.monotonic()
+        effective_decode_run(
+            [
+                resolved_codeql,
+                "bqrs",
+                "decode",
+                "--format=json",
+                "--result-set",
+                query["result_set"],
+                "--rows",
+                str(args.row_limit),
+                "--output",
+                str(decoded_path),
+                "--",
+                str(bqrs),
+            ],
+            cwd=scratch_root,
+            environment=environment,
+        )
+        if decoded_path.stat().st_size > args.max_bytes - written:
+            raise ValueError("CodeQL export exceeded its configured byte bound")
+        decoded = json.loads(decoded_path.read_text(encoding="utf-8"))
+        decoded_path.unlink()
+        bqrs_digest = sha_cache.get(bqrs)
+        if bqrs_digest is None:
+            bqrs_digest = _sha256(bqrs)
+            sha_cache[bqrs] = bqrs_digest
+        document = export_document(
+            query,
+            decoded_tuples(decoded, query["result_set"]),
+            total_rows=total,
+            row_limit=args.row_limit,
+            bqrs_sha256=bqrs_digest,
+        )
+        decode_ms = max(0, int((time.monotonic() - started) * 1000))
+        data = _canonical(document)
+        written += len(data)
+        if written > args.max_bytes:
+            raise ValueError("CodeQL export exceeded its configured byte bound")
+        target = output / f"{query['query_id']}.json"
+        target.write_bytes(data)
+        rows_manifest.append(
+            {
+                "query_id": query["query_id"],
+                "query_file": qfile,
+                "path": target.name,
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "bytes": len(data),
+                "row_count": total,
+                "exported_rows": len(document["rows"]),
+                "truncated": document["truncated"],
+                "bqrs_sha256": document["bqrs_sha256"],
+                "decode_ms": decode_ms,
+                "evaluate_ms": evaluate_ms.get(qfile, batch_elapsed),
+                "compile_s": compile_seconds.get(Path(qfile).name),
+            }
+        )
+
+    published_ids = {item["query_id"] for item in rows_manifest}
+    if not rows_manifest:
+        raise RuntimeError("CodeQL graph export produced no valid query outputs")
+    if scope["mode"] == "seeded" and not SEEDED_REQUIRED_REPORTS <= published_ids:
+        missing_reports = sorted(SEEDED_REQUIRED_REPORTS - published_ids)
+        for item in output.glob("*.json"):
+            item.unlink()
+        raise RuntimeError(
+            f"CodeQL seeded graph export failed required report queries: {', '.join(missing_reports)}"
+        )
+
+    manifest_doc: dict[str, Any] = {
+        "schema": EXPORT_MANIFEST_SCHEMA,
+        "export_schema": EXPORT_SCHEMA,
+        "language": args.language,
+        "pack": {
+            key: entry[key]
+            for key in (
+                "query_id",
+                "query_pack",
+                "query_pack_version",
+                "tree_sha256",
+                "file_count",
+                "columns_sha256",
+            )
+        },
+        "row_limit": args.row_limit,
+        "max_bytes": args.max_bytes,
+        "compile_ms": compile_ms,
+        "scope": scope,
+        "exports": sorted(rows_manifest, key=lambda item: item["query_id"]),
+    }
+    if batch_fallback:
+        manifest_doc["batch_fallback"] = True
+    if failed_files:
+        manifest_doc["failed_queries"] = [
+            failed_files[k] for k in sorted(failed_files)
+        ]
+    if fallback_gaps:
+        manifest_doc["gaps"] = fallback_gaps
+    (output / "export-manifest.json").write_bytes(_canonical(manifest_doc))
+    return manifest_doc
+
+
+def run_batch_export(
+    argv: Sequence[str],
+    *,
+    scratch: Path | None = None,
+    precompiled: bool = False,
+    codeql_bin: str | None = None,
+    run_fn: Callable[..., None] | None = None,
+    compile_fn: Callable[..., dict[str, float]] | None = None,
+    capture_fn: Callable[..., bytes] | None = None,
+    env_fn: Callable[[], dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Convenience entry point parsing ``graph_export_arguments`` and running ``export``."""
+    tokens = ["export", *(("--precompiled",) if precompiled else ()), *argv]
+    parsed = parser().parse_args(tokens)
+    return export(
+        parsed,
+        scratch=scratch,
+        codeql_bin=codeql_bin,
+        run_fn=run_fn,
+        compile_fn=compile_fn,
+        capture_fn=capture_fn,
+        env_fn=env_fn,
+    )
+
+
+def parser() -> argparse.ArgumentParser:
+    value = argparse.ArgumentParser()
+    sub = value.add_subparsers(dest="action", required=True)
+    export_parser = sub.add_parser("export")
+    export_parser.add_argument("--precompiled", action="store_true")
+    export_parser.add_argument("--database", required=True)
+    export_parser.add_argument("--pack", required=True)
+    export_parser.add_argument("--columns", required=True)
+    export_parser.add_argument("--asset-lock", required=True)
+    export_parser.add_argument("--language", required=True)
+    export_parser.add_argument("--output-dir", required=True)
+    export_parser.add_argument("--scope-file", required=True)
+    export_parser.add_argument("--seeds-file", required=True)
+    export_parser.add_argument("--row-limit", type=int, required=True)
+    export_parser.add_argument("--max-bytes", type=int, required=True)
+    export_parser.add_argument("--threads", type=int, required=True)
+    export_parser.add_argument("--ram", type=int, required=True)
+    return value
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parsed = parser().parse_args(argv)
+    if parsed.action == "export":
+        export(parsed)
+        return 0
+    raise ValueError(f"unsupported action: {parsed.action}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

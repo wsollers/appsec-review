@@ -782,7 +782,10 @@ def review_batches(
 ) -> list[dict[str, Any]]:
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
-    effective_workers = min(max_workers, 2 if _reduced_concurrency() else 6)
+    if use_worker_scope:
+        effective_workers = min(max_workers, 2 if _reduced_concurrency() else 6)
+    else:
+        effective_workers = min(max_workers, 4 if _reduced_concurrency() else 10)
     items = list(batch_results)
     if not items:
         return []

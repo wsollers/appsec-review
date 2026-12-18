@@ -90,6 +90,189 @@ def parse_post_build_bounds(raw: object) -> PostBuildBounds:
 _LINK_ACTION_CLASSIFICATIONS = frozenset({"linker_driver", "linker", "post_link", "archiver", "librarian"})
 _COMPILE_ACTION_CLASSIFICATIONS = frozenset({"compiler", "assembler", "resource_compiler"})
 _CHECK_STATUS_PRIORITY = {"FAIL": 0, "UNKNOWN": 1, "PASS": 2}
+_VENDOR_ACTION_DIR_SEGMENTS = frozenset({
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "vendor",
+    "vendors",
+    "vendored",
+    "node_modules",
+    "bower_components",
+    "external",
+    "externals",
+    "extern",
+})
+
+
+def _is_vendor_action_path(path: Any) -> bool:
+    if not isinstance(path, str) or not path.strip():
+        return False
+    raw = path.replace("\\", "/")
+    has_trailing_slash = raw.endswith("/")
+    parts = [seg for seg in raw.split("/") if seg and seg != "."]
+    if parts and parts[0].lower() == "@generated":
+        parts = parts[2:] if len(parts) >= 3 else parts[1:]
+    dir_segments = parts if has_trailing_slash else parts[:-1]
+    return any(seg.lower() in _VENDOR_ACTION_DIR_SEGMENTS for seg in dir_segments)
+
+
+def _action_io_paths(action: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    raw_inputs: list[str] = []
+    for key in ("file", "source_file"):
+        val = action.get(key)
+        if isinstance(val, str) and val:
+            raw_inputs.append(val)
+    decl = action.get("declared_inputs")
+    if isinstance(decl, Sequence) and not isinstance(decl, (str, bytes)):
+        raw_inputs.extend(str(x) for x in decl if isinstance(x, str) and x)
+    disc = action.get("discovered_inputs")
+    if isinstance(disc, Sequence) and not isinstance(disc, (str, bytes)):
+        for item in disc:
+            if isinstance(item, Mapping) and isinstance(item.get("path"), str) and item["path"]:
+                raw_inputs.append(item["path"])
+            elif isinstance(item, str) and item:
+                raw_inputs.append(item)
+
+    outputs: list[str] = []
+    for key in ("outputs", "resolved_outputs"):
+        vals = action.get(key)
+        if isinstance(vals, Sequence) and not isinstance(vals, (str, bytes)):
+            outputs.extend(str(x) for x in vals if isinstance(x, str) and x)
+
+    if not raw_inputs:
+        argv = action.get("argv")
+        if isinstance(argv, Sequence) and not isinstance(argv, (str, bytes)):
+            argv_in, argv_out = discover_io(
+                [str(x) for x in argv],
+                working_directory=str(action.get("working_directory") or ""),
+            )
+            raw_inputs.extend(argv_in)
+            if not outputs:
+                outputs.extend(argv_out)
+
+    cls = action.get("classification")
+    if cls not in _COMPILE_ACTION_CLASSIFICATIONS and outputs:
+        out_norm = {p.replace("\\", "/") for p in outputs}
+        filtered = [p for p in raw_inputs if p.replace("\\", "/") not in out_norm]
+        if filtered:
+            raw_inputs = filtered
+    return raw_inputs, outputs
+
+
+def action_priority_ranks(actions: Sequence[Any]) -> list[tuple[int, int, int]]:
+    """Return deterministic ``(vendor_rank, class_rank, original_index)`` keys for build actions.
+
+    First-party actions (``vendor_rank == 0``) sort strictly ahead of third-party/vendor/extern
+    actions (``vendor_rank == 1``), preserving link-before-compile and original build order within
+    each tier. First-party linkers/executables that link a vendored archive remain first-party, and
+    first-party compile units with ``-I.../third_party/...`` include flags remain first-party.
+    """
+    n = len(actions)
+    io_by_idx: list[tuple[list[str], list[str]]] = [([], []) for _ in range(n)]
+    vendor_state: list[bool | None] = [False] * n
+    producers_by_token: dict[str, list[int]] = defaultdict(list)
+
+    for idx, act in enumerate(actions):
+        if not isinstance(act, Mapping):
+            vendor_state[idx] = False
+            continue
+        ins, outs = _action_io_paths(act)
+        io_by_idx[idx] = (ins, outs)
+        for out in outs:
+            norm = out.replace("\\", "/")
+            producers_by_token[f"path:{norm}"].append(idx)
+            base = PurePosixPath(norm).name
+            if base:
+                producers_by_token[f"base:{base}"].append(idx)
+        for aid_key in ("linked_artifact_ids",):
+            aids = act.get(aid_key)
+            if isinstance(aids, Sequence) and not isinstance(aids, (str, bytes)):
+                for aid in aids:
+                    if isinstance(aid, str) and aid:
+                        producers_by_token[f"aid:{aid}"].append(idx)
+        out_hashes = act.get("output_hashes")
+        if isinstance(out_hashes, Mapping):
+            for aid in out_hashes:
+                if isinstance(aid, str) and aid:
+                    producers_by_token[f"aid:{aid}"].append(idx)
+
+        cls = act.get("classification")
+        if cls in _COMPILE_ACTION_CLASSIFICATIONS:
+            vendor_state[idx] = any(_is_vendor_action_path(p) for p in (*ins, *outs))
+        elif outs and all(_is_vendor_action_path(p) for p in outs):
+            vendor_state[idx] = True
+        elif ins and all(_is_vendor_action_path(p) for p in ins):
+            vendor_state[idx] = True
+        else:
+            vendor_state[idx] = None
+
+    for _ in range(3):
+        changed = False
+        for idx, act in enumerate(actions):
+            if vendor_state[idx] is not None or not isinstance(act, Mapping):
+                continue
+            ins, _outs = io_by_idx[idx]
+            in_aids_raw = act.get("input_artifact_ids")
+            in_aids = (
+                [str(x) for x in in_aids_raw if isinstance(x, str) and x]
+                if isinstance(in_aids_raw, Sequence) and not isinstance(in_aids_raw, (str, bytes))
+                else []
+            )
+            token_states: list[bool | None] = []
+            for aid in in_aids:
+                prods = [p for p in producers_by_token.get(f"aid:{aid}", ()) if p != idx]
+                if prods:
+                    p_states = [vendor_state[p] for p in prods]
+                    if all(s is True for s in p_states):
+                        token_states.append(True)
+                    elif any(s is False for s in p_states):
+                        token_states.append(False)
+                    else:
+                        token_states.append(None)
+            for inp in ins:
+                if _is_vendor_action_path(inp):
+                    token_states.append(True)
+                    continue
+                norm = inp.replace("\\", "/")
+                prods = [p for p in producers_by_token.get(f"path:{norm}", ()) if p != idx]
+                if not prods:
+                    base = PurePosixPath(norm).name
+                    if base:
+                        prods = [p for p in producers_by_token.get(f"base:{base}", ()) if p != idx]
+                if prods:
+                    p_states = [vendor_state[p] for p in prods]
+                    if all(s is True for s in p_states):
+                        token_states.append(True)
+                    elif any(s is False for s in p_states):
+                        token_states.append(False)
+                    else:
+                        token_states.append(None)
+                else:
+                    token_states.append(False)
+            if not token_states:
+                vendor_state[idx] = False
+                changed = True
+            elif any(s is False for s in token_states):
+                vendor_state[idx] = False
+                changed = True
+            elif all(s is True for s in token_states):
+                vendor_state[idx] = True
+                changed = True
+        if not changed:
+            break
+
+    ranks: list[tuple[int, int, int]] = []
+    for idx, act in enumerate(actions):
+        is_vendor = 1 if vendor_state[idx] is True else 0
+        if isinstance(act, Mapping) and act.get("classification") in _LINK_ACTION_CLASSIFICATIONS:
+            cls_rank = 0
+        elif isinstance(act, Mapping) and act.get("classification") in _COMPILE_ACTION_CLASSIFICATIONS:
+            cls_rank = 1
+        else:
+            cls_rank = 2
+        ranks.append((is_vendor, cls_rank, idx))
+    return ranks
 
 
 def inference_response_schema(
@@ -165,14 +348,10 @@ def bound_inference_prompt(
     })
 
     if len(raw_actions) > bounds.max_prompt_actions:
+        priority_ranks = action_priority_ranks(raw_actions)
         indexed_actions = sorted(
             enumerate(raw_actions),
-            key=lambda pair: (
-                0 if (isinstance(pair[1], Mapping) and pair[1].get("classification") in _LINK_ACTION_CLASSIFICATIONS)
-                else 1 if (isinstance(pair[1], Mapping) and pair[1].get("classification") in _COMPILE_ACTION_CLASSIFICATIONS)
-                else 2,
-                pair[0],
-            ),
+            key=lambda pair: priority_ranks[pair[0]],
         )
         selected_actions = [item for _, item in indexed_actions[: bounds.max_prompt_actions]]
     else:

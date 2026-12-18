@@ -126,7 +126,12 @@ _GENERATED_ARTIFACT_ORIGINS = {"accepted-input", "build-output"}
 _NON_SYMBOL_ARTIFACT_KINDS = {
     "static-library", "static_library", "archive", "compile-database", "link-map",
     "generated-source", "preprocess-output", "sanitizer-build-tree",
+    "resource", "data-archive", "resource-archive",
 }
+_NON_SYMBOL_ARCHIVE_SUFFIXES = (
+    ".zip", ".jar", ".war", ".ear", ".whl", ".egg", ".nupkg",
+    ".tar", ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".7z",
+)
 _WORKSPACE_BUILD_ROOT = "/workspace"
 _CONTAINER_SYSTEM_ROOTS = ("/usr", "/lib", "/lib64", "/install")
 _RUN_OWNED_ARTIFACT_ORIGINS = {"build-output"}
@@ -397,6 +402,30 @@ def _is_object_artifact(artifact_kind: Any, entity_kind: str | None = None) -> b
             or (artifact_kind is None and entity_kind == EntityKind.OBJECT_FILE.value))
 
 
+def _is_non_symbol_resource_or_archive(
+    payload: Mapping[str, Any] | None,
+    ref: Mapping[str, Any] | None = None,
+    entity_kind: str | None = None,
+) -> bool:
+    artifact_kind = (payload or {}).get("kind")
+    if artifact_kind is None and isinstance(ref, Mapping):
+        artifact_kind = ref.get("kind")
+    if isinstance(artifact_kind, str) and artifact_kind in _DEBUG_KINDS:
+        return False
+    if isinstance(artifact_kind, str) and artifact_kind in _NON_SYMBOL_ARTIFACT_KINDS:
+        return True
+    if _is_deliverable_artifact(artifact_kind, entity_kind) or _is_object_artifact(artifact_kind, entity_kind):
+        return False
+    for doc in (payload, ref):
+        if not isinstance(doc, Mapping):
+            continue
+        for key in ("workspace_path", "target_relative_path", "path"):
+            raw = doc.get(key)
+            if isinstance(raw, str) and raw.lower().endswith(_NON_SYMBOL_ARCHIVE_SUFFIXES):
+                return True
+    return False
+
+
 _SHARED_DELIVERABLE_KINDS = {
     "shared-library", "dynamic-library", "shared_library", "dynamic_library",
     "native-addon", "native-extension",
@@ -451,7 +480,14 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
                 refs[logical.value] = {**item, "canonical_identity": logical.value}
     candidates = []
     seen_artifacts = set()
-    gaps = [gap_reason_text(g) for g in accepted.get("gaps", ())]
+    excluded_resource_paths: set[str] = set()
+    for item in accepted.get("target_artifacts", ()):
+        if isinstance(item, Mapping) and _is_non_symbol_resource_or_archive(item):
+            for key in ("workspace_path", "target_relative_path"):
+                val = item.get(key)
+                if isinstance(val, str) and val:
+                    excluded_resource_paths.add(val)
+    raw_gaps = [gap_reason_text(g) for g in accepted.get("gaps", ())]
     limit = settings["max_artifacts"]
     scan_limit = max(limit * 8, 16_384) + 1
     exceeded = False
@@ -476,7 +512,19 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
                 continue
             seen_artifacts.add(logical_id)
             payload = json.loads(payload_json)
+            if _is_non_symbol_resource_or_archive(payload, refs.get(logical_id), kind):
+                for doc in (payload, refs.get(logical_id)):
+                    if isinstance(doc, Mapping):
+                        for key in ("workspace_path", "target_relative_path"):
+                            val = doc.get(key)
+                            if isinstance(val, str) and val:
+                                excluded_resource_paths.add(val)
+                continue
             candidates.append((_artifact_priority(payload.get("kind"), kind), logical_id, payload))
+    excluded_delivery_gaps = {
+        f"{rel}: target artifact delivery status is unknown" for rel in excluded_resource_paths
+    }
+    gaps = [g for g in raw_gaps if g not in excluded_delivery_gaps]
     candidates.sort(key=lambda item: (item[0], item[1]))
     if len(candidates) > limit or exceeded:
         gaps.append("max_artifacts: accepted artifact catalog exceeded configured limit")
@@ -577,8 +625,13 @@ def _probe(root: Path, artifact: Mapping[str, Any], maximum: int) -> dict[str, A
         not_applicable = (
             not debug
             and (
-                artifact.get("kind") in _NON_SYMBOL_ARTIFACT_KINDS
+                _is_non_symbol_resource_or_archive(artifact, ref)
                 or header.startswith((b"!<arch>\n", b"!<thin>\n", b"!<baf>\n"))
+                or (
+                    not _is_deliverable_artifact(artifact.get("kind"))
+                    and not _is_object_artifact(artifact.get("kind"))
+                    and header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+                )
                 or (
                     artifact.get("kind") == "library"
                     and ref_rel.endswith((".a", ".rlib"))

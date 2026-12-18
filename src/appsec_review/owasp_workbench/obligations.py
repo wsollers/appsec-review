@@ -378,8 +378,20 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
         return [], [f"{path}: procedure {rule.recognizer} does not read {language} source"]
     from .subject_selection import max_excerpt_chars
     span_lines = span[1] - span[0] + 1
-    if (not isinstance(excerpt, str) or not excerpt or len(excerpt) > max_excerpt_chars(span_lines)
-            or len(excerpt.splitlines()) != span_lines):
+    if not isinstance(excerpt, str) or not excerpt or len(excerpt) > max_excerpt_chars(span_lines):
+        return [], [f"{path}: excerpt does not resolve its complete bounded line span"]
+    split_lines = excerpt.splitlines()
+    preserve_trailing_blank = False
+    if len(split_lines) == span_lines:
+        original_lines = split_lines
+    elif excerpt.endswith("\n"):
+        newline_lines = excerpt.split("\n")
+        if len(newline_lines) == span_lines:
+            original_lines = newline_lines
+            preserve_trailing_blank = True
+        else:
+            return [], [f"{path}: excerpt does not resolve its complete bounded line span"]
+    else:
         return [], [f"{path}: excerpt does not resolve its complete bounded line span"]
     limitations = [str(gap) for gap in evidence.get("limitations", ())]
     omission_prefix = f"source excerpt bounded to lines {span[0]}-{span[1]}; "
@@ -405,7 +417,7 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
     except (SyntaxError, ValueError, RecursionError):
         return [], [f"{path}: excerpt is not a complete parseable Python source unit"]
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    original_lines, parsed_lines = excerpt.splitlines(), source.splitlines()
+    parsed_lines = source.split("\n") if preserve_trailing_blank else source.splitlines()
 
     def location(node: ast.AST) -> tuple[dict[str, Any], str]:
         start, end = node.lineno - 1, node.end_lineno - 1

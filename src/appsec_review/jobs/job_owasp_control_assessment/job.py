@@ -216,6 +216,8 @@ _EVENT_COUNTERS = (
 )
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
 DEFAULT_DAGSTER_CELL_MAX_WORKERS = 2
+DEFAULT_VERIFY_MAX_WORKERS = 10
+REDUCED_VERIFY_MAX_WORKERS = 4
 
 
 def _reduced_concurrency() -> bool:
@@ -1020,9 +1022,12 @@ def scope_package_context(
 
 
 def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
-              max_workers: int = DEFAULT_MAX_WORKERS) -> Job:
-    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
+              max_workers: int | None = None) -> Job:
+    if max_workers is not None and (
+        isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1
+    ):
         raise ValueError("max_workers must be a positive integer")
+    cell_max_workers = DEFAULT_MAX_WORKERS if max_workers is None else max_workers
     validation_state_lock = threading.Lock()
     validation_states: dict[str, _ValidationCoordState] = {}
     def transport():
@@ -1344,7 +1349,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
             attempt_root = getattr(unit.job, "attempt_root", None)
             if attempt_root is None:
-                local_outcomes = _execute_work_stealing(assigned_positions, worker_limit=max_workers)
+                local_outcomes = _execute_work_stealing(assigned_positions, worker_limit=cell_max_workers)
                 cell_records = [local_outcomes[pos] for pos in assigned_positions]
             else:
                 orchestration = getattr(unit.job, "orchestration", None) or {}
@@ -1370,7 +1375,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             step_workers = len(CELLS)
                     per_cell_workers = max(
                         1,
-                        min(DEFAULT_DAGSTER_CELL_MAX_WORKERS, math.ceil(max_workers / step_workers)),
+                        min(DEFAULT_DAGSTER_CELL_MAX_WORKERS, math.ceil(cell_max_workers / step_workers)),
                     )
                     mp_outcomes = _execute_work_stealing(
                         ordered_positions, worker_limit=per_cell_workers,
@@ -1417,7 +1422,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 all_records = tuple(reused_records)
                             else:
                                 sp_outcomes = _execute_work_stealing(
-                                    ordered_positions, worker_limit=max_workers,
+                                    ordered_positions, worker_limit=cell_max_workers,
                                     batches_dir=None, key_sha=key_sha, multiprocess=False)
                                 all_records = tuple(sp_outcomes[pos] for pos in range(len(batches)))
                                 _atomic_spool_json(stamp_path, {
@@ -1480,7 +1485,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 for item in unit.output("batching.partition_work")["work"]["batches"]
             }
             packages_by_batch = unit.output("batching.build_packages")["packages"]
-            verify_workers = max(1, min(max_workers, 2 if _reduced_concurrency() else 6))
+            verify_cap = REDUCED_VERIFY_MAX_WORKERS if _reduced_concurrency() else DEFAULT_VERIFY_MAX_WORKERS
+            verify_workers = max(1, verify_cap if max_workers is None else min(max_workers, verify_cap))
             needs_review = any(batch_requires_independent_review(batch) for batch in batches)
             base_resolver = _resolver(unit) if needs_review else None
             review_part_pool: PublicationThreadPoolExecutor | None = None
@@ -1538,7 +1544,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         _close_resolver_core(base_resolver)
         else:
             reviewed_batches = []
-            verified = verify_results(batches, assessment_mode=typed.mode.value, max_workers=max_workers)
+            verified = verify_results(batches, assessment_mode=typed.mode.value, max_workers=cell_max_workers)
         gap_count = sum(len(value.get("gaps", ())) for value in verified)
         states = [observation.get("state") for value in verified
                   for observation in value.get("observations", ())]

@@ -39,7 +39,7 @@ from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
-from .batching import REQUEST_RULE, Part, estimate_tokens, plan_parts
+from .batching import REQUEST_RULE, Part, estimate_tokens, halve_part, plan_parts
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
@@ -61,6 +61,11 @@ DEFAULT_MAX_CITATIONS = 24
 DEFAULT_MAX_HYPOTHESES = 8
 GEMINI_MAX_OBLIGATIONS_PER_PART = 4
 COPILOT_SDK_MAX_OBLIGATIONS_PER_PART = 8
+HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
+DENSE_REVIEWER_PERSONAS = frozenset({"api_web", "authentication_session"})
+REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 3_600
+REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 4_096
+GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 12_000
 MAX_PART_WORKERS = 2
 
 
@@ -465,7 +470,7 @@ def _receipt_key(
 def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, guidance: Mapping[str, str],
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
-             part: int | None, repair_errors: Sequence[str] = (), stage: Stage | None = None,
+             part: int | str | None, repair_errors: Sequence[str] = (), stage: Stage | None = None,
              cleaned_body: Mapping[str, Any] | None = None, rescue: bool = False) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
     min_requests = _min_requests_per_turn(settings)
@@ -548,14 +553,50 @@ def _merge_status(parts: Sequence[Mapping[str, Any]]) -> str:
     return next(status for status in statuses if status not in {"succeeded", "reused"})
 
 
-def _effective_max_obligations_per_part(profile: Mapping[str, Any], settings: OwaspSettings) -> int:
-    configured = int(settings.max_obligations_per_part)
+def _effective_max_obligations_per_part(
+    profile: Mapping[str, Any],
+    settings: OwaspSettings,
+    *,
+    role: str = "control_assessor",
+    persona: str | None = None,
+) -> int:
+    cap = int(settings.max_obligations_per_part)
     model_name = str(profile.get("model") or "").strip().lower()
+    provider_name = str(profile.get("provider") or "").strip()
+    reasoning = str(profile.get("reasoning") or "").strip().lower()
+    high_reasoning = reasoning in HIGH_REASONING_EFFORTS
     if model_name.startswith("gemini"):
-        return min(configured, GEMINI_MAX_OBLIGATIONS_PER_PART)
-    if str(profile.get("provider") or "").strip() == "copilot-sdk":
-        return min(configured, COPILOT_SDK_MAX_OBLIGATIONS_PER_PART)
-    return configured
+        cap = min(cap, GEMINI_MAX_OBLIGATIONS_PER_PART)
+    elif provider_name == "copilot-sdk":
+        cap = min(cap, COPILOT_SDK_MAX_OBLIGATIONS_PER_PART)
+    if role == "independent_reviewer":
+        max_output_tokens = int(profile.get("max_output_tokens") or 0)
+        if max_output_tokens > 0:
+            normalized_persona = str(persona or "").strip().lower()
+            if model_name.startswith("gemini") and high_reasoning:
+                reserve = max(
+                    GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION,
+                    int(settings.high_reasoning_tokens_per_subject),
+                )
+            elif high_reasoning:
+                base_reserve = (
+                    REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION
+                    if normalized_persona in DENSE_REVIEWER_PERSONAS
+                    else REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION
+                )
+                reserve = max(base_reserve, int(settings.high_reasoning_tokens_per_subject))
+            elif normalized_persona in DENSE_REVIEWER_PERSONAS and max_output_tokens >= 16_000:
+                reserve = max(
+                    REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION,
+                    int(settings.standard_tokens_per_subject),
+                )
+            else:
+                reserve = max(
+                    REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION if max_output_tokens >= 16_000 else 1_000,
+                    int(settings.standard_tokens_per_subject),
+                )
+            cap = min(cap, max(1, max_output_tokens // reserve))
+    return max(1, cap)
 
 
 def _clone_part_resolver(resolver: EvidenceResolver) -> EvidenceResolver:
@@ -617,7 +658,13 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         return max(vals)
 
     rescue_profile = _resolve_rescue_profile(profile, fallback_profile, role=role)
-    effective_max_obligations = _effective_max_obligations_per_part(profile, settings)
+    persona_hint = str((batch.get("assignment") or {}).get("persona") or "")
+    effective_max_obligations = _effective_max_obligations_per_part(
+        profile,
+        settings,
+        role=role,
+        persona=persona_hint,
+    )
     parts = plan_parts(
         packages,
         estimate=estimate,
@@ -800,9 +847,12 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 for m_key, m_val in part_metrics_by_index[number].items():
                     resolver.metrics[m_key] = resolver.metrics.get(m_key, 0) + m_val
         outcomes.append(outcome)
+        split_gaps = outcome.get("split_gaps") or {}
+        for row_id, g_items in split_gaps.items():
+            row_gaps.setdefault(row_id, []).extend(g_items)
         for row_id in part.row_ids:
             outcomes_by_row.setdefault(row_id, []).append(outcome)
-            if outcome["proposal"] is None:
+            if outcome["proposal"] is None and not split_gaps:
                 row_gaps.setdefault(row_id, []).extend(
                     f"{attempt['error_class']}: {attempt['error']}"
                     for attempt in outcome["attempts"] if attempt.get("error"))
@@ -823,7 +873,11 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     results = list(merged_rows.values())
     proposal = ({"schema": TURN_SCHEMA, "action": "final", "results": results}
                 if any(outcome["proposal"] is not None for outcome in outcomes) else None)
-    receipts = [outcome["receipt"] for outcome in outcomes if outcome.get("receipt")]
+    receipts = [
+        item
+        for outcome in outcomes
+        for item in (outcome.get("receipts") or ([outcome["receipt"]] if outcome.get("receipt") else ()))
+    ]
     value: dict[str, Any] = {
         "status": _merge_status(outcomes) if outcomes else "succeeded", "proposal": proposal,
         "review_flow": settings.review_flow.value,
@@ -851,7 +905,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                       rescue_profile: Mapping[str, Any] | None = None,
                       primary_profile: Mapping[str, Any] | None = None,
                       prior_attempts: Sequence[Mapping[str, Any]] = (),
-                      is_rescue: bool = False) -> dict[str, Any]:
+                      is_rescue: bool = False,
+                      part_label: int | str | None = None) -> dict[str, Any]:
     packages = part.packages
     key = _receipt_key(
         packages, part, guidance=guidance, profile=profile, settings=settings,
@@ -950,7 +1005,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     cleaned_consider_view = _clean(question_view(current_view)) if staged else None
     is_copilot_sdk = str(profile.get("provider") or "").strip() == "copilot-sdk"
     max_tokens = int(profile["max_input_tokens"])
-    part_tag = number if parts > 1 else None
+    part_tag: int | str | None = part_label if part_label is not None else (number if parts > 1 else None)
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     compaction_retries_used = 0
@@ -1150,6 +1205,171 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     retry += 1
                     continue
                 break
+            if (
+                isinstance(retry_error, ModelTokenCapExceeded)
+                and retry_error.dimension == "output"
+                and not safety.active()
+            ):
+                try:
+                    engine.deadline.remaining()
+                except ExecutionLimit:
+                    terminal = "execution_deadline"
+                    break
+                split_budget = (
+                    max(1, (max_tokens * 3) // 4)
+                    if (is_copilot_sdk and max_tokens >= 16_000)
+                    else max_tokens
+                )
+
+                def _estimate_split_view(candidate_view: Mapping[str, Any]) -> int:
+                    from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_split
+
+                    split_stages = (
+                        (Stage.ELABORATE, Stage.CONCLUDE)
+                        if settings.review_flow is ReviewFlow.STAGED
+                        else (None,)
+                    )
+                    cleaned_split = _clean(candidate_view)
+                    vals = []
+                    for split_stage in split_stages:
+                        split_req = _request(
+                            candidate_view,
+                            batch=batch,
+                            role=role,
+                            guidance=guidance,
+                            text=text,
+                            profile=profile,
+                            settings=settings,
+                            transcript=(),
+                            queries=0,
+                            turn=0,
+                            retry=0,
+                            part=None,
+                            stage=split_stage,
+                            cleaned_body=cleaned_split,
+                            rescue=is_rescue,
+                        )
+                        vals.append(
+                            estimate_tokens(_enc_split(split_req)[0])
+                            if is_copilot_sdk
+                            else estimate_tokens(split_req)
+                        )
+                    return max(vals)
+
+                sub_parts = halve_part(part, estimate=_estimate_split_view, budget=split_budget)
+                if sub_parts is None:
+                    break
+                sub_outcomes: list[dict[str, Any]] = []
+                for sub_idx, sub_part in enumerate(sub_parts):
+                    sub_label = f"{part_tag}.{sub_idx}" if part_tag is not None else f"{number}.{sub_idx}"
+                    if not sub_part.dispatch:
+                        log.write(
+                            "OWASP_MODEL_ATTEMPT",
+                            **correlation,
+                            details={
+                                "batch_id": batch["batch_id"],
+                                "role": role,
+                                "outcome": "input_budget",
+                                "dispatched": False,
+                                "input_tokens_estimated": sub_part.estimate,
+                                "estimated_input_tokens": sub_part.estimate,
+                                "input_tokens": None,
+                                "output_tokens": None,
+                                "cache_tokens": None,
+                                "input_estimate_delta": None,
+                                "max_input_tokens": max_tokens,
+                                "part": number,
+                                "row_ids": list(sub_part.row_ids),
+                            },
+                        )
+                        sub_outcomes.append(
+                            {
+                                "status": "input_budget",
+                                "proposal": None,
+                                "attempts": [],
+                                "retrieval_requests": 0,
+                                "estimate": sub_part.estimate,
+                            }
+                        )
+                    else:
+                        sub_outcomes.append(
+                            _investigate_part(
+                                sub_part,
+                                number=number,
+                                parts=max(parts, len(sub_parts)),
+                                run_root=run_root,
+                                batch=batch,
+                                role=role,
+                                profile=profile,
+                                settings=settings,
+                                resolver=resolver,
+                                infer=infer,
+                                guidance=guidance,
+                                text=text,
+                                log=log,
+                                correlation=correlation,
+                                rescue_profile=rescue_profile,
+                                primary_profile=primary_profile,
+                                is_rescue=is_rescue,
+                                part_label=sub_label,
+                            )
+                        )
+                merged_sub_rows: dict[str, dict[str, Any]] = {}
+                for sub_out in sub_outcomes:
+                    if sub_out["proposal"] is None:
+                        continue
+                    for row in sub_out["proposal"]["results"]:
+                        rid = str(row["row_id"])
+                        if rid not in merged_sub_rows:
+                            merged_sub_rows[rid] = {**row, "obligations": list(row.get("obligations", ()))}
+                        else:
+                            seen_ids = {item.get("obligation_id") for item in merged_sub_rows[rid]["obligations"]}
+                            merged_sub_rows[rid]["obligations"].extend(
+                                item for item in row.get("obligations", ()) if item.get("obligation_id") not in seen_ids
+                            )
+                merged_sub_proposal = (
+                    {"schema": TURN_SCHEMA, "action": "final", "results": list(merged_sub_rows.values())}
+                    if any(sub_out["proposal"] is not None for sub_out in sub_outcomes)
+                    else None
+                )
+                sub_status = _merge_status(sub_outcomes)
+                effective_status = "succeeded" if (sub_status == "reused" and attempts) else sub_status
+                sub_receipts = [
+                    r
+                    for sub_out in sub_outcomes
+                    for r in (
+                        sub_out.get("receipts")
+                        or ([sub_out["receipt"]] if sub_out.get("receipt") else ())
+                    )
+                ]
+                split_gaps: dict[str, list[str]] = {}
+                for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
+                    for rid, g_items in sub_part.gaps.items():
+                        split_gaps.setdefault(rid, []).extend(g_items)
+                    for rid, g_items in (sub_out.get("split_gaps") or {}).items():
+                        split_gaps.setdefault(rid, []).extend(g_items)
+                    if sub_out["proposal"] is None and not sub_out.get("split_gaps"):
+                        errs = [
+                            f"{att['error_class']}: {att['error']}"
+                            for att in sub_out["attempts"]
+                            if att.get("error")
+                        ]
+                        for rid in sub_part.row_ids:
+                            split_gaps.setdefault(rid, []).extend(errs)
+                return {
+                    "status": effective_status,
+                    "proposal": merged_sub_proposal,
+                    "attempts": [*attempts, *(item for sub_out in sub_outcomes for item in sub_out["attempts"])],
+                    "receipt": sub_receipts[0] if len(sub_receipts) == 1 else None,
+                    "receipts": sub_receipts,
+                    "retrieval_requests": queries + sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
+                    **({"split_gaps": split_gaps} if split_gaps else {}),
+                    **(
+                        {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
+                        if effective_status == "reused"
+                        else {}
+                    ),
+                }
             try:
                 if not engine.retry(retry + 1, retry_error, policy):
                     break

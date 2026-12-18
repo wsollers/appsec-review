@@ -25,11 +25,14 @@ import os
 from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
 from appsec_review.codeql import execution_metrics
 from appsec_review.codeql.runtime import (
+    CodeQLExecutor as _RuntimeCodeQLExecutor,
     CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
+    RUNNER_CONTAINER_PATH,
     action_resources, action_timeout, compile_cache_volume,
     graph_compile_arguments, graph_export_arguments, load_asset_lock,
     load_graph_exports,
 )
+from appsec_review.container_runtime.build_executor import Runner, _run as _default_container_runner
 from appsec_review.config import CodeQLAnalysisSettings, CodeQLExportSettings
 from appsec_review.config.assurance import ReviewPolicy
 from appsec_review.indexing.store import accepted_handoff
@@ -59,6 +62,7 @@ from appsec_review.observability.spans import operation_span
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.runtime import execution_safety as safety
 
+from . import batch_export
 from .planning import (
     CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path, export_lock_mismatches,
     plan_graph_exports, replay_commands,
@@ -266,7 +270,8 @@ def _plan_from(unit: UnitContext) -> CodeQLPlan:
                       tuple(value["extractor_inventory"]),
                       tuple(_scope_from(item) for item in value["scopes"]),
                       tuple(value.get("gaps", ())), tuple(value.get("non_applicable", ())),
-                      tuple(value.get("decisions", ())))
+                      tuple(value.get("decisions", ())),
+                      tuple(value.get("subsumed_scopes", ())))
 
 
 def _receipt_map(unit: UnitContext) -> Mapping[str, Mapping[str, Any]]:
@@ -1053,7 +1058,62 @@ def _export_execution_settings(settings: Any) -> _ExportRuntimeSettings:
     return settings if isinstance(settings, _ExportRuntimeSettings) else _ExportRuntimeSettings(settings)
 
 
-def _default_export_executor(image: Any, run_root: Path, settings: Any) -> Any:
+_BATCH_EXPORT_SCRIPT_NAME = "_batch_export_runner.py"
+_CONTAINER_BATCH_EXPORT_PATH = f"/scratch/export/{_BATCH_EXPORT_SCRIPT_NAME}"
+
+
+def _rewrite_export_docker_command(
+    command: Sequence[str], *, precompiled: bool = True
+) -> tuple[str, ...]:
+    """Rewrite a ``CodeQLExecutor`` ``export`` container invocation to run the staged batch runner."""
+    tokens = [str(token) for token in command]
+    if len(tokens) < 4 or tokens[0] != "docker" or tokens[1] != "run":
+        return tuple(tokens)
+    for idx in range(len(tokens) - 1):
+        if tokens[idx] == RUNNER_CONTAINER_PATH and tokens[idx + 1] == "export":
+            replacement = [
+                _CONTAINER_BATCH_EXPORT_PATH,
+                "export",
+                *(("--precompiled",) if precompiled else ()),
+            ]
+            return tuple([*tokens[:idx], *replacement, *tokens[idx + 2:]])
+    return tuple(tokens)
+
+
+def _batch_export_docker_runner(
+    base_runner: Runner | None = None, *, precompiled: bool = True
+) -> Runner:
+    underlying = base_runner or _default_container_runner
+
+    def _runner(command: Sequence[str], timeout_seconds: int) -> tuple[int, bytes, bytes, bool]:
+        rewritten = _rewrite_export_docker_command(command, precompiled=precompiled)
+        return underlying(rewritten, timeout_seconds)
+
+    return _runner
+
+
+def _stage_batch_export_runner(staging: Path, runtime_user: str) -> Path:
+    """Stage the stdlib-only batch export runner into disposable ``export/`` scratch."""
+    staging.mkdir(parents=True, exist_ok=True)
+    destination = staging / _BATCH_EXPORT_SCRIPT_NAME
+    shutil.copyfile(Path(batch_export.__file__), destination)
+    destination.chmod(0o444)
+    grant_runtime_user(destination, runtime_user)
+    return destination
+
+
+def _default_export_executor(
+    image: Any, run_root: Path, settings: Any, *, runner: Runner | None = None
+) -> Any:
+    if CodeQLExecutor is _RuntimeCodeQLExecutor:
+        return CodeQLExecutor(
+            image=image,
+            run_root=run_root,
+            settings=settings,
+            runner=_batch_export_docker_runner(runner),
+        )
+    if runner is not None:
+        return CodeQLExecutor(image=image, run_root=run_root, settings=settings, runner=runner)
     return CodeQLExecutor(image=image, run_root=run_root, settings=settings)
 
 
@@ -1135,6 +1195,10 @@ def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, r
     truncated = sorted(query_id for query_id, document in documents.items() if document["truncated"])
     gaps = [f"CodeQL graph export {query_id} truncated at {manifest['row_limit']} rows"
             for query_id in truncated]
+    for manifest_gap in manifest.get("gaps", ()):
+        gap_str = str(manifest_gap)
+        if gap_str and gap_str not in gaps:
+            gaps.append(gap_str)
     seeded = seeding.whole_program_section() if seeded is None else seeded
     gaps.extend(gap for gap in seeded["gaps"] if gap not in gaps)
     value = {**base, "export_status": "SUCCEEDED", "export_identity": identity, "export_reused": reused,
@@ -1370,6 +1434,8 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         shutil.rmtree(staging, ignore_errors=True)
         return {**base, "export_status": "FAILED", "export_identity": identity,
                 "export_execution": compiled["execution"], "gaps": compiled["gaps"]}
+    if isinstance(executor, _RuntimeCodeQLExecutor):
+        _stage_batch_export_runner(staging, _runtime_user(unit))
     export_threads, export_ram_mb = action_resources(exec_settings, "export")
     argv = graph_export_arguments(
         database="export/database", pack="export/pack", columns="export/columns.json",
@@ -1827,7 +1893,7 @@ def build_job() -> Job:
             planned = CodeQLPlan(planned.schema, planned.source_fingerprint,
                 planned.extractor_inventory, planned.scopes,
                 tuple(dict.fromkeys([*runtime_gaps, *planned.gaps])), planned.non_applicable,
-                planned.decisions)
+                planned.decisions, planned.subsumed_scopes)
         for scope in planned.scopes:
             _validate_scope_assets(scope, settings, lock)
         export_mismatches = export_lock_mismatches(
@@ -2144,7 +2210,9 @@ def build_job() -> Job:
                    "extractor_inventory": list(plan_value.extractor_inventory),
                    "non_applicable": list(plan_value.non_applicable), "gaps": gaps,
                    "processing_decisions": processing_decisions,
-                   "observation_count": normalized["observation_count"], "security_findings": []}
+                   "observation_count": normalized["observation_count"], "security_findings": [],
+                   **({"subsumed_scopes": [dict(item) for item in plan_value.subsumed_scopes]}
+                      if plan_value.subsumed_scopes else {})}
         summary_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "summary.json")
         artifact = _json_artifact(unit.job.run_root, summary_path, summary)
         unit.job.events.write("CODEQL_SCOPES_RECORDED", unit_id=unit.unit_id,
