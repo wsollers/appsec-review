@@ -15,6 +15,9 @@ from appsec_review.review.models import Lane
 
 from ._critical_sast_tracker import (
     FALLBACK_RULE_CWES,
+    PocOutcomeJoiner,
+    best_poc_status,
+    build_poc_outcome_joiner,
     canonical_tool_name,
     is_excluded_sast_path,
     is_noise_scanner_rule,
@@ -851,6 +854,7 @@ def _collect_isr_blind_hunt(
     *,
     isr_att: JobAttemptRef | None,
     downstream: DownstreamDecisionSnapshot,
+    poc_joiner: PocOutcomeJoiner | None = None,
     include_inflight: bool,
     source_digests: dict[str, str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -1405,7 +1409,20 @@ def _collect_isr_blind_hunt(
             "adjudicated_state": dec.state if dec is not None else None,
             "deciding_row": dec.deciding_row if dec is not None else None,
             "severity": dec.severity if dec is not None else None,
-            "poc_status": dec.poc_status if dec is not None else None,
+            "poc_status": best_poc_status([
+                dec.poc_status if dec is not None else None,
+                poc_joiner.resolve(
+                    claim_ids=[cid],
+                    finding_ids=[dec.finding_package_id] if (dec is not None and dec.finding_package_id) else (),
+                    package_ids=[pkg_id] if pkg_id else (),
+                    locations=locs[:4],
+                    cwe_id=cwe_id,
+                    security_predicate=sec_pred,
+                    allow_location_fallback=(status != STATUS_NOT_AN_ISSUE),
+                )
+                if poc_joiner is not None
+                else None,
+            ]),
             "rationale": dec.rationale if dec is not None else None,
             "settled_tickets": int(s_claim.get("settled_tickets") or (1 if cid in ledger_claims else 0)),
             "stop_reasons": stop_reasons,
@@ -1592,10 +1609,18 @@ def build_hunt_blind_tracker(
     source_digests: dict[str, str] = {}
     isr_att = downstream.isr_attempt
 
+    poc_joiner = build_poc_outcome_joiner(
+        run_root,
+        downstream,
+        include_inflight=include_inflight,
+        source_digests=source_digests,
+    )
+
     isr_rows, isr_stats = _collect_isr_blind_hunt(
         run_root,
         isr_att=isr_att,
         downstream=downstream,
+        poc_joiner=poc_joiner,
         include_inflight=include_inflight,
         source_digests=source_digests,
     )
@@ -1665,7 +1690,17 @@ def build_hunt_blind_tracker(
                 "adjudicated_state": lead.get("adjudicated_state"),
                 "deciding_row": lead.get("deciding_row"),
                 "severity": lead.get("severity"),
-                "poc_status": lead.get("poc_status"),
+                "poc_status": best_poc_status([
+                    lead.get("poc_status"),
+                    poc_joiner.resolve(
+                        claim_ids=[str(lead["claim_id"])] if lead.get("claim_id") else (),
+                        finding_ids=[str(lead["finding_package_id"])] if lead.get("finding_package_id") else (),
+                        locations=locs[:4],
+                        cwe_id=lead.get("cwe_id"),
+                        security_predicate=str(lead.get("security_predicate") or "") or None,
+                        allow_location_fallback=False,
+                    ),
+                ]),
                 "rationale": lead.get("rationale"),
                 "settled_tickets": 1 if lead.get("live_stage") != "queued_for_verification" else 0,
                 "stop_reasons": [],
@@ -1744,6 +1779,11 @@ def build_hunt_blind_tracker(
                     h_row["peer_row_numbers"].append(c_row["row_number"])
                 if c_row["status"] == STATUS_REAL_ISSUE and h_row["status"] == STATUS_REAL_ISSUE:
                     matched_club_nums.add(int(c_row["row_number"]))
+                if c_row["status"] != STATUS_NOT_AN_ISSUE and h_row["status"] != STATUS_NOT_AN_ISSUE:
+                    if not h_row.get("poc_status") and c_row.get("poc_status"):
+                        h_row["poc_status"] = c_row["poc_status"]
+                    elif not c_row.get("poc_status") and h_row.get("poc_status"):
+                        c_row["poc_status"] = h_row["poc_status"]
 
     llm_counts = _collect_lane_llm_calls(run_root, isr_att=isr_att, include_inflight=include_inflight)
 
@@ -2182,7 +2222,12 @@ def _render_hunt_blind_html(
             if row["cwe_id"]
             else '<br><small class="muted">No CWE</small>'
         )
-        stage_sub = f'<br><small class="muted"><code>{esc(row["live_stage"])}</code></small>'
+        poc_sub = (
+            f'<br><small><span class="tool-chip">PoC: <code>{esc(str(row["poc_status"]))}</code></span></small>'
+            if row.get("poc_status")
+            else ""
+        )
+        stage_sub = f'<br><small class="muted"><code>{esc(row["live_stage"])}</code></small>{poc_sub}'
         both_attr = "true" if row.get("club_and_hunt_both") else "false"
 
         tr_lines.append(

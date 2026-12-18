@@ -26,6 +26,7 @@ from ._tracker_common import (
     find_job_attempt,
     load_rule_cwe_map,
     open_sqlite_readonly,
+    parse_locator_path_line,
     render_asvs_select_options,
     render_bar_column,
     render_sev_pill,
@@ -505,6 +506,815 @@ def _lookup_enclosing_symbol(
         if sline <= line <= eline:
             return sym
     return None
+
+
+
+POC_STATUS_RANK: Mapping[str, int] = {
+    "compile_verified": 7,
+    "artifact_generated": 6,
+    "compile_failed": 5,
+    "insufficient_evidence": 4,
+    "policy_denied": 3,
+    "unsafe_to_attempt": 2,
+    "not_applicable": 1,
+}
+
+_POC_CWE_TO_FAMILIES: Mapping[str, frozenset[str]] = {
+    "CWE-119": frozenset({"memory_bounds"}),
+    "CWE-120": frozenset({"memory_bounds"}),
+    "CWE-121": frozenset({"memory_bounds"}),
+    "CWE-122": frozenset({"memory_bounds"}),
+    "CWE-124": frozenset({"memory_bounds"}),
+    "CWE-125": frozenset({"memory_bounds", "oob_read"}),
+    "CWE-126": frozenset({"memory_bounds", "oob_read"}),
+    "CWE-127": frozenset({"memory_bounds", "oob_read"}),
+    "CWE-131": frozenset({"memory_bounds", "integer_alloc"}),
+    "CWE-787": frozenset({"memory_bounds"}),
+    "CWE-788": frozenset({"memory_bounds"}),
+    "CWE-805": frozenset({"memory_bounds"}),
+    "CWE-190": frozenset({"integer_alloc", "memory_bounds"}),
+    "CWE-191": frozenset({"integer_alloc", "memory_bounds"}),
+    "CWE-195": frozenset({"integer_alloc", "memory_bounds"}),
+    "CWE-680": frozenset({"integer_alloc", "memory_bounds"}),
+    "CWE-681": frozenset({"integer_alloc"}),
+    "CWE-789": frozenset({"integer_alloc", "resource_exhaustion"}),
+    "CWE-415": frozenset({"object_lifetime"}),
+    "CWE-416": frozenset({"object_lifetime"}),
+    "CWE-672": frozenset({"object_lifetime"}),
+    "CWE-825": frozenset({"object_lifetime"}),
+    "CWE-476": frozenset({"null_deref"}),
+    "CWE-77": frozenset({"command_injection", "injection"}),
+    "CWE-78": frozenset({"command_injection", "injection"}),
+    "CWE-88": frozenset({"command_injection", "injection"}),
+    "CWE-134": frozenset({"format_string"}),
+    "CWE-74": frozenset({"injection"}),
+    "CWE-79": frozenset({"injection", "xss"}),
+    "CWE-89": frozenset({"injection", "sql_injection"}),
+    "CWE-90": frozenset({"injection"}),
+    "CWE-94": frozenset({"injection"}),
+    "CWE-138": frozenset({"injection"}),
+    "CWE-917": frozenset({"injection"}),
+    "CWE-22": frozenset({"path_traversal"}),
+    "CWE-23": frozenset({"path_traversal"}),
+    "CWE-36": frozenset({"path_traversal"}),
+    "CWE-59": frozenset({"path_traversal"}),
+    "CWE-61": frozenset({"path_traversal"}),
+    "CWE-73": frozenset({"path_traversal"}),
+    "CWE-287": frozenset({"authn"}),
+    "CWE-288": frozenset({"authn"}),
+    "CWE-290": frozenset({"authn"}),
+    "CWE-294": frozenset({"authn"}),
+    "CWE-306": frozenset({"authn"}),
+    "CWE-307": frozenset({"authn"}),
+    "CWE-345": frozenset({"authn", "crypto_tls"}),
+    "CWE-347": frozenset({"authn", "crypto_tls"}),
+    "CWE-522": frozenset({"authn"}),
+    "CWE-613": frozenset({"authn"}),
+    "CWE-798": frozenset({"authn", "secrets"}),
+    "CWE-250": frozenset({"authz_privilege", "config_hardening"}),
+    "CWE-269": frozenset({"authz_privilege"}),
+    "CWE-276": frozenset({"authz_privilege", "config_hardening"}),
+    "CWE-284": frozenset({"authz_privilege", "config_hardening"}),
+    "CWE-285": frozenset({"authz_privilege"}),
+    "CWE-639": frozenset({"authz_privilege"}),
+    "CWE-732": frozenset({"authz_privilege", "config_hardening"}),
+    "CWE-862": frozenset({"authz_privilege"}),
+    "CWE-863": frozenset({"authz_privilege"}),
+    "CWE-915": frozenset({"authz_privilege", "injection"}),
+    "CWE-1188": frozenset({"config_hardening", "authn"}),
+    "CWE-1327": frozenset({"config_hardening"}),
+    "CWE-295": frozenset({"crypto_tls"}),
+    "CWE-311": frozenset({"crypto_tls", "config_hardening"}),
+    "CWE-312": frozenset({"crypto_tls", "info_disclosure"}),
+    "CWE-319": frozenset({"crypto_tls", "config_hardening"}),
+    "CWE-321": frozenset({"crypto_tls", "secrets"}),
+    "CWE-326": frozenset({"crypto_tls"}),
+    "CWE-327": frozenset({"crypto_tls"}),
+    "CWE-328": frozenset({"crypto_tls"}),
+    "CWE-330": frozenset({"crypto_tls"}),
+    "CWE-338": frozenset({"crypto_tls"}),
+    "CWE-200": frozenset({"info_disclosure", "config_hardening"}),
+    "CWE-203": frozenset({"info_disclosure", "authn"}),
+    "CWE-209": frozenset({"info_disclosure"}),
+    "CWE-532": frozenset({"info_disclosure"}),
+    "CWE-362": frozenset({"race_condition"}),
+    "CWE-367": frozenset({"race_condition", "path_traversal"}),
+    "CWE-601": frozenset({"ssrf_redirect"}),
+    "CWE-918": frozenset({"ssrf_redirect"}),
+    "CWE-400": frozenset({"resource_exhaustion"}),
+    "CWE-674": frozenset({"resource_exhaustion"}),
+    "CWE-770": frozenset({"resource_exhaustion"}),
+    "CWE-502": frozenset({"deserialization"}),
+}
+
+_POC_PRED_TO_FAMILIES: Mapping[str, frozenset[str]] = {
+    "memory_bounds_violation": frozenset({"memory_bounds", "oob_read"}),
+    "integer_overflow": frozenset({"integer_alloc", "memory_bounds"}),
+    "numeric_truncation_or_wraparound": frozenset({"integer_alloc", "memory_bounds"}),
+    "object_lifetime_violation": frozenset({"object_lifetime"}),
+    "use_after_free": frozenset({"object_lifetime"}),
+    "null_dereference": frozenset({"null_deref"}),
+    "command_injection": frozenset({"command_injection", "injection"}),
+    "format_string": frozenset({"format_string"}),
+    "sql_injection": frozenset({"sql_injection", "injection"}),
+    "xss": frozenset({"xss", "injection"}),
+    "injection": frozenset({"injection", "xss", "sql_injection", "command_injection"}),
+    "path_traversal": frozenset({"path_traversal"}),
+    "authn_bypass": frozenset({"authn", "secrets"}),
+    "hardcoded_secret": frozenset({"authn", "secrets"}),
+    "authz_bypass": frozenset({"authz_privilege", "config_hardening"}),
+    "privilege_escalation": frozenset({"authz_privilege", "config_hardening"}),
+    "crypto_misuse": frozenset({"crypto_tls", "secrets"}),
+    "tls_verification_bypass": frozenset({"crypto_tls"}),
+    "cleartext_transmission": frozenset({"crypto_tls", "config_hardening"}),
+    "information_disclosure": frozenset({"info_disclosure", "config_hardening"}),
+    "race_condition": frozenset({"race_condition"}),
+    "ssrf": frozenset({"ssrf_redirect"}),
+    "open_redirect": frozenset({"ssrf_redirect"}),
+    "resource_exhaustion": frozenset({"resource_exhaustion", "integer_alloc"}),
+    "insecure_deserialization": frozenset({"deserialization"}),
+    "unsafe_configuration": frozenset({"config_hardening", "authz_privilege"}),
+}
+
+
+def best_poc_status(statuses: Sequence[str | None]) -> str | None:
+    best: str | None = None
+    best_key = (-1, "")
+    for raw in statuses:
+        if not isinstance(raw, str):
+            continue
+        st = raw.strip()
+        if not st:
+            continue
+        cand_key = (POC_STATUS_RANK.get(st, 0), st)
+        if best is None or cand_key > best_key:
+            best = st
+            best_key = cand_key
+    return best
+
+
+def _norm_poc_path(path: str | None) -> str:
+    if not isinstance(path, str):
+        return ""
+    clean = path.strip().replace("\\", "/")
+    for pref in ("/target/source/", "target:"):
+        if clean.startswith(pref):
+            clean = clean[len(pref) :]
+    return clean.lstrip("./").lstrip("/")
+
+
+def _is_iac_or_config_poc_path(norm_path: str) -> bool:
+    low = norm_path.lower()
+    base = low.rsplit("/", 1)[-1]
+    if base == "dockerfile" or base.startswith("dockerfile.") or "compose" in base:
+        return True
+    return low.endswith((".tf", ".tfvars", ".yaml", ".yml", ".toml", ".ini", ".conf"))
+
+
+def _poc_weakness_families(cwe_id: str | None, security_predicate: str | None = None) -> frozenset[str]:
+    out: set[str] = set()
+    nc = normalize_cwe(cwe_id) if cwe_id else None
+    if nc and nc in _POC_CWE_TO_FAMILIES:
+        out.update(_POC_CWE_TO_FAMILIES[nc])
+    if security_predicate:
+        pred_key = str(security_predicate).strip().lower()
+        if pred_key in _POC_PRED_TO_FAMILIES:
+            out.update(_POC_PRED_TO_FAMILIES[pred_key])
+    return frozenset(out)
+
+
+def _poc_weakness_compatible(
+    cwe_a: str | None,
+    pred_a: str | None,
+    cwe_b: str | None,
+    pred_b: str | None,
+) -> bool:
+    nc_a = normalize_cwe(cwe_a) if cwe_a else None
+    nc_b = normalize_cwe(cwe_b) if cwe_b else None
+    if nc_a and nc_b and nc_a == nc_b:
+        return True
+    fams_a = _poc_weakness_families(nc_a, pred_a)
+    fams_b = _poc_weakness_families(nc_b, pred_b)
+    if fams_a and fams_b:
+        return bool(fams_a & fams_b)
+    return True
+
+
+@dataclass(slots=True)
+class _IndexedPocEntry:
+    status: str
+    claim_id: str | None = None
+    finding_id: str | None = None
+    cwe_id: str | None = None
+    security_predicate: str | None = None
+    anchors: dict[str, list[tuple[int | None, bool]]] = field(default_factory=dict)
+
+
+class PocOutcomeJoiner:
+    """Read-only index joining PoC outcomes across claim_id, finding_id, merged/source claims, and (path, line)."""
+
+    def __init__(self) -> None:
+        self.by_claim: dict[str, list[str]] = defaultdict(list)
+        self.by_finding: dict[str, list[str]] = defaultdict(list)
+        self.claim_aliases: dict[str, set[str]] = defaultdict(set)
+        self.possible_dup_peers: dict[str, set[str]] = defaultdict(set)
+        self.claim_to_findings: dict[str, set[str]] = defaultdict(set)
+        self.finding_to_claim: dict[str, str] = {}
+        self.pkg_to_claims: dict[str, set[str]] = defaultdict(set)
+        self.claim_meta: dict[str, dict[str, Any]] = {}
+        self.entries_by_path: dict[str, list[_IndexedPocEntry]] = defaultdict(list)
+
+    def link_claims(self, cid_a: str | None, cid_b: str | None) -> None:
+        if cid_a and cid_b and cid_a != cid_b:
+            self.claim_aliases[cid_a].add(cid_b)
+            self.claim_aliases[cid_b].add(cid_a)
+
+    def link_claim_finding(self, cid: str | None, fid: str | None) -> None:
+        if cid and fid:
+            self.claim_to_findings[cid].add(fid)
+            self.finding_to_claim.setdefault(fid, cid)
+
+    def _expand_claims(self, seeds: Sequence[str]) -> set[str]:
+        visited: set[str] = {s for s in seeds if s}
+        queue = list(visited)
+        while queue:
+            cur = queue.pop()
+            for nxt in self.claim_aliases.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        return visited
+
+    def resolve(
+        self,
+        *,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+        package_ids: Sequence[str] = (),
+        locations: Sequence[str | tuple[str | None, int | None]] = (),
+        cwe_id: str | None = None,
+        security_predicate: str | None = None,
+        allow_location_fallback: bool = True,
+    ) -> str | None:
+        clean_cids = [str(c) for c in claim_ids if c]
+        clean_fids = [str(f) for f in finding_ids if f]
+
+        direct_c = best_poc_status([st for c in clean_cids for st in self.by_claim.get(c, ())])
+        if direct_c is not None:
+            return direct_c
+
+        direct_f = best_poc_status([st for f in clean_fids for st in self.by_finding.get(f, ())])
+        if direct_f is not None:
+            return direct_f
+
+        seed_cids = list(clean_cids)
+        for f in clean_fids:
+            fc = self.finding_to_claim.get(f)
+            if fc and fc not in seed_cids:
+                seed_cids.append(fc)
+        expanded_cids = self._expand_claims(seed_cids)
+        expanded_fids = set(clean_fids)
+        for ec in expanded_cids:
+            expanded_fids.update(self.claim_to_findings.get(ec, ()))
+        alias_hit = best_poc_status(
+            [st for c in sorted(expanded_cids) for st in self.by_claim.get(c, ())]
+            + [st for f in sorted(expanded_fids) for st in self.by_finding.get(f, ())]
+        )
+        if alias_hit is not None:
+            return alias_hit
+
+        peer_candidates: list[str] = []
+        for ec in sorted(expanded_cids):
+            for p_cid in sorted(self.possible_dup_peers.get(ec, ())):
+                p_meta = self.claim_meta.get(p_cid, {})
+                if _poc_weakness_compatible(
+                    cwe_id, security_predicate, p_meta.get("cwe_id"), p_meta.get("security_predicate")
+                ):
+                    peer_candidates.extend(self.by_claim.get(p_cid, ()))
+                    for pf in sorted(self.claim_to_findings.get(p_cid, ())):
+                        peer_candidates.extend(self.by_finding.get(pf, ()))
+        for pkg in package_ids:
+            if not pkg:
+                continue
+            pkg_cids = sorted(self.pkg_to_claims.get(str(pkg), ()))
+            for p_cid in pkg_cids:
+                p_meta = self.claim_meta.get(p_cid, {})
+                if len(pkg_cids) == 1 or _poc_weakness_compatible(
+                    cwe_id, security_predicate, p_meta.get("cwe_id"), p_meta.get("security_predicate")
+                ):
+                    peer_candidates.extend(self.by_claim.get(p_cid, ()))
+                    for pf in sorted(self.claim_to_findings.get(p_cid, ())):
+                        peer_candidates.extend(self.by_finding.get(pf, ()))
+        peer_hit = best_poc_status(peer_candidates)
+        if peer_hit is not None:
+            return peer_hit
+
+        if not allow_location_fallback or not locations:
+            return None
+
+        raw_parsed_locs: list[tuple[str, int | None]] = []
+        for raw_loc in locations:
+            if isinstance(raw_loc, tuple) and len(raw_loc) == 2:
+                np = _norm_poc_path(raw_loc[0])
+                ln = int(raw_loc[1]) if isinstance(raw_loc[1], int) and raw_loc[1] > 0 else None
+            elif isinstance(raw_loc, str):
+                p_str, ln_val = parse_locator_path_line(raw_loc)
+                np = _norm_poc_path(p_str)
+                ln = ln_val if isinstance(ln_val, int) and ln_val > 0 else None
+            else:
+                continue
+            if np and (np, ln) not in raw_parsed_locs:
+                raw_parsed_locs.append((np, ln))
+        has_specific_row_loc = any(
+            ln is not None and ln > 1 and not _is_iac_or_config_poc_path(np)
+            for np, ln in raw_parsed_locs
+        )
+        parsed_locs = [
+            (np, ln)
+            for np, ln in raw_parsed_locs
+            if not (has_specific_row_loc and ln == 1 and not _is_iac_or_config_poc_path(np))
+        ]
+
+        row_fams = _poc_weakness_families(cwe_id, security_predicate)
+        row_cwe = normalize_cwe(cwe_id) if cwe_id else None
+        best_loc_match: tuple[tuple[int, int, int, int, int], str] | None = None
+
+        for r_path, r_line in parsed_locs:
+            is_iac = _is_iac_or_config_poc_path(r_path)
+            for entry in self.entries_by_path.get(r_path, ()):
+                if not _poc_weakness_compatible(row_cwe, security_predicate, entry.cwe_id, entry.security_predicate):
+                    continue
+                ent_fams = _poc_weakness_families(entry.cwe_id, entry.security_predicate)
+                both_fams_match = bool(row_fams and ent_fams and (row_fams & ent_fams))
+                exact_cwe = bool(row_cwe and entry.cwe_id and row_cwe == entry.cwe_id)
+                max_dist = 15 if (both_fams_match or exact_cwe) else 5
+
+                for anch_line, is_primary in entry.anchors.get(r_path, ()):
+                    matched = False
+                    dist = 999
+                    if r_line is not None and anch_line is not None:
+                        if is_iac and (r_line == 1 or anch_line == 1):
+                            if both_fams_match or exact_cwe:
+                                matched = True
+                                dist = 0 if r_line == anch_line else 5
+                            elif r_line == anch_line and row_cwe is None and entry.cwe_id is None:
+                                matched = True
+                                dist = 0
+                        elif abs(r_line - anch_line) <= max_dist:
+                            matched = True
+                            dist = abs(r_line - anch_line)
+                    elif is_iac and (r_line in (None, 1) or anch_line in (None, 1)):
+                        if both_fams_match or exact_cwe:
+                            matched = True
+                            dist = 0
+                    elif r_line is None and anch_line is None and (both_fams_match or exact_cwe):
+                        matched = True
+                        dist = 0
+
+                    if matched:
+                        score_key = (
+                            1 if (exact_cwe or both_fams_match) else 0,
+                            1 if is_primary else 0,
+                            1 if dist <= 3 else 0,
+                            POC_STATUS_RANK.get(entry.status, 0),
+                            -dist,
+                        )
+                        if best_loc_match is None or (score_key, entry.status) > (best_loc_match[0], best_loc_match[1]):
+                            best_loc_match = (score_key, entry.status)
+
+        return best_loc_match[1] if best_loc_match is not None else None
+
+
+def _extract_anchor_pairs(value: Any) -> list[tuple[str, int | None]]:
+    pairs: list[tuple[str, int | None]] = []
+    if isinstance(value, str) and value.strip():
+        raw = value.strip()
+        if "@" in raw and "/" in raw.split("@", 1)[1]:
+            raw = raw.split("@", 1)[1]
+        raw = raw.split(" ", 1)[0]
+        p, ln = parse_locator_path_line(raw)
+        np = _norm_poc_path(p)
+        if np:
+            pairs.append((np, ln if isinstance(ln, int) and ln > 0 else None))
+    elif isinstance(value, Mapping):
+        raw_p = value.get("path") or value.get("file") or value.get("target_path")
+        raw_ln = value.get("line") if isinstance(value.get("line"), int) else value.get("start_line")
+        if isinstance(raw_p, str):
+            np = _norm_poc_path(raw_p)
+            ln = int(raw_ln) if isinstance(raw_ln, int) and raw_ln > 0 else None
+            if np:
+                pairs.append((np, ln))
+        elif isinstance(value.get("locator"), str):
+            pairs.extend(_extract_anchor_pairs(value["locator"]))
+    return pairs
+
+
+def build_poc_outcome_joiner(
+    run_root: Path,
+    downstream: DownstreamDecisionSnapshot,
+    *,
+    include_inflight: bool = True,
+    source_digests: dict[str, str] | None = None,
+) -> PocOutcomeJoiner:
+    joiner = PocOutcomeJoiner()
+
+    def _rec_digest(path: Path | None) -> None:
+        if source_digests is None or path is None or not path.is_file():
+            return
+        try:
+            rel = path.resolve().relative_to(run_root.resolve()).as_posix()
+        except ValueError:
+            rel = path.name
+        d = sha256_file_safe(path)
+        if d:
+            source_digests.setdefault(rel, d)
+
+    def _ensure_meta(cid: str) -> dict[str, Any]:
+        return joiner.claim_meta.setdefault(
+            cid, {"cwe_id": None, "security_predicate": None, "anchors": []}
+        )
+
+    def _add_meta_anchor(cid: str, norm_path: str, line: int | None, *, is_primary: bool) -> None:
+        if not cid or not norm_path:
+            return
+        anchors: list[tuple[str, int | None, bool]] = _ensure_meta(cid)["anchors"]
+        for idx, (ep, eln, eprim) in enumerate(anchors):
+            if ep == norm_path and eln == line:
+                if is_primary and not eprim:
+                    anchors[idx] = (ep, eln, True)
+                return
+        anchors.append((norm_path, line, is_primary))
+
+    def _ingest_finding_doc(fdoc: Mapping[str, Any]) -> None:
+        fid = str(fdoc.get("finding_package_id") or fdoc.get("finding_id") or "").strip()
+        cid = str(fdoc.get("claim_id") or "").strip()
+        if cid and fid:
+            joiner.link_claim_finding(cid, fid)
+        for list_key in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+            for scid in fdoc.get(list_key) or ():
+                scid_s = str(scid).strip()
+                if scid_s:
+                    joiner.link_claims(cid, scid_s)
+                    joiner.link_claim_finding(scid_s, fid)
+        if isinstance(fdoc.get("duplicate_of"), str) and fdoc["duplicate_of"]:
+            joiner.link_claims(cid, str(fdoc["duplicate_of"]).strip())
+        for pkg in fdoc.get("proposal_packages") or ():
+            if pkg and cid:
+                joiner.pkg_to_claims[str(pkg)].add(cid)
+        if isinstance(fdoc.get("package_id"), str) and fdoc["package_id"] and cid:
+            joiner.pkg_to_claims[fdoc["package_id"]].add(cid)
+
+        if cid:
+            m = _ensure_meta(cid)
+            raw_cwe = fdoc.get("weakness_cwe") or fdoc.get("cwe_id") or fdoc.get("cwe")
+            if not raw_cwe and isinstance(fdoc.get("title"), str):
+                mc = re.search(r"\b(CWE-\d+)\b", fdoc["title"], re.IGNORECASE)
+                if mc:
+                    raw_cwe = mc.group(1)
+            if raw_cwe and not m["cwe_id"]:
+                m["cwe_id"] = normalize_cwe(str(raw_cwe))
+            if fdoc.get("security_predicate") and not m["security_predicate"]:
+                m["security_predicate"] = str(fdoc["security_predicate"])
+            for anch_key in ("anchor", "primary_location", "location"):
+                for np, ln in _extract_anchor_pairs(fdoc.get(anch_key)):
+                    _add_meta_anchor(cid, np, ln, is_primary=True)
+
+        inline_poc = fdoc.get("poc")
+        inline_st = (
+            str(inline_poc.get("status") or "").strip()
+            if isinstance(inline_poc, Mapping)
+            else (str(fdoc.get("poc_status") or "").strip() if isinstance(fdoc.get("poc_status"), str) else "")
+        )
+        if inline_st:
+            if cid:
+                joiner.by_claim[cid].append(inline_st)
+            if fid:
+                joiner.by_finding[fid].append(inline_st)
+
+    isr_att = downstream.isr_attempt or find_job_attempt(
+        run_root, "job_inference_security_review", include_inflight=include_inflight
+    )
+    if isr_att is not None:
+        proj_path = isr_att.out_dir / "claim_ledger" / "projection.json"
+        proj_doc = safe_read_json(proj_path)
+        if isinstance(proj_doc, Mapping):
+            _rec_digest(proj_path)
+            for crow in proj_doc.get("claims") or ():
+                if not isinstance(crow, Mapping) or not crow.get("claim_id"):
+                    continue
+                cid = str(crow["claim_id"])
+                m = _ensure_meta(cid)
+                if crow.get("weakness_cwe"):
+                    m["cwe_id"] = normalize_cwe(str(crow["weakness_cwe"]))
+                if crow.get("security_predicate"):
+                    m["security_predicate"] = str(crow["security_predicate"])
+                for dup_k in ("duplicate_of", "canonical_claim_id"):
+                    if isinstance(crow.get(dup_k), str) and crow[dup_k]:
+                        joiner.link_claims(cid, str(crow[dup_k]))
+                for list_k in ("source_claim_ids", "merged_claim_ids"):
+                    for sc in crow.get(list_k) or ():
+                        if sc:
+                            joiner.link_claims(cid, str(sc))
+                if isinstance(crow.get("package_id"), str) and crow["package_id"]:
+                    joiner.pkg_to_claims[crow["package_id"]].add(cid)
+                for pp in crow.get("proposal_packages") or ():
+                    if pp:
+                        joiner.pkg_to_claims[str(pp)].add(cid)
+
+            rels_map = proj_doc.get("relations")
+            if isinstance(rels_map, Mapping):
+                for cid_k, rlist in rels_map.items():
+                    if not isinstance(rlist, list):
+                        continue
+                    cid_s = str(cid_k)
+                    for r in rlist:
+                        if not isinstance(r, Mapping) or r.get("kind") != "supports":
+                            continue
+                        is_prim = (
+                            r.get("predicate") in {
+                                "affected_construct", "source_to_sink_reachability",
+                                "security_impact", "missing_or_ineffective_guard",
+                            }
+                            or r.get("entity_kind") in {"sink_site", "call_site", "ast_node", "source_span"}
+                        )
+                        for np, ln in _extract_anchor_pairs(r.get("locator")):
+                            _add_meta_anchor(cid_s, np, ln, is_primary=is_prim)
+
+        for m_rel in ("claim_ledger/merge.json", "claim_ledger/merged_claims.json"):
+            m_path = isr_att.out_dir / m_rel
+            m_doc = safe_read_json(m_path)
+            if not isinstance(m_doc, Mapping):
+                continue
+            _rec_digest(m_path)
+            for list_key in ("claims", "merged_claims", "items"):
+                raw_claims = m_doc.get(list_key)
+                if isinstance(raw_claims, list):
+                    for mc in raw_claims:
+                        if not isinstance(mc, Mapping) or not mc.get("claim_id"):
+                            continue
+                        mc_cid = str(mc["claim_id"])
+                        for lk in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+                            for sc in mc.get(lk) or ():
+                                if sc:
+                                    joiner.link_claims(mc_cid, str(sc))
+                        if isinstance(mc.get("duplicate_of"), str) and mc["duplicate_of"]:
+                            joiner.link_claims(mc_cid, str(mc["duplicate_of"]))
+                        for anch_k in ("anchor", "primary_location", "location"):
+                            for np, ln in _extract_anchor_pairs(mc.get(anch_k)):
+                                _add_meta_anchor(mc_cid, np, ln, is_primary=True)
+                elif isinstance(raw_claims, Mapping):
+                    for mc_cid, mc_val in raw_claims.items():
+                        if isinstance(mc_val, Mapping):
+                            for lk in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+                                for sc in mc_val.get(lk) or ():
+                                    if sc:
+                                        joiner.link_claims(str(mc_cid), str(sc))
+                        elif isinstance(mc_val, list):
+                            for sc in mc_val:
+                                if isinstance(sc, str) and sc:
+                                    joiner.link_claims(str(mc_cid), sc)
+
+            prop_pkgs = m_doc.get("proposal_packages")
+            if isinstance(prop_pkgs, Mapping):
+                for cid_k, pkgs in prop_pkgs.items():
+                    if isinstance(pkgs, list):
+                        for p in pkgs:
+                            if p:
+                                joiner.pkg_to_claims[str(p)].add(str(cid_k))
+            for pair in m_doc.get("possible_duplicates") or ():
+                if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0] and pair[1]:
+                    a_s, b_s = str(pair[0]), str(pair[1])
+                    joiner.possible_dup_peers[a_s].add(b_s)
+                    joiner.possible_dup_peers[b_s].add(a_s)
+
+        club_rep_path = isr_att.out_dir / "independent_club_verification" / "report.json"
+        club_rep = safe_read_json(club_rep_path)
+        if isinstance(club_rep, Mapping) and isinstance(club_rep.get("propositions"), list):
+            _rec_digest(club_rep_path)
+            for prow in club_rep["propositions"]:
+                if not isinstance(prow, Mapping) or not prow.get("claim_id"):
+                    continue
+                cid = str(prow["claim_id"])
+                fid = str(prow.get("promoted_finding_package_id") or "").strip()
+                if fid:
+                    joiner.link_claim_finding(cid, fid)
+                if prow.get("promoted_package_id"):
+                    joiner.pkg_to_claims[str(prow["promoted_package_id"])].add(cid)
+                m = _ensure_meta(cid)
+                if prow.get("cwe_id") and not m["cwe_id"]:
+                    m["cwe_id"] = normalize_cwe(str(prow["cwe_id"]))
+                if prow.get("security_predicate") and not m["security_predicate"]:
+                    m["security_predicate"] = str(prow["security_predicate"])
+                for r in prow.get("resolved_relations") or ():
+                    if not isinstance(r, Mapping) or r.get("kind") != "supports":
+                        continue
+                    is_prim = (
+                        r.get("predicate") in {
+                            "affected_construct", "source_to_sink_reachability",
+                            "security_impact", "missing_or_ineffective_guard",
+                        }
+                        or r.get("entity_kind") in {"sink_site", "call_site", "ast_node", "source_span"}
+                    )
+                    for np, ln in _extract_anchor_pairs(r.get("locator")):
+                        _add_meta_anchor(cid, np, ln, is_primary=is_prim)
+
+        for f_dir in (
+            isr_att.out_dir / "scores_and_findings" / "findings",
+            isr_att.out_dir / "independent_club_verification" / "promoted" / "findings",
+        ):
+            if f_dir.is_dir():
+                for ff in sorted(f_dir.glob("*.json")):
+                    fdoc = safe_read_json(ff)
+                    if isinstance(fdoc, Mapping):
+                        _ingest_finding_doc(fdoc)
+        for fp_rel in ("scores_and_findings/finding_packages.json", "scores_and_findings/finding-packages.json"):
+            fp_doc = safe_read_json(isr_att.out_dir / fp_rel)
+            if isinstance(fp_doc, Mapping):
+                for k_list in ("packages", "findings", "items"):
+                    if isinstance(fp_doc.get(k_list), list):
+                        for item in fp_doc[k_list]:
+                            if isinstance(item, Mapping):
+                                _ingest_finding_doc(item)
+            elif isinstance(fp_doc, list):
+                for item in fp_doc:
+                    if isinstance(item, Mapping):
+                        _ingest_finding_doc(item)
+
+    raw_poc_candidates: list[Mapping[str, Any]] = []
+    poc_att = downstream.poc_attempt or find_job_attempt(
+        run_root, "job_poc_generation", include_inflight=include_inflight
+    )
+    if poc_att is not None:
+        for rel_cand in (
+            "poc_generation_summary/poc-generation.json",
+            "poc_generation_summary/poc_outcomes.json",
+            "poc_generation_summary/poc.json",
+            "poc_outcomes/poc_outcomes.json",
+        ):
+            p_path = poc_att.out_dir / rel_cand
+            p_doc = safe_read_json(p_path)
+            if isinstance(p_doc, Mapping):
+                rows = p_doc.get("candidates") or p_doc.get("items") or p_doc.get("poc_outcomes")
+                if isinstance(rows, list):
+                    _rec_digest(p_path)
+                    raw_poc_candidates.extend(r for r in rows if isinstance(r, Mapping))
+                    break
+
+    fin_att = downstream.final_attempt
+    if fin_att is not None:
+        fr_path = fin_att.out_dir / "final_report_publications" / "final-report.json"
+        fr_doc = safe_read_json(fr_path)
+        if isinstance(fr_doc, Mapping):
+            poc_sec = fr_doc.get("poc_outcomes") or fr_doc.get("poc")
+            if isinstance(poc_sec, Mapping) and isinstance(poc_sec.get("items"), list):
+                _rec_digest(fr_path)
+                raw_poc_candidates.extend(r for r in poc_sec["items"] if isinstance(r, Mapping))
+
+    seen_claims_with_cand: set[str] = set()
+    for cand in raw_poc_candidates:
+        status = str(cand.get("status") or cand.get("poc_status") or "").strip()
+        if not status:
+            continue
+        cid = str(cand.get("claim_id") or "").strip() or None
+        fp_block = cand.get("finding_package") if isinstance(cand.get("finding_package"), Mapping) else (
+            cand.get("finding") if isinstance(cand.get("finding"), Mapping) else {}
+        )
+        fid = str(
+            fp_block.get("finding_package_id")
+            or fp_block.get("finding_id")
+            or cand.get("finding_package_id")
+            or cand.get("finding_id")
+            or ""
+        ).strip() or None
+        if cid is None and fid is not None:
+            cid = joiner.finding_to_claim.get(fid)
+        if cid and fid:
+            joiner.link_claim_finding(cid, fid)
+        for lk in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+            for sc in cand.get(lk) or ():
+                if sc and cid:
+                    joiner.link_claims(cid, str(sc))
+                elif sc and fid:
+                    joiner.link_claim_finding(str(sc), fid)
+        if isinstance(cand.get("package_id"), str) and cand["package_id"] and cid:
+            joiner.pkg_to_claims[cand["package_id"]].add(cid)
+
+        if cid:
+            joiner.by_claim[cid].append(status)
+            seen_claims_with_cand.add(cid)
+        if fid:
+            joiner.by_finding[fid].append(status)
+
+        meta = joiner.claim_meta.get(cid or "", {})
+        ent_cwe = (
+            normalize_cwe(str(cand["cwe_id"]))
+            if cand.get("cwe_id")
+            else (normalize_cwe(str(cand["weakness_cwe"])) if cand.get("weakness_cwe") else meta.get("cwe_id"))
+        )
+        ent_pred = str(cand.get("security_predicate") or meta.get("security_predicate") or "") or None
+        raw_anchors: list[tuple[str, int | None, bool]] = list(meta.get("anchors") or ())
+
+        for anch_k in ("anchor", "location", "primary_location"):
+            for np, ln in _extract_anchor_pairs(cand.get(anch_k)):
+                raw_anchors.append((np, ln, True))
+        if isinstance(cand.get("path"), str):
+            for np, ln in _extract_anchor_pairs(
+                {"path": cand["path"], "line": cand.get("line") or cand.get("start_line")}
+            ):
+                raw_anchors.append((np, ln, True))
+
+        brief_raw = cand.get("brief")
+        brief_doc: Mapping[str, Any] | None = None
+        if isinstance(brief_raw, Mapping):
+            if isinstance(brief_raw.get("path"), str) and ("sink" not in brief_raw and "trigger" not in brief_raw):
+                loaded_b = safe_read_json(run_root / str(brief_raw["path"]))
+                if isinstance(loaded_b, Mapping):
+                    brief_doc = loaded_b
+            else:
+                brief_doc = brief_raw
+        if isinstance(brief_doc, Mapping):
+            for np, ln in _extract_anchor_pairs(brief_doc.get("sink")):
+                raw_anchors.append((np, ln, True))
+            pb = brief_doc.get("poc_basis") if isinstance(brief_doc.get("poc_basis"), Mapping) else brief_doc
+            for trig in (pb.get("trigger") or ()) if isinstance(pb, Mapping) else ():
+                if isinstance(trig, Mapping):
+                    for np, ln in _extract_anchor_pairs(trig.get("where")):
+                        raw_anchors.append((np, ln, True))
+                    for np, ln in _extract_anchor_pairs(trig.get("field")):
+                        raw_anchors.append((np, ln, False))
+            pview = brief_doc.get("package_view")
+            if isinstance(pview, Mapping) and isinstance(pview.get("neighborhood"), Mapping):
+                for np, ln in _extract_anchor_pairs(pview["neighborhood"].get("function")):
+                    raw_anchors.append((np, ln, True))
+            bclaim = brief_doc.get("claim")
+            if ent_cwe is None and isinstance(bclaim, Mapping) and isinstance(bclaim.get("title"), str):
+                mc = re.search(r"\b(CWE-\d+)\b", bclaim["title"], re.IGNORECASE)
+                if mc:
+                    ent_cwe = normalize_cwe(mc.group(1))
+
+        if isinstance(cand.get("poc_basis"), Mapping):
+            inner_b = cand["poc_basis"].get("brief") if isinstance(cand["poc_basis"].get("brief"), Mapping) else cand["poc_basis"]
+            if isinstance(inner_b, Mapping):
+                for trig in inner_b.get("trigger") or ():
+                    if isinstance(trig, Mapping):
+                        for np, ln in _extract_anchor_pairs(trig.get("where")):
+                            raw_anchors.append((np, ln, True))
+
+        has_specific_code_anchor = any(
+            ln is not None and ln > 1 and not _is_iac_or_config_poc_path(np)
+            for np, ln, _prim in raw_anchors
+        )
+        anch_by_path: dict[str, list[tuple[int | None, bool]]] = defaultdict(list)
+        for np, ln, is_prim in raw_anchors:
+            if has_specific_code_anchor and (ln in (None, 1)):
+                continue
+            cur_list = anch_by_path[np]
+            existing_idx = next((i for i, (eln, _) in enumerate(cur_list) if eln == ln), None)
+            if existing_idx is None:
+                cur_list.append((ln, is_prim))
+            elif is_prim and not cur_list[existing_idx][1]:
+                cur_list[existing_idx] = (ln, True)
+
+        if anch_by_path:
+            entry = _IndexedPocEntry(
+                status=status,
+                claim_id=cid,
+                finding_id=fid,
+                cwe_id=ent_cwe,
+                security_predicate=ent_pred,
+                anchors=dict(anch_by_path),
+            )
+            for np in anch_by_path:
+                joiner.entries_by_path[np].append(entry)
+
+    for cid, crec in downstream.claims.items():
+        if not crec.poc_status or cid in seen_claims_with_cand:
+            continue
+        joiner.by_claim[cid].append(crec.poc_status)
+        if crec.finding_package_id:
+            joiner.link_claim_finding(cid, crec.finding_package_id)
+            joiner.by_finding[crec.finding_package_id].append(crec.poc_status)
+        meta = joiner.claim_meta.get(cid, {})
+        anch_map: dict[str, list[tuple[int | None, bool]]] = defaultdict(list)
+        for np, ln, is_prim in meta.get("anchors") or ():
+            anch_map[np].append((ln, is_prim))
+        if crec.primary_locator:
+            for np, ln in _extract_anchor_pairs(crec.primary_locator):
+                if (ln, True) not in anch_map[np]:
+                    anch_map[np].append((ln, True))
+        if anch_map:
+            entry = _IndexedPocEntry(
+                status=crec.poc_status,
+                claim_id=cid,
+                finding_id=crec.finding_package_id,
+                cwe_id=meta.get("cwe_id"),
+                security_predicate=meta.get("security_predicate"),
+                anchors=dict(anch_map),
+            )
+            for np in anch_map:
+                joiner.entries_by_path[np].append(entry)
+
+    return joiner
 
 
 def _load_catalog_dispositions(run_root: Path, *, include_inflight: bool) -> dict[str, str]:
@@ -1076,9 +1886,20 @@ def build_critical_sast_tracker(
     asvs_no_link = 0
     asvs_no_cwe = 0
 
+    poc_joiner = build_poc_outcome_joiner(
+        run_root,
+        downstream,
+        include_inflight=include_inflight,
+        source_digests=source_digests,
+    )
+
     def _resolve_row_status(
         obs_ids: Sequence[str],
         *,
+        row_path: str | None = None,
+        row_line: int | None = None,
+        row_cwe: str | None = None,
+        extra_locations: Sequence[str] = (),
         is_sca: bool = False,
         reachability: str | None = None,
     ) -> dict[str, Any]:
@@ -1109,6 +1930,23 @@ def build_critical_sast_tracker(
                 if f not in finding_ids:
                     finding_ids.append(f)
 
+        loc_candidates: list[str | tuple[str | None, int | None]] = []
+        if row_path:
+            loc_candidates.append((row_path, row_line))
+        loc_candidates.extend(extra_locations)
+        obs_poc = best_poc_status([st.poc_status for st in statuses])
+
+        def _joined_poc(*, allow_loc: bool) -> str | None:
+            resolved = poc_joiner.resolve(
+                claim_ids=claim_ids,
+                finding_ids=finding_ids,
+                package_ids=pkg_ids,
+                locations=loc_candidates,
+                cwe_id=row_cwe,
+                allow_location_fallback=allow_loc,
+            )
+            return best_poc_status([obs_poc, resolved])
+
         if any(st.status == STATUS_REAL_ISSUE for st in statuses):
             win = next(st for st in statuses if st.status == STATUS_REAL_ISSUE)
             return {
@@ -1121,7 +1959,7 @@ def build_critical_sast_tracker(
                 "blue_stance": win.blue_stance,
                 "judge_verdict": win.judge_verdict,
                 "adjudicated_state": win.adjudicated_state,
-                "poc_status": win.poc_status,
+                "poc_status": _joined_poc(allow_loc=True),
                 "rationale": win.rationale,
             }
 
@@ -1138,7 +1976,7 @@ def build_critical_sast_tracker(
                 "blue_stance": win.blue_stance,
                 "judge_verdict": win.judge_verdict,
                 "adjudicated_state": win.adjudicated_state,
-                "poc_status": win.poc_status,
+                "poc_status": _joined_poc(allow_loc=False),
                 "rationale": win.rationale,
             }
 
@@ -1154,7 +1992,7 @@ def build_critical_sast_tracker(
                 "blue_stance": None,
                 "judge_verdict": None,
                 "adjudicated_state": "symbol_reachable",
-                "poc_status": None,
+                "poc_status": _joined_poc(allow_loc=True),
                 "rationale": "Vulnerable symbol call chain verified reachable from first-party target code.",
             }
 
@@ -1175,7 +2013,7 @@ def build_critical_sast_tracker(
             "blue_stance": win.blue_stance if win else None,
             "judge_verdict": win.judge_verdict if win else None,
             "adjudicated_state": win.adjudicated_state if win else None,
-            "poc_status": win.poc_status if win else None,
+            "poc_status": _joined_poc(allow_loc=True),
             "rationale": win.rationale if win else None,
         }
 
@@ -1213,7 +2051,18 @@ def build_critical_sast_tracker(
             for s in asvs_attr.split("|"):
                 all_asvs_sections.add(s)
 
-        live_info = _resolve_row_status(obs_ids)
+        grp_extra_locs = [
+            f"{h.path}:{h.start_line}"
+            for h in grp
+            if h.path and h.start_line and (h.path != path or h.start_line != sline)
+        ]
+        live_info = _resolve_row_status(
+            obs_ids,
+            row_path=path,
+            row_line=sline,
+            row_cwe=primary_cwe,
+            extra_locations=grp_extra_locs,
+        )
         for t in tools:
             all_tools_present.add(t)
         all_components_present.add(comp)
@@ -1264,6 +2113,10 @@ def build_critical_sast_tracker(
 
         live_info = _resolve_row_status(
             sc_item["observation_ids"],
+            row_path=sc_item["path"],
+            row_line=sc_item["line"],
+            row_cwe=cwe_id,
+            extra_locations=sc_item["call_sites"],
             is_sca=True,
             reachability=sc_item["reachability"],
         )
@@ -1488,6 +2341,11 @@ def _render_critical_sast_html(
         primary_rule = row["rule_ids"][0] if row["rule_ids"] else ""
         extra_rules = f" (+{len(row['rule_ids']) - 1})" if len(row["rule_ids"]) > 1 else ""
         rule_badge = f"<small class=\"muted\"><code>{esc(primary_rule)}</code>{esc(extra_rules)}</small><br>" if primary_rule else ""
+        poc_badge = (
+            f'<br><small><span class="tool-chip">PoC: <code>{esc(str(row["poc_status"]))}</code></span></small>'
+            if row.get("poc_status")
+            else ""
+        )
 
         tr_lines.append(
             f'<tr id="sast-{fid}" data-status="{esc(row["status"])}" '
@@ -1495,7 +2353,7 @@ def _render_critical_sast_html(
             f'data-component="{esc(row["component"])}" data-category="{esc(row["vuln_class"])}" '
             f'data-asvs="{esc(row["asvs_data"])}">'
             f'<td class="num"><a href="#sast-{fid}">{fid}</a></td>'
-            f"<td>{render_status_pill(str(row['status']))}</td>"
+            f"<td>{render_status_pill(str(row['status']))}{poc_badge}</td>"
             f"<td>{render_sev_pill(str(row['severity']))}</td>"
             f'<td class="area"><code>{esc(row["location"])}</code>{sym_html}</td>'
             f"<td>{tools_chips}</td>"

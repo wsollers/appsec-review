@@ -290,48 +290,91 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                settings.max_evidence_rows, settings.max_source_excerpts)
         repo_root = repo(unit)
         prepared_dossiers: list[tuple[str, str, str, Mapping[str, Any], int]] = []
+        isolated_omitted: list[dict[str, Any]] = []
+        isolated_gaps: list[str] = []
         try:
             for kind, key in selected:
                 finding = findings[key]
-                relations = document["projection"]["relations"].get(finding["claim_id"], [])
-                sources, source_gaps = _excerpts(
-                    core, relations, finding, settings,
-                    audit_relations=frozenset() if audit is None else audit_relation_ids(audit, finding))
-                poc = pocs.get(key)
-                if poc is not None:
-                    source_gaps.extend(poc.get("gap_ids", poc.get("gaps", ())))
-                    if poc["status"] != "compile_verified":
-                        source_gaps.append("poc_assurance_limited: " + poc["status"])
-                poc_source = None
-                if poc is not None and (poc.get("files") or {}).get("source") is not None:
-                    reference = poc["files"]["source"]
-                    path = resolve_bound(root, reference)
-                    if path.stat().st_size > settings.max_artifact_bytes:
-                        source_gaps.append("poc_source_cap: generated text exceeds max_artifact_bytes")
-                    else:
-                        try:
-                            poc_source = read_bound(root, reference).decode("utf-8")
-                        except UnicodeDecodeError:
-                            source_gaps.append("poc_source_unavailable: generated text is not UTF-8")
-                model = build_dossier(
-                    run_id=root.name, kind=kind, finding=finding, claim=claims[finding["claim_id"]],
-                    relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
-                    remediation=_remediation(root, document, key, settings),
-                    finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
-                                   if path["claim_id"] == finding["claim_id"]],
-                    chains=_chains(root, document, finding, settings), gaps=source_gaps, limits=limits, decision_audit=audit,
-                    judge_verdicts=verified_judge_verdicts.get(finding["claim_id"], ()),
-                    adjudications=(
-                        (adjudications_by_id[finding["adjudication_id"]],)
-                        if finding.get("adjudication_id") in adjudications_by_id else ()
-                    ),
-                    provenance={**document["upstream"], "finding_artifact": {"path": finding["path"], "sha256": finding["sha256"]},
-                                "projection": verified["inputs"]["projection"],
-                                "ledger_head_sha256": verified["review"]["ledger_head_sha256"],
-                                "configuration_sha256": verified["review"]["configuration_sha256"],
-                                "settings_sha256": settings.settings_sha256(),
-                                "source_manifest": document["source_manifest"],
-                                "attack_chain_manifest": document["attack_chain_manifest"]})
+                try:
+                    if finding["claim_id"] not in claims:
+                        raise IntegrityError("dossier finding is absent from the accepted claim projection")
+                    relations = document["projection"]["relations"].get(finding["claim_id"], [])
+                    sources, source_gaps = _excerpts(
+                        core, relations, finding, settings,
+                        audit_relations=frozenset() if audit is None else audit_relation_ids(audit, finding))
+                    poc = pocs.get(key)
+                    if poc is not None:
+                        source_gaps.extend(poc.get("gap_ids", poc.get("gaps", ())))
+                        if poc["status"] != "compile_verified":
+                            source_gaps.append("poc_assurance_limited: " + poc["status"])
+                    poc_source = None
+                    if poc is not None and (poc.get("files") or {}).get("source") is not None:
+                        reference = poc["files"]["source"]
+                        path = resolve_bound(root, reference)
+                        if path.stat().st_size > settings.max_artifact_bytes:
+                            source_gaps.append("poc_source_cap: generated text exceeds max_artifact_bytes")
+                        else:
+                            try:
+                                poc_source = read_bound(root, reference).decode("utf-8")
+                            except UnicodeDecodeError:
+                                source_gaps.append("poc_source_unavailable: generated text is not UTF-8")
+                    model = build_dossier(
+                        run_id=root.name, kind=kind, finding=finding, claim=claims[finding["claim_id"]],
+                        relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
+                        remediation=_remediation(root, document, key, settings),
+                        finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
+                                       if path["claim_id"] == finding["claim_id"]],
+                        chains=_chains(root, document, finding, settings), gaps=source_gaps, limits=limits, decision_audit=audit,
+                        judge_verdicts=verified_judge_verdicts.get(finding["claim_id"], ()),
+                        adjudications=(
+                            (adjudications_by_id[finding["adjudication_id"]],)
+                            if finding.get("adjudication_id") in adjudications_by_id else ()
+                        ),
+                        provenance={**document["upstream"], "finding_artifact": {"path": finding["path"], "sha256": finding["sha256"]},
+                                    "projection": verified["inputs"]["projection"],
+                                    "ledger_head_sha256": verified["review"]["ledger_head_sha256"],
+                                    "configuration_sha256": verified["review"]["configuration_sha256"],
+                                    "settings_sha256": settings.settings_sha256(),
+                                    "source_manifest": document["source_manifest"],
+                                    "attack_chain_manifest": document["attack_chain_manifest"]})
+                except (ValueError, IntegrityError) as exc:
+                    from appsec_review.interchange import GapCode, producer_gap
+
+                    err_reason = str(exc).replace("\n", " ").strip()[:180] or type(exc).__name__
+                    gap_msg = (
+                        f"dossier_build_isolated: {kind}:{key} ({finding['claim_id']}) "
+                        f"{type(exc).__name__}: {err_reason}"
+                    )
+                    isolated_gaps.append(gap_msg)
+                    isolated_omitted.append({
+                        "kind": kind,
+                        "finding": {
+                            name: finding[name]
+                            for name in ("claim_id", "finding_package_id", "sha256")
+                        },
+                        "reason": "build_failed",
+                    })
+                    unit.job.record_gap(
+                        producer_gap(
+                            GapCode.PRODUCER_REPORTED_GAP,
+                            gap_msg,
+                            unit_id=unit.unit_id,
+                            scope_id=key,
+                            retryable=False,
+                        ),
+                        unit_id=unit.unit_id,
+                        scope_id=key,
+                        code=GapCode.PRODUCER_REPORTED_GAP.value,
+                        retryable=False,
+                    )
+                    unit.job.events.write(
+                        "DOSSIER_BUILD_ISOLATED",
+                        kind=kind,
+                        finding_package_id=key,
+                        claim_id=finding["claim_id"],
+                        error_type=type(exc).__name__,
+                    )
+                    continue
                 # Compact path segments keep full finding identities out of Windows directory names.
                 name = hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()[:16]
                 prepared_dossiers.append((kind, key, name, model, len(sources)))
@@ -384,12 +427,25 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                 duration_ms=duration_ms,
                 source_excerpts=source_count, gap_count=len(item["gap_ids"]), **sizes,
                 receipt_sha256=item["files"]["receipt"]["sha256"], image_id=settings.image_id)
-        omitted = [{"kind": kind, "finding": {name: findings[key][name] for name in (
-            "claim_id", "finding_package_id", "sha256")}, "reason": "max_dossiers"} for kind, key in capped]
+        omitted = [
+            *isolated_omitted,
+            *[
+                {
+                    "kind": kind,
+                    "finding": {
+                        name: findings[key][name]
+                        for name in ("claim_id", "finding_package_id", "sha256")
+                    },
+                    "reason": "max_dossiers",
+                }
+                for kind, key in capped
+            ],
+        ]
         loaded_gaps = list(unit.output("load.verify_inputs").get("gaps") or ())
         gaps = sorted({
             *(gap for item in items for gap in item["gap_ids"] if not str(gap).startswith("source_excerpt_cap:")),
             *loaded_gaps,
+            *isolated_gaps,
         })
         if capped:
             gaps.append(f"dossier_cap: {len(capped)} admitted dossiers not launched; max_dossiers={settings.max_dossiers}")

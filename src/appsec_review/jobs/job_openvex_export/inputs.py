@@ -1112,12 +1112,18 @@ def _findings(reader: BoundedInputReader, gate: Mapping[str, Any], review: Mappi
     findings = []
     for row in gate["packages"]:
         reader.check_deadline()
-        relations = projection["relations"].get(row["claim_id"]) or promoted_club_rels.get(row["claim_id"], ())
-        by_id = {relation["relation_id"]: relation for relation in relations}
-        _require(len(by_id) == len(relations), "duplicate resolving evidence relation", Reason.IDENTITY_CONFLICT)
+        proj_rels = projection["relations"].get(row["claim_id"]) or ()
+        by_id: dict[str, Mapping[str, Any]] = {relation["relation_id"]: relation for relation in proj_rels}
+        _require(len(by_id) == len(proj_rels), "duplicate resolving evidence relation", Reason.IDENTITY_CONFLICT)
+        club_rels = promoted_club_rels.get(row["claim_id"]) or ()
+        if club_rels:
+            club_by_id = {relation["relation_id"]: relation for relation in club_rels}
+            _require(len(club_by_id) == len(club_rels), "duplicate resolving evidence relation", Reason.IDENTITY_CONFLICT)
+            for rid, rel in club_by_id.items():
+                by_id.setdefault(rid, rel)
         ids = [*row["direct_evidence"], *row["analyst_assessed_evidence"]]
         _require(len(ids) == len(set(ids)), "duplicate finding evidence id", Reason.IDENTITY_CONFLICT)
-        if not (not relations and row["finding_package_id"] in promoted_supported_fids):
+        if not (not by_id and row["finding_package_id"] in promoted_supported_fids):
             _require(set(ids) <= set(by_id)
                      and all(by_id[identity]["claim_id"] == row["claim_id"] for identity in ids),
                      "finding evidence does not resolve through the accepted projection", Reason.IDENTITY_CONFLICT)
