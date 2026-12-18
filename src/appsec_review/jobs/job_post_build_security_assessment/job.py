@@ -69,9 +69,10 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .assessment import (
     GUIDANCE_IDENTITY, NORMALIZER_VERSION, PARSER_VERSION, PROVENANCE_SCHEMA, RULE_VERSION,
     INFERENCE_PROPOSAL_SCHEMA, INFERENCE_RESPONSE_SCHEMA, SCHEMA, PostBuildBounds,
-    bound_inference_prompt, build_inference_validation_context, command_fingerprint,
-    deterministic_checks, discover_io, has_unexpanded_response_file, inspect_binary,
-    normalize_action, parse_post_build_bounds, shard_fingerprint, validate_inference,
+    action_priority_ranks, bound_inference_prompt, build_inference_validation_context,
+    command_fingerprint, deterministic_checks, discover_io, has_unexpanded_response_file,
+    inspect_binary, normalize_action, parse_post_build_bounds, shard_fingerprint,
+    validate_inference,
 )
 from .peelf_dissection import (
     ExecutorFactory as DissectionExecutorFactory,
@@ -890,14 +891,11 @@ def _compact_inference_request(request: Mapping[str, Any], budget_bytes: int) ->
 
     classified = [a for a in raw_actions if a.get("classification") not in {None, "unknown", "codegen"}]
     chosen_actions = classified if classified else raw_actions
+    chosen_ranks = action_priority_ranks(chosen_actions)
     chosen_actions = [
         item for _, item in sorted(
             enumerate(chosen_actions),
-            key=lambda pair: (
-                0 if pair[1].get("classification") in {"linker_driver", "linker", "post_link", "archiver", "librarian"}
-                else 1,
-                pair[0],
-            ),
+            key=lambda pair: chosen_ranks[pair[0]],
         )
     ]
     action_details_omitted = len(chosen_actions) < len(raw_actions)

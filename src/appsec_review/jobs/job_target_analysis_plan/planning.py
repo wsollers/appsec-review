@@ -814,6 +814,246 @@ def _sync_topology_cmake_subsumption(
         topology["subsumed_build_units"] = merged_records
 
 
+_INTERPRETED_SCOPE_LANGUAGES = frozenset({
+    "python", "javascript", "typescript", "node", "ruby", "php",
+    "perl", "shell", "powershell", "lua", "sql",
+})
+_SOURCE_ONLY_SCOPE_LIMIT = 50000
+
+
+def _norm_scope_root(value: object) -> str:
+    raw = str(value or ".").strip().replace("\\", "/").strip("/")
+    if not raw or raw == ".":
+        return "."
+    norm = posixpath.normpath(raw)
+    return "." if norm in {"", "."} else norm
+
+
+def _common_ancestor_root(roots: Sequence[str]) -> str:
+    normalized = [_norm_scope_root(r) for r in roots]
+    if not normalized or "." in normalized:
+        return "."
+    split_parts = [r.split("/") for r in normalized]
+    common: list[str] = []
+    for group in zip(*split_parts):
+        if len(set(group)) == 1:
+            common.append(group[0])
+        else:
+            break
+    return "/".join(common) if common else "."
+
+
+def _scope_depth_key(root: str) -> tuple[int, str]:
+    norm = _norm_scope_root(root)
+    return (0 if norm == "." else norm.count("/") + 1, norm)
+
+
+def _merge_scope_sources(
+    *source_lists: Sequence[Mapping[str, Any]],
+    truncated_flags: Sequence[bool] = (),
+) -> tuple[list[dict[str, Any]], int, bool]:
+    by_path: dict[str, dict[str, Any]] = {}
+    for items in source_lists:
+        for raw in items:
+            if isinstance(raw, Mapping) and isinstance(raw.get("path"), str):
+                p = str(raw["path"])
+                if p not in by_path:
+                    by_path[p] = {"path": p, "sha256": str(raw.get("sha256", ""))}
+    ordered = [by_path[p] for p in sorted(by_path)]
+    truncated = any(truncated_flags) or len(ordered) > _SOURCE_ONLY_SCOPE_LIMIT
+    return ordered[:_SOURCE_ONLY_SCOPE_LIMIT], len(ordered), truncated
+
+
+def _synthesized_source_scope(
+    root: str,
+    language: str,
+    children: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    norm_root = _norm_scope_root(root)
+    scope_id = "source-scope-" + hashlib.sha256(f"{norm_root}\0{language}".encode()).hexdigest()[:20]
+    sources, count, truncated = _merge_scope_sources(
+        *(child.get("sources", ()) for child in children if isinstance(child.get("sources"), Sequence)),
+        truncated_flags=[bool(child.get("sources_truncated")) for child in children],
+    )
+    if count == 0:
+        count = sum(int(child.get("source_count", 0)) for child in children)
+    family = str(children[0].get("family") or language) if children else language
+    return {
+        "scope_id": scope_id,
+        "root": norm_root,
+        "language": language,
+        "family": family,
+        "source_count": count,
+        "sources": sources,
+        "sources_truncated": truncated,
+    }
+
+
+def subsume_interpreted_scopes(
+    scopes: Sequence[Any],
+    *,
+    parent_roots: Collection[str] = (),
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Deterministically subsume nested interpreted source-only scopes per language.
+
+    Preserves non-mapping entries, distinct top-level roots without a shared parent root,
+    and distinct languages while collapsing nested child scopes (and sibling child scopes
+    beneath a shared non-root ancestor or established parent root) into one deterministic
+    parent scope per language.
+    """
+    raw_list = list(scopes)
+    passthrough: list[tuple[int, Any]] = []
+    by_language: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for idx, item in enumerate(raw_list):
+        if (
+            isinstance(item, Mapping)
+            and isinstance(item.get("root"), str)
+            and isinstance(item.get("language"), str)
+            and str(item["language"]).lower() in _INTERPRETED_SCOPE_LANGUAGES
+        ):
+            copied = copy.deepcopy(dict(item))
+            copied["root"] = _norm_scope_root(copied["root"])
+            lang = str(copied["language"])
+            if not isinstance(copied.get("scope_id"), str) or not copied["scope_id"]:
+                copied["scope_id"] = (
+                    "source-scope-"
+                    + hashlib.sha256(f"{copied['root']}\0{lang}".encode()).hexdigest()[:20]
+                )
+            by_language[lang].append(copied)
+        else:
+            passthrough.append((idx, copy.deepcopy(dict(item)) if isinstance(item, Mapping) else item))
+
+    if not by_language:
+        return [val for _, val in passthrough], []
+
+    established_parents = {_norm_scope_root(r) for r in parent_roots}
+    kept_scopes: list[dict[str, Any]] = []
+    subsumed_records: list[dict[str, Any]] = []
+
+    for language in sorted(by_language):
+        candidates = sorted(
+            by_language[language],
+            key=lambda s: (*_scope_depth_key(str(s["root"])), str(s["scope_id"])),
+        )
+        if len(candidates) == 1:
+            kept_scopes.append(candidates[0])
+            continue
+
+        # Pass 1: Direct ancestor scope subsumes nested child scopes of the same language.
+        pass1_active: list[dict[str, Any]] = []
+        for cand in candidates:
+            c_root = str(cand["root"])
+            c_id = str(cand["scope_id"])
+            ancestor = next(
+                (p for p in pass1_active if str(p["root"]) == c_root or _under(c_root, str(p["root"]))),
+                None,
+            )
+            if ancestor is not None:
+                p_root = str(ancestor["root"])
+                p_id = str(ancestor["scope_id"])
+                merged_srcs, merged_cnt, merged_trunc = _merge_scope_sources(
+                    ancestor.get("sources", ()),
+                    cand.get("sources", ()),
+                    truncated_flags=(
+                        bool(ancestor.get("sources_truncated")),
+                        bool(cand.get("sources_truncated")),
+                    ),
+                )
+                if merged_cnt == 0:
+                    merged_cnt = int(ancestor.get("source_count", 0)) + int(cand.get("source_count", 0))
+                ancestor["sources"] = merged_srcs
+                ancestor["source_count"] = merged_cnt
+                ancestor["sources_truncated"] = merged_trunc
+                subsumed_records.append({
+                    "scope_id": c_id,
+                    "root": c_root,
+                    "language": language,
+                    "subsumed_by": p_id,
+                    "parent_root": p_root,
+                    "provenance": "deterministic-interpreted-subsumption",
+                    "via": "ancestor_scope_root",
+                    "note": (
+                        f"Subsumed nested {language} source scope '{c_id}' at '{c_root}' "
+                        f"into parent {language} source scope '{p_id}' at '{p_root}'."
+                    ),
+                })
+            else:
+                pass1_active.append(cand)
+
+        # Pass 2: Collapse sibling child scopes sharing a non-root LCA (e.g. svc/api + svc/tests -> svc).
+        by_top_seg: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in pass1_active:
+            seg = str(item["root"]).split("/", 1)[0]
+            by_top_seg[seg].append(item)
+        pass2_active: list[dict[str, Any]] = []
+        for seg in sorted(by_top_seg):
+            group = by_top_seg[seg]
+            if seg != "." and len(group) >= 2:
+                lca = _common_ancestor_root([str(g["root"]) for g in group])
+                if lca != ".":
+                    merged_parent = _synthesized_source_scope(lca, language, group)
+                    p_id = str(merged_parent["scope_id"])
+                    for child in group:
+                        c_root = str(child["root"])
+                        c_id = str(child["scope_id"])
+                        if c_root == lca and c_id == p_id:
+                            continue
+                        subsumed_records.append({
+                            "scope_id": c_id,
+                            "root": c_root,
+                            "language": language,
+                            "subsumed_by": p_id,
+                            "parent_root": lca,
+                            "provenance": "deterministic-interpreted-subsumption",
+                            "via": "common_ancestor_directory",
+                            "note": (
+                                f"Subsumed nested {language} source scope '{c_id}' at '{c_root}' "
+                                f"into common parent {language} source scope '{p_id}' at '{lca}'."
+                            ),
+                        })
+                    pass2_active.append(merged_parent)
+                    continue
+            pass2_active.extend(group)
+
+        # Pass 3: Collapse multiple scopes beneath an established parent root (e.g. '.' in 2026-12-17-0002).
+        if len(pass2_active) >= 2:
+            lca = _common_ancestor_root([str(g["root"]) for g in pass2_active])
+            if lca != "." or lca in established_parents:
+                merged_parent = _synthesized_source_scope(lca, language, pass2_active)
+                p_id = str(merged_parent["scope_id"])
+                via = "parent_repository_root" if lca == "." else "common_ancestor_directory"
+                for child in pass2_active:
+                    c_root = str(child["root"])
+                    c_id = str(child["scope_id"])
+                    if c_root == lca and c_id == p_id:
+                        continue
+                    subsumed_records.append({
+                        "scope_id": c_id,
+                        "root": c_root,
+                        "language": language,
+                        "subsumed_by": p_id,
+                        "parent_root": lca,
+                        "provenance": "deterministic-interpreted-subsumption",
+                        "via": via,
+                        "note": (
+                            f"Subsumed nested {language} source scope '{c_id}' at '{c_root}' "
+                            f"into parent {language} source scope '{p_id}' at '{lca}'."
+                        ),
+                    })
+                pass2_active = [merged_parent]
+
+        kept_scopes.extend(pass2_active)
+
+    kept_scopes.sort(key=lambda s: (str(s["root"]), str(s["language"]), str(s["scope_id"])))
+    subsumed_records.sort(key=lambda r: (str(r["language"]), str(r["root"]), str(r["scope_id"])))
+    if not passthrough:
+        return kept_scopes, subsumed_records
+    return [*kept_scopes, *(val for _, val in passthrough)], subsumed_records
+
+
+_partition_interpreted_scopes = subsume_interpreted_scopes
+
+
 def _component_paths(files: tuple[Mapping[str, Any], ...], components: tuple[Mapping[str, Any], ...]) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {str(item["component_id"]): [] for item in components}
     for item in files:
@@ -851,6 +1091,14 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
     active_build_units, subsumed_build_units = _partition_cmake_units(
         catalog.get("build_units", ()), files
     )
+    summary_parent_roots = {
+        *(str(u.get("root") or ".") for u in active_build_units if isinstance(u, Mapping)),
+        *(str(p.get("root") or ".") for p in catalog.get("projects", ()) if isinstance(p, Mapping)),
+        *((".",) if any("/" not in str(item.get("path", "")) for item in files) else ()),
+    }
+    _, subsumed_source_scopes = _partition_interpreted_scopes(
+        catalog.get("source_only_scopes", ()), parent_roots=summary_parent_roots
+    )
     summary = {
         "schema": SUMMARY_SCHEMA,
         "source_fingerprint": catalog["source_fingerprint"],
@@ -871,6 +1119,7 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
         "build_units": copy.deepcopy(active_build_units),
         "catalog_gaps": list(catalog.get("gaps", ())),
         **({"subsumed_build_units": subsumed_build_units} if subsumed_build_units else {}),
+        **({"subsumed_source_only_scopes": subsumed_source_scopes} if subsumed_source_scopes else {}),
     }
     summary["summary_sha256"] = "0" * 64
     def item_count() -> int:
@@ -1032,6 +1281,14 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
             skipped.append({"scanner_id": tool_id, "reason": "no accepted catalog input satisfies deterministic applicability",
                             "mandatory": tool_id in MANDATORY_BASELINE})
     active_units, subsumed_units = _partition_cmake_units(catalog.get("build_units", ()), files)
+    plan_parent_roots = {
+        *(str(u.get("root") or ".") for u in active_units if isinstance(u, Mapping)),
+        *(str(p.get("root") or ".") for p in catalog.get("projects", ()) if isinstance(p, Mapping)),
+        *((".",) if any("/" not in str(item.get("path", "")) for item in files) else ()),
+    }
+    active_source_scopes, subsumed_source_scopes = _partition_interpreted_scopes(
+        catalog.get("source_only_scopes", ()), parent_roots=plan_parent_roots
+    )
     systems = [{"build_system": unit["build_system"], "root": unit["root"],
                 "manifest": unit["markers"][0] if unit.get("markers") else None,
                 "build_unit_id": unit["build_unit_id"],
@@ -1089,7 +1346,8 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
             "compile_units": [{"compile_database": item["path"], "status": "cataloged-unexpanded"}
                               for item in compile_databases],
             "generated_sources": generated, "targets": list(artifacts),
-            "source_only_scopes": [dict(value) for value in catalog.get("source_only_scopes", ())],
+            "source_only_scopes": active_source_scopes,
+            **({"subsumed_source_only_scopes": subsumed_source_scopes} if subsumed_source_scopes else {}),
             "link_outputs": [item for item in artifacts if PurePosixPath(str(item["path"])).suffix.lower()
                              in {".exe", ".dll", ".so", ".dylib", ".a"}],
             "relationships": [{"kind": "component_build_root", "component_id": component["component_id"],

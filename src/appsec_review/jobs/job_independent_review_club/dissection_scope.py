@@ -9,7 +9,7 @@ and resolving source IDs -- never raw personal values or literal target text.
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -19,6 +19,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
+import threading
 from types import MappingProxyType
 from typing import Any
 
@@ -443,6 +444,59 @@ _DEPLOYABLE_OR_BUILD_EXTS: frozenset[str] = frozenset({
     ".csproj", ".sln", ".props", ".targets", ".toml", ".ini", ".conf", ".cfg",
     ".env", ".properties", ".xml", ".plist", ".yml", ".yaml",
 })
+
+_BUILD_ACTION_MANIFEST_BASENAMES: frozenset[str] = frozenset({
+    "cmakelists.txt", "makefile", "gnumakefile", "meson.build", "meson_options.txt",
+    "build", "build.bazel", "workspace", "workspace.bazel", "cargo.toml",
+    "pyproject.toml", "package.json", "composer.json", "pom.xml", "build.gradle",
+    "build.gradle.kts", "settings.gradle", "go.mod", "justfile", "rakefile",
+})
+
+_BUILD_ACTION_MANIFEST_EXTS: frozenset[str] = frozenset({
+    ".cmake", ".mk", ".gradle", ".csproj", ".sln", ".props", ".targets",
+})
+
+
+def _extract_build_action_candidate_paths(payload: Mapping[str, Any]) -> tuple[str, ...]:
+    candidates: list[str] = []
+    for top_key in ("source_file", "path", "manifest", "file"):
+        raw_val = payload.get(top_key)
+        if isinstance(raw_val, str) and raw_val.strip():
+            candidates.append(raw_val.strip())
+    raw_points = payload.get("build_points")
+    if isinstance(raw_points, (list, tuple)):
+        for point in raw_points:
+            if not isinstance(point, Mapping):
+                continue
+            ev = point.get("evidence")
+            if isinstance(ev, str) and ev.strip():
+                ev_path = ev.strip().split(":", 1)[0].strip()
+                if ev_path:
+                    candidates.append(ev_path)
+            for list_key in ("sources", "headers"):
+                items = point.get(list_key)
+                if isinstance(items, (list, tuple)):
+                    for item in items:
+                        if isinstance(item, str) and item.strip():
+                            candidates.append(item.strip())
+    return tuple(dict.fromkeys(candidates))
+
+
+def _area_accepts_unanchored_build_action(source_paths: Iterable[str]) -> bool:
+    norm_paths = [p for raw in source_paths for p in (_normalize_rel_path(raw),) if p is not None]
+    if not norm_paths:
+        return True
+    for norm_p in norm_paths:
+        pp = PurePosixPath(norm_p)
+        suffix_lower = pp.suffix.lower()
+        name_lower = pp.name.lower()
+        if (
+            suffix_lower in _EXECUTABLE_CODE_EXTS
+            or suffix_lower in _BUILD_ACTION_MANIFEST_EXTS
+            or name_lower in _BUILD_ACTION_MANIFEST_BASENAMES
+        ):
+            return True
+    return False
 
 _DOC_OR_STATIC_ASSET_EXTS: frozenset[str] = frozenset({
     ".md", ".markdown", ".rst", ".adoc", ".asciidoc", ".txt", ".ipynb",
@@ -2021,8 +2075,20 @@ def _assemble_dissection_board_impl(
                         bfpayload = {}
                     comp_hint = bfpayload.get("component_id") if isinstance(bfpayload, Mapping) else None
                     targets = _resolve_target_components(comp_hint, bfrow["path"])
+                    if not targets and isinstance(bfpayload, Mapping):
+                        resolved_from_payload: list[str] = []
+                        for cand_bp in _extract_build_action_candidate_paths(bfpayload):
+                            for resolved_cid in _resolve_target_components(comp_hint, cand_bp):
+                                if resolved_cid not in resolved_from_payload:
+                                    resolved_from_payload.append(resolved_cid)
+                        if resolved_from_payload:
+                            targets = tuple(resolved_from_payload)
                     if not targets and bfrow["kind"] == "build_action":
-                        targets = tuple(c for c, a in areas.items() if a.ownership == FIRST_PARTY)
+                        fp_all = tuple(c for c, a in areas.items() if a.ownership == FIRST_PARTY)
+                        fp_build = tuple(
+                            c for c in fp_all if _area_accepts_unanchored_build_action(areas[c].source_paths)
+                        )
+                        targets = fp_build if fp_build else fp_all
                     for cid in targets:
                         if len(area_build_facts[cid]) < 2 and bfid not in area_build_facts[cid]:
                             area_build_facts[cid].append(bfid)
@@ -2553,6 +2619,61 @@ def issue_area_capability(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _ScopeAnchorIndex:
+    by_area_id: Mapping[str, ComponentBoardItem]
+    by_component_id: Mapping[str, ComponentBoardItem]
+    by_entity_id: Mapping[str, ComponentBoardItem]
+    by_source_path: Mapping[str, ComponentBoardItem]
+
+
+_SCOPE_ANCHOR_INDEX_LOCK = threading.Lock()
+_SCOPE_ANCHOR_INDEX_CACHE: OrderedDict[tuple[Any, ...], _ScopeAnchorIndex] = OrderedDict()
+_MAX_SCOPE_ANCHOR_INDEX_CACHE = 16
+
+
+def _get_scope_anchor_index(scope: DissectionBoardScope) -> _ScopeAnchorIndex:
+    cache_key = (
+        scope.run_id,
+        scope.manifest_sha256,
+        scope.read_view_sha256,
+        tuple(
+            (item.area_id, item.component_id, item.source_paths, item.entity_ids)
+            for item in scope.board_items
+        ),
+    )
+    with _SCOPE_ANCHOR_INDEX_LOCK:
+        hit = _SCOPE_ANCHOR_INDEX_CACHE.get(cache_key)
+        if hit is not None:
+            _SCOPE_ANCHOR_INDEX_CACHE.move_to_end(cache_key)
+            return hit
+
+    by_area_id: dict[str, ComponentBoardItem] = {}
+    by_component_id: dict[str, ComponentBoardItem] = {}
+    by_entity_id: dict[str, ComponentBoardItem] = {}
+    by_source_path: dict[str, ComponentBoardItem] = {}
+    for item in scope.board_items:
+        by_area_id.setdefault(item.area_id, item)
+        by_component_id.setdefault(item.component_id, item)
+        for eid in item.entity_ids:
+            by_entity_id.setdefault(eid, item)
+        for sp in item.source_paths:
+            by_source_path.setdefault(sp, item)
+
+    built = _ScopeAnchorIndex(
+        by_area_id=MappingProxyType(by_area_id),
+        by_component_id=MappingProxyType(by_component_id),
+        by_entity_id=MappingProxyType(by_entity_id),
+        by_source_path=MappingProxyType(by_source_path),
+    )
+    with _SCOPE_ANCHOR_INDEX_LOCK:
+        _SCOPE_ANCHOR_INDEX_CACHE[cache_key] = built
+        _SCOPE_ANCHOR_INDEX_CACHE.move_to_end(cache_key)
+        while len(_SCOPE_ANCHOR_INDEX_CACHE) > _MAX_SCOPE_ANCHOR_INDEX_CACHE:
+            _SCOPE_ANCHOR_INDEX_CACHE.popitem(last=False)
+    return built
+
+
 def resolve_followup_anchor(scope: DissectionBoardScope, subject_anchor: str) -> ComponentBoardItem | None:
     """Deterministically resolve ``subject_anchor`` against ``scope.board_items`` for depth-1 follow-up."""
     if not isinstance(subject_anchor, str):
@@ -2563,21 +2684,22 @@ def resolve_followup_anchor(scope: DissectionBoardScope, subject_anchor: str) ->
     if _is_excluded_target_path(anchor):
         return None
 
-    for item in scope.board_items:
-        if item.area_id == anchor:
-            return item
-    for item in scope.board_items:
-        if item.component_id == anchor:
-            return item
-    for item in scope.board_items:
-        if anchor in item.entity_ids:
-            return item
+    idx = _get_scope_anchor_index(scope)
+    hit = idx.by_area_id.get(anchor)
+    if hit is not None:
+        return hit
+    hit = idx.by_component_id.get(anchor)
+    if hit is not None:
+        return hit
+    hit = idx.by_entity_id.get(anchor)
+    if hit is not None:
+        return hit
     if not anchor.startswith("asr:"):
         norm_path = _normalize_rel_path(anchor)
         if norm_path is not None and not _is_excluded_target_path(norm_path):
-            for item in scope.board_items:
-                if norm_path in item.source_paths:
-                    return item
+            hit = idx.by_source_path.get(norm_path)
+            if hit is not None:
+                return hit
         prefix = f"{anchor}:"
         for item in scope.board_items:
             if item.component_id == f"{anchor}:root" or item.area_id == f"{anchor}:root":

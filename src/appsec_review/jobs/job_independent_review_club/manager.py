@@ -42,7 +42,33 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
-from appsec_review.retrieval.core import retrieval_caller
+from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
+
+try:
+    from appsec_review.inference import shutdown_copilot_worker_pool  # type: ignore[attr-defined]
+except ImportError:
+    try:
+        from appsec_review.inference._copilot_worker import (  # type: ignore[attr-defined]
+            shutdown_copilot_worker_pool,
+        )
+    except ImportError:
+        shutdown_copilot_worker_pool = None  # type: ignore[assignment]
+
+
+def _shutdown_copilot_worker_pool() -> None:
+    fn: Callable[[], Any] | None = shutdown_copilot_worker_pool
+    if fn is None:
+        try:
+            from appsec_review.inference import shutdown_copilot_worker_pool as fn  # type: ignore[attr-defined]
+        except ImportError:
+            try:
+                from appsec_review.inference._copilot_worker import (  # type: ignore[attr-defined]
+                    shutdown_copilot_worker_pool as fn,
+                )
+            except ImportError:
+                fn = None
+    if callable(fn):
+        fn()
 from appsec_review.retrieval.model import EntityKind
 from appsec_review.review import obligations
 from appsec_review.review.capability import (
@@ -1187,6 +1213,58 @@ def _clip_route_excerpt(
     return raw_ex[start:end], True
 
 
+_CORE_MEMO_INIT_LOCK = threading.Lock()
+
+
+def _core_singleflight_memo(
+    raw_core: Any,
+    key: tuple[Any, ...],
+    compute: Callable[[], Any],
+) -> Any:
+    if not isinstance(raw_core, RetrievalCore):
+        return compute()
+    guard = getattr(raw_core, "_club_memo_guard", None)
+    if guard is None:
+        with _CORE_MEMO_INIT_LOCK:
+            guard = getattr(raw_core, "_club_memo_guard", None)
+            if guard is None:
+                guard = threading.Lock()
+                setattr(raw_core, "_club_memo_locks", {})
+                setattr(raw_core, "_club_memo_store", {})
+                setattr(raw_core, "_club_memo_guard", guard)
+    locks: dict[tuple[Any, ...], threading.Lock] = getattr(raw_core, "_club_memo_locks")
+    store: dict[tuple[Any, ...], Any] = getattr(raw_core, "_club_memo_store")
+    with guard:
+        if key in store:
+            return store[key]
+        key_lock = locks.get(key)
+        if key_lock is None:
+            key_lock = threading.Lock()
+            locks[key] = key_lock
+    with key_lock:
+        with guard:
+            if key in store:
+                return store[key]
+        computed = compute()
+        with guard:
+            store[key] = computed
+        return computed
+
+
+def _clone_peer_summaries(summaries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    cloned: list[dict[str, Any]] = []
+    for item in summaries:
+        copy_item = dict(item)
+        if isinstance(copy_item.get("matched_routes"), (list, tuple)):
+            copy_item["matched_routes"] = list(copy_item["matched_routes"])
+        if isinstance(copy_item.get("peer_symbols"), (list, tuple)):
+            copy_item["peer_symbols"] = list(copy_item["peer_symbols"])
+        if isinstance(copy_item.get("peer_entity_labels"), (list, tuple)):
+            copy_item["peer_entity_labels"] = list(copy_item["peer_entity_labels"])
+        cloned.append(copy_item)
+    return cloned
+
+
 def lookup_sast_blind_dfd_peer_entities(
     raw_core: Any,
     area_paths: Sequence[str],
@@ -1195,6 +1273,7 @@ def lookup_sast_blind_dfd_peer_entities(
     *,
     scope: DissectionBoardScope | None = None,
     max_excerpt_chars: int = _MAX_CLUB_PEER_EXCERPT_CHARS,
+    area_id: str | None = None,
 ) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
     """Discover cross-component SAST-blind peer `/api/...` route constructs and summaries."""
     if raw_core is None:
@@ -1202,13 +1281,57 @@ def lookup_sast_blind_dfd_peer_entities(
     route_tokens = _extract_api_route_tokens(neutral_predicate, excerpts)
     if not route_tokens:
         return (), []
-
-    area_path_set = {
+    norm_area_paths = tuple(sorted({
         norm_p
         for raw_p in area_paths
         for norm_p in (_normalize_rel_path(raw_p),)
         if norm_p is not None
-    }
+    }))
+    if isinstance(raw_core, RetrievalCore):
+        memo_key = (
+            "club_inline_dfd_peers",
+            area_id or "",
+            norm_area_paths,
+            route_tokens,
+            int(max_excerpt_chars),
+            getattr(scope, "read_view_sha256", None),
+            raw_core.__dict__.get("find"),
+            raw_core.__dict__.get("search"),
+            getattr(type(raw_core), "find", None),
+            getattr(type(raw_core), "search", None),
+        )
+        cached_ids, cached_summaries = _core_singleflight_memo(
+            raw_core,
+            memo_key,
+            lambda: _lookup_sast_blind_dfd_peer_entities_uncached(
+                raw_core,
+                norm_area_paths,
+                route_tokens,
+                scope=scope,
+                max_excerpt_chars=max_excerpt_chars,
+            ),
+        )
+        return cached_ids, _clone_peer_summaries(cached_summaries)
+    peer_ids, peer_summaries = _lookup_sast_blind_dfd_peer_entities_uncached(
+        raw_core,
+        norm_area_paths,
+        route_tokens,
+        scope=scope,
+        max_excerpt_chars=max_excerpt_chars,
+    )
+    return peer_ids, _clone_peer_summaries(peer_summaries)
+
+
+def _lookup_sast_blind_dfd_peer_entities_uncached(
+    raw_core: Any,
+    norm_area_paths: tuple[str, ...],
+    route_tokens: tuple[str, ...],
+    *,
+    scope: DissectionBoardScope | None = None,
+    max_excerpt_chars: int = _MAX_CLUB_PEER_EXCERPT_CHARS,
+) -> tuple[tuple[str, ...], tuple[dict[str, Any], ...]]:
+
+    area_path_set = set(norm_area_paths)
     blind = bind_cell_core(raw_core, scanner_blind=True)
     raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 24)
     max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 24
@@ -1221,7 +1344,7 @@ def lookup_sast_blind_dfd_peer_entities(
         if not isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) or idx in blind_indexes
     )
     if not search_indexes:
-        return (), []
+        return (), ()
     construct_indexes = tuple(
         idx for idx in ("graph", "analysis")
         if not isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) or idx in blind_indexes
@@ -1298,7 +1421,7 @@ def lookup_sast_blind_dfd_peer_entities(
                 _probe_peer_route(f"/{segs[0]}/{segs[1]}", route_tok)
 
     if not peer_paths:
-        return (), []
+        return (), ()
 
     peer_source_files: list[tuple[str, str]] = []
     for peer_p in peer_paths[:_MAX_CLUB_PEER_SOURCE_FILES]:
@@ -1424,7 +1547,7 @@ def lookup_sast_blind_dfd_peer_entities(
         *(src_eid for src_eid, _ in peer_source_files),
         *chosen_construct_ids,
     ]))
-    return peer_entity_ids, peer_summaries
+    return peer_entity_ids, tuple(peer_summaries)
 
 
 def _row_has_sast_marker(value: Any) -> bool:
@@ -1736,10 +1859,50 @@ def lookup_sast_blind_area_constructs(
     source_paths: Sequence[str],
     *,
     max_symbols: int = MAX_AREA_SYMBOLS,
+    area_id: str | None = None,
 ) -> tuple[str, ...]:
     """Discover SAST-blind callable symbol/ast_node/entry_point/sink_site constructs across all area files."""
     if raw_core is None or not source_paths:
         return ()
+    norm_paths = tuple(
+        norm_sp
+        for raw_sp in dict.fromkeys(source_paths)
+        for norm_sp in (_normalize_rel_path(raw_sp),)
+        if norm_sp is not None and not _is_excluded_target_path(norm_sp)
+    )
+    if not norm_paths:
+        return ()
+    if isinstance(raw_core, RetrievalCore):
+        memo_key = (
+            "club_area_constructs",
+            area_id or "",
+            norm_paths,
+            int(max_symbols),
+            raw_core.__dict__.get("find"),
+            getattr(type(raw_core), "find", None),
+        )
+        return _core_singleflight_memo(
+            raw_core,
+            memo_key,
+            lambda: _lookup_sast_blind_area_constructs_uncached(
+                raw_core,
+                norm_paths,
+                max_symbols=max_symbols,
+            ),
+        )
+    return _lookup_sast_blind_area_constructs_uncached(
+        raw_core,
+        norm_paths,
+        max_symbols=max_symbols,
+    )
+
+
+def _lookup_sast_blind_area_constructs_uncached(
+    raw_core: Any,
+    norm_paths: tuple[str, ...],
+    *,
+    max_symbols: int = MAX_AREA_SYMBOLS,
+) -> tuple[str, ...]:
     raw_indexes = getattr(raw_core, "indexes", None)
     if isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)):
         avail = {idx for idx in ("analysis", "graph") if idx in raw_indexes}
@@ -1776,10 +1939,7 @@ def lookup_sast_blind_area_constructs(
         return collected
 
     idx_tuple = tuple(sorted(avail))
-    for raw_sp in dict.fromkeys(source_paths):
-        norm_sp = _normalize_rel_path(raw_sp)
-        if norm_sp is None or _is_excluded_target_path(norm_sp):
-            continue
+    for norm_sp in norm_paths:
         for sym_row in _paged_find("symbol", norm_sp, idx_tuple, max_pages=4):
             sid = str(sym_row.get("identity") or "")
             if not LOGICAL_ID_RE.fullmatch(sid) or sid.startswith(TOOL_OBSERVATION_PREFIX) or sid in seen_ids:
@@ -1816,6 +1976,128 @@ def lookup_sast_blind_area_constructs(
 
     selected_syms = _select_area_symbols_round_robin(sym_by_file, ast_by_file, max_symbols=max_symbols)
     return tuple(dict.fromkeys([*selected_syms, *direct_ids]))
+
+
+_MAX_AREA_SOURCE_SPANS = 24
+_PRIMARY_SOURCE_SPAN_INDEXES: tuple[str, ...] = ("source", "tags", "analysis", "graph", "inventory")
+
+
+def lookup_sast_blind_area_source_spans(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    *,
+    max_spans: int = _MAX_AREA_SOURCE_SPANS,
+    area_id: str | None = None,
+    meta_out: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, ...]:
+    """Discover SAST-blind ``asr:source_span:`` construct entities across area files for tool-free reconcile."""
+    if raw_core is None or not source_paths or max_spans <= 0:
+        return ()
+    norm_paths = tuple(
+        norm_sp
+        for raw_sp in dict.fromkeys(source_paths)
+        for norm_sp in (_normalize_rel_path(raw_sp),)
+        if norm_sp is not None and not _is_excluded_target_path(norm_sp)
+    )
+    if not norm_paths:
+        return ()
+
+    def _compute() -> tuple[tuple[str, ...], dict[str, dict[str, Any]]]:
+        raw_indexes = getattr(raw_core, "indexes", None)
+        if isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)):
+            primary_avail = tuple(idx for idx in _PRIMARY_SOURCE_SPAN_INDEXES if idx in raw_indexes)
+            fallback_avail = ("debug_symbols",) if "debug_symbols" in raw_indexes else ()
+        else:
+            primary_avail = _PRIMARY_SOURCE_SPAN_INDEXES
+            fallback_avail = ()
+        if not primary_avail and not fallback_avail:
+            return (), {}
+
+        blind = bind_cell_core(raw_core, scanner_blind=True)
+        raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 25)
+        page_limit = (
+            min(50, int(raw_max))
+            if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1
+            else 25
+        )
+        found_meta: dict[str, dict[str, Any]] = {}
+
+        def _collect_from_indexes(idx_tuple: tuple[str, ...]) -> dict[str, list[tuple[int, str]]]:
+            by_file: dict[str, list[tuple[int, str]]] = {}
+            seen: set[str] = set()
+            for norm_sp in norm_paths:
+                resp: Any = None
+                with contextlib.suppress(Exception):
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_source_spans", if_unset=True):
+                        resp = blind.find(
+                            kind="source_span",
+                            path=norm_sp,
+                            indexes=idx_tuple,
+                            limit=page_limit,
+                        )
+                if not isinstance(resp, Mapping):
+                    continue
+                for row in resp.get("results", ()) or ():
+                    if not isinstance(row, Mapping):
+                        continue
+                    sid = str(row.get("identity") or "")
+                    if (
+                        not sid.startswith("asr:source_span:")
+                        or not LOGICAL_ID_RE.fullmatch(sid)
+                        or sid.startswith(TOOL_OBSERVATION_PREFIX)
+                        or row.get("index") == "observations"
+                        or sid in seen
+                    ):
+                        continue
+                    seen.add(sid)
+                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                    s_line = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) else 0
+                    by_file.setdefault(norm_sp, []).append((s_line, sid))
+                    meta_entry = _extract_meta_from_row(row)
+                    meta_entry.setdefault("path", norm_sp)
+                    found_meta[sid] = meta_entry
+            return by_file
+
+        spans_by_file = _collect_from_indexes(primary_avail) if primary_avail else {}
+        if not spans_by_file and fallback_avail:
+            spans_by_file = _collect_from_indexes(fallback_avail)
+        if not spans_by_file:
+            return (), {}
+
+        ordered_files = sorted(spans_by_file)
+        for fp in ordered_files:
+            spans_by_file[fp].sort()
+        selected: list[str] = []
+        round_idx = 0
+        while len(selected) < max_spans:
+            progressed = False
+            for fp in ordered_files:
+                bucket = spans_by_file[fp]
+                if round_idx < len(bucket):
+                    selected.append(bucket[round_idx][1])
+                    progressed = True
+                    if len(selected) >= max_spans:
+                        break
+            if not progressed:
+                break
+            round_idx += 1
+        return tuple(sorted(dict.fromkeys(selected))), found_meta
+
+    if isinstance(raw_core, RetrievalCore):
+        memo_key = (
+            "club_area_source_spans",
+            area_id or "",
+            norm_paths,
+            int(max_spans),
+            raw_core.__dict__.get("find"),
+            getattr(type(raw_core), "find", None),
+        )
+        span_ids, cached_meta = _core_singleflight_memo(raw_core, memo_key, _compute)
+    else:
+        span_ids, cached_meta = _compute()
+    if meta_out is not None and cached_meta:
+        meta_out.update(cached_meta)
+    return span_ids
 
 
 _PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
@@ -3061,6 +3343,17 @@ def _make_observation_expander(
 _IDENT_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+def _label_table_construct_entities(labels: LabelTable) -> tuple[str, ...]:
+    return tuple(
+        eid
+        for eid in labels.labels.values()
+        if isinstance(eid, str)
+        and ":" in eid
+        and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+        and eid.split(":", 2)[1] in _CONSTRUCT_ANCHOR_KINDS
+    )
+
+
 def _enrich_proposition_construct_entities(
     *,
     aff: list[str],
@@ -3072,6 +3365,7 @@ def _enrich_proposition_construct_entities(
     reader_observations: Sequence[Mapping[str, Any]] = (),
     entity_meta_cache: dict[str, dict[str, Any]] | None = None,
     meta_lock: threading.RLock | threading.Lock | None = None,
+    precomputed_area_constructs: tuple[str, ...] | None = None,
 ) -> tuple[list[str], list[str], bool]:
     """Enrich file-only or misbound non-callable propositions with grounded SAST-blind function constructs."""
     only_file_or_indirect = bool(aff) and all(
@@ -3097,10 +3391,18 @@ def _enrich_proposition_construct_entities(
             if isinstance(oc, str) and LOGICAL_ID_RE.fullmatch(oc) and not oc.startswith(TOOL_OBSERVATION_PREFIX)
         ),
     ]))
-    if raw_core is not None and area_source_paths:
-        for extra_cid in lookup_sast_blind_area_constructs(raw_core, area_source_paths):
-            if extra_cid not in known_eids:
-                known_eids.append(extra_cid)
+    extra_constructs = (
+        precomputed_area_constructs
+        if precomputed_area_constructs is not None
+        else (
+            lookup_sast_blind_area_constructs(raw_core, area_source_paths)
+            if raw_core is not None and area_source_paths
+            else ()
+        )
+    )
+    for extra_cid in extra_constructs:
+        if extra_cid not in known_eids:
+            known_eids.append(extra_cid)
 
     meta_map = (
         lookup_sast_blind_entity_meta(raw_core, known_eids, cache=entity_meta_cache, lock=meta_lock)
@@ -3263,6 +3565,8 @@ def _make_reconciliation_expander(
     reader_observations: Sequence[Mapping[str, Any]] = (),
     entity_meta_cache: dict[str, dict[str, Any]] | None = None,
     meta_lock: threading.RLock | threading.Lock | None = None,
+    precomputed_area_constructs: tuple[str, ...] | None = None,
+    tool_free: bool = False,
 ) -> Callable[[Mapping[str, Any], LabelTable], Expansion]:
     def _expand(raw: Mapping[str, Any], labels: LabelTable) -> Expansion:
         exp = Expansion()
@@ -3353,6 +3657,10 @@ def _make_reconciliation_expander(
         if outcome != "propositions_emitted" and raw_props:
             exp.errors.append(f"outcome {outcome!r} must have empty propositions list")
 
+        effective_area_constructs: tuple[str, ...] | None = precomputed_area_constructs
+        local_meta_cache: dict[str, dict[str, Any]] = (
+            entity_meta_cache if entity_meta_cache is not None else {}
+        )
         clean_props: list[dict[str, Any]] = []
         for idx, prop in enumerate(raw_props):
             sec_pred = str(prop["security_predicate"]).strip()
@@ -3389,6 +3697,12 @@ def _make_reconciliation_expander(
                 area_graph_scopes=area_graph_scopes,
             )
             if aff:
+                if effective_area_constructs is None:
+                    effective_area_constructs = (
+                        lookup_sast_blind_area_constructs(raw_core, area_source_paths)
+                        if raw_core is not None and area_source_paths
+                        else ()
+                    )
                 aff, cites, did_enrich = _enrich_proposition_construct_entities(
                     aff=aff,
                     cites=cites,
@@ -3397,18 +3711,46 @@ def _make_reconciliation_expander(
                     raw_core=raw_core,
                     area_source_paths=area_source_paths,
                     reader_observations=reader_observations,
-                    entity_meta_cache=entity_meta_cache,
+                    entity_meta_cache=local_meta_cache,
                     meta_lock=meta_lock,
+                    precomputed_area_constructs=effective_area_constructs,
                 )
                 if did_enrich:
                     exp.note(f"propositions[{idx}].affected_entities enriched with grounded construct entity")
             if aff and all(eid.split(":", 2)[1] in _FILE_OR_INDIRECT_CONSTRUCT_KINDS for eid in aff if ":" in eid):
-                exp.errors.append(
-                    f"propositions[{idx}].affected_entities cites only file-level/indirect labels; "
-                    "retrieve and cite at least one construct-level label (symbol, sink_site, ast_node, "
-                    "source_span, call_site, build_action, or compile_unit)"
-                )
-                continue
+                label_construct_eids = _label_table_construct_entities(labels)
+                has_available_construct = bool(label_construct_eids)
+                if not has_available_construct and not tool_free and raw_core is not None and area_source_paths:
+                    if effective_area_constructs is None:
+                        effective_area_constructs = lookup_sast_blind_area_constructs(raw_core, area_source_paths)
+                    has_available_construct = bool(effective_area_constructs)
+                if has_available_construct and label_construct_eids and raw_core is not None:
+                    aff_paths = [
+                        str(m["path"])
+                        for eid in aff
+                        for m in ((local_meta_cache.get(eid) or {}),)
+                        if isinstance(m.get("path"), str) and m["path"]
+                    ]
+                    if aff_paths and all(_is_declarative_config_path(p) for p in aff_paths):
+                        aff_path_variants = {
+                            vp for p in aff_paths for vp in _norm_area_path_variants(p)
+                        }
+                        if not any(
+                            isinstance((local_meta_cache.get(ceid) or {}).get("path"), str)
+                            and bool(
+                                set(_norm_area_path_variants(local_meta_cache[ceid]["path"]))
+                                & aff_path_variants
+                            )
+                            for ceid in label_construct_eids
+                        ):
+                            has_available_construct = False
+                if has_available_construct:
+                    exp.errors.append(
+                        f"propositions[{idx}].affected_entities cites only file-level/indirect labels; "
+                        "retrieve and cite at least one construct-level label (symbol, sink_site, ast_node, "
+                        "source_span, call_site, build_action, or compile_unit)"
+                    )
+                    continue
             clean_props.append({
                 "neutral_predicate": str(prop["neutral_predicate"]).strip(),
                 "security_predicate": sec_pred,
@@ -3631,6 +3973,7 @@ class _AssignmentOutcome:
     seen_identities: frozenset[str]
     returned_before_cutoff: bool = False
     retryable_failure: bool = False
+    failure_gap: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3771,12 +4114,14 @@ class ClubManager:
         self._pinned_bundles: set[str] = set()
         self._symbol_cache: dict[str, str | None] = {}
         self._entity_meta_cache: dict[str, dict[str, Any]] = {}
+        self._memo_key_locks: dict[tuple[Any, ...], threading.Lock] = {}
         self._bin_dissection_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
-        self._area_constructs_cache: dict[tuple[str, ...], tuple[str, ...]] = {}
+        self._area_constructs_cache: dict[str | tuple[str, ...], tuple[str, ...]] = {}
+        self._area_source_spans_cache: dict[str | tuple[str, ...], tuple[str, ...]] = {}
         self._excerpts_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         self._raw_seed_excerpts_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
-        self._dfd_route_peers_cache: dict[tuple[str, ...], tuple[tuple[str, ...], list[dict[str, Any]]]] = {}
+        self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
         self._contract_excerpts_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._selecting_areas: set[str] = set()
         self._answering_message_ids: set[str] = set()
@@ -3833,18 +4178,31 @@ class ClubManager:
         with model_sem, self._inflight_semaphore:
             yield
 
+    def _key_lock(self, key: tuple[Any, ...]) -> threading.Lock:
+        with self._lock:
+            lock = self._memo_key_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._memo_key_locks[key] = lock
+            return lock
+
     def _cached_bin_dissection(self, all_paths: tuple[str, ...]) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
         with self._lock:
             hit = self._bin_dissection_cache.get(all_paths)
         if hit is not None:
-            return list(hit[0]), hit[1]
-        meta_found: dict[str, dict[str, Any]] = {}
-        computed = build_inline_binary_dissection_context(self._core, all_paths, meta_out=meta_found)
-        with self._lock:
-            if meta_found:
-                self._entity_meta_cache.update(meta_found)
-            self._bin_dissection_cache[all_paths] = computed
-        return list(computed[0]), computed[1]
+            return [dict(item) for item in hit[0]], hit[1]
+        with self._key_lock(("bin_dissection", all_paths)):
+            with self._lock:
+                hit = self._bin_dissection_cache.get(all_paths)
+            if hit is not None:
+                return [dict(item) for item in hit[0]], hit[1]
+            meta_found: dict[str, dict[str, Any]] = {}
+            computed = build_inline_binary_dissection_context(self._core, all_paths, meta_out=meta_found)
+            with self._lock:
+                if meta_found:
+                    self._entity_meta_cache.update(meta_found)
+                self._bin_dissection_cache[all_paths] = computed
+            return [dict(item) for item in computed[0]], computed[1]
 
     def _cached_module_excerpts(
         self,
@@ -3863,18 +4221,23 @@ class ClubManager:
         with self._lock:
             hit = self._excerpts_cache.get(key)
         if hit is not None:
-            return list(hit)
-        kwargs: dict[str, Any] = {}
-        if max_file_chars is not None:
-            kwargs["max_file_chars"] = max_file_chars
-        if max_total_chars is not None:
-            kwargs["max_total_chars"] = max_total_chars
-        if area_paths is not None:
-            kwargs["area_paths"] = area_paths
-        computed = build_inline_module_excerpts(self._core, labelled_entities, **kwargs)
-        with self._lock:
-            self._excerpts_cache[key] = computed
-        return list(computed)
+            return [dict(item) for item in hit]
+        with self._key_lock(("module_excerpts", key)):
+            with self._lock:
+                hit = self._excerpts_cache.get(key)
+            if hit is not None:
+                return [dict(item) for item in hit]
+            kwargs: dict[str, Any] = {}
+            if max_file_chars is not None:
+                kwargs["max_file_chars"] = max_file_chars
+            if max_total_chars is not None:
+                kwargs["max_total_chars"] = max_total_chars
+            if area_paths is not None:
+                kwargs["area_paths"] = area_paths
+            computed = build_inline_module_excerpts(self._core, labelled_entities, **kwargs)
+            with self._lock:
+                self._excerpts_cache[key] = computed
+            return [dict(item) for item in computed]
 
     def _cached_seed_excerpts_for_paths(
         self,
@@ -3887,15 +4250,20 @@ class ClubManager:
         with self._lock:
             hit = self._raw_seed_excerpts_cache.get(key)
         if hit is not None:
-            return list(hit)
-        seed_entities = [
-            {"label": f"S{idx}", "entity_id": eid, "kind": "source_file"}
-            for idx, eid in enumerate(source_file_eids, start=1)
-        ]
-        computed = build_inline_module_excerpts(self._core, seed_entities, area_paths=all_paths)
-        with self._lock:
-            self._raw_seed_excerpts_cache[key] = computed
-        return list(computed)
+            return [dict(item) for item in hit]
+        with self._key_lock(("seed_excerpts", key)):
+            with self._lock:
+                hit = self._raw_seed_excerpts_cache.get(key)
+            if hit is not None:
+                return [dict(item) for item in hit]
+            seed_entities = [
+                {"label": f"S{idx}", "entity_id": eid, "kind": "source_file"}
+                for idx, eid in enumerate(source_file_eids, start=1)
+            ]
+            computed = build_inline_module_excerpts(self._core, seed_entities, area_paths=all_paths)
+            with self._lock:
+                self._raw_seed_excerpts_cache[key] = computed
+            return [dict(item) for item in computed]
 
     def _cached_contract_excerpts(
         self,
@@ -3908,21 +4276,26 @@ class ClubManager:
         with self._lock:
             hit = self._contract_excerpts_cache.get(cache_key)
         if hit is not None:
-            return list(hit[0]), hit[1]
-        meta_found: dict[str, dict[str, Any]] = {}
-        records, eids = build_inline_contract_excerpts(
-            self._core,
-            all_paths,
-            excerpts,
-            component_id=component_id,
-            area_name=area_name,
-            meta_out=meta_found,
-        )
-        with self._lock:
-            if meta_found:
-                self._entity_meta_cache.update(meta_found)
-            self._contract_excerpts_cache[cache_key] = (records, eids)
-        return list(records), eids
+            return [dict(item) for item in hit[0]], hit[1]
+        with self._key_lock(("contract_excerpts", cache_key)):
+            with self._lock:
+                hit = self._contract_excerpts_cache.get(cache_key)
+            if hit is not None:
+                return [dict(item) for item in hit[0]], hit[1]
+            meta_found: dict[str, dict[str, Any]] = {}
+            records, eids = build_inline_contract_excerpts(
+                self._core,
+                all_paths,
+                excerpts,
+                component_id=component_id,
+                area_name=area_name,
+                meta_out=meta_found,
+            )
+            with self._lock:
+                if meta_found:
+                    self._entity_meta_cache.update(meta_found)
+                self._contract_excerpts_cache[cache_key] = (records, eids)
+            return [dict(item) for item in records], eids
 
     def _cached_dfd_context(
         self,
@@ -3933,44 +4306,101 @@ class ClubManager:
         with self._lock:
             hit = self._dfd_context_cache.get(key)
         if hit is not None:
-            return list(hit)
-        computed = build_inline_dfd_threat_context(self._core, all_paths, shared_boundaries)
-        with self._lock:
-            self._dfd_context_cache[key] = computed
-        return list(computed)
+            return [dict(item) for item in hit]
+        with self._key_lock(("dfd_context", key)):
+            with self._lock:
+                hit = self._dfd_context_cache.get(key)
+            if hit is not None:
+                return [dict(item) for item in hit]
+            computed = build_inline_dfd_threat_context(self._core, all_paths, shared_boundaries)
+            with self._lock:
+                self._dfd_context_cache[key] = computed
+            return [dict(item) for item in computed]
 
-    def _cached_area_constructs(self, all_paths: tuple[str, ...]) -> tuple[str, ...]:
+    def _cached_area_constructs(
+        self,
+        all_paths: tuple[str, ...],
+        *,
+        area_id: str | None = None,
+    ) -> tuple[str, ...]:
         if not all_paths:
             return ()
+        cache_key: str | tuple[str, ...] = f"area:{area_id}" if area_id else all_paths
         with self._lock:
-            hit = self._area_constructs_cache.get(all_paths)
+            hit = self._area_constructs_cache.get(cache_key)
         if hit is not None:
             return hit
-        computed = lookup_sast_blind_area_constructs(self._core, all_paths)
+        with self._key_lock(("area_constructs", cache_key)):
+            with self._lock:
+                hit = self._area_constructs_cache.get(cache_key)
+            if hit is not None:
+                return hit
+            computed = lookup_sast_blind_area_constructs(
+                self._core,
+                all_paths,
+                area_id=area_id,
+            )
+            with self._lock:
+                self._area_constructs_cache[cache_key] = computed
+            return computed
+
+    def _cached_area_source_spans(self, area: ComponentBoardItem) -> tuple[str, ...]:
+        base_paths = tuple(sorted(set(area.source_paths)))
+        if not base_paths:
+            return ()
+        cache_key: str = f"area:{area.area_id}"
         with self._lock:
-            self._area_constructs_cache[all_paths] = computed
-        return computed
+            hit = self._area_source_spans_cache.get(cache_key)
+        if hit is not None:
+            return hit
+        with self._key_lock(("area_source_spans", cache_key)):
+            with self._lock:
+                hit = self._area_source_spans_cache.get(cache_key)
+            if hit is not None:
+                return hit
+            meta_found: dict[str, dict[str, Any]] = {}
+            computed = lookup_sast_blind_area_source_spans(
+                self._core,
+                base_paths,
+                area_id=area.area_id,
+                meta_out=meta_found,
+            )
+            with self._lock:
+                if meta_found:
+                    self._entity_meta_cache.update(meta_found)
+                self._area_source_spans_cache[cache_key] = computed
+            return computed
 
     def _cached_dfd_route_peers(
         self,
         all_paths: tuple[str, ...],
         excerpts: Sequence[Mapping[str, Any]],
+        *,
+        area_id: str | None = None,
     ) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
         if not excerpts:
             return (), []
+        cache_key: str | tuple[str, ...] = f"area:{area_id}" if area_id else all_paths
         with self._lock:
-            hit = self._dfd_route_peers_cache.get(all_paths)
+            hit = self._dfd_route_peers_cache.get(cache_key)
         if hit is not None:
-            return hit[0], list(hit[1])
-        peer_ids, summaries = lookup_sast_blind_dfd_peer_entities(
-            self._core,
-            all_paths,
-            excerpts,
-            scope=self._scope,
-        )
-        with self._lock:
-            self._dfd_route_peers_cache[all_paths] = (peer_ids, summaries)
-        return peer_ids, list(summaries)
+            return hit[0], _clone_peer_summaries(hit[1])
+        with self._key_lock(("dfd_route_peers", cache_key)):
+            with self._lock:
+                hit = self._dfd_route_peers_cache.get(cache_key)
+            if hit is not None:
+                return hit[0], _clone_peer_summaries(hit[1])
+            peer_ids, summaries = lookup_sast_blind_dfd_peer_entities(
+                self._core,
+                all_paths,
+                excerpts,
+                scope=self._scope,
+                area_id=area_id,
+            )
+            frozen_summaries = tuple(_clone_peer_summaries(summaries))
+            with self._lock:
+                self._dfd_route_peers_cache[cache_key] = (peer_ids, frozen_summaries)
+            return peer_ids, _clone_peer_summaries(frozen_summaries)
 
     @property
     def store(self) -> ClubCoordinationStore:
@@ -4264,6 +4694,7 @@ class ClubManager:
         model_cfg_override: IndependentClubModelSettings | None = None,
         reasoning_override: str | None = None,
         on_lease_acquired: Callable[[], None] | None = None,
+        record_failure_gap: bool = True,
     ) -> _AssignmentOutcome:
         model_cfg = (
             model_cfg_override
@@ -4308,13 +4739,15 @@ class ClubManager:
                     limits={"remaining_club_seconds": lease.remaining_club_seconds, "timeout_seconds": 0},
                     metadata={"lifecycle": lease.lifecycle.value, "failure_layer": lease.failure_layer.value},
                 )
-                self._add_gap(producer_gap(
+                expired_gap = producer_gap(
                     GapCode.PRODUCER_REPORTED_GAP,
                     f"club deadline expired before dispatching {phase_name} on {area.area_id}",
                     unit_id=self._unit_id,
                     scope_id=area.area_id,
                     retryable=False,
-                ))
+                )
+                if record_failure_gap:
+                    self._add_gap(expired_gap)
                 return _AssignmentOutcome(
                     lease=lease,
                     succeeded=False,
@@ -4323,13 +4756,15 @@ class ClubManager:
                     actor_record=None,
                     receipt_sha256=None,
                     seen_identities=frozenset(),
+                    failure_gap=expired_gap,
                 )
 
             assert lease.attempt_id is not None
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
+            base_area_paths = tuple(sorted(set(area.source_paths)))
             area_construct_ids = (
-                self._cached_area_constructs(all_paths)
+                self._cached_area_constructs(base_area_paths, area_id=area.area_id)
                 if phase_name != "select_and_frame_area"
                 else ()
             )
@@ -4339,21 +4774,40 @@ class ClubManager:
                 else ([], ())
             )
             if phase_name != "select_and_frame_area":
-                area_src_eids = tuple(sorted({
-                    eid for eid in (*area.entity_ids, *extra_entities)
+                base_area_src_eids = tuple(sorted({
+                    eid for eid in area.entity_ids
                     if isinstance(eid, str)
                     and eid.startswith("asr:source_file:")
                     and LOGICAL_ID_RE.fullmatch(eid)
                     and not eid.startswith(TOOL_OBSERVATION_PREFIX)
                 }))
-                seed_excerpts = self._cached_seed_excerpts_for_paths(area_src_eids, all_paths)
+                base_seed_excerpts = self._cached_seed_excerpts_for_paths(base_area_src_eids, base_area_paths)
+                area_src_eids = tuple(sorted({
+                    *base_area_src_eids,
+                    *(
+                        eid for eid in extra_entities
+                        if isinstance(eid, str)
+                        and eid.startswith("asr:source_file:")
+                        and LOGICAL_ID_RE.fullmatch(eid)
+                        and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+                    ),
+                }))
+                seed_excerpts = (
+                    base_seed_excerpts
+                    if area_src_eids == base_area_src_eids and all_paths == base_area_paths
+                    else self._cached_seed_excerpts_for_paths(area_src_eids, all_paths)
+                )
                 raw_contract_excerpts, contract_entity_ids = self._cached_contract_excerpts(
                     all_paths,
                     area.component_id,
                     area.name,
                     seed_excerpts,
                 )
-                peer_entity_ids, raw_dfd_route_peers = self._cached_dfd_route_peers(all_paths, seed_excerpts)
+                peer_entity_ids, raw_dfd_route_peers = self._cached_dfd_route_peers(
+                    base_area_paths,
+                    base_seed_excerpts,
+                    area_id=area.area_id,
+                )
             else:
                 raw_contract_excerpts, contract_entity_ids = [], ()
                 peer_entity_ids, raw_dfd_route_peers = (), []
@@ -4845,13 +5299,15 @@ class ClubManager:
                 metadata={"lifecycle": fail_lifecycle.value, "failure_layer": fail_layer.value},
             )
             is_retryable = _is_retryable_assignment_failure(root_exc, fail_layer)
-            self._add_gap(producer_gap(
+            fail_gap = producer_gap(
                 GapCode.PRODUCER_FAILED,
                 f"club worker {role.value} failed in {phase_name} on {area.area_id} ({fail_layer.value}): {err_detail}",
                 unit_id=self._unit_id,
                 scope_id=area.area_id,
                 retryable=is_retryable,
-            ))
+            )
+            if record_failure_gap:
+                self._add_gap(fail_gap)
             return _AssignmentOutcome(
                 lease=lease,
                 succeeded=False,
@@ -4861,6 +5317,7 @@ class ClubManager:
                 receipt_sha256=receipt_sha,
                 seen_identities=frozenset(),
                 retryable_failure=is_retryable,
+                failure_gap=fail_gap,
             )
 
     def _select_and_claim_area(
@@ -5944,6 +6401,8 @@ class ClubManager:
             for obs in (task_input.get(obs_k),)
             if isinstance(obs, Mapping)
         )
+        base_area_paths = tuple(sorted(set(area.source_paths)))
+        precomputed_constructs = self._cached_area_constructs(base_area_paths, area_id=area.area_id)
         rec_expander = _make_reconciliation_expander(
             self._schemas,
             raw_core=self._core,
@@ -5952,6 +6411,8 @@ class ClubManager:
             reader_observations=rec_reader_obs,
             entity_meta_cache=self._entity_meta_cache,
             meta_lock=self._lock,
+            precomputed_area_constructs=precomputed_constructs,
+            tool_free=True,
         )
         primary_cfg = self._model_for_assignment(role=Role.CLUB_TEAM_LEAD, task=TASK_RECONCILE)
         primary_outcome = self._execute_assignment(
@@ -5973,6 +6434,7 @@ class ClubManager:
             max_turns_override=1,
             max_queries_override=0,
             tools_override=(),
+            record_failure_gap=False,
         )
         lead_outcomes.append(primary_outcome)
         primary_refused = (
@@ -5984,12 +6446,17 @@ class ClubManager:
         if primary_outcome.succeeded and primary_outcome.payload is not None and not primary_refused:
             return primary_outcome
         if primary_outcome.returned_before_cutoff:
+            if primary_outcome.failure_gap is not None:
+                self._add_gap(primary_outcome.failure_gap)
             return primary_outcome
         rescue_target = self._resolve_reconcile_rescue_target(primary_cfg)
         if rescue_target is None:
+            if primary_outcome.failure_gap is not None:
+                self._add_gap(primary_outcome.failure_gap)
             return primary_outcome
         rescue_tag, rescue_cfg = rescue_target
 
+        pending_primary_gap: dict[str, Any] | None = primary_outcome.failure_gap
         if primary_refused:
             if auto_finalize_lifecycle is None and primary_outcome.lease.attempt_id is not None:
                 self._store.finalize_assignment(
@@ -6013,13 +6480,13 @@ class ClubManager:
                         "failure_layer": FailureLayer.MODEL.value,
                     },
                 )
-            self._add_gap(producer_gap(
+            pending_primary_gap = producer_gap(
                 GapCode.PRODUCER_FAILED,
                 f"club worker {Role.CLUB_TEAM_LEAD.value} returned safety refusal in {phase_name} on {area.area_id}",
                 unit_id=self._unit_id,
                 scope_id=area.area_id,
                 retryable=True,
-            ))
+            )
 
         rescue_pkg_id = f"rescue:{area.area_id}:r{round_num}"[:256]
         rescue_pkg_sha = canonical_digest({
@@ -6053,6 +6520,23 @@ class ClubManager:
             reasoning_override=rescue_cfg.reasoning,
         )
         lead_outcomes.append(rescue_outcome)
+        rescue_succeeded = (
+            rescue_outcome.succeeded
+            and rescue_outcome.payload is not None
+            and not rescue_outcome.returned_before_cutoff
+            and not _is_reconcile_cyber_refusal(rescue_outcome.payload)
+        )
+        if pending_primary_gap is not None:
+            if rescue_succeeded:
+                self._add_gap(producer_gap(
+                    pending_primary_gap["code"],
+                    pending_primary_gap["reason"],
+                    unit_id=pending_primary_gap["unit_id"],
+                    scope_id=pending_primary_gap["scope_id"],
+                    retryable=False,
+                ))
+            else:
+                self._add_gap(pending_primary_gap)
         return rescue_outcome
 
     def _process_claimed_area(
@@ -6286,7 +6770,21 @@ class ClubManager:
 
         # 2. Lead initial reconciliation (round 0) with cross-model 'astra' rescue fallback.
         lead_rec_outcomes: list[_AssignmentOutcome] = []
-        rec_extra_entities = tuple(sorted({*reader_citations, *inbox_citations}))
+        reviewer_span_citations = self._target_area_owned_citations(
+            area,
+            (
+                eid
+                for eid in (*out_res.seen_identities, *in_res.seen_identities)
+                if isinstance(eid, str) and eid.startswith("asr:source_span:")
+            ),
+        )
+        area_span_entities = self._cached_area_source_spans(area)
+        rec_extra_entities = tuple(sorted({
+            *reader_citations,
+            *inbox_citations,
+            *reviewer_span_citations,
+            *area_span_entities,
+        }))
         rec_outcome = self._execute_reconcile_with_rescue(
             team=team,
             area=area,
@@ -7822,7 +8320,12 @@ class ClubManager:
                     ans_task_input["outside_in_observation"] = sealed_pair[0].to_dict()
                     ans_task_input["inside_out_observation"] = sealed_pair[1].to_dict()
 
-                ans_extra_entities = tuple(sorted({*target_reader_citations, *allowed_msg_citations}))
+                target_span_entities = self._cached_area_source_spans(target_area)
+                ans_extra_entities = tuple(sorted({
+                    *target_reader_citations,
+                    *allowed_msg_citations,
+                    *target_span_entities,
+                }))
                 ans_pkg_id = f"inbox_answer:{target_area.area_id}:{batch_digest}"[:256]
                 ans_pkg_sha = canonical_digest({
                     "area_id": target_area.area_id,
@@ -7833,6 +8336,7 @@ class ClubManager:
                     if sealed_pair is not None
                     else ()
                 )
+                target_base_paths = tuple(sorted(set(target_area.source_paths)))
                 ans_expander = _make_reconciliation_expander(
                     self._schemas,
                     raw_core=self._core,
@@ -7841,8 +8345,13 @@ class ClubManager:
                     reader_observations=ans_reader_obs,
                     entity_meta_cache=self._entity_meta_cache,
                     meta_lock=self._lock,
+                    precomputed_area_constructs=self._cached_area_constructs(
+                        target_base_paths,
+                        area_id=target_area.area_id,
+                    ),
+                    tool_free=True,
                 )
-                ans_outcome = self._execute_assignment(
+                primary_ans_outcome = self._execute_assignment(
                     token=responder_team.lead,
                     team_id=responder_team.team_id,
                     role=Role.CLUB_TEAM_LEAD,
@@ -7864,12 +8373,14 @@ class ClubManager:
                     tools_override=(),
                     model_profile_override=preferred_profile,
                     reasoning_override="medium",
+                    record_failure_gap=False,
                 )
+                ans_outcome = primary_ans_outcome
                 if (
                     (
-                        not ans_outcome.succeeded
-                        or ans_outcome.payload is None
-                        or _is_reconcile_cyber_refusal(ans_outcome.payload)
+                        not primary_ans_outcome.succeeded
+                        or primary_ans_outcome.payload is None
+                        or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
                     )
                     and preferred_profile == "astra"
                     and "default" in self._settings.models
@@ -7908,6 +8419,25 @@ class ClubManager:
                         model_profile_override="default",
                         reasoning_override="medium",
                     )
+                    if primary_ans_outcome.failure_gap is not None:
+                        ans_rescued = (
+                            ans_outcome.succeeded
+                            and ans_outcome.payload is not None
+                            and not ans_outcome.returned_before_cutoff
+                            and not _is_reconcile_cyber_refusal(ans_outcome.payload)
+                        )
+                        if ans_rescued:
+                            self._add_gap(producer_gap(
+                                primary_ans_outcome.failure_gap["code"],
+                                primary_ans_outcome.failure_gap["reason"],
+                                unit_id=primary_ans_outcome.failure_gap["unit_id"],
+                                scope_id=primary_ans_outcome.failure_gap["scope_id"],
+                                retryable=False,
+                            ))
+                        else:
+                            self._add_gap(primary_ans_outcome.failure_gap)
+                elif primary_ans_outcome.failure_gap is not None:
+                    self._add_gap(primary_ans_outcome.failure_gap)
 
                 if (
                     ans_outcome.succeeded
@@ -8143,8 +8673,11 @@ class ClubManager:
                 stage_transitions=self._stage_transitions,
             )
         finally:
-            if self._owns_store:
-                self._store.close()
+            try:
+                if self._owns_store:
+                    self._store.close()
+            finally:
+                _shutdown_copilot_worker_pool()
 
 
 __all__ = [
@@ -8158,5 +8691,7 @@ __all__ = [
     "build_inline_contract_excerpts",
     "build_inline_module_excerpts",
     "lookup_sast_blind_area_constructs",
+    "lookup_sast_blind_area_source_spans",
     "lookup_sast_blind_dfd_peer_entities",
+    "shutdown_copilot_worker_pool",
 ]

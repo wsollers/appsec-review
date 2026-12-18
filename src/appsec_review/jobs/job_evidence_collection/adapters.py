@@ -13,6 +13,10 @@ import xml.etree.ElementTree as ET
 
 from appsec_review import blint_report
 from appsec_review.config.cppcheck import CppcheckProfile, parse_cppcheck_profile
+from appsec_review.jobs.job_tree_sitter_ast.model import (
+    VENDOR_DIRECTORY_SEGMENTS,
+    is_vendor_source_path,
+)
 from appsec_review.provenance import json_selector, xml_selector
 from appsec_review.storage import canonical_json
 from appsec_review.tool_inputs import (
@@ -156,15 +160,33 @@ def _select_files(kind: str, predicate: Callable[[str, Mapping[str, Any]], bool]
     return select
 
 
+SEMGREP_VENDOR_EXCLUDE_DIRS = tuple(sorted(VENDOR_DIRECTORY_SEGMENTS))
+SEMGREP_VENDOR_EXCLUDE_ARGS = tuple(
+    token for segment in SEMGREP_VENDOR_EXCLUDE_DIRS for token in ("--exclude", segment)
+)
+
+
 def _all_source(catalog: ScanCatalog) -> Applicability:
-    paths = _paths(catalog, lambda path, item: supports_path("tool-semgrep", path))
+    paths = _paths(
+        catalog,
+        lambda path, item: supports_path("tool-semgrep", path)
+        and not is_vendor_source_path(path, disposition=item.get("disposition") if isinstance(item, Mapping) else None),
+    )
     return Applicability(bool(paths), f"catalog contains {len(paths)} source input(s)" if paths else
                          "target catalog contains no supported source files", paths, "source_files")
 
 
 def _sei_cert_source(catalog: ScanCatalog) -> Applicability:
-    paths = _paths(catalog, lambda path, item: supports_path("tool-opengrep", path))
-    kotlin = _paths(catalog, lambda path, item: PurePosixPath(path).suffix.lower() in {".kt", ".kts"})
+    paths = _paths(
+        catalog,
+        lambda path, item: supports_path("tool-opengrep", path)
+        and not is_vendor_source_path(path, disposition=item.get("disposition") if isinstance(item, Mapping) else None),
+    )
+    kotlin = _paths(
+        catalog,
+        lambda path, item: PurePosixPath(path).suffix.lower() in {".kt", ".kts"}
+        and not is_vendor_source_path(path, disposition=item.get("disposition") if isinstance(item, Mapping) else None),
+    )
     gaps = (f"SEI CERT rule pack has no Kotlin rules; {len(kotlin)} Kotlin file(s) are outside its scope",) if kotlin else ()
     return Applicability(bool(paths), f"catalog contains {len(paths)} C, C++, or Java input(s)" if paths else
                          "target catalog contains no C, C++, or Java source for the SEI CERT rule pack",
@@ -1308,7 +1330,12 @@ def _semgrep_parser(payload: bytes) -> list[dict[str, Any]]:
         records.append(record)
     for index, error in enumerate((document.get("errors") or []) if isinstance(document, Mapping) else []):
         if isinstance(error, Mapping):
-            location = error.get("path") or error.get("rule_id") or "engine"
+            err_path = error.get("path")
+            if isinstance(err_path, str) and is_vendor_source_path(
+                err_path.removeprefix("/target/").removeprefix("/scratch/inputs/")
+            ):
+                continue
+            location = err_path or error.get("rule_id") or "engine"
             text = " ".join(str(error.get("message") or error.get("type") or "error").split())[:300]
             records.append({"gap_only": True,
                             "_native_selector": json_selector("errors", index).as_dict(),
@@ -1323,15 +1350,22 @@ def _semgrep_parser(payload: bytes) -> list[dict[str, Any]]:
     paths = document.get("paths", {}) if isinstance(document, Mapping) else {}
     for index, skipped in enumerate((paths.get("skipped") or []) if isinstance(paths, Mapping) else []):
         if isinstance(skipped, Mapping):
-            if semgrep_skip_not_applicable(skipped.get("reason")):
-                # No rule or language of the configured packs applies: SKIPPED_NA, not a gap.
-                records.append({"gap_only": True, "not_applicable_input": str(skipped.get("path")),
+            skipped_path = str(skipped.get("path") or "")
+            skipped_rel = skipped_path.removeprefix("/target/").removeprefix("/scratch/inputs/")
+            skipped_reason = skipped.get("reason")
+            if (
+                semgrep_skip_not_applicable(skipped_reason)
+                or str(skipped_reason or "") == "cli_exclude_flags_match"
+                or is_vendor_source_path(skipped_rel)
+            ):
+                # No rule/language applies or path is an excluded vendor directory: SKIPPED_NA, not a gap.
+                records.append({"gap_only": True, "not_applicable_input": skipped_path,
                                 "_native_selector": json_selector("paths", "skipped", index).as_dict(),
-                                "not_applicable_reason": f"engine skipped target: {skipped.get('reason')}"})
+                                "not_applicable_reason": f"engine skipped target: {skipped_reason}"})
                 continue
             records.append({"gap_only": True,
                             "_native_selector": json_selector("paths", "skipped", index).as_dict(),
-                            "coverage_gap": f"engine skipped {skipped.get('path')}: {skipped.get('reason')}"})
+                            "coverage_gap": f"engine skipped {skipped.get('path')}: {skipped_reason}"})
     return records
 
 
@@ -1389,6 +1423,9 @@ def semgrep_unscanned_inputs(payload: bytes, given: Iterable[str], rule_language
     skipped: list[tuple[str, str]] = []
     dropped = sorted(set(given) - accounted)
     for path in dropped:
+        if is_vendor_source_path(path):
+            skipped.append((path, "excluded third-party/vendor source directory"))
+            continue
         names = SEMGREP_SUFFIX_LANGUAGES.get(PurePosixPath(path).suffix.lower(), frozenset())
         if (rule_languages is not None and names and not names & rule_languages
                 and not rule_languages & _ALL_FILE_LANGUAGES):
@@ -1884,12 +1921,13 @@ def _registry() -> dict[str, ToolAdapter]:
         ToolAdapter("tool-semgrep", "source_sast", frozenset({0}), "/scratch/output.json", _all_source,
                     _args("scan", "--disable-version-check", "--metrics", "off", "--config", "/rules/security.yml",
                           "--config", "/rules/review-signals.yml", "--config", "/rules/banned-functions.yml",
-                          "--config", SEI_CERT_MOUNT, "--json",
+                          "--config", SEI_CERT_MOUNT, *SEMGREP_VENDOR_EXCLUDE_ARGS, "--json",
                           "--output", "/scratch/output.json"), _semgrep_parser,
                     SEI_CERT_LIMITATIONS),
         ToolAdapter("tool-opengrep", "source_sast", frozenset({0}), "/scratch/output.json", _sei_cert_source,
                     _args("scan", "--disable-version-check", "--config", SEI_CERT_MOUNT, "--config", "/rules/review-signals.yml",
-                          "--config", "/rules/banned-functions.yml", "--json", "--output", "/scratch/output.json"),
+                          "--config", "/rules/banned-functions.yml", *SEMGREP_VENDOR_EXCLUDE_ARGS,
+                          "--json", "--output", "/scratch/output.json"),
                     _semgrep_parser,
                     ("runs the SEI CERT rule pack, the review-signal rules and the banned-function rules; the Semgrep security baseline is Semgrep-specific",
                      *SEI_CERT_LIMITATIONS)),

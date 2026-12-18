@@ -56,8 +56,32 @@ _SECRET_NAME = r"(?:api[_-]?key|password|passwd|secret|credential|private[_-]?ke
 _ASSIGNMENT = re.compile(
     rf"""(?ix)(?<![\w$.-])(?P<head>["']?[\w$.-]*{_SECRET_NAME}[\w$.-]*["']?\s*[:=]\s*(?:Bearer\s+)?)
     (?P<value>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;}}\])]+)""")
-_CREDENTIAL = re.compile(r"\b(?:sk_live_|gh[pousr]_|github_pat_|AKIA)[A-Za-z0-9_/-]+")
+_CREDENTIAL = re.compile(
+    r"\b(?:(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|(?:AKIA|ASIA)|eyJ[A-Za-z0-9_-]{8,}\.)[A-Za-z0-9_./-]+"
+)
 _BASIC_AUTH = re.compile(r"(?P<head>https?://[^/\s:@]+:)(?P<value>[^@\s/]+)(?=@)")
+_NON_SECRET_KEY_SUFFIX = re.compile(
+    r"(?i)(?:[_.-](?:endpoint|endpoints|url|urls|uri|uris|path|paths|dir|file|filename|"
+    r"header|headers|scheme|schemes|type|types|alg|algorithm|algorithms|method|methods|"
+    r"supported|field|fields|column|table|table_name|name|names|env|var|count|len|length|"
+    r"min_length|max_length|ttl|timeout|exp|expiry|expires|expires_in|at|enabled|disabled|"
+    r"required|policy|regex|pattern|format|prefix|suffix|scope|scopes|issuer|audience|"
+    r"error|msg|message|validator|handler|provider|providers|service|store|cache|bucket|"
+    r"status|id|ids))$"
+)
+_NON_SECRET_LITERAL_VALUES = frozenset({
+    "bearer", "basic", "digest", "negotiate", "ntlm", "hoba", "mutual", "vapid", "token",
+    "authorization", "proxy-authorization", "www-authenticate", "proxy-authenticate",
+    "cookie", "set-cookie", "x-api-key", "x-auth-token", "x-csrf-token", "x-xsrf-token",
+    "true", "false", "null", "nullptr", "none", "nil", "undefined",
+    "redacted", "[redacted]", "<redacted>",
+})
+_CRYPTO_ALG_LITERAL = re.compile(
+    r"^(?:(?:RS|HS|ES|PS)(?:256|384|512)K?|Ed(?:DSA|25519|448)|S(?:256|384|512)|plain|"
+    r"SHA-?(?:1|224|256|384|512)|A(?:128|192|256)(?:GCM|KW|CBC))$",
+    re.IGNORECASE,
+)
+_PLAIN_CODE_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ROUTING_INDEXES = frozenset({"tags", "priority", "graph"})
 # D1 (run 2026-11-16-0005): tag discovery reads the tags index alone; priority and graph rows are a
 # separately capped context list, so a large graph shard can no longer hide the target class.
@@ -106,8 +130,8 @@ def _canonical_tag_name(name: Any, raw_tag: Any = None) -> str | None:
 def _clamp_treesitter_location(location: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     if (
         isinstance(location, Mapping)
-        and location.get("mapping_method") == "tree-sitter-byte-and-point-exact"
-        and location.get("end_column") == 1
+        and str(location.get("mapping_method") or "").startswith("tree-sitter")
+        and location.get("end_column") in {0, 1}
         and type(location.get("start_line")) is int
         and type(location.get("end_line")) is int
         and location["end_line"] > location["start_line"]
@@ -116,37 +140,93 @@ def _clamp_treesitter_location(location: Mapping[str, Any] | None) -> Mapping[st
     return location
 
 
+def _split_eol(raw_line: str) -> tuple[str, str]:
+    if raw_line.endswith("\r\n"):
+        return raw_line[:-2], "\r\n"
+    if raw_line.endswith(("\n", "\r")):
+        return raw_line[:-1], raw_line[-1:]
+    return raw_line, ""
+
+
 def redact(text: str) -> tuple[str, bool]:
-    lines, changed, private = [], False, False
-    for line in text.splitlines():
+    if not text:
+        return "", False
+    out_lines: list[str] = []
+    changed, private = False, False
+    for raw_line in text.splitlines(keepends=True):
+        line, eol = _split_eol(raw_line)
+        if not line:
+            out_lines.append(raw_line)
+            continue
         if "-----BEGIN " in line and "PRIVATE KEY-----" in line:
             private = True
+
         def assigned(match: re.Match[str]) -> str:
             value = match["value"]
             if value.startswith("<redacted") or value.lstrip("\"'`").startswith("<redacted"):
                 return match[0]
             quote = value[0] if value[:1] in {'"', "'", "`"} else ""
             body = value[1:-1] if quote else value
+            if not body:
+                return match[0]
             if _is_taxonomy_tag(body) or _is_taxonomy_tag(match[0].strip("\"'`")):
                 return match[0]
             prefix = line[:match.start()]
             leading = re.search(r"""(?:["'`])?([a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*)*:)$""", prefix)
+            head_raw = re.split(r"[:=]", match["head"], maxsplit=1)[0].strip()
+            lhs_quoted = head_raw[:1] in {'"', "'", "`"}
+            head_key = head_raw.strip("\"'`")
             if leading is not None:
                 if _is_taxonomy_tag((leading.group(1) + match[0]).strip("\"'`")):
                     return match[0]
-                head_key = re.split(r"[:=]", match["head"], maxsplit=1)[0].strip().strip("\"'`")
                 if _is_taxonomy_tag(leading.group(1) + head_key):
                     return match[0]
+            has_bearer = bool(re.search(r"(?i)\bbearer\s+$", match["head"]))
+            lhs_leaf = re.split(r"[$.]", head_key)[-1]
+            if not has_bearer and _NON_SECRET_KEY_SUFFIX.search(lhs_leaf):
+                if not _CREDENTIAL.search(body) and not _BASIC_AUTH.search(body):
+                    return match[0]
+            stripped_body = body.strip()
+            if (
+                not has_bearer
+                and (
+                    stripped_body.lower() in _NON_SECRET_LITERAL_VALUES
+                    or bool(_CRYPTO_ALG_LITERAL.fullmatch(stripped_body))
+                )
+            ):
+                return match[0]
+            if quote:
+                if re.match(r"^https?://", stripped_body, re.I) and not _BASIC_AUTH.search(stripped_body):
+                    return match[0]
+            elif not has_bearer and not _CREDENTIAL.search(body):
+                rest = line[match.end():].lstrip(" \t")
+                if (
+                    body[0] in "{([<*&!~"
+                    or any(tok in body for tok in ("(", "[", "{", "<", "->", "::"))
+                    or rest.startswith(("(", "[", ".", "->", "::", "+", "-", "*", "/", "%", "?", "==", "!="))
+                ):
+                    return match[0]
+                if _PLAIN_CODE_IDENT.fullmatch(body) or body.isdigit():
+                    if lhs_quoted or body.isdigit():
+                        return match[0]
+                    has_spaced_assign = bool(re.search(r"\s=\s", match["head"]))
+                    if has_spaced_assign or rest.startswith((",", ")", ";", "}", "]")):
+                        return match[0]
             return match["head"] + quote + placeholder(len(body)) + quote
 
         value = placeholder(len(line)) if private else _ASSIGNMENT.sub(assigned, line)
-        value = _CREDENTIAL.sub(lambda match: placeholder(len(match[0])), value)
-        value = _BASIC_AUTH.sub(lambda match: match["head"] + placeholder(len(match["value"])), value)
-        lines.append(value)
+        value = _CREDENTIAL.sub(
+            lambda match: match[0] if "<redacted:" in match[0] else placeholder(len(match[0])),
+        value)
+        value = _BASIC_AUTH.sub(
+            lambda match: match[0] if "<redacted:" in match["value"] else match["head"] + placeholder(len(match["value"])),
+            value,
+        )
+        out_lines.append(value + eol)
         changed = changed or value != line
         if "-----END " in line and "PRIVATE KEY-----" in line:
             private = False
-    return "\n".join(lines), changed
+    return "".join(out_lines), changed
 
 
 def _redact_data(value: Any) -> Any:
@@ -367,9 +447,21 @@ class EvidenceResolver:
         data = read_source_bytes(self.core.run_root, self.core.target_root,
             target_snapshot=self.scope.target_snapshot, path=location["path"],
             sha256=location["file_sha256"], native=location.get("producer_location"), limit=limit)
-        if (any(type(location[key]) is not int for key in ("start_byte", "end_byte", "start_line", "end_line"))
-                or not 0 <= location["start_byte"] < location["end_byte"] <= len(data)
-                or not 1 <= location["start_line"] <= location["end_line"] <= len(data.splitlines())):
+        is_empty_source_file = (
+            len(data) == 0
+            and entity.get("kind") == "source_file"
+            and (
+                location.get("start_byte"),
+                location.get("end_byte"),
+                location.get("start_line"),
+                location.get("end_line"),
+            ) == (0, 0, 1, 1)
+        )
+        if not is_empty_source_file and (
+            any(type(location[key]) is not int for key in ("start_byte", "end_byte", "start_line", "end_line"))
+            or not 0 <= location["start_byte"] < location["end_byte"] <= len(data)
+            or not 1 <= location["start_line"] <= location["end_line"] <= len(data.splitlines())
+        ):
             raise ValueError("accepted source span is outside verified content")
         return data
 
@@ -394,7 +486,7 @@ class EvidenceResolver:
             gaps.extend(redact(str(item))[0] for item in shard["gaps"])
         if location is not None:
             data = self._source(entity)
-            lines = data.decode("utf-8").splitlines()
+            lines = data.decode("utf-8").splitlines() or ([""] if len(data) == 0 and entity.get("kind") == "source_file" else [])
             first, last = (1, len(lines)) if entity["kind"] == "source_file" else (
                 location["start_line"], location["end_line"])
             start, end = first, min(last, first + max_lines - 1)
@@ -669,9 +761,20 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                         "1 file omitted (subject count unknown)")
             continue
         gaps.extend(f"{source.path}: {gap}" for gap in parse_gaps(text, language=language))
-        verified_hints = [hint for hint in hints.get(source.path, ())
-                          if hint["file_sha256"] == location["file_sha256"]
-                          and hint["end_line"] <= len(text.splitlines())]
+        line_count = len(text.splitlines())
+        verified_hints = []
+        for hint in hints.get(source.path, ()):
+            if hint["file_sha256"] != location["file_sha256"]:
+                continue
+            if (
+                line_count > 0
+                and hint["end_line"] == line_count + 1
+                and hint.get("end_column") in {0, 1}
+                and hint["start_line"] <= line_count
+            ):
+                hint = {**hint, "end_line": line_count}
+            if hint["end_line"] <= max(1, line_count):
+                verified_hints.append(hint)
         if len(verified_hints) != len(hints.get(source.path, ())):
             raise ValueError("accepted subject index location disagrees with original source")
         selected, omitted = select_subjects(parsed, text, max_lines=settings.max_source_lines,
