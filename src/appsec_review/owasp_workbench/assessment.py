@@ -60,12 +60,15 @@ DEFAULT_MAX_LIST_ITEMS = 40
 DEFAULT_MAX_CITATIONS = 24
 DEFAULT_MAX_HYPOTHESES = 8
 GEMINI_MAX_OBLIGATIONS_PER_PART = 4
+GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART = 3
 COPILOT_SDK_MAX_OBLIGATIONS_PER_PART = 8
+DEFAULT_REVIEWER_MAX_OBLIGATIONS_PER_PART = 8
 HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
 DENSE_REVIEWER_PERSONAS = frozenset({"api_web", "authentication_session"})
-REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 3_600
-REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 4_096
-GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 12_000
+REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 5_400
+REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 6_144
+REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION = 1_500
+GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 18_000
 MAX_PART_WORKERS = 2
 
 
@@ -566,10 +569,19 @@ def _effective_max_obligations_per_part(
     reasoning = str(profile.get("reasoning") or "").strip().lower()
     high_reasoning = reasoning in HIGH_REASONING_EFFORTS
     if model_name.startswith("gemini"):
-        cap = min(cap, GEMINI_MAX_OBLIGATIONS_PER_PART)
+        cap = min(
+            cap,
+            GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART
+            if role == "independent_reviewer"
+            else GEMINI_MAX_OBLIGATIONS_PER_PART,
+        )
     elif provider_name == "copilot-sdk":
         cap = min(cap, COPILOT_SDK_MAX_OBLIGATIONS_PER_PART)
     if role == "independent_reviewer":
+        if provider_name != "copilot-sdk":
+            cap = min(cap, max(1, (int(settings.max_obligations_per_part) * 2) // 3))
+        else:
+            cap = min(cap, DEFAULT_REVIEWER_MAX_OBLIGATIONS_PER_PART)
         max_output_tokens = int(profile.get("max_output_tokens") or 0)
         if max_output_tokens > 0:
             normalized_persona = str(persona or "").strip().lower()
@@ -592,7 +604,9 @@ def _effective_max_obligations_per_part(
                 )
             else:
                 reserve = max(
-                    REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION if max_output_tokens >= 16_000 else 1_000,
+                    REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION
+                    if max_output_tokens >= 16_000
+                    else REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION,
                     int(settings.standard_tokens_per_subject),
                 )
             cap = min(cap, max(1, max_output_tokens // reserve))
