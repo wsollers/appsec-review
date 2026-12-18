@@ -266,10 +266,110 @@ def adjudication_json(item: Adjudication, round_index: int = 0) -> dict[str, Any
             "rehomed_from": list(item.rehomed_from), "rehomed_to": item.rehomed_to}
 
 
+_SCA_TIER_PRIORITY: Mapping[str, int] = {
+    "symbol_reachable_unpatched_version": 5,
+    "library_linked_unpatched_version": 4,
+    "unbuilt_optional_module": 3,
+    "version_fixed": 2,
+    "ecosystem_mismatch": 1,
+}
+_SCA_REFUTED_TIERS: frozenset[str] = frozenset({
+    "ecosystem_mismatch",
+    "version_fixed",
+    "unbuilt_optional_module",
+})
+_SCA_CODE_CALL_KINDS: frozenset[str] = frozenset({
+    "call_site",
+    "sink_site",
+    "dataflow_path",
+    "ast_node",
+    "symbol",
+    "entry_point",
+    "binary_call_site",
+})
+
+
+def claim_sca_tiers(
+    merged: Mapping[str, Any],
+    package_documents: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, str]:
+    """Extract deterministic pre-inlined SCA tiers per claim from proposing lead packages."""
+    if not package_documents:
+        return {}
+    tiers: dict[str, str] = {}
+    for claim_id, pkg_ids in (merged.get("proposal_packages") or {}).items():
+        best_tier: str | None = None
+        best_rank = -1
+        for pkg_id in pkg_ids or ():
+            doc = package_documents.get(str(pkg_id))
+            if not isinstance(doc, Mapping) or doc.get("kind") != "finding_lead":
+                continue
+            nb = doc.get("neighborhood")
+            for row in (nb.get("corroboration") or ()) if isinstance(nb, Mapping) else ():
+                if not isinstance(row, Mapping):
+                    continue
+                stier = row.get("sca_tier")
+                if isinstance(stier, str) and stier in _SCA_TIER_PRIORITY:
+                    rk = _SCA_TIER_PRIORITY[stier]
+                    if rk > best_rank:
+                        best_rank = rk
+                        best_tier = stier
+        if best_tier is not None:
+            tiers[str(claim_id)] = best_tier
+    return tiers
+
+
+def _override_sca_refuted_adjudication(
+    decision: Adjudication,
+    *,
+    target_state: ClaimState,
+) -> Adjudication:
+    body: dict[str, Any] = {
+        "claim_id": decision.claim_id,
+        "prior_state": decision.prior_state.value,
+        "state": target_state.value,
+        "deciding_row": r5.DecidingRow.DIRECT_CONTRADICTION.value,
+        "duplicate_of": decision.duplicate_of,
+        "verifier_independent": decision.verifier_independent,
+        "predicates": [
+            {
+                "predicate": s.predicate.value,
+                "required": s.required,
+                "outcome": s.outcome.value,
+                "supporting": list(s.supporting),
+                "contradicting": list(s.contradicting),
+            }
+            for s in decision.predicates
+        ],
+        "gap_ids": list(decision.gap_ids),
+        "policy_sha256": decision.policy_sha256,
+    }
+    if decision.rehomed_to is not None:
+        body["rehoming"] = {"from": list(decision.rehomed_from), "to": decision.rehomed_to}
+    return Adjudication(
+        adjudication_id=make_id("adjudication", 1, body),
+        claim_id=decision.claim_id,
+        prior_state=decision.prior_state,
+        state=target_state,
+        deciding_row=r5.DecidingRow.DIRECT_CONTRADICTION,
+        predicates=decision.predicates,
+        verifier_independent=decision.verifier_independent,
+        duplicate_of=decision.duplicate_of,
+        gaps=decision.gaps,
+        counted_relation_ids=decision.counted_relation_ids,
+        policy_sha256=decision.policy_sha256,
+        linked_gap_ids=decision.linked_gap_ids,
+        rehomed_from=decision.rehomed_from,
+        rehomed_to=decision.rehomed_to,
+    )
+
+
 def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path: Path, stream: str, *,
                  warrants: Sequence[PredicateWarrant] | None = None,
                  warrant_policy_enabled: bool = False,
-                 r3_tiebreak_enabled: bool = False) -> dict[str, Any]:
+                 r3_tiebreak_enabled: bool = False,
+                 package_documents: Mapping[str, Mapping[str, Any]] | None = None,
+                 sca_tiers: Mapping[str, str] | None = None) -> dict[str, Any]:
     writer = LedgerWriter(ledger_path, stream)
     adjudicated: list[str] = []
     records: list[dict[str, Any]] = []
@@ -305,9 +405,27 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
         verifier_gap = None
         if not independent and merged["verifier_gaps"].get(claim_id):
             verifier_gap = gap_from_json(merged["verifier_gaps"][claim_id][0])
+        resolved_sca_tiers = (
+            dict(sca_tiers)
+            if sca_tiers is not None
+            else claim_sca_tiers(merged, package_documents)
+        )
+        claim_sca_tier = resolved_sca_tiers.get(claim_id)
+        claim_rels = projection.relations.get(claim_id, ())
+        effective_ind = independent
+        if claim_sca_tier == "library_linked_unpatched_version":
+            has_1p_call_path = any(
+                rel.kind is RelationKind.SUPPORTS
+                and rel.complete
+                and rel.predicate.value == "source_to_sink_reachability"
+                and rel.entity_kind in _SCA_CODE_CALL_KINDS
+                for rel in claim_rels
+            )
+            if not has_1p_call_path:
+                effective_ind = False
         claim_warrants = warrants_by_claim.get(claim_id, ()) if warrant_policy_enabled else None
         resolution = (merged.get("scope_resolution") or {}).get(claim_id) or {}
-        decision = adjudicate(view.claim, projection.relations.get(claim_id, ()), independent,
+        decision = adjudicate(view.claim, claim_rels, effective_ind,
                               merged["scope_entities"].get(claim_id, ()), adjudicated, view.claim.state,
                               verifier_gap=verifier_gap, round=round_index,
                               warrants=claim_warrants, warrant_policy_enabled=warrant_policy_enabled,
@@ -316,6 +434,13 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                               verifier_cell_ids=verifier_cell_ids,
                               judge_verdicts=projection.judge_verdicts.get(claim_id, ()),
                               r3_tiebreak_enabled=r3_tiebreak_enabled)
+        if claim_sca_tier in _SCA_REFUTED_TIERS and decision.state in (ClaimState.CONFIRMED, ClaimState.SUPPORTED):
+            target_refuted = (
+                ClaimState.NOT_REACHABLE
+                if claim_sca_tier == "unbuilt_optional_module"
+                else ClaimState.CONTRADICTED
+            )
+            decision = _override_sca_refuted_adjudication(decision, target_state=target_refuted)
         adjudicated.append(claim_id)
         records.append(adjudication_json(decision, round_index))
         state = ClaimState.PROPOSED
@@ -811,7 +936,12 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                       "judge_convened": bool(judge_cells.get(claim.claim_id)),
                       "judge_complete": judge_review_complete(judge_cells.get(claim.claim_id, ()),
                                                               {item.cell_id for item in judged}),
-                      "technical_severity": inputs.technical_severity, "direct_evidence": list(supporting[:256])}
+                      "technical_severity": inputs.technical_severity, "direct_evidence": list(supporting[:256]),
+                      "anchor": list(claim.affected_entities),
+                      "weakness_cwe": claim.weakness_cwe,
+                      "security_predicate": str(claim.security_predicate),
+                      "statement": claim.statement,
+                      "lead_families": list((lead_families or {}).get(claim.claim_id, ()))}
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             entry_meta["composed_severity"] = chain_sev.composed_severity
             entry_meta["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
@@ -828,6 +958,140 @@ import re
 
 _POC_PACKAGE_ID_RE = re.compile(r"^[a-z][a-z0-9_]*-[0-9a-f]{64}$")
 _POC_ENTITY_ID_RE = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
+_POC_NON_CODE_ENTITY_PREFIXES: tuple[str, ...] = (
+    "asr:tool_observation:",
+    "asr:precomputed_fact:",
+    "asr:dependency_package:",
+    "asr:review_signal:",
+    "asr:advisory:",
+)
+_POC_CODE_CONSTRUCT_KINDS: frozenset[str] = frozenset({
+    "entry_point",
+    "symbol",
+    "ast_node",
+    "call_site",
+    "dataflow_path",
+    "sink_site",
+    "ir_entity",
+    "binary_function",
+    "binary_call_site",
+    "guard_fact",
+    "range_fact",
+    "source_span",
+})
+_POC_CODE_FILE_SUFFIXES: frozenset[str] = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx",
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+    ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".rb", ".php",
+    ".swift", ".m", ".mm", ".scala", ".lua", ".pl", ".wasm", ".wat",
+})
+_POC_IAC_CONFIG_BASENAMES: frozenset[str] = frozenset({
+    "dockerfile", "containerfile", "makefile", "cmakelists.txt",
+    "jenkinsfile", "vagrantfile", "docker-compose.yml", "docker-compose.yaml",
+    "compose.yml", "compose.yaml", "package.json", "package-lock.json",
+    "cargo.toml", "cargo.lock", "pyproject.toml", "requirements.txt",
+    "go.mod", "go.sum", "pom.xml", "build.gradle", "build.gradle.kts",
+})
+_POC_IAC_CONFIG_SUFFIXES: tuple[str, ...] = (
+    ".tf", ".tfvars", ".hcl", ".bicep", ".yaml", ".yml",
+    ".json", ".toml", ".ini", ".conf", ".cfg", ".env",
+    ".properties", ".xml", ".lock", ".gradle", ".csproj",
+    ".props", ".targets", ".service", ".dockerfile",
+)
+
+
+def _clean_source_locator_path(raw_locator: Any) -> str:
+    loc = str(raw_locator or "").split("#", 1)[0].split("@", 1)[0].strip()
+    if not loc or loc.startswith(("precomputed/", "observations/", "asr:")):
+        return ""
+    # Strip trailing :line or :start-end
+    if ":" in loc:
+        head, tail = loc.rsplit(":", 1)
+        if tail.replace("-", "").isdigit():
+            loc = head
+    return loc.strip()
+
+
+def _is_iac_or_config_path(path_str: str) -> bool:
+    if not path_str:
+        return False
+    norm = path_str.replace("\\", "/").strip("/").lower()
+    base = Path(norm).name.lower()
+    if base in _POC_IAC_CONFIG_BASENAMES or base.startswith("dockerfile.") or base.endswith(".dockerfile"):
+        return True
+    if "/.github/workflows/" in f"/{norm}" or "/helm/" in f"/{norm}" or "/k8s/" in f"/{norm}" or "/terraform/" in f"/{norm}":
+        if not any(base.endswith(sfx) for sfx in _POC_CODE_FILE_SUFFIXES):
+            return True
+    return base.endswith(_POC_IAC_CONFIG_SUFFIXES)
+
+
+def _is_code_source_path(path_str: str) -> bool:
+    if not path_str or _is_iac_or_config_path(path_str):
+        return False
+    base = Path(path_str.replace("\\", "/")).name.lower()
+    return any(base.endswith(sfx) for sfx in _POC_CODE_FILE_SUFFIXES)
+
+
+def _is_non_code_poc_finding(
+    finding: Mapping[str, Any],
+    *,
+    weakness_cwe: str,
+    security_predicate: str,
+    anchor_entities: Sequence[str],
+    rel_dicts: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return True for IaC/Dockerfile/config-only/SCA-version-only findings where code PoCs are not applicable."""
+    lead_fams = {
+        str(f).strip()
+        for f in (finding.get("lead_families") or ())
+        if isinstance(f, str) and str(f).strip()
+    }
+    sb_fams = (
+        ((finding.get("ship_block") or {}).get("inputs") or {}).get("lead_families")
+        if isinstance(finding.get("ship_block"), Mapping)
+        else None
+    )
+    if isinstance(sb_fams, Sequence) and not isinstance(sb_fams, (str, bytes)):
+        lead_fams.update(str(f).strip() for f in sb_fams if isinstance(f, str) and str(f).strip())
+
+    all_eids = [
+        *(str(e) for e in anchor_entities if isinstance(e, str)),
+        *(str(r.get("entity_id") or "") for r in rel_dicts),
+    ]
+    ekinds = {eid.split(":", 2)[1] for eid in all_eids if eid.count(":") == 2}
+    has_code_construct = bool(ekinds & (_POC_CODE_CONSTRUCT_KINDS - {"source_span"}))
+
+    loc_paths: list[str] = []
+    for key in ("path", "anchor_path", "source_path"):
+        if isinstance(finding.get(key), str):
+            cp = _clean_source_locator_path(finding[key])
+            if cp:
+                loc_paths.append(cp)
+    for r in rel_dicts:
+        cp = _clean_source_locator_path(r.get("locator"))
+        if cp:
+            loc_paths.append(cp)
+
+    has_code_file = any(_is_code_source_path(p) for p in loc_paths)
+    all_locs_iac = bool(loc_paths) and all(_is_iac_or_config_path(p) or p.endswith((".sh", ".bash")) for p in loc_paths) and not has_code_file
+
+    # 1. SCA version-only / dependency advisory without 1P code call/sink construct
+    if (
+        "dependency_advisory" in lead_fams
+        or weakness_cwe in {"CWE-1395", "CWE-1104"}
+        or (ekinds and ekinds <= {"dependency_package", "package", "review_signal", "tool_observation", "build_action"})
+    ) and not (ekinds & {"call_site", "sink_site", "dataflow_path"}):
+        return True
+
+    # 2. Pure config / IaC / Dockerfile / CI / hardening finding without 1P executable code construct
+    if all_locs_iac and not has_code_construct:
+        return True
+    if lead_fams and lead_fams <= {"config_scanner", "ci_rule", "post_build_hardening"} and not has_code_construct and not has_code_file:
+        return True
+    if security_predicate == "insecure_configuration" and not has_code_construct and not has_code_file:
+        return True
+
+    return False
 
 
 def _synthesize_poc_brief_from_projection(
@@ -835,38 +1099,66 @@ def _synthesize_poc_brief_from_projection(
     existing_brief: Mapping[str, Any] | None,
     projection: Any,
 ) -> dict[str, Any] | None:
-    """Deterministically complete or synthesize a usable poc_basis from accepted direct_evidence."""
+    """Deterministically complete or synthesize a usable poc_basis for confirmed 1P code findings."""
     claim_id = str(finding["claim_id"])
-    direct_ids = set(finding.get("direct_evidence") or ())
-    if projection is None:
-        return dict(existing_brief) if existing_brief is not None else None
+    raw_direct = finding.get("direct_evidence") or ()
+    direct_ids = {
+        str(item["relation_id"]) if isinstance(item, Mapping) and item.get("relation_id") else str(item)
+        for item in raw_direct
+        if (isinstance(item, Mapping) and item.get("relation_id")) or isinstance(item, str)
+    }
 
-    # Support both in-memory Projection dataclass and serialized projection.json Mapping
-    claim_statement = ""
-    weakness_cwe = ""
-    security_predicate = ""
-    preconditions: list[str] = []
-    rel_dicts: list[dict[str, Any]] = []
+    claim_statement = str(finding.get("statement") or "")
+    weakness_cwe = str(finding.get("weakness_cwe") or finding.get("cwe") or "")
+    security_predicate = str(finding.get("security_predicate") or "")
+    preconditions: list[str] = [
+        str(x)[:240] for x in (finding.get("preconditions") or ()) if str(x).strip()
+    ][:8]
+    raw_anchors = finding.get("anchor") or finding.get("affected_entities") or ()
+    if isinstance(raw_anchors, str):
+        anchor_entities: list[str] = [raw_anchors] if _POC_ENTITY_ID_RE.fullmatch(raw_anchors) else []
+    else:
+        anchor_entities = [
+            str(a) for a in raw_anchors if isinstance(a, str) and _POC_ENTITY_ID_RE.fullmatch(str(a))
+        ]
+    rel_dicts: list[dict[str, Any]] = [
+        dict(r) for r in (finding.get("direct_evidence_relations") or ()) if isinstance(r, Mapping)
+    ]
+    for item in raw_direct:
+        if isinstance(item, Mapping) and item.get("entity_id"):
+            rel_dicts.append(dict(item))
 
     if isinstance(projection, Mapping):
         for c in projection.get("claims") or ():
             if isinstance(c, Mapping) and c.get("claim_id") == claim_id:
-                claim_statement = str(c.get("statement") or "")
-                weakness_cwe = str(c.get("weakness_cwe") or "")
-                security_predicate = str(c.get("security_predicate") or "")
-                preconditions = [str(x)[:240] for x in (c.get("preconditions") or ()) if str(x).strip()][:8]
+                claim_statement = str(c.get("statement") or claim_statement)
+                weakness_cwe = str(c.get("weakness_cwe") or weakness_cwe)
+                security_predicate = str(c.get("security_predicate") or security_predicate)
+                if not preconditions:
+                    preconditions = [str(x)[:240] for x in (c.get("preconditions") or ()) if str(x).strip()][:8]
+                for ae in c.get("affected_entities") or ():
+                    if isinstance(ae, str) and _POC_ENTITY_ID_RE.fullmatch(ae) and ae not in anchor_entities:
+                        anchor_entities.append(ae)
                 break
         for r in (projection.get("relations") or {}).get(claim_id, ()):
             if isinstance(r, Mapping) and (not direct_ids or r.get("relation_id") in direct_ids):
                 rel_dicts.append(dict(r))
-    elif hasattr(projection, "claims") and hasattr(projection, "relations"):
+    elif projection is not None and hasattr(projection, "claims") and hasattr(projection, "relations"):
         cview = projection.claims.get(claim_id)
         if cview is not None:
             claim_obj = cview.claim
-            claim_statement = str(getattr(claim_obj, "statement", "") or "")
-            weakness_cwe = str(getattr(claim_obj, "weakness_cwe", "") or "")
-            security_predicate = str(getattr(claim_obj, "security_predicate", "") or "")
-            preconditions = [str(getattr(p, "value", p))[:240] for p in getattr(claim_obj, "preconditions", ()) if str(p).strip()][:8]
+            claim_statement = str(getattr(claim_obj, "statement", "") or claim_statement)
+            weakness_cwe = str(getattr(claim_obj, "weakness_cwe", "") or weakness_cwe)
+            security_predicate = str(getattr(claim_obj, "security_predicate", "") or security_predicate)
+            if not preconditions:
+                preconditions = [
+                    str(getattr(p, "value", p))[:240]
+                    for p in getattr(claim_obj, "preconditions", ())
+                    if str(p).strip()
+                ][:8]
+            for ae in getattr(claim_obj, "affected_entities", ()):
+                if isinstance(ae, str) and _POC_ENTITY_ID_RE.fullmatch(ae) and ae not in anchor_entities:
+                    anchor_entities.append(ae)
         for r in projection.relations.get(claim_id, ()):
             rid = getattr(r, "relation_id", "")
             if not direct_ids or rid in direct_ids:
@@ -878,37 +1170,80 @@ def _synthesize_poc_brief_from_projection(
                     "locator": getattr(r, "locator", ""),
                 })
 
+    if projection is None and not anchor_entities and not rel_dicts and existing_brief is None:
+        return None
+
+    if _is_non_code_poc_finding(
+        finding,
+        weakness_cwe=weakness_cwe,
+        security_predicate=security_predicate,
+        anchor_entities=anchor_entities,
+        rel_dicts=rel_dicts,
+    ):
+        return None
+
     base = dict((existing_brief or {}).get("poc_basis") or {})
     entries = [e for e in (base.get("entry") or ()) if isinstance(e, str) and _POC_ENTITY_ID_RE.fullmatch(e)]
     paths = [p for p in (base.get("path") or ()) if isinstance(p, str) and _POC_ENTITY_ID_RE.fullmatch(p)]
-    triggers = [dict(t) for t in (base.get("trigger") or ()) if isinstance(t, Mapping)
-                and all(isinstance(t.get(k), str) and t.get(k).strip() for k in ("field", "where", "constraint", "why"))]
+    triggers = [
+        {k: str(t[k]).strip()[:240] for k in ("constraint", "field", "where", "why")}
+        for t in (base.get("trigger") or ())
+        if isinstance(t, Mapping)
+        and all(isinstance(t.get(k), str) and str(t.get(k)).strip() for k in ("field", "where", "constraint", "why"))
+    ]
 
     if not entries:
-        for pref_kinds in (("entry_point",), ("symbol", "ast_node", "call_site", "dataflow_path", "sink_site")):
+        for pref_kinds in (
+            ("entry_point",),
+            ("call_site", "symbol", "ast_node", "dataflow_path", "sink_site"),
+            ("source_span", "ir_entity", "binary_function", "guard_fact", "range_fact", "source_file"),
+        ):
             for r in rel_dicts:
                 eid = str(r.get("entity_id") or "")
                 ekind = eid.split(":", 2)[1] if eid.count(":") == 2 else ""
-                if _POC_ENTITY_ID_RE.fullmatch(eid) and ekind in pref_kinds and eid not in entries:
-                    if pref_kinds == ("entry_point",) or r.get("predicate") in (
-                        "attacker_input_control", "source_to_sink_reachability", "affected_construct"
+                if (
+                    _POC_ENTITY_ID_RE.fullmatch(eid)
+                    and not eid.startswith(_POC_NON_CODE_ENTITY_PREFIXES)
+                    and ekind in pref_kinds
+                    and eid not in entries
+                ):
+                    if pref_kinds != ("call_site", "symbol", "ast_node", "dataflow_path", "sink_site") or r.get("predicate") in (
+                        "attacker_input_control", "source_to_sink_reachability", "affected_construct", ""
                     ):
                         entries.append(eid)
                 if len(entries) >= 8:
                     break
             if entries:
                 break
+        if not entries:
+            for ae in anchor_entities:
+                if not ae.startswith(_POC_NON_CODE_ENTITY_PREFIXES) and ae not in entries:
+                    entries.append(ae)
+                if len(entries) >= 8:
+                    break
 
     if not paths:
         for r in rel_dicts:
             eid = str(r.get("entity_id") or "")
             ekind = eid.split(":", 2)[1] if eid.count(":") == 2 else ""
-            if _POC_ENTITY_ID_RE.fullmatch(eid) and ekind in {
-                "dataflow_path", "call_site", "sink_site", "symbol", "ast_node"
-            } and eid not in paths:
+            if (
+                _POC_ENTITY_ID_RE.fullmatch(eid)
+                and not eid.startswith(_POC_NON_CODE_ENTITY_PREFIXES)
+                and ekind in {
+                    "dataflow_path", "call_site", "sink_site", "symbol", "ast_node",
+                    "guard_fact", "range_fact", "source_span", "ir_entity", "binary_function", "source_file",
+                }
+                and eid not in paths
+            ):
                 paths.append(eid)
             if len(paths) >= 16:
                 break
+        if not paths:
+            for ae in anchor_entities:
+                if not ae.startswith(_POC_NON_CODE_ENTITY_PREFIXES) and ae not in paths:
+                    paths.append(ae)
+                if len(paths) >= 16:
+                    break
 
     if not entries and paths:
         entries = [paths[0]]
@@ -917,16 +1252,22 @@ def _synthesize_poc_brief_from_projection(
     if not entries or not paths:
         return None
 
-    locators = [str(r.get("locator") or "").split("#", 1)[0] for r in rel_dicts if r.get("locator")]
-    primary_loc = locators[0][:120] if locators else "accepted sink construct"
-    pred_label = security_predicate or str(finding.get("title") or "confirmed defect")[:80]
-    cwe_label = weakness_cwe or "confirmed weakness"
+    locators = [
+        str(r.get("locator") or "").split("#", 1)[0]
+        for r in rel_dicts
+        if r.get("locator") and not str(r.get("locator")).startswith(("precomputed/", "observations/"))
+    ]
+    if not locators and isinstance(finding.get("path"), str) and finding["path"].strip():
+        locators = [finding["path"].strip()]
+    primary_loc = (locators[0] if locators else "accepted sink construct")[:120]
+    pred_label = (security_predicate or str(finding.get("title") or "confirmed defect"))[:80]
+    cwe_label = (weakness_cwe or "confirmed weakness")[:40]
 
     if not triggers:
         triggers = [{
+            "constraint": f"Reach {pred_label} ({cwe_label}) branch vs safe control input without triggering it"[:240],
             "field": "caller_input",
             "where": primary_loc[:240],
-            "constraint": f"Reach {pred_label} ({cwe_label}) branch vs safe control input without triggering it"[:240],
             "why": (claim_statement or f"Accepted {cwe_label} finding at {primary_loc}")[:240],
         }]
 
@@ -938,23 +1279,23 @@ def _synthesize_poc_brief_from_projection(
     if not expected_obs or expected_obs == "not stated":
         expected_obs = (claim_statement or f"Static/typecheck fixture exercises {pred_label} ({cwe_label}) at {primary_loc}")[:240]
 
-    pkg_id = str((existing_brief or {}).get("package_id") or "")
+    pkg_id = str((existing_brief or {}).get("package_id") or finding.get("package_id") or "")
     if not _POC_PACKAGE_ID_RE.fullmatch(pkg_id):
         for cand_pkg in (finding.get("proposal_packages") or ()):
             if isinstance(cand_pkg, str) and _POC_PACKAGE_ID_RE.fullmatch(cand_pkg):
                 pkg_id = cand_pkg
                 break
     if not _POC_PACKAGE_ID_RE.fullmatch(pkg_id):
-        pkg_id = "club_synth-" + hashlib.sha256(claim_id.encode("utf-8")).hexdigest()
+        pkg_id = "isr_synth-" + hashlib.sha256(claim_id.encode("utf-8")).hexdigest()
 
     synth_basis = {
         "entry": entries[:8],
         "path": paths[:16],
         "trigger": triggers[:8],
         "input_format": input_format,
-        "preconditions": [str(x)[:240] for x in (base.get("preconditions") or preconditions) if str(x).strip()][:8],
+        "preconditions": [str(x).strip()[:240] for x in (base.get("preconditions") or preconditions) if str(x).strip()][:8],
         "expected_observation": expected_obs,
-        "unknowns": [str(x)[:240] for x in (base.get("unknowns") or ()) if str(x).strip()][:8],
+        "unknowns": [str(x).strip()[:240] for x in (base.get("unknowns") or ()) if str(x).strip()][:8],
     }
     return {
         "claim_id": claim_id,
@@ -983,42 +1324,60 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
     for finding in sorted(findings, key=lambda item: item["claim_id"]):
         claim_id = finding["claim_id"]
         is_confirmed = finding["state"] == ClaimState.CONFIRMED.value
+        has_synth_context = projection is not None or any(
+            k in finding for k in ("anchor", "affected_entities", "cwe", "weakness_cwe", "statement", "direct_evidence_relations")
+        )
         verdict = finding.get("judge_verdict")
-        if finding.get("judge_complete") is False and not is_confirmed:
+        if finding.get("judge_complete") is False and not (is_confirmed and has_synth_context):
             continue
         if verdict is None:
-            if finding.get("judge_convened") is not False and not is_confirmed:
+            if finding.get("judge_convened") is False or (is_confirmed and has_synth_context and finding.get("judge_convened") is not True):
+                verdict = JUDGE_NOT_CONVENED
+            else:
                 continue
-            verdict = JUDGE_NOT_CONVENED
         else:
-            allowed_verdicts = confirmed_accepted if is_confirmed else accepted
+            allowed_verdicts = confirmed_accepted if (is_confirmed and has_synth_context) else accepted
             if verdict not in allowed_verdicts:
                 continue
-        if (finding["state"] not in (ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value)
-                or finding.get("technical_severity") not in settings.risk_ratings):
+        if finding["state"] not in (ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value):
             continue
+        tech_sev = finding.get("technical_severity")
+        if tech_sev is not None:
+            if tech_sev not in settings.risk_ratings:
+                continue
+        else:
+            if not (is_confirmed and has_synth_context and bool(settings.risk_ratings)):
+                continue
+            composed_sev = finding.get("composed_severity")
+            if composed_sev is not None and composed_sev not in settings.risk_ratings:
+                continue
+
         chosen_brief: Mapping[str, Any] | None = None
         if claim_id in by_claim:
             chosen_brief = min(by_claim[claim_id], key=lambda item: (str(item.get("cell_id", "")), str(item["package_id"])))
-        elif projection is not None and is_confirmed:
+        elif is_confirmed and has_synth_context:
             seed_brief = (
                 min(all_briefs_by_claim[claim_id], key=lambda item: (str(item.get("cell_id", "")), str(item.get("package_id", ""))))
                 if claim_id in all_briefs_by_claim else None
             )
             chosen_brief = _synthesize_poc_brief_from_projection(finding, seed_brief, projection)
         elif claim_id in all_briefs_by_claim and projection is None:
-            # Legacy callers without projection retain entry+path behavior
             ep_only = [b for b in all_briefs_by_claim[claim_id] if (b.get("poc_basis") or {}).get("entry") and (b.get("poc_basis") or {}).get("path")]
             if ep_only:
                 chosen_brief = min(ep_only, key=lambda item: (str(item.get("cell_id", "")), str(item["package_id"])))
         if chosen_brief is None:
             continue
+        norm_ev = [
+            str(r["relation_id"]) if isinstance(r, Mapping) and r.get("relation_id") else str(r)
+            for r in finding["direct_evidence"]
+        ]
+        dedup_evidence_refs = list(dict.fromkeys(norm_ev))[:256]
         found.append({"claim_id": claim_id, "package_id": chosen_brief["package_id"], "state": finding["state"],
                       "judge_verdict": verdict,
                       "poc_basis": {"sha256": sha256_hex(chosen_brief["poc_basis"]), "brief": dict(chosen_brief["poc_basis"])},
                       "finding_package": {"finding_package_id": finding["finding_package_id"],
                                           "sha256": finding["sha256"]},
-                      "evidence_refs": list(finding["direct_evidence"])})
+                      "evidence_refs": dedup_evidence_refs})
     return found
 
 
@@ -1135,6 +1494,6 @@ def verify_receipts(projection: Projection, receipts_root: Path) -> int:
     return checked
 
 
-__all__ = ["apply_policy", "audit", "build_handoff", "claim_lead_families", "claim_lead_severities", "claim_references", "coverage_matrix",
+__all__ = ["apply_policy", "audit", "build_handoff", "claim_lead_families", "claim_sca_tiers", "claim_lead_severities", "claim_references", "coverage_matrix",
            "completeness_gaps", "finding_judge", "finding_packages", "merge_claims", "poc_candidates", "merge_verified", "remediation_partition",
            "score_claims", "scorer_actor", "shard_records", "verify_receipts", "write_ledger"]

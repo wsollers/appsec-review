@@ -222,18 +222,28 @@ from appsec_review.review.package_view import (
 )
 from appsec_review.review import red_discovery
 from appsec_review.review.red_discovery import RED_ROLES, Citation, RedInvocation
+import heapq
+from appsec_review.review.packages import (
+    DEFAULT_SCA_PERSONA,
+    SCA_TIER_LIBRARY_LINKED,
+    SCA_TIER_SYMBOL_REACHABLE,
+    resolve_sca_review_lens,
+)
 from appsec_review.review.streaming_pipeline import (
     AtomicMaildirSpool,
+    ClaimedSpoolTicket,
     CooperatingStagePipeline,
     PipelineHandle,
     ReanalysisTicket,
     ReanalysisTriggerReason,
+    SpoolTicketRef,
     StageTransitionEvent,
+    _StageWorkEnvelope,
     compute_claim_evidence_digest,
     evaluate_reanalysis_eligibility,
     sanitize_reanalysis_questions,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from appsec_review.review.teams import (
     MAX_TEAMS,
     TEAM_DIRECTORY,
@@ -371,6 +381,7 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         raw_boosted = boosted_review_teams(slots) if boosted_slots is None else int(boosted_slots)
         if type(raw_boosted) is not int or not 1 <= raw_boosted <= MAX_TEAMS:
             raise ValueError(f"boosted review team slots must be an integer between 1 and {MAX_TEAMS}")
+        self._explicit_boosted_slots = boosted_slots is not None
         self._reduced = _reduced_concurrency_enabled()
         self._full_boosted_slots = max(1, min(unreduced_boosted, MAX_TEAMS))
         if self._reduced:
@@ -2121,6 +2132,48 @@ _LANGUAGE_TAGS = {"c": "lang:c", "c++": "lang:cpp", "cpp": "lang:cpp", "c#": "la
                   "php": "lang:php", "swift": "lang:swift", "c-cpp-header": "lang:c-cpp-header"}
 
 
+def _is_sca_lead_package(document: Mapping[str, Any]) -> bool:
+    if document.get("lead_family") == "dependency_advisory":
+        return True
+    menu = document.get("lead_menu")
+    return bool(menu) and isinstance(menu, Sequence) and all(
+        isinstance(item, Mapping) and item.get("lead_family") == "dependency_advisory"
+        for item in menu
+    )
+
+
+def _apply_sca_lead_routing(
+    covers: Mapping[str, Any],
+    document: Mapping[str, Any],
+    routing: dict[str, Any],
+    *,
+    lead_cwes: list[str],
+    tags: Mapping[str, float],
+    gaps: list[Gap],
+    package_id: str,
+) -> bool:
+    if not _is_sca_lead_package(document):
+        return False
+    fallback_persona = route_persona(
+        covers,
+        lead_cwe=lead_cwes[0] if lead_cwes else "CWE-1395",
+        location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")),
+    )
+    selected_persona = (
+        DEFAULT_SCA_PERSONA
+        if DEFAULT_SCA_PERSONA in covers
+        else str(fallback_persona["persona"])
+    )
+    matched = sorted({*fallback_persona.get("matched_tags", ()), "cwe:1395"})
+    routing.update(
+        persona=selected_persona,
+        persona_basis="lead_family:dependency_advisory",
+        matched_tags=matched,
+        review_lens=resolve_sca_review_lens("dependency_advisory"),
+    )
+    return True
+
+
 def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
     """persona-routing/1 and stack-routing/1 for one package, with every basis recorded."""
     document = work.document
@@ -2138,6 +2191,8 @@ def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
         if entry.get("kind") == "tag_assignment" and (name := ctx.entity_name(entry["id"])):
             tags[name] = tags.get(name, 0.0) + 1.0
     lead_cwes = sorted({cwe for lead in document.get("lead_menu", ()) for cwe in lead.get("rule_cwe", ())})
+    if _is_sca_lead_package(document) and not lead_cwes:
+        lead_cwes = ["CWE-1395"]
     for cwe in lead_cwes:
         tag = "cwe:" + cwe.split("-", 1)[-1].lstrip("0")
         tags[tag] = tags.get(tag, 0.0) + 1.0
@@ -2180,13 +2235,22 @@ def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
                                "round": work.round_index, "fact_refs": sorted(fact_refs),
                                "exploration": _exploratory(work)}
     if work.lane is Lane.LEAD:
-        persona = route_persona(ctx.covers, lead_cwe=lead_cwes[0] if lead_cwes else None,
-                                location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")))
-        routing.update(persona=persona["persona"], persona_basis=persona["basis"],
-                       matched_tags=persona["matched_tags"])
-        if persona.get("routing_gap"):
-            gaps.append(make_gap(GapClass.ROUTING_GAP, f"{work.package_id}:routing:persona",
-                                 persona.get("reason", "")))
+        if not _apply_sca_lead_routing(
+            ctx.covers,
+            document,
+            routing,
+            lead_cwes=lead_cwes,
+            tags=tags,
+            gaps=gaps,
+            package_id=work.package_id,
+        ):
+            persona = route_persona(ctx.covers, lead_cwe=lead_cwes[0] if lead_cwes else None,
+                                    location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")))
+            routing.update(persona=persona["persona"], persona_basis=persona["basis"],
+                           matched_tags=persona["matched_tags"])
+            if persona.get("routing_gap"):
+                gaps.append(make_gap(GapClass.ROUTING_GAP, f"{work.package_id}:routing:persona",
+                                     persona.get("reason", "")))
     else:
         # Graph-backed strategies unlock per unit, from the families accepted for the package scope.
         sources = unit_sources(ctx.available_sources, (document.get("retrieval") or {}).get("graph_families", ()))
@@ -2586,6 +2650,8 @@ def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, An
         cwe for lead in document.get("lead_menu", ()) if isinstance(lead, Mapping)
         for cwe in lead.get("rule_cwe", ()) if isinstance(cwe, str)
     })
+    if _is_sca_lead_package(document) and not lead_cwes:
+        lead_cwes = ["CWE-1395"]
     for cwe in lead_cwes:
         tag = "cwe:" + cwe.split("-", 1)[-1].lstrip("0")
         tags[tag] = tags.get(tag, 0.0) + 1.0
@@ -2629,22 +2695,31 @@ def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, An
     red_size = max(1, int(ctx.settings.teams.red_per_team))
     covers = _covers_for_unlaunched(ctx, red_size if work.lane is Lane.HUNT else 1)
     if work.lane is Lane.LEAD:
-        persona = route_persona(
+        if not _apply_sca_lead_routing(
             covers,
-            lead_cwe=lead_cwes[0] if lead_cwes else None,
-            location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")),
-        )
-        routing.update(
-            persona=persona["persona"],
-            persona_basis=persona["basis"],
-            matched_tags=persona["matched_tags"],
-        )
-        if persona.get("routing_gap"):
-            gaps.append(make_gap(
-                GapClass.ROUTING_GAP,
-                f"{work.package_id}:routing:persona",
-                persona.get("reason", ""),
-            ))
+            document,
+            routing,
+            lead_cwes=lead_cwes,
+            tags=tags,
+            gaps=gaps,
+            package_id=work.package_id,
+        ):
+            persona = route_persona(
+                covers,
+                lead_cwe=lead_cwes[0] if lead_cwes else None,
+                location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")),
+            )
+            routing.update(
+                persona=persona["persona"],
+                persona_basis=persona["basis"],
+                matched_tags=persona["matched_tags"],
+            )
+            if persona.get("routing_gap"):
+                gaps.append(make_gap(
+                    GapClass.ROUTING_GAP,
+                    f"{work.package_id}:routing:persona",
+                    persona.get("reason", ""),
+                ))
     else:
         retrieval_doc = document.get("retrieval") if isinstance(document.get("retrieval"), Mapping) else {}
         sources = unit_sources(getattr(ctx, "available_sources", ()), retrieval_doc.get("graph_families", ()))
@@ -2976,7 +3051,12 @@ def _run_team_scoped(ctx: ReviewContext, work: PackageWork, *, launch: bool,
             ctx = _without_new_calls(ctx)
             result.gaps.append(make_gap(GapClass.BUDGET_GAP, work.package_id,
                                         f"new team work not admitted: job budget exhausted ({ctx.budget.snapshot().exhausted})"))
-        with ctx.semaphore.acquire(work.lane):
+        bypass_team_sem = _is_borrowed_analysis_slot() and (
+            not isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+            or not getattr(ctx.semaphore, "_explicit_boosted_slots", False)
+        )
+        sem_cm = nullcontext() if bypass_team_sem else ctx.semaphore.acquire(work.lane)
+        with sem_cm:
             if _is_aborted(ctx):
                 _skip(result, work, reds, "lane aborted after contract failure", GapClass.BUDGET_GAP)
                 return result
@@ -3390,15 +3470,24 @@ def _open_maildir_spool(spool_root: Path) -> AtomicMaildirSpool:
 
 
 @contextmanager
-def _lane_worker_pools(ctx: ReviewContext, *, lane: Lane, boosted_teams: int) -> Iterator[None]:
+def _lane_worker_pools(
+    ctx: ReviewContext,
+    *,
+    lane: Lane,
+    boosted_teams: int,
+    max_analysis_workers: int | None = None,
+    max_judging_workers: int | None = None,
+) -> Iterator[None]:
     teams_cfg = ctx.settings.teams
     judge_cfg = ctx.settings.judge
-    red_workers = max(1, boosted_teams * max(1, int(teams_cfg.red_per_team)))
+    eff_analysis = max(boosted_teams, max_analysis_workers or boosted_teams)
+    eff_judging = max(boosted_teams, max_judging_workers or boosted_teams)
+    red_workers = max(1, eff_analysis * max(1, int(teams_cfg.red_per_team)))
     review_workers = max(
         1,
-        boosted_teams * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
+        eff_judging * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
     )
-    judge_workers = max(1, boosted_teams * max(1, int(judge_cfg.workers) if judge_cfg else 1))
+    judge_workers = max(1, eff_judging * max(1, int(judge_cfg.workers) if judge_cfg else 1))
     prev_red, prev_review, prev_judge = ctx._red_pool, ctx._review_pool, ctx._judge_pool
     try:
         with (
@@ -5140,6 +5229,293 @@ class _StreamingPackageState:
     failed_early: bool = False
 
 
+_ELASTIC_WORKER_TLS = threading.local()
+
+
+def _is_borrowed_analysis_slot() -> bool:
+    return bool(getattr(_ELASTIC_WORKER_TLS, "is_borrowed_analysis", False))
+
+
+class StreamingAdjudication(CooperatingStagePipeline):
+    """Elastic cooperating stage scheduler sharing ``total_budget = analysis_workers + judging_workers``.
+
+    Within the lane's total concurrency ceiling, ``analysis`` (discovery + reanalysis) and
+    ``judging`` (verify_refute + judge_settle) dynamically borrow idle worker slots from each
+    other while guaranteeing ``min_reserved`` (>= 2, bounded by ``min(min_reserved, nom_stage)``)
+    reserved capacity for each active/pending phase so neither phase can starve or deadlock.
+    Once all discovery packages have entered and finished ``analysis`` (and no ``reanalysis``
+    items are queued), ``judging`` can scale up to the full ``total_budget``.
+    """
+
+    def __init__(
+        self,
+        *,
+        analysis_workers: int,
+        judging_workers: int,
+        on_discovery: Callable[[Any, PipelineHandle], None],
+        on_verify_refute: Callable[[Any, PipelineHandle], None],
+        on_reanalysis: Callable[[Any, PipelineHandle], None] | None = None,
+        on_judge_settle: Callable[[Any, PipelineHandle], None] | None = None,
+        spool: AtomicMaildirSpool | None = None,
+        name_prefix: str = "coop",
+        base_analysis_workers: int | None = None,
+        base_judging_workers: int | None = None,
+        is_boosted: Callable[[], bool] | None = None,
+        min_reserved: int = 2,
+        allow_analysis_borrowing: bool = True,
+        poll_seconds: float = 0.02,
+    ) -> None:
+        super().__init__(
+            analysis_workers=analysis_workers,
+            judging_workers=judging_workers,
+            on_discovery=on_discovery,
+            on_verify_refute=on_verify_refute,
+            on_reanalysis=on_reanalysis,
+            on_judge_settle=on_judge_settle,
+            spool=spool,
+            name_prefix=name_prefix,
+        )
+        if type(min_reserved) is not int or min_reserved < 1:
+            raise ValueError("min_reserved must be an integer >= 1")
+        self.total_budget = self.analysis_workers + self.judging_workers
+        self.base_analysis_workers = (
+            max(1, min(self.analysis_workers, int(base_analysis_workers)))
+            if base_analysis_workers is not None
+            else self.analysis_workers
+        )
+        self.base_judging_workers = (
+            max(1, min(self.judging_workers, int(base_judging_workers)))
+            if base_judging_workers is not None
+            else self.judging_workers
+        )
+        self._is_boosted = is_boosted
+        self._latched_boost = is_boosted is None
+        self.min_reserved = min_reserved
+        self.allow_analysis_borrowing = bool(allow_analysis_borrowing)
+        self._poll_seconds = max(0.005, float(poll_seconds))
+        self._cond = threading.Condition(threading.RLock())
+
+        self._active_analysis = 0
+        self._active_judging = 0
+        self._discovery_remaining = 0
+        self.peak_active_analysis = 0
+        self.peak_active_judging = 0
+        self.peak_active_total = 0
+        self.borrowed_analysis_dispatches = 0
+        self.borrowed_judging_dispatches = 0
+
+    def notify_boost(self) -> None:
+        with self._cond:
+            if not self._latched_boost and self._is_boosted is not None and self._is_boosted():
+                self._latched_boost = True
+            self._cond.notify_all()
+
+    def _current_budgets_unlocked(self) -> tuple[int, int, int]:
+        if not self._latched_boost and self._is_boosted is not None and self._is_boosted():
+            self._latched_boost = True
+        nom_a = self.analysis_workers if self._latched_boost else self.base_analysis_workers
+        nom_j = self.judging_workers if self._latched_boost else self.base_judging_workers
+        return nom_a, nom_j, nom_a + nom_j
+
+    def _elastic_caps_unlocked(self) -> tuple[int, int, int, int, int]:
+        nom_a, nom_j, eff_budget = self._current_budgets_unlocked()
+        queued_a = len(self._analysis_heap)
+        queued_j = len(self._judging_heap)
+        active_a = self._active_analysis
+        active_j = self._active_judging
+
+        has_analysis_work = queued_a > 0 or active_a > 0 or self._discovery_remaining > 0
+        has_judging_or_upstream = queued_j > 0 or active_j > 0 or queued_a > 0 or active_a > 0
+
+        res_a = min(self.min_reserved, nom_a) if has_analysis_work else 0
+        res_j = min(self.min_reserved, nom_j) if has_judging_or_upstream else 0
+
+        if self.allow_analysis_borrowing:
+            judging_needed = max(res_j, min(nom_j, active_j + queued_j))
+            max_a = max(res_a, eff_budget - judging_needed)
+        else:
+            max_a = nom_a
+
+        analysis_needed = max(res_a, min(nom_a, active_a + queued_a))
+        max_j = max(res_j, eff_budget - analysis_needed)
+        return nom_a, nom_j, eff_budget, max_a, max_j
+
+    def _enqueue(
+        self,
+        *,
+        pool: str,
+        kind: str,
+        priority: int,
+        payload: Any,
+        bounce_index: int,
+        spool_payload: Mapping[str, Any] | None = None,
+    ) -> None:
+        spool_ref: SpoolTicketRef | None = None
+        if self.spool is not None and spool_payload is not None:
+            spool_ref = self.spool.publish(pool, spool_payload, priority=priority)
+
+        seq = next(self._seq)
+        env = _StageWorkEnvelope(
+            pool=pool,  # type: ignore[arg-type]
+            kind=kind,  # type: ignore[arg-type]
+            priority=priority,
+            seq=seq,
+            payload=payload,
+            bounce_index=bounce_index,
+            spool_ref=spool_ref,
+        )
+        with self._cond:
+            if self._error is not None:
+                return
+            self._pending_units += 1
+            if kind == "discovery":
+                self._discovery_remaining += 1
+            target_heap = self._analysis_heap if pool == "analysis" else self._judging_heap
+            heapq.heappush(target_heap, (priority, seq, env))
+            self._cond.notify_all()
+
+    def _pop_elastic(self) -> tuple[_StageWorkEnvelope, str, bool] | None:
+        with self._cond:
+            while not self._closed and self._error is None:
+                if self._pending_units == 0:
+                    self._closed = True
+                    self._cond.notify_all()
+                    return None
+                nom_a, nom_j, eff_budget, max_a, max_j = self._elastic_caps_unlocked()
+                total_active = self._active_analysis + self._active_judging
+                can_a = bool(self._analysis_heap) and total_active < eff_budget and self._active_analysis < max_a
+                can_j = bool(self._judging_heap) and total_active < eff_budget and self._active_judging < max_j
+                if can_a or can_j:
+                    break
+                self._cond.wait(timeout=self._poll_seconds)
+
+            if self._error is not None:
+                return None
+            nom_a, nom_j, eff_budget, max_a, max_j = self._elastic_caps_unlocked()
+            total_active = self._active_analysis + self._active_judging
+            can_a = bool(self._analysis_heap) and total_active < eff_budget and self._active_analysis < max_a
+            can_j = bool(self._judging_heap) and total_active < eff_budget and self._active_judging < max_j
+            if not can_a and not can_j:
+                return None
+
+            if can_a and not can_j:
+                chosen = "analysis"
+            elif can_j and not can_a:
+                chosen = "judging"
+            else:
+                res_a_floor = min(self.min_reserved, nom_a)
+                res_j_floor = min(self.min_reserved, nom_j)
+                a_under_res = self._active_analysis < res_a_floor
+                j_under_res = self._active_judging < res_j_floor
+                if self._analysis_heap[0][0] == 0 and self._active_analysis < nom_a and not j_under_res:
+                    chosen = "analysis"
+                elif a_under_res and not j_under_res:
+                    chosen = "analysis"
+                elif j_under_res and not a_under_res:
+                    chosen = "judging"
+                else:
+                    ratio_a = self._active_analysis / max(1, nom_a)
+                    ratio_j = self._active_judging / max(1, nom_j)
+                    chosen = "analysis" if ratio_a < ratio_j else "judging"
+
+            target_heap = self._analysis_heap if chosen == "analysis" else self._judging_heap
+            _, _, env = heapq.heappop(target_heap)
+            if chosen == "analysis":
+                self._active_analysis += 1
+                if self._active_analysis > self.peak_active_analysis:
+                    self.peak_active_analysis = self._active_analysis
+                is_borrowed_analysis = self._active_analysis > nom_a
+                if is_borrowed_analysis:
+                    self.borrowed_analysis_dispatches += 1
+            else:
+                self._active_judging += 1
+                if self._active_judging > self.peak_active_judging:
+                    self.peak_active_judging = self._active_judging
+                is_borrowed_analysis = False
+                if self._active_judging > nom_j:
+                    self.borrowed_judging_dispatches += 1
+            new_total = self._active_analysis + self._active_judging
+            if new_total > self.peak_active_total:
+                self.peak_active_total = new_total
+            return env, chosen, is_borrowed_analysis
+
+    def _finish_elastic_unit(self, chosen_pool: str, kind: str, exc: BaseException | None = None) -> None:
+        with self._cond:
+            if chosen_pool == "analysis":
+                self._active_analysis = max(0, self._active_analysis - 1)
+            else:
+                self._active_judging = max(0, self._active_judging - 1)
+            if kind == "discovery":
+                self._discovery_remaining = max(0, self._discovery_remaining - 1)
+            if exc is not None and self._error is None:
+                self._error = exc
+                self._closed = True
+            self._pending_units = max(0, self._pending_units - 1)
+            if self._pending_units == 0:
+                self._closed = True
+            self._cond.notify_all()
+
+    def _elastic_worker_loop(self, worker_idx: int) -> None:
+        handle = PipelineHandle(self)
+        wid = f"elastic-{worker_idx}-{uuid4().hex[:8]}"
+        while True:
+            popped = self._pop_elastic()
+            if popped is None:
+                return
+            env, chosen_pool, is_borrowed_analysis = popped
+            claimed: ClaimedSpoolTicket | None = None
+            exc_caught: BaseException | None = None
+            prev_borrowed = getattr(_ELASTIC_WORKER_TLS, "is_borrowed_analysis", False)
+            _ELASTIC_WORKER_TLS.is_borrowed_analysis = is_borrowed_analysis
+            try:
+                if self.spool is not None and env.spool_ref is not None:
+                    claimed = self.spool.claim_by_ref(env.spool_ref, worker_id=wid)
+                if env.kind == "discovery":
+                    self._on_discovery(env.payload, handle)
+                elif env.kind == "reanalysis":
+                    if self._on_reanalysis is None:
+                        raise RuntimeError("reanalysis ticket dispatched without on_reanalysis handler")
+                    self._on_reanalysis(env.payload, handle)
+                elif env.kind == "verify_refute":
+                    self._on_verify_refute(env.payload, handle)
+                elif env.kind == "judge_settle":
+                    if self._on_judge_settle is None:
+                        raise RuntimeError("judge_settle ticket dispatched without on_judge_settle handler")
+                    self._on_judge_settle(env.payload, handle)
+                if self.spool is not None and claimed is not None:
+                    self.spool.complete(claimed)
+            except BaseException as exc:
+                exc_caught = exc
+            finally:
+                _ELASTIC_WORKER_TLS.is_borrowed_analysis = prev_borrowed
+                self._finish_elastic_unit(chosen_pool, env.kind, exc_caught)
+
+    def run(
+        self,
+        initial_discovery_items: Iterable[Any],
+        *,
+        spool_serializer: Callable[[Any], Mapping[str, Any]] | None = None,
+    ) -> tuple[StageTransitionEvent, ...]:
+        seeded = list(initial_discovery_items)
+        if not seeded:
+            return ()
+        for item in seeded:
+            spool_doc = spool_serializer(item) if (self.spool is not None and spool_serializer is not None) else None
+            self._enqueue(
+                pool="analysis", kind="discovery", priority=1,
+                payload=item, bounce_index=0, spool_payload=spool_doc,
+            )
+        with ThreadPoolExecutor(
+            max_workers=self.total_budget, thread_name_prefix=f"{self.name_prefix}-elastic"
+        ) as pool:
+            futs = [pool.submit(self._elastic_worker_loop, idx) for idx in range(self.total_budget)]
+            for fut in futs:
+                fut.result()
+        if self._error is not None:
+            raise self._error
+        return self.transitions()
+
+
 class _DynamicStageLimiter:
     """Zero-contention dynamic concurrency cap expanding from ``base_limit`` to ``boosted_limit``
     as soon as the sibling lane completes."""
@@ -6143,6 +6519,198 @@ def _flush_buffered_candidates_under_lock(
     return to_dispatch
 
 
+def _synthesize_sca_tier_claims_under_lock(
+    pkg_state: _StreamingPackageState,
+) -> list[tuple[str, int, dict[str, Any]]]:
+    work = pkg_state.work
+    if work.lane is not Lane.LEAD or not _is_sca_lead_package(work.document):
+        return []
+    if pkg_state.admitted_claim_ids or pkg_state.proposed_claim_ids:
+        return []
+    primary_pair = next(
+        ((idx, c) for idx, c in enumerate(pkg_state.reds)
+         if c.record is not None and c.record.status is CellStatus.SUCCEEDED),
+        None,
+    )
+    if primary_pair is None:
+        return []
+    primary_idx, primary_red = primary_pair
+    ctx = pkg_state.ctx
+    doc = work.document
+    corroboration = (doc.get("neighborhood") or {}).get("corroboration") or ()
+    applicable_rows = [
+        row for row in corroboration
+        if isinstance(row, Mapping)
+        and row.get("sca_tier") in {SCA_TIER_SYMBOL_REACHABLE, SCA_TIER_LIBRARY_LINKED}
+    ]
+    if not applicable_rows:
+        return []
+
+    lead_by_id = {
+        str(item["observation_id"]): item
+        for item in doc.get("lead_menu", ())
+        if isinstance(item, Mapping) and isinstance(item.get("observation_id"), str)
+    }
+    grouped: dict[tuple[str, str], list[Mapping[str, Any]]] = defaultdict(list)
+    for row in applicable_rows:
+        pkg_name = str(row.get("package_name") or row.get("advisory_id") or "dependency").strip().lower()
+        pkg_ver = str(row.get("package_version") or "").strip().lower()
+        grouped[(pkg_name, pkg_ver)].append(row)
+
+    entity_set = set(work.entities)
+    op = (doc.get("scope") or {}).get("operation") or {}
+    op_source_id = op.get("source_id") if isinstance(op.get("source_id"), str) else None
+    ctx_build_ids = [
+        str(entry["id"]) for entry in doc.get("context", ())
+        if isinstance(entry, Mapping) and entry.get("kind") in {"build_action", "compile_unit"}
+        and str(entry.get("id")) in entity_set
+    ]
+    ctx_dep_ids = [
+        str(entry["id"]) for entry in doc.get("context", ())
+        if isinstance(entry, Mapping) and entry.get("kind") in {"dependency_package", "review_signal"}
+        and str(entry.get("id")) in entity_set
+    ]
+    seen = _seen(primary_red) or set(work.entities)
+    routed_persona = str(pkg_state.routing.get("persona") or primary_red.spec.persona)
+    to_dispatch: list[tuple[str, int, dict[str, Any]]] = []
+    result = pkg_state.result
+
+    for (pkg_name, pkg_ver), rows in sorted(grouped.items()):
+        if len(pkg_state.admitted_claim_ids) >= pkg_state.cap:
+            break
+        if len(pkg_state.proposed_claim_ids) >= pkg_state.active_limit:
+            break
+        group_tier = (
+            SCA_TIER_SYMBOL_REACHABLE
+            if any(r.get("sca_tier") == SCA_TIER_SYMBOL_REACHABLE for r in rows)
+            else SCA_TIER_LIBRARY_LINKED
+        )
+        adv_ids = sorted({str(r.get("advisory_id")) for r in rows if isinstance(r.get("advisory_id"), str) and r.get("advisory_id")})
+        lead_ids = sorted({
+            str(r.get("observation_id") or r.get("lead_id"))
+            for r in rows
+            if isinstance(r.get("observation_id") or r.get("lead_id"), str)
+            and (r.get("observation_id") or r.get("lead_id"))
+        })
+        candidate_cwes = [
+            cwe for lid in lead_ids
+            for cwe in (lead_by_id.get(lid) or {}).get("rule_cwe", ())
+            if isinstance(cwe, str) and cwe in ctx.accepted_cwe_ids
+        ]
+        chosen_cwe = candidate_cwes[0] if candidate_cwes else ("CWE-1395" if "CWE-1395" in ctx.accepted_cwe_ids else None)
+
+        affected: list[str] = []
+        for r in rows:
+            for cand_ref in (r.get("ref"), *(r.get("dependency_entity_ids") or ()), *(r.get("signal_ids") or ())):
+                if isinstance(cand_ref, str) and cand_ref in entity_set and not cand_ref.startswith(TOOL_OBSERVATION_PREFIX) and cand_ref not in affected:
+                    affected.append(cand_ref)
+        for dep_id in ctx_dep_ids:
+            if dep_id not in affected:
+                affected.append(dep_id)
+        for bid in ctx_build_ids[:1]:
+            if bid not in affected:
+                affected.append(bid)
+        if op_source_id and op_source_id in entity_set and op_source_id not in affected:
+            affected.append(op_source_id)
+        if not affected:
+            for sid in (doc.get("scope") or {}).get("source_ids", ()):
+                if isinstance(sid, str) and sid in entity_set and sid not in affected:
+                    affected.append(sid)
+        if not affected:
+            continue
+
+        ver_label = f" {pkg_ver}" if pkg_ver else ""
+        adv_label = f" ({', '.join(adv_ids)})" if adv_ids else ""
+        tier_desc = (
+            "with reachable vulnerable API usage in first-party code"
+            if group_tier == SCA_TIER_SYMBOL_REACHABLE
+            else "linked into the first-party build without a patched version upgrade"
+        )
+        statement = f"Unpatched vulnerable third-party dependency {pkg_name}{ver_label}{adv_label} is {tier_desc}."
+        try:
+            normalized = normalize_claim(
+                lane=work.lane, package_id=work.package_id, affected_entities=affected,
+                weakness_cwe=chosen_cwe, security_predicate=SecurityPredicate.SUPPLY_CHAIN_COMPROMISE.value,
+                preconditions=[], statement=statement, accepted_cwe_ids=ctx.accepted_cwe_ids,
+                enclosing_symbol=ctx.enclosing_symbol, origin_cell_ids=(primary_red.cell_id,), round=0,
+            )
+        except (ValueError, KeyError, TypeError):
+            continue
+
+        claim = normalized.claim
+        raw_rel_items: list[dict[str, str]] = []
+        seen_rel_pairs: set[tuple[str, str]] = set()
+        for ent in affected:
+            pair = (ent, Predicate.AFFECTED_CONSTRUCT.value)
+            if pair not in seen_rel_pairs:
+                seen_rel_pairs.add(pair)
+                raw_rel_items.append({"kind": RelationKind.SUPPORTS.value, "entity_id": ent, "predicate": Predicate.AFFECTED_CONSTRUCT.value})
+        config_ents = list(ctx_build_ids)
+        if op_source_id and op_source_id in entity_set and op_source_id not in config_ents:
+            config_ents.append(op_source_id)
+        for sid in (doc.get("scope") or {}).get("source_ids", ()):
+            if isinstance(sid, str) and sid in entity_set and sid not in config_ents:
+                config_ents.append(sid)
+        for ent in config_ents:
+            pair = (ent, Predicate.CONFIGURATION_ENABLES.value)
+            if pair not in seen_rel_pairs:
+                seen_rel_pairs.add(pair)
+                raw_rel_items.append({"kind": RelationKind.SUPPORTS.value, "entity_id": ent, "predicate": Predicate.CONFIGURATION_ENABLES.value})
+
+        cand_warrants: dict[str, PredicateWarrant] = {}
+        found_rels, rel_gaps = _relations(
+            ctx, primary_red, claim.claim_id, raw_rel_items, seen,
+            claim=claim, scope=pkg_state.warrant_scope,
+            warrants=cand_warrants if _warrants_enabled(ctx) else None,
+        )
+        rel_map = {rel.relation_id: rel for rel in found_rels}
+        support = _recompute_claim_support(rel_map)
+        if support < 2:
+            continue
+
+        cs = _StreamingClaimState(
+            claim=claim, persona=routed_persona, origin_red_cell=primary_red,
+            pass0_red_entries=[(primary_idx, primary_red)],
+            norm_gaps={g.gap_id: g for g in normalized.gaps},
+            red_relations=rel_map, red_warrants=dict(cand_warrants),
+            red_relation_gaps=list(rel_gaps), support=support,
+            entities_by_bounce={0: work.entities}, frontier_entities=work.entities,
+        )
+        pkg_state.claims_by_id[claim.claim_id] = cs
+        pkg_state.semantic_claims[_semantic_defect_key(ctx, claim)] = cs
+
+        applicable_set = set(lead_ids)
+        result.lead_entries = [
+            (cid, lid, "proposal" if lid in applicable_set else out)
+            for cid, lid, out in result.lead_entries
+        ]
+        recorded_for_primary = {lid for cid, lid, _ in result.lead_entries if cid == primary_red.cell_id}
+        for lid in lead_ids:
+            if lid not in recorded_for_primary:
+                result.lead_entries.append((primary_red.cell_id, lid, "proposal"))
+
+        if group_tier == SCA_TIER_SYMBOL_REACHABLE:
+            to_dispatch.append(_admit_claim_under_lock(pkg_state, cs, round_index=0))
+        else:
+            pkg_state.proposed_claim_ids.add(claim.claim_id)
+            pkg_state.admitted_claim_ids.add(claim.claim_id)
+            cs.admitted = True
+            cs.settled = True
+            cs.inflight_token_held = False
+            if ctx.settings.judge and ctx.settings.judge.enabled:
+                cs.unselected_judging = {"selected": False, "reason": "no_disagreement"}
+            result.claims.append(claim)
+            result.gaps.extend(cs.norm_gaps.values())
+            result.gaps.extend(cs.red_relation_gaps)
+            result.triage.append({"claim_id": claim.claim_id, "decision": "admitted", "reason": None, "support": cs.support})
+            for rel_id, rel in cs.red_relations.items():
+                cs.all_relations[rel_id] = rel
+                result.relations.append(rel)
+            cs.all_warrants.update(cs.red_warrants)
+            result.warrants.update(cs.red_warrants)
+    return to_dispatch
+
+
 def _ingest_completed_red_cell(
     coord: _StreamingCoordinator,
     pkg_state: _StreamingPackageState,
@@ -6456,6 +7024,8 @@ def _ingest_completed_red_cell(
 
         if all_done and pkg_state.buffered_claim_ids:
             to_dispatch.extend(_flush_buffered_candidates_under_lock(pkg_state))
+        if all_done and not pkg_state.admitted_claim_ids and not pkg_state.proposed_claim_ids:
+            to_dispatch.extend(_synthesize_sca_tier_claims_under_lock(pkg_state))
 
     for claim_id, b_idx, spool_doc in to_dispatch:
         coord.inc_inflight_claim()
@@ -8403,44 +8973,59 @@ def _run_packages_streaming(
             else (lambda: False)
         )
         poll_sec = getattr(ctx.semaphore, "poll_seconds", 0.02)
+        allow_analysis_borrowing = not (
+            isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+            and getattr(ctx.semaphore, "_explicit_boosted_slots", False)
+        )
+        base_max_analysis = (
+            max(base_teams, base_teams + base_judging - min(2, base_judging))
+            if allow_analysis_borrowing else base_teams
+        )
+        boosted_max_analysis = (
+            max(boosted_teams, boosted_teams + boosted_judging - min(2, boosted_judging))
+            if allow_analysis_borrowing else boosted_teams
+        )
+        base_max_judging = base_teams + base_judging
+        boosted_max_judging = boosted_teams + boosted_judging
         analysis_limiter = _DynamicStageLimiter(
-            base_limit=base_teams,
-            boosted_limit=boosted_teams,
-            is_boosted=is_boosted_fn,
-            poll_seconds=poll_sec,
+            base_limit=base_max_analysis, boosted_limit=boosted_max_analysis,
+            is_boosted=is_boosted_fn, poll_seconds=poll_sec,
         )
         judging_limiter = _DynamicStageLimiter(
-            base_limit=base_judging,
-            boosted_limit=boosted_judging,
-            is_boosted=is_boosted_fn,
-            poll_seconds=poll_sec,
+            base_limit=base_max_judging, boosted_limit=boosted_max_judging,
+            is_boosted=is_boosted_fn, poll_seconds=poll_sec,
         )
         coord = _StreamingCoordinator(
-            ctx,
-            lane,
-            spool,
-            analysis_limiter=analysis_limiter,
-            judging_limiter=judging_limiter,
+            ctx, lane, spool, analysis_limiter=analysis_limiter, judging_limiter=judging_limiter,
         )
-        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
-            ctx.semaphore.add_listener(coord.notify_capacity_boost)
         try:
             ctx._last_streaming_coordinator = coord
         except AttributeError:
             pass
         analysis_workers = boosted_teams
         judging_workers = boosted_judging
-        with _lane_worker_pools(ctx, lane=lane, boosted_teams=boosted_teams):
-            pipeline = CooperatingStagePipeline(
-                analysis_workers=analysis_workers,
-                judging_workers=judging_workers,
+        with _lane_worker_pools(
+            ctx, lane=lane, boosted_teams=boosted_teams,
+            max_analysis_workers=boosted_max_analysis, max_judging_workers=boosted_max_judging,
+        ):
+            pipeline = StreamingAdjudication(
+                analysis_workers=analysis_workers, judging_workers=judging_workers,
+                base_analysis_workers=base_teams, base_judging_workers=base_judging,
+                is_boosted=is_boosted_fn, allow_analysis_borrowing=allow_analysis_borrowing,
+                poll_seconds=poll_sec,
                 on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
                 on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
                 on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
                 on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
-                spool=spool,
-                name_prefix=f"{lane.value}-coop",
+                spool=spool, name_prefix=f"{lane.value}-coop",
             )
+            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+                ctx.semaphore.add_listener(coord.notify_capacity_boost)
+                ctx.semaphore.add_listener(pipeline.notify_boost)
+            try:
+                ctx._last_streaming_pipeline = pipeline
+            except AttributeError:
+                pass
             transitions = pipeline.run(
                 to_seed,
                 spool_serializer=(
@@ -8485,8 +9070,12 @@ def _run_team_streaming(
     coord = _StreamingCoordinator(ctx, work.lane, spool)
     teams_cfg = ctx.settings.teams
     judging_workers = max(2, max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)))
-    with _lane_worker_pools(ctx, lane=work.lane, boosted_teams=1):
-        pipeline = CooperatingStagePipeline(
+    with _lane_worker_pools(
+        ctx, lane=work.lane, boosted_teams=1,
+        max_analysis_workers=max(1, 1 + judging_workers - min(2, judging_workers)),
+        max_judging_workers=1 + judging_workers,
+    ):
+        pipeline = StreamingAdjudication(
             analysis_workers=1,
             judging_workers=judging_workers,
             on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),

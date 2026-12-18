@@ -60,6 +60,7 @@ import hashlib
 from itertools import zip_longest
 import json
 from pathlib import Path, PurePosixPath
+import re
 from typing import Callable, Any
 
 from appsec_review.debug_symbols.filtering import (
@@ -969,6 +970,416 @@ def _strip_source_prefix(path: str | None) -> str | None:
     return norm or None
 
 
+SCA_TIER_SYMBOL_REACHABLE = "symbol_reachable_unpatched_version"
+SCA_TIER_LIBRARY_LINKED = "library_linked_unpatched_version"
+SCA_TIER_ECOSYSTEM_MISMATCH = "ecosystem_mismatch"
+SCA_TIER_VERSION_FIXED = "version_fixed"
+SCA_TIER_UNBUILT_OPTIONAL_MODULE = "unbuilt_optional_module"
+SCA_TIER_UNVERIFIED = "unverified"
+SCA_REFUTED_TIERS = frozenset({
+    SCA_TIER_ECOSYSTEM_MISMATCH,
+    SCA_TIER_VERSION_FIXED,
+    SCA_TIER_UNBUILT_OPTIONAL_MODULE,
+})
+SCA_APPLICABLE_TIERS = frozenset({
+    SCA_TIER_SYMBOL_REACHABLE,
+    SCA_TIER_LIBRARY_LINKED,
+})
+DEFAULT_SCA_LENS = "supply_chain_dependencies"
+DEFAULT_SCA_PERSONA = "build_supply_chain"
+
+_ECOSYSTEM_ALIASES: Mapping[str, str] = {
+    "native": "native", "generic": "native", "c": "native", "cpp": "native",
+    "c++": "native", "conan": "native", "vcpkg": "native", "cmake": "native",
+    "pypi": "pypi", "pip": "pypi", "python": "pypi",
+    "npm": "npm", "node": "npm", "nodejs": "npm", "javascript": "npm",
+    "rubygems": "rubygems", "gem": "rubygems", "ruby": "rubygems",
+    "maven": "maven", "gradle": "maven", "java": "maven",
+    "cargo": "cargo", "crates": "cargo", "crates.io": "cargo", "rust": "cargo",
+    "golang": "golang", "go": "golang",
+    "nuget": "nuget", "dotnet": "nuget", ".net": "nuget",
+    "composer": "composer", "packagist": "composer", "php": "composer",
+    "hex": "hex", "pub": "pub", "cocoapods": "cocoapods", "swift": "swift",
+}
+_MANAGED_VENDOR_ECOSYSTEMS: Mapping[str, str] = {
+    "ruby-lang": "rubygems", "rubygems": "rubygems",
+    "pypa": "pypi", "pypi": "pypi", "python": "pypi",
+    "nodejs": "npm", "npmjs": "npm", "golang": "golang",
+    "rust-lang": "cargo", "packagist": "composer", "php": "composer",
+    "perl": "cpan", "cpan": "cpan", "nuget": "nuget",
+}
+_LANGUAGE_WRAPPER_DESC_RE = re.compile(
+    r"\bis\s+an?\s+(?P<lang>ruby|python|node(?:\.js)?|javascript|typescript|java|kotlin|rust|go|golang|php|perl|c#|\.net|lua|r)\s+"
+    r"(?:interface|binding|wrapper|extension|gem|module|crate|package|client|adapter)\s+(?:for|to|around)\b",
+    re.IGNORECASE,
+)
+_CONTRIB_SUBPATH_RE = re.compile(r"\bcontrib/([A-Za-z0-9_./-]+)")
+_IMPL_FILE_ATTR_RE = re.compile(
+    r"\b(?:in|at|within|inside|via)\s+(?:(?:the\s+)?[A-Za-z_][A-Za-z0-9_]*\s*(?:\(\s*\)\s+)?(?:function\s+)?(?:in|at)\s+)?"
+    r"([A-Za-z0-9_/-]+\.(?:c|cc|cpp|cxx))\b"
+)
+_UNSUPPORTED_SUBPRODUCT_NOTE_RE = re.compile(
+    r"\bNOTE:\s*([A-Za-z0-9_-]+)\s+is\s+not\s+a\s+supported\s+part\b",
+    re.IGNORECASE,
+)
+_LEADING_SUBPRODUCT_IN_PKG_RE = re.compile(
+    r"^\s*([A-Za-z0-9_-]+)\s+in\s+([A-Za-z0-9_-]+)\s+(?:through|before|prior\s+to|up\s+to|versions?)\b"
+)
+_STANDALONE_UTILITY_RE = re.compile(
+    r"\b(?:in\s+(?:the\s+)?([A-Za-z0-9_-]+)\s+utility\b|vulnerability\s+in\s+([A-Za-z0-9_-]+)\s+in\s+([A-Za-z0-9_-]+)\b)",
+    re.IGNORECASE,
+)
+_OPTIONAL_UTILS_API_RE = re.compile(r"\b([A-Za-z0-9]+Utils)_[A-Za-z0-9_]+\s*\(")
+_VERSION_TOKEN_RE = re.compile(r"[0-9]+|[A-Za-z]+")
+
+
+def resolve_sca_review_lens(
+    lead_family: str | None,
+    *,
+    configured_lens: str | None = None,
+    fallback_lens: str = DEFAULT_SCA_LENS,
+) -> str | None:
+    """Deterministically assign a supply-chain review lens for every ``dependency_advisory`` lead."""
+    if lead_family != "dependency_advisory":
+        return None
+    if isinstance(configured_lens, str) and configured_lens.strip():
+        return configured_lens.strip()
+    return fallback_lens
+
+
+def _normalize_sca_ecosystem(ecosystem: Any = None, purl: Any = None) -> str | None:
+    if isinstance(ecosystem, str) and ecosystem.strip():
+        raw = ecosystem.strip().lower()
+        return _ECOSYSTEM_ALIASES.get(raw, raw)
+    if isinstance(purl, str) and purl.strip().lower().startswith("pkg:"):
+        ptype = purl.strip()[4:].split("/", 1)[0].strip().lower()
+        if ptype:
+            return _ECOSYSTEM_ALIASES.get(ptype, ptype)
+    return None
+
+
+def _parse_version_key(version: Any) -> tuple[tuple[int, int | str], ...] | None:
+    if not isinstance(version, str):
+        return None
+    cleaned = version.strip()
+    if not cleaned or cleaned in {"*", "-"}:
+        return None
+    if cleaned.startswith(("v", "V")) and len(cleaned) > 1 and cleaned[1].isdigit():
+        cleaned = cleaned[1:]
+    if re.fullmatch(r"[0-9a-f]{12,64}|r[0-9]+", cleaned, re.IGNORECASE):
+        return None
+    tokens = _VERSION_TOKEN_RE.findall(cleaned)
+    if not tokens or not tokens[0].isdigit():
+        return None
+    out: list[tuple[int, int | str]] = []
+    for tok in tokens:
+        if tok.isdigit():
+            out.append((1, int(tok)))
+        else:
+            low = tok.lower()
+            out.append((-1 if low in {"alpha", "a", "beta", "b", "rc", "pre", "dev"} else 0, low))
+    return tuple(out)
+
+
+def _compare_versions(left: Any, right: Any) -> int | None:
+    lk, rk = _parse_version_key(left), _parse_version_key(right)
+    if lk is None or rk is None:
+        return None
+    for idx in range(max(len(lk), len(rk))):
+        lt = lk[idx] if idx < len(lk) else (1, 0)
+        rt = rk[idx] if idx < len(rk) else (1, 0)
+        if lt == rt:
+            continue
+        return -1 if (lt[0], lt[1]) < (rt[0], rt[1]) else 1
+    return 0
+
+
+def _version_is_fixed(
+    installed_version: str | None,
+    *,
+    matched_row: Mapping[str, Any] | None = None,
+    fixed_versions: Sequence[str] = (),
+    affected_ranges: Sequence[Any] = (),
+) -> bool:
+    if not installed_version or _parse_version_key(installed_version) is None:
+        return False
+    if isinstance(matched_row, Mapping) and matched_row:
+        exact_v = matched_row.get("version")
+        has_bounds = any(
+            matched_row.get(k) not in (None, "", "*", "-")
+            for k in ("versionStartIncluding", "versionStartExcluding", "versionEndIncluding", "versionEndExcluding")
+        )
+        if isinstance(exact_v, str) and exact_v.strip() not in {"", "*", "-"} and not has_bounds:
+            cmp_exact = _compare_versions(installed_version, exact_v)
+            if cmp_exact is not None and cmp_exact != 0:
+                return True
+        for key, pred in (
+            ("versionStartIncluding", lambda c: c < 0),
+            ("versionStartExcluding", lambda c: c <= 0),
+            ("versionEndIncluding", lambda c: c > 0),
+            ("versionEndExcluding", lambda c: c >= 0),
+        ):
+            bound = matched_row.get(key)
+            if bound not in (None, "", "*", "-"):
+                c = _compare_versions(installed_version, bound)
+                if c is not None and pred(c):
+                    return True
+
+    range_decisions: list[bool] = []
+    for rng in affected_ranges:
+        if not isinstance(rng, Mapping) or not isinstance(rng.get("events"), Sequence):
+            continue
+        intro = fixed = last_aff = None
+        for ev in rng["events"]:
+            if isinstance(ev, Mapping):
+                intro = ev.get("introduced") if isinstance(ev.get("introduced"), str) else intro
+                fixed = ev.get("fixed") if isinstance(ev.get("fixed"), str) else fixed
+                last_aff = ev.get("last_affected") if isinstance(ev.get("last_affected"), str) else last_aff
+        in_range = True
+        if intro and intro not in {"0", "*"} and (_c := _compare_versions(installed_version, intro)) is not None and _c < 0:
+            in_range = False
+        if fixed and (_c := _compare_versions(installed_version, fixed)) is not None and _c >= 0:
+            in_range = False
+        if last_aff and (_c := _compare_versions(installed_version, last_aff)) is not None and _c > 0:
+            in_range = False
+        range_decisions.append(in_range)
+    if range_decisions and not any(range_decisions):
+        return True
+
+    clean_fixed = [str(fv).strip() for fv in fixed_versions if isinstance(fv, str) and str(fv).strip()]
+    if clean_fixed and not range_decisions and not (isinstance(matched_row, Mapping) and matched_row):
+        inst_key = _parse_version_key(installed_version)
+        branch_fixes = [
+            fv for fv in clean_fixed
+            if (fk := _parse_version_key(fv)) is not None
+            and inst_key is not None and len(fk) >= 2 and len(inst_key) >= 2 and fk[:2] == inst_key[:2]
+        ]
+        valid_cmps = [c for fv in (branch_fixes or clean_fixed) if (c := _compare_versions(installed_version, fv)) is not None]
+        if valid_cmps and all(c >= 0 for c in valid_cmps):
+            return True
+    return False
+
+
+def classify_sca_advisory_tier(
+    *,
+    advisory_id: str,
+    lead_message: str | None = None,
+    lead_advisory: Mapping[str, Any] | None = None,
+    obs_payload: Mapping[str, Any] | None = None,
+    dep_payloads: Sequence[Mapping[str, Any]] = (),
+    signal_payloads: Sequence[Mapping[str, Any]] = (),
+    vendored_paths: Sequence[str] = (),
+    compiled_paths: Sequence[str] = (),
+    executable_names: Sequence[str] = (),
+    has_manifest_declaration: bool = False,
+) -> dict[str, Any]:
+    obs = obs_payload if isinstance(obs_payload, Mapping) else {}
+    adv_items = (
+        [item for item in (lead_advisory.get("advisories") or ()) if isinstance(item, Mapping)]
+        if isinstance(lead_advisory, Mapping) else []
+    )
+    primary_adv = adv_items[0] if adv_items else {}
+    pkg_name = next(
+        (
+            str(m.get("package_name") or m.get("name") or m.get("package") or "").strip()
+            for m in (*signal_payloads, *dep_payloads, obs, primary_adv)
+            if str(m.get("package_name") or m.get("name") or m.get("package") or "").strip()
+        ),
+        "",
+    )
+    installed_version: str | None = None
+    for m in (*dep_payloads, *signal_payloads, obs, primary_adv):
+        for vkey in ("version", "package_version", "installed_version"):
+            val = m.get(vkey)
+            if isinstance(val, str) and val.strip():
+                installed_version = val.strip()
+                break
+        if installed_version:
+            break
+    if not installed_version:
+        for m in (*dep_payloads, *signal_payloads, obs):
+            purl_val = m.get("purl")
+            if isinstance(purl_val, str) and "@" in purl_val:
+                installed_version = purl_val.rsplit("@", 1)[-1].split("?", 1)[0].split("#", 1)[0].strip() or None
+                if installed_version:
+                    break
+
+    target_eco = next(
+        (ec for m in (*dep_payloads, *signal_payloads) if (ec := _normalize_sca_ecosystem(m.get("ecosystem"), m.get("purl")))),
+        _normalize_sca_ecosystem(None, obs.get("purl")) if obs.get("purl") else None,
+    )
+    obs_eco_raw = obs.get("advisory_ecosystem") or obs.get("ecosystem")
+    adv_eco = next(
+        (ec for item in adv_items if (ec := _normalize_sca_ecosystem(item.get("ecosystem"), item.get("purl")))),
+        _normalize_sca_ecosystem(obs_eco_raw, obs.get("advisory_purl")) if obs_eco_raw else None,
+    )
+    vendor = str(obs.get("vendor") or primary_adv.get("vendor") or "").strip().lower()
+    if not vendor and isinstance(lead_message, str):
+        m_vendor = re.search(r"vendor\s+([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", lead_message)
+        if m_vendor:
+            vendor = m_vendor.group(1).lower()
+        else:
+            for cand_v in _MANAGED_VENDOR_ECOSYSTEMS:
+                if re.search(rf"{re.escape(cand_v)}/[A-Za-z0-9_.-]+", lead_message, re.IGNORECASE):
+                    vendor = cand_v
+                    break
+
+    full_desc = " ".join(
+        t.strip() for t in (obs.get("description"), primary_adv.get("summary"), primary_adv.get("details"), lead_message)
+        if isinstance(t, str) and t.strip()
+    )
+    reachability_classes = [
+        str(sig.get("reachability") or sig.get("reachability_class") or "").strip().lower()
+        for sig in signal_payloads
+        if str(sig.get("reachability") or sig.get("reachability_class") or "").strip()
+    ]
+    primary_rc = reachability_classes[0] if reachability_classes else "unknown"
+
+    def _res(tier: str, reason: str, eco: str | None = None, rc: str | None = None) -> dict[str, Any]:
+        return {
+            "advisory_id": advisory_id,
+            "tier": tier,
+            "package_name": pkg_name,
+            "package_version": installed_version,
+            "ecosystem": eco or target_eco or adv_eco or "unknown",
+            "reachability_class": rc or primary_rc,
+            "reason": reason,
+        }
+
+    if target_eco and adv_eco and target_eco != adv_eco:
+        return _res(SCA_TIER_ECOSYSTEM_MISMATCH, f"advisory ecosystem '{adv_eco}' != target ecosystem '{target_eco}'", target_eco)
+    if target_eco in {None, "native"} and vendor in _MANAGED_VENDOR_ECOSYSTEMS:
+        mapped_v_eco = _MANAGED_VENDOR_ECOSYSTEMS[vendor]
+        if mapped_v_eco != (target_eco or "native"):
+            return _res(SCA_TIER_ECOSYSTEM_MISMATCH, f"advisory vendor '{vendor}' ({mapped_v_eco}) != native '{pkg_name}'", target_eco or "native")
+    if target_eco in {None, "native"} and full_desc and (m_wrap := _LANGUAGE_WRAPPER_DESC_RE.search(full_desc)):
+        wrap_lang = m_wrap.group("lang").lower()
+        if _ECOSYSTEM_ALIASES.get(wrap_lang, wrap_lang) != "native":
+            return _res(SCA_TIER_ECOSYSTEM_MISMATCH, f"advisory targets {wrap_lang} wrapper, not native '{pkg_name}'", target_eco or "native")
+
+    if any(rc in {"version_not_affected", "patched", "fixed", "not_affected"} for rc in reachability_classes):
+        return _res(SCA_TIER_VERSION_FIXED, f"reachability signal reports {primary_rc}")
+    fixed_versions: list[str] = []
+    affected_ranges: list[Any] = []
+    for m in (obs, *adv_items, *signal_payloads):
+        for fv_key in ("fixed_versions", "patched_versions"):
+            fvs = m.get(fv_key)
+            if isinstance(fvs, Sequence) and not isinstance(fvs, (str, bytes)):
+                fixed_versions.extend(str(x) for x in fvs if isinstance(x, str) and x.strip())
+        if isinstance(m.get("fixed_version"), str) and m["fixed_version"].strip():
+            fixed_versions.append(m["fixed_version"].strip())
+        if isinstance(m.get("affected_ranges"), Sequence) and not isinstance(m.get("affected_ranges"), (str, bytes)):
+            affected_ranges.extend(m["affected_ranges"])
+    matched_row = obs.get("matched_row") if isinstance(obs.get("matched_row"), Mapping) else None
+    if _version_is_fixed(installed_version, matched_row=matched_row, fixed_versions=fixed_versions, affected_ranges=affected_ranges):
+        return _res(SCA_TIER_VERSION_FIXED, f"resolved version {pkg_name}@{installed_version} is fixed or outside affected range")
+
+    if reachability_classes and all(
+        rc == "unreachable_in_target" or (rc == "transitive_only" and not any(sig.get("direct") for sig in signal_payloads))
+        for rc in reachability_classes
+    ):
+        return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"dependency reachability is {primary_rc}")
+
+    pkg_roots = [
+        _strip_source_prefix(dp.get("package_root")).rstrip("/")
+        for dp in dep_payloads
+        if isinstance(dp.get("package_root"), str) and _strip_source_prefix(dp.get("package_root"))
+    ]
+    norm_vendored = [_strip_source_prefix(p) or p for p in vendored_paths if isinstance(p, str) and p]
+    norm_compiled = [_strip_source_prefix(p) or p for p in compiled_paths if isinstance(p, str) and p]
+    exe_stems = {PurePosixPath(e).stem.lower() for e in executable_names if isinstance(e, str) and e}
+    pkg_files = [p for proot in pkg_roots for p in norm_vendored if p == proot or p.startswith(proot + "/")]
+    if not pkg_files and pkg_name and norm_vendored:
+        pn_low = pkg_name.lower()
+        pkg_files = [p for p in norm_vendored if f"/{pn_low}/" in f"/{p.lower()}/"]
+
+    if pkg_files:
+        pkg_files_lower = [p.lower() for p in pkg_files]
+        pkg_basenames_lower = {PurePosixPath(p).name.lower() for p in pkg_files}
+        pkg_stems_lower = {PurePosixPath(p).stem.lower() for p in pkg_files}
+        pkg_segments_lower = {seg.lower() for p in pkg_files for seg in p.split("/") if seg}
+        compiled_lower = [p.lower() for p in norm_compiled]
+        compiled_basenames_lower = {PurePosixPath(p).name.lower() for p in norm_compiled}
+
+        contrib_hits = [m.group(1).rstrip(".,;:").strip("/").lower() for m in _CONTRIB_SUBPATH_RE.finditer(full_desc) if m.group(1).rstrip(".,;:").strip("/")]
+        if contrib_hits and (
+            not any(any(f"contrib/{sub}" in pf for pf in pkg_files_lower) for sub in contrib_hits)
+            or (compiled_lower and not any(any(f"contrib/{sub}" in cp for cp in compiled_lower) for sub in contrib_hits))
+        ):
+            return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"optional 'contrib/{contrib_hits[0]}' uncompiled or absent from {pkg_name}")
+
+        impl_files = [m.group(1) for m in _IMPL_FILE_ATTR_RE.finditer(full_desc)]
+        if impl_files and not any(
+            (
+                (
+                    PurePosixPath(imf.lower()).name in pkg_basenames_lower
+                    or any(pf.endswith("/" + imf.lower()) or pf == imf.lower() for pf in pkg_files_lower)
+                )
+                and (not compiled_basenames_lower or PurePosixPath(imf.lower()).name in compiled_basenames_lower)
+            )
+            for imf in impl_files
+        ):
+            return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"affected module '{impl_files[0]}' uncompiled or absent from {pkg_name}")
+
+        subproducts = [m.group(1) for m in _UNSUPPORTED_SUBPRODUCT_NOTE_RE.finditer(full_desc)]
+        if (m_ls := _LEADING_SUBPRODUCT_IN_PKG_RE.match(full_desc)):
+            lead_sub = m_ls.group(1)
+            lsl = lead_sub.strip().lower()
+            if "not a supported part" in full_desc.lower():
+                subproducts.append(lead_sub)
+            elif lsl and lsl != pkg_name.lower() and any(f"/contrib/{lsl}/" in f"/{pf}/" for pf in pkg_files_lower):
+                if compiled_lower and not any(f"/contrib/{lsl}/" in f"/{cp}/" for cp in compiled_lower):
+                    return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"optional contrib subproduct '{lead_sub}' is not compiled in target build")
+        for subp in subproducts:
+            sl = subp.strip().lower()
+            if sl and sl != pkg_name.lower() and sl not in pkg_segments_lower and sl not in pkg_stems_lower and sl not in exe_stems:
+                return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"optional subproduct '{subp}' absent from vendored {pkg_name}")
+
+        for m_util in _STANDALONE_UTILITY_RE.finditer(full_desc):
+            util_name = (m_util.group(1) or m_util.group(2) or "").strip()
+            ul = util_name.lower()
+            if ul and ul != pkg_name.lower() and "_" not in ul and ul not in pkg_stems_lower and ul not in exe_stems:
+                return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"standalone utility '{util_name}' absent from target build")
+
+        if (m_uapi := _OPTIONAL_UTILS_API_RE.search(full_desc)):
+            norm_stems = {s.replace("_", "").replace("-", "") for s in pkg_stems_lower}
+            if m_uapi.group(1).lower().replace("_", "") not in norm_stems:
+                return _res(SCA_TIER_UNBUILT_OPTIONAL_MODULE, f"optional module '{m_uapi.group(1)}' absent from vendored {pkg_name}")
+
+    affected_syms = {
+        str(sym).strip()
+        for sig in signal_payloads for sym in (sig.get("affected_symbols") or ())
+        if isinstance(sym, str) and str(sym).strip()
+    }
+    all_call_sites = [cs for sig in signal_payloads for cs in (sig.get("call_sites") or ()) if isinstance(cs, Mapping)]
+    has_direct_symbol_call = any(
+        str(cs.get("kind") or "").lower() not in {"package_import", "header_include", "import"}
+        and (not affected_syms or str(cs.get("symbol") or "").strip() in affected_syms)
+        for cs in all_call_sites
+    )
+    if any(rc in {"symbol_reachable", "reachable", "call_reachable"} for rc in reachability_classes) or has_direct_symbol_call:
+        return _res(
+            SCA_TIER_SYMBOL_REACHABLE,
+            f"unpatched {pkg_name}@{installed_version or 'unknown'} has evidenced call-site reachability",
+            rc=primary_rc if primary_rc != "unknown" else "symbol_reachable",
+        )
+
+    has_library_link = (
+        any(rc in {"package_imported", "library_linked", "package_present"} for rc in reachability_classes)
+        or bool(all_call_sites)
+        or any(bool(sig.get("direct")) for sig in signal_payloads)
+        or (bool(dep_payloads) and bool(installed_version) and (has_manifest_declaration or bool(pkg_roots)))
+    )
+    if has_library_link and (installed_version or signal_payloads):
+        return _res(
+            SCA_TIER_LIBRARY_LINKED,
+            f"unpatched {pkg_name}@{installed_version or 'unknown'} linked/declared in 1P build (vulnerable-symbol call unverified; r6_supported)",
+            rc=primary_rc if primary_rc != "unknown" else "package_imported",
+        )
+
+    return _res(SCA_TIER_UNVERIFIED, "insufficient dependency intelligence or reachability linkage")
+
+
 class _ScaReachabilityContext:
     def __init__(self, scope: AcceptedScope):
         self._signals_by_advisory: dict[str, list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
@@ -976,12 +1387,18 @@ class _ScaReachabilityContext:
         self._dep_by_id: dict[str, tuple[str, str, Mapping[str, Any]]] = {}
         self._dep_by_name: dict[str, list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
         self._dep_obs_refs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        self._obs_payload_by_id: dict[str, Mapping[str, Any]] = {}
+        self._adv_meta_by_key: dict[str, dict[str, Any]] = {}
+        self._all_source_paths: tuple[str, ...] = tuple(sf.path for sf in scope.source_files if sf.path)
+        self._compiled_paths: list[str] = []
+        self._executable_names: list[str] = []
         self._manifest_sources: tuple[Any, ...] = tuple(
             sf for sf in scope.source_files
             if sf.disposition == FIRST_PARTY and PurePosixPath(sf.path).name.lower() in {
                 "cmakelists.txt", "makefile", "meson.build", "conanfile.txt", "conanfile.py",
                 "vcpkg.json", "cargo.toml", "package.json", "pyproject.toml", "requirements.txt",
                 "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
+                "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "cargo.lock", "poetry.lock", "uv.lock",
             }
         )
         dep_shards = scope.select(
@@ -1016,10 +1433,57 @@ class _ScaReachabilityContext:
                     pkg_name = str(payload.get("package_name") or "").strip().lower()
                     if pkg_name:
                         self._signals_by_pkg[pkg_name].append(rec)
+                elif kind == "tool_observation":
+                    self._obs_payload_by_id[identity] = payload
+                    akey = str(payload.get("advisory_id") or payload.get("rule_id") or "").strip().upper()
+                    if akey:
+                        meta = self._adv_meta_by_key.setdefault(akey, {})
+                        for mk in ("description", "vendor", "product", "confidence", "matched_row"):
+                            if payload.get(mk) and not meta.get(mk):
+                                meta[mk] = payload[mk]
             for rel in scope.store.relations((shard,), kinds=("DERIVED_FROM",)):
                 src_id, tgt_id = str(rel["source_id"]), str(rel["target_id"])
                 if src_id.startswith("asr:dependency_package:") and tgt_id.startswith("asr:"):
                     self._dep_obs_refs[src_id].append((tgt_id, shard_by_entity.get(tgt_id, sha)))
+
+        obs_shards = scope.select(
+            lambda shard: shard.get("name") == "observations"
+            and (shard.get("producer") or {}).get("job") != "job_dependency_intelligence"
+        )
+        for shard in obs_shards:
+            for row in scope.store.entities((shard,), kinds=("tool_observation",)):
+                pl = row.get("payload")
+                if isinstance(pl, Mapping) and (
+                    pl.get("observation_class") == "dependency_advisory"
+                    or pl.get("category") in {"dependency", "dependency_advisory", "vulnerability_matching"}
+                    or isinstance(pl.get("advisory_id"), str)
+                ):
+                    self._obs_payload_by_id.setdefault(str(row["identity"]), pl)
+
+        for shard in scope.select(lambda s: s.get("name") in {"artifacts", "build"}):
+            for row in scope.store.entities((shard,)):
+                rkind = row.get("kind")
+                if rkind == "executable":
+                    nm = str(row.get("name") or (row.get("payload") or {}).get("name") or "").strip()
+                    if nm:
+                        self._executable_names.append(nm)
+                elif rkind in {"compile_unit", "object_file"}:
+                    loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+                    p = loc.get("path") or row.get("name")
+                    if isinstance(p, str) and p.strip():
+                        self._compiled_paths.append(p.strip())
+
+        for shard in scope.select(
+            lambda s: s.get("name") == "precomputed"
+            and (s.get("producer") or {}).get("query_set") == "reference_intelligence"
+        ):
+            for row in scope.store.entities((shard,), kinds=("precomputed_fact",)):
+                pl = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+                res = pl.get("result") if isinstance(pl.get("result"), Mapping) else pl
+                akey = str(res.get("cve_id") or res.get("advisory_id") or row.get("name") or "").strip().upper()
+                desc = res.get("description") or res.get("summary")
+                if akey and isinstance(desc, str) and desc.strip():
+                    self._adv_meta_by_key.setdefault(akey, {}).setdefault("description", desc.strip())
 
         pre_shards = scope.select(
             lambda shard: shard.get("name") == "precomputed"
@@ -1064,6 +1528,10 @@ class _ScaReachabilityContext:
         if lead.family != "dependency_advisory":
             return []
         adv_ids, pkg_names = self._lead_advisory_keys(lead)
+        obs_pl = self._obs_payload_by_id.get(lead.observation_id) or {}
+        obs_pkg = str(obs_pl.get("package_name") or obs_pl.get("package") or "").strip().lower()
+        if obs_pkg:
+            pkg_names.add(obs_pkg)
         matched: dict[str, tuple[str, str, Mapping[str, Any]]] = {}
         for akey in sorted(adv_ids):
             for sig_id, sha, payload in self._signals_by_advisory.get(akey, ()):
@@ -1071,11 +1539,72 @@ class _ScaReachabilityContext:
                 if pkg_names and sig_pkg and sig_pkg not in pkg_names:
                     continue
                 matched.setdefault(sig_id, (sig_id, sha, payload))
-        if not matched and len(pkg_names) == 1:
+        if not matched and len(pkg_names) == 1 and not adv_ids:
             only_pkg = next(iter(pkg_names))
             for sig_id, sha, payload in self._signals_by_pkg.get(only_pkg, ()):
                 matched.setdefault(sig_id, (sig_id, sha, payload))
         return [matched[k] for k in sorted(matched)]
+
+    def matching_dependencies(self, lead: Lead) -> list[tuple[str, str, Mapping[str, Any]]]:
+        if lead.family != "dependency_advisory":
+            return []
+        _, pkg_names = self._lead_advisory_keys(lead)
+        obs_pl = self._obs_payload_by_id.get(lead.observation_id) or {}
+        obs_pkg = str(obs_pl.get("package_name") or obs_pl.get("package") or "").strip().lower()
+        if obs_pkg:
+            pkg_names.add(obs_pkg)
+        found: dict[str, tuple[str, str, Mapping[str, Any]]] = {}
+        for dep_id in obs_pl.get("dependency_ids") or ():
+            if isinstance(dep_id, str) and dep_id in self._dep_by_id:
+                rec = self._dep_by_id[dep_id]
+                found.setdefault(rec[0], rec)
+        for _sig_id, _sha, sig_pl in self.matching_signals(lead):
+            sig_pkg = str(sig_pl.get("package_name") or sig_pl.get("package") or "").strip().lower()
+            if sig_pkg:
+                pkg_names.add(sig_pkg)
+            for dep_id in sig_pl.get("dependency_ids") or ():
+                if isinstance(dep_id, str) and dep_id in self._dep_by_id:
+                    rec = self._dep_by_id[dep_id]
+                    found.setdefault(rec[0], rec)
+        for pkg_nm in sorted(pkg_names):
+            for rec in self._dep_by_name.get(pkg_nm, ())[:2]:
+                found.setdefault(rec[0], rec)
+        return [found[k] for k in sorted(found)]
+
+    def evaluate_lead_tier(self, lead: Lead) -> dict[str, Any]:
+        sigs = self.matching_signals(lead)
+        deps = self.matching_dependencies(lead)
+        raw_obs_pl = self._obs_payload_by_id.get(lead.observation_id)
+        adv_id = str(lead.rule_id or (raw_obs_pl or {}).get("advisory_id") or lead.observation_id)
+        shared_meta = self._adv_meta_by_key.get(adv_id.strip().upper(), {})
+        if isinstance(raw_obs_pl, Mapping):
+            obs_pl: Mapping[str, Any] | None = {**shared_meta, **{k: v for k, v in raw_obs_pl.items() if v is not None}}
+        elif shared_meta:
+            obs_pl = dict(shared_meta)
+        else:
+            obs_pl = None
+        info = classify_sca_advisory_tier(
+            advisory_id=adv_id,
+            lead_message=lead.message,
+            lead_advisory=lead.advisory if isinstance(lead.advisory, Mapping) else None,
+            obs_payload=obs_pl,
+            dep_payloads=[d[2] for d in deps],
+            signal_payloads=[s[2] for s in sigs],
+            vendored_paths=self._all_source_paths,
+            compiled_paths=self._compiled_paths,
+            executable_names=self._executable_names,
+            has_manifest_declaration=bool(self._manifest_sources),
+        )
+        ref_id, ref_sha = (deps[0][0], deps[0][1]) if deps else ((lead.observation_id, None) if lead.observation_id else (None, None))
+        return {
+            **info,
+            "observation_id": lead.observation_id,
+            "signal_ids": [s[0] for s in sigs],
+            "dependency_entity_ids": [d[0] for d in deps],
+            "corroboration_ref": ref_id,
+            "corroboration_sha256": ref_sha,
+            "review_lens": resolve_sca_review_lens(lead.family),
+        }
 
     def primary_path(self, lead: Lead, scope: AcceptedScope) -> str | None:
         for _sig_id, _sha, payload in self.matching_signals(lead):
@@ -1086,9 +1615,44 @@ class _ScaReachabilityContext:
                         return clean_p
         return None
 
-    def for_leads(
-        self, leads: Sequence[Lead], scope: AcceptedScope
-    ) -> tuple[list[ContextEntry], list[str], list[str]]:
+    def corroboration_for_leads(self, leads: Sequence[Lead]) -> tuple[list[dict[str, Any]], list[ContextEntry]]:
+        rows: list[dict[str, Any]] = []
+        nb_entries: list[ContextEntry] = []
+        seen_refs: set[str] = set()
+        for member in leads:
+            if member.family != "dependency_advisory":
+                continue
+            tier_info = self.evaluate_lead_tier(member)
+            cref = tier_info.get("corroboration_ref")
+            csha = tier_info.get("corroboration_sha256")
+            if not isinstance(cref, str) or not cref.startswith("asr:"):
+                continue
+            summary = (
+                f"sca_reachability tier={tier_info['tier']} lens={tier_info['review_lens']}: "
+                f"{tier_info['package_name'] or 'dependency'}@{tier_info['package_version'] or 'unknown'} "
+                f"({tier_info['advisory_id']}) ? {tier_info['reason']}"
+            )[:512]
+            rows.append({
+                "ref": cref,
+                "line": None,
+                "summary": summary,
+                "sca_tier": tier_info["tier"],
+                "advisory_id": tier_info["advisory_id"],
+                "observation_id": member.observation_id,
+                "package_name": tier_info["package_name"],
+                "package_version": tier_info["package_version"],
+                "ecosystem": tier_info["ecosystem"],
+                "reachability_class": tier_info["reachability_class"],
+                "review_lens": tier_info["review_lens"],
+                "signal_ids": list(tier_info["signal_ids"]),
+                "dependency_entity_ids": list(tier_info["dependency_entity_ids"]),
+            })
+            if cref not in seen_refs and not cref.startswith("asr:tool_observation:"):
+                seen_refs.add(cref)
+                nb_entries.append(context_entry(cref, "corroboration", csha))
+        return rows, nb_entries
+
+    def for_leads(self, leads: Sequence[Lead], scope: AcceptedScope) -> tuple[list[ContextEntry], list[str], list[str]]:
         if not any(m.family == "dependency_advisory" for m in leads):
             return [], [], []
         entries: list[ContextEntry] = []
@@ -1120,6 +1684,16 @@ class _ScaReachabilityContext:
                 continue
             _, lead_pkgs = self._lead_advisory_keys(member)
             matched_pkg_names.update(lead_pkgs)
+            for dep_eid, dep_sha, dep_pl in self.matching_dependencies(member):
+                _add_entry(dep_eid, "dependency", dep_sha)
+                for obs_id, obs_sha in self._dep_obs_refs.get(dep_eid, ())[:4]:
+                    _add_entry(obs_id, "dependency", obs_sha)
+                pkg_root = _strip_source_prefix(dep_pl.get("package_root"))
+                if pkg_root:
+                    for sf in scope.source_files:
+                        if sf.path == pkg_root or sf.path.startswith(pkg_root.rstrip("/") + "/"):
+                            _add_source(sf)
+                            break
             for sig_id, sha, payload in self.matching_signals(member):
                 _add_entry(sig_id, "dependency", sha)
                 sig_pkg = str(payload.get("package_name") or payload.get("package") or "").strip().lower()
@@ -2963,6 +3537,10 @@ class _Assembler:
         origins: dict[str, str] = {cwe: "rule" for cwe in lead.rule_cwe}
         for cwe in advisory_reference.nvd_cwes(lead.advisory):
             origins.setdefault(cwe, "nvd")
+        if not origins and lead.family == "dependency_advisory" and (
+            self.sca_reachability.matching_signals(lead) or self.sca_reachability.matching_dependencies(lead)
+        ):
+            origins["CWE-1395"] = "rule"
         blocks = []
         for cwe in sorted(origins, key=lambda value: int(value[4:]))[:MAX_WEAKNESSES]:
             entry = self.cwe_reference.lookup(cwe) if self.cwe_reference is not None else None
@@ -3281,6 +3859,19 @@ class _Assembler:
         capped, omitted, gaps = self._cap(context, partition_key, lead.family)
         neighborhood, nb_entries, nb_gaps = self.merged_neighborhood(
             [self.lead_neighborhood(member, partition_key, unit_id) for member in leads], members, partition_key)
+        sca_corrob_rows, sca_corrob_entries = self.sca_reachability.corroboration_for_leads(leads)
+        if sca_corrob_rows:
+            existing_corrob_refs = {row["ref"] for row in neighborhood.get("corroboration", ())}
+            extra_corrob = [
+                row for row in sca_corrob_rows
+                if row["ref"] not in existing_corrob_refs and row["ref"] not in members
+            ]
+            if extra_corrob:
+                neighborhood["corroboration"] = [*extra_corrob, *neighborhood.get("corroboration", ())]
+                nb_entries.extend(
+                    ent for ent in sca_corrob_entries
+                    if ent.id in {row["ref"] for row in extra_corrob}
+                )
         if neighborhood.get("build") is None and sca_paths:
             for sp in sca_paths:
                 sca_build = self.build_context.summary(sp)

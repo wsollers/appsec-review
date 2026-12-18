@@ -96,7 +96,8 @@ from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
-    assemble_packages, publish_packages, resolve_package_document, verify_package_manifest,
+    assemble_packages, publish_packages, resolve_package_document, resolve_sca_review_lens,
+    verify_package_manifest,
 )
 from appsec_review.review.packages import GraphContext, admitted_leads, rank_hunt_candidates, sorted_collection
 from appsec_review.review.references import load_cwe_reference
@@ -786,6 +787,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         positions = {unit_row["unit_key"]: unit_row["position"] for unit_row in assembly.manifest["units"]}
         leads = [lead for package in assembly.packages for lead in package.document()["lead_menu"]]
         fallback = {normalize_cwe(cwe) for lead in leads for cwe in lead.get("rule_cwe", ())}
+        if any(lead.get("lead_family") == "dependency_advisory" for lead in leads):
+            fallback.add("CWE-1395")
         _vocabulary, crosswalk = _taxonomy(repo(unit))
         fallback |= {
             normalize_cwe(tag.split(":", 1)[1])
@@ -979,12 +982,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                  for label in shared.membership.get(identity, ())})
                 basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
                                     **evidence_rules})
-                records.append({"package_id": package.package_id, "kind": package.kind, "lane": lane.value,
-                                "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
-                                "basis": basis, "dependency_shards": shards,
-                                "entities": list(pkg_entities),
-                                "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
-                                .resolve().relative_to(unit.job.run_root.resolve()).as_posix()})
+                sca_lens = resolve_sca_review_lens(document.get("lead_family"))
+                pkg_record: dict[str, Any] = {
+                    "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
+                    "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
+                    "basis": basis, "dependency_shards": shards,
+                    "entities": list(pkg_entities),
+                    "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
+                    .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
+                }
+                if sca_lens is not None:
+                    pkg_record["review_lens"] = sca_lens
+                records.append(pkg_record)
             document = {
                 "schema": "appsec-review/inference-review-lane-packages/1", "lane": lane.value,
                 "package_manifest": _artifact(unit.job.run_root, manifest_path),
@@ -1369,7 +1378,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         warrants = lane_warrants(unit)
         document = stages.apply_policy(merged, projection, ledger_path, unit.unit_id,
                                        warrants=warrants, warrant_policy_enabled=warrants is not None,
-                                       r3_tiebreak_enabled=settings.r3_tiebreak_enabled)
+                                       r3_tiebreak_enabled=settings.r3_tiebreak_enabled,
+                                       package_documents=package_documents(unit))
         blue_summary = summarize_blue_adjudication(projection, document["adjudications"])
         blue_summary_ref = _write(unit, "blue-adjudication-summary.json", blue_summary, artifact=REVIEW_DECISIONS)
         return {"artifact": _write(unit, "adjudications.json", document, artifact=REVIEW_DECISIONS),
