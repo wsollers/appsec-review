@@ -28,8 +28,10 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from host import (CBMC_VARIABLE, COPILOT_PROFILES, IMAGE_VARIABLE, RUNTIME_PROFILES, actual_platform, dagster_url, deployment_profile,
-                  image_tag as host_image_tag, parse_cbmc_setting, project_name, provider_overlay, read_environment, reject_native_environment)
+from host import (CBMC_VARIABLE, COPILOT_PROFILES, EFFECTIVE_MEMORY_MAX_VARIABLE, IMAGE_VARIABLE, RUNTIME_PROFILES,
+                  actual_platform, dagster_url, deployment_profile, image_tag as host_image_tag, parse_cbmc_setting,
+                  project_name, provider_overlay, read_environment, reject_native_environment,
+                  resolve_effective_memory_max_bytes)
 from image_signing import IMAGE_ID
 
 
@@ -597,6 +599,14 @@ def require_model_login(containers: list[Container], profile: str) -> None:
 def bring_up(args: argparse.Namespace, project: str, containers: list[Container], *, build: bool, action: str) -> int:
     requested = requested_settings(args)
     settings, changes = effective_settings(containers, requested)
+    eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
+        compose_path=DEPLOYMENT / "compose.yaml",
+        environ=os.environ,
+    )
+    if mem_warning is not None:
+        say(mem_warning)
+    if eff_mem_bytes is not None:
+        settings[EFFECTIVE_MEMORY_MAX_VARIABLE] = str(eff_mem_bytes)
     url = args.url
     if stack_running(containers) and (build or changes):
         guard_active_runs(url, containers, args.force, action)
@@ -652,6 +662,14 @@ def cmd_stack_restart(args: argparse.Namespace) -> int:
     guard_active_runs(args.url, containers, args.force, "restart the stack")
     settings, _ = effective_settings(containers, requested_settings(args))
     if args.code_location_only:
+        eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
+            compose_path=DEPLOYMENT / "compose.yaml",
+            environ=os.environ,
+        )
+        if mem_warning is not None:
+            say(mem_warning)
+        if eff_mem_bytes is not None:
+            settings[EFFECTIVE_MEMORY_MAX_VARIABLE] = str(eff_mem_bytes)
         if lifecycle("reload", settings, args.dry_run) != 0:
             raise OpsError("lifecycle reload failed")
         if args.dry_run:
@@ -768,6 +786,14 @@ def cmd_stack_status(args: argparse.Namespace) -> int:
     say("disk:")
     say(disk_line("runs/", ROOT / "runs"))
     say(disk_line("test/tmp", ROOT / "test" / "tmp"))
+    eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
+        compose_path=DEPLOYMENT / "compose.yaml",
+        environ=os.environ,
+    )
+    if eff_mem_bytes is not None:
+        say(f"memory: {EFFECTIVE_MEMORY_MAX_VARIABLE}={eff_mem_bytes} ({eff_mem_bytes / 2**30:.2f} GiB)")
+    if mem_warning is not None:
+        say(f"  {mem_warning}")
     return OK if healthy else FAILED
 
 

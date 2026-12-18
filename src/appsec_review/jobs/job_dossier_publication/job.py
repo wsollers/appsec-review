@@ -201,13 +201,38 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                  max_packages=settings.max_packages)
         document = load_inputs(unit.job.run_root, verified.document, settings,
                                decision_audit=getattr(verified, "decision_audit", None))
+        gaps: list[str] = []
+        if getattr(verified, "degraded_after_retry_fault", False) or document["verified_review"].get("degraded_after_retry_fault") is True:
+            deg_msg = (
+                "upstream_review_degraded_after_retry_fault: "
+                + str(
+                    getattr(verified, "degraded_reason", None)
+                    or document["verified_review"].get("degraded_reason")
+                    or "job_inference_security_review degraded after retry fault"
+                )[:220]
+            )
+            gaps.append(deg_msg)
+            from appsec_review.interchange import GapCode, producer_gap
+
+            unit.job.record_gap(
+                producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    deg_msg,
+                    unit_id=unit.unit_id,
+                    retryable=False,
+                ),
+                unit_id=unit.unit_id,
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
         unit.job.events.write(
             "DOSSIER_INPUTS_VERIFIED", finding_packages=len(document["verified_review"]["packages"]),
             confirmed_findings=sum(row["state"] == "confirmed" for row in document["verified_review"]["packages"]),
             poc_outcomes=len(_poc(document)), accepted_producers=sum(value is not None
                 for value in document["producers"].values()),
             review_handoff_sha256=document["upstream"]["review_handoff"]["sha256"])
-        return {"artifact": _write(unit, "inputs.json", document), "gaps": [], "terminal_status": "SUCCEEDED"}
+        return {"artifact": _write(unit, "inputs.json", document), "gaps": gaps,
+                "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 
     def _dossier_output_dir(unit: UnitContext) -> Path:
         if hasattr(unit.job.config, "job_id"):
@@ -361,7 +386,11 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                 receipt_sha256=item["files"]["receipt"]["sha256"], image_id=settings.image_id)
         omitted = [{"kind": kind, "finding": {name: findings[key][name] for name in (
             "claim_id", "finding_package_id", "sha256")}, "reason": "max_dossiers"} for kind, key in capped]
-        gaps = sorted({gap for item in items for gap in item["gap_ids"] if not str(gap).startswith("source_excerpt_cap:")})
+        loaded_gaps = list(unit.output("load.verify_inputs").get("gaps") or ())
+        gaps = sorted({
+            *(gap for item in items for gap in item["gap_ids"] if not str(gap).startswith("source_excerpt_cap:")),
+            *loaded_gaps,
+        })
         if capped:
             gaps.append(f"dossier_cap: {len(capped)} admitted dossiers not launched; max_dossiers={settings.max_dossiers}")
         summary = {
@@ -380,8 +409,8 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                               poc_count=summary["counts"]["by_kind"]["poc"], gap_count=len(gaps),
                               duration_ms=max(0, round((time.monotonic() - started) * 1000)),
                               **{status + "_count": count for status, count in summary["counts"]["by_status"].items()})
-        return {"artifact": _write(unit, "dossiers.json", summary, root=dossier_dir), "item_count": len(items), "gaps": [],
-                "terminal_status": "SUCCEEDED"}
+        return {"artifact": _write(unit, "dossiers.json", summary, root=dossier_dir), "item_count": len(items), "gaps": gaps,
+                "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 
     def create(unit: UnitContext) -> Mapping[str, Any]:
         from contextlib import nullcontext

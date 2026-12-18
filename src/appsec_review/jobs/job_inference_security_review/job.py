@@ -15,7 +15,7 @@ model concurrency is the run-wide review-team semaphore. Ordinary failures becom
 """
 from __future__ import annotations
 
-from appsec_review.interchange import bounded_gap_messages
+from appsec_review.interchange import GapCode, bounded_gap_messages, producer_gap
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -1049,7 +1049,178 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return handler
 
     # lanes --------------------------------------------------------------------------------------
+    def _publish_lane_document(
+        unit: UnitContext,
+        *,
+        lane: Lane,
+        settings: InferenceSecurityReviewSettings,
+        packages_doc: Mapping[str, Any],
+        works: Sequence[PackageWork],
+        ledger_path: Path,
+        document: dict[str, Any],
+        salvage_reason: str | None = None,
+    ) -> dict[str, Any]:
+        run_root = unit.job.run_root
+        document["ledger_shard"]["path"] = _artifact(run_root, ledger_path)["path"]
+        document["chain_seeds"]["path"] = _artifact(run_root, Path(document["chain_seeds"]["path"]))["path"]
+        if document.get("poc_basis"):
+            document["poc_basis"]["path"] = _artifact(run_root, Path(document["poc_basis"]["path"]))["path"]
+        if document.get("evidence_obligations"):
+            document["evidence_obligations"]["path"] = _artifact(
+                run_root, Path(document["evidence_obligations"]["path"])
+            )["path"]
+        if document.get("warrants"):
+            document["warrants"]["path"] = _artifact(run_root, Path(document["warrants"]["path"]))["path"]
+        if salvage_reason is not None:
+            for unrev_pkg in document.get("unreviewed_packages", ()):
+                unit.job.record_gap(
+                    producer_gap(
+                        GapCode.PRODUCER_REPORTED_GAP,
+                        f"unreviewed {lane.value} package {unrev_pkg} after lane fault: {salvage_reason}"[:500],
+                        unit_id=unit.unit_id,
+                        scope_id=str(unrev_pkg),
+                        retryable=False,
+                    ),
+                    unit_id=unit.unit_id,
+                    code=GapCode.PRODUCER_REPORTED_GAP.value,
+                    retryable=False,
+                )
+        gaps = [f"{lane.value}: {document['counts'].get('gaps', 0)} gaps"] if document["counts"].get("gaps") else []
+        if salvage_reason is not None and not gaps:
+            gaps = [f"{lane.value}: degraded lane salvage ({salvage_reason[:160]})"]
+        unit.job.events.write("INFERENCE_REVIEW_LANE_COMPLETED", lane=lane.value, **{
+            key: value for key, value in document["counts"].items()})
+        lane_out: dict[str, Any] = {
+            "artifact": _write(unit, f"{lane.value}-lane.json", document, artifact=REVIEW_CELLS),
+            "ledger_shard": _artifact(run_root, ledger_path),
+            "counts": document["counts"],
+            "gaps": gaps,
+            "terminal_status": _status(gaps),
+        }
+        if salvage_reason is not None:
+            lane_out["salvaged_claims"] = int(document.get("salvaged_claims", 0))
+            lane_out["unreviewed_packages"] = list(document.get("unreviewed_packages", ()))
+        if lane is Lane.HUNT:
+            assigned_keys = tuple(dict.fromkeys(work.unit_key for work in works))
+            incomplete_pairs: list[tuple[str, str]] = []
+            for sgap in packages_doc.get("scope_gaps", ()):
+                if isinstance(sgap, Mapping) and sgap.get("unit_key"):
+                    incomplete_pairs.append((str(sgap["unit_key"]), str(sgap.get("reason") or "scope_gap")))
+            cov_by_unit: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for row in document.get("coverage", ()):
+                if isinstance(row, Mapping) and row.get("unit_key"):
+                    cov_by_unit[str(row["unit_key"])].append(row)
+            completed_keys: list[str] = []
+            lane_failed = document.get("status") == "FAILED"
+            for ukey in assigned_keys:
+                if lane_failed:
+                    incomplete_pairs.append((ukey, "lane_failed"))
+                    continue
+                urows = cov_by_unit.get(ukey, [])
+                gap_rows = [r for r in urows if r.get("status") == "gap"]
+                if gap_rows:
+                    for gr in gap_rows:
+                        incomplete_pairs.append((ukey, str(gr.get("reason") or "cell_gap")))
+                elif any(r.get("status") == "completed" for r in urows):
+                    completed_keys.append(ukey)
+                else:
+                    incomplete_pairs.append((ukey, "no_completed_cells"))
+            leaked_fields: list[str] = []
+            if settings.lanes.hunt_scanner_blind:
+                for work in works:
+                    leaked_fields.extend(audit_scanner_blind_leakage(work.document))
+            hunt_acct = hunt_plan.build_hunt_scope_accounting(
+                scanner_blind=settings.lanes.hunt_scanner_blind,
+                configured_unit_keys=settings.lanes.hunt_unit_keys,
+                assigned_unit_keys=assigned_keys,
+                completed_unit_keys=completed_keys,
+                incomplete_units=incomplete_pairs,
+                leaked_scanner_fields=leaked_fields,
+            )
+            lane_out["hunt_scope_accounting"] = _write(
+                unit, "hunt-scope-accounting.json", hunt_acct.to_json(), artifact=CLAIM_LEDGER
+            )
+        from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+        safe_refresh_run_issue_trackers(
+            run_root,
+            repository_root=repo(unit),
+            stage_hint=f"isr.{lane.value}_review",
+        )
+        return lane_out
+
     def review(lane: Lane) -> Callable[[UnitContext], Mapping[str, Any]]:
+        def salvage_degraded(
+            unit: UnitContext,
+            *,
+            reason: str = "retry_fault_exhausted",
+            gap_record: Mapping[str, Any] | None = None,
+        ) -> Mapping[str, Any]:
+            del gap_record
+            run_root = unit.job.run_root
+            settings = _settings(unit)
+            packages_doc = _read(run_root, unit.output(f"packages.assemble_{lane.value}_packages")["artifact"])
+            scope_out = unit.output("scope.assemble_scope")
+            works = package_works(run_root, packages_doc)
+            ledger_path = unit.unit_root / "ledger.jsonl"
+            if ledger_path.exists():
+                ledger_path.unlink(missing_ok=True)
+            shared_sem = _attempt_cross_lane_semaphore(
+                run_root, unit.job.attempt_root, settings.teams.review_teams
+            )
+            shared_sem.mark_lane_completed(lane, status="DEGRADED")
+            salvage_ctx: ReviewContext | None = None
+            try:
+                try:
+                    salvage_ctx = review_context(
+                        run_root=run_root,
+                        run_id=unit.job.run_id,
+                        attempt_root=unit.job.attempt_root,
+                        repository_root=repo(unit),
+                        settings=settings,
+                        infer=infer or _default_infer(),
+                        manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                        manifest_path=(run_root / unit.output("scope.accept_manifest")["manifest_path"]),
+                        packages_doc=packages_doc,
+                        scope_out=scope_out,
+                        semaphore=shared_sem,
+                    )
+                except IntegrityError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    salvage_ctx = None
+                document = lane_failure(
+                    lane,
+                    works,
+                    reason[:240],
+                    ledger_path,
+                    unit.unit_id,
+                    warrants_enabled=settings.warrant_policy.enabled,
+                    spool_root=unit.unit_root / f"{lane.value}-handoff-spool",
+                    receipts_root=job_data(unit) / "cells",
+                    ctx=salvage_ctx,
+                )
+            finally:
+                if salvage_ctx is not None and hasattr(salvage_ctx.core, "close"):
+                    salvage_ctx.core.close()
+            unit.job.events.write(
+                "INFERENCE_REVIEW_LANE_FAILED",
+                lane=lane.value,
+                error_type="RetryFaultSalvaged",
+                salvaged_claims=document.get("salvaged_claims", 0),
+                unreviewed_packages=len(document.get("unreviewed_packages", ())),
+            )
+            return _publish_lane_document(
+                unit,
+                lane=lane,
+                settings=settings,
+                packages_doc=packages_doc,
+                works=works,
+                ledger_path=ledger_path,
+                document=document,
+                salvage_reason=reason,
+            )
+
         def handler(unit: UnitContext) -> Mapping[str, Any]:
             run_root = unit.job.run_root
             settings = _settings(unit)
@@ -1062,6 +1233,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 run_root, unit.job.attempt_root, settings.teams.review_teams
             )
             ctx: ReviewContext | None = None
+            salvage_reason: str | None = None
             try:
                 ctx = review_context(
                     run_root=run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
@@ -1082,16 +1254,24 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 raise
             except Exception as exc:  # an entire lane failing is an ordinary, accounted gap
-                if ctx is not None and hasattr(ctx.core, "close"):
-                    ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
                 from appsec_review.runtime import execution_safety as safety
                 safety.retain_failure(f"review.lane.{lane.value}", exc, ledger_path=str(ledger_path))
                 safety.fail(f"review lane failed: {type(exc).__name__}", action=f"review.lane.{lane.value}")
                 if ledger_path.exists():
                     ledger_path.unlink()
-                document = lane_failure(lane, works, f"{type(exc).__name__}", ledger_path, unit.unit_id,
-                                        warrants_enabled=settings.warrant_policy.enabled)
+                salvage_reason = f"{type(exc).__name__}"
+                document = lane_failure(
+                    lane,
+                    works,
+                    salvage_reason,
+                    ledger_path,
+                    unit.unit_id,
+                    warrants_enabled=settings.warrant_policy.enabled,
+                    spool_root=unit.unit_root / f"{lane.value}-handoff-spool",
+                    receipts_root=job_data(unit) / "cells",
+                    ctx=ctx,
+                )
                 unit.job.events.write("INFERENCE_REVIEW_LANE_FAILED", lane=lane.value, error_type=type(exc).__name__)
             else:
                 if not shared_sem.is_lane_completed(lane):
@@ -1099,74 +1279,18 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
-            document["ledger_shard"]["path"] = _artifact(run_root, ledger_path)["path"]
-            document["chain_seeds"]["path"] = _artifact(run_root, Path(document["chain_seeds"]["path"]))["path"]
-            if document.get("poc_basis"):
-                document["poc_basis"]["path"] = _artifact(run_root, Path(document["poc_basis"]["path"]))["path"]
-            if document.get("evidence_obligations"):
-                document["evidence_obligations"]["path"] = _artifact(
-                    run_root, Path(document["evidence_obligations"]["path"])
-                )["path"]
-            if document.get("warrants"):
-                document["warrants"]["path"] = _artifact(run_root, Path(document["warrants"]["path"]))["path"]
-            gaps = [f"{lane.value}: {document['counts'].get('gaps', 0)} gaps"] if document["counts"].get("gaps") else []
-            unit.job.events.write("INFERENCE_REVIEW_LANE_COMPLETED", lane=lane.value, **{
-                key: value for key, value in document["counts"].items()})
-            lane_out: dict[str, Any] = {
-                "artifact": _write(unit, f"{lane.value}-lane.json", document, artifact=REVIEW_CELLS),
-                "ledger_shard": _artifact(run_root, ledger_path),
-                "counts": document["counts"],
-                "gaps": gaps,
-                "terminal_status": _status(gaps),
-            }
-            if lane is Lane.HUNT:
-                assigned_keys = tuple(dict.fromkeys(work.unit_key for work in works))
-                incomplete_pairs: list[tuple[str, str]] = []
-                for sgap in packages_doc.get("scope_gaps", ()):
-                    if isinstance(sgap, Mapping) and sgap.get("unit_key"):
-                        incomplete_pairs.append((str(sgap["unit_key"]), str(sgap.get("reason") or "scope_gap")))
-                cov_by_unit: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-                for row in document.get("coverage", ()):
-                    if isinstance(row, Mapping) and row.get("unit_key"):
-                        cov_by_unit[str(row["unit_key"])].append(row)
-                completed_keys: list[str] = []
-                lane_failed = document.get("status") == "FAILED"
-                for ukey in assigned_keys:
-                    if lane_failed:
-                        incomplete_pairs.append((ukey, "lane_failed"))
-                        continue
-                    urows = cov_by_unit.get(ukey, [])
-                    gap_rows = [r for r in urows if r.get("status") == "gap"]
-                    if gap_rows:
-                        for gr in gap_rows:
-                            incomplete_pairs.append((ukey, str(gr.get("reason") or "cell_gap")))
-                    elif any(r.get("status") == "completed" for r in urows):
-                        completed_keys.append(ukey)
-                    else:
-                        incomplete_pairs.append((ukey, "no_completed_cells"))
-                leaked_fields: list[str] = []
-                if settings.lanes.hunt_scanner_blind:
-                    for work in works:
-                        leaked_fields.extend(audit_scanner_blind_leakage(work.document))
-                hunt_acct = hunt_plan.build_hunt_scope_accounting(
-                    scanner_blind=settings.lanes.hunt_scanner_blind,
-                    configured_unit_keys=settings.lanes.hunt_unit_keys,
-                    assigned_unit_keys=assigned_keys,
-                    completed_unit_keys=completed_keys,
-                    incomplete_units=incomplete_pairs,
-                    leaked_scanner_fields=leaked_fields,
-                )
-                lane_out["hunt_scope_accounting"] = _write(
-                    unit, "hunt-scope-accounting.json", hunt_acct.to_json(), artifact=CLAIM_LEDGER
-                )
-            from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
-
-            safe_refresh_run_issue_trackers(
-                run_root,
-                repository_root=repo(unit),
-                stage_hint=f"isr.{lane.value}_review",
+            return _publish_lane_document(
+                unit,
+                lane=lane,
+                settings=settings,
+                packages_doc=packages_doc,
+                works=works,
+                ledger_path=ledger_path,
+                document=document,
+                salvage_reason=salvage_reason,
             )
-            return lane_out
+
+        handler.salvage_degraded = salvage_degraded  # type: ignore[attr-defined]
         return handler
 
     def lane_documents(unit: UnitContext) -> list[Mapping[str, Any]]:

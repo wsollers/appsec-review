@@ -26,8 +26,9 @@ from appsec_review.review.decision_audit.reader import (
     AcceptedAudit,
     verify_decision_audit,
 )
+from appsec_review.review.identity import sha256_hex
 from appsec_review.review.ledger import project
-from appsec_review.review.models import CellRecord, IntegrityError
+from appsec_review.review.models import CellRecord, ClaimState, GapClass, IntegrityError, Lane, make_gap
 from appsec_review.review.packages import verify_package_manifest
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.storage import canonical_json
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 
 REVIEW_JOB = "job_inference_security_review"
 REVIEW_SCHEMA = "appsec-review/inference-security-review/1"
+DEGRADED_REVIEW_HANDOFF_SCHEMA = "appsec-review/degraded-review-handoff/1"
 HANDOFF_SCHEMA = "appsec-review/inference-review-handoff/3"
 DIMENSIONS = ("technical_severity", "exploitability_confidence", "environmental_business_impact",
               "remediation_priority")
@@ -205,6 +207,18 @@ def accepted_handoff_binding(
     enriched = dict(accepted.handoff)
     status_doc: Mapping[str, Any] = {}
     claim_doc: Mapping[str, Any] = {}
+    if result_path is not None and result_path.is_file():
+        try:
+            loaded_result = json.loads(result_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_result, Mapping) and loaded_result.get("degraded_after_retry_fault") is True:
+                enriched["degraded_after_retry_fault"] = True
+                enriched["degraded_units"] = list(loaded_result.get("degraded_units") or ())
+                if isinstance(loaded_result.get("outputs"), Mapping):
+                    enriched["outputs"] = dict(loaded_result["outputs"])
+                if isinstance(loaded_result.get("gaps"), list):
+                    enriched["gaps"] = list(loaded_result["gaps"])
+        except (OSError, ValueError):
+            pass
     if status_path.is_file():
         try:
             loaded_status = json.loads(status_path.read_text(encoding="utf-8"))
@@ -336,6 +350,12 @@ class VerifiedReview:
 
     document: dict[str, Any]
     decision_audit: AcceptedAudit | None = None
+    degraded_after_retry_fault: bool = False
+    degraded_reason: str | None = None
+
+
+def is_degraded_review_document(document: Mapping[str, Any]) -> bool:
+    return isinstance(document, Mapping) and document.get("degraded_after_retry_fault") is True
 
 
 def _require(condition: bool, message: str) -> None:
@@ -505,6 +525,223 @@ def poc_candidate_agrees(candidate: Mapping[str, Any], package: Mapping[str, Any
             and judged["verdict"] == candidate["judge_verdict"])
 
 
+def _load_degraded_accepted_review(
+    run_root: Path,
+    accepted: AcceptedHandoff,
+    job_handoff_ref: dict[str, str],
+    *,
+    include_decision_audit: bool,
+) -> VerifiedReview:
+    """Project a verified empty/degraded review state when ``job_inference_security_review`` degraded after retry fault."""
+    from appsec_review.config.inference_review import DecisionAuditSettings
+
+    job_handoff = accepted.handoff
+    outputs = job_handoff.get("outputs") if isinstance(job_handoff.get("outputs"), Mapping) else {}
+    raw_pub = outputs.get("publication.publish_handoff") if isinstance(outputs, Mapping) else None
+    resolving_paths = job_handoff.get("resolving_paths") if isinstance(job_handoff.get("resolving_paths"), Mapping) else {}
+    attempt_rel = resolving_paths.get("attempt")
+    if isinstance(attempt_rel, str) and attempt_rel:
+        attempt_dir = (run_root / attempt_rel).resolve()
+    else:
+        attempt_dir = resolve_bound(run_root, job_handoff_ref).parent.resolve()
+    _require(run_root in attempt_dir.parents, "degraded review attempt escapes run root")
+
+    claim_doc: Mapping[str, Any] = {}
+    claim_path = attempt_dir / "claim.json"
+    if claim_path.is_file():
+        try:
+            loaded_claim = json.loads(claim_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_claim, Mapping):
+                claim_doc = loaded_claim
+        except (OSError, ValueError):
+            claim_doc = {}
+
+    manifest_ref: dict[str, str] | None = None
+    scope_unit = outputs.get("scope.accept_manifest") if isinstance(outputs, Mapping) else None
+    if (
+        isinstance(scope_unit, Mapping)
+        and not scope_unit.get("degraded_after_retry_fault")
+        and isinstance(scope_unit.get("artifact"), Mapping)
+    ):
+        scope_art = _ref(scope_unit["artifact"], "accepted scope")
+        scope_doc = read_bound_json(run_root, scope_art)
+        if isinstance(scope_doc.get("manifest_path"), str) and isinstance(scope_doc.get("manifest_sha256"), str):
+            manifest_ref = {
+                "path": scope_doc["manifest_path"],
+                "sha256": scope_doc["manifest_sha256"],
+            }
+            resolve_bound(run_root, manifest_ref)
+    if manifest_ref is None:
+        in_path = claim_doc.get("input_manifest_path")
+        in_sha = claim_doc.get("input_manifest_sha256")
+        _require(
+            isinstance(in_path, str) and bool(in_path) and isinstance(in_sha, str) and bool(in_sha),
+            "degraded review handoff lacks a verifiable input manifest reference",
+        )
+        manifest_ref = {"path": in_path, "sha256": in_sha}
+        manifest_doc = read_bound_json(run_root, manifest_ref)
+        _require(
+            manifest_doc.get("run_id") == run_root.name,
+            "degraded review input manifest belongs to another run",
+        )
+
+    def _resolve_degraded_file(key: str, default_rel: str, what: str) -> dict[str, str]:
+        cand = raw_pub.get(key) if isinstance(raw_pub, Mapping) else None
+        if isinstance(cand, Mapping) and isinstance(cand.get("path"), str) and isinstance(cand.get("sha256"), str):
+            ref_obj = {"path": cand["path"], "sha256": cand["sha256"]}
+            resolve_bound(run_root, ref_obj)
+            return ref_obj
+        fallback_path = (attempt_dir / "out" / default_rel).resolve()
+        _require(fallback_path.is_file(), f"degraded review handoff lacks synthesized {what} artifact")
+        return artifact_ref(run_root, fallback_path)
+
+    review_ref = _resolve_degraded_file(
+        "artifact", "scores_and_findings/degraded-inference-review-handoff.json", "review handoff"
+    )
+    review_doc = read_bound_json(run_root, review_ref)
+    _require(
+        isinstance(review_doc, Mapping)
+        and review_doc.get("degraded_after_retry_fault") is True
+        and review_doc.get("run_id") == run_root.name,
+        "degraded review handoff artifact is missing typed degradation marker or run binding",
+    )
+    ledger_ref = _resolve_degraded_file("claim_ledger", "claim_ledger/claim-ledger.jsonl", "claim ledger")
+    projection_ref = _resolve_degraded_file("projection", "claim_ledger/projection.json", "projection")
+    coverage_ref = _resolve_degraded_file("coverage_matrix", "claim_ledger/coverage-matrix.json", "coverage matrix")
+
+    degraded_units = list(
+        (raw_pub.get("degraded_units") if isinstance(raw_pub, Mapping) else None)
+        or job_handoff.get("degraded_units")
+        or ("publication.publish_handoff",)
+    )
+    raw_gaps = (
+        (raw_pub.get("gaps") if isinstance(raw_pub, Mapping) else None)
+        or review_doc.get("gaps")
+        or job_handoff.get("gaps")
+        or ()
+    )
+    first_gap_msg = ""
+    if isinstance(raw_gaps, Sequence) and not isinstance(raw_gaps, (str, bytes)) and raw_gaps:
+        g0 = raw_gaps[0]
+        first_gap_msg = str(g0.get("reason") or g0) if isinstance(g0, Mapping) else str(g0)
+    degraded_reason = (
+        first_gap_msg[:300]
+        if first_gap_msg
+        else f"job_inference_security_review degraded after retry fault in {', '.join(str(u) for u in degraded_units)}"[:300]
+    )
+    synthetic_gap = make_gap(GapClass.WORKER_GAP, REVIEW_JOB, degraded_reason)
+
+    cfg_sha = str(claim_doc.get("resolved_config_sha256") or "")
+    if len(cfg_sha) != 64:
+        cfg_sha = sha256_hex({"run_id": run_root.name, "degraded_review": True})
+    sb_policy_sha = ship_block.policy_sha256(ship_block.ShipBlockSettings(), True)
+    sb_summary = ship_block.summarize(())
+
+    extra_refs: list[dict[str, str]] = [manifest_ref]
+    status_rel = resolving_paths.get("status")
+    if isinstance(status_rel, str) and status_rel:
+        st_path = (run_root / status_rel).resolve()
+        if st_path.is_file():
+            extra_refs.append(artifact_ref(run_root, st_path))
+
+    binding_pairs = {
+        (item["path"], item["sha256"])
+        for item in (job_handoff_ref, *extra_refs, review_ref, ledger_ref, projection_ref, coverage_ref)
+    }
+    document: dict[str, Any] = {
+        "run_id": run_root.name,
+        "degraded_after_retry_fault": True,
+        "degraded_reason": degraded_reason,
+        "degraded_units": [str(u) for u in degraded_units],
+        "_manifest_ref": dict(manifest_ref),
+        "review": {
+            "status": "DEGRADED",
+            "review_incomplete": True,
+            "accepted_manifest_sha256": manifest_ref["sha256"],
+            "configuration_sha256": cfg_sha,
+            "ledger_head_sha256": ledger_ref["sha256"],
+            "projection_sha256": projection_ref["sha256"],
+            "ship_block_policy_sha256": sb_policy_sha,
+            "package_manifest_sha256": manifest_ref["sha256"],
+            "lead_package_manifest_sha256": manifest_ref["sha256"],
+        },
+        "inputs": {
+            "job_handoff": job_handoff_ref,
+            "review_handoff": review_ref,
+            "claim_ledger": ledger_ref,
+            "projection": projection_ref,
+            "coverage_matrix": coverage_ref,
+        },
+        "accounting": {
+            "outcome": "DEGRADED",
+            "review_incomplete": True,
+            "incomplete_gap_ratio": 0.25,
+            "gap_ratio": 1.0,
+            "claims_total": 0,
+            "duplicate_proposals": 0,
+            "claims_by_state": {state.value: 0 for state in ClaimState},
+            "gaps_by_class": {
+                gap_cls.value: (1 if gap_cls is GapClass.WORKER_GAP else 0)
+                for gap_cls in GapClass
+            },
+        },
+        "lanes": [
+            {
+                "lane": lane_item.value,
+                "outcome": "DEGRADED",
+                "gapped_cells": 0,
+                "gapped_packages": 1,
+                "cells_missing": 0,
+            }
+            for lane_item in Lane
+        ],
+        "ship_block": {
+            "policy": sb_summary["policy"],
+            "policy_sha256": sb_policy_sha,
+            "by_status": sb_summary["by_status"],
+            "by_lane": sb_summary["by_lane"],
+        },
+        "verification": {
+            "require_distinct_model_for_ship_blocking": True,
+            "distinct": False,
+            "warning": "upstream inference review degraded after retry fault",
+        },
+        "coverage": {
+            "rows": 0,
+            "summary": {},
+            "statement": "upstream inference review degraded after retry fault; zero coverage certified",
+        },
+        "partition": {"confirmed": [], "supported": []},
+        "possible_duplicate_pairs": 0,
+        "packages": [],
+        "gap_ids": [synthetic_gap.gap_id],
+        "bindings": [{"path": path, "sha256": digest} for path, digest in sorted(binding_pairs)],
+    }
+    if not include_decision_audit:
+        return VerifiedReview(
+            document,
+            None,
+            degraded_after_retry_fault=True,
+            degraded_reason=degraded_reason,
+        )
+    unavailable_audit = AcceptedAudit(
+        reference=None,
+        manifest=None,
+        records=(),
+        continuations=(),
+        reads=(),
+        settings=DecisionAuditSettings(enabled=True),
+        accepted_handoff_sha256=job_handoff_ref["sha256"],
+        unavailable_reason="input_unavailable",
+    )
+    return VerifiedReview(
+        document,
+        unavailable_audit,
+        degraded_after_retry_fault=True,
+        degraded_reason=degraded_reason,
+    )
+
+
 def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: int,
                          include_decision_audit: bool = False, hunter_cell: str | None = None) -> VerifiedReview:
     """Verify accepted review state; protected audit consumption requires an explicit caller opt-in."""
@@ -519,6 +756,27 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
     job_handoff = accepted.handoff
     _require(job_handoff.get("job_id") == REVIEW_JOB, "accepted handoff belongs to a different job")
     outputs = job_handoff.get("outputs")
+    raw_published = outputs.get("publication.publish_handoff") if isinstance(outputs, Mapping) else None
+    has_normal_review_handoff = (
+        isinstance(raw_published, Mapping)
+        and raw_published.get("schema") == REVIEW_SCHEMA
+        and not raw_published.get("degraded_after_retry_fault")
+        and isinstance(raw_published.get("artifact"), Mapping)
+    )
+    if not has_normal_review_handoff and (
+        job_handoff.get("degraded_after_retry_fault") is True
+        or (
+            isinstance(raw_published, Mapping)
+            and raw_published.get("degraded_after_retry_fault") is True
+            and raw_published.get("schema") in {DEGRADED_REVIEW_HANDOFF_SCHEMA, REVIEW_SCHEMA}
+        )
+    ):
+        return _load_degraded_accepted_review(
+            run_root,
+            accepted,
+            job_handoff_ref,
+            include_decision_audit=include_decision_audit,
+        )
     _require(isinstance(outputs, Mapping), "accepted review handoff has no unit outputs")
     published = _unit_output(outputs, "publication.publish_handoff")
     _require(published.get("schema") == REVIEW_SCHEMA, "accepted review handoff schema is unsupported")
@@ -722,12 +980,14 @@ def read_job_outputs(run_root: Path, handoff_ref: Mapping[str, Any]) -> Mapping[
 
 __all__ = [
     "AUDIT_SOURCE_ARTIFACTS",
+    "DEGRADED_REVIEW_HANDOFF_SCHEMA",
     "REVIEW_JOB",
     "SOURCE_CONTEXT_ARTIFACTS",
     "VerifiedReview",
     "accepted_handoff_binding",
     "accepted_handoff_digests",
     "dedup_artifacts",
+    "is_degraded_review_document",
     "load_accepted_review",
     "open_source_context_core",
     "poc_candidate_agrees",

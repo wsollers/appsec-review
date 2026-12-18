@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import inspect
+import json
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
@@ -17,6 +18,7 @@ from appsec_review.review.models import IntegrityError, Role
 
 DEFAULT_MAX_EVIDENCE_REQUESTS = 4
 MAX_CITATIONS_PER_REQUEST = 3
+MAX_COVERAGE_GAPS_SUMMARY_BYTES = 512
 
 _ONE_HOP_TRACE_LIMIT = 16
 _PATH_FIND_LIMIT = 16
@@ -117,6 +119,42 @@ def _extract_query_terms(need: str) -> tuple[list[tuple[str, int]], list[str]]:
     return line_refs, tokens[:8]
 
 
+def summarize_coverage_gaps_bounded(
+    raw_gaps: Sequence[Any],
+    *,
+    max_bytes: int = MAX_COVERAGE_GAPS_SUMMARY_BYTES,
+) -> dict[str, Any] | None:
+    """Return a deterministic compact summary (<= max_bytes UTF-8 JSON) without raw gap lists."""
+    if not raw_gaps:
+        return None
+    total = len(raw_gaps)
+    codes: list[str] = []
+    seen_codes: set[str] = set()
+    for entry in raw_gaps:
+        raw_str = str(entry.get("code") or entry.get("reason") or entry) if isinstance(entry, Mapping) else str(entry)
+        head = raw_str.split(":", 1)[0].strip()[:64]
+        if not head:
+            head = "gap"
+        if head not in seen_codes:
+            seen_codes.add(head)
+            codes.append(head)
+    codes.sort()
+    kept = list(codes[:16])
+    while True:
+        summary: dict[str, Any] = {
+            "count": total,
+            "unique_codes": kept,
+        }
+        if len(kept) < len(codes):
+            summary["omitted_unique_codes"] = len(codes) - len(kept)
+        encoded = json.dumps(summary, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if len(encoded) <= max_bytes or not kept:
+            if len(encoded) > max_bytes:
+                return {"count": total, "unique_codes": []}
+            return summary
+        kept.pop()
+
+
 def _citation_from_record(record: Mapping[str, Any], response: Mapping[str, Any]) -> dict[str, Any]:
     payload = record.get("payload") if isinstance(record.get("payload"), Mapping) else {}
     loc = record.get("location") if isinstance(record.get("location"), Mapping) else None
@@ -133,7 +171,6 @@ def _citation_from_record(record: Mapping[str, Any], response: Mapping[str, Any]
         "shard_sha256": shards[0]["sha256"],
         "content_sha256": sha256_hex(record),
         "index_manifest_sha256": response["index_manifest"]["sha256"],
-        "coverage_gaps": list(response["coverage_gaps"]),
         "truncated": response["truncated"],
         "summary": summarize_fact(str(record.get("kind", "")), payload, line=loc.get("start_line") if isinstance(loc, Mapping) and isinstance(loc.get("start_line"), int) else None)[:400],
     }
@@ -548,14 +585,25 @@ def fulfill_evidence_requests(
 
         if citations:
             fulfilled_count += 1
-            fulfilled_items.append({
+            combined_gaps: list[Any] = []
+            for cit in citations:
+                resp = responses_by_id.get(str(cit["entity_id"]))
+                if isinstance(resp, Mapping):
+                    resp_gaps = resp.get("coverage_gaps")
+                    if isinstance(resp_gaps, Sequence) and not isinstance(resp_gaps, (str, bytes)):
+                        combined_gaps.extend(resp_gaps)
+            gaps_summary = summarize_coverage_gaps_bounded(combined_gaps)
+            item_doc: dict[str, Any] = {
                 "obligation_id": obligation_id,
                 "claim_id": str(req.get("claim_id", "")),
                 "predicate": str(req.get("predicate", "")),
                 "requested_kind": req["requested_kind"],
                 "question": question[:500],
                 "resolved_citations": citations,
-            })
+            }
+            if gaps_summary is not None:
+                item_doc["coverage_gaps_summary"] = gaps_summary
+            fulfilled_items.append(item_doc)
         else:
             unfulfilled_count += 1
 

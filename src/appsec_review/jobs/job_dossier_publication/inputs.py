@@ -180,10 +180,16 @@ def load_inputs(root: Path, verified: Mapping[str, Any], settings: DossierPublic
     review_ref = verified["inputs"]["review_handoff"]
     review = bound_json(root, review_ref, settings.max_artifact_bytes)
     bound_json(root, verified["inputs"]["job_handoff"], settings.max_artifact_bytes)
-    job_outputs = read_job_outputs(root, verified["inputs"]["job_handoff"])
-    scope_output = job_outputs["scope.accept_manifest"]
-    scope = bound_json(root, scope_output["artifact"], settings.max_artifact_bytes)
-    manifest = {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]}
+    if verified.get("degraded_after_retry_fault") is True:
+        raw_mref = verified.get("_manifest_ref")
+        if not (isinstance(raw_mref, Mapping) and isinstance(raw_mref.get("path"), str) and isinstance(raw_mref.get("sha256"), str)):
+            raise IntegrityError("degraded dossier review lacks a verifiable manifest reference")
+        manifest = {"path": raw_mref["path"], "sha256": raw_mref["sha256"]}
+    else:
+        job_outputs = read_job_outputs(root, verified["inputs"]["job_handoff"])
+        scope_output = job_outputs["scope.accept_manifest"]
+        scope = bound_json(root, scope_output["artifact"], settings.max_artifact_bytes)
+        manifest = {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]}
     resolve_bound(root, manifest)
     producers = {job: accepted_producer(root, job, review_ref, findings, settings) for job in PRODUCERS}
     planning = producers["job_remediation_planning"]

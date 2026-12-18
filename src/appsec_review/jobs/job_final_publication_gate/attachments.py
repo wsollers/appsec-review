@@ -161,8 +161,11 @@ def _poc(run_root: Path, document: Mapping[str, Any], review: Mapping[str, Any],
         )
         bindings.append(lang_bound[1])
     source = read_bound_json(run_root, review["inputs"]["review_handoff"])
-    candidates = read_candidates(source)
-    require(candidates is not None, "accepted review has no supported PoC candidate contract")
+    if review.get("degraded_after_retry_fault") is True or source.get("degraded_after_retry_fault") is True:
+        candidates = ()
+    else:
+        candidates = read_candidates(source)
+        require(candidates is not None, "accepted review has no supported PoC candidate contract")
     expected = {item.claim_id: item for item in candidates}
     loaded_promoted = load_promoted_club_findings(run_root) if promoted is None else promoted
     if loaded_promoted.poc_candidates:
@@ -404,8 +407,12 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
                                         count=len(rows), omitted=omitted, gaps=gap_count)
     # Chain manifests are produced and bound inside the accepted review, never discovered as a job.
     source = read_bound_json(run_root, review["inputs"]["review_handoff"])
-    chain_ref = source.get("attack_chain_manifest")
-    capabilities["attack_chains"] = capability(enabled.get("attack_chains", False))
+    if review.get("degraded_after_retry_fault") is True or source.get("degraded_after_retry_fault") is True:
+        capabilities["attack_chains"] = capability(enabled.get("attack_chains", False), gaps=1)
+        chain_ref = None
+    else:
+        chain_ref = source.get("attack_chain_manifest")
+        capabilities["attack_chains"] = capability(enabled.get("attack_chains", False))
     if chain_ref is not None:
         manifest = read_bound_json(run_root, chain_ref)
         chain_schemas = SchemaSet(repository_root / "docs" / "schemas" / "inference-security-review")
@@ -627,9 +634,17 @@ def _verify_independent_review_club(
     if not club_enabled:
         return capability(False)
 
+    if review.get("degraded_after_retry_fault") is True or source.get("degraded_after_retry_fault") is True:
+        return capability(True, gaps=1)
+
     ptr_ref = _club_pointer_ref(run_root)
     if ptr_ref is None:
         return capability(True)
+
+    raw_ptr_doc = read_bound_json(run_root, ptr_ref)
+    if isinstance(raw_ptr_doc, Mapping) and raw_ptr_doc.get("degraded_after_retry_fault") is True:
+        bindings.append(dict(ptr_ref))
+        return capability(True, handoff=dict(ptr_ref), gaps=1)
 
     summary_ref, summary_doc, accounting_doc = _verify_club_summary_bundle(
         run_root,

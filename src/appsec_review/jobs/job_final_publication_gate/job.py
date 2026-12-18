@@ -207,11 +207,36 @@ def build_job(*, repository_root: Path | None = None) -> Job:
             omitted_counts={name: row["omitted_count"] for name, row in sorted(document["capabilities"].items())},
             enabled={name: row["enabled"] for name, row in sorted(document["capabilities"].items())},
             explicit_poc_admission="job_poc_generation" in upstream)
+        load_gaps: list[str] = []
+        if verified.degraded_after_retry_fault or document.get("degraded_after_retry_fault") is True:
+            deg_msg = (
+                "upstream_review_degraded_after_retry_fault: "
+                + str(
+                    verified.degraded_reason
+                    or document.get("degraded_reason")
+                    or "job_inference_security_review degraded after retry fault"
+                )[:220]
+            )
+            load_gaps.append(deg_msg)
+            from appsec_review.interchange import GapCode, producer_gap
+
+            unit.job.record_gap(
+                producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    deg_msg,
+                    unit_id=unit.unit_id,
+                    retryable=False,
+                ),
+                unit_id=unit.unit_id,
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
         unit.job.events.write("FINAL_PUBLICATION_GATE_REVIEW_VERIFIED", status=document["review"]["status"],
                               package_count=len(document["packages"]), binding_count=len(document["bindings"]))
         return {"artifact": _artifact(unit, "verified-review.json", document),
                 "review_status": document["review"]["status"], "package_count": len(document["packages"]),
-                "binding_count": len(document["bindings"]), "gaps": [], "terminal_status": "SUCCEEDED"}
+                "binding_count": len(document["bindings"]), "gaps": load_gaps,
+                "terminal_status": "COMPLETED_WITH_GAPS" if load_gaps else "SUCCEEDED"}
 
     def classify(unit: UnitContext) -> Mapping[str, Any]:
         verified = read_bound_json(unit.job.run_root, unit.output("load.verify_review")["artifact"])
