@@ -24,7 +24,7 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
 
-from .cyber_filter import ActiveDispatch, active_dispatch_scope
+from .cyber_filter import ActiveDispatch, active_dispatch_scope, build_policy_detail, is_cyber_refusal_exception
 from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
     ModelTimeout, ModelTokenCapExceeded, ProviderError, failure_category,
@@ -65,10 +65,7 @@ def _is_gemini_timeout_or_query_error(last_error: BaseException | None) -> bool:
 
 
 def _is_cyber_refusal_error(last_error: BaseException | None) -> bool:
-    return (
-        isinstance(last_error, ProviderError)
-        and str(last_error.code or "").strip().lower() in {"content_filter", "content_filter_json"}
-    )
+    return is_cyber_refusal_exception(last_error)
 
 
 def promote_copilot_cyber_refusal_for_failover(
@@ -77,20 +74,39 @@ def promote_copilot_cyber_refusal_for_failover(
     provider: str,
     model: str,
 ) -> BaseException:
-    """Allow one cross-model Hydrogen rescue retry on a hard Copilot ``content_filter`` refusal."""
+    """Allow cross-model Hydrogen rescue retry on hard or soft Copilot cyber/policy refusals."""
     if (
-        isinstance(error, ProviderError)
-        and not error.retryable
-        and _is_cyber_refusal_error(error)
-        and str(provider).strip().lower() == "copilot-sdk"
-        and str(model).strip().lower() != _GEMINI_FAILOVER_MODEL
+        not _is_cyber_refusal_error(error)
+        or str(provider).strip().lower() != "copilot-sdk"
+        or str(model).strip().lower() == _GEMINI_FAILOVER_MODEL
     ):
+        return error
+    if isinstance(error, ProviderError):
+        norm_code = str(error.code or "").strip().lower()
+        target_code = error.code if norm_code in {"content_filter", "content_filter_json"} else "content_filter"
+        if error.retryable and target_code == error.code:
+            return error
         return ProviderError(
             str(error),
             retryable=True,
-            code=error.code,
+            code=target_code,
             policy_detail=error.policy_detail,
             provider_detail=error.provider_detail,
+        )
+    if isinstance(error, ModelOutputError):
+        raw_msg = f"{error.rejected_output or ''}\n{error.raw_response or ''}".strip() or str(error)
+        detail = build_policy_detail(
+            provider="copilot-sdk",
+            error_code=error.stop_reason or error.failure_class or "soft_content_filter",
+            error_type=error.failure_class or "soft_refusal",
+            raw_message=raw_msg,
+        )
+        return ProviderError(
+            "Copilot model returned a soft content-policy refusal",
+            retryable=True,
+            code="content_filter",
+            policy_detail=detail,
+            provider_detail={**detail, "soft_refusal": True},
         )
     return error
 
@@ -354,7 +370,12 @@ class Execution:
                     model=self._last_dispatched_target[1],
                 )
             self._last_error = check_error
-        if not policy.allows(attempt, check_error):
+        allowed = policy.allows(attempt, check_error) or (
+            check_error is not error
+            and isinstance(error, BaseException)
+            and policy.allows(attempt, error)
+        )
+        if not allowed:
             return False
         self.deadline.wait(policy.delay(attempt), sleep=self.sleep)
         return True
@@ -400,7 +421,10 @@ class Execution:
             self._retry_origin = (request.provider, request.model, request.reasoning)
         elif (
             step_down_on_timeout
-            and retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}
+            and (
+                retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}
+                or _is_cyber_refusal_error(self._last_error)
+            )
             and (
                 self._retry_origin is None
                 or (request.provider, request.model, request.reasoning) == self._retry_origin
@@ -520,10 +544,11 @@ class Execution:
             # Retain the observation, never replace that cancellation or an accounting failure.
             routing_error = CopilotRoutingError.observed(exc)
             observed = routing_error or exc
-            if (isinstance(observed, (ModelOutputError, CopilotRoutingError))
-                    and result is None and observed.usage is not None):
+            observed_usage = getattr(observed, "usage", None)
+            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError))
+                    and result is None and isinstance(observed_usage, Mapping)):
                 usage = Usage.from_result(ModelResult(
-                    {}, **{name: observed.usage.get(name) for name in
+                    {}, **{name: observed_usage.get(name) for name in
                            ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")},
                     usage_source=usage.source))
             safety.retain_failure("inference.execution", exc, request_sha256=request_hash,

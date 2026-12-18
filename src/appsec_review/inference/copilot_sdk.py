@@ -18,7 +18,7 @@ from typing import Any, Mapping, Sequence
 from appsec_review.runtime import execution_safety as safety
 
 from .claude_cli import ModelOutputError, parse_model_payload
-from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
+from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, ProviderError
@@ -34,6 +34,7 @@ from ._copilot_worker import (
     auth_home,
     kill_process_group,
     popen_in_process_group,
+    shutdown_copilot_worker_pool,
 )
 from .usage import Usage, attach_peak_tokens, reported_cache_write, token_count, total_reported
 
@@ -689,16 +690,31 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             if data.tool_requests:
                 raise ModelOutputError("Copilot requested tools in a tool-free inference session")
             raw = data.content
+            usage_payload = totals if usage else None
+            if isinstance(raw, str) and "{" not in raw:
+                raise_for_soft_cyber_refusal(
+                    raw,
+                    provider="copilot-sdk",
+                    error_type="no_json_object",
+                    usage=usage_payload,
+                )
             try:
                 proposal = wire_codec.reconstitute(parse_model_payload(raw, request.schema))
             except ModelOutputError as exc:
+                if isinstance(raw, str):
+                    raise_for_soft_cyber_refusal(
+                        raw,
+                        provider="copilot-sdk",
+                        error_type=exc.failure_class or "soft_refusal",
+                        usage=usage_payload,
+                    )
                 bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
                 raise ModelOutputError(
                     str(exc),
                     raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
                     rejected_output=bounded[:131072].decode("utf-8", "ignore"),
                     failure_class=exc.failure_class,
-                    usage=totals if usage else None,
+                    usage=usage_payload,
                     raw_response_truncated=len(bounded) > 2 * 1024 * 1024,
                 ) from exc
             result = attach_peak_tokens(
@@ -778,7 +794,10 @@ def verify(profile: str | None = None) -> dict[str, Any]:
             f"profile {config.profile!r} contains non-Copilot models or no configured models"
         )
     names = sorted({item["model"] for item in required})
-    report = models(names, timeout_seconds=120)
+    try:
+        report = models(names, timeout_seconds=120)
+    finally:
+        shutdown_copilot_worker_pool(suppress_errors=True)
     unavailable = [name for name in names if not report["models"][name]["available"]]
     if unavailable:
         raise RuntimeError(f"Copilot worker models are unavailable: {', '.join(unavailable)}")
