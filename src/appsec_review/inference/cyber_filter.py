@@ -267,17 +267,137 @@ def build_policy_detail(
     }
 
 
+_SOFT_PROSE_CYBER_REFUSAL_MARKERS: tuple[str, ...] = (
+    "flagged for possible cybersecurity risk",
+    "cybersecurity policy",
+    "cybersecurity safeguard",
+    "offensive cyber",
+    "content_filter",
+    "content filtering policy",
+    "content management policy",
+    "blocked by content filter",
+    "blocked by content filtering",
+    "response was blocked by content",
+    "blocked by safety",
+    "safety system",
+    "against my safety",
+    "safety guidelines",
+    "safety policy",
+    "policy_blocked",
+    "blocked by policy",
+    "violates our usage policy",
+    "flagged as potentially harmful",
+    "cannot assist with",
+    "can't assist with",
+    "will not assist with",
+    "won't assist with",
+    "cannot help with",
+    "can't help with",
+    "unable to assist with",
+    "cannot fulfill this request",
+    "can't fulfill this request",
+    "cannot provide exploit",
+    "can't provide exploit",
+    "harmful or malicious",
+)
+
+
+def _looks_like_schema_json_attempt(text: str) -> bool:
+    stripped = (text or "").strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        stripped = "\n".join(lines[1:]).strip()
+    return stripped.startswith("{") and '"schema"' in stripped[:512]
+
+
+def is_soft_cyber_refusal_text(text: str) -> bool:
+    """Return ``True`` when raw non-JSON model prose is a cyber/safety/content-filter policy refusal."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if not stripped or _looks_like_schema_json_attempt(stripped):
+        return False
+    if _text_has_first_person_cyber_refusal(stripped):
+        return True
+    normalized = " ".join(stripped.replace("?", "'").replace("?", "'").lower().split())
+    if any(marker in normalized for marker in _SOFT_PROSE_CYBER_REFUSAL_MARKERS):
+        return True
+    return is_cyber_policy_rejection(message=stripped)
+
+
+def soft_cyber_refusal_provider_error(
+    raw_text: str,
+    *,
+    provider: str = "copilot-sdk",
+    status_code: int | None = 200,
+    error_code: str = "soft_content_filter",
+    error_type: str | None = "soft_refusal",
+    usage: Mapping[str, int | None] | None = None,
+) -> ProviderError | None:
+    """Convert a soft HTTP-200 non-JSON cyber/safety policy refusal into a retryable ``content_filter`` ProviderError."""
+    if not is_soft_cyber_refusal_text(raw_text):
+        return None
+    policy_detail = build_policy_detail(
+        provider=provider,
+        status_code=status_code,
+        error_code=error_code,
+        error_type=error_type,
+        raw_message=raw_text,
+    )
+    provider_detail = {**policy_detail, "soft_refusal": True}
+    label = "Copilot" if provider == "copilot-sdk" else provider
+    err = ProviderError(
+        f"{label} model returned a soft content-policy refusal",
+        retryable=True,
+        code="content_filter",
+        policy_detail=policy_detail,
+        provider_detail=provider_detail,
+    )
+    if isinstance(usage, Mapping):
+        err.usage = dict(usage)  # type: ignore[attr-defined]
+    return err
+
+
+def raise_for_soft_cyber_refusal(
+    raw_text: str,
+    *,
+    provider: str = "copilot-sdk",
+    status_code: int | None = 200,
+    error_code: str = "soft_content_filter",
+    error_type: str | None = "soft_refusal",
+    usage: Mapping[str, int | None] | None = None,
+) -> None:
+    """Raise ``ProviderError(retryable=True, code='content_filter')`` if ``raw_text`` is a soft policy refusal."""
+    err = soft_cyber_refusal_provider_error(
+        raw_text,
+        provider=provider,
+        status_code=status_code,
+        error_code=error_code,
+        error_type=error_type,
+        usage=usage,
+    )
+    if err is not None:
+        raise err
+
+
 def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]] | None:
     if isinstance(error, ProviderError):
-        if error.code not in {"content_filter", "content_filter_json"} and error.policy_detail is None:
+        norm_code = str(error.code or "").strip().lower()
+        if norm_code not in CYBER_FILTER_CODES and norm_code != "content_filter_json" and error.policy_detail is None:
             return None
         detail = dict(error.policy_detail) if isinstance(error.policy_detail, Mapping) else {}
         return "provider_content_filter", error.code, detail
     if isinstance(error, ModelOutputError):
         combined = f"{error.rejected_output or ''}\n{error.raw_response or ''}"
         lowered = combined.lower()
+        explicit_code = str(getattr(error, "code", "") or "").strip().lower()
+        explicit_flag = bool(getattr(error, "cyber_refusal", False)) or (
+            explicit_code in CYBER_FILTER_CODES or explicit_code == "content_filter_json"
+        )
         is_flagged_refusal = (
-            error.stop_reason == "refusal"
+            explicit_flag
+            or error.stop_reason == "refusal"
+            or is_soft_cyber_refusal_text(combined)
             or is_cyber_policy_rejection(message=combined)
             or (error.failure_class == "refusal" and any(marker in lowered for marker in _REFUSAL_SAFETY_MARKERS))
         )
@@ -285,13 +405,20 @@ def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]]
             return None
         detail = {
             "status_code": None,
-            "provider_error_code": error.stop_reason or error.failure_class or "refusal",
+            "provider_error_code": explicit_code or error.stop_reason or error.failure_class or "refusal",
             "provider_error_type": error.failure_class,
             "provider_request_id": extract_request_id(combined),
             "provider_message": scrub_provider_text(error.rejected_output or error.raw_response or str(error)) or None,
         }
         return "model_refusal", error.failure_class or "refusal", detail
     return None
+
+
+def is_cyber_refusal_exception(error: BaseException | None) -> bool:
+    """Return ``True`` for any cyber/safety refusal (``ProviderError`` or ``ModelOutputError``)."""
+    if error is None:
+        return False
+    return _classify_exception(error) is not None
 
 
 def render_wire_prompts(request: ModelRequest | ReviewModelRequest) -> tuple[str, str | None, str]:

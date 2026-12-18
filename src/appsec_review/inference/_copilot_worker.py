@@ -1,10 +1,14 @@
-"""Synchronous worker ownership of a single event loop and its authenticated SDK transport."""
+"""Bounded process-wide pool of warm Copilot SDK transports and their event loops."""
 from __future__ import annotations
 
 import asyncio
+import atexit
+from collections import deque
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+import hashlib
 import inspect
 import json
 import math
@@ -23,10 +27,48 @@ from .errors import ExecutionContractError, ExecutionLimit, FailureCategory, Mod
 _CLEANUP_SECONDS = 5
 _STOP_TIMEOUT_SECONDS = 3.0
 _CATALOG_TTL_SECONDS = 300
+_IDLE_TTL_SECONDS = 180.0
+
+MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_MAX_COPILOT_DAEMONS"
+REDUCED_CONCURRENCY_ENV = "APPSEC_REVIEW_REDUCED_CONCURRENCY"
+IDLE_TTL_ENV = "APPSEC_REVIEW_COPILOT_IDLE_TTL_SECONDS"
+DEFAULT_MAX_COPILOT_DAEMONS = 6
+REDUCED_MAX_COPILOT_DAEMONS = 3
+
+_STRIPPED_ENV_KEYS = frozenset({
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "COPILOT_GITHUB_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+})
+_NON_SIGNATURE_ENV_KEYS = frozenset({
+    MAX_COPILOT_DAEMONS_ENV,
+    REDUCED_CONCURRENCY_ENV,
+    IDLE_TTL_ENV,
+    "APPSEC_REVIEW_CYBER_FILTER_LOG_DIR",
+    "APPSEC_REVIEW_COPILOT_ROUTING_LOG_DIR",
+    "PYTEST_CURRENT_TEST",
+})
+
 _catalog_clock = time.monotonic
 _startup_clock = time.monotonic
+_idle_clock = time.monotonic
 _local = threading.local()
+_ACTIVE_WORKER: ContextVar[_Worker | None] = ContextVar("appsec_active_copilot_worker", default=None)
 _POPEN_PATCH_LOCK = threading.Lock()
+_POOL_LOCK = threading.Lock()
+_POOL: _CopilotWorkerPool | None = None
+
+
+class _ScopeMarker:
+    """Lightweight scope marker (never owns a CopilotClient or event loop)."""
+
+    __slots__ = ("poisoned",)
+
+    def __init__(self) -> None:
+        self.poisoned = False
 
 
 class _GroupedSubprocessModule:
@@ -179,6 +221,76 @@ def auth_home() -> Path:
                 Path.home() / ".config" / "appsec-review" / "copilot").expanduser().resolve()
 
 
+def _worker_environment(home: Path) -> dict[str, str]:
+    # Git's identity must never become the inference identity, even when inherited from CI.
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in _STRIPPED_ENV_KEYS}
+    environment["COPILOT_HOME"] = str(home)
+    environment["COPILOT_SKIP_CLI_DOWNLOAD"] = "1"
+    environment["COPILOT_GITHUB_TELEMETRY_DISABLED"] = "true"
+    return environment
+
+
+def _worker_compatibility_signature() -> tuple[object, str, str]:
+    copilot_mod = sys.modules.get("copilot")
+    if copilot_mod is None:
+        try:
+            import copilot as copilot_mod  # type: ignore[no-redef]
+        except ImportError:
+            copilot_mod = None
+    client_cls = getattr(copilot_mod, "CopilotClient", None) if copilot_mod is not None else None
+    home = auth_home()
+    env = _worker_environment(home)
+    sig_env = {key: value for key, value in env.items() if key not in _NON_SIGNATURE_ENV_KEYS}
+    payload = {
+        "cli_path": env.get("COPILOT_CLI_PATH") or "",
+        "cli_url": env.get("COPILOT_CLI_URL") or "",
+        "env": sig_env,
+        "integration_id": os.environ.get("GITHUB_COPILOT_INTEGRATION_ID", "").strip(),
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return (client_cls, str(home), digest)
+
+
+def max_copilot_daemons() -> int:
+    reduced = os.environ.get(REDUCED_CONCURRENCY_ENV, "").strip() == "1"
+    raw = os.environ.get(MAX_COPILOT_DAEMONS_ENV, "").strip()
+    if not raw:
+        return REDUCED_MAX_COPILOT_DAEMONS if reduced else DEFAULT_MAX_COPILOT_DAEMONS
+    try:
+        configured = int(raw)
+    except ValueError as exc:
+        raise ExecutionContractError(
+            f"{MAX_COPILOT_DAEMONS_ENV} must be a positive integer"
+        ) from exc
+    if configured < 1:
+        raise ExecutionContractError(
+            f"{MAX_COPILOT_DAEMONS_ENV} must be a positive integer"
+        )
+    if reduced:
+        return min(configured, REDUCED_MAX_COPILOT_DAEMONS)
+    return configured
+
+
+def _idle_ttl_seconds() -> float:
+    raw = os.environ.get(IDLE_TTL_ENV, "").strip()
+    if not raw:
+        return max(0.0, float(_IDLE_TTL_SECONDS))
+    try:
+        parsed = float(raw)
+    except ValueError as exc:
+        raise ExecutionContractError(
+            f"{IDLE_TTL_ENV} must be a finite positive number"
+        ) from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ExecutionContractError(
+            f"{IDLE_TTL_ENV} must be a finite positive number"
+        )
+    return parsed
+
+
 @asynccontextmanager
 async def _client():
     try:
@@ -190,13 +302,7 @@ async def _client():
     home = auth_home()
     if not home.is_dir():
         raise ProviderError("Copilot worker login is missing", code="authentication_missing")
-    # Git's identity must never become the inference identity, even when inherited from CI.
-    environment = {key: value for key, value in os.environ.items()
-                   if key not in {"GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN",
-                                  "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"}}
-    environment["COPILOT_HOME"] = str(home)
-    environment["COPILOT_SKIP_CLI_DOWNLOAD"] = "1"
-    environment["COPILOT_GITHUB_TELEMETRY_DISABLED"] = "true"
+    environment = _worker_environment(home)
     async with _managed(_private_directory("appsec-copilot-"), "transport directory") as working:
         client = CopilotClient(
             mode="empty", base_directory=str(home), working_directory=working,
@@ -580,22 +686,23 @@ class _Worker:
         if close_error is not None:
             raise close_error
 
-    def run(self, operation, timeout_seconds, *, one_shot=False):
+    def run(self, operation, timeout_seconds, *, one_shot=False, deadline: float | None = None):
         from appsec_review.runtime import execution_safety as safety
-        deadline = time.monotonic() + timeout_seconds
+
+        effective_deadline = time.monotonic() + timeout_seconds if deadline is None else deadline
         try:
             if self.poisoned:
                 raise ExecutionContractError("Copilot worker teardown is unconfirmed")
             safety.check_running()
             if self.client is not None and self.home != auth_home():
-                self.close(min(deadline, time.monotonic() + _CLEANUP_SECONDS))
+                self.close(min(effective_deadline, time.monotonic() + _CLEANUP_SECONDS))
                 safety.check_running()
             elif self.client is not None and _catalog_clock() >= self.expires:
-                self.close(min(deadline, time.monotonic() + _CLEANUP_SECONDS))
+                self.close(min(effective_deadline, time.monotonic() + _CLEANUP_SECONDS))
                 safety.check_running()
             if self.loop is None:
                 self.loop = asyncio.new_event_loop()
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= effective_deadline:
                 raise ModelTimeout("Copilot call timed out")
             task = self.loop.create_task(operation)
         except BaseException:
@@ -605,7 +712,7 @@ class _Worker:
         async def bounded():
             while not task.done():
                 safety.check_running()
-                remaining = deadline - time.monotonic()
+                remaining = effective_deadline - time.monotonic()
                 if remaining <= 0:
                     raise ModelTimeout("Copilot call timed out")
                 await asyncio.wait({task}, timeout=min(0.1, remaining))
@@ -653,55 +760,361 @@ class _Worker:
                 _cleanup_over(original, cleanup)
             raise original
         if one_shot:
-            self.close(min(deadline, cleanup_deadline))
+            self.close(min(effective_deadline, cleanup_deadline))
         return result
+
+
+@dataclass(slots=True)
+class _IdleWorkerEntry:
+    worker: _Worker
+    signature: tuple[object, str, str]
+    returned_at: float
+
+
+def _close_workers(
+    workers: Sequence[_Worker],
+    deadline: float,
+    *,
+    suppress_errors: bool = False,
+) -> None:
+    first_error: BaseException | None = None
+    for item in workers:
+        try:
+            item.close(max(deadline, time.monotonic() + min(1.0, float(_CLEANUP_SECONDS))))
+        except BaseException as exc:
+            if suppress_errors:
+                continue
+            if first_error is None:
+                first_error = exc
+            else:
+                first_error.add_note(f"Additional pooled Copilot teardown failure ({type(exc).__name__}): {exc}")
+    if first_error is not None:
+        raise first_error
+
+
+class _CopilotWorkerPool:
+    """Thread-safe bounded checkout/checkin pool of warm CopilotClient workers."""
+
+    def __init__(self, max_daemons: int) -> None:
+        if type(max_daemons) is not int or max_daemons < 1:
+            raise ExecutionContractError("max_daemons must be a positive integer")
+        self.max_daemons = max_daemons
+        self._semaphore = threading.Semaphore(max_daemons)
+        self._lock = threading.Lock()
+        self._idle: deque[_IdleWorkerEntry] = deque()
+        self._checked_out: set[_Worker] = set()
+        self._closed = False
+
+    def _is_entry_expired_locked(
+        self,
+        entry: _IdleWorkerEntry,
+        *,
+        idle_now: float,
+        idle_ttl: float,
+        cat_now: float,
+    ) -> bool:
+        worker = entry.worker
+        return (
+            self._closed
+            or worker.poisoned
+            or worker.client is None
+            or worker.loop is None
+            or worker.loop.is_closed()
+            or (idle_now - entry.returned_at) >= idle_ttl
+            or cat_now >= worker.expires
+        )
+
+    def _collect_expired_locked(self, *, idle_now: float, idle_ttl: float, cat_now: float) -> list[_Worker]:
+        if not self._idle:
+            return []
+        kept: deque[_IdleWorkerEntry] = deque()
+        expired: list[_Worker] = []
+        while self._idle:
+            entry = self._idle.popleft()
+            if self._is_entry_expired_locked(entry, idle_now=idle_now, idle_ttl=idle_ttl, cat_now=cat_now):
+                expired.append(entry.worker)
+            else:
+                kept.append(entry)
+        self._idle = kept
+        return expired
+
+    def checkout(self, signature: tuple[object, str, str], *, deadline: float) -> _Worker:
+        from appsec_review.runtime import execution_safety as safety
+
+        while True:
+            safety.check_running()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ModelTimeout("Copilot call timed out")
+            if self._semaphore.acquire(timeout=min(0.05, remaining)):
+                break
+
+        chosen: _Worker | None = None
+        to_close: list[_Worker] = []
+        try:
+            idle_ttl = _idle_ttl_seconds()
+            with self._lock:
+                idle_now = _idle_clock()
+                cat_now = _catalog_clock()
+                to_close.extend(self._collect_expired_locked(idle_now=idle_now, idle_ttl=idle_ttl, cat_now=cat_now))
+
+                matched_index: int | None = None
+                for idx in range(len(self._idle) - 1, -1, -1):
+                    if self._idle[idx].signature == signature:
+                        matched_index = idx
+                        break
+
+                if matched_index is not None:
+                    if matched_index == len(self._idle) - 1:
+                        entry = self._idle.pop()
+                    else:
+                        temp: list[_IdleWorkerEntry] = []
+                        while len(self._idle) - 1 > matched_index:
+                            temp.append(self._idle.pop())
+                        entry = self._idle.pop()
+                        while temp:
+                            self._idle.append(temp.pop())
+                    chosen = entry.worker
+                    self._checked_out.add(chosen)
+                else:
+                    while self._idle and (len(self._checked_out) + len(self._idle)) >= self.max_daemons:
+                        to_close.append(self._idle.popleft().worker)
+                    chosen = _Worker()
+                    self._checked_out.add(chosen)
+
+            if to_close:
+                _close_workers(to_close, time.monotonic() + _CLEANUP_SECONDS)
+            return chosen
+        except BaseException:
+            if chosen is not None:
+                with self._lock:
+                    self._checked_out.discard(chosen)
+                try:
+                    chosen.close(time.monotonic() + _CLEANUP_SECONDS)
+                except BaseException:
+                    pass
+            self._semaphore.release()
+            raise
+
+    def checkin(
+        self,
+        worker: _Worker,
+        signature: tuple[object, str, str],
+        *,
+        healthy: bool,
+        cleanup_deadline: float,
+    ) -> None:
+        to_close: list[_Worker] = []
+        try:
+            try:
+                idle_ttl = _idle_ttl_seconds()
+            except ExecutionContractError:
+                idle_ttl = float(_IDLE_TTL_SECONDS)
+            with self._lock:
+                self._checked_out.discard(worker)
+                idle_now = _idle_clock()
+                cat_now = _catalog_clock()
+                to_close.extend(self._collect_expired_locked(idle_now=idle_now, idle_ttl=idle_ttl, cat_now=cat_now))
+                can_park = (
+                    healthy
+                    and not self._closed
+                    and not worker.poisoned
+                    and worker.client is not None
+                    and worker.loop is not None
+                    and not worker.loop.is_closed()
+                    and cat_now < worker.expires
+                    and (len(self._checked_out) + len(self._idle)) < self.max_daemons
+                )
+                if can_park:
+                    self._idle.append(_IdleWorkerEntry(worker=worker, signature=signature, returned_at=idle_now))
+                else:
+                    to_close.append(worker)
+            if to_close:
+                _close_workers(to_close, cleanup_deadline)
+        finally:
+            self._semaphore.release()
+
+    def reap_idle(self, *, suppress_errors: bool = False) -> int:
+        idle_ttl = _idle_ttl_seconds()
+        with self._lock:
+            expired = self._collect_expired_locked(
+                idle_now=_idle_clock(),
+                idle_ttl=idle_ttl,
+                cat_now=_catalog_clock(),
+            )
+        if expired:
+            _close_workers(expired, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
+        return len(expired)
+
+    def mark_closing(self) -> None:
+        with self._lock:
+            self._closed = True
+
+    def shutdown(self, deadline: float, *, suppress_errors: bool = False) -> int:
+        with self._lock:
+            self._closed = True
+            drained = [entry.worker for entry in self._idle]
+            self._idle.clear()
+        if drained:
+            _close_workers(drained, deadline, suppress_errors=suppress_errors)
+        return len(drained)
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            idle_count = len(self._idle)
+            checked_out = len(self._checked_out)
+        return {
+            "max_daemons": self.max_daemons,
+            "checked_out": checked_out,
+            "idle": idle_count,
+            "live": checked_out + idle_count,
+        }
+
+
+def _acquire_active_pool() -> _CopilotWorkerPool:
+    global _POOL
+    desired_max = max_copilot_daemons()
+    retired: _CopilotWorkerPool | None = None
+    with _POOL_LOCK:
+        if _POOL is None or _POOL._closed:
+            _POOL = _CopilotWorkerPool(desired_max)
+            return _POOL
+        if _POOL.max_daemons != desired_max:
+            retired = _POOL
+            retired.mark_closing()
+            _POOL = _CopilotWorkerPool(desired_max)
+        active = _POOL
+    if retired is not None:
+        retired.shutdown(time.monotonic() + _CLEANUP_SECONDS)
+    return active
+
+
+def reap_idle_copilot_workers(*, suppress_errors: bool = False) -> int:
+    """Reap idle pooled CopilotClient workers older than the configured idle TTL."""
+    with _POOL_LOCK:
+        pool = _POOL
+    if pool is None:
+        return 0
+    return pool.reap_idle(suppress_errors=suppress_errors)
+
+
+def shutdown_copilot_worker_pool(*, suppress_errors: bool = False) -> int:
+    """Deterministically tear down all pooled CopilotClient daemons in this process."""
+    global _POOL
+    with _POOL_LOCK:
+        pool = _POOL
+        _POOL = None
+    if pool is None:
+        return 0
+    return pool.shutdown(time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
+
+
+def copilot_worker_pool_stats() -> dict[str, int]:
+    """Return bounded pool occupancy counters for diagnostics and unit tests."""
+    with _POOL_LOCK:
+        pool = _POOL
+    if pool is None:
+        return {
+            "max_daemons": max_copilot_daemons(),
+            "checked_out": 0,
+            "idle": 0,
+            "live": 0,
+        }
+    return pool.stats()
+
+
+def _atexit_shutdown_copilot_worker_pool() -> None:
+    shutdown_copilot_worker_pool(suppress_errors=True)
+
+
+atexit.register(_atexit_shutdown_copilot_worker_pool)
 
 
 @contextmanager
 def worker_scope():
-    """Own a lazy synchronous Copilot transport for one worker on this thread; close on exit.
+    """Lightweight worker scope marker backed by the process-wide bounded CopilotClient pool.
 
-    Nested scopes on the same thread reuse the outermost scope's transport and leave teardown
-    to that outer owner. Standalone send/models calls are one-shot. Scopes never inherit
-    another thread's client or session, including when a caller copies its context into a
-    thread pool.
+    Warm CopilotClient daemons live in the bounded process-wide pool rather than thread-locals,
+    allowing immediate reuse across ThreadPoolExecutors, roles, and stages without daemon sprawl.
     """
     previous = getattr(_local, "worker", None)
     if previous is not None:
         yield
         return
     owner_ident = threading.get_ident()
-    worker = _local.worker = _Worker()
+    _local.worker = _ScopeMarker()
     try:
         yield
-    except BaseException as original:
-        try:
-            worker.close(time.monotonic() + _CLEANUP_SECONDS)
-        except BaseException as cleanup:
-            _cleanup_over(original, cleanup)
-        raise
-    else:
-        worker.close(time.monotonic() + _CLEANUP_SECONDS)
     finally:
         if threading.get_ident() == owner_ident:
             _local.worker = previous
 
 
 def _run(operation, timeout_seconds: int):
+    from appsec_review.runtime import execution_safety as safety
+
     if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
             or timeout_seconds <= 0):
         operation.close()
         raise ExecutionContractError("Copilot timeout_seconds must be finite and positive")
-    worker = getattr(_local, "worker", None)
-    if worker is not None:
-        return worker.run(operation, timeout_seconds)
-    with worker_scope():
-        return _local.worker.run(operation, timeout_seconds, one_shot=True)
+    scope_marker = getattr(_local, "worker", None)
+    if scope_marker is not None and getattr(scope_marker, "poisoned", False):
+        operation.close()
+        raise ExecutionContractError("Copilot worker teardown is unconfirmed")
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        safety.check_running()
+        signature = _worker_compatibility_signature()
+        pool = _acquire_active_pool()
+        worker = pool.checkout(signature, deadline=deadline)
+    except BaseException:
+        operation.close()
+        raise
+
+    token = _ACTIVE_WORKER.set(worker)
+    healthy = False
+    primary_error: BaseException | None = None
+    try:
+        result = worker.run(operation, timeout_seconds, deadline=deadline)
+        healthy = (
+            not worker.poisoned
+            and worker.client is not None
+            and worker.loop is not None
+            and not worker.loop.is_closed()
+        )
+        return result
+    except BaseException as exc:
+        primary_error = exc
+        if worker.poisoned and scope_marker is not None:
+            scope_marker.poisoned = True
+        raise
+    finally:
+        _ACTIVE_WORKER.reset(token)
+        try:
+            pool.checkin(
+                worker,
+                signature,
+                healthy=healthy,
+                cleanup_deadline=time.monotonic() + _CLEANUP_SECONDS,
+            )
+        except BaseException as checkin_error:
+            if scope_marker is not None:
+                scope_marker.poisoned = True
+            if primary_error is not None:
+                _cleanup_over(primary_error, checkin_error)
+            raise
+
+
+def _current_worker() -> _Worker:
+    worker = _ACTIVE_WORKER.get()
+    if worker is None:
+        raise ExecutionContractError("Copilot connection requested outside an active worker run")
+    return worker
 
 
 async def _connection(observation: ConnectionObservation | None = None):
-    return await _local.worker.connection(observation)
+    return await _current_worker().connection(observation)
 
 
 async def _reset_connection(observation: ConnectionObservation | None = None):
-    return await _local.worker.reset_connection(observation)
+    return await _current_worker().reset_connection(observation)
