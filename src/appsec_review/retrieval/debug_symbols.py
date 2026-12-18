@@ -451,13 +451,33 @@ def query_debug_symbols(core, *, mode: str, artifact_identity: str | None = None
         covered = False
         link_truncated = False
         with ExitStack() as stack:
-            opened = [(shard, stack.enter_context(closing(core._database(shard, deadline)))) for shard in shards]
+            use_router = core._can_use_router_cache()
+            opened = []
+            for shard in shards:
+                if use_router and artifact_identity:
+                    with core._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                        prof = core._router.ensure_debug_artifacts(
+                            shard, facts, lambda s=shard: core._database(s, deadline)
+                        )
+                        if prof.debug_artifacts is not None and artifact_identity not in prof.debug_artifacts:
+                            continue
+                opened.append((shard, stack.enter_context(closing(core._database(shard, deadline)))))
             graph = []
             if query_mode is QueryMode.GRAPH_LINKS:
-                graph = [(shard, stack.enter_context(closing(core._database(shard, deadline))))
-                         for shard in core.indexes.get("graph", ())]
-                if not graph:
+                graph_candidates = core.indexes.get("graph", ())
+                if not graph_candidates:
                     gaps.append("accepted graph index is unavailable; debug data does not establish graph edges")
+                else:
+                    allowed_graph_kinds = {kind.value for kind in FAMILY_KINDS.values()}
+                    for gshard in graph_candidates:
+                        if use_router:
+                            with core._routed_read(gshard, deadline, read_rows=False) as (gfacts, _):
+                                gprof = core._router.get_profile(
+                                    gshard, gfacts, open_db=lambda s=gshard: core._database(s, deadline)
+                                )
+                                if gprof.entity_kinds.isdisjoint(allowed_graph_kinds) and not gprof.edge_relations:
+                                    continue
+                        graph.append((gshard, stack.enter_context(closing(core._database(gshard, deadline)))))
             for shard, database in opened:
                 core._check_deadline(deadline)
                 named_matches: list[tuple[str, str, str]] = []

@@ -22,6 +22,7 @@ from appsec_review.graph.contract import (
     SINK_CLASS_MODES, SOURCE_CLASS_MODES, Dispatch, Family, GraphSettings, GuardState, Mode, SinkClass, SourceClass,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
+from appsec_review.retrieval.router import deep_clone_json, summarize_shard_coverage_gaps
 
 if TYPE_CHECKING:  # pragma: no cover
     from appsec_review.retrieval.core import RetrievalCore
@@ -129,13 +130,17 @@ class _GraphQuery:
             scopes |= found
         return sorted(scopes)
 
-    def _coverage(self, shard: Mapping[str, Any], database: sqlite3.Connection) -> list[tuple[str, str, str | None]]:
+    def _coverage_from_facts(self, shard: Mapping[str, Any], facts: Any) -> list[tuple[str, str, str | None]]:
         shard_id = str(shard.get("shard_id", "default"))
-        rows = [(row["area"], row["status"], row["gap"]) for row in database.execute(
-            "SELECT area, status, gap FROM coverage ORDER BY area, status, gap")]
+        rows = list(facts.coverage)
         for area, status, gap in rows:
-            self.gaps.append(f"{GRAPH_INDEX}/{shard_id}: coverage {area}: {status}" + (f": {gap}" if gap else ""))
-        self.gaps.extend(f"{GRAPH_INDEX}/{shard_id}: {gap}" for gap in shard.get("gaps", ()))
+            if gap:
+                for sg in summarize_shard_coverage_gaps([gap]):
+                    self.gaps.append(f"{GRAPH_INDEX}/{shard_id}: coverage {area}: {status}: {sg}")
+            else:
+                self.gaps.append(f"{GRAPH_INDEX}/{shard_id}: coverage {area}: {status}")
+        for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
+            self.gaps.append(f"{GRAPH_INDEX}/{shard_id}: {gap}")
         return rows
 
     def _row(self, row: sqlite3.Row, shard: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
@@ -148,14 +153,44 @@ class _GraphQuery:
     # -- run ------------------------------------------------------------------------------------
     def run(self, deadline: float, offset: int, limit: int) -> tuple:
         bound = offset + limit + 1
+        all_graph_shards = self._shards()
         family_shards = self._shards(self.family)
+        router = self.core._router
+        use_router_cache = self.core._can_use_router_cache()
+        facts_by_shard: list[tuple[Mapping[str, Any], Any, Any]] = []
+        stamps_list: list[tuple[tuple[str, str, str], tuple[int, ...]]] = []
+        for shard in all_graph_shards:
+            with self.core._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                prof = router.get_profile(shard, facts, open_db=lambda s=shard: self.core._database(s, deadline))
+                facts_by_shard.append((shard, facts, prof))
+                stamps_list.append((prof.shard_key, facts.stamp))
+        stamps_key = tuple(stamps_list)
+        prof_by_key = {prof.shard_key: (facts, prof) for _s, facts, prof in facts_by_shard}
+
         with ExitStack() as stack:
-            def open_all(shards):
-                return [(shard, stack.enter_context(closing(self.core._database(shard, deadline))))
-                        for shard in shards]
-            family_dbs = open_all(family_shards)
-            other_dbs = open_all([shard for shard in self._shards() if shard not in family_shards])
-            scopes = self._subject_scopes(family_dbs + other_dbs)
+            opened_by_key: dict[tuple[str, str, str], sqlite3.Connection] = {}
+
+            def ensure_open(shard: Mapping[str, Any]) -> sqlite3.Connection:
+                skey = (str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]))
+                conn = opened_by_key.get(skey)
+                if conn is None:
+                    conn = stack.enter_context(closing(self.core._database(shard, deadline)))
+                    opened_by_key[skey] = conn
+                return conn
+
+            cached_scopes = router.get_graph_subject_scopes(stamps_key, self.subject) if use_router_cache else None
+            if cached_scopes is not None:
+                scopes = list(cached_scopes)
+            else:
+                subj_kind_val = self.subject_kind.value
+                scope_dbs: list[tuple[Mapping[str, Any], sqlite3.Connection]] = []
+                for shard, _facts, prof in facts_by_shard:
+                    if not use_router_cache or (subj_kind_val in prof.entity_kinds or bool(prof.edge_relations)):
+                        scope_dbs.append((shard, ensure_open(shard)))
+                scopes = self._subject_scopes(scope_dbs)
+                if use_router_cache:
+                    router.put_graph_subject_scopes(stamps_key, self.subject, scopes)
+
             covered = {str((shard.get("producer") or {}).get("scope_id")) for shard in family_shards}
             scope_text = ", ".join(scopes) if scopes else "the subject's scope (subject not found in accepted graph shards)"
             if not family_shards:
@@ -166,16 +201,26 @@ class _GraphQuery:
                     self.gaps.append(f"accepted graph {self.family.value} index is unavailable for "
                                      f"{', '.join(missing)}")
             coverage: list[tuple[str, str, str | None]] = []
-            for shard, database in family_dbs:
+            family_dbs: list[tuple[Mapping[str, Any], sqlite3.Connection]] = []
+            for shard in family_shards:
                 self.core._check_deadline(deadline)
-                coverage.extend(self._coverage(shard, database))
+                skey = (str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]))
+                facts, prof = prof_by_key[skey]
+                coverage.extend(self._coverage_from_facts(shard, facts))
+                if not use_router_cache or bool(prof.entity_kinds) or bool(prof.edge_relations):
+                    family_dbs.append((shard, ensure_open(shard)))
             truncated = False
             if self.mode in DEPTH_MODES:
                 rows, truncated = self._closure(family_dbs, deadline, bound)
             elif self.mode is Mode.SARIF_PATH:
                 # Broken correlations hang on the sink_site (no path joins the flow's endpoints).
-                sink_dbs = [(shard, database) for shard, database in other_dbs
-                            if (shard.get("producer") or {}).get("family") == Family.SINK_SITE.value]
+                sink_dbs = [
+                    (shard, ensure_open(shard))
+                    for shard, _facts, prof in facts_by_shard
+                    if shard not in family_shards
+                    and (shard.get("producer") or {}).get("family") == Family.SINK_SITE.value
+                    and (not use_router_cache or bool(prof.entity_kinds) or bool(prof.edge_relations))
+                ]
                 rows = self._sarif(family_dbs + sink_dbs, deadline, bound)
             else:
                 rows = self._select(family_dbs, deadline, bound)
@@ -456,9 +501,10 @@ QUERY_CALL_PATHS = "query_call_paths"
 def _load_accepted_alternate_cpg(
     core: "RetrievalCore",
     deadline: float,
-) -> tuple[dict[str, Any] | None, list[str]]:
+) -> tuple[dict[str, Any] | None, Any, list[str]]:
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
         ALTERNATE_CPG_SHARD_ID,
+        build_cpg_runtime_index,
         load_cpg_from_sqlite,
     )
 
@@ -471,7 +517,39 @@ def _load_accepted_alternate_cpg(
     ]
     if not shards:
         gaps.append("accepted analysis/alternate-cpg shard is unavailable")
-        return None, gaps
+        return None, None, gaps
+
+    use_router_cache = core._can_use_router_cache()
+    if len(shards) == 1 and use_router_cache:
+        shard = shards[0]
+        shard_id = str(shard.get("shard_id", ALTERNATE_CPG_SHARD_ID))
+        skey = ("analysis", shard_id, str(shard["sha256"]))
+        with core._routed_read(shard, deadline, read_rows=False) as (facts, _):
+            cached = core._router.get_cpg(skey, facts.stamp)
+            if cached is not None:
+                cpg_doc, rt_idx, cached_gaps = cached
+                return cpg_doc, rt_idx, list(cached_gaps)
+            shard_gaps: list[str] = []
+            for area, status, gap in facts.coverage:
+                if status != "complete" or gap:
+                    if gap:
+                        for sg in summarize_shard_coverage_gaps([gap]):
+                            shard_gaps.append(f"analysis/{shard_id}: coverage {area}: {status}: {sg}")
+                    else:
+                        shard_gaps.append(f"analysis/{shard_id}: coverage {area}: {status}")
+            for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
+                shard_gaps.append(f"analysis/{shard_id}: {gap}")
+            with closing(core._database(shard, deadline)) as database:
+                loaded = load_cpg_from_sqlite(database, check_deadline=lambda: core._check_deadline(deadline))
+            cpg_doc = {
+                "nodes": loaded["nodes"],
+                "edges": loaded["edges"],
+                "paths": loaded["paths"],
+                **({"max_slice_depth": int(loaded["max_slice_depth"])} if "max_slice_depth" in loaded else {}),
+            }
+            rt_idx = build_cpg_runtime_index(cpg_doc)
+            cpg_doc, rt_idx, stored_gaps = core._router.put_cpg(skey, facts.stamp, cpg_doc, rt_idx, shard_gaps)
+            return cpg_doc, rt_idx, list(stored_gaps)
 
     merged_nodes: dict[str, dict[str, Any]] = {}
     merged_edges: dict[str, dict[str, Any]] = {}
@@ -484,11 +562,13 @@ def _load_accepted_alternate_cpg(
             shard_id = str(shard.get("shard_id", ALTERNATE_CPG_SHARD_ID))
             for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status, gap"):
                 if row["status"] != "complete" or row["gap"]:
-                    gaps.append(
-                        f"analysis/{shard_id}: coverage {row['area']}: {row['status']}"
-                        + (f": {row['gap']}" if row["gap"] else "")
-                    )
-            gaps.extend(f"analysis/{shard_id}: {gap}" for gap in shard.get("gaps", ()))
+                    if row["gap"]:
+                        for sg in summarize_shard_coverage_gaps([row["gap"]]):
+                            gaps.append(f"analysis/{shard_id}: coverage {row['area']}: {row['status']}: {sg}")
+                    else:
+                        gaps.append(f"analysis/{shard_id}: coverage {row['area']}: {row['status']}")
+            for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
+                gaps.append(f"analysis/{shard_id}: {gap}")
             loaded = load_cpg_from_sqlite(database, check_deadline=lambda: core._check_deadline(deadline))
             if "max_slice_depth" in loaded:
                 depth = int(loaded["max_slice_depth"])
@@ -500,15 +580,13 @@ def _load_accepted_alternate_cpg(
             for path_rec in loaded["paths"]:
                 merged_paths.setdefault(str(path_rec["path_id"]), path_rec)
 
-    return (
-        {
-            "nodes": [merged_nodes[k] for k in sorted(merged_nodes)],
-            "edges": [merged_edges[k] for k in sorted(merged_edges)],
-            "paths": [merged_paths[k] for k in sorted(merged_paths)],
-            **({"max_slice_depth": slice_depth} if slice_depth is not None else {}),
-        },
-        gaps,
-    )
+    merged_cpg = {
+        "nodes": [merged_nodes[k] for k in sorted(merged_nodes)],
+        "edges": [merged_edges[k] for k in sorted(merged_edges)],
+        "paths": [merged_paths[k] for k in sorted(merged_paths)],
+        **({"max_slice_depth": slice_depth} if slice_depth is not None else {}),
+    }
+    return merged_cpg, build_cpg_runtime_index(merged_cpg), gaps
 
 
 def query_cpg_slice(
@@ -564,7 +642,7 @@ def query_cpg_slice(
     offset = core._offset(cursor, request_hash)
 
     def operation(deadline: float) -> tuple[list[dict[str, Any]], list[str], bool, int, bool]:
-        cpg, gaps = _load_accepted_alternate_cpg(core, deadline)
+        cpg, rt_index, gaps = _load_accepted_alternate_cpg(core, deadline)
         if cpg is None:
             return [], gaps, False, offset, False
         core._check_deadline(deadline)
@@ -580,6 +658,7 @@ def query_cpg_slice(
             # Admission remains a stable breadth/location prefix as cursor budgets grow.
             max_nodes=min(max(offset + limit + 1, 100), MAX_PATH_STATES),
             check_deadline=lambda: core._check_deadline(deadline),
+            runtime_index=rt_index,
         )
         gaps.extend(slice_doc.get("gaps", ()))
         nodes = slice_doc["nodes"]
@@ -602,7 +681,7 @@ def query_cpg_slice(
             for node in nodes
         ]
         has_more = len(enriched) > offset + limit
-        return enriched[offset : offset + limit], gaps, has_more, offset, bool(has_more or slice_doc["truncated"])
+        return deep_clone_json(enriched[offset : offset + limit]), gaps, has_more, offset, bool(has_more or slice_doc["truncated"])
 
     return core._execute(QUERY_CPG_SLICE, parameters, operation)
 
@@ -642,7 +721,7 @@ def query_call_paths(
     offset = core._offset(cursor, request_hash)
 
     def operation(deadline: float) -> tuple[list[dict[str, Any]], list[str], bool, int, bool]:
-        cpg, gaps = _load_accepted_alternate_cpg(core, deadline)
+        cpg, rt_index, gaps = _load_accepted_alternate_cpg(core, deadline)
         if cpg is None:
             return [], gaps, False, offset, False
         core._check_deadline(deadline)
@@ -658,6 +737,7 @@ def query_call_paths(
             max_paths=max(offset + limit + 1, 50),
             diagnostics=diagnostics,
             check_deadline=lambda: core._check_deadline(deadline),
+            runtime_index=rt_index,
         )
         gaps.extend(diagnostics.get("gaps", ()))
         if not paths:
@@ -666,7 +746,7 @@ def query_call_paths(
                 "absence beyond the hop bound or unresolved dynamic dispatch is not excluded"
             )
         has_more = len(paths) > offset + limit
-        return paths[offset : offset + limit], gaps, has_more, offset, bool(diagnostics.get("truncated"))
+        return deep_clone_json(paths[offset : offset + limit]), gaps, has_more, offset, bool(diagnostics.get("truncated"))
 
     return core._execute(QUERY_CALL_PATHS, parameters, operation)
 

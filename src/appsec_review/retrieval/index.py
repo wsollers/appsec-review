@@ -990,12 +990,16 @@ _SHARD_TABLES = (
         identity UNINDEXED, name, path, text, tokenize='unicode61'
     )""",
 )
+ENTITIES_IDENTITY_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS entities_identity ON entities(identity)"
+)
 _SHARD_INDEXES = (
-    "CREATE INDEX entities_kind_identity ON entities(kind, identity)",
-    "CREATE INDEX entities_name_identity ON entities(name, identity)",
-    "CREATE INDEX locations_path_entity ON locations(path, entity_id)",
-    "CREATE INDEX relations_source ON relations(source_id, kind)",
-    "CREATE INDEX relations_target ON relations(target_id, kind)",
+    ENTITIES_IDENTITY_INDEX_SQL,
+    "CREATE INDEX IF NOT EXISTS entities_kind_identity ON entities(kind, identity)",
+    "CREATE INDEX IF NOT EXISTS entities_name_identity ON entities(name, identity)",
+    "CREATE INDEX IF NOT EXISTS locations_path_entity ON locations(path, entity_id)",
+    "CREATE INDEX IF NOT EXISTS relations_source ON relations(source_id, kind)",
+    "CREATE INDEX IF NOT EXISTS relations_target ON relations(target_id, kind)",
 )
 _SYNTAX_LOOKUP = """CREATE INDEX syntax_lookup ON entities(
     json_extract(payload_json, '$.syntax.source_identity'),
