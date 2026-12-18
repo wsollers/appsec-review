@@ -437,6 +437,8 @@ class ClaimDecisionRecord:
     poc_status: str | None = None
     poc_summary: str | None = None
     rationale: str | None = None
+    blue_rationale: str | None = None
+    judge_rationale: str | None = None
     primary_locator: str | None = None
     gaps: list[str] = field(default_factory=list)
 
@@ -832,8 +834,9 @@ def collect_downstream_decisions(
                 if gap_list:
                     crec.gaps = gap_list
 
-        # 3. ISR cells + lead_review spool (in-flight or completed cell receipts)
-        if include_inflight or not isr_att.is_sealed:
+        # 3. ISR cells + lead_review/hunt_review spool (in-flight, unsealed, or degraded ledger)
+        adj_present = (isr_att.out_dir / "review_decisions" / "adjudications.json").is_file()
+        if include_inflight or not isr_att.is_sealed or not adj_present:
             _collect_inflight_isr_cells(isr_att, snap)
 
         # 4. ISR claim_ledger / adjudications / scores_and_findings / sast-alert-accounting.json
@@ -1112,6 +1115,8 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
         rat = j_rat or v_rat or b_rat
         if rat and len(rat) > 420:
             rat = rat[:417].rstrip() + "..."
+        b_rat_trim = (b_rat[:417].rstrip() + "...") if b_rat and len(b_rat) > 420 else b_rat
+        j_rat_trim = (j_rat[:417].rstrip() + "...") if j_rat and len(j_rat) > 420 else j_rat
         snap.claims[cid] = ClaimDecisionRecord(
             claim_id=cid,
             status=c_status,
@@ -1120,6 +1125,8 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
             blue_stance=b_stance,
             judge_verdict=j_verd,
             rationale=rat,
+            blue_rationale=b_rat_trim,
+            judge_rationale=j_rat_trim,
         )
 
     obs_entries: dict[str, list[tuple[str | None, str, str | None, list[str]]]] = defaultdict(list)
@@ -1230,13 +1237,18 @@ def tracker_stylesheet() -> str:
         ".note{padding:.75rem 1rem;border-left:4px solid var(--accent);background:var(--tint)}.columns>div{flex-basis:20rem}.columns h3{margin:.25rem 0 .7rem}",
         ".barrow{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(2rem,1fr) 3ch;gap:.5rem;align-items:center;margin:.22rem 0}.barrow span{overflow-wrap:anywhere}.bar{height:.5rem;background:var(--accent);border-radius:1rem}",
         ".bar.bar-real{background:var(--ok-ink)}.bar.bar-no{background:var(--no-ink)}.bar.bar-unk{background:var(--unk-ink)}",
-        ".status-pill,.sev-pill,.tool-chip{display:inline-block;padding:.16rem .5rem;border-radius:999px;font-size:.8rem;font-weight:650;white-space:nowrap;border:1px solid transparent}",
+        ".status-pill,.sev-pill,.tool-chip,.lift-pill,.src-pill{display:inline-block;padding:.16rem .5rem;border-radius:999px;font-size:.8rem;font-weight:650;white-space:nowrap;border:1px solid transparent}",
         ".status-real{background:var(--ok-bg);color:var(--ok-ink);border-color:var(--ok-line)}",
         ".status-no{background:var(--no-bg);color:var(--no-ink);border-color:var(--no-line)}",
         ".status-unk{background:var(--unk-bg);color:var(--unk-ink);border-color:var(--unk-line)}",
         ".sev-critical{background:var(--crit-bg);color:var(--crit-ink);border-color:var(--crit-line)}",
         ".sev-high{background:var(--high-bg);color:var(--high-ink);border-color:var(--high-line)}",
+        ".lift-blind{background:var(--ok-bg);color:var(--ok-ink);border-color:var(--accent);font-weight:700}",
+        ".lift-sast{background:var(--high-bg);color:var(--high-ink);border-color:var(--high-line)}",
+        ".lift-both{background:var(--tint);color:var(--accent);border-color:var(--accent)}",
+        ".src-pill{background:var(--tint);color:var(--ink);border-color:var(--line);font-size:.76rem;margin-bottom:.22rem}",
         ".tool-chip{background:var(--tint);color:var(--ink);border-color:var(--line);font-weight:600;margin:.1rem .2rem .1rem 0;font-size:.76rem}",
+        ".scorecard td.num,.scorecard th.num{text-align:right}.scorecard tr.lane-highlight{background:var(--tint)}",
         "label{display:grid;gap:.2rem;font-size:.88rem;font-weight:650}input,select,button{font:inherit;padding:.45rem;border:1px solid var(--line);border-radius:.35rem;color:var(--ink);background:var(--card);max-width:100%}button,summary{cursor:pointer}button{align-self:end}",
         ".scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;background:var(--card);font-size:.92rem}th,td{text-align:left;padding:.6rem;vertical-align:top;border-bottom:1px solid var(--line)}th{background:var(--tint)}.area{overflow-wrap:anywhere}.num{white-space:nowrap}code{overflow-wrap:anywhere}summary{font-size:.85rem}details>p{margin:.4rem 0}",
         "footer{border-top:1px solid var(--line);margin-top:2rem}a:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid var(--accent)}",

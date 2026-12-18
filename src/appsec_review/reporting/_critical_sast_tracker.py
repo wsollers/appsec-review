@@ -1591,3 +1591,5 @@ def _render_critical_sast_html(
         '$("search").addEventListener("input",filter);$("reset").addEventListener("click",()=>{for(const k of ["search","status","severity","tool","component","category","asvs"])$(k).value="";filter();});',
         "</script></body></html>",
     ]) + "\n"
+
+FALLBACK_RULE_CWES = _FALLBACK_RULE_CWES

@@ -1,9 +1,11 @@
-"""Progressive read-only HTML + JSON live issue trackers for Verifier Leads and Critical SAST/SCA.
+"""Progressive read-only HTML + JSON live issue trackers for Verifier Leads, Critical SAST/SCA,
+and Scanner-Blind Hunt Discovery & Lift.
 
 Reads sealed ``jobs/*/current/out/`` artifacts and (when ``include_inflight=True``) latest
 ``attempt_*`` artifacts strictly read-only without mutating any job directory. Atomically writes
-``verifier-leads-tracker.{html,json}``, ``critical-sast-tracker.{html,json}``, and
-``tracker-summary.json`` into ``out_dir`` (defaulting to ``run_root / "data/telemetry/trackers"``).
+``verifier-leads-tracker.{html,json}``, ``critical-sast-tracker.{html,json}``,
+``hunt-and-blind-vulns-tracker.{html,json}``, and ``tracker-summary.json`` into ``out_dir``
+(defaulting to ``run_root / "data/telemetry/trackers"``).
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ from typing import Any
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json
 
 from ._critical_sast_tracker import CRITICAL_SAST_TRACKER_SCHEMA, build_critical_sast_tracker
+from ._hunt_blind_tracker import HUNT_BLIND_TRACKER_SCHEMA, build_hunt_blind_tracker
 from ._tracker_common import (
     STATUS_LABELS,
     STATUS_NOT_AN_ISSUE,
@@ -39,7 +42,15 @@ VERIFIER_LEADS_HTML_NAME = "verifier-leads-tracker.html"
 VERIFIER_LEADS_JSON_NAME = "verifier-leads-tracker.json"
 CRITICAL_SAST_HTML_NAME = "critical-sast-tracker.html"
 CRITICAL_SAST_JSON_NAME = "critical-sast-tracker.json"
+HUNT_BLIND_HTML_NAME = "hunt-and-blind-vulns-tracker.html"
+HUNT_BLIND_JSON_NAME = "hunt-and-blind-vulns-tracker.json"
 TRACKER_SUMMARY_NAME = "tracker-summary.json"
+
+TRACKER_HTML_FILENAMES: tuple[str, ...] = (
+    VERIFIER_LEADS_HTML_NAME,
+    CRITICAL_SAST_HTML_NAME,
+    HUNT_BLIND_HTML_NAME,
+)
 
 
 def _bytes_digest_record(filename: str, payload: bytes) -> dict[str, Any]:
@@ -88,6 +99,17 @@ def render_issue_tracker_artifacts(
         crosswalk=crosswalk,
         run_meta=run_meta,
         observed_at=stamp,
+        repository_root=repo_root,
+        include_inflight=include_inflight,
+    )
+    hunt_blind_built = build_hunt_blind_tracker(
+        resolved_run,
+        downstream=downstream,
+        crosswalk=crosswalk,
+        run_meta=run_meta,
+        observed_at=stamp,
+        verifier_doc=verifier_built[0] if verifier_built is not None else None,
+        sast_doc=sast_built[0] if sast_built is not None else None,
         repository_root=repo_root,
         include_inflight=include_inflight,
     )
@@ -168,6 +190,47 @@ def render_issue_tracker_artifacts(
             "json": None,
         }
 
+    if hunt_blind_built is not None:
+        hb_json_doc, hb_html_text = hunt_blind_built
+        hb_html_bytes = hb_html_text.encode("utf-8")
+        hb_json_bytes = canonical_json(hb_json_doc)
+        files_bytes[HUNT_BLIND_HTML_NAME] = hb_html_bytes
+        files_bytes[HUNT_BLIND_JSON_NAME] = hb_json_bytes
+        hb_sum = hb_json_doc["summary"]
+        artifacts_summary["hunt_and_blind"] = {
+            "available": True,
+            "state": "ready",
+            "total": int(hb_sum["total_rows"]),
+            "counts": {
+                STATUS_REAL_ISSUE: int(hb_sum["real_issue"]),
+                STATUS_NOT_AN_ISSUE: int(hb_sum["not_an_issue"]),
+                STATUS_UNDETERMINED: int(hb_sum["undetermined"]),
+            },
+            "blind_only_real_issues": int(hb_sum["blind_only_real_issues"]),
+            "sast_corroborated_real_issues": int(hb_sum["sast_corroborated_real_issues"]),
+            "club_and_hunt_both_real_issues": int(hb_sum["club_and_hunt_both_real_issues"]),
+            "lanes": hb_json_doc["lanes"],
+            "html": _bytes_digest_record(HUNT_BLIND_HTML_NAME, hb_html_bytes),
+            "json": _bytes_digest_record(HUNT_BLIND_JSON_NAME, hb_json_bytes),
+        }
+    else:
+        artifacts_summary["hunt_and_blind"] = {
+            "available": False,
+            "state": "waiting_for_club_or_hunt_review",
+            "total": 0,
+            "counts": {
+                STATUS_REAL_ISSUE: 0,
+                STATUS_NOT_AN_ISSUE: 0,
+                STATUS_UNDETERMINED: 0,
+            },
+            "blind_only_real_issues": 0,
+            "sast_corroborated_real_issues": 0,
+            "club_and_hunt_both_real_issues": 0,
+            "lanes": None,
+            "html": None,
+            "json": None,
+        }
+
     summary_doc: dict[str, Any] = {
         "schema": TRACKER_SUMMARY_SCHEMA,
         "run_id": run_meta.run_id,
@@ -200,7 +263,6 @@ def refresh_run_issue_trackers(
     resolved_run = Path(run_root).resolve()
     target_dir = Path(out_dir).resolve() if out_dir is not None else (resolved_run / "data" / "telemetry" / "trackers")
 
-    # Safety guard: never write inside a job directory via refresh_run_issue_trackers
     jobs_dir = resolved_run / "jobs"
     if target_dir == jobs_dir or jobs_dir in target_dir.parents:
         raise ValueError(f"refusing to write telemetry trackers inside immutable jobs directory: {target_dir}")
@@ -306,23 +368,33 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     v_tr = summary["trackers"]["verifier_leads"]
     s_tr = summary["trackers"]["critical_sast"]
+    hb_tr = summary["trackers"]["hunt_and_blind"]
     print(f"Run {summary['run_id']} ({summary['stage']}) -> {summary['out_dir']}")
     if v_tr["available"]:
         vc = v_tr["counts"]
         print(
-            f"  verifier-leads-tracker: {v_tr['total']} leads "
+            f"  verifier-leads-tracker:        {v_tr['total']} leads "
             f"(real_issue={vc[STATUS_REAL_ISSUE]}, not_an_issue={vc[STATUS_NOT_AN_ISSUE]}, undetermined={vc[STATUS_UNDETERMINED]})"
         )
     else:
-        print(f"  verifier-leads-tracker: {v_tr['state']}")
+        print(f"  verifier-leads-tracker:        {v_tr['state']}")
     if s_tr["available"]:
         sc = s_tr["counts"]
         print(
-            f"  critical-sast-tracker:  {s_tr['total']} findings "
+            f"  critical-sast-tracker:         {s_tr['total']} findings "
             f"(real_issue={sc[STATUS_REAL_ISSUE]}, not_an_issue={sc[STATUS_NOT_AN_ISSUE]}, undetermined={sc[STATUS_UNDETERMINED]})"
         )
     else:
-        print(f"  critical-sast-tracker:  {s_tr['state']}")
+        print(f"  critical-sast-tracker:         {s_tr['state']}")
+    if hb_tr["available"]:
+        hc = hb_tr["counts"]
+        print(
+            f"  hunt-and-blind-vulns-tracker:  {hb_tr['total']} items "
+            f"(real_issue={hc[STATUS_REAL_ISSUE]}, blind_only_real={hb_tr['blind_only_real_issues']}, "
+            f"not_an_issue={hc[STATUS_NOT_AN_ISSUE]}, undetermined={hc[STATUS_UNDETERMINED]})"
+        )
+    else:
+        print(f"  hunt-and-blind-vulns-tracker:  {hb_tr['state']}")
     return 0
 
 
@@ -330,10 +402,14 @@ __all__ = [
     "CRITICAL_SAST_HTML_NAME",
     "CRITICAL_SAST_JSON_NAME",
     "CRITICAL_SAST_TRACKER_SCHEMA",
+    "HUNT_BLIND_HTML_NAME",
+    "HUNT_BLIND_JSON_NAME",
+    "HUNT_BLIND_TRACKER_SCHEMA",
     "STATUS_LABELS",
     "STATUS_NOT_AN_ISSUE",
     "STATUS_REAL_ISSUE",
     "STATUS_UNDETERMINED",
+    "TRACKER_HTML_FILENAMES",
     "TRACKER_SUMMARY_NAME",
     "TRACKER_SUMMARY_SCHEMA",
     "VERIFIER_LEADS_HTML_NAME",
