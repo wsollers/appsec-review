@@ -29,7 +29,12 @@ from appsec_review.graph.contract import (
     ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, FAMILY_KINDS, GRAPH_FACT_SCHEMA, Family,
     ineligibility_reasons, mapped_predicates,
 )
-from appsec_review.graph.bounds import fact_bounds_destination, sink_destination_bytes
+from appsec_review.graph.bounds import (
+    destination_bytes,
+    fact_bounds_destination,
+    guard_bounds_destination,
+    sink_destination_bytes,
+)
 from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.identity import make_id, sha256_hex
@@ -196,6 +201,526 @@ def _is_target_inventory_dependency(entity: Mapping[str, Any]) -> bool:
         or (isinstance(payload.get("purl"), str) and payload["purl"].strip())
     )
     return has_target_binding and has_version_or_purl
+
+
+def _is_target_sca_reachability_signal(entity: Mapping[str, Any]) -> bool:
+    if entity.get("kind") != EntityKind.REVIEW_SIGNAL.value:
+        return False
+    if entity.get("index") not in {"inventory", "components", "observations"}:
+        return False
+    payload = entity.get("payload")
+    if not isinstance(payload, Mapping) or payload.get("signal_kind") != "sca_reachability":
+        return False
+    rc = payload.get("reachability") or payload.get("reachability_class")
+    if rc not in {"symbol_reachable", "package_imported"}:
+        return False
+    call_sites = payload.get("call_sites")
+    return isinstance(call_sites, list) and len(call_sites) > 0
+
+
+_BENIGN_PARTIAL_GUARD_GAP_PREFIXES: tuple[str, ...] = (
+    "truncated_guards:",
+    "constrains_sink_operand_unknown:",
+    "post_dominating_only:",
+)
+_MASK_ASSIGN_RE = re.compile(
+    r"\b(?P<var>[A-Za-z_]\w*)\s*=\s*[^;=]+?&\s*(?P<mask>0x[0-9a-fA-F]+|\d+)[uUlL]*\s*;"
+)
+_INLINE_MASK_RE = re.compile(r"&\s*(?P<mask>0x[0-9a-fA-F]+|\d+)[uUlL]*\b")
+_MIN_CLAMP_RE = re.compile(
+    r"\b(?:std::)?(?:min|clamp)\s*(?:<[^>]+>)?\s*\([^;]*?,\s*(?P<bound>0x[0-9a-fA-F]+|\d+)[uUlL]*\s*\)"
+)
+_EARLY_RETURN_GUARD_RE = re.compile(
+    r"\bif\s*\(\s*(?P<var>[A-Za-z_]\w*)\s*(?P<op>>=|>)\s*(?P<bound>0x[0-9a-fA-F]+|\d+)[uUlL]*\s*\)"
+    r"\s*\{?\s*return\b"
+)
+_FIXED_CHAR_ARRAY_RE = re.compile(
+    r"\b(?:unsigned\s+char|char|uint8_t|std::byte)\s+\w+\s*\[\s*(?P<cap>0x[0-9a-fA-F]+|\d+)\s*\]"
+)
+
+
+def _is_direct_eligible_graph_payload(entity_kind: EntityKind, payload: Mapping[str, Any] | None) -> bool:
+    if not isinstance(payload, Mapping):
+        return False
+    if payload.get("schema") != GRAPH_FACT_SCHEMA or payload.get("family") != entity_kind.value:
+        return False
+    block = payload.get("admissibility")
+    if not isinstance(block, Mapping) or block.get("rule") != GRAPH_FACT_ADMISSIBILITY_RULE:
+        return False
+    if block.get("direct_eligible") is not True or list(block.get("ineligibility_reasons") or ()) != []:
+        return False
+    return not ineligibility_reasons(payload)
+
+
+def _is_truncated_only_guard_payload(payload: Mapping[str, Any] | None) -> bool:
+    if not isinstance(payload, Mapping):
+        return False
+    if payload.get("schema") != GRAPH_FACT_SCHEMA or payload.get("family") != EntityKind.GUARD_FACT.value:
+        return False
+    if payload.get("exact") is not True:
+        return False
+    reasons = ineligibility_reasons(payload)
+    if reasons != ("incomplete_coverage",):
+        return False
+    gaps = payload.get("gaps")
+    if not isinstance(gaps, list) or not gaps:
+        return False
+    return all(isinstance(g, str) and g.startswith(_BENIGN_PARTIAL_GUARD_GAP_PREFIXES) for g in gaps)
+
+
+def _sink_has_any_bounding_fact(core: RetrievalCore, sink_id: str | None) -> bool:
+    if not isinstance(sink_id, str) or not sink_id.startswith("asr:sink_site:"):
+        return False
+    try:
+        limit = min(100, core.limits.max_results)
+        related = core.trace(identity=sink_id, relations=("GUARDS", "DERIVED_FROM"), depth=1, limit=limit)
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+        return False
+    guard_results: list[Mapping[str, Any]] = []
+    range_results: list[Mapping[str, Any]] = []
+    for row in related.get("results", ()):
+        if row.get("target_id") != sink_id or not isinstance(row.get("source_id"), str):
+            continue
+        try:
+            found = core.find(identity=row["source_id"], limit=1).get("results", ())
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+            continue
+        if not found:
+            continue
+        f_ent = found[0]
+        f_pl = f_ent.get("payload") if isinstance(f_ent.get("payload"), Mapping) else {}
+        f_res = f_pl.get("result") if isinstance(f_pl.get("result"), Mapping) else None
+        if f_res is None:
+            continue
+        if f_ent.get("kind") == EntityKind.GUARD_FACT.value:
+            guard_results.append(f_res)
+        elif f_ent.get("kind") == EntityKind.RANGE_FACT.value:
+            range_results.append(f_res)
+    for g_res in guard_results:
+        if guard_bounds_destination(g_res).bounds:
+            return True
+        if g_res.get("guard_state") == "dominating" and g_res.get("constrains_sink_operand") is True:
+            comp = g_res.get("comparison")
+            if isinstance(comp, Mapping) and comp.get("operator") in {"<", "<=", ">", ">="}:
+                return True
+    dest = sink_destination_bytes(guard_results)
+    for r_res in range_results:
+        if fact_bounds_destination("range_fact", r_res, dest).bounds:
+            return True
+    return False
+
+
+def _is_verified_non_bounding_partial_guard_fact(core: RetrievalCore, entity: Mapping[str, Any]) -> bool:
+    if entity.get("kind") != EntityKind.GUARD_FACT.value:
+        return False
+    payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else None
+    if not _is_truncated_only_guard_payload(payload):
+        return False
+    assert isinstance(payload, Mapping)
+    result = payload.get("result") if isinstance(payload.get("result"), Mapping) else None
+    if not isinstance(result, Mapping) or guard_bounds_destination(result).bounds:
+        return False
+    sink_id = (result.get("sink") or {}).get("sink_site") if isinstance(result.get("sink"), Mapping) else None
+    if not isinstance(sink_id, str) or not sink_id.startswith("asr:sink_site:"):
+        return False
+    return not _sink_has_any_bounding_fact(core, sink_id)
+
+
+def _read_accepted_file_lines(core: RetrievalCore, path: str) -> tuple[str, ...] | None:
+    norm = path.replace("\\", "/").strip().strip("/")
+    while norm.startswith("source/") and len(norm) > len("source/"):
+        norm = norm[len("source/"):]
+    for qpath in dict.fromkeys((norm, path)):
+        try:
+            found = core.find(kind=EntityKind.SOURCE_FILE.value, path=qpath, indexes=("source",), limit=1).get("results", ())
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+            found = ()
+        if found and isinstance(found[0], Mapping):
+            sid = str(found[0].get("identity") or "")
+            if sid.startswith("asr:source_file:"):
+                try:
+                    src_rec, _ = core.read_source_lines(identity=sid)
+                except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+                    src_rec = None
+                if isinstance(src_rec, Mapping) and isinstance(src_rec.get("lines"), (list, tuple)):
+                    return tuple(str(x) for x in src_rec["lines"])
+    return None
+
+
+def _infer_callee_capacity(core: RetrievalCore, path: str, lines: tuple[str, ...], callee_sym: str | None) -> int | None:
+    try:
+        limit = min(64, core.limits.max_results)
+        guards = core.find(kind=EntityKind.GUARD_FACT.value, path=path, indexes=("graph",), limit=limit).get("results", ())
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        guards = ()
+    callee_line: int | None = None
+    if isinstance(callee_sym, str) and callee_sym.startswith("asr:symbol:"):
+        try:
+            s_rows = core.find(identity=callee_sym, limit=1).get("results", ())
+            if s_rows and isinstance(s_rows[0].get("location"), Mapping):
+                sl = s_rows[0]["location"].get("start_line")
+                if isinstance(sl, int) and not isinstance(sl, bool) and sl > 0:
+                    callee_line = sl
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+            pass
+    caps: set[int] = set()
+    for g in guards:
+        if not isinstance(g, Mapping):
+            continue
+        gloc = g.get("location") if isinstance(g.get("location"), Mapping) else {}
+        gln = gloc.get("start_line")
+        if callee_line is not None and isinstance(gln, int) and not (callee_line <= gln <= callee_line + 30):
+            continue
+        res = (g.get("payload") or {}).get("result")
+        if isinstance(res, Mapping):
+            cap = destination_bytes(res)
+            if cap is not None:
+                caps.add(cap)
+    if len(caps) == 1:
+        return next(iter(caps))
+    scan_end = min(len(lines), (callee_line + 25) if callee_line is not None else len(lines))
+    array_caps = {int(m.group("cap"), 0) for ln in lines[:scan_end] for m in _FIXED_CHAR_ARRAY_RE.finditer(ln) if int(m.group("cap"), 0) > 0}
+    return min(array_caps) if len(array_caps) == 1 else None
+
+
+def _single_call_site_masks_or_bounds_arg(
+    core: RetrievalCore,
+    call_entity: Mapping[str, Any],
+    *,
+    callee_capacity: int | None = None,
+) -> bool:
+    loc = call_entity.get("location")
+    if not isinstance(loc, Mapping) or not isinstance(loc.get("path"), str):
+        return False
+    call_path = str(loc["path"])
+    call_line = loc.get("start_line")
+    if not isinstance(call_line, int) or isinstance(call_line, bool) or call_line < 1:
+        return False
+    lines = _read_accepted_file_lines(core, call_path)
+    if not lines or call_line > len(lines):
+        return False
+    payload = call_entity.get("payload") if isinstance(call_entity.get("payload"), Mapping) else {}
+    res = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
+    caller_sym = (res.get("caller") or {}).get("symbol") if isinstance(res.get("caller"), Mapping) else None
+    callee_sym = (res.get("callee") or {}).get("symbol") if isinstance(res.get("callee"), Mapping) else None
+    caller_start = max(1, call_line - 20)
+    if isinstance(caller_sym, str) and caller_sym.startswith("asr:symbol:"):
+        try:
+            c_rows = core.find(identity=caller_sym, limit=1).get("results", ())
+            if c_rows and isinstance(c_rows[0].get("location"), Mapping):
+                c_sl = c_rows[0]["location"].get("start_line")
+                if isinstance(c_sl, int) and not isinstance(c_sl, bool) and 1 <= c_sl <= call_line:
+                    caller_start = c_sl
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+            pass
+
+    if callee_capacity is None:
+        callee_capacity = _infer_callee_capacity(core, call_path, lines, callee_sym)
+
+    call_stmt = " ".join(lines[call_line - 1 : min(len(lines), call_line + 2)])
+    open_paren = call_stmt.find("(")
+    args_text = call_stmt[open_paren + 1 :] if open_paren >= 0 else call_stmt
+    arg_tokens = {tok.strip() for tok in re.findall(r"\b[A-Za-z_]\w*\b", args_text)}
+
+    def _within_cap(val: int, *, inclusive: bool = False) -> bool:
+        if val < 0:
+            return False
+        if callee_capacity is not None:
+            return val <= callee_capacity if inclusive else val < callee_capacity
+        return val <= 4096
+
+    for im in _INLINE_MASK_RE.finditer(args_text):
+        # Ignore ring-slot indexing masks like &g_ring[seq & 0x0fu] by checking comma-level argument outside [...]
+        prefix = args_text[:im.start()]
+        if prefix.count("[") == prefix.count("]") and _within_cap(int(im.group("mask"), 0)):
+            return True
+
+    window = lines[caller_start - 1 : call_line - 1]
+    masked_vars: dict[str, int] = {}
+    for idx_ln, raw_ln in enumerate(window):
+        for mm in _MASK_ASSIGN_RE.finditer(raw_ln):
+            vname = mm.group("var")
+            mval = int(mm.group("mask"), 0)
+            reassigned = any(
+                re.search(rf"\b{re.escape(vname)}\s*(?:=|\+=|-=|\*=|<<=)", later)
+                for later in window[idx_ln + 1 :]
+            )
+            if not reassigned:
+                masked_vars[vname] = mval
+        for cm in _MIN_CLAMP_RE.finditer(raw_ln):
+            assign_m = re.search(r"\b(?P<var>[A-Za-z_]\w*)\s*=", raw_ln[:cm.start()])
+            if assign_m:
+                masked_vars[assign_m.group("var")] = int(cm.group("bound"), 0)
+        gm = _EARLY_RETURN_GUARD_RE.search(raw_ln)
+        if gm:
+            gvar = gm.group("var")
+            gbound = int(gm.group("bound"), 0)
+            eff_max = gbound - 1 if gm.group("op") == ">=" else gbound
+            reassigned = any(
+                re.search(rf"\b{re.escape(gvar)}\s*(?:=|\+=|-=|\*=|<<=)", later)
+                for later in window[idx_ln + 1 :]
+            )
+            if not reassigned:
+                masked_vars[gvar] = eff_max
+
+    return any(vname in arg_tokens and _within_cap(bound_val) for vname, bound_val in masked_vars.items())
+
+
+def _caller_edge_bounds_callee_sink(
+    core: RetrievalCore,
+    *,
+    parsed_kind: EntityKind,
+    entity: Mapping[str, Any],
+    claim: Claim | None = None,
+) -> bool:
+    if parsed_kind not in {EntityKind.CALL_SITE, EntityKind.SYMBOL, EntityKind.SOURCE_SPAN, EntityKind.AST_NODE}:
+        return False
+    loc = entity.get("location") if isinstance(entity.get("location"), Mapping) else {}
+    ent_path = loc.get("path") if isinstance(loc.get("path"), str) else None
+    call_candidates: list[Mapping[str, Any]] = []
+    if parsed_kind is EntityKind.CALL_SITE:
+        payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else None
+        if not _is_direct_eligible_graph_payload(EntityKind.CALL_SITE, payload):
+            return False
+        call_candidates.append(entity)
+    elif ent_path:
+        try:
+            limit = min(64, core.limits.max_results)
+            cs_rows = core.find(kind=EntityKind.CALL_SITE.value, path=ent_path, indexes=("graph",), limit=limit).get("results", ())
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+            cs_rows = ()
+        ent_id = str(entity.get("identity") or "")
+        ent_name = str(entity.get("name") or "").strip().split("::")[-1]
+        ent_line = loc.get("start_line") if isinstance(loc.get("start_line"), int) else None
+        for cs in cs_rows:
+            if not isinstance(cs, Mapping):
+                continue
+            cs_pl = cs.get("payload") if isinstance(cs.get("payload"), Mapping) else None
+            if not _is_direct_eligible_graph_payload(EntityKind.CALL_SITE, cs_pl):
+                continue
+            cs_res = (cs_pl or {}).get("result") if isinstance((cs_pl or {}).get("result"), Mapping) else {}
+            caller_blk = cs_res.get("caller") if isinstance(cs_res.get("caller"), Mapping) else {}
+            cs_loc = cs.get("location") if isinstance(cs.get("location"), Mapping) else {}
+            cs_ln = cs_loc.get("start_line") if isinstance(cs_loc.get("start_line"), int) else None
+            if (
+                caller_blk.get("symbol") == ent_id
+                or (ent_name and str(caller_blk.get("display") or "").split("::")[-1] == ent_name)
+                or (
+                    parsed_kind in {EntityKind.SOURCE_SPAN, EntityKind.AST_NODE}
+                    and ent_line is not None
+                    and cs_ln is not None
+                    and 0 <= (cs_ln - ent_line) <= 12
+                )
+            ):
+                call_candidates.append(cs)
+    if not call_candidates:
+        return False
+
+    affected_set = set(claim.affected_entities) if claim is not None else set()
+    affected_paths: set[str] = set()
+    for aff_id in affected_set:
+        try:
+            a_rows = core.find(identity=aff_id, limit=1).get("results", ())
+            if a_rows and isinstance(a_rows[0].get("location"), Mapping) and isinstance(a_rows[0]["location"].get("path"), str):
+                affected_paths.add(str(a_rows[0]["location"]["path"]))
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+            continue
+
+    for cs in call_candidates:
+        cs_pl = cs.get("payload") if isinstance(cs.get("payload"), Mapping) else {}
+        cs_res = cs_pl.get("result") if isinstance(cs_pl.get("result"), Mapping) else {}
+        callee_blk = cs_res.get("callee") if isinstance(cs_res.get("callee"), Mapping) else {}
+        callee_sym = callee_blk.get("symbol") if isinstance(callee_blk.get("symbol"), str) else None
+        cs_path = str((cs.get("location") or {}).get("path") or "")
+        if affected_set and callee_sym not in affected_set and cs_path not in affected_paths:
+            continue
+        peer_calls = [cs]
+        if callee_sym:
+            try:
+                limit = min(64, core.limits.max_results)
+                same_file_calls = core.find(kind=EntityKind.CALL_SITE.value, path=cs_path, indexes=("graph",), limit=limit).get("results", ())
+            except RetrievalIntegrityError:
+                raise
+            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+                same_file_calls = ()
+            matched_peers = [
+                other_cs for other_cs in same_file_calls
+                if isinstance(other_cs, Mapping)
+                and _is_direct_eligible_graph_payload(EntityKind.CALL_SITE, other_cs.get("payload"))
+                and (((other_cs.get("payload") or {}).get("result") or {}).get("callee") or {}).get("symbol") == callee_sym
+            ]
+            if matched_peers:
+                peer_calls = matched_peers
+        if all(_single_call_site_masks_or_bounds_arg(core, peer) for peer in peer_calls):
+            return True
+    return False
+
+
+def resolve_handoff_target_entities(
+    core: RetrievalCore,
+    *,
+    claim: Claim | None = None,
+    evidence_set: Collection[str] = (),
+    admitted_references: Collection[str] = (),
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Resolve direct callee/target entities and admitted target paths from a verifier handoff."""
+    raw_ids = {
+        str(eid)
+        for group in ((claim.affected_entities if claim is not None else ()), evidence_set, admitted_references)
+        for eid in group
+        if isinstance(eid, str) and eid.startswith("asr:") and not eid.startswith("asr:tool_observation:")
+    }
+    direct_ids: set[str] = set(raw_ids)
+    admitted_paths: set[str] = set()
+    caller_names: set[str] = set()
+    pseudo_snippets: list[str] = []
+
+    for eid in sorted(raw_ids):
+        try:
+            rows = core.find(identity=eid, limit=1).get("results", ())
+        except RetrievalIntegrityError:
+            raise
+        except (RetrievalGap, LookupError, ValueError, PermissionError, OSError):
+            rows = ()
+        if not rows or not isinstance(rows[0], Mapping):
+            continue
+        row = rows[0]
+        rkind = str(row.get("kind") or "")
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        pl = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+        raw_p = loc.get("path") or pl.get("source_file") or pl.get("path")
+        if isinstance(raw_p, str) and raw_p and not raw_p.startswith("binary:") and "://" not in raw_p:
+            norm_p = raw_p.replace("\\", "/").strip().strip("/")
+            while norm_p.startswith("source/") and len(norm_p) > len("source/"):
+                norm_p = norm_p[len("source/"):]
+            if norm_p:
+                admitted_paths.add(norm_p)
+        if rkind in {EntityKind.BINARY_FUNCTION.value, EntityKind.SYMBOL.value}:
+            for key in ("demangled_name", "function", "qualified_name"):
+                val = pl.get(key)
+                if isinstance(val, str) and val.strip():
+                    caller_names.add(val.strip().split("(")[0].split("::")[-1].strip())
+            if isinstance(row.get("name"), str) and row["name"].strip():
+                caller_names.add(row["name"].strip().split("(")[0].split("::")[-1].strip())
+            for pkey in ("decompiled_pseudo_c", "pseudo_c"):
+                pval = pl.get(pkey)
+                if isinstance(pval, str) and pval:
+                    pseudo_snippets.append(pval)
+
+    if admitted_paths:
+        for apath in sorted(admitted_paths):
+            try:
+                limit = min(64, core.limits.max_results)
+                g_rows = core.find(path=apath, indexes=("graph",), limit=limit).get("results", ())
+            except RetrievalIntegrityError:
+                raise
+            except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+                g_rows = ()
+            callee_syms: set[str] = set()
+            for grow in g_rows:
+                if not isinstance(grow, Mapping):
+                    continue
+                gid = str(grow.get("identity") or "")
+                gkind = str(grow.get("kind") or "")
+                gpl = grow.get("payload") if isinstance(grow.get("payload"), Mapping) else {}
+                gres = gpl.get("result") if isinstance(gpl.get("result"), Mapping) else {}
+                if gkind == EntityKind.CALL_SITE.value:
+                    caller_disp = str((gres.get("caller") or {}).get("display") or "").split("(")[0].split("::")[-1].strip()
+                    callee_sym = (gres.get("callee") or {}).get("symbol")
+                    if caller_disp in caller_names and isinstance(callee_sym, str) and callee_sym.startswith("asr:symbol:"):
+                        callee_syms.add(callee_sym)
+                        direct_ids.add(callee_sym)
+                elif gkind == EntityKind.SYMBOL.value:
+                    sname = str(grow.get("name") or "").split("(")[0].split("::")[-1].strip()
+                    if sname and any(sname in snip for snip in pseudo_snippets):
+                        callee_syms.add(gid)
+                        direct_ids.add(gid)
+            for grow in g_rows:
+                if not isinstance(grow, Mapping):
+                    continue
+                gid = str(grow.get("identity") or "")
+                gkind = str(grow.get("kind") or "")
+                gpl = grow.get("payload") if isinstance(grow.get("payload"), Mapping) else {}
+                gres = gpl.get("result") if isinstance(gpl.get("result"), Mapping) else {}
+                enc_sym = (gres.get("enclosing_function") or {}).get("symbol") if isinstance(gres.get("enclosing_function"), Mapping) else None
+                caller_sym = (gres.get("caller") or {}).get("symbol") if isinstance(gres.get("caller"), Mapping) else None
+                if gkind in {EntityKind.SINK_SITE.value, EntityKind.CALL_SITE.value, EntityKind.GUARD_FACT.value, EntityKind.RANGE_FACT.value}:
+                    if not callee_syms or enc_sym in callee_syms or caller_sym in callee_syms:
+                        direct_ids.add(gid)
+                elif gkind == EntityKind.SYMBOL.value and not caller_names:
+                    direct_ids.add(gid)
+
+    return frozenset(direct_ids), frozenset(admitted_paths)
+
+
+def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping[str, Any]) -> bool:
+    ekind = str(entity.get("kind") or "")
+    loc = entity.get("location") if isinstance(entity.get("location"), Mapping) else {}
+    path = loc.get("path") if isinstance(loc.get("path"), str) else None
+    if ekind == EntityKind.SINK_SITE.value:
+        payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else None
+        if not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, payload):
+            return False
+        sink_id = str(entity.get("identity") or "")
+        return bool(sink_id) and not _sink_has_any_bounding_fact(core, sink_id)
+    if ekind not in {EntityKind.SYMBOL.value, EntityKind.SOURCE_SPAN.value, EntityKind.AST_NODE.value} or not path:
+        return False
+    start_ln = loc.get("start_line") if isinstance(loc.get("start_line"), int) else None
+    end_ln = loc.get("end_line") if isinstance(loc.get("end_line"), int) else start_ln
+    if start_ln is None:
+        return False
+    lines = _read_accepted_file_lines(core, path)
+    if ekind == EntityKind.SYMBOL.value and end_ln == start_ln and lines and start_ln <= len(lines):
+        # Expand one-line symbol header to brace-matched function body if available
+        depth = 0
+        opened = False
+        for idx in range(start_ln - 1, min(len(lines), start_ln + 80)):
+            for ch in lines[idx]:
+                if ch == "{":
+                    depth += 1
+                    opened = True
+                elif ch == "}":
+                    depth -= 1
+            if opened and depth <= 0:
+                end_ln = idx + 1
+                break
+    try:
+        limit = min(64, core.limits.max_results)
+        sinks = core.find(kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",), limit=limit).get("results", ())
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        sinks = ()
+    matched_sinks: list[str] = []
+    ent_id = str(entity.get("identity") or "")
+    for s in sinks:
+        if not isinstance(s, Mapping) or not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, s.get("payload")):
+            continue
+        s_loc = s.get("location") if isinstance(s.get("location"), Mapping) else {}
+        s_ln = s_loc.get("start_line") if isinstance(s_loc.get("start_line"), int) else None
+        s_res = ((s.get("payload") or {}).get("result") or {})
+        enc_sym = (s_res.get("enclosing_function") or {}).get("symbol") if isinstance(s_res.get("enclosing_function"), Mapping) else None
+        if enc_sym == ent_id or (s_ln is not None and end_ln is not None and start_ln <= s_ln <= end_ln):
+            matched_sinks.append(str(s["identity"]))
+    if not matched_sinks:
+        return False
+    return all(not _sink_has_any_bounding_fact(core, sid) for sid in matched_sinks)
 
 
 def _infer_supply_chain_tool_predicates(entity: Mapping[str, Any]) -> tuple[Predicate, ...]:
@@ -449,6 +974,11 @@ def _resolve_citation_entity(
             admissibility = Admissibility.DIRECT_FOR_MAPPED_PREDICATE
         elif _is_target_inventory_dependency(entity) and predicate is Predicate.AFFECTED_CONSTRUCT:
             admissibility = Admissibility.DIRECT_FOR_MAPPED_PREDICATE
+        elif _is_target_sca_reachability_signal(entity) and predicate in {
+            Predicate.SOURCE_TO_SINK_REACHABILITY,
+            Predicate.AFFECTED_CONSTRUCT,
+        }:
+            admissibility = Admissibility.DIRECT_FOR_MAPPED_PREDICATE
     return parsed, entity, excerpt, complete, shard_id, content_sha256, locator, admissibility
 
 
@@ -471,14 +1001,127 @@ def _requires_http_framing_downgrade(
     return not has_http_header_framing(entity, excerpt)
 
 
+def _qualify_contextual_admissibility(
+    core: RetrievalCore,
+    *,
+    parsed: LogicalIdentity,
+    entity: Mapping[str, Any],
+    payload: Mapping[str, Any] | None,
+    predicate: Predicate,
+    kind: RelationKind,
+    admissibility: Admissibility,
+    role: str | None,
+    claim: Claim | None,
+    cell_disposition: str | None,
+    evidence_set: Collection[str],
+    admitted_references: Collection[str],
+) -> tuple[RelationKind, Admissibility, str | None]:
+    reason: str | None = None
+    disp_norm = str(cell_disposition or "").strip().lower()
+    refuter_permitted = role in GUARD_CONTRADICTION_ROLES or (
+        role is None and disp_norm in {"contradicted", "refuted"}
+    )
+    eff_role = role if role in GUARD_CONTRADICTION_ROLES else ("independent_verifier" if refuter_permitted else role)
+
+    if kind is RelationKind.CONTRADICTS:
+        if predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD and parsed.kind in _GUARD_KINDS:
+            if admissibility is Admissibility.DIRECT_FOR_MAPPED_PREDICATE:
+                kind, reason = guard_relation_kind(core, parsed.kind, payload, eff_role)
+                return kind, admissibility, reason
+            if parsed.kind is EntityKind.GUARD_FACT and refuter_permitted and _is_truncated_only_guard_payload(payload):
+                g_kind, _ = guard_relation_kind(core, parsed.kind, payload, eff_role)
+                if g_kind is RelationKind.CONTRADICTS:
+                    return RelationKind.CONTRADICTS, Admissibility.DIRECT_FOR_MAPPED_PREDICATE, None
+        elif (
+            refuter_permitted
+            and admissibility not in SATISFYING_ADMISSIBILITY
+            and predicate in {
+                Predicate.MISSING_OR_INEFFECTIVE_GUARD,
+                Predicate.SOURCE_TO_SINK_REACHABILITY,
+                Predicate.ATTACKER_INPUT_CONTROL,
+            }
+            and _caller_edge_bounds_callee_sink(core, parsed_kind=parsed.kind, entity=entity, claim=claim)
+        ):
+            return RelationKind.CONTRADICTS, Admissibility.DIRECT_FOR_MAPPED_PREDICATE, None
+        return kind, admissibility, None
+
+    if kind is RelationKind.SUPPORTS and admissibility not in SATISFYING_ADMISSIBILITY:
+        if (
+            predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD
+            and parsed.kind is EntityKind.GUARD_FACT
+            and _is_verified_non_bounding_partial_guard_fact(core, entity)
+        ):
+            return kind, Admissibility.DIRECT_FOR_MAPPED_PREDICATE, None
+
+        has_handoff = bool(evidence_set or admitted_references)
+        is_verifier_context = (
+            role == "independent_verifier"
+            or has_handoff
+            or disp_norm == "confirmed"
+        )
+        if is_verifier_context:
+            handoff_ids, handoff_paths = (
+                resolve_handoff_target_entities(
+                    core, claim=claim, evidence_set=evidence_set, admitted_references=admitted_references
+                )
+                if (has_handoff or claim is not None)
+                else (frozenset(), frozenset())
+            )
+            raw_ep = _entity_logical_path(entity) or ""
+            norm_ep = raw_ep.replace("\\", "/").strip().strip("/")
+            while norm_ep.startswith("source/") and len(norm_ep) > len("source/"):
+                norm_ep = norm_ep[len("source/"):]
+            in_handoff = (
+                (not has_handoff)
+                or (parsed.value in handoff_ids)
+                or (bool(norm_ep) and norm_ep in handoff_paths)
+            )
+            if in_handoff:
+                if (
+                    predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD
+                    and _verifier_target_has_no_effective_guard(core, entity)
+                ):
+                    return kind, Admissibility.DIRECT_FOR_MAPPED_PREDICATE, None
+                if has_handoff and predicate in {
+                    Predicate.AFFECTED_CONSTRUCT,
+                    Predicate.ATTACKER_INPUT_CONTROL,
+                    Predicate.SOURCE_TO_SINK_REACHABILITY,
+                }:
+                    if parsed.kind in {
+                        EntityKind.SYMBOL,
+                        EntityKind.SOURCE_SPAN,
+                        EntityKind.AST_NODE,
+                        EntityKind.IR_ENTITY,
+                    } or (
+                        parsed.kind in {
+                            EntityKind.SINK_SITE,
+                            EntityKind.CALL_SITE,
+                            EntityKind.ENTRY_POINT,
+                            EntityKind.DATAFLOW_PATH,
+                        }
+                        and _is_direct_eligible_graph_payload(parsed.kind, payload)
+                    ) or (
+                        parsed.kind is EntityKind.SOURCE_FILE
+                        and bool(norm_ep)
+                        and norm_ep in handoff_paths
+                        and predicate is Predicate.AFFECTED_CONSTRUCT
+                    ):
+                        return kind, Admissibility.DIRECT_FOR_MAPPED_PREDICATE, None
+
+    return kind, admissibility, None
+
+
 def resolve_relation(core: RetrievalCore, *, claim_id: str, predicate: Predicate, kind: RelationKind,
                      entity_id: str, producing_cell_id: str, retrieval_receipt_sha256: str | None,
                      rule_predicates: Iterable[Predicate] = (), round: int = 0,
                      role: str | None = None, claim: Claim | None = None,
-                     weakness_cwe: str | None = None) -> EvidenceRelation | Gap:
+                     weakness_cwe: str | None = None,
+                     cell_disposition: str | None = None,
+                     evidence_set: Collection[str] = (),
+                     admitted_references: Collection[str] = ()) -> EvidenceRelation | Gap:
     """Re-resolve one citation against the accepted manifest and return a relation or gap.
 
-    ``role`` is the citing cell's role value; it only matters for a ``contradicts`` citation of a guard or range fact.
+    ``role`` is the citing cell's role value; it matters for refutation and blind-verifier target qualification.
     """
     predicate = Predicate(predicate)
     kind = RelationKind(kind)
@@ -490,13 +1133,23 @@ def resolve_relation(core: RetrievalCore, *, claim_id: str, predicate: Predicate
         return resolved
     parsed, entity, excerpt, complete, shard_id, content_sha256, locator, admissibility = resolved
     payload = entity.get("payload") if parsed.kind in GRAPH_KINDS else None
-    reason: str | None = None
     raw_cwe = weakness_cwe if weakness_cwe is not None else (claim.weakness_cwe if claim is not None else None)
     effective_cwe = normalize_cwe(str(raw_cwe)) if raw_cwe is not None and str(raw_cwe).strip() else None
-    if (kind is RelationKind.CONTRADICTS and predicate is Predicate.MISSING_OR_INEFFECTIVE_GUARD
-            and parsed.kind in _GUARD_KINDS and admissibility is Admissibility.DIRECT_FOR_MAPPED_PREDICATE):
-        kind, reason = guard_relation_kind(core, parsed.kind, payload if isinstance(payload, Mapping) else None, role)
-    elif _requires_http_framing_downgrade(
+    kind, admissibility, reason = _qualify_contextual_admissibility(
+        core,
+        parsed=parsed,
+        entity=entity,
+        payload=payload if isinstance(payload, Mapping) else None,
+        predicate=predicate,
+        kind=kind,
+        admissibility=admissibility,
+        role=role,
+        claim=claim,
+        cell_disposition=cell_disposition,
+        evidence_set=evidence_set,
+        admitted_references=admitted_references,
+    )
+    if reason is None and _requires_http_framing_downgrade(
         effective_cwe=effective_cwe, predicate=predicate, kind=kind, entity=entity, excerpt=excerpt,
     ):
         kind = RelationKind.QUALIFIES
@@ -526,6 +1179,9 @@ def resolve_warranted_relation(
     entity_id: str, producing_cell_id: str, retrieval_receipt_sha256: str | None,
     rule_predicates: Iterable[Predicate] = (), round: int = 0,
     role: str | None = None, scope: WarrantScope | None = None,
+    cell_disposition: str | None = None,
+    evidence_set: Collection[str] = (),
+    admitted_references: Collection[str] = (),
 ) -> tuple[EvidenceRelation, PredicateWarrant] | Gap:
     """Re-resolve one citation and evaluate its scoped ``predicate-warrant/1`` record (T-152).
 
@@ -543,6 +1199,21 @@ def resolve_warranted_relation(
     if isinstance(resolved, Gap):
         return resolved
     parsed, entity, excerpt, complete, shard_id, content_sha256, locator, admissibility = resolved
+    payload = entity.get("payload") if parsed.kind in GRAPH_KINDS else None
+    _, admissibility, _ = _qualify_contextual_admissibility(
+        core,
+        parsed=parsed,
+        entity=entity,
+        payload=payload if isinstance(payload, Mapping) else None,
+        predicate=predicate,
+        kind=requested_kind,
+        admissibility=admissibility,
+        role=role,
+        claim=claim,
+        cell_disposition=cell_disposition,
+        evidence_set=evidence_set,
+        admitted_references=admitted_references,
+    )
     effective_cwe = normalize_cwe(str(claim.weakness_cwe)) if claim.weakness_cwe else None
     if _requires_http_framing_downgrade(
         effective_cwe=effective_cwe, predicate=predicate, kind=requested_kind, entity=entity, excerpt=excerpt,

@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from pathlib import PurePosixPath
 from typing import Any
 
 from appsec_review.retrieval.observations import RECORD_KIND_SUMMARY, scanner_of
@@ -11,6 +12,165 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.review.scope import AcceptedScope, PRODUCERS, ScopeGap, sorted_gaps
 from appsec_review.review.units import ContextEntry, context_entry
 
+_ARTIFACT_IDENTITY_KEYS = ("path", "workspace_path", "sha256", "build_unit_id")
+_HARDENING_PAYLOAD_KEYS = (
+    "security_properties", "canary", "has_canary", "pie", "is_pie", "nx", "has_nx",
+    "relro", "fortify", "fortify_source", "rpath", "has_rpath", "runpath", "has_runpath",
+    "stripped", "static", "is_shared_library",
+)
+_HARDENING_FLAG_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("canary", ("canary", "has_canary")),
+    ("pie", ("pie", "is_pie")),
+    ("nx", ("nx", "has_nx")),
+    ("relro", ("relro",)),
+    ("fortify", ("fortify", "fortify_source")),
+    ("rpath", ("rpath", "has_rpath")),
+    ("runpath", ("runpath", "has_runpath")),
+)
+_BINARY_ARTIFACT_KINDS = frozenset({"executable", "library", "object_file", "build_artifact"})
+
+
+def _first_present(mapping: Mapping[str, Any], keys: Sequence[str]) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def _normalize_scalar(value: Any) -> bool | int | float | str | list[str] | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned[:256] if cleaned else ""
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        items = [str(item).strip()[:256] for item in value[:16] if item is not None and str(item).strip()]
+        return items
+    return None
+
+
+def normalize_security_properties(source: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Normalize blint / binary hardening properties, preserving ``canary=False`` and sibling flags."""
+    if not isinstance(source, Mapping):
+        return {}
+    raw_props = source.get("security_properties")
+    props: dict[str, Any] = {}
+    if isinstance(raw_props, Mapping):
+        for key, val in raw_props.items():
+            if isinstance(key, str):
+                norm = _normalize_scalar(val)
+                if norm is not None:
+                    props[key] = norm
+    for short_key, candidates in _HARDENING_FLAG_ORDER:
+        val = _first_present(props, candidates)
+        if val is None:
+            val = _first_present(source, candidates)
+        norm = _normalize_scalar(val)
+        if norm is not None:
+            props[short_key] = norm
+    if "canary" in props and "has_canary" not in props and isinstance(props["canary"], bool):
+        props["has_canary"] = props["canary"]
+    elif "has_canary" in props and "canary" not in props and isinstance(props["has_canary"], bool):
+        props["canary"] = props["has_canary"]
+    for extra_key in ("stripped", "static", "w_xor_x", "is_signed"):
+        if extra_key not in props:
+            norm = _normalize_scalar(source.get(extra_key))
+            if norm is not None:
+                props[extra_key] = norm
+    return props
+
+
+def format_hardening_flags(props: Mapping[str, Any] | None) -> list[str]:
+    """Render deterministic ``key=value`` hardening tokens for ``neighborhood.build.hardening`` and views."""
+    if not isinstance(props, Mapping) or not props:
+        return []
+    tokens: list[str] = []
+    for short_key, candidates in _HARDENING_FLAG_ORDER:
+        val = _first_present(props, (short_key, *candidates))
+        if val is None:
+            continue
+        if isinstance(val, bool):
+            if short_key in {"rpath", "runpath"} and val is False:
+                continue
+            tokens.append(f"{short_key}={'true' if val else 'false'}")
+        elif isinstance(val, (int, float)):
+            tokens.append(f"{short_key}={val}")
+        elif isinstance(val, str):
+            cleaned = val.strip()
+            if not cleaned:
+                continue
+            tokens.append(f"{short_key}={cleaned[:120]}")
+        elif isinstance(val, Sequence) and not isinstance(val, (bytes, bytearray)):
+            joined = ",".join(str(item).strip() for item in val if str(item).strip())
+            if joined:
+                tokens.append(f"{short_key}={joined[:120]}")
+    return tokens
+
+
+def _match_analyzed_entry(
+    analyzed: Sequence[Any],
+    *,
+    name: str | None,
+    workspace_path: str | None,
+    path: str | None,
+) -> Mapping[str, Any] | None:
+    mappings = [item for item in analyzed if isinstance(item, Mapping)]
+    if not mappings:
+        return None
+    if len(mappings) == 1:
+        return mappings[0]
+    basenames = {
+        PurePosixPath(str(candidate).replace("\\", "/")).name.lower()
+        for candidate in (name, workspace_path, path)
+        if isinstance(candidate, str) and candidate.strip()
+    }
+    basenames.discard("")
+    for item in mappings:
+        fpath = item.get("file_path")
+        if isinstance(fpath, str) and PurePosixPath(fpath.replace("\\", "/")).name.lower() in basenames:
+            return item
+        rep = item.get("report")
+        if isinstance(rep, str) and rep.lower().endswith("-metadata.json"):
+            stem = rep[:-len("-metadata.json")].lower()
+            if stem in basenames:
+                return item
+    return None
+
+
+def extract_scan_security_properties(
+    scans: Iterable[Mapping[str, Any]],
+    *,
+    entity_payload: Mapping[str, Any] | None = None,
+    name: str | None = None,
+    workspace_path: str | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    merged = normalize_security_properties(entity_payload)
+    for scan in scans:
+        scan_payload = scan.get("payload") if isinstance(scan, Mapping) else None
+        if not isinstance(scan_payload, Mapping):
+            continue
+        direct = normalize_security_properties(scan_payload)
+        for k, v in direct.items():
+            merged.setdefault(k, v)
+        obs = scan_payload.get("observation")
+        if isinstance(obs, Mapping):
+            obs_direct = normalize_security_properties(obs)
+            for k, v in obs_direct.items():
+                merged.setdefault(k, v)
+            analyzed = obs.get("analyzed")
+            if isinstance(analyzed, Sequence) and not isinstance(analyzed, (str, bytes, bytearray)):
+                matched = _match_analyzed_entry(
+                    analyzed, name=name, workspace_path=workspace_path, path=path
+                )
+                if matched is not None:
+                    analyzed_props = normalize_security_properties(matched)
+                    for k, v in analyzed_props.items():
+                        merged.setdefault(k, v)
+    return merged
+
 
 class ArtifactContext:
     def __init__(self, scope: AcceptedScope):
@@ -18,9 +178,13 @@ class ArtifactContext:
         self.relations: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         self.scans: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         self.commands: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        self.security_properties: dict[str, dict[str, Any]] = {}
+        self.hardening_by_artifact: dict[str, tuple[str, ...]] = {}
+        self.artifacts_by_build_unit: dict[str, list[str]] = defaultdict(list)
         shards = scope.select(lambda shard: shard["name"] in {"artifacts", "build"}
                               or PRODUCERS["artifact_scanner"](shard))
-        summaries = {}
+        summaries: dict[str, Mapping[str, Any]] = {}
+        seen_scans: dict[str, set[str]] = defaultdict(set)
         for row in scope.store.entities(shards):
             if row["kind"] in ARTIFACT_KINDS or row["kind"] == "build_action":
                 previous = self.entities.get(row["identity"])
@@ -28,13 +192,16 @@ class ArtifactContext:
                     self.entities[row["identity"]] = row
                 else:
                     payload = dict(previous["payload"])
-                    for key in ("path", "workspace_path", "sha256", "build_unit_id"):
+                    for key in _ARTIFACT_IDENTITY_KEYS:
                         value = row["payload"].get(key)
                         if value is not None:
                             if payload.get(key) not in (None, value):
                                 raise IntegrityError(f"accepted artifact identity has conflicting {key}: "
                                                      f"{row['identity']}")
                             payload[key] = value
+                    for key in _HARDENING_PAYLOAD_KEYS:
+                        if payload.get(key) is None and row["payload"].get(key) is not None:
+                            payload[key] = row["payload"][key]
                     self.entities[row["identity"]] = {**previous, "payload": payload}
             payload = row["payload"]
             if payload.get("record_kind") == RECORD_KIND_SUMMARY:
@@ -43,12 +210,22 @@ class ArtifactContext:
             if relation["kind"] == "OBSERVED_AT":
                 summary = summaries.get(relation["source_id"])
                 if summary is not None and relation["exact"]:
-                    self.scans[relation["target_id"]].append(summary)
+                    target_id = relation["target_id"]
+                    if summary["identity"] not in seen_scans[target_id]:
+                        seen_scans[target_id].add(summary["identity"])
+                        self.scans[target_id].append(summary)
             elif relation["kind"] == "GENERATED_FROM":
                 self.relations[relation["source_id"]].append(relation)
             else:
                 for subject in {relation["source_id"], relation["target_id"]}:
                     self.relations[subject].append(relation)
+        for summary_id, summary in sorted(summaries.items()):
+            sp = summary.get("payload") if isinstance(summary.get("payload"), Mapping) else {}
+            art_meta = sp.get("artifact") if isinstance(sp.get("artifact"), Mapping) else {}
+            canonical = art_meta.get("canonical_identity") or sp.get("subject_artifact")
+            if isinstance(canonical, str) and canonical in self.entities and summary_id not in seen_scans[canonical]:
+                seen_scans[canonical].add(summary_id)
+                self.scans[canonical].append(summary)
         facts = scope.select(lambda shard: shard["name"] == "precomputed"
                              and (shard.get("producer") or {}).get("query_set") == "build_provenance")
         for row in scope.store.entities(facts, kinds=("precomputed_fact",)):
@@ -56,6 +233,75 @@ class ArtifactContext:
             result = payload.get("result") or {}
             if payload.get("fact_type") == "build_action" and isinstance(result.get("build_action_id"), str):
                 self.commands[result["build_action_id"]].append(row)
+        for identity in sorted(self.entities):
+            row = self.entities[identity]
+            if row["kind"] == "build_action" or row["kind"] == "evidence_artifact":
+                continue
+            payload = row["payload"] if isinstance(row["payload"], Mapping) else {}
+            unit_id = payload.get("build_unit_id")
+            if isinstance(unit_id, str) and unit_id and row["kind"] in _BINARY_ARTIFACT_KINDS:
+                self.artifacts_by_build_unit[unit_id].append(identity)
+            props = extract_scan_security_properties(
+                self.scans.get(identity, ()),
+                entity_payload=payload,
+                name=row.get("name"),
+                workspace_path=payload.get("workspace_path"),
+                path=payload.get("path"),
+            )
+            if props:
+                self.security_properties[identity] = props
+                flags = format_hardening_flags(props)
+                if flags:
+                    self.hardening_by_artifact[identity] = tuple(flags)
+
+    def hardening_for(
+        self,
+        *,
+        artifact_ids: Iterable[str] = (),
+        build_unit_id: str | None = None,
+    ) -> list[str]:
+        """Return deterministic binary hardening tokens for explicit artifacts or their ``build_unit_id``."""
+        candidates = [aid for aid in sorted(set(artifact_ids)) if aid in self.hardening_by_artifact]
+        if not candidates and isinstance(build_unit_id, str) and build_unit_id:
+            candidates = [
+                aid for aid in self.artifacts_by_build_unit.get(build_unit_id, ())
+                if aid in self.hardening_by_artifact
+            ]
+        if not candidates:
+            return []
+        by_key: dict[str, set[str]] = defaultdict(set)
+        per_binary: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for aid in candidates:
+            art_name = str(self.entities.get(aid, {}).get("name") or aid[-8:])
+            for tok in self.hardening_by_artifact.get(aid, ()):
+                key = tok.split("=", 1)[0]
+                by_key[key].add(tok)
+                per_binary[key].append((art_name, tok))
+        out: list[str] = []
+        for short_key, _ in _HARDENING_FLAG_ORDER:
+            distinct = sorted(by_key.get(short_key, ()))
+            if not distinct:
+                continue
+            if len(distinct) == 1:
+                out.append(distinct[0])
+            else:
+                for art_name, tok in sorted(per_binary[short_key]):
+                    out.append(f"{art_name}:{tok}")
+        return out
+
+    def security_properties_for(
+        self,
+        *,
+        artifact_ids: Iterable[str] = (),
+        build_unit_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        candidates = [aid for aid in sorted(set(artifact_ids)) if aid in self.security_properties]
+        if not candidates and isinstance(build_unit_id, str) and build_unit_id:
+            candidates = [
+                aid for aid in self.artifacts_by_build_unit.get(build_unit_id, ())
+                if aid in self.security_properties
+            ]
+        return {aid: dict(self.security_properties[aid]) for aid in candidates}
 
     def for_lead(self, lead: Lead, *, limit: int
                  ) -> tuple[list[dict[str, Any]], list[ContextEntry], tuple[ScopeGap, ...]]:
@@ -67,12 +313,16 @@ class ArtifactContext:
             if row["kind"] == "evidence_artifact":
                 continue
             payload = row["payload"]
-            record = {
+            record: dict[str, Any] = {
                 "identity": identity, "name": row["name"],
                 "path": payload.get("path"), "workspace_path": payload.get("workspace_path"),
                 "sha256": payload.get("sha256"), "build_unit_id": payload.get("build_unit_id"),
                 "provenance": [], "provenance_omitted": 0,
             }
+            props = self.security_properties.get(identity)
+            if props:
+                record["security_properties"] = dict(props)
+                record["hardening"] = list(self.hardening_by_artifact.get(identity, ()))
             entries.append(context_entry(identity, "artifact"))
             # A scan's own gaps qualify only this artifact and this scanner, not its siblings.
             for scan in self.scans.get(identity, ()):

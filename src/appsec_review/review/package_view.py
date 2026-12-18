@@ -29,7 +29,9 @@ Guard rows repeat what a ``guard_fact`` states (``review.fact_summary``); a view
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field, replace
+import time
 import hashlib
 import inspect
 import json
@@ -45,6 +47,11 @@ from appsec_review.debug_symbols.inlining import (
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
+from appsec_review.review.artifact_context import (
+    extract_scan_security_properties,
+    format_hardening_flags,
+    normalize_security_properties,
+)
 from appsec_review.review.neighborhood import function_extent, type_names
 from appsec_review.review.packages import MAX_CONTROL_ASSESSMENT_TIER, compact_control_assessment
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
@@ -74,6 +81,8 @@ COMPILED_DEBUG_LAYOUT_ROLE = "compiled_debug_layout"
 COMPILED_INLINE_FRAME_ROLE = "compiled_inline_frame"
 CONTRACT_CHUNK_ROLE = "contract_chunk"
 DFD_PEER_ROUTE_ROLE = "dfd_peer_route"
+SCA_REACHABILITY_ROLE = "sca_reachability"
+MAX_INLINE_SCA_REACHABILITY_BYTES = 4096
 _BINARY_FUNCTION_PREFIX = "asr:binary_function:"
 MAX_PEELF_DISSECTION_ROWS = 8
 MAX_PEELF_SUMMARY_CHARS = 180
@@ -183,6 +192,8 @@ class _Builder:
         self.extra_gaps: list[str] = []
         self.locator_paths: set[str] = set()
         self._rendered_source_rows: tuple[Mapping[str, Any], ...] = ()
+        self._sca_cache: tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[tuple[str, str, int]], frozenset[str]] | None = None
+        self._artifact_sec_cache: tuple[dict[str, dict[str, Any]], list[str], list[dict[str, Any]]] | None = None
         # path -> (start, end) lines of ``secret`` leads: the literal there never reaches the model (secret-redaction/1)
         self.secret_lines: dict[str, list[tuple[int, int]]] = {}
 
@@ -245,7 +256,29 @@ class _Builder:
             elif lead.get("advisory_summary") is not None:
                 row["advisory"] = lead.get("advisory_summary")
             if lead.get("artifacts"):
-                row["artifacts"] = lead["artifacts"]
+                sec_by_art, _, _ = self.artifact_security_info()
+                enriched_arts = []
+                for art in lead["artifacts"]:
+                    if isinstance(art, Mapping):
+                        aid = str(art.get("identity") or "")
+                        aprops = sec_by_art.get(aid)
+                        if aprops and "security_properties" not in art:
+                            enriched_arts.append({
+                                **art,
+                                "security_properties": dict(aprops),
+                                "hardening": format_hardening_flags(aprops),
+                            })
+                        else:
+                            enriched_arts.append(dict(art))
+                    else:
+                        enriched_arts.append(art)
+                row["artifacts"] = enriched_arts
+            if lead.get("lead_family") == "dependency_advisory":
+                _, sca_by_lead, _, _ = self.sca_reachability_info()
+                sca_summary = sca_by_lead.get(ref)
+                if sca_summary is not None:
+                    base_adv = dict(row["advisory"]) if isinstance(row.get("advisory"), Mapping) else {}
+                    row["advisory"] = {**base_adv, "sca_reachability": sca_summary}
             if lead.get("control_assessment"):
                 row["control_assessment"] = lead["control_assessment"]
             rows.append(row)
@@ -273,12 +306,20 @@ class _Builder:
         lead, members = leads[0], list(leads[1:])
         if lead.get("control_assessment"):
             return self.control_source_rows(lead["control_assessment"])
+        if lead.get("family") == "dependency_advisory" and not lead["where"].get("path"):
+            sca_src_rows = self._dependency_sca_source_rows()
+            if sca_src_rows:
+                return sca_src_rows, []
         if lead.get("artifacts") and not lead["where"].get("path"):
             return [], []
         gaps: list[str] = []
         function = self.neighborhood.get("function")
         located, reason = self.source(lead["ref"])
         if located is None:
+            if lead.get("family") == "dependency_advisory":
+                sca_src_rows = self._dependency_sca_source_rows()
+                if sca_src_rows:
+                    return sca_src_rows, []
             return [], [f"no source text for the lead: {reason}"]
         location, lines = located["location"], located["lines"]
         path, line = str(location["path"]), int(location["start_line"])
@@ -536,21 +577,47 @@ class _Builder:
             return []
         if not isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) or "build_security" not in raw_indexes:
             return []
-        native_paths = [p for p in sorted(self.locator_paths) if _is_native_source_path(p)][:MAX_PEELF_DISSECTION_ROWS]
-        if not native_paths:
-            fallback: set[str] = set()
-            fn = self.neighborhood.get("function")
-            if isinstance(fn, Mapping) and isinstance(fn.get("path"), str) and _is_native_source_path(fn["path"]):
-                fallback.add(fn["path"])
-            op = (self.package.get("scope") or {}).get("operation")
-            if isinstance(op, Mapping) and isinstance(op.get("path"), str) and _is_native_source_path(op["path"]):
-                fallback.add(op["path"])
-            campaign = self.package.get("campaign_area")
-            if isinstance(campaign, Mapping):
-                for item in campaign.get("functions") or ():
-                    if isinstance(item, Mapping) and isinstance(item.get("path"), str) and _is_native_source_path(item["path"]):
-                        fallback.add(item["path"])
-            native_paths = sorted(fallback)[:MAX_PEELF_DISSECTION_ROWS]
+        collected: list[str] = []
+        seen_canon: set[str] = set()
+
+        def _collect(raw_p: Any) -> None:
+            canon = _normalize_native_source_path(raw_p)
+            if canon and _is_native_source_path(canon) and canon not in seen_canon:
+                seen_canon.add(canon)
+                collected.append(canon)
+
+        for p in sorted(self.locator_paths):
+            _collect(p)
+        for srow in self._rendered_source_rows:
+            if isinstance(srow, Mapping):
+                _collect(srow.get("path"))
+        fn = self.neighborhood.get("function")
+        if isinstance(fn, Mapping):
+            _collect(fn.get("path"))
+        sl = self.neighborhood.get("slice")
+        if isinstance(sl, Mapping):
+            for item in sl.get("functions") or ():
+                if isinstance(item, Mapping):
+                    _collect(item.get("path"))
+        scope = self.package.get("scope") if isinstance(self.package.get("scope"), Mapping) else {}
+        op = scope.get("operation")
+        if isinstance(op, Mapping):
+            _collect(op.get("path"))
+        campaign = self.package.get("campaign_area")
+        if isinstance(campaign, Mapping):
+            for item in campaign.get("functions") or ():
+                if isinstance(item, Mapping):
+                    _collect(item.get("path"))
+            for item in campaign.get("entry_points") or ():
+                if isinstance(item, Mapping):
+                    _collect(item.get("path"))
+        if not collected:
+            for sid in (scope.get("source_ids") or ())[:16]:
+                if isinstance(sid, str):
+                    loc = self.location(sid)
+                    if isinstance(loc, Mapping):
+                        _collect(loc.get("path"))
+        native_paths = collected[:MAX_PEELF_DISSECTION_ROWS]
         if not native_paths:
             return []
         max_res = getattr(getattr(self.core, "limits", None), "max_results", None)
@@ -560,54 +627,472 @@ class _Builder:
         focus_bare = focus_fn.rsplit("::", 1)[-1] if focus_fn else ""
         candidates: list[tuple[tuple[int, str, int, str, str], dict[str, Any]]] = []
         seen_refs: set[str] = set()
+        queried_paths: set[str] = set()
         for path in native_paths:
-            try:
-                if use_indexes:
-                    resp = self.core.find(kind="binary_function", path=path, indexes=("build_security",), limit=eff_limit)
-                else:
-                    resp = self.core.find(kind="binary_function", path=path, limit=eff_limit)
-            except TypeError:
+            for qpath in _peelf_query_paths(path):
+                if qpath in queried_paths:
+                    continue
+                queried_paths.add(qpath)
                 try:
-                    resp = self.core.find(kind="binary_function", path=path, limit=eff_limit)
-                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    if use_indexes:
+                        resp = self.core.find(kind="binary_function", path=qpath, indexes=("build_security",), limit=eff_limit)
+                    else:
+                        resp = self.core.find(kind="binary_function", path=qpath, limit=eff_limit)
+                except TypeError:
+                    try:
+                        resp = self.core.find(kind="binary_function", path=qpath, limit=eff_limit)
+                    except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                        resp = {}
+                except (ValueError, LookupError, PermissionError, OSError):
                     resp = {}
-            except (ValueError, LookupError, PermissionError, OSError):
-                resp = {}
-            results = resp.get("results") if isinstance(resp, Mapping) else ()
-            for item in results or ():
-                if not isinstance(item, Mapping):
-                    continue
-                ref = item.get("identity")
-                if not isinstance(ref, str) or not ref.startswith(_BINARY_FUNCTION_PREFIX) or ref in seen_refs:
-                    continue
-                if item.get("kind") not in (None, "binary_function"):
-                    continue
-                payload = item.get("payload")
-                if not isinstance(payload, Mapping) or payload.get("producer") != PEELF_DISSECTION_PRODUCER:
-                    continue
-                seen_refs.add(ref)
-                loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
-                loc_path = str(loc.get("path") or payload.get("source_file") or path).strip()
-                raw_line = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
-                loc_line = int(raw_line) if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else 0
-                raw_fn = str(payload.get("demangled_name") or payload.get("function") or item.get("name") or "unknown").strip()
-                raw_bare = raw_fn.rsplit("::", 1)[-1]
-                is_focus = 0 if focus_fn and (raw_fn == focus_fn or raw_bare == focus_bare) else 1
-                summary = _format_peelf_summary(item, payload)
-                row: dict[str, Any] = {
-                    "ref": ref,
-                    "role": PEELF_DISSECTION_ROLE,
-                    "kind": "binary_function",
-                    "summary": summary,
-                }
-                if loc_path:
-                    row["path"] = loc_path
-                if loc_line > 0:
-                    row["line"] = loc_line
-                sort_key = (is_focus, loc_path, loc_line, raw_fn, ref)
-                candidates.append((sort_key, row))
+                results = resp.get("results") if isinstance(resp, Mapping) else ()
+                for item in results or ():
+                    if not isinstance(item, Mapping):
+                        continue
+                    ref = item.get("identity")
+                    if not isinstance(ref, str) or not ref.startswith(_BINARY_FUNCTION_PREFIX) or ref in seen_refs:
+                        continue
+                    if item.get("kind") not in (None, "binary_function"):
+                        continue
+                    payload = item.get("payload")
+                    if not isinstance(payload, Mapping) or payload.get("producer") != PEELF_DISSECTION_PRODUCER:
+                        continue
+                    seen_refs.add(ref)
+                    loc = item.get("location") if isinstance(item.get("location"), Mapping) else {}
+                    raw_loc_path = str(loc.get("path") or payload.get("source_file") or path).strip()
+                    loc_path = _normalize_native_source_path(raw_loc_path) or raw_loc_path
+                    raw_line = loc.get("start_line") or loc.get("line") or payload.get("source_line") or 0
+                    loc_line = int(raw_line) if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else 0
+                    raw_fn = str(payload.get("demangled_name") or payload.get("function") or item.get("name") or "unknown").strip()
+                    raw_bare = raw_fn.rsplit("::", 1)[-1]
+                    is_focus = 0 if focus_fn and (raw_fn == focus_fn or raw_bare == focus_bare) else 1
+                    summary = _format_peelf_summary(item, payload)
+                    row: dict[str, Any] = {
+                        "ref": ref,
+                        "role": PEELF_DISSECTION_ROLE,
+                        "kind": "binary_function",
+                        "summary": summary,
+                    }
+                    if loc_path:
+                        row["path"] = loc_path
+                    if loc_line > 0:
+                        row["line"] = loc_line
+                    sort_key = (is_focus, loc_path, loc_line, raw_fn, ref)
+                    candidates.append((sort_key, row))
         candidates.sort(key=lambda pair: pair[0])
         return [row for _, row in candidates[:MAX_PEELF_DISSECTION_ROWS]]
+
+    def artifact_security_info(self) -> tuple[dict[str, dict[str, Any]], list[str], list[dict[str, Any]]]:
+        if self._artifact_sec_cache is not None:
+            return self._artifact_sec_cache
+        props_by_art: dict[str, dict[str, Any]] = {}
+        summaries: list[dict[str, Any]] = []
+        scope = self.package.get("scope") if isinstance(self.package.get("scope"), Mapping) else {}
+        build_unit_id = scope.get("build_unit_id") if isinstance(scope.get("build_unit_id"), str) else None
+        art_meta: dict[str, dict[str, Any]] = {}
+        for aid in scope.get("artifact_ids") or ():
+            if isinstance(aid, str) and aid:
+                art_meta.setdefault(aid, {"identity": aid})
+        for lm in self.package.get("lead_menu") or ():
+            if not isinstance(lm, Mapping):
+                continue
+            for art in lm.get("artifacts") or ():
+                if isinstance(art, Mapping) and isinstance(art.get("identity"), str):
+                    aid = art["identity"]
+                    art_meta[aid] = dict(art)
+                    inline_p = normalize_security_properties(art)
+                    if inline_p:
+                        props_by_art[aid] = inline_p
+        raw_indexes = getattr(self.core, "indexes", None)
+        has_obs = isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) and "observations" in raw_indexes
+        has_art = isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) and "artifacts" in raw_indexes
+        if self.core is not None and hasattr(self.core, "find"):
+            use_idx = _core_supports_indexes(self.core)
+            blint_rows: list[Mapping[str, Any]] = []
+            if has_obs:
+                try:
+                    max_r = getattr(getattr(self.core, "limits", None), "max_results", 20)
+                    lim = min(20, max_r) if isinstance(max_r, int) and max_r > 0 else 20
+                    resp = (
+                        self.core.find(name="blint", indexes=("observations",), limit=lim)
+                        if use_idx
+                        else self.core.find(name="blint", limit=lim)
+                    )
+                    blint_rows = [
+                        r for r in (resp.get("results") or () if isinstance(resp, Mapping) else ())
+                        if isinstance(r, Mapping)
+                    ]
+                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    blint_rows = []
+            scans_by_art: dict[str, list[Mapping[str, Any]]] = {}
+            for brow in blint_rows:
+                bpl = brow.get("payload") if isinstance(brow.get("payload"), Mapping) else {}
+                if bpl.get("record_kind") != "scan_summary":
+                    continue
+                bart = bpl.get("artifact") if isinstance(bpl.get("artifact"), Mapping) else {}
+                can_id = bart.get("canonical_identity") or bpl.get("subject_artifact")
+                b_unit = bart.get("build_unit_id")
+                if isinstance(can_id, str) and can_id:
+                    if can_id in art_meta or (build_unit_id and b_unit == build_unit_id):
+                        art_meta.setdefault(
+                            can_id,
+                            {
+                                "identity": can_id,
+                                "name": PurePosixPath(str(bart.get("workspace_path") or bart.get("path") or can_id)).name,
+                                "workspace_path": bart.get("workspace_path"),
+                                "path": bart.get("path"),
+                            },
+                        )
+                        scans_by_art.setdefault(can_id, []).append(brow)
+            for aid in sorted(art_meta):
+                meta = art_meta[aid]
+                ent_payload: Mapping[str, Any] | None = None
+                if has_art and aid not in props_by_art:
+                    try:
+                        f_resp = (
+                            self.core.find(identity=aid, indexes=("artifacts",), limit=1)
+                            if use_idx
+                            else self.core.find(identity=aid, limit=1)
+                        )
+                        f_rows = f_resp.get("results") or () if isinstance(f_resp, Mapping) else ()
+                        if f_rows and isinstance(f_rows[0], Mapping):
+                            ent_payload = f_rows[0].get("payload") if isinstance(f_rows[0].get("payload"), Mapping) else None
+                    except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                        ent_payload = None
+                extracted = extract_scan_security_properties(
+                    scans_by_art.get(aid, ()),
+                    entity_payload=ent_payload,
+                    name=meta.get("name"),
+                    workspace_path=meta.get("workspace_path"),
+                    path=meta.get("path"),
+                )
+                if extracted:
+                    props_by_art[aid] = {**extracted, **props_by_art.get(aid, {})}
+        all_flags: list[str] = []
+        for aid in sorted(props_by_art):
+            p = props_by_art[aid]
+            for f_tok in format_hardening_flags(p):
+                if f_tok not in all_flags:
+                    all_flags.append(f_tok)
+            art_name = str(art_meta.get(aid, {}).get("name") or aid[-12:])
+            summaries.append({"ref": aid, "artifact": art_name, **p})
+        self._artifact_sec_cache = (props_by_art, all_flags[:16], summaries[:8])
+        return self._artifact_sec_cache
+
+    def sca_reachability_info(
+        self,
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[tuple[str, str, int]], frozenset[str]]:
+        if self._sca_cache is not None:
+            return self._sca_cache
+        lead_menu = [m for m in (self.package.get("lead_menu") or ()) if isinstance(m, Mapping)]
+        is_dep = self.package.get("lead_family") == "dependency_advisory" or any(
+            m.get("lead_family") == "dependency_advisory" for m in lead_menu
+        )
+        if not is_dep:
+            self._sca_cache = ([], {}, [], frozenset())
+            return self._sca_cache
+
+        scope = self.package.get("scope") if isinstance(self.package.get("scope"), Mapping) else {}
+        citable_refs: set[str] = set()
+        for sid in scope.get("source_ids") or ():
+            if isinstance(sid, str) and sid.startswith("asr:"):
+                citable_refs.add(sid)
+        for aid in scope.get("artifact_ids") or ():
+            if isinstance(aid, str) and aid.startswith("asr:"):
+                citable_refs.add(aid)
+
+        source_id_by_path: dict[str, str] = {}
+        for sid in list(citable_refs):
+            if sid.startswith("asr:source_file:"):
+                loc = self.location(sid)
+                if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
+                    norm_p = _normalize_native_source_path(loc["path"]) or loc["path"].strip("/")
+                    source_id_by_path[norm_p] = sid
+
+        artifact_links: list[dict[str, str]] = []
+        seen_art_links: set[str] = set()
+        for entry in self.package.get("context") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            eid = str(entry.get("id") or "")
+            ekind = str(entry.get("kind") or "")
+            if eid.startswith("asr:") and ekind in {"executable", "library", "object_file", "build_action"}:
+                citable_refs.add(eid)
+                if eid not in seen_art_links and len(artifact_links) < 6:
+                    seen_art_links.add(eid)
+                    nm = self.name(eid) or ekind
+                    artifact_links.append({"ref": eid, "kind": ekind, "name": str(nm)[:80]})
+        if isinstance(self.neighborhood.get("build"), Mapping) and isinstance(self.neighborhood["build"].get("ref"), str):
+            bref = self.neighborhood["build"]["ref"]
+            if bref.startswith("asr:"):
+                citable_refs.add(bref)
+
+        raw_signals: dict[str, Mapping[str, Any]] = {}
+        dep_pkg_refs: list[str] = []
+        def _unredacted_payload(entity_id: str) -> Mapping[str, Any] | None:
+            rcore = self.core
+            seen_c: set[int] = set()
+            while rcore is not None and id(rcore) not in seen_c:
+                seen_c.add(id(rcore))
+                nxt = getattr(rcore, "_core", None) or getattr(rcore, "_raw", None)
+                if nxt is None:
+                    break
+                rcore = nxt
+            r_idx = getattr(rcore, "indexes", None)
+            db_fn = getattr(rcore, "_database", None)
+            if isinstance(r_idx, Mapping) and callable(db_fn):
+                dl = time.monotonic() + 5.0
+                for idx_nm in ("inventory", "components", "observations", "precomputed"):
+                    for shard in r_idx.get(idx_nm) or ():
+                        try:
+                            with closing(db_fn(shard, dl)) as db:
+                                row = db.execute(
+                                    "SELECT payload_json FROM entities WHERE identity=? LIMIT 1",
+                                    (entity_id,),
+                                ).fetchone()
+                            if row is not None and row[0]:
+                                parsed_pl = json.loads(row[0])
+                                if isinstance(parsed_pl, Mapping):
+                                    return parsed_pl
+                        except Exception:  # noqa: BLE001
+                            continue
+            return None
+
+        if self.core is not None and hasattr(self.core, "find"):
+            for entry in self.package.get("context") or ():
+                if not isinstance(entry, Mapping):
+                    continue
+                eid = str(entry.get("id") or "")
+                ekind = str(entry.get("kind") or "")
+                if not eid.startswith("asr:"):
+                    continue
+                if entry.get("role") == "dependency" or ekind in {"review_signal", "dependency_package"}:
+                    citable_refs.add(eid)
+                    if ekind == "dependency_package" and eid not in dep_pkg_refs:
+                        dep_pkg_refs.append(eid)
+                    pl = _unredacted_payload(eid)
+                    if pl is None:
+                        try:
+                            found = self.core.find(identity=eid, limit=1).get("results") or ()
+                        except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                            found = ()
+                        if found and isinstance(found[0], Mapping) and isinstance(found[0].get("payload"), Mapping):
+                            pl = found[0]["payload"]
+                    if isinstance(pl, Mapping):
+                        res = pl.get("result") if isinstance(pl.get("result"), Mapping) else pl
+                        if pl.get("signal_kind") == "sca_reachability" or res.get("reachability") or res.get("reachability_class"):
+                            raw_signals[eid] = res
+
+        query_fn = getattr(self.core, "query_sca_reachability", None) if self.core is not None else None
+        if callable(query_fn):
+            adv_queries: list[tuple[str | None, str | None]] = []
+            for lm in lead_menu:
+                if lm.get("lead_family") != "dependency_advisory":
+                    continue
+                rid = str(lm.get("rule_id") or "").strip()
+                if rid:
+                    adv_queries.append((rid, None))
+                adv_ctx = lm.get("advisory_context") or lm.get("advisory_summary") or {}
+                if isinstance(adv_ctx, Mapping):
+                    for adv_item in adv_ctx.get("advisories") or ():
+                        if isinstance(adv_item, Mapping):
+                            aid = str(adv_item.get("advisory_id") or "").strip()
+                            pkg_nm = str(adv_item.get("package") or "").strip()
+                            if aid:
+                                adv_queries.append((aid, pkg_nm or None))
+            seen_q: set[tuple[str | None, str | None]] = set()
+            for aid_q, pkg_q in adv_queries[:6]:
+                if (aid_q, pkg_q) in seen_q:
+                    continue
+                seen_q.add((aid_q, pkg_q))
+                try:
+                    q_resp = query_fn(advisory_id=aid_q, package=pkg_q, limit=8)
+                except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                    q_resp = {}
+                for row in (q_resp.get("results") or () if isinstance(q_resp, Mapping) else ()):
+                    if not isinstance(row, Mapping):
+                        continue
+                    rid_ent = str(row.get("identity") or "")
+                    if not rid_ent.startswith("asr:"):
+                        continue
+                    citable_refs.add(rid_ent)
+                    if str(row.get("kind") or "") == "dependency_package" and rid_ent not in dep_pkg_refs:
+                        dep_pkg_refs.append(rid_ent)
+                    pl = _unredacted_payload(rid_ent) or (row.get("payload") if isinstance(row.get("payload"), Mapping) else {})
+                    res = pl.get("result") if isinstance(pl.get("result"), Mapping) else pl
+                    if pl.get("signal_kind") == "sca_reachability" or res.get("reachability") or res.get("reachability_class"):
+                        raw_signals.setdefault(rid_ent, res)
+
+        call_windows: list[tuple[str, str, int]] = []
+        seen_windows: set[tuple[str, int]] = set()
+        sca_rows: list[dict[str, Any]] = []
+        use_idx = _core_supports_indexes(self.core) if self.core is not None else False
+        raw_indexes = getattr(self.core, "indexes", None)
+        has_src_idx = isinstance(raw_indexes, (Mapping, set, frozenset, list, tuple)) and "source" in raw_indexes
+
+        for sig_ref in sorted(raw_signals):
+            res = raw_signals[sig_ref]
+            rc = str(res.get("reachability_class") or res.get("reachability") or "unknown")
+            pkg_name = str(res.get("package_name") or res.get("package") or "")
+            pkg_ver = res.get("package_version") if res.get("package_version") is not None else res.get("version")
+            adv_id = str(res.get("advisory_id") or res.get("advisory") or "")
+            cves = [str(c) for c in (res.get("cve_ids") or ()) if isinstance(c, str) and c][:4]
+            ffi_mechs = [str(m) for m in (res.get("ffi_mechanisms") or ()) if isinstance(m, str) and m][:4]
+            ev_refs: set[str] = {sig_ref, *dep_pkg_refs[:4]}
+            for raw_ev in res.get("evidence_refs") or ():
+                if isinstance(raw_ev, str) and raw_ev.startswith("asr:"):
+                    ev_refs.add(raw_ev)
+                    citable_refs.add(raw_ev)
+                elif isinstance(raw_ev, Mapping):
+                    cand = raw_ev.get("identity") or raw_ev.get("entity_id") or raw_ev.get("ref")
+                    if isinstance(cand, str) and cand.startswith("asr:"):
+                        ev_refs.add(cand)
+                        citable_refs.add(cand)
+
+            header_includes: list[dict[str, Any]] = []
+            bounded_calls: list[dict[str, Any]] = []
+            for cs in (res.get("call_sites") or ())[:6]:
+                if not isinstance(cs, Mapping):
+                    continue
+                raw_cp = str(cs.get("path") or "").strip()
+                clean_cp = _normalize_native_source_path(raw_cp) or raw_cp.strip("/")
+                if not clean_cp:
+                    continue
+                ln_raw = cs.get("line")
+                ln = int(ln_raw) if isinstance(ln_raw, int) and not isinstance(ln_raw, bool) and ln_raw > 0 else 1
+                sym = str(cs.get("symbol") or "")[:120]
+                src_ref = source_id_by_path.get(clean_cp)
+                if src_ref is None and has_src_idx and self.core is not None and hasattr(self.core, "find"):
+                    try:
+                        s_resp = (
+                            self.core.find(kind="source_file", path=clean_cp, indexes=("source",), limit=1)
+                            if use_idx
+                            else self.core.find(kind="source_file", path=clean_cp, limit=1)
+                        )
+                        s_rows = s_resp.get("results") or () if isinstance(s_resp, Mapping) else ()
+                        if s_rows and isinstance(s_rows[0], Mapping) and str(s_rows[0].get("identity") or "").startswith("asr:source_file:"):
+                            src_ref = str(s_rows[0]["identity"])
+                            source_id_by_path[clean_cp] = src_ref
+                    except (ValueError, LookupError, PermissionError, TypeError, OSError):
+                        src_ref = None
+                if src_ref:
+                    citable_refs.add(src_ref)
+                    ev_refs.add(src_ref)
+                    if (clean_cp, ln) not in seen_windows and len(call_windows) < MAX_MEMBER_WINDOWS:
+                        seen_windows.add((clean_cp, ln))
+                        call_windows.append((src_ref, clean_cp, ln))
+                cs_entry: dict[str, Any] = {"path": clean_cp, "line": ln, "symbol": sym}
+                if isinstance(cs.get("kind"), str):
+                    cs_entry["kind"] = cs["kind"]
+                if isinstance(cs.get("ffi_mechanism"), str):
+                    cs_entry["ffi_mechanism"] = cs["ffi_mechanism"]
+                if src_ref:
+                    cs_entry["source_ref"] = src_ref
+                bounded_calls.append(cs_entry)
+                if cs.get("kind") == "package_import" or cs.get("ffi_mechanism") == "direct_include" or sym.endswith((".h", ".hpp", ".hh", ".hxx")):
+                    inc_entry: dict[str, Any] = {"path": clean_cp, "line": ln, "header": sym}
+                    if src_ref:
+                        inc_entry["source_ref"] = src_ref
+                    header_includes.append(inc_entry)
+
+            for al in artifact_links[:4]:
+                ev_refs.add(al["ref"])
+
+            sca_row: dict[str, Any] = {
+                "ref": sig_ref,
+                "role": SCA_REACHABILITY_ROLE,
+                "kind": sig_ref.split(":", 2)[1] if sig_ref.count(":") >= 2 else "review_signal",
+                "advisory_id": adv_id,
+                "cve_ids": cves,
+                "package_name": pkg_name,
+                "package_version": pkg_ver,
+                "reachability_class": rc,
+                "reachability": rc,
+                "ffi_mechanisms": ffi_mechs,
+                "header_includes": header_includes[:4],
+                "call_sites": bounded_calls[:6],
+                "artifact_links": artifact_links[:4],
+                "evidence_refs": sorted(ev_refs)[:12],
+            }
+            if isinstance(res.get("purl"), str) and res["purl"]:
+                sca_row["purl"] = res["purl"][:160]
+            sca_rows.append(sca_row)
+
+        def _sca_bytes(items: Sequence[Mapping[str, Any]]) -> int:
+            return len(json.dumps(list(items), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+        while sca_rows and _sca_bytes(sca_rows) > MAX_INLINE_SCA_REACHABILITY_BYTES:
+            if len(sca_rows) > 1:
+                sca_rows.pop()
+                continue
+            only = sca_rows[0]
+            if len(only["call_sites"]) > 2:
+                only["call_sites"] = only["call_sites"][:2]
+                only["header_includes"] = only["header_includes"][:2]
+            elif len(only["artifact_links"]) > 1:
+                only["artifact_links"] = only["artifact_links"][:1]
+            elif len(only["evidence_refs"]) > 4:
+                only["evidence_refs"] = only["evidence_refs"][:4]
+            else:
+                break
+
+        sca_by_lead: dict[str, dict[str, Any]] = {}
+        if sca_rows:
+            for lm in lead_menu:
+                if lm.get("lead_family") != "dependency_advisory":
+                    continue
+                lref = str(lm.get("observation_id") or "")
+                rule_up = str(lm.get("rule_id") or "").strip().upper()
+                matched_row = next(
+                    (
+                        r for r in sca_rows
+                        if str(r.get("advisory_id") or "").upper() == rule_up
+                        or rule_up in {str(c).upper() for c in r.get("cve_ids", ())}
+                    ),
+                    sca_rows[0],
+                )
+                sca_by_lead[lref] = {
+                    k: matched_row[k]
+                    for k in (
+                        "ref", "advisory_id", "package_name", "package_version", "reachability_class",
+                        "ffi_mechanisms", "header_includes", "call_sites", "artifact_links", "evidence_refs",
+                    )
+                    if k in matched_row
+                }
+
+        self._sca_cache = (sca_rows, sca_by_lead, call_windows, frozenset(citable_refs))
+        return self._sca_cache
+
+    def _dependency_sca_source_rows(self) -> list[dict[str, Any]]:
+        _, _, call_windows, _ = self.sca_reachability_info()
+        rows: list[dict[str, Any]] = []
+        shown_refs: set[str] = set()
+        for src_ref, _clean_p, ln in call_windows[:MAX_MEMBER_WINDOWS]:
+            located, _reason = self.source(src_ref)
+            if located is None:
+                continue
+            location, lines = located["location"], located["lines"]
+            path = str(location["path"])
+            first = max(1, ln - WINDOW_LINES)
+            last = min(len(lines), ln + WINDOW_LINES)
+            rows.append(self._span(src_ref, path, location["file_sha256"], lines, first, last, "cited_source", False))
+            self.locator_paths.add(path)
+            shown_refs.add(src_ref)
+        scope = self.package.get("scope") if isinstance(self.package.get("scope"), Mapping) else {}
+        for sid in (scope.get("source_ids") or ())[:4]:
+            if not isinstance(sid, str) or sid in shown_refs or len(rows) >= MAX_MEMBER_WINDOWS:
+                continue
+            located, _ = self.source(sid)
+            if located is None:
+                continue
+            location, lines = located["location"], located["lines"]
+            path = str(location["path"])
+            if PurePosixPath(path).name.lower() in {"cmakelists.txt", "makefile", "meson.build", "conanfile.txt", "vcpkg.json", "package.json", "cargo.toml", "pyproject.toml"}:
+                first, last = 1, min(len(lines), max(24, WINDOW_LINES * 2))
+                rows.append(self._span(sid, path, location["file_sha256"], lines, first, last, "cited_source", len(lines) > last))
+                self.locator_paths.add(path)
+                shown_refs.add(sid)
+        return rows
 
     def compiled_debug_layouts(
         self,
@@ -951,6 +1436,29 @@ class _Builder:
                     out_rows.append(prow)
 
         return out_rows
+
+
+def _normalize_native_source_path(path: str | None) -> str | None:
+    if not isinstance(path, str) or not path.strip():
+        return None
+    norm = path.replace("\\", "/").strip().strip("/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    while norm.startswith("source/") and len(norm) > len("source/"):
+        norm = norm[len("source/"):]
+    if not norm or norm == "." or ".." in PurePosixPath(norm).parts:
+        return None
+    return norm
+
+
+def _peelf_query_paths(path: str) -> tuple[str, ...]:
+    canon = _normalize_native_source_path(path)
+    raw = path.replace("\\", "/").strip().strip("/")
+    variants: list[str] = []
+    for cand in (canon, f"source/{canon}" if canon else None, raw):
+        if isinstance(cand, str) and cand and cand not in variants:
+            variants.append(cand)
+    return tuple(variants)
 
 
 def _is_native_source_path(path: str | None) -> bool:
@@ -1356,6 +1864,41 @@ def build_view(
         else []
     )
 
+    sca_citable_refs: frozenset[str] = frozenset()
+    if not scanner_blind:
+        sca_rows, _, _, sca_citable_refs = builder.sca_reachability_info()
+        if sca_rows:
+            sca_by_ref = {str(r["ref"]): r for r in sca_rows}
+            hydrated_other: list[dict[str, Any]] = []
+            placed_sca: set[str] = set()
+            for r_ref, s_row in sca_by_ref.items():
+                if r_ref not in neighborhood_refs and r_ref not in lead_refs:
+                    hydrated_other.append(dict(s_row))
+                    placed_sca.add(r_ref)
+            for item in other:
+                if item["ref"] in placed_sca:
+                    continue
+                hydrated_other.append(item)
+            existing_all_refs = (
+                neighborhood_refs
+                | lead_refs
+                | set(tag_refs)
+                | {s["ref"] for s in source}
+                | {m["ref"] for m in memory}
+                | {o["ref"] for o in hydrated_other}
+            )
+            for extra_ref in sorted(sca_citable_refs):
+                if extra_ref in existing_all_refs or extra_ref.startswith(_TOOL_OBS_PREFIX):
+                    continue
+                ekind = extra_ref.split(":", 2)[1] if extra_ref.count(":") >= 2 else "entity"
+                hydrated_other.append({"ref": extra_ref, "role": "dependency", "kind": ekind})
+                existing_all_refs.add(extra_ref)
+            other = hydrated_other
+
+    _, blint_hardening_flags, blint_sec_summaries = (
+        ({}, [], []) if scanner_blind else builder.artifact_security_info()
+    )
+
     contract_peer_refs: set[str] = set()
     if unit_reference is None and package.get("kind") == "hunt":
         allowed_extra = (
@@ -1461,11 +2004,27 @@ def build_view(
         corroboration = labelled("C", rows["corroboration"][:MAX_INLINE_CORROBORATION])
         inline_rest = rows["corroboration"][MAX_INLINE_CORROBORATION:]
         tags = labelled("T", rows["tags"])
-        other_rows = labelled("O", rows["other"])
+        compacted_other_input = [
+            {
+                **item,
+                **(
+                    {"control_assessment": compact_control_assessment(item["control_assessment"], control_tier)}
+                    if control_tier > 0 and isinstance(item.get("control_assessment"), Mapping)
+                    else {}
+                ),
+            }
+            for item in rows["other"]
+        ]
+        other_rows = labelled("O", compacted_other_input)
         build = None
         if nb.get("build"):
             build = {"label": label("B", nb["build"]["ref"]), **{k: v for k, v in nb["build"].items() if k not in
                                                                   {"rule", "ref"}}}
+            if blint_hardening_flags:
+                cur_bh = list(build.get("hardening") or ())
+                build["hardening"] = [*cur_bh, *(h for h in blint_hardening_flags if h not in cur_bh)]
+            if blint_sec_summaries:
+                build["security_properties"] = [dict(s) for s in blint_sec_summaries]
             if build_debug_items:
                 build["compiled_debug_layouts"] = [
                     {
@@ -1474,6 +2033,18 @@ def build_view(
                     }
                     for ref, item in build_debug_items
                 ]
+        elif blint_sec_summaries:
+            first_ref = str(blint_sec_summaries[0]["ref"])
+            build = {
+                "label": label("B", first_ref),
+                "compiler": None,
+                "flags": [],
+                "flags_omitted": 0,
+                "hardening": list(blint_hardening_flags),
+                "security_properties": [dict(s) for s in blint_sec_summaries],
+                "actions": 1,
+                "complete": True,
+            }
         gap_texts = [*inline_gaps, *local_gaps]
         dropped = {key: value for key, value in omitted.items() if value}
         if dropped:
@@ -1534,27 +2105,14 @@ def build_view(
         return document, labels, files
 
     control_tier = 0
-    has_lead_control = any(isinstance(lead.get("control_assessment"), Mapping) for lead in leads)
+    has_lead_control = any(isinstance(lead.get("control_assessment"), Mapping) for lead in leads) or any(
+        isinstance(item.get("control_assessment"), Mapping) for item in rows["other"]
+    )
     while True:
         document, labels, files = render()
         if len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= limits.max_bytes:
             break
-        if (
-            has_lead_control
-            and control_tier < MAX_CONTROL_ASSESSMENT_TIER
-            and any(
-                isinstance(lead.get("control_assessment"), Mapping)
-                and len(
-                    json.dumps(
-                        compact_control_assessment(lead["control_assessment"], control_tier),
-                        sort_keys=True,
-                        ensure_ascii=False,
-                    ).encode("utf-8")
-                )
-                > limits.max_bytes // 2
-                for lead in leads
-            )
-        ):
+        if has_lead_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
             control_tier += 1
             omitted["control_assessment"] = control_tier
             continue
@@ -1584,6 +2142,7 @@ def build_view(
             *dissection_refs,
             *contract_peer_refs,
             *compiled_debug_refs,
+            *sca_citable_refs,
         }),
         compiled_debug_layouts=tuple(compiled_layouts),
     )

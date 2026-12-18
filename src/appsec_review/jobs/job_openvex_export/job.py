@@ -13,6 +13,7 @@ from appsec_review.jobs.accepted_review import AUDIT_SOURCE_ARTIFACTS, dedup_art
 from appsec_review.jobs.artifacts import (
     ATTACK_CHAINS,
     CLAIM_LEDGER,
+    DEPENDENCY_HANDOFF,
     INFERENCE_REVIEW_PACKAGES,
     LEAD_TRIAGE,
     OPENVEX_DEPENDENCY_ACCOUNTING,
@@ -32,6 +33,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_VERIFICATION_COVERAGE,
     SCA_REACHABILITY,
     SCORES_AND_FINDINGS,
+    TARGET_ACQUISITION,
 )
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -63,7 +65,9 @@ PRODUCES: tuple[Artifact, ...] = (
 )
 
 CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
+    TARGET_ACQUISITION,
     REVIEW_INTAKE,
+    DEPENDENCY_HANDOFF,
     SCA_REACHABILITY,
     PUBLICATION_GATE_DECISIONS,
     REVIEW_ACCEPTED_SCOPE,
