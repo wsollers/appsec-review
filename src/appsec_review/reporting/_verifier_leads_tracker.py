@@ -200,11 +200,18 @@ def _resolve_club_entities(
                 if "entities" not in tables:
                     continue
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(entities)").fetchall()}
-                select_cols = ["identity", "kind"]
-                select_cols.append("name" if "name" in cols else "NULL")
-                select_cols.append("payload_json" if "payload_json" in cols else "NULL")
-                query = f"SELECT {', '.join(select_cols)} FROM entities WHERE identity IN ({placeholders})"
-                for eid, ekind, ename, pjson in conn.execute(query, id_list):
+                has_locs = "locations" in tables
+                name_expr = "e.name" if "name" in cols else "NULL"
+                pay_expr = "e.payload_json" if "payload_json" in cols else "NULL"
+                if has_locs:
+                    query = (
+                        f"SELECT e.identity, e.kind, {name_expr}, {pay_expr}, l.path, l.start_line "
+                        f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        f"WHERE e.identity IN ({placeholders})"
+                    )
+                else:
+                    query = f"SELECT e.identity, e.kind, {name_expr}, {pay_expr}, NULL, NULL FROM entities e WHERE e.identity IN ({placeholders})"
+                for eid, ekind, ename, pjson, loc_tbl_path, loc_tbl_line in conn.execute(query, id_list):
                     payload = json.loads(pjson) if isinstance(pjson, str) and pjson else {}
                     if not isinstance(payload, Mapping):
                         payload = {}
@@ -216,8 +223,15 @@ def _resolve_club_entities(
                         entity_kind=str(ekind or ""),
                         payload=payload,
                     )
-                    path_val: str | None = None
-                    line_val: int | None = None
+                    path_val: str | None = loc_tbl_path if isinstance(loc_tbl_path, str) and loc_tbl_path else None
+                    line_val: int | None = (
+                        int(loc_tbl_line)
+                        if str(ekind) != "source_file"
+                        and isinstance(loc_tbl_line, int)
+                        and not isinstance(loc_tbl_line, bool)
+                        and loc_tbl_line > 0
+                        else None
+                    )
                     loc = payload.get("location")
                     if isinstance(loc, Mapping):
                         if isinstance(loc.get("path"), str) and loc["path"]:
@@ -237,6 +251,12 @@ def _resolve_club_entities(
                     if sym_name is None and isinstance(payload.get("qualified_name"), str):
                         sym_name = payload["qualified_name"].strip() or None
                     rank = priority_rank.get(label, 99)
+                    if path_val:
+                        path_val = path_val.replace("\\", "/").removeprefix("/target/source/").lstrip("./")
+                        if path_val.startswith("source/") and path_val.count("/") >= 2:
+                            path_val = path_val.removeprefix("source/")
+                    if str(ekind) == "source_file":
+                        line_val = None
                     cand_entry = EntityCatalogEntry(
                         entity_id=str(eid),
                         kind=str(ekind or ""),
@@ -246,8 +266,11 @@ def _resolve_club_entities(
                         line=line_val,
                     )
                     prev = best.get(str(eid))
-                    if prev is None or rank < prev[0] or (
-                        rank == prev[0] and prev[1].path is None and cand_entry.path is not None
+                    if (
+                        prev is None
+                        or rank < prev[0]
+                        or (rank == prev[0] and prev[1].path is None and cand_entry.path is not None)
+                        or (rank == prev[0] and prev[1].path == cand_entry.path and prev[1].line is None and cand_entry.line is not None)
                     ):
                         best[str(eid)] = (rank, cand_entry)
             finally:
@@ -444,7 +467,13 @@ def build_verifier_leads_tracker(
             cat = entity_catalog.get(str(eid))
             if cat is None:
                 continue
-            if cat.name and cat.kind != "source_file" and cat.name not in affected_symbols:
+            if (
+                cat.name
+                and cat.kind in {"symbol", "binary_function", "ir_entity"}
+                and "[" not in cat.name
+                and " -> " not in cat.name
+                and cat.name not in affected_symbols
+            ):
                 affected_symbols.append(cat.name)
             if cat.path:
                 loc_str = f"{cat.path}:{cat.line}" if cat.line else cat.path
@@ -888,3 +917,6 @@ def _render_verifier_leads_html(
         '$("search").addEventListener("input",filter);$("reset").addEventListener("click",()=>{for(const k of ["search","status","area","topic","challenge","evidence","asvs"])$(k).value="";filter();});',
         "</script></body></html>",
     ]) + "\n"
+
+resolve_club_entities = _resolve_club_entities
+fallback_evidence_label = _fallback_evidence_label

@@ -12,9 +12,12 @@ import pytest
 from appsec_review.reporting.live_issue_trackers import (
     CRITICAL_SAST_HTML_NAME,
     CRITICAL_SAST_JSON_NAME,
+    HUNT_BLIND_HTML_NAME,
+    HUNT_BLIND_JSON_NAME,
     STATUS_NOT_AN_ISSUE,
     STATUS_REAL_ISSUE,
     STATUS_UNDETERMINED,
+    TRACKER_HTML_FILENAMES,
     TRACKER_SUMMARY_NAME,
     VERIFIER_LEADS_HTML_NAME,
     VERIFIER_LEADS_JSON_NAME,
@@ -918,3 +921,488 @@ def test_critical_sast_strict_noise_exclusion_deduplication_and_status_transitio
     det_a = render_issue_tracker_artifacts(run_root, observed_at="2026-12-17T12:00:00+00:00")
     det_b = render_issue_tracker_artifacts(run_root, observed_at="2026-12-17T12:00:00+00:00")
     assert det_a["files"] == det_b["files"]
+
+
+def _create_symbol_index_sqlite(
+    db_path: Path,
+    symbols: list[tuple[str, str, str, int]],
+) -> str:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "CREATE TABLE entities (identity TEXT PRIMARY KEY, kind TEXT, native_id TEXT, name TEXT, text TEXT, payload_json TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE locations (location_id TEXT PRIMARY KEY, entity_id TEXT, path TEXT, start_line INTEGER, end_line INTEGER)"
+        )
+        for idx, (ident, sym_name, path, line) in enumerate(symbols, start=1):
+            payload = {"location": {"path": path, "start_line": line, "end_line": line + 12}, "qualified_name": sym_name}
+            conn.execute(
+                "INSERT INTO entities VALUES (?, 'symbol', ?, ?, ?, ?)",
+                (ident, ident, sym_name, sym_name, json.dumps(payload, sort_keys=True)),
+            )
+            conn.execute(
+                "INSERT INTO locations VALUES (?, ?, ?, ?, ?)",
+                (f"loc-{idx}", ident, path, line, line + 12),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return hashlib.sha256(db_path.read_bytes()).hexdigest()
+
+
+def test_hunt_and_blind_vulns_tracker_scorecard_sast_lift_and_degraded_packages(tmp_path: Path) -> None:
+    assert TRACKER_HTML_FILENAMES == (
+        VERIFIER_LEADS_HTML_NAME,
+        CRITICAL_SAST_HTML_NAME,
+        HUNT_BLIND_HTML_NAME,
+    )
+
+    run_root = tmp_path / "runs" / "2026-12-17-blind"
+    out_dir = tmp_path / "blind-out"
+    claim_1, claim_2, claim_3 = _build_club_fixture(run_root)
+
+    # Record 4 Club LLM turns across 2 Club cells
+    club_cells = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001" / "cells"
+    _write_json(club_cells / "cell-c1" / "attempt-1.json", {"cell_id": "cell-c1", "status": "succeeded", "turns": [{}, {}]})
+    _write_json(club_cells / "cell-c2" / "attempt-1.json", {"cell_id": "cell-c2", "status": "succeeded", "turns": [{}, {}]})
+
+    # Create index manifest + symbol SQLite so sym_1..sym_3 resolve exact file:line & symbol names
+    sym_1 = "asr:symbol:" + "1" * 64
+    sym_2 = "asr:symbol:" + "2" * 64
+    sym_3 = "asr:symbol:" + "3" * 64
+    sym_4 = "asr:symbol:" + "4" * 64
+    idx_att = _seal_job(run_root, "job_review_data_indexing")
+    idx_rel = "jobs/job_review_data_indexing/default/attempt_0001/out/shards/symbols.sqlite"
+    idx_sha = _create_symbol_index_sqlite(
+        run_root / idx_rel,
+        [
+            (sym_1, "verify_admin_digest", "src/auth.cpp", 67),
+            (sym_2, "run_report", "app/api.cpp", 45),
+            (sym_3, "update_motd", "storage/service.py", 110),
+            (sym_4, "open_bundle_entry", "src/archive.cpp", 96),
+        ],
+    )
+    _write_json(
+        idx_att / "out" / "index_manifest" / "index-manifest.json",
+        {
+            "indexes": [
+                {
+                    "name": "analysis",
+                    "producer": {"job": "job_cpp_symbol_index", "kind": "clangd"},
+                    "relative_path": idx_rel,
+                    "sha256": idx_sha,
+                    "shard_id": "clangd-symbols",
+                }
+            ]
+        },
+    )
+
+    # Add SAST & SCA observations:
+    # 1) CodeQL CWE-22 on src/archive.cpp:96 (open_bundle_entry) -> corroborates ISR Blind Hunt sym_4!
+    # 2) Unrelated SCA CVE on src/auth.cpp:9 (zlib.h, CWE-787) -> MUST NOT falsely corroborate verify_admin_digest (CWE-287)!
+    obs_archive = "asr:tool_observation:" + "a" * 64
+    obs_sca = "asr:tool_observation:" + "b" * 64
+    cq_att = _seal_job(run_root, "job_codeql_analysis")
+    _create_observations_sqlite(
+        cq_att / "out" / "codeql_observations" / "codeql.sqlite",
+        [
+            (
+                obs_archive,
+                "cpp/path-injection",
+                "Path traversal in open_bundle_entry",
+                _obs_payload(
+                    scanner="codeql",
+                    rule_id="cpp/path-injection",
+                    path="src/archive.cpp",
+                    line=96,
+                    severity="critical",
+                    cwe="CWE-22",
+                    procedure="open_bundle_entry",
+                    message="Untrusted archive entry path reaches fopen after percent-decoding.",
+                ),
+            )
+        ],
+    )
+    di_att = _seal_job(run_root, "job_dependency_intelligence")
+    _create_observations_sqlite(
+        di_att / "out" / "native_advisory_observations" / "advisory.sqlite",
+        [
+            (
+                obs_sca,
+                "CVE-2022-37434",
+                "CVE-2022-37434",
+                {
+                    "advisory_id": "CVE-2022-37434",
+                    "capability": "native_advisory_lookup",
+                    "category": "vulnerability_matching",
+                    "description": "zlib heap buffer overflow.",
+                    "message": "CVE-2022-37434 affects zlib@1.2.11",
+                    "rule_id": "CVE-2022-37434",
+                    "severity": "CRITICAL",
+                    "tool_id": "native-advisory-lookup",
+                },
+            )
+        ],
+    )
+    _write_json(
+        di_att / "out" / "sca_reachability" / "sca-reachability.json",
+        {
+            "advisories": [
+                {
+                    "advisory_id": "CVE-2022-37434",
+                    "call_sites": [{"ffi_mechanism": "direct_include", "line": 9, "path": "src/auth.cpp", "symbol": "zlib.h"}],
+                    "direct": True,
+                    "package_name": "zlib",
+                    "package_version": "1.2.11",
+                    "reachability": "symbol_reachable",
+                    "severity": "CRITICAL",
+                }
+            ]
+        },
+    )
+
+    # Populate ISR:
+    # - Club verification: claim_1 confirmed (? blind-only!), claim_2 contradicted (?), claim_3 confirmed (? blind-only!)
+    # - ISR Blind Hunt: 2 hunt packages in hunt-packages.json:
+    #   * hunt-pkg-1 reviewed with 2 settled claims:
+    #     - hunt_claim_auth: verify_admin_digest CWE-287 confirmed (? blind-only AND matches Club claim_1 -> club_and_hunt_both!)
+    #     - hunt_claim_arch: open_bundle_entry CWE-22 confirmed (? SAST-corroborated by CodeQL!)
+    #   * hunt-pkg-2 unreviewed degraded package -> tracked as ? undetermined (degraded_unreviewed_package)
+    isr_att = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+    _write_json(
+        isr_att / "out" / "accepted_scope" / "accepted-scope.json",
+        {"shards": [{"name": "analysis", "sha256": idx_sha, "shard_id": "clangd-symbols"}]},
+    )
+
+    club_vh = json.loads(
+        (run_root / "jobs/job_independent_review_club/default/current/out/verifier_handoffs/verifier-handoffs.json").read_text("utf-8")
+    )
+    props = club_vh["propositions"]
+    for idx_c, (cid_c, disp_c, rel_kind) in enumerate(
+        [(claim_1, "confirmed", "supports"), (claim_2, "contradicted", "contradicts"), (claim_3, "confirmed", "supports")],
+        start=1,
+    ):
+        _write_json(
+            isr_att / "out" / "independent_club_verification" / "cells" / f"cell-icv-{idx_c}" / "attempt-1.json",
+            {
+                "cell_id": f"cell-icv-{idx_c}",
+                "compact_result": {"claim": cid_c, "disposition": disp_c},
+                "result": {" proposed_disposition": disp_c, "rationale": f"Club verifier {disp_c}."},
+                "status": "succeeded",
+                "turns": [{}, {}, {}],
+            },
+        )
+
+    pv_items = [
+        {
+            "bounces_executed": 0,
+            "claim": {
+                "affected_entities": [sym_1],
+                "claim_id": claim_1,
+                "duplicate_of": None,
+                "lane": "hunt",
+                "origin_cell_ids": [],
+                "package_id": f"independent_club:{props[0]['proposition_id']}",
+                "preconditions": [],
+                "schema": "appsec-review/claim/1",
+                "security_predicate": "authn_bypass",
+                "state": "proposed",
+                "statement": props[0]["neutral_predicate"],
+                "weakness_cwe": "CWE-287",
+            },
+            "granted_entities": [sym_1],
+            "idx": 0,
+            "ind_gaps": [],
+            "outcome_gaps": [],
+            "proposition": props[0],
+            "rel_gaps": [],
+            "relations": [
+                _rel_json(claim_1, sym_1, p_name, "supports", i_r)
+                for i_r, p_name in enumerate(
+                    ("affected_construct", "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard", "security_impact"),
+                    start=1,
+                )
+            ],
+            "verifier_cell_id": "cell-icv-1",
+            "verifier_independent": True,
+            "verifier_receipt_ref": {"path": "jobs/job_inference_security_review/default/attempt_0001/out/independent_club_verification/cells/cell-icv-1/attempt-1.json"},
+            "verifier_status": "succeeded",
+            "verifier_worker_gap": None,
+        },
+        {
+            "bounces_executed": 0,
+            "claim": {
+                "affected_entities": [sym_2],
+                "claim_id": claim_2,
+                "duplicate_of": None,
+                "lane": "hunt",
+                "origin_cell_ids": [],
+                "package_id": f"independent_club:{props[1]['proposition_id']}",
+                "preconditions": [],
+                "schema": "appsec-review/claim/1",
+                "security_predicate": "command_injection",
+                "state": "proposed",
+                "statement": props[1]["neutral_predicate"],
+                "weakness_cwe": "CWE-78",
+            },
+            "granted_entities": [sym_2],
+            "idx": 1,
+            "ind_gaps": [],
+            "outcome_gaps": [],
+            "proposition": props[1],
+            "rel_gaps": [],
+            "relations": [_rel_json(claim_2, sym_2, "attacker_input_control", "contradicts", 10)],
+            "verifier_cell_id": "cell-icv-2",
+            "verifier_independent": True,
+            "verifier_receipt_ref": {"path": "jobs/job_inference_security_review/default/attempt_0001/out/independent_club_verification/cells/cell-icv-2/attempt-1.json"},
+            "verifier_status": "succeeded",
+            "verifier_worker_gap": None,
+        },
+        {
+            "bounces_executed": 0,
+            "claim": {
+                "affected_entities": [sym_3],
+                "claim_id": claim_3,
+                "duplicate_of": None,
+                "lane": "hunt",
+                "origin_cell_ids": [],
+                "package_id": f"independent_club:{props[2]['proposition_id']}",
+                "preconditions": [],
+                "schema": "appsec-review/claim/1",
+                "security_predicate": "authz_bypass",
+                "state": "proposed",
+                "statement": props[2]["neutral_predicate"],
+                "weakness_cwe": "CWE-862",
+            },
+            "granted_entities": [sym_3],
+            "idx": 2,
+            "ind_gaps": [],
+            "outcome_gaps": [],
+            "proposition": props[2],
+            "rel_gaps": [],
+            "relations": [
+                _rel_json(claim_3, sym_3, p_name, "supports", i_r)
+                for i_r, p_name in enumerate(
+                    ("affected_construct", "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard", "security_impact"),
+                    start=20,
+                )
+            ],
+            "verifier_cell_id": "cell-icv-3",
+            "verifier_independent": True,
+            "verifier_receipt_ref": {"path": "jobs/job_inference_security_review/default/attempt_0001/out/independent_club_verification/cells/cell-icv-3/attempt-1.json"},
+            "verifier_status": "succeeded",
+            "verifier_worker_gap": None,
+        },
+    ]
+    _write_json(
+        isr_att / "out" / "independent_club_verification" / "preverified-propositions.json",
+        {"all_board_entities": [sym_1, sym_2, sym_3], "items": pv_items, "warrants_enabled": False},
+    )
+
+    # Lead lane (1 package, 2 LLM turns) + Hunt lane (2 packages: 1 reviewed, 1 degraded unreviewed; 6 LLM turns)
+    _write_json(
+        isr_att / "out" / "review_packages" / "lead-packages.json",
+        {"accepted_cwe_ids": ["CWE-22"], "packages": [{"basis": "lead-b1", "package_id": "finding_lead-1"}]},
+    )
+    _write_json(
+        isr_att / "out" / "review_cells" / "lead-lane.json",
+        {"capabilities": [{"cell_id": "cell-lead-red-1"}], "expected_cells": {"cell-lead-red-1": {}}, "lane": "lead", "proposals": {}},
+    )
+    _write_json(
+        isr_att / "cells" / "cell-lead-red-1" / "attempt-1.json",
+        {
+            "cell_id": "cell-lead-red-1",
+            "result": {
+                "lead_accounting": [{"observation_id": obs_archive, "outcome": "no_proposal", "proposal_ids": [], "reason": "Guard blocks dotdot."}],
+                "package": {"basis_sha256": "lead-b1"},
+                "proposals": [],
+                "schema": "appsec-review/red-discovery-result/1",
+            },
+            "status": "succeeded",
+            "turns": [{}, {}],
+        },
+    )
+
+    pkg1_rel = "jobs/job_inference_security_review/default/attempt_0001/out/review_packages/assembly/packages/hunt-pkg-1.json"
+    pkg2_rel = "jobs/job_inference_security_review/default/attempt_0001/out/review_packages/assembly/packages/hunt-pkg-2.json"
+    _write_json(
+        run_root / pkg1_rel,
+        {
+            "campaign_area": {"area_id": "core-auth-archive", "functions": [{"line": 67, "name": "verify_admin_digest", "path": "src/auth.cpp"}]},
+            "input_fingerprint": "hunt-fp-1",
+            "package_id": "hunt-pkg-1",
+        },
+    )
+    _write_json(
+        run_root / pkg2_rel,
+        {
+            "campaign_area": {
+                "area_id": "gameserver-udp",
+                "functions": [{"line": 570, "name": "on_diag_console", "path": "gameserver/src/udp_server.cpp"}],
+                "mission": "Inspect UDP diagnostic opcodes for missing authentication.",
+            },
+            "input_fingerprint": "hunt-fp-2",
+            "package_id": "hunt-pkg-2",
+        },
+    )
+    _write_json(
+        isr_att / "out" / "review_packages" / "hunt-packages.json",
+        {
+            "accepted_cwe_ids": ["CWE-22", "CWE-287", "CWE-862"],
+            "packages": [
+                {"basis": "hunt-b1", "package_id": "hunt-pkg-1", "path": pkg1_rel},
+                {"basis": "hunt-b2", "package_id": "hunt-pkg-2", "path": pkg2_rel},
+            ],
+        },
+    )
+    _write_json(
+        isr_att / "teams" / "hunt_review" / "result.json",
+        {
+            "degraded_after_retry_fault": True,
+            "gaps": [{"reason": "hunt_review.teams degraded to COMPLETED_WITH_GAPS after OOM"}],
+            "terminal_status": "COMPLETED_WITH_GAPS",
+        },
+    )
+
+    from appsec_review.review.claims import normalize_claim
+    from appsec_review.review.models import Lane
+
+    norm_auth = normalize_claim(
+        lane=Lane.HUNT,
+        package_id="hunt-pkg-1",
+        affected_entities=[sym_1],
+        weakness_cwe="CWE-287",
+        security_predicate="authn_bypass",
+        preconditions=[],
+        statement="verify_admin_digest compares only strlen(supplied_hex) prefix bytes in src/auth.cpp:67.",
+        accepted_cwe_ids={"CWE-22", "CWE-287"},
+    )
+    norm_arch = normalize_claim(
+        lane=Lane.HUNT,
+        package_id="hunt-pkg-1",
+        affected_entities=[sym_4],
+        weakness_cwe="CWE-22",
+        security_predicate="path_traversal",
+        preconditions=[],
+        statement="open_bundle_entry decodes %2e%2e after lexical prefix check in src/archive.cpp:96.",
+        accepted_cwe_ids={"CWE-22", "CWE-287"},
+    )
+    cid_hunt_auth = norm_auth.claim.claim_id
+    cid_hunt_arch = norm_arch.claim.claim_id
+
+    _write_json(
+        isr_att / "cells" / "cell-hunt-red-1" / "attempt-1.json",
+        {
+            "cell_id": "cell-hunt-red-1",
+            "result": {
+                "package": {"basis_sha256": "hunt-b1", "package_id": "hunt-pkg-1"},
+                "proposals": [
+                    {
+                        "affected_entities": [sym_1],
+                        "attacker_entry": {"preconditions": []},
+                        "evidence_ids": [sym_1],
+                        "local_id": "h1",
+                        "security_predicate": "authn_bypass",
+                        "statement": norm_auth.claim.statement,
+                        "weakness": {"id": "CWE-287"},
+                    },
+                    {
+                        "affected_entities": [sym_4],
+                        "attacker_entry": {"preconditions": []},
+                        "evidence_ids": [sym_4],
+                        "local_id": "h2",
+                        "security_predicate": "path_traversal",
+                        "statement": norm_arch.claim.statement,
+                        "weakness": {"id": "CWE-22"},
+                    },
+                ],
+                "round_id": "0",
+                "schema": "appsec-review/red-discovery-result/1",
+            },
+            "status": "succeeded",
+            "turns": [{}, {}],
+        },
+    )
+    for idx_h, cid_h in enumerate((cid_hunt_auth, cid_hunt_arch), start=1):
+        _write_json(
+            isr_att / "teams" / "hunt_review" / "hunt-handoff-spool" / "settled_done" / f"0{idx_h}.json",
+            {"payload": {"bounce_index": 0, "claim_id": cid_h, "kind": "settled", "package_id": "hunt-pkg-1", "stop_reason": "terminal_adjudication_row"}},
+        )
+        _write_json(
+            isr_att / "cells" / f"cell-hunt-ver-{idx_h}" / "attempt-1.json",
+            {
+                "cell_id": f"cell-hunt-ver-{idx_h}",
+                "compact_result": {"claim": cid_h, "disposition": "confirmed"},
+                "result": {
+                    "citations": {"affected_construct": [sym_1 if idx_h == 1 else sym_4]},
+                    "claim_id": cid_h,
+                    "proposed_disposition": "confirmed",
+                    "rationale": "Confirmed by independent code trace.",
+                    "schema": "appsec-review/verifier-result/1",
+                },
+                "status": "succeeded",
+                "turns": [{}, {}],
+            },
+        )
+
+    summary = refresh_run_issue_trackers(run_root, out_dir=out_dir)
+    hb_sum = summary["trackers"]["hunt_and_blind"]
+    assert hb_sum["available"] is True
+    assert hb_sum["total"] == 6  # 3 Club + 2 ISR Hunt claims + 1 degraded unreviewed hunt package
+    assert hb_sum["counts"] == {
+        STATUS_REAL_ISSUE: 4,     # 2 Club + 2 ISR Hunt
+        STATUS_NOT_AN_ISSUE: 1,   # 1 Club
+        STATUS_UNDETERMINED: 1,   # 1 degraded unreviewed hunt package
+    }
+    # verify_admin_digest (Club + ISR) + update_motd (Club) = 3 blind-only real issues!
+    # open_bundle_entry (ISR) = 1 SAST-corroborated real issue (CodeQL)!
+    assert hb_sum["blind_only_real_issues"] == 3
+    assert hb_sum["sast_corroborated_real_issues"] == 1
+    assert hb_sum["club_and_hunt_both_real_issues"] == 1
+
+    lanes = hb_sum["lanes"]
+    assert lanes["sast_lead_review"]["total"] == 2
+    assert lanes["sast_lead_review"]["llm_calls"] == 2
+    assert lanes["independent_hunt_club"]["club_llm_calls"] == 4
+    assert lanes["independent_hunt_club"]["verifier_llm_calls"] == 9
+    assert lanes["independent_hunt_club"]["llm_calls"] == 13
+    assert lanes["independent_hunt_club"]["precision_pct"] == 66.7
+    assert lanes["isr_blind_hunt"]["claims_proposed"] == 2
+    assert lanes["isr_blind_hunt"]["hunt_packages_total"] == 2
+    assert lanes["isr_blind_hunt"]["hunt_packages_unreviewed"] == 1
+    assert lanes["isr_blind_hunt"]["llm_calls"] == 6
+    assert lanes["isr_blind_hunt"]["precision_pct"] == 100.0
+    assert lanes["isr_blind_hunt"]["calls_per_real_issue"] == 3.0
+
+    hb_html = (out_dir / HUNT_BLIND_HTML_NAME).read_text("utf-8")
+    hb_json = json.loads((out_dir / HUNT_BLIND_JSON_NAME).read_text("utf-8"))
+    assert hashlib.sha256(hb_html.encode("utf-8")).hexdigest() == hb_sum["html"]["sha256"]
+
+    # Check concrete statement rendering, filter controls, SAST overlap, and cross-lane badge
+    for ctrl in ('id="search"', 'id="status"', 'id="source"', 'id="lift"', 'id="area"', 'id="topic"', 'id="asvs"', 'id="reset"'):
+        assert ctrl in hb_html
+    assert "3-Lane Discovery &amp; Efficiency Scorecard" in hb_html
+    assert "?? Blind-Only (0 SAST hits)" in hb_html
+    assert "?? Also hit by SAST" in hb_html
+    assert "?? Club + ISR Both" in hb_html
+    assert "verify_admin_digest accepts truncated digest prefixes" in hb_html
+    assert "Unreviewed degraded blind hunt package" in hb_html
+
+    # Verify verify_admin_digest was NOT falsely marked SAST-corroborated despite SCA zlib.h in src/auth.cpp:9
+    auth_rows = [r for r in hb_json["vulnerabilities"] if "verify_admin_digest" in (r.get("affected_symbols") or ())]
+    assert len(auth_rows) == 2
+    assert all(r["sast_overlap"] == "blind_only" for r in auth_rows)
+    assert all(r["club_and_hunt_both"] is True for r in auth_rows)
+
+    arch_rows = [r for r in hb_json["vulnerabilities"] if "open_bundle_entry" in (r.get("affected_symbols") or ())]
+    assert len(arch_rows) == 1
+    assert arch_rows[0]["sast_overlap"] == "sast_corroborated"
+    assert arch_rows[0]["sast_tools"] == ["CodeQL"]
+
+    # Determinism check
+    det_1 = render_issue_tracker_artifacts(run_root, observed_at="2026-12-17T12:00:00+00:00")
+    det_2 = render_issue_tracker_artifacts(run_root, observed_at="2026-12-17T12:00:00+00:00")
+    assert det_1["files"][HUNT_BLIND_HTML_NAME] == det_2["files"][HUNT_BLIND_HTML_NAME]
+    assert det_1["files"][HUNT_BLIND_JSON_NAME] == det_2["files"][HUNT_BLIND_JSON_NAME]
