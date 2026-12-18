@@ -617,12 +617,19 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
     project = _Projection(limits, secret_context=_is_secret_finding(finding, claim))
     evidence = []
     cited = set(finding.get("direct_evidence", ())) | set(finding.get("analyst_assessed_evidence", ()))
-    by_id = {row["relation_id"]: row for row in relations}
-    if not relations and kind == DossierKind.POC and finding.get("state") == "supported" and claim.get("cohort") == "independent_review_club":
+    by_id: dict[str, Mapping[str, Any]] = {}
+    for row in relations:
+        if isinstance(row, Mapping) and isinstance(row.get("relation_id"), str):
+            by_id.setdefault(row["relation_id"], row)
+    is_club_cohort = (
+        claim.get("cohort") == "independent_review_club"
+        or finding.get("cohort") == "independent_review_club"
+    )
+    if not by_id and kind == DossierKind.POC and finding.get("state") == "supported" and is_club_cohort:
         cited = set()
     if not cited <= set(by_id):
         raise IntegrityError("dossier finding cites relations absent from the accepted projection")
-    for relation in project.rows([by_id[key] for key in cited], "evidence"):
+    for relation in project.rows([by_id[key] for key in sorted(cited)], "evidence"):
         evidence.append({key: project.text(relation.get(key), "evidence." + key, identity=key in {
             "relation_id", "entity_id", "content_sha256", "retrieval_receipt_sha256", "shard_id"})
                          for key in ("relation_id", "predicate", "kind", "admissibility", "entity_id",

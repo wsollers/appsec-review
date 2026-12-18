@@ -153,24 +153,43 @@ def load_inputs(root: Path, verified: Mapping[str, Any], settings: DossierPublic
     projection = dict(raw_projection)
     proj_claims = list(raw_projection["claims"])
     proj_relations = dict(raw_projection.get("relations") or {})
-    existing_claim_ids = {str(row["claim_id"]) for row in proj_claims}
+    claim_idx_by_id = {str(row["claim_id"]): idx for idx, row in enumerate(proj_claims)}
     for f_id, raw_club in sorted(promoted.findings.items()):
         cid = str(raw_club["claim_id"])
-        if f_id in findings and cid not in existing_claim_ids:
-            existing_claim_ids.add(cid)
-            proj_claims.append({
-                "claim_id": cid,
-                "state": str(raw_club["state"]),
-                "lane": str(raw_club.get("lane") or "hunt"),
-                "package_id": str(raw_club.get("package_id") or ""),
-                "weakness_cwe": raw_club.get("weakness_cwe"),
-                "security_predicate": str(raw_club.get("security_predicate") or ""),
-                "statement": str(raw_club.get("statement") or raw_club.get("title") or ""),
-                "affected_entities": list(raw_club.get("affected_entities") or ()),
-                "cohort": str(raw_club.get("cohort") or "independent_review_club"),
-            })
-        if cid in promoted.relations_by_claim and cid not in proj_relations:
-            proj_relations[cid] = list(promoted.relations_by_claim[cid])
+        club_claim_row = {
+            "claim_id": cid,
+            "state": str(raw_club["state"]),
+            "lane": str(raw_club.get("lane") or "hunt"),
+            "package_id": str(raw_club.get("package_id") or ""),
+            "weakness_cwe": raw_club.get("weakness_cwe"),
+            "security_predicate": str(raw_club.get("security_predicate") or ""),
+            "statement": str(raw_club.get("statement") or raw_club.get("title") or ""),
+            "affected_entities": list(raw_club.get("affected_entities") or ()),
+            "cohort": str(raw_club.get("cohort") or "independent_review_club"),
+        }
+        if f_id in findings:
+            if cid not in claim_idx_by_id:
+                claim_idx_by_id[cid] = len(proj_claims)
+                proj_claims.append(club_claim_row)
+            elif proj_claims[claim_idx_by_id[cid]].get("state") != club_claim_row["state"]:
+                proj_claims[claim_idx_by_id[cid]] = club_claim_row
+        if cid in promoted.relations_by_claim:
+            existing_rels = list(proj_relations.get(cid) or ())
+            merged_by_rid: dict[str, Any] = {}
+            merged_order: list[str] = []
+            for r in existing_rels:
+                if isinstance(r, Mapping) and r.get("relation_id"):
+                    rid = str(r["relation_id"])
+                    if rid not in merged_by_rid:
+                        merged_by_rid[rid] = r
+                        merged_order.append(rid)
+            for r in promoted.relations_by_claim[cid]:
+                if isinstance(r, Mapping) and r.get("relation_id"):
+                    rid = str(r["relation_id"])
+                    if rid not in merged_by_rid:
+                        merged_by_rid[rid] = r
+                        merged_order.append(rid)
+            proj_relations[cid] = [merged_by_rid[rid] for rid in merged_order]
     projection["claims"] = proj_claims
     projection["relations"] = proj_relations
     claims = {row["claim_id"]: row for row in projection["claims"]}

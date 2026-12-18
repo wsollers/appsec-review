@@ -86,6 +86,7 @@ from appsec_review.review.independent_club import (
 )
 from appsec_review.review import ship_block
 from appsec_review.review.ledger import (
+    RELATION_SCHEMA,
     Projection,
     claim_from_json,
     claim_json,
@@ -1379,6 +1380,7 @@ def synthesize_promoted_club_finding(
         if r.kind is RelationKind.SUPPORTS
         and r.complete
         and r.admissibility is Admissibility.ANALYST_ASSESSED
+        and r.relation_id not in direct_set
     })[:256]
     if state_val == ClaimState.CONFIRMED.value:
         missing_predicates: list[str] = []
@@ -1620,10 +1622,17 @@ def synthesize_promoted_club_finding(
 
     confirmed_relations: list[dict[str, Any]] = []
     relations_ref: dict[str, str] | None = None
-    if state_val == ClaimState.CONFIRMED.value:
+    if state_val in {ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value}:
+        cited_relation_ids = set(direct_evidence) | set(analyst_assessed)
+        promoted_rel_map: dict[str, EvidenceRelation] = {
+            r.relation_id: r for r in counted_relations
+        }
+        for r in relations:
+            if r.relation_id in cited_relation_ids:
+                promoted_rel_map[r.relation_id] = r
         confirmed_relations = [
             relation_json(r)
-            for r in sorted(counted_relations, key=lambda item: item.relation_id)
+            for r in sorted(promoted_rel_map.values(), key=lambda item: item.relation_id)
         ]
         if schemas is not None:
             for rel_doc in confirmed_relations:
@@ -1752,6 +1761,37 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
     if not isinstance(raw_items, list):
         raise IntegrityError("promoted club downstream manifest items must be a list")
 
+    report_relations_by_claim: dict[str, dict[str, dict[str, Any]]] = {}
+    for prop_rec in report_doc.get("propositions") or ():
+        if not isinstance(prop_rec, Mapping):
+            continue
+        p_cid = str(prop_rec.get("claim_id") or "")
+        if not p_cid:
+            continue
+        p_cell_id = str(prop_rec.get("verifier_cell_id") or "") or None
+        raw_v_rec = prop_rec.get("verifier_receipt")
+        p_rec_sha = (
+            str(raw_v_rec["sha256"])
+            if isinstance(raw_v_rec, Mapping) and isinstance(raw_v_rec.get("sha256"), str)
+            else None
+        )
+        claim_rel_map = report_relations_by_claim.setdefault(p_cid, {})
+        for raw_rel in prop_rec.get("resolved_relations") or ():
+            if not isinstance(raw_rel, Mapping):
+                continue
+            rid = str(raw_rel.get("relation_id") or "")
+            if not rid or rid in claim_rel_map:
+                continue
+            rel_copy = dict(raw_rel)
+            rel_copy.setdefault("schema", RELATION_SCHEMA)
+            rel_copy.setdefault("claim_id", p_cid)
+            if "producing_cell_id" not in rel_copy and p_cell_id is not None:
+                rel_copy["producing_cell_id"] = p_cell_id
+            if "retrieval_receipt_sha256" not in rel_copy:
+                rel_copy["retrieval_receipt_sha256"] = p_rec_sha
+            rel_copy.setdefault("reason", None)
+            claim_rel_map[rid] = rel_copy
+
     findings: dict[str, dict[str, Any]] = {}
     package_records: dict[str, dict[str, Any]] = {}
     relations_by_claim: dict[str, list[dict[str, Any]]] = {}
@@ -1814,31 +1854,54 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
         }
 
         raw_rel_ref = item.get("relations")
-        if state_val == ClaimState.CONFIRMED.value:
-            if not isinstance(raw_rel_ref, Mapping) or not ({"path", "sha256"} <= set(raw_rel_ref)):
+        if state_val in {ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value}:
+            rel_by_id: dict[str, dict[str, Any]] = {}
+            if raw_rel_ref is not None:
+                if not isinstance(raw_rel_ref, Mapping) or not ({"path", "sha256"} <= set(raw_rel_ref)):
+                    raise IntegrityError(f"promoted club finding {f_id} has malformed bound relations reference")
+                rel_ref = {"path": str(raw_rel_ref["path"]), "sha256": str(raw_rel_ref["sha256"])}
+                rel_bundle = read_bound_json(resolved_root, rel_ref)
+                if (
+                    not isinstance(rel_bundle, Mapping)
+                    or rel_bundle.get("schema") != PROMOTED_CLUB_RELATIONS_SCHEMA
+                    or rel_bundle.get("claim_id") != claim_id
+                    or rel_bundle.get("finding_package_id") != f_id
+                    or not isinstance(rel_bundle.get("relations"), list)
+                ):
+                    raise IntegrityError(f"promoted club relations bundle disagrees with {claim_id}")
+                for r_row in rel_bundle["relations"]:
+                    if not isinstance(r_row, Mapping) or r_row.get("claim_id") != claim_id:
+                        raise IntegrityError(f"promoted club relation row has mismatched claim_id for {claim_id}")
+                    ent_id = str(r_row.get("entity_id") or "")
+                    if not ENTITY_ID.fullmatch(ent_id) or ent_id.startswith(TOOL_OBSERVATION_PREFIX):
+                        raise IntegrityError(f"promoted club relation row has invalid or SAST entity_id for {claim_id}")
+                    rid = str(r_row.get("relation_id") or "")
+                    if not rid or rid in rel_by_id:
+                        raise IntegrityError(f"promoted club relations bundle has missing or duplicate relation_id for {claim_id}")
+                    rel_by_id[rid] = dict(r_row)
+            elif state_val == ClaimState.CONFIRMED.value:
                 raise IntegrityError(f"confirmed promoted club finding {f_id} lacks bound relations reference")
-            rel_ref = {"path": str(raw_rel_ref["path"]), "sha256": str(raw_rel_ref["sha256"])}
-            rel_bundle = read_bound_json(resolved_root, rel_ref)
-            if (
-                not isinstance(rel_bundle, Mapping)
-                or rel_bundle.get("schema") != PROMOTED_CLUB_RELATIONS_SCHEMA
-                or rel_bundle.get("claim_id") != claim_id
-                or rel_bundle.get("finding_package_id") != f_id
-                or not isinstance(rel_bundle.get("relations"), list)
-            ):
-                raise IntegrityError(f"promoted club relations bundle disagrees with {claim_id}")
-            rel_rows: list[dict[str, Any]] = []
-            for r_row in rel_bundle["relations"]:
-                if not isinstance(r_row, Mapping) or r_row.get("claim_id") != claim_id:
-                    raise IntegrityError(f"promoted club relation row has mismatched claim_id for {claim_id}")
-                ent_id = str(r_row.get("entity_id") or "")
-                if not ENTITY_ID.fullmatch(ent_id) or ent_id.startswith(TOOL_OBSERVATION_PREFIX):
-                    raise IntegrityError(f"promoted club relation row has invalid or SAST entity_id for {claim_id}")
-                rel_rows.append(dict(r_row))
-            wanted_direct = set(f_doc.get("direct_evidence") or ())
-            if not (wanted_direct <= {str(r.get("relation_id")) for r in rel_rows}):
-                raise IntegrityError(f"promoted club relations for {claim_id} omit direct_evidence relation(s)")
-            relations_by_claim[claim_id] = rel_rows
+
+            wanted_direct = {str(rid) for rid in (f_doc.get("direct_evidence") or ())}
+            wanted_analyst = {str(rid) for rid in (f_doc.get("analyst_assessed_evidence") or ())}
+            wanted_all = wanted_direct | wanted_analyst
+            report_claim_rels = report_relations_by_claim.get(claim_id) or {}
+            for missing_rid in sorted(wanted_all - set(rel_by_id)):
+                fb_row = report_claim_rels.get(missing_rid)
+                if fb_row is None:
+                    continue
+                if fb_row.get("claim_id") != claim_id:
+                    raise IntegrityError(f"backfilled club relation row has mismatched claim_id for {claim_id}")
+                fb_ent_id = str(fb_row.get("entity_id") or "")
+                if not ENTITY_ID.fullmatch(fb_ent_id) or fb_ent_id.startswith(TOOL_OBSERVATION_PREFIX):
+                    raise IntegrityError(f"backfilled club relation row has invalid or SAST entity_id for {claim_id}")
+                rel_by_id[missing_rid] = dict(fb_row)
+
+            if not (wanted_all <= set(rel_by_id)):
+                raise IntegrityError(
+                    f"promoted club relations for {claim_id} omit cited evidence relation(s)"
+                )
+            relations_by_claim[claim_id] = [rel_by_id[rid] for rid in sorted(rel_by_id)]
 
     poc_candidates = parse_candidates(manifest_doc.get("poc_candidates", []))
     problems = check_against_review(poc_candidates, findings)
@@ -2436,6 +2499,8 @@ def preverify_independent_club_propositions(
             granted_entities: tuple[str, ...],
             round_index: int,
             prior_verifier_actors: tuple[ActorRecord, ...],
+            effective_fallback: Any | None = fallback_profile,
+            last_resort_non_distinct: bool = False,
         ) -> _VerifierCellRun:
             own_fut: Future[_VerifierCellRun] | None = None
             with inflight_guard:
@@ -2511,14 +2576,18 @@ def preverify_independent_club_propositions(
                                 return str(eff_prov), eff_mod
                     return default_spec.provider, default_spec.model
 
+                used_last_resort_non_distinct = False
                 executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
                 if (
                     outcome.record.status is not CellStatus.SUCCEEDED
                     and outcome.record.status is not CellStatus.NOT_LAUNCHED
-                    and not any(g.gap_class is GapClass.AUTHORITY_ERROR for g in outcome.gaps)
-                    and fallback_profile is not None
-                    and (executed_provider, executed_model) != (fallback_profile.provider, fallback_profile.model)
-                    and (active_spec.provider, active_spec.model) != (fallback_profile.provider, fallback_profile.model)
+                    and not any(
+                        g.gap_class in {GapClass.AUTHORITY_ERROR, GapClass.BUDGET_GAP}
+                        for g in outcome.gaps
+                    )
+                    and effective_fallback is not None
+                    and (executed_provider, executed_model) != (effective_fallback.provider, effective_fallback.model)
+                    and (active_spec.provider, active_spec.model) != (effective_fallback.provider, effective_fallback.model)
                 ):
                     fb_capability = CellCapability.issue(
                         run_id=unit.job.run_id,
@@ -2532,8 +2601,8 @@ def preverify_independent_club_propositions(
                         entities=granted_entities,
                         entity_prefixes=capability.entity_prefixes,
                         graph_scopes=capability.graph_scopes,
-                        max_queries=fallback_profile.max_queries,
-                        max_turns=fallback_profile.max_turns,
+                        max_queries=effective_fallback.max_queries,
+                        max_turns=effective_fallback.max_turns,
                         page_size=capability.page_size,
                         max_depth=capability.max_depth,
                         max_result_bytes=capability.max_result_bytes,
@@ -2547,29 +2616,41 @@ def preverify_independent_club_propositions(
                         fb_capability.max_turns,
                         fb_capability.page_size,
                     )
+                    fb_clear_kwargs: dict[str, Any] = {}
+                    for fname in ("fallback_provider", "fallback_model", "fallback_reasoning"):
+                        if fname in getattr(CellSpec, "__dataclass_fields__", {}):
+                            fb_clear_kwargs[fname] = None
                     fb_spec = replace(
                         active_spec,
                         guidance_bundle_sha256=fb_bundle_sha,
                         guidance_text=fb_prompt_text,
-                        provider=fallback_profile.provider,
-                        model=fallback_profile.model,
-                        reasoning=fallback_profile.reasoning,
-                        max_input_tokens=fallback_profile.max_input_tokens,
-                        max_output_tokens=fallback_profile.max_output_tokens,
-                        timeout_seconds=fallback_profile.timeout_seconds,
+                        provider=effective_fallback.provider,
+                        model=effective_fallback.model,
+                        reasoning=effective_fallback.reasoning,
+                        max_input_tokens=effective_fallback.max_input_tokens,
+                        max_output_tokens=effective_fallback.max_output_tokens,
+                        timeout_seconds=effective_fallback.timeout_seconds,
+                        **fb_clear_kwargs,
                     )
                     fb_requests: list[bytes] = []
+                    fb_attempts_cap = (
+                        1
+                        if last_resort_non_distinct
+                        else max(1, min(2, int(retry.max_attempts)))
+                    )
                     fb_outcome = _run_verifier_once(
                         fb_spec,
                         fb_capability,
                         fb_requests,
-                        attempts_cap=max(1, min(2, int(retry.max_attempts))),
+                        attempts_cap=fb_attempts_cap,
                     )
                     outcome = fb_outcome
                     active_spec = fb_spec
                     active_cid = fb_outcome.record.cell_id
                     captured_requests = fb_requests
                     executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
+                    if last_resort_non_distinct:
+                        used_last_resort_non_distinct = True
 
                 club_origin_actors = [
                     ActorRecord(
@@ -2593,7 +2674,11 @@ def preverify_independent_club_propositions(
                     model=executed_model,
                     conversation_id=active_cid,
                 )
-                v_model_distinct = model_distinct(verifier_actor, origin_reds)
+                v_model_distinct = (
+                    False
+                    if used_last_resort_non_distinct
+                    else model_distinct(verifier_actor, origin_reds)
+                )
                 v_provider_distinct = provider_distinct(verifier_actor, club_origin_actors)
 
                 relations: list[EvidenceRelation] = []
@@ -2770,6 +2855,8 @@ def preverify_independent_club_propositions(
                 blue_attempt_ids=blue_attempt_ids,
             )
             selected_profile = verifier_profile
+            effective_fallback = fallback_profile
+            promoted_for_distinct = False
             if fallback_profile is not None and origin_reds_for_prop:
                 primary_probe = ActorRecord("probe-primary", verifier_profile.provider, verifier_profile.model, "probe-primary")
                 fallback_probe = ActorRecord("probe-fallback", fallback_profile.provider, fallback_profile.model, "probe-fallback")
@@ -2777,6 +2864,14 @@ def preverify_independent_club_propositions(
                     fallback_probe, origin_reds_for_prop
                 ):
                     selected_profile = fallback_profile
+                    promoted_for_distinct = True
+                    effective_fallback = (
+                        verifier_profile
+                        if getattr(verifier_profile, "enabled", True)
+                        and (verifier_profile.provider, verifier_profile.model)
+                        != (selected_profile.provider, selected_profile.model)
+                        else None
+                    )
 
             pkg_id = f"independent_club:{prop.proposition_id}"
             pkg_sha = sha256_hex(clean_view)
@@ -2830,15 +2925,17 @@ def preverify_independent_club_propositions(
                 })
             )
             extra_spec_kwargs: dict[str, Any] = {}
-            if fallback_profile is not None and (selected_profile.provider, selected_profile.model) != (
-                fallback_profile.provider,
-                fallback_profile.model,
+            if (
+                not promoted_for_distinct
+                and effective_fallback is not None
+                and (selected_profile.provider, selected_profile.model)
+                != (effective_fallback.provider, effective_fallback.model)
             ):
                 spec_field_names = getattr(CellSpec, "__dataclass_fields__", {})
                 for fname, fval in (
-                    ("fallback_provider", fallback_profile.provider),
-                    ("fallback_model", fallback_profile.model),
-                    ("fallback_reasoning", fallback_profile.reasoning),
+                    ("fallback_provider", effective_fallback.provider),
+                    ("fallback_model", effective_fallback.model),
+                    ("fallback_reasoning", effective_fallback.reasoning),
                 ):
                     if fname in spec_field_names:
                         extra_spec_kwargs[fname] = fval
@@ -2886,6 +2983,8 @@ def preverify_independent_club_propositions(
                 granted_entities=state.granted_entities,
                 round_index=state.round_index,
                 prior_verifier_actors=state.prior_verifier_actors,
+                effective_fallback=effective_fallback,
+                last_resort_non_distinct=promoted_for_distinct,
             )
             cid = cell_run.outcome.record.cell_id
 
