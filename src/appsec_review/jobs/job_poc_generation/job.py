@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 import hashlib
+import math
 import time
 from pathlib import Path
 import shutil
@@ -136,8 +137,85 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
-def _order(candidates: Sequence[PocCandidate]) -> list[PocCandidate]:
-    return sorted(candidates, key=lambda item: (item.state != "confirmed", item.claim_id))
+DEFAULT_MAX_CANDIDATES = 96
+_STATE_RANK: Mapping[str, int] = {"confirmed": 0, "supported": 1}
+_SEVERITY_RANK: Mapping[str, int] = {
+    "critical": 0,
+    "high": 1,
+    "medium": 2,
+    "low": 3,
+    "info": 4,
+    "informational": 4,
+    "unknown": 4,
+}
+
+
+def _clean_poc_severity(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm == "info":
+            return "informational"
+        if norm in {"critical", "high", "medium", "low", "informational"}:
+            return norm
+    return None
+
+
+def _candidate_severity_rank(candidate: PocCandidate, finding: Mapping[str, Any] | None) -> int:
+    from appsec_review.jobs.job_remediation_planning.prioritization import (
+        _normalized_severity,
+        _scores_technical_severity,
+    )
+
+    if isinstance(finding, Mapping):
+        norm = _normalized_severity(finding)
+        if norm != "unknown":
+            return _SEVERITY_RANK.get(norm, 4)
+        block = finding.get("ship_block")
+        if isinstance(block, Mapping):
+            floor_sev = _clean_poc_severity(block.get("technical_severity_floor"))
+            if floor_sev is not None:
+                return _SEVERITY_RANK[floor_sev]
+        scored = _scores_technical_severity(finding)
+        if scored is not None:
+            return _SEVERITY_RANK.get(scored, 4)
+        for key in ("technical_severity", "severity", "standalone_severity"):
+            direct = _clean_poc_severity(finding.get(key))
+            if direct is not None:
+                return _SEVERITY_RANK[direct]
+    for key in ("technical_severity", "severity", "standalone_severity"):
+        direct = _clean_poc_severity(getattr(candidate, key, None))
+        if direct is not None:
+            return _SEVERITY_RANK[direct]
+    return 4
+
+
+def _candidate_priority_score(candidate: PocCandidate, finding: Mapping[str, Any] | None) -> float:
+    from appsec_review.jobs.job_remediation_planning.prioritization import _numeric_score
+
+    if isinstance(finding, Mapping):
+        for key in ("priority_score", "remediation_priority", "risk_score", "score", "cvss_score"):
+            val = finding.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                return max(0.0, min(100.0, float(val)))
+        return _numeric_score(finding)
+    val = getattr(candidate, "priority_score", None)
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return max(0.0, min(100.0, float(val)))
+    return 0.0
+
+
+def _order(
+    candidates: Sequence[PocCandidate],
+    findings: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[PocCandidate]:
+    def _sort_key(item: PocCandidate) -> tuple[int, int, float, str]:
+        finding = findings.get(item.finding_package_id) if isinstance(findings, Mapping) else None
+        state_rank = _STATE_RANK.get(item.state, 2)
+        sev_rank = _candidate_severity_rank(item, finding)
+        priority = _candidate_priority_score(item, finding)
+        return (state_rank, sev_rank, -priority, item.claim_id)
+
+    return sorted(candidates, key=_sort_key)
 
 
 def _pool(settings: PocGenerationSettings, items: Sequence[Any], work: Callable[[Any], Any]) -> list[Any]:
@@ -244,7 +322,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         planned: list[dict[str, Any]] = []
         omitted: list[str] = []
         language_sha = None
-        ordered = _order(verified.candidates)
+        ordered = _order(verified.candidates, verified.findings)
         for candidate in ordered[:settings.max_candidates]:
             finding = verified.findings[candidate.finding_package_id]
             planned.append({
@@ -356,7 +434,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
             unit.job.events.write("POC_WRITER_COMPLETED", claim_id=claim, outcome=outcome.status,
                                   attempts=len(outcome.attempts))
             return claim, {"outcome": outcome.status, "reason": outcome.reason, "result": outcome.result,
-                           "receipt": reference, "guidance_bundle_sha256": guidance.sha256}
+                           "receipt": reference, "guidance_bundle_sha256": guidance.sha256,
+                           "model": receipt["model"]}
 
         results = dict(_pool(settings, pending, one))
         return {"artifact": _write_json(unit, "write.json", {"schema": "appsec-review/poc-generation-write/1",
@@ -952,8 +1031,9 @@ def _package_candidate(run_root: Path, output_root: Path, settings: PocGeneratio
         "settings_sha256": settings.settings_sha256(), "status": status,
         "guidance_bundle_sha256": (written or {}).get("guidance_bundle_sha256"),
         "writer_receipt_sha256": ((written or {}).get("receipt") or {}).get("sha256"),
-        "model": {"provider": settings.writer.provider, "model": settings.writer.model,
-                  "reasoning": settings.writer.reasoning},
+        "model": dict((written or {}).get("model") or {"provider": settings.writer.provider,
+                                                       "model": settings.writer.model,
+                                                       "reasoning": settings.writer.reasoning}),
         "upstream": document["upstream"], "source_tree": plan_entry.get("build"),
         "image": {"image_id": (plan_entry.get("build") or {}).get("image_id")}}
     files = write_candidate(

@@ -11,7 +11,13 @@ from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.jobs.completion_contracts import FindingBinding
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
-from appsec_review.jobs.job_remediation_planning.prioritization import rank_findings_risk_first
+from appsec_review.jobs.job_remediation_planning.prioritization import (
+    _AUTHORITATIVE_SEVERITY_PROVIDERS,
+    _clean_severity,
+    _normalized_severity,
+    finding_risk_sort_key,
+    rank_findings_risk_first,
+)
 from appsec_review.retrieval.core import RetrievalGap, retrieval_caller
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_source_line
@@ -45,16 +51,103 @@ def merge_promoted_club_review(
         max_packages=max_packages,
     )
     promoted = load_promoted_club_findings(run_root)
-    if not promoted.relations_by_claim:
-        return augmented
+    if promoted.findings and augmented.get("packages"):
+        updated_pkgs: list[Mapping[str, Any]] = []
+        mutated = False
+        for pkg in augmented["packages"]:
+            fid = str(pkg.get("finding_package_id") or "")
+            raw_club = promoted.findings.get(fid)
+            if isinstance(raw_club, Mapping):
+                extra_sev = {
+                    k: raw_club[k]
+                    for k in ("severity", "technical_severity", "standalone_severity")
+                    if k not in pkg and isinstance(raw_club.get(k), str) and raw_club[k].strip()
+                }
+                if extra_sev:
+                    updated_pkgs.append({**pkg, **extra_sev})
+                    mutated = True
+                    continue
+            updated_pkgs.append(pkg)
+        if mutated:
+            augmented["packages"] = updated_pkgs
     rel_map = dict(augmented.get("_promoted_club_relations") or {})
-    merged_cids = {str(item.get("claim_id") or "") for item in augmented.get("packages", ())}
+    merged_cids = {str(item.get("claim_id") or "") for item in augmented.get("packages", ()) if item.get("claim_id")}
     for cid, rows in sorted(promoted.relations_by_claim.items()):
         if cid in merged_cids and cid not in rel_map:
             rel_map[cid] = list(rows)
+    missing_club_cids = {
+        str(f_doc.get("claim_id") or "")
+        for f_doc in promoted.findings.values()
+        if str(f_doc.get("claim_id") or "") in merged_cids
+        and str(f_doc.get("claim_id") or "") not in rel_map
+    }
+    if missing_club_cids:
+        for cid, rows in sorted(_load_club_report_relations(run_root, missing_club_cids).items()):
+            if cid not in rel_map:
+                rel_map[cid] = rows
     if rel_map:
         augmented["_promoted_club_relations"] = rel_map
     return augmented
+
+
+def _load_club_report_relations(run_root: Path, wanted_claim_ids: set[str]) -> dict[str, list[dict[str, Any]]]:
+    if not wanted_claim_ids:
+        return {}
+    from dataclasses import replace as _replace
+    from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
+    from appsec_review.jobs.bound_artifacts import artifact_ref
+    from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+        INDEPENDENT_CLUB_VERIFICATION_SCHEMA,
+        _pinned_handoff_verification_ref,
+    )
+    from appsec_review.jobs.job_poc_generation.candidates import ENTITY_ID
+    from appsec_review.review.capability import TOOL_OBSERVATION_PREFIX
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
+    resolved_root = Path(run_root).resolve()
+    resolved_inputs = resolve_artifact_inputs(
+        resolved_root,
+        _replace(INDEPENDENT_CLUB_VERIFICATION, optional=True),
+    )
+    report_items = [item for item in resolved_inputs if item.relative_path == "report.json"]
+    if len(report_items) != 1:
+        return {}
+    report_item = report_items[0]
+    pinned_ref = _pinned_handoff_verification_ref(resolved_root)
+    if pinned_ref is not None:
+        if (resolved_root / pinned_ref["path"]).resolve() != report_item.path.resolve():
+            raise IntegrityError("independent_club_verification report.json disagrees with accepted review handoff")
+        report_ref = pinned_ref
+    else:
+        report_ref = artifact_ref(resolved_root, report_item.path)
+    report_doc = read_bound_json(resolved_root, report_ref)
+    if (
+        not isinstance(report_doc, Mapping)
+        or report_doc.get("schema") != INDEPENDENT_CLUB_VERIFICATION_SCHEMA
+        or report_doc.get("sast_blind") is not True
+    ):
+        return {}
+    resolved_map: dict[str, list[dict[str, Any]]] = {}
+    for prop in report_doc.get("propositions") or ():
+        if not isinstance(prop, Mapping):
+            continue
+        cid = str(prop.get("claim_id") or "")
+        if cid not in wanted_claim_ids:
+            continue
+        raw_rels = prop.get("resolved_relations")
+        if not isinstance(raw_rels, list):
+            continue
+        valid_rows: list[dict[str, Any]] = []
+        for r_row in raw_rels:
+            if not isinstance(r_row, Mapping) or r_row.get("claim_id") != cid:
+                continue
+            ent_id = str(r_row.get("entity_id") or "")
+            if not ENTITY_ID.fullmatch(ent_id) or ent_id.startswith(TOOL_OBSERVATION_PREFIX):
+                continue
+            valid_rows.append(dict(r_row))
+        if valid_rows:
+            resolved_map[cid] = valid_rows
+    return resolved_map
 
 
 def load_review(run_root: Path, repository_root: Path, bounds: RemediationBounds) -> dict[str, Any]:
@@ -66,12 +159,75 @@ def load_review(run_root: Path, repository_root: Path, bounds: RemediationBounds
     return merge_promoted_club_review(run_root, verified, max_packages=bounds.max_packages)
 
 
+def _admitted_supported_severity(finding: Mapping[str, Any]) -> str | None:
+    sev = _normalized_severity(finding)
+    if sev in {"critical", "high"}:
+        return sev
+    if sev != "unknown":
+        return None
+    block = finding.get("ship_block")
+    if isinstance(block, Mapping):
+        floor_sev = _clean_severity(block.get("technical_severity_floor"))
+        if floor_sev in {"critical", "high"}:
+            return floor_sev
+        missing_factors = block.get("missing_factors")
+        if (
+            block.get("technical_severity") is None
+            and isinstance(missing_factors, Sequence)
+            and not isinstance(missing_factors, (str, bytes))
+            and "unscored_independent_club_finding" in missing_factors
+        ):
+            for key in ("technical_severity", "severity", "standalone_severity"):
+                direct = _clean_severity(finding.get(key))
+                if direct in {"critical", "high"}:
+                    return direct
+    scores = finding.get("scores")
+    if isinstance(scores, Sequence) and not isinstance(scores, (str, bytes)):
+        auth_floors: list[str] = []
+        for entry in scores:
+            if not isinstance(entry, Mapping):
+                continue
+            provider = entry.get("provider")
+            dim = entry.get("technical_severity")
+            if not isinstance(provider, Mapping) or not (
+                provider.get("implementation") in _AUTHORITATIVE_SEVERITY_PROVIDERS
+                or provider.get("id") in _AUTHORITATIVE_SEVERITY_PROVIDERS
+                or (isinstance(dim, Mapping) and dim.get("scale") in _AUTHORITATIVE_SEVERITY_PROVIDERS)
+            ):
+                continue
+            sa = entry.get("severity_assessment")
+            if isinstance(sa, Mapping):
+                flr = _clean_severity(sa.get("severity_floor"))
+                if flr is not None:
+                    auth_floors.append(flr)
+        if auth_floors and len(set(auth_floors)) == 1 and auth_floors[0] in {"critical", "high"}:
+            return auth_floors[0]
+    return None
+
+
 def confirmed_findings(review: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    confirmed = set(review["partition"]["confirmed"])
-    findings = [item for item in review["packages"] if item["finding_package_id"] in confirmed]
-    if len(findings) != len(confirmed) or any(item["state"] != "confirmed" for item in findings):
+    partition = review["partition"]
+    confirmed = set(partition["confirmed"])
+    confirmed_items = [item for item in review["packages"] if item["finding_package_id"] in confirmed]
+    if len(confirmed_items) != len(confirmed) or any(item["state"] != "confirmed" for item in confirmed_items):
         raise IntegrityError("remediation intake is not exactly the verified confirmed partition")
-    return rank_findings_risk_first(findings)
+    raw_supported = partition.get("supported") or ()
+    supported = set(raw_supported)
+    if confirmed & supported:
+        raise IntegrityError("remediation intake partitions overlap between confirmed and supported")
+    supported_items = [item for item in review["packages"] if item["finding_package_id"] in supported]
+    if supported and (
+        len(supported_items) != len(supported)
+        or any(item["state"] != "supported" for item in supported_items)
+    ):
+        raise IntegrityError("remediation intake is not consistent with the verified supported partition")
+    admitted_supported: list[tuple[int, Mapping[str, Any]]] = []
+    for item in supported_items:
+        sev = _admitted_supported_severity(item)
+        if sev in {"critical", "high"}:
+            admitted_supported.append((0 if sev == "critical" else 1, item))
+    admitted_supported.sort(key=lambda pair: (pair[0], *finding_risk_sort_key(pair[1])[1:]))
+    return [*rank_findings_risk_first(confirmed_items), *(pair[1] for pair in admitted_supported)]
 
 
 def binding(finding: Mapping[str, Any]) -> dict[str, str]:
@@ -92,6 +248,8 @@ def evidence_relations(run_root: Path, review: Mapping[str, Any], finding: Mappi
                 load_promoted_club_findings,
             )
             raw_rows = load_promoted_club_findings(run_root).relations_by_claim.get(claim_id, ())
+            if not raw_rows:
+                raw_rows = _load_club_report_relations(run_root, {claim_id}).get(claim_id, ())
     rows = [row for row in (raw_rows or ()) if row["relation_id"] in wanted]
     if {row["relation_id"] for row in rows} != wanted:
         raise IntegrityError("confirmed finding evidence is absent from the accepted projection")

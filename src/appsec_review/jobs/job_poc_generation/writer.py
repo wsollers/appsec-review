@@ -61,6 +61,13 @@ MAX_DECLARATION_ROWS = 16
 MAX_DECLARATION_NAME_CHARS = 256
 MAX_HARNESS_BYTES = 49_152
 ANSWER_NAME = "writer-answer"
+JSON_ESCAPING_REPAIR_HINT = (
+    'Ensure all embedded C/C++/shell code inside JSON string fields properly escapes quotes (\"), '
+    'backslashes (\\), and newlines (\n), and emit no markdown fences or text outside the single JSON object.'
+)
+_GEMINI_FAILOVER_SOURCES = frozenset({"gemini-4-neon", "gemini-4-carbon"})
+_GEMINI_FAILOVER_MODEL = "gemini-4-hydrogen"
+_SNIPPET_MAX_CHARS = 160
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +123,7 @@ class Attempt:
     output_tokens: int | None = None
     failure: BaseException | FailureCategory = FailureCategory.SCHEMA
     denied: dict[str, int] = field(default_factory=dict)
+    effective_model: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,11 +132,13 @@ class WriterOutcome:
     result: Mapping[str, Any] | None
     reason: str
     attempts: tuple[Attempt, ...]
+    served_profile: ModelProfile | None = None
 
     def receipt(self, claim_id: str, brief_sha256: str, guidance_sha256: str, profile: ModelProfile) -> dict[str, Any]:
+        active = self.served_profile if self.served_profile is not None else profile
         return {"schema": RECEIPT_SCHEMA, "claim_id": claim_id, "brief_sha256": brief_sha256,
                 "guidance_bundle_sha256": guidance_sha256,
-                "model": {"provider": profile.provider, "model": profile.model, "reasoning": profile.reasoning},
+                "model": {"provider": active.provider, "model": active.model, "reasoning": active.reasoning},
                 "status": self.status, "reason": self.reason or None,
                 "attempts": [{"attempt": item.number, "status": item.status, "reason": item.reason or None,
                               "turns": item.turns, "queries": item.queries, "denials": item.denials,
@@ -140,6 +150,133 @@ class WriterOutcome:
 
 def _sha(value: Any) -> str:
     return hashlib.sha256(canonical_json(json.loads(json.dumps(value, default=str)))).hexdigest()
+
+
+def _sanitize_error_snippet(text: str, *, center: int | None = None, max_chars: int = _SNIPPET_MAX_CHARS) -> str:
+    if not text or max_chars <= 0:
+        return ""
+    if center is not None and 0 <= center <= len(text):
+        half = max(16, max_chars // 2)
+        start = max(0, center - half)
+        raw_window = text[start:start + max_chars * 2]
+    else:
+        raw_window = text[:max_chars * 2]
+    pieces: list[str] = []
+    for ch in raw_window:
+        if ch == "\n":
+            pieces.append("\\n")
+        elif ch == "\r":
+            pieces.append("\\r")
+        elif ch == "\t":
+            pieces.append("\\t")
+        elif ch == "<":
+            pieces.append("[")
+        elif ch == ">":
+            pieces.append("]")
+        elif ord(ch) < 32 or ord(ch) == 127:
+            pieces.append("?")
+        else:
+            pieces.append(ch)
+        if sum(len(part) for part in pieces) >= max_chars:
+            break
+    return "".join(pieces)[:max_chars]
+
+
+def _extract_json_decode_diagnostic(exc: ModelOutputError) -> tuple[str | None, str | None]:
+    for linked in (exc.__cause__, exc.__context__):
+        if isinstance(linked, json.JSONDecodeError):
+            diag = (
+                f"JSONDecodeError: {linked.msg} at line {linked.lineno} "
+                f"column {linked.colno} (char {linked.pos})"
+            )
+            return diag, _sanitize_error_snippet(linked.doc, center=linked.pos)
+    raw = (
+        exc.rejected_output
+        if isinstance(exc.rejected_output, str) and exc.rejected_output
+        else (exc.raw_response if isinstance(exc.raw_response, str) and exc.raw_response else None)
+    )
+    if not raw:
+        return None, None
+    probe = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", probe, re.I | re.S)
+    if fenced:
+        probe = fenced.group(1).strip()
+    elif probe.startswith("```"):
+        first_nl = probe.find("\n")
+        if first_nl != -1:
+            probe = probe[first_nl + 1:].strip()
+    best_err: json.JSONDecodeError | None = None
+    best_abs_pos = -1
+    try:
+        json.loads(probe)
+    except json.JSONDecodeError as err:
+        best_err = err
+        best_abs_pos = err.pos
+    brace_idx = probe.find("{")
+    if brace_idx > 0:
+        try:
+            json.JSONDecoder().raw_decode(probe[brace_idx:])
+        except json.JSONDecodeError as inner_err:
+            abs_pos = brace_idx + inner_err.pos
+            if abs_pos >= best_abs_pos:
+                best_err = inner_err
+                best_abs_pos = abs_pos
+    if best_err is not None:
+        line_no = probe.count("\n", 0, best_abs_pos) + 1
+        last_nl = probe.rfind("\n", 0, best_abs_pos)
+        col_no = best_abs_pos + 1 if last_nl == -1 else best_abs_pos - last_nl
+        diag = (
+            f"JSONDecodeError: {best_err.msg} at line {line_no} "
+            f"column {col_no} (char {best_abs_pos})"
+        )
+        return diag, _sanitize_error_snippet(probe, center=best_abs_pos)
+    return None, _sanitize_error_snippet(probe)
+
+
+def _model_output_repair_errors(exc: ModelOutputError) -> tuple[str, ...]:
+    base = f"the reply was not exactly one {TURN_SCHEMA} object"
+    details: list[str] = []
+    msg = " ".join(str(exc).split())[:160]
+    if msg and msg != base:
+        details.append(msg)
+    if exc.failure_class:
+        details.append(f"failure_class={exc.failure_class}")
+    if exc.stop_reason:
+        details.append(f"stop_reason={exc.stop_reason}")
+    decode_diag, snippet = _extract_json_decode_diagnostic(exc)
+    if decode_diag:
+        details.append(decode_diag)
+    header = f"{base} ({'; '.join(details)})" if details else base
+    items = [header[:360]]
+    if snippet:
+        items.append(f"offending_snippet: {snippet}")
+    items.append(JSON_ESCAPING_REPAIR_HINT)
+    return tuple(items)
+
+
+def _resolve_fallback_profile(
+    settings: PocGenerationSettings,
+    primary: ModelProfile,
+    explicit_fallback: ModelProfile | None = None,
+) -> ModelProfile | None:
+    candidate = explicit_fallback if explicit_fallback is not None else settings.models.get("fallback")
+    if candidate is None:
+        if (
+            str(primary.provider).strip().lower() == "copilot-sdk"
+            and str(primary.model).strip().lower() in _GEMINI_FAILOVER_SOURCES
+        ):
+            candidate = replace(primary, model=_GEMINI_FAILOVER_MODEL, reasoning="high")
+    if candidate is None:
+        return None
+    if (
+        str(candidate.provider).strip().lower(),
+        str(candidate.model).strip().lower(),
+    ) == (
+        str(primary.provider).strip().lower(),
+        str(primary.model).strip().lower(),
+    ):
+        return None
+    return candidate
 
 
 def tool_catalog(max_window_lines: int = MAX_WINDOW_LINES,
@@ -332,6 +469,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
             max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
             repair_errors=repair if turn_number == 1 else (), cell_id=f"poc-writer:{claim_id}")
         request = step_down_gemini_reasoning_on_timeout(request, number, last_error)
+        attempt.effective_model = request.model
         entry: dict[str, Any] = {"turn": turn_number, "request_sha256": _sha(asdict(request)),
                                  "final_required": final_required, "action": None, "response_sha256": None,
                                  "retrievals": []}
@@ -343,7 +481,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                                    retry_count=number - 1, retry_reason=retry_reason)
         except ModelOutputError as exc:
             attempt.status, attempt.reason = "invalid", "model_output_unparseable"
-            attempt.repair_errors = (f"the reply was not exactly one {TURN_SCHEMA} object",)
+            attempt.repair_errors = _model_output_repair_errors(exc)
             attempt.failure = exc
             return attempt
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
@@ -490,6 +628,7 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
 def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSettings | None = None,
                infer: Callable[..., Any], reader: Reader, schemas: Any, claim_id: str,
                package_id: str = "",
+               fallback: ModelProfile | None = None,
                min_requests_per_turn: int | None = None,
                max_requests_per_turn: int | None = None,
                max_window_lines: int | None = None,
@@ -505,11 +644,20 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
     except BriefTooLarge as exc:
         return WriterOutcome("failed", None, str(exc), ())
     profile = active_settings.writer
+    fallback_profile = _resolve_fallback_profile(active_settings, profile, fallback)
     policy = RetryPolicy(active_settings.max_attempts, active_settings.retry_on_timeout,
                          active_settings.retry_on_provider_error, active_settings.retry_on_invalid_output)
-    max_calls = max(1, policy.attempts * profile.max_turns)
-    engine = Execution(timeout_seconds=max_calls * profile.timeout_seconds,
-                       max_calls=policy.attempts * profile.max_turns)
+    primary_calls = max(1, policy.attempts * profile.max_turns)
+    fallback_calls = (
+        max(1, fallback_profile.max_turns)
+        if fallback_profile is not None and active_settings.retry_on_invalid_output
+        else 0
+    )
+    total_timeout = primary_calls * profile.timeout_seconds + (
+        fallback_calls * fallback_profile.timeout_seconds if fallback_profile is not None else 0
+    )
+    engine = Execution(timeout_seconds=total_timeout,
+                       max_calls=policy.attempts * profile.max_turns + fallback_calls)
     attempts: list[Attempt] = []
     repair: tuple[str, ...] = ()
     retry_reason = None
@@ -531,8 +679,14 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
                            last_error=last_error)
         attempts.append(attempt)
         if attempt.status in {"answered", "declined"}:
+            served = (
+                fallback_profile
+                if fallback_profile is not None
+                and str(attempt.effective_model).strip().lower() == str(fallback_profile.model).strip().lower()
+                else None
+            )
             return WriterOutcome("answered" if attempt.status == "answered" else "declined", attempt.result, "",
-                                 tuple(attempts))
+                                 tuple(attempts), served_profile=served)
         try:
             retry = engine.retry(number, attempt.failure, policy)
         except ExecutionLimit:
@@ -543,6 +697,37 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
         last_error = attempt.failure if isinstance(attempt.failure, BaseException) else None
         retry_reason = ("timeout" if attempt.status == "timed_out" else
                         "provider" if attempt.status == "failed" else "schema")
+    if (
+        attempts
+        and isinstance(attempts[-1].failure, ModelOutputError)
+        and active_settings.retry_on_invalid_output
+        and fallback_profile is not None
+        and not any(
+            str(item.effective_model).strip().lower() == str(fallback_profile.model).strip().lower()
+            for item in attempts
+        )
+    ):
+        fb_attempt = _attempt(
+            len(attempts) + 1, brief, guidance, fallback_profile, infer, reader, schemas,
+            attempts[-1].repair_errors, claim_id, engine, "schema",
+            settings=active_settings,
+            bounds=active_settings.bounds,
+            package_id=package_id,
+            min_requests_per_turn=min_requests_per_turn,
+            max_requests_per_turn=max_requests_per_turn,
+            max_window_lines=max_window_lines,
+            max_declaration_rows=max_declaration_rows,
+            max_declaration_name_chars=max_declaration_name_chars,
+            max_harness_bytes=max_harness_bytes,
+            can_repair_decline=False,
+            call_denylist=active_settings.policy.call_denylist,
+            last_error=attempts[-1].failure,
+        )
+        attempts.append(fb_attempt)
+        if fb_attempt.status in {"answered", "declined"}:
+            return WriterOutcome("answered" if fb_attempt.status == "answered" else "declined",
+                                 fb_attempt.result, "", tuple(attempts),
+                                 served_profile=fallback_profile)
     last = attempts[-1]
     return WriterOutcome("failed", None, f"writer_{last.status}:{last.reason}", tuple(attempts))
 

@@ -3821,7 +3821,7 @@ workers = 1
 [jobs.job_poc_generation.settings]
 enabled = true
 workers = 4
-max_candidates = 64
+max_candidates = 96
 # red_correct: the judge sided with the analyst. not_convened: no judge saw the claim (judge disabled or not
 # launched); partly/unresolved: confirmed by independent R5/R6 verifier without adverse judge refutation.
 accepted_judge_verdicts = ["red_correct", "not_convened", "partly", "unresolved"]
@@ -4063,7 +4063,7 @@ workers = 1
 [jobs.job_remediation_validation.steps.load.tasks.verify_inputs]
 
 [jobs.job_remediation_validation.steps.assess]
-workers = 1
+workers = 10
 [jobs.job_remediation_validation.steps.assess.tasks.validate]
 
 [jobs.job_remediation_validation.steps.acceptance]

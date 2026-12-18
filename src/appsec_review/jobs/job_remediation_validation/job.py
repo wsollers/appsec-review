@@ -90,6 +90,7 @@ CONSUMES = dedup_artifacts(
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("validate",), "acceptance": ("publish_handoff",)}
 STATIC_SCHEMA_ROOT = Path("docs") / "schemas" / "remediation-validation"
 POC_SCHEMA_ROOT = Path("docs") / "schemas" / "poc-generation"
+DEFAULT_MAX_WORKERS = 10
 ExecutorFactory = Callable[[UnitContext, BuildProfile], Any]
 
 
@@ -219,7 +220,7 @@ def semantic_answer(value: Any, settings: RemediationValidationSettings, evidenc
 
 def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory | None = None,
               builds_factory: Callable[[Path], AcceptedBuilds] | None = None,
-              repository_root: Path | None = None, max_workers: int = 4) -> Job:
+              repository_root: Path | None = None, max_workers: int = DEFAULT_MAX_WORKERS) -> Job:
     if isinstance(max_workers, bool) or not isinstance(max_workers, int):
         raise ValueError("max_workers must be an integer")
     configured_max_workers = max(1, max_workers)
@@ -317,7 +318,15 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             result["cleanup"] = write_json(unit, f"{index}/cleanup.json", receipt, root=receipts_dir)
             if not receipt["removed"]:
                 raise IntegrityError(f"remediation scratch cleanup failed: {receipt['error']}")
-        if result["status"] != Status.BUILD_CHECKED.value and result["reason"] != "served_model_mismatch":
+        clean_static_checked = (
+            result["status"] == Status.STATIC_CHECKED.value
+            and result["reason"] != "build_unavailable_static_checks_only"
+        )
+        if (
+            result["status"] != Status.BUILD_CHECKED.value
+            and not clean_static_checked
+            and result["reason"] != "served_model_mismatch"
+        ):
             result["gaps"].append(f"remediation_validation:{finding['claim_id']}:{result['status']}")
         remediation_schemas.validate("validation", result)
         reference = write_json(unit, f"{index}/validation.json", result, root=receipts_dir)
@@ -703,8 +712,18 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             duration_ms = max(0, int((time.monotonic() - started) * 1000))
             return row, deferred_events, duration_ms, output_bytes
 
+        step_workers = 1
+        try:
+            step_workers = max(1, int(unit.job.config.step("assess").workers))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            step_workers = 1
+        effective_max_workers = (
+            step_workers
+            if max_workers == DEFAULT_MAX_WORKERS and step_workers > 1
+            else configured_max_workers
+        )
         proposal_count = len(proposal_indices)
-        worker_count = max(1, min(proposal_count, configured_max_workers))
+        worker_count = max(1, min(proposal_count, effective_max_workers))
         actionable_outcomes: dict[int, tuple[dict[str, Any], list[tuple[str, Any]], int, int]] = {}
         if proposal_count <= 1 or worker_count == 1:
             for index in actionable_indices:
