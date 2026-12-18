@@ -91,17 +91,23 @@ def test_central_toml_pins_the_verified_catalogs_and_profiles() -> None:
     assert set(catalogs) == set(SUPPORTED_FAMILIES)
     assert settings["asvs_level"] == 2 and settings["masvs_profile"] == "L2"
     assert config.dagster.pool_limits["owasp_validator"] == 4
-    assert config.dagster.pool_limits["owasp_verification"] == 2
+    assert config.dagster.pool_limits["owasp_verification"] == 4
 
 
 def test_job_topology_exposes_independent_validation_cells_and_join_barrier() -> None:
     job = build_job()
     units = {unit.unit_id: unit for unit in job.units}
     cells = {f"validation.cell_0{index}" for index in range(1, 5)}
-    assert cells <= set(units)
+    verify_cells = {f"verification.cell_0{index}" for index in range(1, 5)}
+    assert cells <= set(units) and verify_cells <= set(units)
     assert all(units[cell].dependencies == ("batching.partition_work", "batching.build_packages")
                for cell in cells)
-    assert set(units["verification.independent_review"].dependencies) == cells
+    assert all(
+        units[f"verification.cell_0{index}"].dependencies
+        == ("batching.partition_work", "batching.build_packages", f"validation.cell_0{index}")
+        for index in range(1, 5)
+    )
+    assert set(units["verification.independent_review"].dependencies) == verify_cells
     assert "verification.independent_review" in units["join.deterministic_join"].dependencies
     assert "join.deterministic_join" in units["publication.publish_indexes"].dependencies
 

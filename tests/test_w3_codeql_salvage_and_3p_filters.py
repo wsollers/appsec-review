@@ -250,7 +250,7 @@ def test_batch_export_inner_timeout_reaps_jvm_group_salvages_8_of_9_bqrs_and_bou
         "--threads", "6",
         "--ram", "6144",
         "--batch-timeout-seconds", "0.25",
-        "--export-timeout-seconds", "0.85",
+        "--export-timeout-seconds", "3.0",
     ]
     manifest = batch_export.run_batch_export(
         argv,

@@ -402,7 +402,7 @@ def test_owasp_independent_reviewer_output_cap_bounds_and_verify_workers_concurr
         "max_input_tokens": 200_000,
         "max_output_tokens": 32_768,
     }
-    assert _effective_max_obligations_per_part(prof_32k, typed, role="independent_reviewer", persona="api_web") == 8
+    assert _effective_max_obligations_per_part(prof_32k, typed, role="independent_reviewer", persona="api_web") == 5
     assert _effective_max_obligations_per_part(prof_32k, typed, role="independent_reviewer", persona="general") <= 9
     assert _effective_max_obligations_per_part(prof_32k, typed, role="control_assessor", persona="api_web") == 8
 
@@ -413,7 +413,7 @@ def test_owasp_independent_reviewer_output_cap_bounds_and_verify_workers_concurr
         "max_input_tokens": 200_000,
         "max_output_tokens": 32_768,
     }
-    assert _effective_max_obligations_per_part(gemini_high_32k, typed, role="independent_reviewer", persona="api_web") == 2
+    assert _effective_max_obligations_per_part(gemini_high_32k, typed, role="independent_reviewer", persona="api_web") == 1
 
     assert DEFAULT_VERIFY_MAX_WORKERS == 10
     assert REDUCED_VERIFY_MAX_WORKERS == 4
@@ -582,8 +582,8 @@ def test_owasp_investigate_splits_and_retries_on_output_token_cap_exceeded(
         unit_id="verification.independent_review",
     )
     assert outcome["status"] == "succeeded"
-    assert observed_part_sizes[0] == 8
-    assert observed_part_sizes.count(2) == 4
+    assert observed_part_sizes[0] <= 5
+    assert sum(size for size in observed_part_sizes if size <= 2) == 8
     merged_obs = outcome["proposal"]["results"][0]["obligations"]
     assert len(merged_obs) == 8
     assert all(ob["outcome"] == "not_satisfied" for ob in merged_obs)

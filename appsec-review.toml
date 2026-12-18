@@ -288,7 +288,7 @@ lifecycle = 1
 cpp_build = 4
 cpp_analysis = 6
 owasp_validator = 4
-owasp_verification = 2
+owasp_verification = 4
 ci_linter = 8
 inference_teams = 2              # one per lane unit; model concurrency is set by review_teams
 inference_score = 4
@@ -3031,7 +3031,11 @@ workers = 4
 [jobs.job_owasp_control_assessment.steps.validation.tasks.cell_04]
 
 [jobs.job_owasp_control_assessment.steps.verification]
-workers = 2
+workers = 4
+[jobs.job_owasp_control_assessment.steps.verification.tasks.cell_01]
+[jobs.job_owasp_control_assessment.steps.verification.tasks.cell_02]
+[jobs.job_owasp_control_assessment.steps.verification.tasks.cell_03]
+[jobs.job_owasp_control_assessment.steps.verification.tasks.cell_04]
 [jobs.job_owasp_control_assessment.steps.verification.tasks.independent_review]
 
 [jobs.job_owasp_control_assessment.steps.join]
