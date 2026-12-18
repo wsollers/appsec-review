@@ -1491,12 +1491,40 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
     from appsec_review.owasp_workbench.engine import control_evidence_references, verified_control_gap_candidate
     from appsec_review.owasp_workbench.evidence import redact
 
+    _DIAGNOSTIC_TOKEN_SPAN = re.compile(
+        r"(?<![\w$.-])"
+        r"(?P<lhs>"
+        r"[A-Z][A-Za-z0-9]*(?:Error|Exception|Exceeded|Failure|Timeout|Gap|Rejected|Blocked|Aborted)"
+        r"|(?:model_)?token_(?:cap|limit|budget|count|usage|ceiling|quota)(?:_[a-z0-9_]+)*"
+        r"|(?:max_|min_|input_|output_|prompt_|completion_|total_|reasoning_|cached_)+tokens?"
+        r")"
+        r"(?P<sep>\s*[:=]\s*)"
+        r"(?P<rhs>(?!(?:sk_live_|gh[pousr]_|github_pat_|AKIA|Bearer\b))[a-z0-9_.-]{1,64})"
+        r"(?![\w$.-])"
+    )
+
+    def _redact_preserving_diagnostics(text: str) -> str:
+        if "PRIVATE KEY-----" in text:
+            return redact(text)[0]
+        parts: list[str] = []
+        cursor = 0
+        for match in _DIAGNOSTIC_TOKEN_SPAN.finditer(text):
+            if match.start() > cursor:
+                parts.append(redact(text[cursor:match.start()])[0])
+            parts.append(match.group(0))
+            cursor = match.end()
+        if cursor == 0:
+            return redact(text)[0]
+        if cursor < len(text):
+            parts.append(redact(text[cursor:])[0])
+        return "".join(parts)
+
     def clean(value: Any) -> Any:
         if isinstance(value, Mapping):
             return {key: clean(child) for key, child in value.items()}
         if isinstance(value, (list, tuple)):
             return [clean(child) for child in value]
-        return redact(value)[0] if isinstance(value, str) else value
+        return _redact_preserving_diagnostics(value) if isinstance(value, str) else value
 
     citations = control_evidence_references(record)
     evidence, categories = [], {}

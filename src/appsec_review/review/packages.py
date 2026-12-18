@@ -59,7 +59,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 import hashlib
 from itertools import zip_longest
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Any
 
 from appsec_review.debug_symbols.filtering import (
@@ -648,6 +648,11 @@ def compact_coverage_gaps(gaps: Sequence[ScopeGap], subject: str, tier: int = 0)
 
 
 MAX_CONTROL_ASSESSMENT_TIER = 4
+MAX_COMPACTED_CONTROL_BYTES = 4096
+OVERSIZED_CONTROL_ASSESSMENT_BYTES = 16_384
+_SCHEMA_ARTIFACT_KEYS = (
+    "identity", "name", "path", "workspace_path", "sha256", "build_unit_id", "provenance", "provenance_omitted",
+)
 _OBLIGATION_SPEC_KEYS = (
     "obligation_id", "rule_version", "control_identity", "component_id", "subject_id", "subject_scope",
     "scope", "invariant", "supported", "material", "evidence_mode", "required_categories",
@@ -753,6 +758,17 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
                 minimal[key] = assessment[key]
         if "message" in assessment and assessment["message"] is not None:
             minimal["message"] = _clip_control_text(assessment["message"], 240)
+        if len(canonical_json(minimal)) > MAX_COMPACTED_CONTROL_BYTES:
+            minimal["evidence"] = minimal["evidence"][:1]
+            if "message" in minimal and isinstance(minimal["message"], str):
+                minimal["message"] = _clip_control_text(minimal["message"], 160)
+        if len(canonical_json(minimal)) > MAX_COMPACTED_CONTROL_BYTES:
+            minimal["observations"] = []
+            minimal["gaps"] = minimal["gaps"][:1]
+            if isinstance(minimal.get("interpretation"), str):
+                minimal["interpretation"] = _clip_control_text(minimal["interpretation"], 160)
+        if len(canonical_json(minimal)) > MAX_COMPACTED_CONTROL_BYTES:
+            minimal["evidence"] = []
         return minimal
 
     rationale_cap = 600 if tier == 1 else (480 if tier == 2 else 280)
@@ -899,6 +915,260 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
         out["evidence"] = [_compact_citation_item(ev, drop_excerpt=True) for ev in resolved_first[:6]]
 
     return out
+
+
+def _is_adverse_control_assessment(assessment: Mapping[str, Any] | None) -> bool:
+    if not isinstance(assessment, Mapping) or not assessment:
+        return False
+    return (
+        assessment.get("control_status") in {"not_satisfied", "absent", "weak"}
+        or assessment.get("verified_gap") is True
+        or assessment.get("lead_eligible") is True
+        or assessment.get("verification_status") == "dissent"
+    )
+
+
+def compact_context_control_assessment(
+    assessment: Mapping[str, Any],
+    tier: int = 0,
+    *,
+    max_bytes: int = MAX_COMPACTED_CONTROL_BYTES,
+) -> dict[str, Any]:
+    eff_tier = max(0, tier)
+    compacted = compact_control_assessment(assessment, eff_tier)
+    size = len(canonical_json(compacted))
+    if size <= max_bytes:
+        return compacted
+    if eff_tier == 0 and size <= OVERSIZED_CONTROL_ASSESSMENT_BYTES:
+        return compacted
+    while eff_tier < MAX_CONTROL_ASSESSMENT_TIER and len(canonical_json(compacted)) > max_bytes:
+        eff_tier += 1
+        compacted = compact_control_assessment(assessment, eff_tier)
+    return compacted
+
+
+def _context_entry_record(entry: ContextEntry, control_tier: int = 0) -> dict[str, Any]:
+    if entry.control_assessment is None:
+        return entry.record()
+    return {
+        "id": entry.id,
+        "kind": entry.kind,
+        "role": entry.role,
+        "control_assessment": compact_context_control_assessment(entry.control_assessment, control_tier),
+    }
+
+
+def _strip_source_prefix(path: str | None) -> str | None:
+    if not isinstance(path, str) or not path.strip():
+        return None
+    norm = path.replace("\\", "/").strip().strip("/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    while norm.startswith("source/") and len(norm) > len("source/"):
+        norm = norm[len("source/"):]
+    return norm or None
+
+
+class _ScaReachabilityContext:
+    def __init__(self, scope: AcceptedScope):
+        self._signals_by_advisory: dict[str, list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
+        self._signals_by_pkg: dict[str, list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
+        self._dep_by_id: dict[str, tuple[str, str, Mapping[str, Any]]] = {}
+        self._dep_by_name: dict[str, list[tuple[str, str, Mapping[str, Any]]]] = defaultdict(list)
+        self._dep_obs_refs: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        self._manifest_sources: tuple[Any, ...] = tuple(
+            sf for sf in scope.source_files
+            if sf.disposition == FIRST_PARTY and PurePosixPath(sf.path).name.lower() in {
+                "cmakelists.txt", "makefile", "meson.build", "conanfile.txt", "conanfile.py",
+                "vcpkg.json", "cargo.toml", "package.json", "pyproject.toml", "requirements.txt",
+                "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
+            }
+        )
+        dep_shards = scope.select(
+            lambda shard: shard.get("name") in {"inventory", "components", "observations"}
+            and (shard.get("producer") or {}).get("job") == "job_dependency_intelligence"
+        )
+        shard_by_entity: dict[str, str] = {}
+        for shard in dep_shards:
+            sha = scope.shard_sha256(shard)
+            for row in scope.store.entities((shard,)):
+                identity = str(row["identity"])
+                shard_by_entity[identity] = sha
+                kind = row.get("kind")
+                payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+                if kind == "dependency_package":
+                    dep_id = payload.get("dependency_id")
+                    rec = (identity, sha, payload)
+                    if isinstance(dep_id, str) and dep_id:
+                        self._dep_by_id[dep_id] = rec
+                    pkg_name = str(payload.get("name") or row.get("name") or "").strip().lower()
+                    if pkg_name:
+                        self._dep_by_name[pkg_name].append(rec)
+                elif kind == "review_signal" and payload.get("signal_kind") == "sca_reachability":
+                    rec = (identity, sha, payload)
+                    adv_keys = {str(payload.get("advisory_id") or "").strip().upper()}
+                    for cid in payload.get("cve_ids") or ():
+                        if isinstance(cid, str) and cid.strip():
+                            adv_keys.add(cid.strip().upper())
+                    adv_keys.discard("")
+                    for akey in sorted(adv_keys):
+                        self._signals_by_advisory[akey].append(rec)
+                    pkg_name = str(payload.get("package_name") or "").strip().lower()
+                    if pkg_name:
+                        self._signals_by_pkg[pkg_name].append(rec)
+            for rel in scope.store.relations((shard,), kinds=("DERIVED_FROM",)):
+                src_id, tgt_id = str(rel["source_id"]), str(rel["target_id"])
+                if src_id.startswith("asr:dependency_package:") and tgt_id.startswith("asr:"):
+                    self._dep_obs_refs[src_id].append((tgt_id, shard_by_entity.get(tgt_id, sha)))
+
+        pre_shards = scope.select(
+            lambda shard: shard.get("name") == "precomputed"
+            and (shard.get("producer") or {}).get("query_set") in {"sca_reachability", "dependency_advisories"}
+        )
+        for shard in pre_shards:
+            sha = scope.shard_sha256(shard)
+            for row in scope.store.entities((shard,), kinds=("precomputed_fact",)):
+                payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+                res = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+                rc = res.get("reachability") or res.get("reachability_class")
+                if not isinstance(rc, str) or not rc:
+                    continue
+                rec = (str(row["identity"]), sha, res)
+                adv_keys = {str(res.get("advisory") or res.get("advisory_id") or "").strip().upper()}
+                for cid in res.get("cve_ids") or ():
+                    if isinstance(cid, str) and cid.strip():
+                        adv_keys.add(cid.strip().upper())
+                adv_keys.discard("")
+                for akey in sorted(adv_keys):
+                    self._signals_by_advisory[akey].append(rec)
+
+    @staticmethod
+    def _lead_advisory_keys(lead: Lead) -> tuple[set[str], set[str]]:
+        adv_ids: set[str] = set()
+        pkg_names: set[str] = set()
+        if isinstance(lead.rule_id, str) and lead.rule_id.strip():
+            adv_ids.add(lead.rule_id.strip().upper())
+        for item in (lead.advisory or {}).get("advisories", ()) if isinstance(lead.advisory, Mapping) else ():
+            if not isinstance(item, Mapping):
+                continue
+            if isinstance(item.get("advisory_id"), str) and item["advisory_id"].strip():
+                adv_ids.add(item["advisory_id"].strip().upper())
+            for cid in item.get("cve_ids") or ():
+                if isinstance(cid, str) and cid.strip():
+                    adv_ids.add(cid.strip().upper())
+            if isinstance(item.get("package"), str) and item["package"].strip():
+                pkg_names.add(item["package"].strip().lower())
+        return adv_ids, pkg_names
+
+    def matching_signals(self, lead: Lead) -> list[tuple[str, str, Mapping[str, Any]]]:
+        if lead.family != "dependency_advisory":
+            return []
+        adv_ids, pkg_names = self._lead_advisory_keys(lead)
+        matched: dict[str, tuple[str, str, Mapping[str, Any]]] = {}
+        for akey in sorted(adv_ids):
+            for sig_id, sha, payload in self._signals_by_advisory.get(akey, ()):
+                sig_pkg = str(payload.get("package_name") or payload.get("package") or "").strip().lower()
+                if pkg_names and sig_pkg and sig_pkg not in pkg_names:
+                    continue
+                matched.setdefault(sig_id, (sig_id, sha, payload))
+        if not matched and len(pkg_names) == 1:
+            only_pkg = next(iter(pkg_names))
+            for sig_id, sha, payload in self._signals_by_pkg.get(only_pkg, ()):
+                matched.setdefault(sig_id, (sig_id, sha, payload))
+        return [matched[k] for k in sorted(matched)]
+
+    def primary_path(self, lead: Lead, scope: AcceptedScope) -> str | None:
+        for _sig_id, _sha, payload in self.matching_signals(lead):
+            for cs in payload.get("call_sites") or ():
+                if isinstance(cs, Mapping):
+                    clean_p = _strip_source_prefix(cs.get("path"))
+                    if clean_p and scope.source_for(clean_p) is not None:
+                        return clean_p
+        return None
+
+    def for_leads(
+        self, leads: Sequence[Lead], scope: AcceptedScope
+    ) -> tuple[list[ContextEntry], list[str], list[str]]:
+        if not any(m.family == "dependency_advisory" for m in leads):
+            return [], [], []
+        entries: list[ContextEntry] = []
+        seen_entries: set[tuple[str, str]] = set()
+        source_ids: list[str] = []
+        seen_sources: set[str] = set()
+        call_paths: list[str] = []
+        seen_paths: set[str] = set()
+
+        def _add_entry(eid: str, role: str, sha: str | None) -> None:
+            if not isinstance(eid, str) or not eid.startswith("asr:"):
+                return
+            try:
+                LogicalIdentity.parse(eid)
+            except ValueError:
+                return
+            if (role, eid) not in seen_entries:
+                seen_entries.add((role, eid))
+                entries.append(context_entry(eid, role, sha))
+
+        def _add_source(src_obj: Any) -> None:
+            if src_obj is not None and src_obj.identity not in seen_sources:
+                seen_sources.add(src_obj.identity)
+                source_ids.append(src_obj.identity)
+
+        matched_pkg_names: set[str] = set()
+        for member in leads:
+            if member.family != "dependency_advisory":
+                continue
+            _, lead_pkgs = self._lead_advisory_keys(member)
+            matched_pkg_names.update(lead_pkgs)
+            for sig_id, sha, payload in self.matching_signals(member):
+                _add_entry(sig_id, "dependency", sha)
+                sig_pkg = str(payload.get("package_name") or payload.get("package") or "").strip().lower()
+                if sig_pkg:
+                    matched_pkg_names.add(sig_pkg)
+                for dep_id in payload.get("dependency_ids") or ():
+                    if isinstance(dep_id, str) and dep_id in self._dep_by_id:
+                        dep_eid, dep_sha, dep_pl = self._dep_by_id[dep_id]
+                        _add_entry(dep_eid, "dependency", dep_sha)
+                        for obs_id, obs_sha in self._dep_obs_refs.get(dep_eid, ())[:4]:
+                            _add_entry(obs_id, "dependency", obs_sha)
+                        pkg_root = _strip_source_prefix(dep_pl.get("package_root"))
+                        if pkg_root:
+                            for sf in scope.source_files:
+                                if sf.path == pkg_root or sf.path.startswith(pkg_root.rstrip("/") + "/"):
+                                    _add_source(sf)
+                                    break
+                for ev_ref in payload.get("evidence_refs") or ():
+                    if isinstance(ev_ref, str):
+                        _add_entry(ev_ref, "dependency", sha)
+                    elif isinstance(ev_ref, Mapping):
+                        cand = ev_ref.get("identity") or ev_ref.get("entity_id") or ev_ref.get("ref")
+                        if isinstance(cand, str):
+                            _add_entry(cand, "dependency", sha)
+                for cs in (payload.get("call_sites") or ())[:8]:
+                    if isinstance(cs, Mapping) and (clean_p := _strip_source_prefix(cs.get("path"))):
+                        src = scope.source_for(clean_p)
+                        if src is not None:
+                            _add_source(src)
+                            if clean_p not in seen_paths:
+                                seen_paths.add(clean_p)
+                                call_paths.append(clean_p)
+
+        for pkg_nm in sorted(matched_pkg_names):
+            for dep_eid, dep_sha, dep_pl in self._dep_by_name.get(pkg_nm, ())[:2]:
+                _add_entry(dep_eid, "dependency", dep_sha)
+                for obs_id, obs_sha in self._dep_obs_refs.get(dep_eid, ())[:4]:
+                    _add_entry(obs_id, "dependency", obs_sha)
+                pkg_root = _strip_source_prefix(dep_pl.get("package_root"))
+                if pkg_root:
+                    for sf in scope.source_files:
+                        if sf.path == pkg_root or sf.path.startswith(pkg_root.rstrip("/") + "/"):
+                            _add_source(sf)
+                            break
+
+        if entries or call_paths:
+            for msf in self._manifest_sources[:2]:
+                _add_source(msf)
+        return entries, source_ids, call_paths
 
 
 def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
@@ -2311,6 +2581,7 @@ class _Assembler:
         self.memory = MemoryContext(scope, max_entries=settings.max_memory_context_entries)
         self.debug_symbols = _DebugSymbolContext(scope)
         self.bounded_analysis = BoundedAnalysisContext(scope)
+        self.sca_reachability = _ScaReachabilityContext(scope)
         self.routing_tags: dict[str, list[ContextEntry]] = defaultdict(list)
         # Collation facets (T-5008) by subject logical id, path and component id: tag, basis, ids.
         self.facet_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -2482,13 +2753,36 @@ class _Assembler:
         record["omitted"]["corroboration"] = dropped
         entries.extend(context_entry(row.ref, row.role) for row in rows)
         build = self.build_context.summary(lead.path)
+        art_ids = [ident for ident, role in lead.related if role == "artifact"]
+        bin_hardening = self.artifacts.hardening_for(artifact_ids=art_ids, build_unit_id=unit_id)
         if build is not None:
+            if bin_hardening:
+                existing_h = list(build.get("hardening") or ())
+                build = {**build, "hardening": [*existing_h, *(h for h in bin_hardening if h not in existing_h)]}
             record["build"] = build
             entries.append(context_entry(build["ref"], "build"))
-        elif lead.path and Path(lead.path).suffix.lower() in C_FAMILY_SUFFIXES:
-            gaps.append(ScopeGap("build_provenance", subject, "unavailable" if self.build_context.available else "missing",
-                                 "no accepted build command fact compiles this file; compiler, flags and hardening are "
-                                 "unknown for it, not absent"))
+        else:
+            unit_obj = next((u for u in self.scope.build_units if u.build_unit_id == unit_id), None) if unit_id else None
+            fallback_ref = (
+                unit_obj.identity
+                if unit_obj is not None and str(getattr(unit_obj, "identity", "")).startswith("asr:")
+                else (art_ids[0] if art_ids else None)
+            )
+            if bin_hardening and fallback_ref:
+                record["build"] = {
+                    "rule": BUILD_RULE,
+                    "ref": fallback_ref,
+                    "compiler": None,
+                    "flags": [],
+                    "flags_omitted": 0,
+                    "hardening": list(bin_hardening),
+                    "actions": 1,
+                    "complete": True,
+                }
+            elif lead.path and Path(lead.path).suffix.lower() in C_FAMILY_SUFFIXES:
+                gaps.append(ScopeGap("build_provenance", subject, "unavailable" if self.build_context.available else "missing",
+                                     "no accepted build command fact compiles this file; compiler, flags and hardening are "
+                                     "unknown for it, not absent"))
         return record, entries, gaps
 
     def merged_neighborhood(self, built: Sequence[tuple[dict[str, Any], list[ContextEntry], list[ScopeGap]]],
@@ -2565,20 +2859,23 @@ class _Assembler:
 
     @staticmethod
     def trim_context(capped: list[ContextEntry]) -> str | None:
-        """Drop the least valuable capped context entry (``CONTEXT_TRIM_ORDER``: tags and precomputed signals first,
-        the build unit and component last; ties by identity) and return its role, or None when none is left."""
+        """Drop the least valuable capped context entry (non-gap ``control_context`` first, then ``CONTEXT_TRIM_ORDER``
+        while preserving adverse OWASP gaps ahead of ``caller``, and ``component`` last; ties by inverse tier and id)."""
         if not capped:
             return None
-        order = {role: number for number, role in enumerate(_Assembler.CONTEXT_TRIM_ORDER)}
+        order = {role: number + 1 for number, role in enumerate(_Assembler.CONTEXT_TRIM_ORDER)}
         default = order["caller"]
-        index = min(
-            range(len(capped)),
-            key=lambda number: (
-                order.get(capped[number].role, default),
-                -_Assembler._context_order(capped[number])[1],
-                capped[number].id,
-            ),
-        )
+        adverse_control_rank = order["hotspot"] + 0.5
+
+        def _trim_key(number: int) -> tuple[float, int, str]:
+            entry = capped[number]
+            if entry.role == "control_context":
+                role_rank = adverse_control_rank if _is_adverse_control_assessment(entry.control_assessment) else 0.0
+            else:
+                role_rank = float(order.get(entry.role, default))
+            return (role_rank, -_Assembler._context_order(entry)[1], entry.id)
+
+        index = min(range(len(capped)), key=_trim_key)
         role = capped[index].role
         del capped[index]
         return role
@@ -2684,6 +2981,8 @@ class _Assembler:
     def _locate(self, lead: Lead) -> tuple[str, str | None, Any, Any]:
         artifacts = self.artifact_context.get(lead.observation_id, ([], [], ()))[0]
         path = lead.path or next((item["workspace_path"] for item in artifacts if item["workspace_path"]), None)
+        if path is None and lead.family == "dependency_advisory":
+            path = self.sca_reachability.primary_path(lead, self.scope)
         component = self.scope.component_for(path)
         unit = self.scope.build_unit_for(path)
         if component is None and lead.component_hint:
@@ -2695,21 +2994,42 @@ class _Assembler:
         return (component.component_id if component else lead.component_hint or "unassigned",
                 unit.build_unit_id if unit else None, component, unit)
 
+    _CONTEXT_ROLE_RETENTION_RANK: Mapping[str, int] = {
+        "component": 0, "build_unit": 1, "source": 2, "artifact": 3, "build": 4,
+        "sink": 5, "entry_point": 6, "path": 7, "guard": 8, "range": 9,
+        "memory_object": 10, "indirect_call": 11, "points_to": 12, "bounded_analysis": 13,
+        "dependency": 14, "control_context": 15, "tag": 16, "duplicate_of": 17, "flow": 18,
+        "caller": 19, "callee": 20, "function": 21, "corroboration": 22,
+        "hotspot": 23, "history": 24, "priority": 25, "profile_hotspot": 26,
+        "test_coverage": 27, "openssf_scorecard": 28,
+    }
+
     @staticmethod
-    def _context_order(entry: ContextEntry) -> tuple[str, int, str, str]:
-        assessment = entry.control_assessment or {}
-        if not assessment:
-            tier = 0
-        elif assessment.get("control_status") in {"not_satisfied", "absent", "weak"}:
-            tier = 0
-        elif assessment.get("control_status") == "satisfied":
-            tier = 1
-        elif any(item.get("resolved") is True and item.get("locator", {}).get("kind") == "source"
-                 for item in assessment.get("evidence", ())):
-            tier = 2
+    def _context_order(entry: ContextEntry) -> tuple[int, int, str, str, str]:
+        assessment = entry.control_assessment
+        base_rank = _Assembler._CONTEXT_ROLE_RETENTION_RANK.get(entry.role, 20)
+        if entry.role == "control_context":
+            if _is_adverse_control_assessment(assessment):
+                tier = 0
+            elif isinstance(assessment, Mapping) and assessment:
+                if assessment.get("control_status") == "satisfied":
+                    tier = 1
+                elif any(
+                    item.get("resolved") is True and item.get("locator", {}).get("kind") == "source"
+                    for item in assessment.get("evidence", ())
+                    if isinstance(item, Mapping)
+                ):
+                    tier = 2
+                else:
+                    tier = 3
+                base_rank = 24
+            else:
+                tier = 4
+                base_rank = 29
         else:
-            tier = 3
-        return (entry.role, tier, str(assessment.get("control_identity", "")), entry.id)
+            tier = 0
+        ctrl_id = str((assessment or {}).get("control_identity", "")) if isinstance(assessment, Mapping) else ""
+        return (base_rank, tier, entry.role, ctrl_id, entry.id)
 
     def _cap(self, context: Iterable[ContextEntry], subject: str, producer: str
              ) -> tuple[list[ContextEntry], int, list[ScopeGap]]:
@@ -2753,8 +3073,10 @@ class _Assembler:
         lead_ids = sorted(item[0].observation_id for item in leads)
         artifact_records = {
             lead.observation_id: [
-                record if kind == "finding_lead" else {
-                    **record, "provenance": [],
+                {k: record[k] for k in _SCHEMA_ARTIFACT_KEYS if k in record}
+                if kind == "finding_lead" else {
+                    **{k: record[k] for k in _SCHEMA_ARTIFACT_KEYS if k in record},
+                    "provenance": [],
                     "provenance_omitted": record["provenance_omitted"] + len(record["provenance"])}
                 for record in self.artifact_context.get(lead.observation_id, ([],))[0]]
             for lead, *_ in leads}
@@ -2853,7 +3175,7 @@ class _Assembler:
                               if artifact_records[item[0].observation_id] else {})}
                           for item in leads],
             "evidence": sorted((_evidence(item[0]) for item in leads), key=lambda value: value["entity_id"]),
-            "context": [item.record() for item in context] if unit_context is None else [],
+            "context": [_context_entry_record(item, control_tier) for item in context] if unit_context is None else [],
             "unit_context": unit_context.reference() if unit_context is not None else None,
             "neighborhood": dict(neighborhood) if neighborhood is not None
             else empty_record(self.graph_settings.max_call_depth),
@@ -2899,11 +3221,14 @@ class _Assembler:
                     artifacts.add(identity)
                 else:
                     context.append(context_entry(identity, role))
+        sca_entries, sca_source_ids, sca_paths = self.sca_reachability.for_leads(leads, self.scope)
+        context.extend(sca_entries)
+        sources.update(sca_source_ids)
         if component is not None:
             context.append(context_entry(component.identity, "component"))
         if unit is not None:
             context.append(context_entry(unit.identity, "build_unit"))
-        paths = tuple(dict.fromkeys(member.path for member in leads if member.path))
+        paths = tuple(dict.fromkeys([*(member.path for member in leads if member.path), *sca_paths]))
         context.extend(self.scoped_tags(component_id, sources, paths))
         context.extend(self.scoped_controls(component_id, sources))
         context.extend(self.document_entries(paths))
@@ -2956,6 +3281,45 @@ class _Assembler:
         capped, omitted, gaps = self._cap(context, partition_key, lead.family)
         neighborhood, nb_entries, nb_gaps = self.merged_neighborhood(
             [self.lead_neighborhood(member, partition_key, unit_id) for member in leads], members, partition_key)
+        if neighborhood.get("build") is None and sca_paths:
+            for sp in sca_paths:
+                sca_build = self.build_context.summary(sp)
+                if sca_build is not None:
+                    neighborhood["build"] = sca_build
+                    nb_entries.append(context_entry(sca_build["ref"], "build"))
+                    break
+        extra_hardening: list[str] = []
+        for rec in artifact_records:
+            for h_tok in rec.get("hardening") or ():
+                if isinstance(h_tok, str) and h_tok not in extra_hardening:
+                    extra_hardening.append(h_tok)
+        for h_tok in self.artifacts.hardening_for(artifact_ids=artifacts, build_unit_id=unit_id):
+            if h_tok not in extra_hardening:
+                extra_hardening.append(h_tok)
+        if extra_hardening:
+            if isinstance(neighborhood.get("build"), Mapping):
+                cur_h = list(neighborhood["build"].get("hardening") or ())
+                neighborhood["build"] = {
+                    **neighborhood["build"],
+                    "hardening": [*cur_h, *(h for h in extra_hardening if h not in cur_h)],
+                }
+            else:
+                fb_ref = (
+                    unit.identity
+                    if unit is not None and str(getattr(unit, "identity", "")).startswith("asr:")
+                    else next((e.id for e in (*context, *nb_entries) if e.role == "build"), None)
+                )
+                if fb_ref is not None:
+                    neighborhood["build"] = {
+                        "rule": BUILD_RULE,
+                        "ref": fb_ref,
+                        "compiler": None,
+                        "flags": [],
+                        "flags_omitted": 0,
+                        "hardening": extra_hardening,
+                        "actions": 1,
+                        "complete": True,
+                    }
         self.bound_counts[neighborhood["bound"]["kind"]] += 1
         gaps.extend(nb_gaps)
         gaps.extend(graph_gaps)
@@ -2987,7 +3351,9 @@ class _Assembler:
         breached: Counter[str] = Counter()
         control_tier = 0
         gap_tier = 0
-        has_control = any(member.control_assessment is not None for member in leads)
+        has_control = any(member.control_assessment is not None for member in leads) or any(
+            item.control_assessment is not None for item in capped
+        )
         while True:
             merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
             visible = compact_coverage_gaps(
@@ -3003,7 +3369,7 @@ class _Assembler:
             package_id, body = self._build(
                 kind="finding_lead", lead_family=lead.family, scope_record=scope_record, partition=(0, 1), rank=None,
                 menu=[(member, *self._locate(member)[:2]) for member in leads],
-                context=[merged[key] for key in sorted(merged)], obligations=obligations,
+                context=sorted(merged.values(), key=self._context_order), obligations=obligations,
                 gaps=visible, truncation={"omitted_leads": 0, "omitted_context": omitted + sum(trimmed_context.values()),
                                           "next_partition": None},
                 graph_families=families, graph_shards=graph_shards,
@@ -3012,16 +3378,7 @@ class _Assembler:
             if len(body) <= self.settings.max_package_bytes:
                 gaps = visible
                 break
-            if (
-                has_control
-                and control_tier < MAX_CONTROL_ASSESSMENT_TIER
-                and any(
-                    member.control_assessment is not None
-                    and len(canonical_json(compact_control_assessment(member.control_assessment, control_tier)))
-                    > self.settings.max_package_bytes // 2
-                    for member in leads
-                )
-            ):
+            if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
                 control_tier += 1
                 continue
             role = self.trim_context(capped)
@@ -3224,16 +3581,23 @@ class _Assembler:
             entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
         # Pure content, with no run or manifest identity: the same accepted facts give the same document
         # and reference in any run. The hunt body that references it pins run_id and manifest_sha256.
-        document = {
-            "schema": UNIT_CONTEXT_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "unit_key": unit.key,
-            "scope": {"component_id": unit.component_id, "trust_boundary_id": unit.trust_boundary_id,
-                      "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids)},
-            "context": [item.record() for item in context],
-            "facets": facets,
-            "entity_ids": entity_ids,
-        }
+        has_control = any(item.control_assessment is not None for item in context)
+        control_tier = 0
+        while True:
+            document = {
+                "schema": UNIT_CONTEXT_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "unit_key": unit.key,
+                "scope": {"component_id": unit.component_id, "trust_boundary_id": unit.trust_boundary_id,
+                          "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids)},
+                "context": [_context_entry_record(item, control_tier) for item in context],
+                "facets": facets,
+                "entity_ids": entity_ids,
+            }
+            encoded = canonical_json(document)
+            if len(encoded) <= self.settings.max_package_bytes or not has_control or control_tier >= MAX_CONTROL_ASSESSMENT_TIER:
+                break
+            control_tier += 1
         validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
-        return UnitContext(unit.key, document, canonical_json(document))
+        return UnitContext(unit.key, document, encoded)
 
     def hunts(self, ranked: RankedUnit, campaign: Mapping[str, Any] | None = None, *,
               scanner_blind: bool = False) -> list[Package]:
@@ -3322,6 +3686,35 @@ class _Assembler:
         families, graph_shards, graph_gaps = self.graph.families(unit.build_unit_id, unit.paths, unit.key)
         graph_scopes = self.graph.scopes(unit.build_unit_id, unit.paths)
         neighborhood = self.graph.unit_neighborhood(context, self.graph_settings.max_call_depth)
+        hunt_build = next((b for p in unit.paths if (b := self.build_context.summary(p)) is not None), None)
+        hunt_hardening = self.artifacts.hardening_for(build_unit_id=unit.build_unit_id)
+        if hunt_build is not None:
+            if hunt_hardening:
+                existing_hh = list(hunt_build.get("hardening") or ())
+                hunt_build = {
+                    **hunt_build,
+                    "hardening": [*existing_hh, *(h for h in hunt_hardening if h not in existing_hh)],
+                }
+            neighborhood = {**neighborhood, "build": hunt_build}
+        elif hunt_hardening:
+            unit_ref = next(
+                (item.id for item in context if item.role in {"build_unit", "build"} and item.id.startswith("asr:")),
+                None,
+            )
+            if unit_ref is not None:
+                neighborhood = {
+                    **neighborhood,
+                    "build": {
+                        "rule": BUILD_RULE,
+                        "ref": unit_ref,
+                        "compiler": None,
+                        "flags": [],
+                        "flags_omitted": 0,
+                        "hardening": list(hunt_hardening),
+                        "actions": 1,
+                        "complete": True,
+                    },
+                }
         missing = [
             gap for gap in (*self.scope.gaps, *self.collection.gaps)
             if gap.state == "missing" and not (scanner_blind and gap.scope.startswith("asr:tool_observation:"))
