@@ -1,32 +1,40 @@
-"""Run-scoped memo of blue review-cell results per (function, value).
+"""Run-scoped review-cell result memo and on-disk receipt reuse across retries.
 
-RepoAudit-style agent memory: within one run, a blue cell (``blue_control`` / ``blue_reachability``)
-that asks the model exactly the question an earlier cell of this run already answered reuses that
-answer instead of re-querying the model. A claim's ``claim_id`` already binds the affected function and
-the tracked value (``review.claims.claim_identity``); :func:`memo_key` adds everything else that shapes
-the model request except the round-bearing fields, so a repeated claim's blue cells in a later round
-hit while any change to the claim prose, package view, evidence set, guidance, model, budgets,
-validator or capability misses.
+Two complementary mechanisms avoid redundant model dispatches:
 
-This is a cost optimization only. Model output stays judgment data, never evidence: a hit copies a
-result that the cell executor revalidates against the current cell's evidence set before it is used,
-and the reusing cell writes its own receipt naming its source (``reused_from``). Red cells, the blind
-independent verifier (R6: no shared cache entry) and the adjudication judge are never memoized.
+1. **All-role own-receipt reuse across subprocess retries** (:func:`receipt_matches_cell`,
+   :func:`find_reusable_receipt`): when a worker or ``oom_guard`` subprocess retries against an
+   existing ``receipts_root``, any role (``red_team_analyst``, ``hypothesis_hunter``,
+   ``blue_team_refuter``, ``independent_verifier``, ``adjudication_judge``, ``club_*``,
+   ``attack_chain_analyst``) reuses an already-written, integrity-verified ``SUCCEEDED``
+   ``attempt-<n>.json`` receipt in ``<receipts_root>/<cell_id>/`` whose ``cell_id`` (input ``spec``
+   and semantic ``capability`` digest), ``capability_sha256``, ``guidance_bundle_sha256``,
+   ``executor_version``, ``validator_version``, ``provider``, ``model``, citations, and
+   ``validate_final`` checks all pass.
 
-The store is an external Garnet (Redis protocol) key-value service; it owns storage and expiry (``SET
-key value EX ttl NX``). This module implements no caching or TTL itself. Every store, socket, timeout
-or import failure is fail-open: the lookup is a miss, the write is skipped, the failure is counted
-and logged once without credentials, and the review proceeds exactly as with no cache.
+2. **Cross-cell blue result memo** (:func:`memo_key`, :class:`GarnetResultCache`): within one run, a
+   claim-bound blue cell (``blue_control`` / ``blue_reachability``) that asks the model the exact
+   round-free question an earlier cell of this run already answered reuses that answer through its
+   own ``reused_from`` receipt after revalidating against the current cell's evidence set. Red cells,
+   the blind independent verifier (R6: no shared cross-cell cache entry), and the adjudication judge
+   never share cross-cell memo entries.
+
+The external store is a Garnet (Redis protocol) key-value service; it owns storage and expiry (``SET
+key value EX ttl NX``). Every store, socket, timeout or import failure is fail-open: the lookup is a
+miss, the write is skipped, the failure is counted and logged once without credentials, and the
+review proceeds as with no external cache.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import threading
-from typing import TYPE_CHECKING, Any, Mapping, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from appsec_review.review.identity import sha256_hex
 
@@ -45,6 +53,82 @@ _CELL_ID = re.compile(r"cell-[0-9a-f]{64}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _LOG = logging.getLogger(__name__)
+
+
+def receipt_matches_cell(
+    receipt: Mapping[str, Any],
+    spec: "CellSpec",
+    capability: "CellCapability",
+    *,
+    cell_id: str | None = None,
+    executor_version: str | None = None,
+) -> bool:
+    """Return True when an integrity-loaded ``SUCCEEDED`` receipt matches ``spec`` and ``capability``.
+
+    Applies to all review cell roles across subprocess retries. ``cell_id`` already pins the semantic
+    ``spec`` and ``capability`` inputs; this check additionally enforces receipt-recorded
+    ``executor_version``, ``validator_version``, ``guidance_bundle_sha256``, ``provider``, ``model``,
+    and ``capability_sha256`` (exact equality when ``spec.reuse_basis is None``, and valid SHA-256
+    digest presence when ``spec.reuse_basis`` selectively carries across a manifest update).
+    """
+    from appsec_review.review.cells import EXECUTOR_VERSION, cell_fingerprint
+    from appsec_review.review.models import CellStatus
+
+    expected_cell_id = cell_id if cell_id is not None else cell_fingerprint(spec, capability)
+    expected_executor = executor_version if executor_version is not None else EXECUTOR_VERSION
+    if receipt.get("status") != CellStatus.SUCCEEDED.value:
+        return False
+    if receipt.get("cell_id") != expected_cell_id:
+        return False
+    if (receipt.get("executor_version"), receipt.get("validator_version")) != (
+        expected_executor,
+        spec.validator_version,
+    ):
+        return False
+    if receipt.get("guidance_bundle_sha256") != spec.guidance_bundle_sha256:
+        return False
+    if (receipt.get("provider"), receipt.get("model")) != (spec.provider, spec.model):
+        return False
+    cap_sha = receipt.get("capability_sha256")
+    if not isinstance(cap_sha, str) or not _SHA256.fullmatch(cap_sha):
+        return False
+    if spec.reuse_basis is None and cap_sha != capability.capability_sha256:
+        return False
+    return True
+
+
+def find_reusable_receipt(
+    cell_root: Path,
+    spec: "CellSpec",
+    capability: "CellCapability",
+    *,
+    cell_id: str,
+    citable_package: set[str] | frozenset[str],
+    validate_final: Callable[[Mapping[str, Any]], Sequence[str]],
+) -> tuple[int, Path, Mapping[str, Any]] | None:
+    """Locate the latest integrity-verified, revalidated ``SUCCEEDED`` receipt in ``cell_root``.
+
+    Safe for all roles across subprocess retries (``red_team_analyst``, ``hypothesis_hunter``,
+    ``blue_team_refuter``, ``independent_verifier``, ``adjudication_judge``, ``club_*``,
+    ``attack_chain_analyst``). Orphaned ``.reservation-*`` directories and non-succeeded attempt
+    receipts are skipped; tampered or corrupted receipts raise :class:`IntegrityError`.
+    """
+    from appsec_review.review.cells import _attempt_numbers, _citation_errors, _load_receipt
+    from appsec_review.review.models import CellStatus
+
+    for number in sorted(_attempt_numbers(cell_root), reverse=True):
+        path = cell_root / f"attempt-{number}.json"
+        receipt = _load_receipt(path, cell_id, number)
+        if receipt["status"] != CellStatus.SUCCEEDED.value:
+            continue
+        if not receipt_matches_cell(receipt, spec, capability, cell_id=cell_id):
+            break
+        result = receipt["result"]
+        citable = set(receipt["seen_identities"]) | set(citable_package)
+        if _citation_errors(result, citable) or list(validate_final(result)):
+            break
+        return number, path, receipt
+    return None
 
 
 def memo_key(spec: "CellSpec", capability: "CellCapability", run_id: str) -> str:
@@ -278,5 +362,17 @@ def cache_from_settings(settings: "ResultCacheSettings", run_id: str,
                              timeout_seconds=settings.connect_timeout_seconds, password=password)
 
 
-__all__ = ["GarnetResultCache", "InMemoryResultCache", "KEY_PREFIX", "MEMO_KEY_DOMAIN", "Memo", "MemoPointer",
-           "PASSWORD_ENVIRONMENT", "ResultCache", "cache_from_settings", "memo_key"]
+__all__ = [
+    "GarnetResultCache",
+    "InMemoryResultCache",
+    "KEY_PREFIX",
+    "MEMO_KEY_DOMAIN",
+    "Memo",
+    "MemoPointer",
+    "PASSWORD_ENVIRONMENT",
+    "ResultCache",
+    "cache_from_settings",
+    "find_reusable_receipt",
+    "memo_key",
+    "receipt_matches_cell",
+]

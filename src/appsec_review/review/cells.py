@@ -48,7 +48,7 @@ from appsec_review.review.cell_retrieval import adapt_graph_request, corrected_s
 from appsec_review.review import hunter_activity
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import make_id, sha256_hex
-from appsec_review.review.labels import LabelTable
+from appsec_review.review.labels import LABEL, LabelTable
 from appsec_review.review.package_view import PROTOCOL
 from appsec_review.review.models import (
     CellRecord, CellStatus, Gap, GapClass, IntegrityError, Lane, Role,
@@ -68,6 +68,41 @@ _SAFE_TRANSCRIPT_HEADROOM_RATIO = 0.60
 _HARD_TRANSCRIPT_HEADROOM_RATIO = 0.80
 _TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES = 256
 _TRANSCRIPT_STUB_RESERVE_BYTES = 256
+LARGE_CONTEXT_MIN_INPUT_TOKENS = 128_000
+DEFAULT_LARGE_CONTEXT_TRANSCRIPT_BYTES = 256 * 1024
+GREEDY_DISCOVERY_TOOLS = frozenset({"expand", "find", "search"})
+GREEDY_TOOL_MAX_RESPONSE_BYTES = 20 * 1024
+DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES = 32 * 1024
+SPECIALIST_FAIR_SHARE_RESERVE_BYTES = 16 * 1024
+MAX_ECHOED_COVERAGE_GAPS = 6
+MAX_ECHOED_COVERAGE_GAP_CHARS = 200
+SPECIALIST_HIGH_SIGNAL_TOOLS = frozenset({
+    "query_owasp_gaps",
+    "query_sca_reachability",
+    "query_debug_symbols",
+    "query_doc_drift",
+    "query_build_security",
+    "query_cpg_slice",
+    "query_call_paths",
+    "query_guard_dominators",
+    "query_threat_boundaries",
+    "query_artifacts",
+    "query_codeql",
+    "read_excerpt",
+})
+_UNTRUSTED_SNIPPET_KEYS = frozenset({
+    "text", "excerpt", "code", "line_text", "raw_line", "decompiled_pseudo_c",
+    "pseudo_c", "asm", "disassembly", "untrusted_comment",
+})
+_ANCHOR_IDENTITY_KEYS = frozenset({
+    "identity", "ref", "entity_id", "logical_id", "source_identity", "ast_identity",
+    "symbol_identity", "subject_identity", "artifact_identity", "component_identity",
+    "observation_identity", "source_id", "target_id", "producing_build_action",
+    "graph_identity", "symbol", "callee_identity", "caller_identity", "function_identity",
+})
+_PRESERVED_ROW_KEYS = _ANCHOR_IDENTITY_KEYS | frozenset({
+    "kind", "index", "shard_id", "name", "label", "location", "record_type",
+})
 TRANSCRIPT_BUDGET_NOTE = "transcript_budget_reached: submit final answer using collected evidence"
 _LOGICAL_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 _SUMMARIZED_KINDS = frozenset({"sink_site", "range_fact", "guard_fact", "call_site", "entry_point", "dataflow_path",
@@ -223,6 +258,8 @@ class _Attempt:
     previous_receipt: dict[str, Any] | None = None
     reasoning: str | None = None
     effective_model: str | None = None
+    failure_code: str | None = None
+    seen_coverage_gaps: set[str] = field(default_factory=set)
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
@@ -235,8 +272,21 @@ _CYBER_REFUSAL_REASONS = frozenset({"cyber_policy_refusal", "content_filter"})
 _CYBER_REFUSAL_CODES = frozenset({"content_filter", "content_filter_json"})
 
 
+def _step_down_reasoning(reasoning: str, steps: int) -> str:
+    if steps <= 0:
+        return reasoning
+    norm = str(reasoning).strip().lower()
+    if norm in _GEMINI_HIGH_REASONING:
+        return "medium" if steps == 1 else "low"
+    if norm == "medium":
+        return "low"
+    return reasoning
+
+
 def _is_cyber_refusal_attempt(prior: _Attempt) -> bool:
     if prior.reason in _CYBER_REFUSAL_REASONS:
+        return True
+    if str(prior.failure_code or "").strip().lower() in _CYBER_REFUSAL_CODES:
         return True
     err = prior.retry_error
     return (
@@ -246,11 +296,13 @@ def _is_cyber_refusal_attempt(prior: _Attempt) -> bool:
 
 
 def _is_gemini_deliberation_failure(prior: _Attempt) -> bool:
+    if prior.gap_class is GapClass.BUDGET_GAP:
+        return False
     err = prior.retry_error
     if (
         isinstance(err, (TimeoutError, subprocess.TimeoutExpired))
+        or prior.reason in {"provider_timeout", "retrieval_admission_timeout"}
         or prior.status is CellStatus.TIMED_OUT
-        or prior.reason == "provider_timeout"
     ):
         return True
     if isinstance(err, ProviderError) and err.retryable:
@@ -271,39 +323,62 @@ def _effective_attempt_model_and_reasoning(
     spec: CellSpec,
     retry_index: int,
     prior_attempts: Sequence[_Attempt],
+    *,
+    fallback_model: str | None = None,
 ) -> tuple[str, str]:
+    provider = str(spec.provider).strip().lower()
+    model = str(spec.model).strip()
+    model_lower = model.lower()
+    target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
+    target_fallback_lower = target_fallback.lower()
+    can_failover = (
+        provider == "copilot-sdk"
+        and bool(target_fallback)
+        and model_lower != target_fallback_lower
+        and (fallback_model is not None or model_lower in _GEMINI_FAILOVER_SOURCES)
+    )
     if (
         retry_index >= 1
-        and str(spec.provider) == "copilot-sdk"
+        and provider == "copilot-sdk"
+        and bool(target_fallback)
+        and model_lower != target_fallback_lower
         and any(_is_cyber_refusal_attempt(prior) for prior in prior_attempts)
     ):
-        return (_GEMINI_FAILOVER_MODEL, "high")
+        fb_delib = sum(
+            1
+            for prior in prior_attempts
+            if str(prior.effective_model or model).strip().lower() == target_fallback_lower
+            and _is_gemini_deliberation_failure(prior)
+        )
+        return (target_fallback, _step_down_reasoning("high", fb_delib))
     delib_failures = sum(1 for prior in prior_attempts if _is_gemini_deliberation_failure(prior))
-    if (
-        retry_index >= 2
-        and delib_failures >= 2
-        and str(spec.provider) == "copilot-sdk"
-        and str(spec.model) in _GEMINI_FAILOVER_SOURCES
-    ):
-        return (_GEMINI_FAILOVER_MODEL, "high")
-    if (
-        retry_index >= 1
-        and delib_failures >= 1
-        and str(spec.model).startswith("gemini-")
-    ):
-        if spec.reasoning in _GEMINI_HIGH_REASONING:
-            return (spec.model, "medium")
-        if spec.reasoning == "medium":
-            return (spec.model, "low")
+    if retry_index >= 2 and delib_failures >= 2 and can_failover:
+        fb_delib = sum(
+            1
+            for prior in prior_attempts
+            if str(prior.effective_model or model).strip().lower() == target_fallback_lower
+            and _is_gemini_deliberation_failure(prior)
+        )
+        return (target_fallback, _step_down_reasoning("high", fb_delib))
+    if retry_index >= 1 and delib_failures >= 1 and model_lower.startswith("gemini-"):
+        return (model, _step_down_reasoning(spec.reasoning, delib_failures))
     return (spec.model, spec.reasoning)
 
 
-def _effective_attempt_reasoning(spec: CellSpec, retry_index: int, prior_attempts: Sequence[_Attempt]) -> str:
-    return _effective_attempt_model_and_reasoning(spec, retry_index, prior_attempts)[1]
+def _effective_attempt_reasoning(
+    spec: CellSpec,
+    retry_index: int,
+    prior_attempts: Sequence[_Attempt],
+    *,
+    fallback_model: str | None = None,
+) -> str:
+    return _effective_attempt_model_and_reasoning(
+        spec, retry_index, prior_attempts, fallback_model=fallback_model
+    )[1]
 
 
 def _validate_turn_limits(min_requests_per_turn: int, max_requests_per_turn: int,
-                          max_window_lines: int) -> None:
+                          max_window_lines: int, max_transcript_bytes: int | None = None) -> None:
     if type(min_requests_per_turn) is not int or not 1 <= min_requests_per_turn <= 128:
         raise ValueError("min_requests_per_turn must be an integer between 1 and 128")
     if type(max_requests_per_turn) is not int or not 1 <= max_requests_per_turn <= 128:
@@ -312,6 +387,134 @@ def _validate_turn_limits(min_requests_per_turn: int, max_requests_per_turn: int
         raise ValueError("min_requests_per_turn must not exceed max_requests_per_turn")
     if type(max_window_lines) is not int or not 1 <= max_window_lines <= 2000:
         raise ValueError("max_window_lines must be an integer between 1 and 2000")
+    if max_transcript_bytes is not None and (
+        type(max_transcript_bytes) is not int or not 512 <= max_transcript_bytes <= 16 * 1024 * 1024
+    ):
+        raise ValueError("max_transcript_bytes must be an integer between 512 and 16777216")
+
+
+def _allowed_identity(identity: Any, capability: CellCapability) -> bool:
+    if not isinstance(identity, str) or not _LOGICAL_ID.fullmatch(identity):
+        return False
+    if capability.scanner_blind and identity.startswith(TOOL_OBSERVATION_PREFIX):
+        return False
+    return True
+
+
+_HANDOFF_INPUT_CONTAINERS = frozenset({
+    "claim", "claims", "known_claims", "proposition", "propositions", "package",
+    "evidence", "evidence_refs", "evidence_set", "fulfilled_evidence", "evidence_requests",
+    "anchors", "variant_seeds", "lead", "leads", "entities", "affected_entities",
+    "subject", "hops", "edges", "area", "challenges", "findings", "citations",
+    "supporting", "contradictory", "obligations", "proof_obligations",
+})
+
+
+def _task_input_tokens_and_identities(
+    value: Any,
+    capability: CellCapability,
+    *,
+    view_labels: Mapping[str, str] | None = None,
+) -> set[str]:
+    found: set[str] = set()
+
+    def admit(ident: str, in_handoff: bool) -> None:
+        if not _allowed_identity(ident, capability):
+            return
+        if (
+            in_handoff
+            or capability.read_view_sha256 is not None
+            or capability.entity_in_scope(ident)
+        ):
+            found.add(ident)
+
+    def walk(node: Any, in_handoff: bool) -> None:
+        if isinstance(node, str):
+            if _LOGICAL_ID.fullmatch(node):
+                admit(node, in_handoff)
+            elif view_labels and LABEL.fullmatch(node):
+                resolved = view_labels.get(node)
+                if isinstance(resolved, str):
+                    admit(resolved, True)
+        elif isinstance(node, Mapping):
+            for key, child in node.items():
+                key_str = str(key)
+                child_handoff = in_handoff or key_str in _HANDOFF_INPUT_CONTAINERS
+                if _LOGICAL_ID.fullmatch(key_str):
+                    admit(key_str, child_handoff)
+                if key_str in _UNTRUSTED_SNIPPET_KEYS:
+                    continue
+                walk(child, child_handoff)
+        elif isinstance(node, (list, tuple)):
+            for child in node:
+                walk(child, in_handoff)
+
+    walk(value, False)
+    return found
+
+
+def _citable_package_identities(spec: CellSpec, capability: CellCapability) -> set[str]:
+    """Return every package / task_input logical identity legitimately visible to this cell."""
+    citable = {ident for ident in spec.evidence_set if _allowed_identity(ident, capability)}
+    view = spec.view
+    view_labels = getattr(view, "labels", None) if view is not None else None
+    if isinstance(view_labels, Mapping):
+        for ident in view_labels.values():
+            if _allowed_identity(ident, capability):
+                citable.add(ident)
+    citable.update(
+        _task_input_tokens_and_identities(
+            spec.task_input,
+            capability,
+            view_labels=view_labels if isinstance(view_labels, Mapping) else None,
+        )
+    )
+    return citable
+
+
+def _reuse_own_receipt(
+    cell_root: Path,
+    spec: CellSpec,
+    capability: CellCapability,
+    *,
+    cell_id: str,
+    validate_final: ValidateFinal,
+) -> CellOutcome | None:
+    """Reuse an integrity-verified ``SUCCEEDED`` receipt in ``cell_root`` across subprocess retries for any role."""
+    from appsec_review.review.result_cache import find_reusable_receipt
+
+    citable_package = _citable_package_identities(spec, capability)
+    matched = find_reusable_receipt(
+        cell_root,
+        spec,
+        capability,
+        cell_id=cell_id,
+        citable_package=citable_package,
+        validate_final=validate_final,
+    )
+    if matched is None:
+        return None
+    number, path, receipt = matched
+    result = receipt["result"]
+    gaps = tuple(
+        Gap(item["gap_id"], GapClass(item["gap_class"]), cell_id, item["reason"], round=spec.round)
+        for item in receipt["gaps"]
+    )
+    from appsec_review.storage.shared import consume_named, current
+
+    owner = current()
+    if owner is not None:
+        consume_named(owner.run_root, path, namespace="review-cell")
+    return CellOutcome(
+        record=_record(spec, cell_id, CellStatus.SUCCEEDED, number, gaps, path),
+        result=result,
+        gaps=gaps,
+        security_events=tuple(receipt["security_events"]),
+        receipt_paths=(path,),
+        reused=True,
+        counts={**receipt["counts"], "attempts": 0},
+        reuse_source="receipt",
+    )
 
 
 @worker_scope()
@@ -322,6 +525,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
              max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
+             max_transcript_bytes: int | None = None,
+             fallback_model: str | None = None,
              grant_population: GrantPopulationLookup | None = None,
              execution_context: CallContext | None = None,
              accounting: CallAccounting | None = None,
@@ -329,12 +534,21 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
     """Run one cell to exactly one terminal status, retrying per policy without widening it."""
     from appsec_review.runtime import execution_safety as safety
-    _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines)
+    _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
     safety.check_running()
     cell_id = _bind(spec, capability, core)
+    cell_root = Path(receipts_root) / cell_id
+    reused_own = _reuse_own_receipt(
+        cell_root,
+        spec,
+        capability,
+        cell_id=cell_id,
+        validate_final=validate_final,
+    )
+    if reused_own is not None:
+        return reused_own
     if launch_allowed is not None and not launch_allowed():
         raise CellNotLaunched("new_cell_not_admitted")
-    cell_root = Path(receipts_root) / cell_id
     attempts: list[_Attempt] = []
     paths: list[Path] = []
     repair: tuple[str, ...] = ()
@@ -351,7 +565,9 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         attempt = _Attempt(number)
         if paths and spec.role == Role.HYPOTHESIS_HUNTER:
             attempt.previous_receipt = {"attempt": attempts[-1].number, "sha256": file_sha256(paths[-1])}
-        effective_model, effective_reasoning = _effective_attempt_model_and_reasoning(spec, retry_index, attempts)
+        effective_model, effective_reasoning = _effective_attempt_model_and_reasoning(
+            spec, retry_index, attempts, fallback_model=fallback_model
+        )
         attempt.effective_model = effective_model
         attempt.reasoning = effective_reasoning
         try:
@@ -364,9 +580,11 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                                  else attempts[-1].retry_error.value if attempts else None),
                                    model_override=effective_model,
                                    reasoning_override=effective_reasoning,
+                                   fallback_model=fallback_model,
                                    min_requests_per_turn=min_requests_per_turn,
                                    max_requests_per_turn=max_requests_per_turn,
-                                   max_window_lines=max_window_lines)
+                                   max_window_lines=max_window_lines,
+                                   max_transcript_bytes=max_transcript_bytes)
         except BaseException as exc:
             routing = CopilotRoutingError.observed(exc)
             attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP,
@@ -441,7 +659,10 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                  receipts_root: Path, validate_final: ValidateFinal, memo: Any = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
                  max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
-                 max_window_lines: int = DEFAULT_MAX_WINDOW_LINES, **retry: Any) -> CellOutcome:
+                 max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
+                 max_transcript_bytes: int | None = None,
+                 fallback_model: str | None = None,
+                 **retry: Any) -> CellOutcome:
     """Reuse a succeeded, revalidated receipt with this fingerprint; otherwise run the cell.
 
     With ``memo`` (``review.result_cache.Memo``) and a claim-bound cell, a cell with no reusable receipt
@@ -450,38 +671,27 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
     receipt of this cell's own (``reused_from``). Any memo failure is a miss; the cell then runs and a
     succeeded fresh result is offered to the memo.
     """
-    _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines)
+    _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
     cell_id = _bind(spec, capability, core)
     cell_root = Path(receipts_root) / cell_id
-    for number in sorted(_attempt_numbers(cell_root), reverse=True):
-        path = cell_root / f"attempt-{number}.json"
-        receipt = _load_receipt(path, cell_id, number)
-        if receipt["status"] != CellStatus.SUCCEEDED.value:
-            continue
-        if (receipt["executor_version"], receipt["validator_version"]) != (
-                EXECUTOR_VERSION, spec.validator_version):
-            break
-        result = receipt["result"]
-        citable = set(receipt["seen_identities"]) | set(spec.evidence_set)
-        if _citation_errors(result, citable) or list(validate_final(result)):
-            break
-        gaps = tuple(Gap(item["gap_id"], GapClass(item["gap_class"]), cell_id, item["reason"],
-                         round=spec.round) for item in receipt["gaps"])
-        from appsec_review.storage.shared import current, consume_named
-        owner = current()
-        if owner is not None:
-            consume_named(owner.run_root, path, namespace="review-cell")
-        return CellOutcome(
-            record=_record(spec, cell_id, CellStatus.SUCCEEDED, number, gaps, path),
-            result=result, gaps=gaps, security_events=tuple(receipt["security_events"]),
-            receipt_paths=(path,), reused=True, counts={**receipt["counts"], "attempts": 0},
-            reuse_source="receipt")
+    reused_own = _reuse_own_receipt(
+        cell_root,
+        spec,
+        capability,
+        cell_id=cell_id,
+        validate_final=validate_final,
+    )
+    if reused_own is not None:
+        return reused_own
     if memo is None or not spec.claim_id:
         return run_cell(spec, infer=infer, core=core, capability=capability, receipts_root=receipts_root,
                         validate_final=validate_final,
                         min_requests_per_turn=min_requests_per_turn,
                         max_requests_per_turn=max_requests_per_turn,
-                        max_window_lines=max_window_lines, **retry)
+                        max_window_lines=max_window_lines,
+                        max_transcript_bytes=max_transcript_bytes,
+                        fallback_model=fallback_model,
+                        **retry)
     from appsec_review.review.result_cache import MemoPointer, memo_key
     key = memo_key(spec, capability, memo.run_id)
     pointer = memo.cache.get(key)
@@ -493,7 +703,10 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                        validate_final=validate_final,
                        min_requests_per_turn=min_requests_per_turn,
                        max_requests_per_turn=max_requests_per_turn,
-                       max_window_lines=max_window_lines, **retry)
+                       max_window_lines=max_window_lines,
+                       max_transcript_bytes=max_transcript_bytes,
+                       fallback_model=fallback_model,
+                       **retry)
     if outcome.record.status is CellStatus.SUCCEEDED and outcome.record.receipt_sha256:
         memo.cache.put_if_absent(key, MemoPointer(cell_id, outcome.record.attempts, outcome.record.receipt_sha256))
     return replace(outcome, memo_status="miss" if memo.cache.available else "unavailable")
@@ -524,7 +737,7 @@ def _memo_reuse(spec: CellSpec, cell_id: str, capability: CellCapability, receip
                 spec.guidance_bundle_sha256, spec.provider, spec.model)):
         return None
     result = receipt["result"]
-    citable = set(receipt["seen_identities"]) | set(spec.evidence_set)
+    citable = set(receipt["seen_identities"]) | _citable_package_identities(spec, capability)
     if _citation_errors(result, citable) or list(validate_final(result)):
         return None
     from appsec_review.storage.shared import current, consume_named
@@ -587,18 +800,20 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
                  retry_reason: str | None = None, model_override: str | None = None,
                  reasoning_override: str | None = None,
+                 fallback_model: str | None = None,
                  attempt: _Attempt | None = None,
                  grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
                  max_requests_per_turn: int = MAX_REQUESTS_PER_TURN,
-                 max_window_lines: int = DEFAULT_MAX_WINDOW_LINES) -> _Attempt:
+                 max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
+                 max_transcript_bytes: int | None = None) -> _Attempt:
     attempt = attempt if attempt is not None else _Attempt(number)
     effective_model = model_override if model_override is not None else spec.model
     effective_reasoning = reasoning_override if reasoning_override is not None else spec.reasoning
     attempt.effective_model = effective_model
     attempt.reasoning = effective_reasoning
     transcript: list[dict[str, Any]] = []
-    citable_package = set(spec.evidence_set)
+    citable_package = _citable_package_identities(spec, capability)
     view = spec.view
     attempt.labels = (view.table(citable_package) if view is not None else LabelTable({}, known=citable_package))
     from appsec_review.guidance.cards import review_admission, review_tool_catalog
@@ -716,8 +931,13 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 over_cap = exc
             response = exc.result
         except ExecutionLimit as exc:
-            reason = "cell_deadline" if exc.code == "execution_deadline" else "cell_token_cap"
-            attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{reason}")
+            if exc.code == "execution_deadline":
+                attempt.failure_code = "execution_deadline"
+                attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+            else:
+                code = str(exc.code or "model_token_cap")
+                attempt.failure_code = code
+                attempt.end(CellStatus.FAILED, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{code}")
             attempt.retry_error = exc
             return attempt
         except ModelOutputError:
@@ -725,6 +945,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.repair_errors = (f"the reply was not exactly one {TURN_SCHEMA} object",)
             return attempt
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            attempt.failure_code = str(getattr(exc, "code", None) or "provider_timeout")
             attempt.end(CellStatus.TIMED_OUT, GapClass.WORKER_GAP, "provider_timeout")
             attempt.retry_error = exc
             return attempt
@@ -736,22 +957,27 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             attempt.retry_error = exc
             return attempt
         except ProviderError as exc:
-            is_content_filter = str(exc.code or "").strip().lower() == "content_filter"
+            norm_code = str(exc.code or "").strip().lower()
+            is_content_filter = norm_code in _CYBER_REFUSAL_CODES
+            target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
             rescue_across_models = (
                 is_content_filter
-                and str(spec.provider) == "copilot-sdk"
-                and effective_model != _GEMINI_FAILOVER_MODEL
+                and str(spec.provider).strip().lower() == "copilot-sdk"
+                and bool(target_fallback)
+                and str(effective_model).strip().lower() != target_fallback.lower()
             )
+            if is_content_filter:
+                attempt.failure_code = norm_code
             attempt.end(
                 CellStatus.FAILED,
                 GapClass.WORKER_GAP,
-                "content_filter" if rescue_across_models else f"provider_error:{type(exc).__name__}",
+                "content_filter" if is_content_filter else f"provider_error:{type(exc).__name__}",
             )
             attempt.retry_error = (
                 ProviderError(
                     str(exc),
                     retryable=True,
-                    code="content_filter",
+                    code=norm_code,
                     policy_detail=exc.policy_detail,
                     provider_detail=exc.provider_detail,
                 )
@@ -835,10 +1061,17 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             final = turn["result"]
             if is_json_embedded_cyber_refusal(final):
                 attempt.compact = final
+                attempt.failure_code = "content_filter_json"
+                target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
+                can_rescue_soft = (
+                    str(spec.provider).strip().lower() == "copilot-sdk"
+                    and bool(target_fallback)
+                    and str(effective_model).strip().lower() != target_fallback.lower()
+                )
                 attempt.end(CellStatus.INVALID, GapClass.WORKER_GAP, "cyber_policy_refusal")
                 attempt.retry_error = ProviderError(
                     "Model emitted JSON-embedded cyber policy refusal",
-                    retryable=True,
+                    retryable=can_rescue_soft,
                     code="content_filter_json",
                 )
                 return attempt
@@ -945,58 +1178,130 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             turn_prompt_bytes=int(entry.get("prompt_bytes") or 0),
             prior_transcript_bytes=prior_transcript_bytes,
             reported_input_tokens=turn_usage.effective_input_tokens,
+            max_transcript_bytes=max_transcript_bytes,
         )
         requests_batch = turn["requests"]
         total_requests = len(requests_batch)
         single_initial_request = total_requests == 1 and not transcript
-        responses: list[dict[str, Any]] = []
+        execution_order, distinct_specialist_indices, deferred_specialist_indices = _schedule_turn_requests(
+            requests_batch,
+            capability=capability,
+            core=core,
+            view=view,
+            attempt=attempt,
+            citable_package=citable_package,
+            remaining_queries=remaining_queries_before,
+        )
+        calls_by_index: list[dict[str, Any] | None] = [None] * total_requests
+        responses_by_index: list[dict[str, Any] | None] = [None] * total_requests
         turn_used_bytes = worker_turn_bytes + _TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES
-        transcript_full = False
+        greedy_budget_full = False
+        specialist_budget_full = False
         skipped_for_budget = 0
+        pending_specialists = set(distinct_specialist_indices)
+        pending_deferred = set(deferred_specialist_indices)
         with retrieval_caller(job_id="job_inference_security_review", cell_id=cell_id,
                               role=spec.role.value, turn=turn_number, caller_kind="review_cell"):
-            for index, item in enumerate(requests_batch):
-                remaining_after = max(0, total_requests - index - 1)
+            for step_idx, index in enumerate(execution_order):
+                item = requests_batch[index]
+                tool_name = _request_tool_name(item)
+                is_distinct_specialist = index in distinct_specialist_indices
+                pending_specialists.discard(index)
+                pending_deferred.discard(index)
+                remaining_after = max(0, total_requests - step_idx - 1)
                 stub_reserve = remaining_after * _TRANSCRIPT_STUB_RESERVE_BYTES
                 remaining_soft = soft_turn_budget - turn_used_bytes - stub_reserve
                 remaining_hard = hard_turn_budget - turn_used_bytes - stub_reserve
-                must_skip = transcript_full or (
-                    remaining_soft <= 0
-                    and not (index == 0 and not transcript and soft_turn_budget > turn_used_bytes)
+                allow_first_request = (
+                    step_idx == 0 and not transcript and soft_turn_budget > turn_used_bytes
                 )
-                if must_skip:
-                    transcript_full = True
-                    skipped_for_budget += 1
-                    response_item = _skip_for_transcript_budget(capability, attempt, index, item, entry)
-                else:
-                    max_resp_bytes = None if single_initial_request else max(512, remaining_hard)
-                    response_item = _retrieve(
-                        spec,
-                        cell_id,
-                        attempt,
-                        capability,
-                        core,
-                        turn_number,
-                        index,
-                        item,
-                        entry,
-                        max_window_lines=max_window_lines,
-                        max_response_bytes=max_resp_bytes,
+                call_sink: dict[str, Any] = {"retrievals": []}
+                if is_distinct_specialist:
+                    must_skip = specialist_budget_full or (
+                        remaining_soft <= 0 and not allow_first_request
                     )
-                    if (
-                        max_resp_bytes is not None
-                        and (capability.max_result_bytes is None or max_resp_bytes < capability.max_result_bytes)
-                        and response_item.get("truncated") is True
-                    ):
-                        transcript_full = True
+                    if must_skip:
+                        specialist_budget_full = True
+                        greedy_budget_full = True
+                        skipped_for_budget += 1
+                        response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                    else:
+                        peers_after = len(pending_specialists)
+                        fair_share_cap: int | None = None
+                        if peers_after > 0 and not single_initial_request:
+                            avail_soft = max(0, remaining_soft)
+                            reserve_for_peers = min(
+                                peers_after * SPECIALIST_FAIR_SHARE_RESERVE_BYTES,
+                                (avail_soft * peers_after) // (peers_after + 1),
+                            )
+                            fair_share_cap = max(2048, avail_soft - reserve_for_peers)
+                        max_resp_bytes = _per_call_max_response_bytes(
+                            tool_name,
+                            capability,
+                            single_initial_request=single_initial_request,
+                            remaining_hard=remaining_hard,
+                            fair_share_cap=fair_share_cap,
+                        )
+                        response_item = _retrieve(
+                            spec,
+                            cell_id,
+                            attempt,
+                            capability,
+                            core,
+                            turn_number,
+                            index,
+                            item,
+                            call_sink,
+                            citable_package=citable_package,
+                            max_window_lines=max_window_lines,
+                            max_response_bytes=max_resp_bytes,
+                        )
+                else:
+                    deferred_reserve = len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES
+                    effective_soft = remaining_soft - deferred_reserve
+                    must_skip = greedy_budget_full or (
+                        effective_soft <= 0
+                        and not (allow_first_request and not distinct_specialist_indices)
+                    )
+                    if must_skip:
+                        greedy_budget_full = True
+                        skipped_for_budget += 1
+                        response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                    else:
+                        max_resp_bytes = _per_call_max_response_bytes(
+                            tool_name,
+                            capability,
+                            single_initial_request=single_initial_request,
+                            remaining_hard=max(512, remaining_hard - deferred_reserve),
+                        )
+                        response_item = _retrieve(
+                            spec,
+                            cell_id,
+                            attempt,
+                            capability,
+                            core,
+                            turn_number,
+                            index,
+                            item,
+                            call_sink,
+                            citable_package=citable_package,
+                            max_window_lines=max_window_lines,
+                            max_response_bytes=max_resp_bytes,
+                        )
                 resp_bytes = (
                     len(json.dumps(response_item, separators=separators, sort_keys=True, default=str).encode("utf-8"))
                     + 2
                 )
                 turn_used_bytes += resp_bytes
-                if turn_used_bytes + stub_reserve >= soft_turn_budget:
-                    transcript_full = True
-                responses.append(response_item)
+                if turn_used_bytes + stub_reserve + len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES >= soft_turn_budget:
+                    greedy_budget_full = True
+                if turn_used_bytes + stub_reserve >= soft_turn_budget and not pending_specialists:
+                    specialist_budget_full = True
+                calls_by_index[index] = call_sink["retrievals"][0]
+                responses_by_index[index] = response_item
+        entry["retrievals"].extend(call for call in calls_by_index if call is not None)
+        responses = [resp for resp in responses_by_index if resp is not None]
+        transcript_full = skipped_for_budget > 0 or turn_used_bytes >= soft_turn_budget
         if spec.role == Role.HYPOTHESIS_HUNTER:
             for call, response in zip(entry["retrievals"], responses, strict=True):
                 call["activity"]["return_sha256"] = sha256_hex(response)
@@ -1099,6 +1404,113 @@ def _effective_result_bytes(capability: CellCapability, max_response_bytes: int 
     return min(limits) if limits else None
 
 
+def _request_tool_name(request: Any) -> str | None:
+    norm = normalize_request(request)
+    tool = norm.get("tool") if isinstance(norm, Mapping) else None
+    return tool if isinstance(tool, str) and tool in TOOL_SCHEMAS else None
+
+
+def _per_call_max_response_bytes(
+    tool: str | None,
+    capability: CellCapability,
+    *,
+    single_initial_request: bool,
+    remaining_hard: int,
+    fair_share_cap: int | None = None,
+) -> int | None:
+    if single_initial_request:
+        return None
+    bound = max(512, remaining_hard)
+    if tool in GREEDY_DISCOVERY_TOOLS:
+        bound = min(bound, GREEDY_TOOL_MAX_RESPONSE_BYTES)
+    elif capability.max_result_bytes is None:
+        bound = min(bound, DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES)
+    if fair_share_cap is not None:
+        bound = min(bound, max(1024, fair_share_cap))
+    return bound
+
+
+def _can_preauthorize_specialist(
+    request: Any,
+    *,
+    capability: CellCapability,
+    core: Any,
+    view: Any,
+    attempt: _Attempt,
+    citable_package: set[str],
+) -> bool:
+    auth_granted = attempt.seen | citable_package
+    adapted, _ = adapt_graph_request(
+        core,
+        request,
+        capability=capability,
+        labels=attempt.labels.labels,
+        seen=auth_granted,
+    )
+    decision = capability.authorize(
+        adapted,
+        queries_used=attempt.queries,
+        granted=auth_granted,
+        labels=attempt.labels.labels,
+        locator_paths=view.locator_paths if view is not None else frozenset(),
+    )
+    return not isinstance(decision, AuthorityDenied)
+
+
+def _schedule_turn_requests(
+    requests_batch: Sequence[Any],
+    *,
+    capability: CellCapability,
+    core: Any,
+    view: Any,
+    attempt: _Attempt,
+    citable_package: set[str],
+    remaining_queries: int,
+) -> tuple[list[int], set[int], set[int]]:
+    """Order multi-query batch execution so distinct specialist tools run first with reserved fair-share budget."""
+    total = len(requests_batch)
+    if total <= 1:
+        return list(range(total)), set(), set()
+    window_end = min(total, remaining_queries) if remaining_queries > 0 else 0
+    seen_specialist_tools: set[str] = set()
+    priority_specialists: list[int] = []
+    deferred_specialists: set[int] = set()
+    others_in_window: list[int] = []
+    for idx in range(window_end):
+        tool = _request_tool_name(requests_batch[idx])
+        if tool in SPECIALIST_HIGH_SIGNAL_TOOLS and tool not in seen_specialist_tools:
+            seen_specialist_tools.add(tool)
+            if _can_preauthorize_specialist(
+                requests_batch[idx],
+                capability=capability,
+                core=core,
+                view=view,
+                attempt=attempt,
+                citable_package=citable_package,
+            ):
+                priority_specialists.append(idx)
+            else:
+                deferred_specialists.add(idx)
+                others_in_window.append(idx)
+        else:
+            others_in_window.append(idx)
+    overflow = list(range(window_end, total))
+    distinct_specialists = set(priority_specialists) | deferred_specialists
+    return [*priority_specialists, *others_in_window, *overflow], distinct_specialists, deferred_specialists
+
+
+def effective_max_transcript_bytes(
+    max_input_tokens: int,
+    max_transcript_bytes: int | None = None,
+) -> int | None:
+    """Return the effective cumulative transcript byte target for ``max_input_tokens``."""
+    if max_transcript_bytes is not None:
+        return int(max_transcript_bytes)
+    if int(max_input_tokens) >= LARGE_CONTEXT_MIN_INPUT_TOKENS:
+        return DEFAULT_LARGE_CONTEXT_TRANSCRIPT_BYTES
+    return None
+
+
 def _next_turn_transcript_budgets(
     spec: CellSpec,
     *,
@@ -1111,6 +1523,7 @@ def _next_turn_transcript_budgets(
     turn_prompt_bytes: int,
     prior_transcript_bytes: int,
     reported_input_tokens: int | None,
+    max_transcript_bytes: int | None = None,
 ) -> tuple[int, int]:
     """Return ``(soft_turn_budget_bytes, hard_turn_budget_bytes)`` for new transcript additions."""
     from appsec_review.inference.request import review_prompt_metrics
@@ -1159,20 +1572,31 @@ def _next_turn_transcript_budgets(
             and turn_prompt_bytes > reported_input_tokens * 8
         )
     )
+    target_cap = effective_max_transcript_bytes(spec.max_input_tokens, max_transcript_bytes)
+    is_large_context = int(spec.max_input_tokens) >= LARGE_CONTEXT_MIN_INPUT_TOKENS
     if raw_headroom > 0 and not synthetic_mock_tokens:
-        soft_total = int(raw_headroom * _SAFE_TRANSCRIPT_HEADROOM_RATIO)
-        hard_total = int(raw_headroom * _HARD_TRANSCRIPT_HEADROOM_RATIO)
+        if max_transcript_bytes is not None:
+            soft_total = min(int(max_transcript_bytes), int(raw_headroom * _HARD_TRANSCRIPT_HEADROOM_RATIO))
+            hard_total = min(max(int(max_transcript_bytes), int(max_transcript_bytes * 1.10)), int(raw_headroom * 0.90))
+        elif target_cap is not None:
+            soft_total = min(target_cap, int(raw_headroom * 0.70))
+            hard_total = min(int(target_cap * 1.10), int(raw_headroom * _HARD_TRANSCRIPT_HEADROOM_RATIO))
+        else:
+            soft_total = int(raw_headroom * _SAFE_TRANSCRIPT_HEADROOM_RATIO)
+            hard_total = int(raw_headroom * _HARD_TRANSCRIPT_HEADROOM_RATIO)
         soft_turn = soft_total - prior_transcript_bytes
         hard_turn = hard_total - prior_transcript_bytes
         if type(reported_input_tokens) is int and 0 < reported_input_tokens <= spec.max_input_tokens:
             rem_tokens = max(0, int(spec.max_input_tokens) - reported_input_tokens)
+            min_bpt = 2.2 if is_large_context else 1.6
+            soft_ratio = 0.75 if (is_large_context and max_transcript_bytes is None) else _SAFE_TRANSCRIPT_HEADROOM_RATIO
             empirical_bpt = (
-                min(float(_BYTES_PER_TOKEN_ESTIMATE), max(1.6, (turn_prompt_bytes / reported_input_tokens) * 0.85))
+                min(float(_BYTES_PER_TOKEN_ESTIMATE), max(min_bpt, (turn_prompt_bytes / reported_input_tokens) * 0.85))
                 if turn_prompt_bytes >= reported_input_tokens
                 else float(_BYTES_PER_TOKEN_ESTIMATE)
             )
             rem_bytes = int(rem_tokens * empirical_bpt)
-            soft_turn = min(soft_turn, int(rem_bytes * _SAFE_TRANSCRIPT_HEADROOM_RATIO))
+            soft_turn = min(soft_turn, int(rem_bytes * soft_ratio))
             hard_turn = min(hard_turn, int(rem_bytes * _HARD_TRANSCRIPT_HEADROOM_RATIO))
         return soft_turn, hard_turn
 
@@ -1182,7 +1606,12 @@ def _next_turn_transcript_budgets(
         else max(0, int(spec.max_input_tokens))
     )
     rem_bytes = rem_tokens * _BYTES_PER_TOKEN_ESTIMATE
-    return int(rem_bytes * _SAFE_TRANSCRIPT_HEADROOM_RATIO), int(rem_bytes * _HARD_TRANSCRIPT_HEADROOM_RATIO)
+    soft_fallback = int(rem_bytes * _SAFE_TRANSCRIPT_HEADROOM_RATIO)
+    hard_fallback = int(rem_bytes * _HARD_TRANSCRIPT_HEADROOM_RATIO)
+    if max_transcript_bytes is not None:
+        soft_fallback = min(soft_fallback, max_transcript_bytes - prior_transcript_bytes)
+        hard_fallback = min(hard_fallback, int(max_transcript_bytes * 1.10) - prior_transcript_bytes)
+    return soft_fallback, hard_fallback
 
 
 def _skip_for_transcript_budget(
@@ -1224,10 +1653,12 @@ def _skip_for_transcript_budget(
 
 def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellCapability, core: Any,
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
+              citable_package: set[str] | frozenset[str] = frozenset(),
               max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
               max_response_bytes: int | None = None) -> dict[str, Any]:
     """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself."""
     view = spec.view
+    base_granted = attempt.seen | set(citable_package)
     original = request
     orig_norm = normalize_request(original)
     orig_params = orig_norm.get("parameters") if isinstance(orig_norm, Mapping) else None
@@ -1239,16 +1670,16 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
     )
     orig_subject_in_scope = bool(
         isinstance(orig_resolved_subject, str)
-        and (capability.entity_in_scope(orig_resolved_subject) or orig_resolved_subject in attempt.seen)
+        and (capability.entity_in_scope(orig_resolved_subject) or orig_resolved_subject in base_granted)
     )
     request, notes = adapt_graph_request(
         core,
         request,
         capability=capability,
         labels=attempt.labels.labels,
-        seen=attempt.seen,
+        seen=base_granted,
     )
-    auth_granted: set[str] | frozenset[str] = attempt.seen
+    auth_granted: set[str] | frozenset[str] = base_granted
     if (
         orig_subject_in_scope
         and isinstance(request, Mapping)
@@ -1261,7 +1692,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             and _LOGICAL_ID.fullmatch(adapted_subject)
             and not (capability.scanner_blind and adapted_subject.startswith(TOOL_OBSERVATION_PREFIX))
         ):
-            auth_granted = attempt.seen | {adapted_subject}
+            auth_granted = base_granted | {adapted_subject}
     if (
         isinstance(request, Mapping)
         and request.get("tool") == EXPAND_TOOL
@@ -1355,7 +1786,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             scope = (core.application_query(EXPAND_TOOL, decision.parameters, query_sha256=decision.filter_sha256)
                      if hasattr(core, "application_query") else nullcontext())
             with scope as complete:
-                response, skipped = _expand(spec, attempt, capability, core, decision)
+                response, skipped = _expand(spec, attempt, capability, core, decision, citable_package=citable_package)
                 result = _query_result(
                     decision,
                     response,
@@ -1451,8 +1882,30 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         locator_paths=view.locator_paths if view is not None else None,
         max_response_bytes=max_response_bytes,
     )
-    seen = {identity for identity in _identities(bounded["results"])
-            if capability.entity_in_scope(identity) or identity in attempt.seen or identity in granted}
+    raw_gaps = bounded.get("coverage_gaps")
+    if isinstance(raw_gaps, list) and raw_gaps:
+        fresh_gaps: list[str] = []
+        omitted_gaps = False
+        for gap_item in raw_gaps:
+            clipped = str(gap_item)[:MAX_ECHOED_COVERAGE_GAP_CHARS]
+            if clipped in attempt.seen_coverage_gaps:
+                omitted_gaps = True
+                continue
+            attempt.seen_coverage_gaps.add(clipped)
+            if len(fresh_gaps) >= MAX_ECHOED_COVERAGE_GAPS:
+                omitted_gaps = True
+                continue
+            fresh_gaps.append(clipped)
+        bounded["coverage_gaps"] = fresh_gaps
+        if omitted_gaps:
+            bounded["gaps_truncated"] = True
+    seen = _harvest_envelope_identities(
+        bounded,
+        response,
+        capability=capability,
+        already_seen=attempt.seen,
+        granted=granted,
+    )
     attempt.seen |= seen
     attempt.labels.know(seen)
     _label_rows(bounded["results"], attempt.labels)
@@ -1528,8 +1981,8 @@ def _covers_line(row: Any, line: int) -> bool:
         return False
 
 
-def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core: Any, decision: Any
-            ) -> tuple[dict[str, Any], list[dict[str, str]]]:
+def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core: Any, decision: Any, *,
+            citable_package: set[str] | frozenset[str] = frozenset()) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """``expand``: the rows bearing on one identity (or one page of a package file), within the cell\'s grant."""
     from appsec_review.runtime import execution_safety as safety
     parameters = decision.parameters
@@ -1551,7 +2004,8 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
     done: set[str] = set()
     while queue:
         tool, params = queue.pop(0)
-        sub = capability.authorize({"tool": tool, "parameters": params}, queries_used=0, granted=attempt.seen)
+        sub = capability.authorize({"tool": tool, "parameters": params}, queries_used=0,
+                                   granted=attempt.seen | set(citable_package))
         if isinstance(sub, AuthorityDenied):
             skipped.append({"tool": tool, "code": sub.code})
             continue
@@ -1639,6 +2093,11 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         return len(json.dumps(value, sort_keys=True, default=str).encode())
 
     limit_bytes = _effective_result_bytes(capability, max_response_bytes)
+    soft_capped = (
+        max_response_bytes is not None
+        and (capability.max_result_bytes is None or max_response_bytes < capability.max_result_bytes)
+    )
+    compacted_single_row = False
     while trim and limit_bytes is not None and size(bounded) > limit_bytes:
         if bounded["coverage_gaps"]:
             bounded["coverage_gaps"].pop()
@@ -1646,6 +2105,13 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
             continue
         if not kept:
             break
+        if len(kept) == 1 and soft_capped and not compacted_single_row:
+            compacted_single_row = True
+            kept[0] = _compact_row_for_soft_cap(kept[0], target_bytes=max(256, limit_bytes - 384))
+            bounded["truncated"] = True
+            bounded["next_cursor"] = None
+            if size(bounded) <= limit_bytes:
+                break
         omitted = kept.pop()
         bounded["truncated"] = True
         # The upstream cursor resumes *after* its whole page, not after this prefix.
@@ -1772,10 +2238,131 @@ def _grant_exploration_row(
         if in_scope:
             granted.add(identity)
         return
+    if tool == "query_call_paths" and _exploration_row_in_scope(tool, row, capability, seen | granted, locator_paths):
+        for key in _ANCHOR_IDENTITY_KEYS:
+            val = row.get(key)
+            if _allowed_identity(val, capability):
+                granted.add(val)
+        for hop in row.get("hops", ()) or ():
+            if isinstance(hop, Mapping):
+                for key in _ANCHOR_IDENTITY_KEYS:
+                    val = hop.get(key)
+                    if _allowed_identity(val, capability):
+                        granted.add(val)
+        return
     if tool in {"query_owasp_gaps", "query_sca_reachability", "query_sanitizer_readiness"}:
         identity = row.get("identity")
-        if isinstance(identity, str) and _LOGICAL_ID.fullmatch(identity):
+        if _allowed_identity(identity, capability):
             granted.add(identity)
+
+
+def _compact_row_for_soft_cap(row: Any, *, target_bytes: int) -> Any:
+    """Trim oversized non-anchor string fields so a single scoped row fits a soft per-call cap."""
+    if not isinstance(row, Mapping):
+        return row
+    max_str = max(128, target_bytes // 3)
+
+    def shrink(node: Any, depth: int = 0) -> Any:
+        if isinstance(node, str):
+            if _LOGICAL_ID.fullmatch(node) or len(node) <= max_str:
+                return node
+            return node[: max(64, max_str - 15)] + "...[truncated]"
+        if isinstance(node, Mapping):
+            if depth >= 4:
+                return {
+                    k: shrink(v, depth + 1)
+                    for k, v in list(node.items())[:16]
+                    if k in _PRESERVED_ROW_KEYS or isinstance(v, (str, int, float, bool)) or v is None
+                }
+            out: dict[str, Any] = {}
+            for k, v in node.items():
+                if k in _PRESERVED_ROW_KEYS:
+                    out[k] = v
+                else:
+                    out[k] = shrink(v, depth + 1)
+            return out
+        if isinstance(node, list):
+            limit_items = 16 if depth > 0 else 32
+            return [shrink(item, depth + 1) for item in node[:limit_items]]
+        return node
+
+    compacted = shrink(dict(row))
+    encoded_len = len(json.dumps(compacted, sort_keys=True, default=str).encode("utf-8"))
+    if encoded_len > target_bytes and isinstance(compacted, dict):
+        minimal = {k: compacted[k] for k in compacted if k in _PRESERVED_ROW_KEYS}
+        for k, v in compacted.items():
+            if k in minimal:
+                continue
+            if isinstance(v, str):
+                budget = max(64, target_bytes - len(json.dumps(minimal, sort_keys=True, default=str).encode("utf-8")) - 64)
+                minimal[k] = (v[:budget] + "...[truncated]") if len(v) > budget else v
+            elif isinstance(v, Mapping) and k == "payload":
+                slim_payload: dict[str, Any] = {}
+                for pk, pv in v.items():
+                    if pk in _PRESERVED_ROW_KEYS:
+                        slim_payload[pk] = pv
+                    elif isinstance(pv, str):
+                        budget = max(
+                            64,
+                            target_bytes
+                            - len(json.dumps({**minimal, "payload": slim_payload}, sort_keys=True, default=str).encode("utf-8"))
+                            - 96,
+                        )
+                        slim_payload[pk] = (pv[:budget] + "...[truncated]") if len(pv) > budget else pv
+                minimal["payload"] = slim_payload
+        return minimal
+    return compacted
+
+
+def _harvest_anchor_identities(record: Any, capability: CellCapability, out: set[str]) -> None:
+    if not isinstance(record, Mapping):
+        return
+    for key, value in record.items():
+        key_str = str(key)
+        if key_str in _UNTRUSTED_SNIPPET_KEYS:
+            continue
+        if key_str in _ANCHOR_IDENTITY_KEYS:
+            if _allowed_identity(value, capability):
+                out.add(value)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if _allowed_identity(item, capability):
+                        out.add(item)
+        elif key_str in {"entity", "payload", "scope", "subject", "enclosing_function"} and isinstance(value, Mapping):
+            _harvest_anchor_identities(value, capability, out)
+        elif key_str in {"relationships", "hops", "graph_links", "anchors", "evidence", "entities"} and isinstance(
+            value, (list, tuple)
+        ):
+            for item in value:
+                if _allowed_identity(item, capability):
+                    out.add(item)
+                elif isinstance(item, Mapping):
+                    _harvest_anchor_identities(item, capability, out)
+
+
+def _harvest_envelope_identities(
+    bounded: Mapping[str, Any],
+    response: Mapping[str, Any],
+    *,
+    capability: CellCapability,
+    already_seen: set[str] | frozenset[str],
+    granted: set[str] | frozenset[str],
+) -> set[str]:
+    """Harvest citable logical identities from an executed retrieval envelope."""
+    harvested = {
+        identity
+        for identity in _identities(bounded.get("results", ()))
+        if _allowed_identity(identity, capability)
+        and (capability.entity_in_scope(identity) or identity in already_seen or identity in granted)
+    }
+    for row in bounded.get("results", ()) or ():
+        _harvest_anchor_identities(row, capability, harvested)
+    if response.get("status") != "timeout":
+        for key in _ANCHOR_IDENTITY_KEYS:
+            val = bounded.get(key) if key in bounded else response.get(key)
+            if _allowed_identity(val, capability):
+                harvested.add(val)
+    return harvested
 
 
 def _scope_row(tool: str, row: Any, capability: CellCapability,
@@ -1844,9 +2431,44 @@ def _verifier_final_has_citations(final: Mapping[str, Any]) -> bool:
     return False
 
 
+def _identity_paths(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
+    if isinstance(value, str):
+        if _LOGICAL_ID.fullmatch(value):
+            yield value, path
+    elif isinstance(value, Mapping):
+        for key, child in value.items():
+            key_str = str(key)
+            child_path = f"{path}.{key_str}"
+            if _LOGICAL_ID.fullmatch(key_str):
+                yield key_str, f"{child_path}<key>"
+            yield from _identity_paths(child, child_path)
+    elif isinstance(value, (list, tuple)):
+        for idx, child in enumerate(value):
+            yield from _identity_paths(child, f"{path}[{idx}]")
+
+
 def _citation_errors(result: Any, citable: set[str]) -> list[str]:
-    unseen = sorted(set(_identities(result)) - citable)
-    return [f"cites {len(unseen)} identities not returned in this cell's transcript or package"] if unseen else []
+    paths_by_id: dict[str, list[str]] = {}
+    for ident, json_path in _identity_paths(result):
+        if ident not in citable:
+            bucket = paths_by_id.setdefault(ident, [])
+            if json_path not in bucket:
+                bucket.append(json_path)
+    if not paths_by_id:
+        return []
+    unseen = sorted(paths_by_id)
+    details: list[str] = []
+    for ident in unseen[:5]:
+        locs = paths_by_id[ident]
+        shown_locs = ", ".join(locs[:2])
+        if len(locs) > 2:
+            shown_locs += f" (+{len(locs) - 2} more)"
+        details.append(f"{ident} at {shown_locs}")
+    suffix = f" (+{len(unseen) - 5} more unseen identities)" if len(unseen) > 5 else ""
+    return [
+        f"cites {len(unseen)} identities not returned in this cell's transcript or package: "
+        f"{'; '.join(details)}{suffix}"
+    ]
 
 
 def _identities(value: Any) -> Iterator[str]:
@@ -1971,6 +2593,8 @@ def _write_receipt(cell_root: Path, spec: CellSpec, cell_id: str, capability: Ce
         document["effective_model"] = attempt.effective_model
     if attempt.reasoning is not None and attempt.reasoning != spec.reasoning:
         document["reasoning"] = attempt.reasoning
+    if attempt.failure_code is not None:
+        document["failure_code"] = attempt.failure_code
     if spec.admission is not None:
         document["admission"] = spec.admission
     if spec.role == Role.HYPOTHESIS_HUNTER:
@@ -1998,7 +2622,8 @@ _RECEIPT_KEYS = frozenset({"schema", "cell_id", "attempt", "attempt_id", "execut
                            "gaps", "security_events", "seen_identities", "label_table", "compact_result",
                            "feedback", "repair_errors", "result", "result_sha256"})
 _OPTIONAL_RECEIPT_KEYS = frozenset({
-    "reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning", "effective_model"
+    "reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning", "effective_model",
+    "failure_code",
 })
 _REUSED_FROM_KEYS = frozenset({"cell_id", "attempt", "receipt_sha256", "memo_key"})
 
@@ -2033,6 +2658,8 @@ def _valid_reused_from(value: Any, cell_id: str) -> bool:
         re.fullmatch(r"[0-9a-f]{64}", value["memo_key"]) is not None
 
 
-__all__ = ["CellBudgetExceeded", "CellNotLaunched", "CellOutcome", "CellSpec", "DEFAULT_MAX_WINDOW_LINES",
-           "EXECUTOR_VERSION", "MAX_REQUESTS_PER_TURN", "MIN_REQUESTS_PER_TURN", "RECEIPT_SCHEMA", "TURN_SCHEMA",
-           "cell_fingerprint", "reuse_or_run", "run_cell"]
+__all__ = ["CellBudgetExceeded", "CellNotLaunched", "CellOutcome", "CellSpec",
+           "DEFAULT_LARGE_CONTEXT_TRANSCRIPT_BYTES", "DEFAULT_MAX_WINDOW_LINES", "EXECUTOR_VERSION",
+           "GREEDY_DISCOVERY_TOOLS", "GREEDY_TOOL_MAX_RESPONSE_BYTES", "LARGE_CONTEXT_MIN_INPUT_TOKENS",
+           "MAX_REQUESTS_PER_TURN", "MIN_REQUESTS_PER_TURN", "RECEIPT_SCHEMA", "SPECIALIST_HIGH_SIGNAL_TOOLS",
+           "TURN_SCHEMA", "cell_fingerprint", "effective_max_transcript_bytes", "reuse_or_run", "run_cell"]
