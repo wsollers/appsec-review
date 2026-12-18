@@ -71,16 +71,19 @@ daemon. The repository does not provision the host units automatically.
 
 | Slice | CPU ceiling | RAM ceiling | PID ceiling |
 | --- | --- | --- | --- |
-| `appsecreview.slice` | 16 | 20 GiB | 8192 |
+| `appsecreview.slice` | 24 | 28 GiB | 12288 |
 | `appsecreview-actions.slice` | 8 | 10 GiB | 2048 |
-| `appsecreview-services.slice` | 6 | 8 GiB | 4096 |
+| `appsecreview-services.slice` | 16 | 20 GiB | 6400 |
 | `appsecreview-engine.slice` | 2 | 2 GiB | 2048 |
 
-Every slice has `MemorySwapMax=0`. The native daemon's `cgroup-parent` defaults to the actions
+Every slice has `MemorySwapMax=0` (`scripts/configure-wsl-slices.sh` provisions and verifies the four
+units). The native daemon's `cgroup-parent` defaults to the actions
 slice; Docker and containerd service drop-ins place their processes in the engine slice.
-Compose places all five services in the services slice. Their individual CPU/RAM/PID limits
-are code location 4/8 GiB/2048, PostgreSQL 1/1 GiB/1024, result cache 0.5/512 MiB/256, webserver
-0.5/1 GiB/512 and daemon 0.5/1 GiB/512. Each container's memory-plus-swap limit equals its memory limit.
+Compose places all five services in the services slice (`MemoryMax=20G`). Their individual CPU/RAM/PID
+limits are code location 12/14 GiB/3072, PostgreSQL 1/1 GiB/1024, result cache 0.5/512 MiB/256, webserver
+0.5/1 GiB/512 and daemon 0.5/1 GiB/512 (`APPSEC_REVIEW_MAX_COPILOT_DAEMONS=4` per step subprocess and
+`APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS=10` container-wide). Each container's memory-plus-swap limit
+equals its memory limit.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
 The unchanged review-action ledger allows 8 CPUs, 10240 MiB, one I/O slot and 512 MiB staging

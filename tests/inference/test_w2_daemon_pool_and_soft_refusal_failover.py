@@ -339,7 +339,7 @@ def fake_copilot_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 def test_bounded_pool_caps_live_daemons_across_multi_stage_thread_pools_and_achieves_high_reuse(
     fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert max_copilot_daemons() == DEFAULT_MAX_COPILOT_DAEMONS == 6
+    assert max_copilot_daemons() == DEFAULT_MAX_COPILOT_DAEMONS == 4
     fake_copilot_runtime.send_delay = 0.005
 
     startup_tick = [10.0]
