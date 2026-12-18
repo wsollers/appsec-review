@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
-from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
+from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
 )
@@ -351,8 +351,12 @@ def _effective_attempt_model_and_reasoning(
             and _is_gemini_deliberation_failure(prior)
         )
         return (target_fallback, _step_down_reasoning("high", fb_delib))
+    already_failed_over = any(
+        str(prior.effective_model or model).strip().lower() == target_fallback_lower
+        for prior in prior_attempts
+    )
     delib_failures = sum(1 for prior in prior_attempts if _is_gemini_deliberation_failure(prior))
-    if retry_index >= 2 and delib_failures >= 2 and can_failover:
+    if can_failover and ((retry_index >= 2 and delib_failures >= 2) or (retry_index >= 1 and already_failed_over)):
         fb_delib = sum(
             1
             for prior in prior_attempts
@@ -363,6 +367,193 @@ def _effective_attempt_model_and_reasoning(
     if retry_index >= 1 and delib_failures >= 1 and model_lower.startswith("gemini-"):
         return (model, _step_down_reasoning(spec.reasoning, delib_failures))
     return (spec.model, spec.reasoning)
+
+
+@dataclass(slots=True)
+class _TurnCheckpoint:
+    transcript: list[dict[str, Any]]
+    turns: list[dict[str, Any]]
+    gaps: list[Gap]
+    security_events: list[dict[str, Any]]
+    seen: set[str]
+    queries: int
+    denials: int
+    denied: dict[tuple[str, str], int]
+    repeated: str | None
+    compact: Mapping[str, Any] | None
+    verifier_metrics: Mapping[str, int | bool] | None
+    feedback: list[str]
+    labels: LabelTable
+    seen_coverage_gaps: set[str]
+    previous_catalog_sha256: str | None
+    previous_given: dict[str, Any] | None
+    deferred_zero_query_final: bool
+
+
+def _capture_turn_checkpoint(
+    attempt: _Attempt,
+    *,
+    transcript: list[dict[str, Any]],
+    previous_catalog_sha256: str | None,
+    previous_given: dict[str, Any] | None,
+    deferred_zero_query_final: bool,
+) -> _TurnCheckpoint:
+    return _TurnCheckpoint(
+        transcript=deepcopy(transcript),
+        turns=deepcopy(attempt.turns),
+        gaps=list(attempt.gaps),
+        security_events=list(attempt.security_events),
+        seen=set(attempt.seen),
+        queries=attempt.queries,
+        denials=attempt.denials,
+        denied=dict(attempt.denied),
+        repeated=attempt.repeated,
+        compact=deepcopy(attempt.compact),
+        verifier_metrics=deepcopy(attempt.verifier_metrics),
+        feedback=list(attempt.feedback),
+        labels=deepcopy(attempt.labels),
+        seen_coverage_gaps=set(attempt.seen_coverage_gaps),
+        previous_catalog_sha256=previous_catalog_sha256,
+        previous_given=deepcopy(previous_given),
+        deferred_zero_query_final=deferred_zero_query_final,
+    )
+
+
+def _restore_turn_checkpoint(
+    checkpoint: _TurnCheckpoint,
+    attempt: _Attempt,
+) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, bool]:
+    attempt.turns = deepcopy(checkpoint.turns)
+    attempt.gaps = list(checkpoint.gaps)
+    attempt.security_events = list(checkpoint.security_events)
+    attempt.seen = set(checkpoint.seen)
+    attempt.queries = checkpoint.queries
+    attempt.denials = checkpoint.denials
+    attempt.denied = dict(checkpoint.denied)
+    attempt.repeated = checkpoint.repeated
+    attempt.compact = deepcopy(checkpoint.compact)
+    attempt.verifier_metrics = deepcopy(checkpoint.verifier_metrics)
+    attempt.feedback = list(checkpoint.feedback)
+    attempt.labels = deepcopy(checkpoint.labels)
+    attempt.seen_coverage_gaps = set(checkpoint.seen_coverage_gaps)
+    attempt.status = CellStatus.SUCCEEDED
+    attempt.gap_class = None
+    attempt.reason = ""
+    attempt.result = None
+    attempt.repair_errors = ()
+    attempt.failure_code = None
+    attempt.retry_error = FailureCategory.SCHEMA
+    return (
+        deepcopy(checkpoint.transcript),
+        checkpoint.previous_catalog_sha256,
+        deepcopy(checkpoint.previous_given),
+        checkpoint.deferred_zero_query_final,
+    )
+
+
+def _is_turn_cyber_refusal(err: BaseException | FailureCategory) -> bool:
+    if isinstance(err, FailureCategory):
+        return False
+    if is_cyber_refusal_exception(err):
+        return True
+    return (
+        isinstance(err, ProviderError)
+        and str(err.code or "").strip().lower() in _CYBER_REFUSAL_CODES
+    )
+
+
+def _is_turn_deliberation_failure(err: BaseException | FailureCategory) -> bool:
+    if isinstance(err, FailureCategory):
+        return err is FailureCategory.TIMEOUT
+    if isinstance(err, (TimeoutError, subprocess.TimeoutExpired)):
+        return True
+    if isinstance(err, ProviderError) and err.retryable:
+        code = str(err.code or "").strip().lower()
+        if code in {"session_error", "provider_failure"}:
+            return True
+        detail_text = json.dumps(err.provider_detail or {}, sort_keys=True, default=str).lower()
+        combined = f"{code} {err} {detail_text}".lower()
+        if any(
+            marker in combined
+            for marker in ("session_error", "query", "timeout", "timed out", "jsonrpc_error", "network")
+        ):
+            return True
+    return False
+
+
+def _effective_turn_model_and_reasoning(
+    spec: CellSpec,
+    turn_retry_index: int,
+    turn_failures: Sequence[tuple[BaseException | FailureCategory, str]],
+    *,
+    base_model: str,
+    base_reasoning: str,
+    fallback_model: str | None = None,
+) -> tuple[str, str, bool]:
+    if turn_retry_index < 1 or not turn_failures:
+        return (base_model, base_reasoning, False)
+    provider = str(spec.provider).strip().lower()
+    current_model = str(base_model).strip()
+    current_model_lower = current_model.lower()
+    target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
+    target_fallback_lower = target_fallback.lower()
+
+    if current_model_lower == target_fallback_lower:
+        fb_delib = sum(
+            1
+            for err, m in turn_failures
+            if m == target_fallback_lower and _is_turn_deliberation_failure(err)
+        )
+        if target_fallback_lower.startswith("gemini-"):
+            return (current_model, _step_down_reasoning(base_reasoning, fb_delib), False)
+        return (current_model, base_reasoning, False)
+
+    can_failover = (
+        provider == "copilot-sdk"
+        and bool(target_fallback)
+        and current_model_lower != target_fallback_lower
+        and (fallback_model is not None or current_model_lower in _GEMINI_FAILOVER_SOURCES)
+    )
+    saw_cyber = any(_is_turn_cyber_refusal(err) for err, _ in turn_failures)
+    if (
+        saw_cyber
+        and provider == "copilot-sdk"
+        and bool(target_fallback)
+        and current_model_lower != target_fallback_lower
+    ):
+        fb_delib = sum(
+            1
+            for err, m in turn_failures
+            if m == target_fallback_lower and _is_turn_deliberation_failure(err)
+        )
+        fb_reasoning = (
+            _step_down_reasoning("high", fb_delib)
+            if target_fallback_lower.startswith("gemini-")
+            else base_reasoning
+        )
+        return (target_fallback, fb_reasoning, True)
+
+    if turn_retry_index >= 2 and len(turn_failures) >= 2 and can_failover:
+        fb_delib = sum(
+            1
+            for err, m in turn_failures
+            if m == target_fallback_lower and _is_turn_deliberation_failure(err)
+        )
+        fb_reasoning = (
+            _step_down_reasoning("high", fb_delib)
+            if target_fallback_lower.startswith("gemini-")
+            else base_reasoning
+        )
+        return (target_fallback, fb_reasoning, True)
+
+    delib_steps = sum(
+        1
+        for err, m in turn_failures
+        if m == current_model_lower and _is_turn_deliberation_failure(err)
+    )
+    if delib_steps >= 1 and current_model_lower.startswith("gemini-"):
+        return (current_model, _step_down_reasoning(base_reasoning, delib_steps), False)
+    return (current_model, base_reasoning, False)
 
 
 def _effective_attempt_reasoning(
@@ -554,8 +745,13 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
     repair: tuple[str, ...] = ()
     policy = RetryPolicy(max_attempts, retry_on_timeout, retry_on_provider_error,
                          retry_on_invalid_output, backoff_seconds)
-    max_calls = max(1, capability.max_turns * policy.attempts)
-    execution = Execution(timeout_seconds=max_calls * spec.timeout_seconds,
+    deadline_calls = max(1, capability.max_turns * policy.attempts)
+    max_calls = (
+        deadline_calls * policy.attempts
+        if capability.max_turns > 1 and policy.attempts > 1
+        else deadline_calls
+    )
+    execution = Execution(timeout_seconds=deadline_calls * spec.timeout_seconds,
                           max_calls=max_calls,
                           context=execution_context, accounting=accounting, clock=clock or time.monotonic,
                           sleep=sleep or time.sleep)
@@ -574,7 +770,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             attempt = _run_attempt(spec, cell_id, number, infer=infer, core=core, capability=capability,
                                    grant_population=grant_population,
                                    validate_final=validate_final, repair_errors=repair, attempt=attempt,
-                                   execution=execution, retry_index=retry_index,
+                                   execution=execution, policy=policy, launch_allowed=launch_allowed, retry_index=retry_index,
                                    retry_reason=(failure_category(attempts[-1].retry_error).value
                                                  if attempts and isinstance(attempts[-1].retry_error, BaseException)
                                                  else attempts[-1].retry_error.value if attempts else None),
@@ -797,7 +993,10 @@ def _bind(spec: CellSpec, capability: CellCapability, core: Any) -> str:
 
 def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, core: Any,
                  capability: CellCapability, validate_final: ValidateFinal,
-                 repair_errors: tuple[str, ...], execution: Execution, retry_index: int = 0,
+                 repair_errors: tuple[str, ...], execution: Execution,
+                 policy: RetryPolicy | None = None,
+                 launch_allowed: Callable[[], bool] | None = None,
+                 retry_index: int = 0,
                  retry_reason: str | None = None, model_override: str | None = None,
                  reasoning_override: str | None = None,
                  fallback_model: str | None = None,
@@ -857,520 +1056,651 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     previous_catalog_sha256 = None
     previous_given = None
     deferred_zero_query_final = False
+    sticky_model = effective_model
+    sticky_reasoning = effective_reasoning
+    checkpoint: _TurnCheckpoint | None = None
     for turn_number in range(1, capability.max_turns + 1):
-        final_required = (
-            turn_number == capability.max_turns
-            or attempt.queries >= capability.max_queries
-            or bool(transcript and transcript[-1].get("final_required"))
-        )
-        request = ReviewModelRequest(
-            schema=TURN_SCHEMA, role=Role(spec.role).value, persona=spec.persona,
-            stack_profile=spec.stack_profile, guidance_bundle_sha256=spec.guidance_bundle_sha256,
-            guidance_text=spec.guidance_text, task_input={**task_input, "artifact_admission": {
-                **task_input["artifact_admission"], "previous_catalog_sha256": previous_catalog_sha256}},
-            transcript=tuple(transcript),
-            provider=spec.provider, model=effective_model, reasoning=effective_reasoning,
-            max_input_tokens=spec.max_input_tokens, max_output_tokens=spec.max_output_tokens,
-            repair_errors=repair_errors if turn_number == 1 else (), cell_id=cell_id)
-        previous_catalog_sha256 = request.capability_artifact_card.get("catalog_sha256")
-        entry: dict[str, Any] = {"turn": turn_number, "request_sha256": sha256_hex(asdict(request)),
-                                 "transcript_sha256": sha256_hex(transcript),
-                                 "final_required": final_required, "action": None,
-                                 "response_sha256": None, "input_tokens": None, "output_tokens": None,
-                                 "retrievals": []}
-        attempt.turns.append(entry)
-        recorded_before = len(execution.receipts)
-        over_cap: ModelTokenCapExceeded | None = None
-        try:
-            response = execution.call(infer, request, timeout_seconds=spec.timeout_seconds,
-                                      retry_count=retry_index, retry_reason=retry_reason,
-                                      step_down_on_timeout=False)
-        except IntegrityError:
-            raise
-        except CellBudgetExceeded as exc:
-            attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{exc.reason}")
-            attempt.retry_error = FailureCategory.BUDGET
-            return attempt
-        except ModelTokenCapExceeded as exc:
-            # The reply exists; check peak single-subcall tokens before recording a cell budget gap
-            # while keeping summed output_tokens for billing and JobBudget accounting.
-            cap_usage = Usage.from_result(exc.result)
-            if exc.dimension == "output":
-                effective_out = (
-                    cap_usage.peak_output_tokens
-                    if cap_usage.peak_output_tokens is not None
-                    else cap_usage.output_tokens
-                )
-                over_cap = (
-                    ModelTokenCapExceeded(
-                        exc.result,
-                        tokens=int(effective_out),
-                        cap=int(spec.max_output_tokens),
-                        dimension="output",
-                    )
-                    if effective_out is not None and effective_out > spec.max_output_tokens
-                    else exc if effective_out is None else None
-                )
-            elif exc.dimension == "input":
-                effective_in = (
-                    cap_usage.peak_input_tokens
-                    if cap_usage.peak_input_tokens is not None
-                    else cap_usage.input_tokens
-                )
-                over_cap = (
-                    ModelTokenCapExceeded(
-                        exc.result,
-                        tokens=int(effective_in),
-                        cap=int(spec.max_input_tokens),
-                        dimension="input",
-                    )
-                    if effective_in is not None and effective_in > spec.max_input_tokens
-                    else exc if effective_in is None else None
-                )
-            else:
-                over_cap = exc
-            response = exc.result
-        except ExecutionLimit as exc:
-            if exc.code == "execution_deadline":
+        turn_retry_count = 0
+        turn_retry_reason: str | None = None
+        turn_repair_errors: tuple[str, ...] = ()
+        turn_failures: list[tuple[BaseException | FailureCategory, str]] = []
+
+        def _can_retry_turn_in_place(
+            retry_err: BaseException | FailureCategory,
+            *,
+            allow_invalid_output: bool = False,
+        ) -> bool:
+            if turn_number < 2 or checkpoint is None or policy is None:
+                return False
+            if launch_allowed is not None and not launch_allowed():
+                return False
+            effective_policy = (
+                replace(policy, on_invalid_output=True)
+                if allow_invalid_output and (policy.on_invalid_output or policy.on_provider_error or policy.on_timeout)
+                else policy
+            )
+            try:
+                allowed = execution.retry(turn_retry_count + 1, retry_err, effective_policy)
+            except ExecutionLimit as limit_exc:
                 attempt.failure_code = "execution_deadline"
                 attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                attempt.retry_error = limit_exc
+                return False
+            if not allowed:
+                return False
+            if launch_allowed is not None and not launch_allowed():
+                return False
+            return True
+
+        while True:
+            if turn_retry_count > 0 and checkpoint is not None:
+                (
+                    transcript,
+                    previous_catalog_sha256,
+                    previous_given,
+                    deferred_zero_query_final,
+                ) = _restore_turn_checkpoint(checkpoint, attempt)
+
+            if turn_number == 1:
+                turn_model = effective_model
+                turn_reasoning = effective_reasoning
+                call_retry_count = retry_index
+                call_retry_reason = retry_reason
+                call_repair_errors = repair_errors
             else:
-                code = str(exc.code or "model_token_cap")
-                attempt.failure_code = code
-                attempt.end(CellStatus.FAILED, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{code}")
-            attempt.retry_error = exc
-            return attempt
-        except ModelOutputError:
-            attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "model_output_unparseable")
-            attempt.repair_errors = (f"the reply was not exactly one {TURN_SCHEMA} object",)
-            return attempt
-        except (TimeoutError, subprocess.TimeoutExpired) as exc:
-            attempt.failure_code = str(getattr(exc, "code", None) or "provider_timeout")
-            attempt.end(CellStatus.TIMED_OUT, GapClass.WORKER_GAP, "provider_timeout")
-            attempt.retry_error = exc
-            return attempt
-        except CopilotRoutingError as exc:
-            from appsec_review.runtime import execution_safety as safety
-            if safety.active() or exc.__cause__ is not None:
-                raise
-            attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP, exc.code)
-            attempt.retry_error = exc
-            return attempt
-        except ProviderError as exc:
-            norm_code = str(exc.code or "").strip().lower()
-            is_content_filter = norm_code in _CYBER_REFUSAL_CODES
-            target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
-            rescue_across_models = (
-                is_content_filter
-                and str(spec.provider).strip().lower() == "copilot-sdk"
-                and bool(target_fallback)
-                and str(effective_model).strip().lower() != target_fallback.lower()
-            )
-            if is_content_filter:
-                attempt.failure_code = norm_code
-            attempt.end(
-                CellStatus.FAILED,
-                GapClass.WORKER_GAP,
-                "content_filter" if is_content_filter else f"provider_error:{type(exc).__name__}",
-            )
-            attempt.retry_error = (
-                ProviderError(
-                    str(exc),
-                    retryable=True,
-                    code=norm_code,
-                    policy_detail=exc.policy_detail,
-                    provider_detail=exc.provider_detail,
+                turn_model, turn_reasoning, promote_sticky = _effective_turn_model_and_reasoning(
+                    spec,
+                    turn_retry_count,
+                    turn_failures,
+                    base_model=sticky_model,
+                    base_reasoning=sticky_reasoning,
+                    fallback_model=fallback_model,
                 )
-                if rescue_across_models
-                else exc
+                if promote_sticky:
+                    sticky_model = turn_model
+                    sticky_reasoning = (
+                        "high"
+                        if turn_model.strip().lower().startswith("gemini-")
+                        else sticky_reasoning
+                    )
+                call_retry_count = turn_retry_count
+                call_retry_reason = turn_retry_reason
+                call_repair_errors = turn_repair_errors
+
+            attempt.effective_model = turn_model
+            attempt.reasoning = turn_reasoning
+            final_required = (
+                turn_number == capability.max_turns
+                or attempt.queries >= capability.max_queries
+                or bool(transcript and transcript[-1].get("final_required"))
             )
-            return attempt
-        finally:
-            if len(execution.receipts) > recorded_before:
-                receipt = execution.receipts[-1]
+            request = ReviewModelRequest(
+                schema=TURN_SCHEMA, role=Role(spec.role).value, persona=spec.persona,
+                stack_profile=spec.stack_profile, guidance_bundle_sha256=spec.guidance_bundle_sha256,
+                guidance_text=spec.guidance_text, task_input={**task_input, "artifact_admission": {
+                    **task_input["artifact_admission"], "previous_catalog_sha256": previous_catalog_sha256}},
+                transcript=tuple(transcript),
+                provider=spec.provider, model=turn_model, reasoning=turn_reasoning,
+                max_input_tokens=spec.max_input_tokens, max_output_tokens=spec.max_output_tokens,
+                repair_errors=call_repair_errors, cell_id=cell_id)
+            previous_catalog_sha256 = request.capability_artifact_card.get("catalog_sha256")
+            entry: dict[str, Any] = {"turn": turn_number, "request_sha256": sha256_hex(asdict(request)),
+                                     "transcript_sha256": sha256_hex(transcript),
+                                     "final_required": final_required, "action": None,
+                                     "response_sha256": None, "input_tokens": None, "output_tokens": None,
+                                     "retrievals": []}
+            attempt.turns.append(entry)
+            recorded_before = len(execution.receipts)
+            over_cap: ModelTokenCapExceeded | None = None
+            try:
+                response = execution.call(infer, request, timeout_seconds=spec.timeout_seconds,
+                                          retry_count=call_retry_count, retry_reason=call_retry_reason,
+                                          step_down_on_timeout=False)
+            except IntegrityError:
+                raise
+            except CellBudgetExceeded as exc:
+                attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{exc.reason}")
+                attempt.retry_error = FailureCategory.BUDGET
+                return attempt
+            except ModelTokenCapExceeded as exc:
+                # The reply exists; check peak single-subcall tokens before recording a cell budget gap
+                # while keeping summed output_tokens for billing and JobBudget accounting.
+                cap_usage = Usage.from_result(exc.result)
+                if exc.dimension == "output":
+                    effective_out = (
+                        cap_usage.peak_output_tokens
+                        if cap_usage.peak_output_tokens is not None
+                        else cap_usage.output_tokens
+                    )
+                    over_cap = (
+                        ModelTokenCapExceeded(
+                            exc.result,
+                            tokens=int(effective_out),
+                            cap=int(spec.max_output_tokens),
+                            dimension="output",
+                        )
+                        if effective_out is not None and effective_out > spec.max_output_tokens
+                        else exc if effective_out is None else None
+                    )
+                elif exc.dimension == "input":
+                    effective_in = (
+                        cap_usage.peak_input_tokens
+                        if cap_usage.peak_input_tokens is not None
+                        else cap_usage.input_tokens
+                    )
+                    over_cap = (
+                        ModelTokenCapExceeded(
+                            exc.result,
+                            tokens=int(effective_in),
+                            cap=int(spec.max_input_tokens),
+                            dimension="input",
+                        )
+                        if effective_in is not None and effective_in > spec.max_input_tokens
+                        else exc if effective_in is None else None
+                    )
+                else:
+                    over_cap = exc
+                response = exc.result
+            except ExecutionLimit as exc:
+                if exc.code == "execution_deadline":
+                    attempt.failure_code = "execution_deadline"
+                    attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                else:
+                    code = str(exc.code or "model_token_cap")
+                    attempt.failure_code = code
+                    attempt.end(CellStatus.FAILED, GapClass.BUDGET_GAP, f"cell_budget_exceeded:{code}")
+                attempt.retry_error = exc
+                return attempt
+            except ModelOutputError as exc:
+                attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "model_output_unparseable")
+                attempt.repair_errors = (f"the reply was not exactly one {TURN_SCHEMA} object",)
+                attempt.retry_error = exc
+                if _can_retry_turn_in_place(exc, allow_invalid_output=True):
+                    is_cyber = is_cyber_refusal_exception(exc)
+                    turn_failures.append((exc, turn_model.strip().lower()))
+                    turn_retry_count += 1
+                    turn_retry_reason = FailureCategory.PROVIDER.value if is_cyber else FailureCategory.SCHEMA.value
+                    turn_repair_errors = () if is_cyber else attempt.repair_errors
+                    continue
+                return attempt
+            except (TimeoutError, subprocess.TimeoutExpired) as exc:
+                attempt.failure_code = str(getattr(exc, "code", None) or "provider_timeout")
+                attempt.end(CellStatus.TIMED_OUT, GapClass.WORKER_GAP, "provider_timeout")
+                attempt.retry_error = exc
+                if _can_retry_turn_in_place(exc):
+                    turn_failures.append((exc, turn_model.strip().lower()))
+                    turn_retry_count += 1
+                    turn_retry_reason = FailureCategory.TIMEOUT.value
+                    turn_repair_errors = ()
+                    continue
+                return attempt
+            except CopilotRoutingError as exc:
+                from appsec_review.runtime import execution_safety as safety
+                if safety.active() or exc.__cause__ is not None:
+                    raise
+                attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP, exc.code)
+                attempt.retry_error = exc
+                return attempt
+            except ProviderError as exc:
+                norm_code = str(exc.code or "").strip().lower()
+                is_content_filter = norm_code in _CYBER_REFUSAL_CODES
+                target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
+                rescue_across_models = (
+                    is_content_filter
+                    and str(spec.provider).strip().lower() == "copilot-sdk"
+                    and bool(target_fallback)
+                    and str(turn_model).strip().lower() != target_fallback.lower()
+                )
+                if is_content_filter:
+                    attempt.failure_code = norm_code
+                attempt.end(
+                    CellStatus.FAILED,
+                    GapClass.WORKER_GAP,
+                    "content_filter" if is_content_filter else f"provider_error:{type(exc).__name__}",
+                )
+                attempt.retry_error = (
+                    ProviderError(
+                        str(exc),
+                        retryable=True,
+                        code=norm_code,
+                        policy_detail=exc.policy_detail,
+                        provider_detail=exc.provider_detail,
+                    )
+                    if rescue_across_models
+                    else exc
+                )
+                if _can_retry_turn_in_place(attempt.retry_error):
+                    turn_failures.append((attempt.retry_error, turn_model.strip().lower()))
+                    turn_retry_count += 1
+                    turn_retry_reason = FailureCategory.PROVIDER.value
+                    turn_repair_errors = ()
+                    continue
+                return attempt
+            finally:
+                if len(execution.receipts) > recorded_before:
+                    receipt = execution.receipts[-1]
+                    if spec.role == Role.HYPOTHESIS_HUNTER:
+                        dispatch = hunter_activity.dispatch(receipt, request)
+                        entry["hunter_dispatch"] = dispatch
+                        if dispatch["state"] == "dispatched":
+                            observed = hunter_activity.given(request, attempt.labels)
+                            if observed != previous_given:
+                                entry["given"] = observed
+                            previous_given = observed
+                    _usage(attempt, entry, receipt.usage, dispatched=receipt.dispatched)
+                    entry.update(receipt.prompt_metrics, client_reused=receipt.client_reused,
+                                 client_cold_start_ms=receipt.client_cold_start_ms)
+                    exec_meta: dict[str, Any] = {
+                        "version": receipt.execution_version,
+                        "failure_category": receipt.category,
+                        "invocation_id": receipt.invocation_id,
+                        "requested_model": receipt.requested_model,
+                        "served_model": receipt.served_model,
+                        "failure_code": receipt.failure_code,
+                        "retry_count": receipt.retry_count,
+                        "retry_reason": receipt.retry_reason,
+                    }
+                    if turn_reasoning != spec.reasoning:
+                        exec_meta["requested_reasoning"] = turn_reasoning
+                    entry["execution"] = exec_meta
+            turn_usage = (
+                execution.receipts[-1].usage
+                if len(execution.receipts) > recorded_before
+                else Usage.from_result(response)
+            )
+            effective_out = (
+                turn_usage.peak_output_tokens
+                if turn_usage.peak_output_tokens is not None
+                else turn_usage.output_tokens
+            )
+            if over_cap is None and effective_out is not None and effective_out > spec.max_output_tokens:
+                over_cap = ModelTokenCapExceeded(
+                    response,
+                    tokens=int(effective_out),
+                    cap=int(spec.max_output_tokens),
+                    dimension="output",
+                )
+            entry["response_sha256"] = sha256_hex(response.raw_response if response.raw_response is not None
+                                                  else _plain(response.proposal))
+            remaining_queries_before = max(0, capability.max_queries - attempt.queries)
+            effective_max = min(max_requests_per_turn, remaining_queries_before)
+            effective_min = min(min_requests_per_turn, max(1, effective_max))
+            turn, error = _parse_turn(
+                response.proposal,
+                min_requests=effective_min,
+                max_requests=max_requests_per_turn,
+            )
+            if over_cap is not None:
+                kept = not error and turn["action"] == "final"
+                attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
+                                         f"model_token_cap: {'final' if kept else 'retrieve'} turn used {over_cap.tokens} "
+                                         f"of {over_cap.cap} {over_cap.dimension} tokens"))
+                if not kept:
+                    # Only a final answer is worth keeping over the cap: the cell cannot continue after this turn.
+                    if not error and spec.role == Role.HYPOTHESIS_HUNTER:
+                        entry["hunter_not_executed"] = hunter_activity.not_executed(
+                            turn["requests"], capability, attempt.labels, attempt.seen)
+                    attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
+                    attempt.retry_error = over_cap
+                    return attempt
+            if error:
+                attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "malformed_turn")
+                attempt.repair_errors = (error,)
+                if policy is not None and policy.on_invalid_output and _can_retry_turn_in_place(FailureCategory.SCHEMA):
+                    turn_failures.append((FailureCategory.SCHEMA, turn_model.strip().lower()))
+                    turn_retry_count += 1
+                    turn_retry_reason = FailureCategory.SCHEMA.value
+                    turn_repair_errors = attempt.repair_errors
+                    continue
+                return attempt
+            entry["action"] = turn["action"]
+            if turn["action"] == "final":
+                final = turn["result"]
+                if is_json_embedded_cyber_refusal(final):
+                    attempt.compact = final
+                    attempt.failure_code = "content_filter_json"
+                    target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
+                    can_rescue_soft = (
+                        str(spec.provider).strip().lower() == "copilot-sdk"
+                        and bool(target_fallback)
+                        and str(turn_model).strip().lower() != target_fallback.lower()
+                    )
+                    attempt.end(CellStatus.INVALID, GapClass.WORKER_GAP, "cyber_policy_refusal")
+                    attempt.retry_error = ProviderError(
+                        "Model emitted JSON-embedded cyber policy refusal",
+                        retryable=can_rescue_soft,
+                        code="content_filter_json",
+                    )
+                    if _can_retry_turn_in_place(attempt.retry_error):
+                        turn_failures.append((attempt.retry_error, turn_model.strip().lower()))
+                        turn_retry_count += 1
+                        turn_retry_reason = FailureCategory.PROVIDER.value
+                        turn_repair_errors = ()
+                        continue
+                    return attempt
+                if spec.expand is not None:
+                    # The compact document the model sent is retained whether or not it expands (T-5036; run
+                    # 2026-11-16-0005 kept nothing of eight rejected lane A answers), so a rejection can be diagnosed
+                    # after the run. It is already bounded by the execution response byte bound.
+                    attempt.compact = final
+                    expansion = spec.expand(final, attempt.labels)
+                    attempt.feedback.extend(expansion.feedback)
+                    attempt.verifier_metrics = expansion.verifier_metrics
+                    if expansion.errors or expansion.result is None:
+                        attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
+                        attempt.repair_errors = tuple(expansion.errors[:MAX_REPAIR_ERRORS]) or (
+                            "the compact answer could not be expanded",)
+                        if policy is not None and policy.on_invalid_output and _can_retry_turn_in_place(FailureCategory.SCHEMA):
+                            turn_failures.append((FailureCategory.SCHEMA, turn_model.strip().lower()))
+                            turn_retry_count += 1
+                            turn_retry_reason = FailureCategory.SCHEMA.value
+                            turn_repair_errors = attempt.repair_errors
+                            continue
+                        return attempt
+                    final = _plain(expansion.result)
+                errors = _citation_errors(final, attempt.seen | citable_package)
+                errors.extend(str(item)[:256] for item in validate_final(final))
+                if errors:
+                    if attempt.compact is None:
+                        attempt.compact = final               # a rejected direct answer is retained the same way
+                    attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
+                    attempt.repair_errors = tuple(errors[:MAX_REPAIR_ERRORS])
+                    if policy is not None and policy.on_invalid_output and _can_retry_turn_in_place(FailureCategory.SCHEMA):
+                        turn_failures.append((FailureCategory.SCHEMA, turn_model.strip().lower()))
+                        turn_retry_count += 1
+                        turn_retry_reason = FailureCategory.SCHEMA.value
+                        turn_repair_errors = attempt.repair_errors
+                        continue
+                    return attempt
+                has_evidence_requests = isinstance(final, Mapping) and bool(final.get("evidence_requests"))
+                citationless_insufficient = isinstance(final, Mapping) and not _verifier_final_has_citations(final)
+                if (
+                    not deferred_zero_query_final
+                    and capability.role is Role.INDEPENDENT_VERIFIER
+                    and attempt.queries == 0
+                    and not final_required
+                    and over_cap is None
+                    and capability.max_turns > 1
+                    and capability.max_queries > 0
+                    and isinstance(final, Mapping)
+                    and final.get("proposed_disposition") == "insufficient_evidence"
+                    and (has_evidence_requests or citationless_insufficient)
+                ):
+                    deferred_zero_query_final = True
+                    attempt.compact = None
+                    attempt.verifier_metrics = None
+                    defer_msg = (
+                        "You returned insufficient_evidence with evidence_requests before issuing any retrieval query "
+                        "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
+                        "trace, search, find, read_excerpt) to check those questions directly before finalizing."
+                        if has_evidence_requests
+                        else "You returned citationless insufficient_evidence before issuing any retrieval query "
+                        "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
+                        "trace, search, find, read_excerpt) to inspect the target code and paths before finalizing."
+                    )
+                    attempt.feedback.append(f"turn {turn_number}: {defer_msg}")
+                    rem_queries = max(0, capability.max_queries - attempt.queries)
+                    next_final_required = (
+                        turn_number + 1 == capability.max_turns
+                        or attempt.queries >= capability.max_queries
+                    )
+                    next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
+                    next_effective_min = (
+                        0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
+                    )
+                    transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+                    transcript.append(
+                        {
+                            "turn": turn_number,
+                            "from": "application",
+                            "responses": [],
+                            "feedback": defer_msg,
+                            "remaining_queries": rem_queries,
+                            "remaining_turns": capability.max_turns - turn_number,
+                            "min_requests_this_turn": next_effective_min,
+                            "max_requests_this_turn": next_effective_max,
+                            "final_required": next_final_required,
+                        }
+                    )
+                    checkpoint = _capture_turn_checkpoint(
+                        attempt,
+                        transcript=transcript,
+                        previous_catalog_sha256=previous_catalog_sha256,
+                        previous_given=previous_given,
+                        deferred_zero_query_final=deferred_zero_query_final,
+                    )
+                    break
+                attempt.result = final
+                return attempt
+            if final_required:
                 if spec.role == Role.HYPOTHESIS_HUNTER:
-                    dispatch = hunter_activity.dispatch(receipt, request)
-                    entry["hunter_dispatch"] = dispatch
-                    if dispatch["state"] == "dispatched":
-                        observed = hunter_activity.given(request, attempt.labels)
-                        if observed != previous_given:
-                            entry["given"] = observed
-                        previous_given = observed
-                _usage(attempt, entry, receipt.usage, dispatched=receipt.dispatched)
-                entry.update(receipt.prompt_metrics, client_reused=receipt.client_reused,
-                             client_cold_start_ms=receipt.client_cold_start_ms)
-                exec_meta: dict[str, Any] = {
-                    "version": receipt.execution_version,
-                    "failure_category": receipt.category,
-                    "invocation_id": receipt.invocation_id,
-                    "requested_model": receipt.requested_model,
-                    "served_model": receipt.served_model,
-                    "failure_code": receipt.failure_code,
-                    "retry_count": receipt.retry_count,
-                    "retry_reason": receipt.retry_reason,
-                }
-                if effective_reasoning != spec.reasoning:
-                    exec_meta["requested_reasoning"] = effective_reasoning
-                entry["execution"] = exec_meta
-        turn_usage = (
-            execution.receipts[-1].usage
-            if len(execution.receipts) > recorded_before
-            else Usage.from_result(response)
-        )
-        effective_out = (
-            turn_usage.peak_output_tokens
-            if turn_usage.peak_output_tokens is not None
-            else turn_usage.output_tokens
-        )
-        if over_cap is None and effective_out is not None and effective_out > spec.max_output_tokens:
-            over_cap = ModelTokenCapExceeded(
-                response,
-                tokens=int(effective_out),
-                cap=int(spec.max_output_tokens),
-                dimension="output",
-            )
-        entry["response_sha256"] = sha256_hex(response.raw_response if response.raw_response is not None
-                                              else _plain(response.proposal))
-        remaining_queries_before = max(0, capability.max_queries - attempt.queries)
-        effective_max = min(max_requests_per_turn, remaining_queries_before)
-        effective_min = min(min_requests_per_turn, max(1, effective_max))
-        turn, error = _parse_turn(
-            response.proposal,
-            min_requests=effective_min,
-            max_requests=max_requests_per_turn,
-        )
-        if over_cap is not None:
-            kept = not error and turn["action"] == "final"
-            attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
-                                     f"model_token_cap: {'final' if kept else 'retrieve'} turn used {over_cap.tokens} "
-                                     f"of {over_cap.cap} {over_cap.dimension} tokens"))
-            if not kept:
-                # Only a final answer is worth keeping over the cap: the cell cannot continue after this turn.
-                if not error and spec.role == Role.HYPOTHESIS_HUNTER:
                     entry["hunter_not_executed"] = hunter_activity.not_executed(
                         turn["requests"], capability, attempt.labels, attempt.seen)
-                attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
-                attempt.retry_error = over_cap
+                attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cap_reached_without_final")
+                attempt.repair_errors = ("the cell's query or turn cap was reached; the next turn must be final",)
                 return attempt
-        if error:
-            attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "malformed_turn")
-            attempt.repair_errors = (error,)
-            return attempt
-        entry["action"] = turn["action"]
-        if turn["action"] == "final":
-            final = turn["result"]
-            if is_json_embedded_cyber_refusal(final):
-                attempt.compact = final
-                attempt.failure_code = "content_filter_json"
-                target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
-                can_rescue_soft = (
-                    str(spec.provider).strip().lower() == "copilot-sdk"
-                    and bool(target_fallback)
-                    and str(effective_model).strip().lower() != target_fallback.lower()
-                )
-                attempt.end(CellStatus.INVALID, GapClass.WORKER_GAP, "cyber_policy_refusal")
-                attempt.retry_error = ProviderError(
-                    "Model emitted JSON-embedded cyber policy refusal",
-                    retryable=can_rescue_soft,
-                    code="content_filter_json",
-                )
-                return attempt
-            if spec.expand is not None:
-                # The compact document the model sent is retained whether or not it expands (T-5036; run
-                # 2026-11-16-0005 kept nothing of eight rejected lane A answers), so a rejection can be diagnosed
-                # after the run. It is already bounded by the execution response byte bound.
-                attempt.compact = final
-                expansion = spec.expand(final, attempt.labels)
-                attempt.feedback.extend(expansion.feedback)
-                attempt.verifier_metrics = expansion.verifier_metrics
-                if expansion.errors or expansion.result is None:
-                    attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
-                    attempt.repair_errors = tuple(expansion.errors[:MAX_REPAIR_ERRORS]) or (
-                        "the compact answer could not be expanded",)
-                    return attempt
-                final = _plain(expansion.result)
-            errors = _citation_errors(final, attempt.seen | citable_package)
-            errors.extend(str(item)[:256] for item in validate_final(final))
-            if errors:
-                if attempt.compact is None:
-                    attempt.compact = final               # a rejected direct answer is retained the same way
-                attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
-                attempt.repair_errors = tuple(errors[:MAX_REPAIR_ERRORS])
-                return attempt
-            has_evidence_requests = isinstance(final, Mapping) and bool(final.get("evidence_requests"))
-            citationless_insufficient = isinstance(final, Mapping) and not _verifier_final_has_citations(final)
-            if (
-                not deferred_zero_query_final
-                and capability.role is Role.INDEPENDENT_VERIFIER
-                and attempt.queries == 0
-                and not final_required
-                and over_cap is None
-                and capability.max_turns > 1
-                and capability.max_queries > 0
-                and isinstance(final, Mapping)
-                and final.get("proposed_disposition") == "insufficient_evidence"
-                and (has_evidence_requests or citationless_insufficient)
-            ):
-                deferred_zero_query_final = True
-                attempt.compact = None
-                attempt.verifier_metrics = None
-                defer_msg = (
-                    "You returned insufficient_evidence with evidence_requests before issuing any retrieval query "
-                    "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
-                    "trace, search, find, read_excerpt) to check those questions directly before finalizing."
-                    if has_evidence_requests
-                    else "You returned citationless insufficient_evidence before issuing any retrieval query "
-                    "(queries=0). Issue an action='retrieve' turn using your granted tools (query_code_graph, "
-                    "trace, search, find, read_excerpt) to inspect the target code and paths before finalizing."
-                )
-                attempt.feedback.append(f"turn {turn_number}: {defer_msg}")
-                rem_queries = max(0, capability.max_queries - attempt.queries)
-                next_final_required = (
-                    turn_number + 1 == capability.max_turns
-                    or attempt.queries >= capability.max_queries
-                )
-                next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
-                next_effective_min = (
-                    0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
-                )
-                transcript.append({"turn": turn_number, "from": "worker", "content": turn})
-                transcript.append(
-                    {
-                        "turn": turn_number,
-                        "from": "application",
-                        "responses": [],
-                        "feedback": defer_msg,
-                        "remaining_queries": rem_queries,
-                        "remaining_turns": capability.max_turns - turn_number,
-                        "min_requests_this_turn": next_effective_min,
-                        "max_requests_this_turn": next_effective_max,
-                        "final_required": next_final_required,
-                    }
-                )
-                continue
-            attempt.result = final
-            return attempt
-        if final_required:
-            if spec.role == Role.HYPOTHESIS_HUNTER:
-                entry["hunter_not_executed"] = hunter_activity.not_executed(
-                    turn["requests"], capability, attempt.labels, attempt.seen)
-            attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cap_reached_without_final")
-            attempt.repair_errors = ("the cell's query or turn cap was reached; the next turn must be final",)
-            return attempt
-        separators = (",", ":") if spec.provider == "copilot-sdk" else (", ", ": ")
-        prior_transcript_bytes = (
-            len(json.dumps(transcript, separators=separators, sort_keys=True, default=str).encode("utf-8"))
-            if transcript
-            else 2
-        )
-        worker_turn_entry = {"turn": turn_number, "from": "worker", "content": turn}
-        worker_turn_bytes = len(
-            json.dumps(worker_turn_entry, separators=separators, sort_keys=True, default=str).encode("utf-8")
-        )
-        soft_turn_budget, hard_turn_budget = _next_turn_transcript_budgets(
-            spec,
-            cell_id=cell_id,
-            task_input=task_input,
-            previous_catalog_sha256=previous_catalog_sha256,
-            effective_reasoning=effective_reasoning,
-            turn_number=turn_number,
-            max_turns=capability.max_turns,
-            turn_prompt_bytes=int(entry.get("prompt_bytes") or 0),
-            prior_transcript_bytes=prior_transcript_bytes,
-            reported_input_tokens=turn_usage.effective_input_tokens,
-            max_transcript_bytes=max_transcript_bytes,
-        )
-        requests_batch = turn["requests"]
-        total_requests = len(requests_batch)
-        single_initial_request = total_requests == 1 and not transcript
-        execution_order, distinct_specialist_indices, deferred_specialist_indices = _schedule_turn_requests(
-            requests_batch,
-            capability=capability,
-            core=core,
-            view=view,
-            attempt=attempt,
-            citable_package=citable_package,
-            remaining_queries=remaining_queries_before,
-        )
-        calls_by_index: list[dict[str, Any] | None] = [None] * total_requests
-        responses_by_index: list[dict[str, Any] | None] = [None] * total_requests
-        turn_used_bytes = worker_turn_bytes + _TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES
-        greedy_budget_full = False
-        specialist_budget_full = False
-        skipped_for_budget = 0
-        pending_specialists = set(distinct_specialist_indices)
-        pending_deferred = set(deferred_specialist_indices)
-        with retrieval_caller(job_id="job_inference_security_review", cell_id=cell_id,
-                              role=spec.role.value, turn=turn_number, caller_kind="review_cell"):
-            for step_idx, index in enumerate(execution_order):
-                item = requests_batch[index]
-                tool_name = _request_tool_name(item)
-                is_distinct_specialist = index in distinct_specialist_indices
-                pending_specialists.discard(index)
-                pending_deferred.discard(index)
-                remaining_after = max(0, total_requests - step_idx - 1)
-                stub_reserve = remaining_after * _TRANSCRIPT_STUB_RESERVE_BYTES
-                remaining_soft = soft_turn_budget - turn_used_bytes - stub_reserve
-                remaining_hard = hard_turn_budget - turn_used_bytes - stub_reserve
-                allow_first_request = (
-                    step_idx == 0 and not transcript and soft_turn_budget > turn_used_bytes
-                )
-                call_sink: dict[str, Any] = {"retrievals": []}
-                if is_distinct_specialist:
-                    must_skip = specialist_budget_full or (
-                        remaining_soft <= 0 and not allow_first_request
+            separators = (",", ":") if spec.provider == "copilot-sdk" else (", ", ": ")
+            prior_transcript_bytes = (
+                len(json.dumps(transcript, separators=separators, sort_keys=True, default=str).encode("utf-8"))
+                if transcript
+                else 2
+            )
+            worker_turn_entry = {"turn": turn_number, "from": "worker", "content": turn}
+            worker_turn_bytes = len(
+                json.dumps(worker_turn_entry, separators=separators, sort_keys=True, default=str).encode("utf-8")
+            )
+            soft_turn_budget, hard_turn_budget = _next_turn_transcript_budgets(
+                spec,
+                cell_id=cell_id,
+                task_input=task_input,
+                previous_catalog_sha256=previous_catalog_sha256,
+                effective_reasoning=turn_reasoning,
+                turn_number=turn_number,
+                max_turns=capability.max_turns,
+                turn_prompt_bytes=int(entry.get("prompt_bytes") or 0),
+                prior_transcript_bytes=prior_transcript_bytes,
+                reported_input_tokens=turn_usage.effective_input_tokens,
+                max_transcript_bytes=max_transcript_bytes,
+            )
+            requests_batch = turn["requests"]
+            total_requests = len(requests_batch)
+            single_initial_request = total_requests == 1 and not transcript
+            execution_order, distinct_specialist_indices, deferred_specialist_indices = _schedule_turn_requests(
+                requests_batch,
+                capability=capability,
+                core=core,
+                view=view,
+                attempt=attempt,
+                citable_package=citable_package,
+                remaining_queries=remaining_queries_before,
+            )
+            calls_by_index: list[dict[str, Any] | None] = [None] * total_requests
+            responses_by_index: list[dict[str, Any] | None] = [None] * total_requests
+            turn_used_bytes = worker_turn_bytes + _TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES
+            greedy_budget_full = False
+            specialist_budget_full = False
+            skipped_for_budget = 0
+            pending_specialists = set(distinct_specialist_indices)
+            pending_deferred = set(deferred_specialist_indices)
+            with retrieval_caller(job_id="job_inference_security_review", cell_id=cell_id,
+                                  role=spec.role.value, turn=turn_number, caller_kind="review_cell"):
+                for step_idx, index in enumerate(execution_order):
+                    item = requests_batch[index]
+                    tool_name = _request_tool_name(item)
+                    is_distinct_specialist = index in distinct_specialist_indices
+                    pending_specialists.discard(index)
+                    pending_deferred.discard(index)
+                    remaining_after = max(0, total_requests - step_idx - 1)
+                    stub_reserve = remaining_after * _TRANSCRIPT_STUB_RESERVE_BYTES
+                    remaining_soft = soft_turn_budget - turn_used_bytes - stub_reserve
+                    remaining_hard = hard_turn_budget - turn_used_bytes - stub_reserve
+                    allow_first_request = (
+                        step_idx == 0 and not transcript and soft_turn_budget > turn_used_bytes
                     )
-                    if must_skip:
-                        specialist_budget_full = True
-                        greedy_budget_full = True
-                        skipped_for_budget += 1
-                        response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
-                    else:
-                        peers_after = len(pending_specialists)
-                        fair_share_cap: int | None = None
-                        if peers_after > 0 and not single_initial_request:
-                            avail_soft = max(0, remaining_soft)
-                            reserve_for_peers = min(
-                                peers_after * SPECIALIST_FAIR_SHARE_RESERVE_BYTES,
-                                (avail_soft * peers_after) // (peers_after + 1),
+                    call_sink: dict[str, Any] = {"retrievals": []}
+                    if is_distinct_specialist:
+                        must_skip = specialist_budget_full or (
+                            remaining_soft <= 0 and not allow_first_request
+                        )
+                        if must_skip:
+                            specialist_budget_full = True
+                            greedy_budget_full = True
+                            skipped_for_budget += 1
+                            response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                        else:
+                            peers_after = len(pending_specialists)
+                            fair_share_cap: int | None = None
+                            if peers_after > 0 and not single_initial_request:
+                                avail_soft = max(0, remaining_soft)
+                                reserve_for_peers = min(
+                                    peers_after * SPECIALIST_FAIR_SHARE_RESERVE_BYTES,
+                                    (avail_soft * peers_after) // (peers_after + 1),
+                                )
+                                fair_share_cap = max(2048, avail_soft - reserve_for_peers)
+                            max_resp_bytes = _per_call_max_response_bytes(
+                                tool_name,
+                                capability,
+                                single_initial_request=single_initial_request,
+                                remaining_hard=remaining_hard,
+                                fair_share_cap=fair_share_cap,
                             )
-                            fair_share_cap = max(2048, avail_soft - reserve_for_peers)
-                        max_resp_bytes = _per_call_max_response_bytes(
-                            tool_name,
-                            capability,
-                            single_initial_request=single_initial_request,
-                            remaining_hard=remaining_hard,
-                            fair_share_cap=fair_share_cap,
-                        )
-                        response_item = _retrieve(
-                            spec,
-                            cell_id,
-                            attempt,
-                            capability,
-                            core,
-                            turn_number,
-                            index,
-                            item,
-                            call_sink,
-                            citable_package=citable_package,
-                            max_window_lines=max_window_lines,
-                            max_response_bytes=max_resp_bytes,
-                        )
-                else:
-                    deferred_reserve = len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES
-                    effective_soft = remaining_soft - deferred_reserve
-                    must_skip = greedy_budget_full or (
-                        effective_soft <= 0
-                        and not (allow_first_request and not distinct_specialist_indices)
-                    )
-                    if must_skip:
-                        greedy_budget_full = True
-                        skipped_for_budget += 1
-                        response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                            response_item = _retrieve(
+                                spec,
+                                cell_id,
+                                attempt,
+                                capability,
+                                core,
+                                turn_number,
+                                index,
+                                item,
+                                call_sink,
+                                citable_package=citable_package,
+                                max_window_lines=max_window_lines,
+                                max_response_bytes=max_resp_bytes,
+                            )
                     else:
-                        max_resp_bytes = _per_call_max_response_bytes(
-                            tool_name,
-                            capability,
-                            single_initial_request=single_initial_request,
-                            remaining_hard=max(512, remaining_hard - deferred_reserve),
+                        deferred_reserve = len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES
+                        effective_soft = remaining_soft - deferred_reserve
+                        must_skip = greedy_budget_full or (
+                            effective_soft <= 0
+                            and not (allow_first_request and not distinct_specialist_indices)
                         )
-                        response_item = _retrieve(
-                            spec,
-                            cell_id,
-                            attempt,
-                            capability,
-                            core,
-                            turn_number,
-                            index,
-                            item,
-                            call_sink,
-                            citable_package=citable_package,
-                            max_window_lines=max_window_lines,
-                            max_response_bytes=max_resp_bytes,
-                        )
-                resp_bytes = (
-                    len(json.dumps(response_item, separators=separators, sort_keys=True, default=str).encode("utf-8"))
-                    + 2
+                        if must_skip:
+                            greedy_budget_full = True
+                            skipped_for_budget += 1
+                            response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                        else:
+                            max_resp_bytes = _per_call_max_response_bytes(
+                                tool_name,
+                                capability,
+                                single_initial_request=single_initial_request,
+                                remaining_hard=max(512, remaining_hard - deferred_reserve),
+                            )
+                            response_item = _retrieve(
+                                spec,
+                                cell_id,
+                                attempt,
+                                capability,
+                                core,
+                                turn_number,
+                                index,
+                                item,
+                                call_sink,
+                                citable_package=citable_package,
+                                max_window_lines=max_window_lines,
+                                max_response_bytes=max_resp_bytes,
+                            )
+                    resp_bytes = (
+                        len(json.dumps(response_item, separators=separators, sort_keys=True, default=str).encode("utf-8"))
+                        + 2
+                    )
+                    turn_used_bytes += resp_bytes
+                    if turn_used_bytes + stub_reserve + len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES >= soft_turn_budget:
+                        greedy_budget_full = True
+                    if turn_used_bytes + stub_reserve >= soft_turn_budget and not pending_specialists:
+                        specialist_budget_full = True
+                    calls_by_index[index] = call_sink["retrievals"][0]
+                    responses_by_index[index] = response_item
+            entry["retrievals"].extend(call for call in calls_by_index if call is not None)
+            responses = [resp for resp in responses_by_index if resp is not None]
+            transcript_full = skipped_for_budget > 0 or turn_used_bytes >= soft_turn_budget
+            if spec.role == Role.HYPOTHESIS_HUNTER:
+                for call, response in zip(entry["retrievals"], responses, strict=True):
+                    call["activity"]["return_sha256"] = sha256_hex(response)
+            if attempt.repeated is not None:
+                attempt.end(CellStatus.INVALID, GapClass.AUTHORITY_ERROR, attempt.repeated)
+                attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
+                return attempt
+            if skipped_for_budget > 0:
+                entry["transcript_budget_skipped"] = skipped_for_budget
+                attempt.feedback.append(
+                    f"turn {turn_number}: skipped {skipped_for_budget} of {total_requests} "
+                    f"requests ({TRANSCRIPT_BUDGET_NOTE})"
                 )
-                turn_used_bytes += resp_bytes
-                if turn_used_bytes + stub_reserve + len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES >= soft_turn_budget:
-                    greedy_budget_full = True
-                if turn_used_bytes + stub_reserve >= soft_turn_budget and not pending_specialists:
-                    specialist_budget_full = True
-                calls_by_index[index] = call_sink["retrievals"][0]
-                responses_by_index[index] = response_item
-        entry["retrievals"].extend(call for call in calls_by_index if call is not None)
-        responses = [resp for resp in responses_by_index if resp is not None]
-        transcript_full = skipped_for_budget > 0 or turn_used_bytes >= soft_turn_budget
-        if spec.role == Role.HYPOTHESIS_HUNTER:
-            for call, response in zip(entry["retrievals"], responses, strict=True):
-                call["activity"]["return_sha256"] = sha256_hex(response)
-        if attempt.repeated is not None:
-            attempt.end(CellStatus.INVALID, GapClass.AUTHORITY_ERROR, attempt.repeated)
-            attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
-            return attempt
-        if skipped_for_budget > 0:
-            entry["transcript_budget_skipped"] = skipped_for_budget
-            attempt.feedback.append(
-                f"turn {turn_number}: skipped {skipped_for_budget} of {total_requests} "
-                f"requests ({TRANSCRIPT_BUDGET_NOTE})"
-            )
-            attempt.gaps.append(
-                _gap(
-                    cell_id,
-                    spec,
-                    attempt.number,
-                    f"turn-{turn_number}",
-                    GapClass.BUDGET_GAP,
-                    f"transcript_budget_reached: skipped {skipped_for_budget} of {total_requests} requests",
+                attempt.gaps.append(
+                    _gap(
+                        cell_id,
+                        spec,
+                        attempt.number,
+                        f"turn-{turn_number}",
+                        GapClass.BUDGET_GAP,
+                        f"transcript_budget_reached: skipped {skipped_for_budget} of {total_requests} requests",
+                    )
                 )
+            transcript.append(worker_turn_entry)
+            added_bytes = len(
+                json.dumps(
+                    {"turn": turn, "responses": responses},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                ).encode("utf-8")
             )
-        transcript.append(worker_turn_entry)
-        added_bytes = len(
-            json.dumps(
-                {"turn": turn, "responses": responses},
-                ensure_ascii=False,
-                separators=(",", ":"),
-                default=str,
-            ).encode("utf-8")
-        )
-        added_tokens = (added_bytes + 1) // 2
-        reported_input_tokens = (
-            turn_usage.peak_input_tokens
-            if turn_usage.peak_input_tokens is not None
-            else entry.get("input_tokens")
-        )
-        projected_input_tokens = (
-            reported_input_tokens + added_tokens
-            if type(reported_input_tokens) is int
-            else added_tokens
-        )
-        input_near_cap = (
-            (type(reported_input_tokens) is int or added_tokens >= int(spec.max_input_tokens * 0.85))
-            and projected_input_tokens >= int(spec.max_input_tokens * 0.85)
-        )
-        rem_queries = max(0, capability.max_queries - attempt.queries)
-        next_final_required = (
-            turn_number + 1 == capability.max_turns
-            or attempt.queries >= capability.max_queries
-            or input_near_cap
-            or transcript_full
-        )
-        next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
-        next_effective_min = 0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
-        app_turn: dict[str, Any] = {
-            "turn": turn_number,
-            "from": "application",
-            "responses": responses,
-            "remaining_queries": rem_queries,
-            "remaining_turns": capability.max_turns - turn_number,
-            "min_requests_this_turn": next_effective_min,
-            "max_requests_this_turn": next_effective_max,
-            "final_required": next_final_required,
-        }
-        if skipped_for_budget > 0:
-            app_turn["transcript_budget_note"] = TRANSCRIPT_BUDGET_NOTE
-        transcript.append(app_turn)
+            added_tokens = (added_bytes + 1) // 2
+            reported_input_tokens = (
+                turn_usage.peak_input_tokens
+                if turn_usage.peak_input_tokens is not None
+                else entry.get("input_tokens")
+            )
+            projected_input_tokens = (
+                reported_input_tokens + added_tokens
+                if type(reported_input_tokens) is int
+                else added_tokens
+            )
+            input_near_cap = (
+                (type(reported_input_tokens) is int or added_tokens >= int(spec.max_input_tokens * 0.85))
+                and projected_input_tokens >= int(spec.max_input_tokens * 0.85)
+            )
+            rem_queries = max(0, capability.max_queries - attempt.queries)
+            next_final_required = (
+                turn_number + 1 == capability.max_turns
+                or attempt.queries >= capability.max_queries
+                or input_near_cap
+                or transcript_full
+            )
+            next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
+            next_effective_min = 0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
+            app_turn: dict[str, Any] = {
+                "turn": turn_number,
+                "from": "application",
+                "responses": responses,
+                "remaining_queries": rem_queries,
+                "remaining_turns": capability.max_turns - turn_number,
+                "min_requests_this_turn": next_effective_min,
+                "max_requests_this_turn": next_effective_max,
+                "final_required": next_final_required,
+            }
+            if skipped_for_budget > 0:
+                app_turn["transcript_budget_note"] = TRANSCRIPT_BUDGET_NOTE
+            transcript.append(app_turn)
+            checkpoint = _capture_turn_checkpoint(
+                attempt,
+                transcript=transcript,
+                previous_catalog_sha256=previous_catalog_sha256,
+                previous_given=previous_given,
+                deferred_zero_query_final=deferred_zero_query_final,
+            )
+            break
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 

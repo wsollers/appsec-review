@@ -7,7 +7,13 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from collections.abc import Callable
 from dataclasses import dataclass
+import errno
+try:
+    import fcntl as _fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    _fcntl = None  # type: ignore[assignment]
 import hashlib
 import inspect
 import json
@@ -30,10 +36,15 @@ _CATALOG_TTL_SECONDS = 300
 _IDLE_TTL_SECONDS = 180.0
 
 MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_MAX_COPILOT_DAEMONS"
+GLOBAL_MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"
+GLOBAL_COPILOT_SLOTS_DIR_ENV = "APPSEC_REVIEW_COPILOT_SLOTS_DIR"
 REDUCED_CONCURRENCY_ENV = "APPSEC_REVIEW_REDUCED_CONCURRENCY"
 IDLE_TTL_ENV = "APPSEC_REVIEW_COPILOT_IDLE_TTL_SECONDS"
-DEFAULT_MAX_COPILOT_DAEMONS = 6
+DEFAULT_MAX_COPILOT_DAEMONS = 4
 REDUCED_MAX_COPILOT_DAEMONS = 3
+DEFAULT_GLOBAL_MAX_COPILOT_DAEMONS = 10
+DEFAULT_GLOBAL_COPILOT_SLOTS_DIR = "/tmp/appsec-review-copilot-slots"
+MAX_CONTENDED_IDLE_COPILOT_DAEMONS = 2
 
 _STRIPPED_ENV_KEYS = frozenset({
     "GH_TOKEN",
@@ -45,6 +56,8 @@ _STRIPPED_ENV_KEYS = frozenset({
 })
 _NON_SIGNATURE_ENV_KEYS = frozenset({
     MAX_COPILOT_DAEMONS_ENV,
+    GLOBAL_MAX_COPILOT_DAEMONS_ENV,
+    GLOBAL_COPILOT_SLOTS_DIR_ENV,
     REDUCED_CONCURRENCY_ENV,
     IDLE_TTL_ENV,
     "APPSEC_REVIEW_CYBER_FILTER_LOG_DIR",
@@ -60,6 +73,8 @@ _ACTIVE_WORKER: ContextVar[_Worker | None] = ContextVar("appsec_active_copilot_w
 _POPEN_PATCH_LOCK = threading.Lock()
 _POOL_LOCK = threading.Lock()
 _POOL: _CopilotWorkerPool | None = None
+_GLOBAL_SLOT_LOCK = threading.Lock()
+_LOCAL_HELD_GLOBAL_SLOTS: set[tuple[str, int]] = set()
 
 
 class _ScopeMarker:
@@ -289,6 +304,178 @@ def _idle_ttl_seconds() -> float:
             f"{IDLE_TTL_ENV} must be a finite positive number"
         )
     return parsed
+
+
+def global_max_copilot_daemons() -> int:
+    raw = os.environ.get(GLOBAL_MAX_COPILOT_DAEMONS_ENV, "").strip()
+    if not raw:
+        if os.name != "posix" or _fcntl is None:
+            return 0
+        return DEFAULT_GLOBAL_MAX_COPILOT_DAEMONS
+    try:
+        configured = int(raw)
+    except ValueError as exc:
+        raise ExecutionContractError(
+            f"{GLOBAL_MAX_COPILOT_DAEMONS_ENV} must be a non-negative integer"
+        ) from exc
+    if configured < 0:
+        raise ExecutionContractError(
+            f"{GLOBAL_MAX_COPILOT_DAEMONS_ENV} must be a non-negative integer"
+        )
+    if configured == 0 or os.name != "posix" or _fcntl is None:
+        return 0
+    return configured
+
+
+def global_copilot_slots_dir() -> Path | None:
+    raw = os.environ.get(GLOBAL_COPILOT_SLOTS_DIR_ENV, "").strip()
+    if raw:
+        return Path(raw)
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        copilot_home = os.environ.get("APPSEC_COPILOT_HOME", "").strip()
+        if copilot_home:
+            return Path(copilot_home).expanduser().resolve().parent / ".copilot-slots"
+        return None
+    return Path(DEFAULT_GLOBAL_COPILOT_SLOTS_DIR)
+
+
+@dataclass(slots=True)
+class _GlobalSlotLease:
+    fd: int
+    slot_index: int
+    slots_dir: str
+    global_max: int
+    contended: bool = False
+    released: bool = False
+
+    def release(self) -> None:
+        if self.released:
+            return
+        self.released = True
+        try:
+            if _fcntl is not None:
+                try:
+                    _fcntl.flock(self.fd, _fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            with _GLOBAL_SLOT_LOCK:
+                _LOCAL_HELD_GLOBAL_SLOTS.discard((self.slots_dir, self.slot_index))
+
+
+def _acquire_global_slot(
+    *,
+    deadline: float,
+    on_wait: Callable[[], None] | None = None,
+) -> _GlobalSlotLease | None:
+    from appsec_review.runtime import execution_safety as safety
+
+    global_max = global_max_copilot_daemons()
+    slots_dir = global_copilot_slots_dir()
+    if global_max <= 0 or slots_dir is None or os.name != "posix" or _fcntl is None:
+        return None
+    slots_dir.mkdir(parents=True, exist_ok=True)
+    slots_dir_key = str(slots_dir)
+    open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+    saw_foreign_contention = False
+    evicted_on_wait = False
+
+    while True:
+        safety.check_running()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ModelTimeout("Copilot call timed out")
+
+        for idx in range(global_max):
+            slot_key = (slots_dir_key, idx)
+            with _GLOBAL_SLOT_LOCK:
+                if slot_key in _LOCAL_HELD_GLOBAL_SLOTS:
+                    continue
+                _LOCAL_HELD_GLOBAL_SLOTS.add(slot_key)
+            fd: int | None = None
+            try:
+                fd = os.open(slots_dir / f"slot-{idx:02d}.lock", open_flags, 0o600)
+                os.set_inheritable(fd, False)
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                return _GlobalSlotLease(
+                    fd=fd,
+                    slot_index=idx,
+                    slots_dir=slots_dir_key,
+                    global_max=global_max,
+                    contended=saw_foreign_contention,
+                )
+            except OSError as exc:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                with _GLOBAL_SLOT_LOCK:
+                    _LOCAL_HELD_GLOBAL_SLOTS.discard(slot_key)
+                if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                    saw_foreign_contention = True
+                    continue
+                raise
+            except BaseException:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                with _GLOBAL_SLOT_LOCK:
+                    _LOCAL_HELD_GLOBAL_SLOTS.discard(slot_key)
+                raise
+
+        if not evicted_on_wait and on_wait is not None:
+            evicted_on_wait = True
+            on_wait()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ModelTimeout("Copilot call timed out")
+        time.sleep(min(0.02, remaining))
+
+
+def _count_foreign_busy_slots(slots_dir: Path, global_max: int) -> int:
+    if global_max <= 0 or os.name != "posix" or _fcntl is None or not slots_dir.is_dir():
+        return 0
+    slots_dir_key = str(slots_dir)
+    open_flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
+    foreign_busy = 0
+    for idx in range(global_max):
+        slot_key = (slots_dir_key, idx)
+        with _GLOBAL_SLOT_LOCK:
+            if slot_key in _LOCAL_HELD_GLOBAL_SLOTS:
+                continue
+        lock_file = slots_dir / f"slot-{idx:02d}.lock"
+        if not lock_file.is_file():
+            continue
+        fd: int | None = None
+        try:
+            fd = os.open(lock_file, open_flags)
+            os.set_inheritable(fd, False)
+            try:
+                _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                    foreign_busy += 1
+            else:
+                try:
+                    _fcntl.flock(fd, _fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return foreign_busy
 
 
 @asynccontextmanager
@@ -600,6 +787,12 @@ class _Worker:
         self.expires = 0.0
         self.transport_tasks = set()
         self.poisoned = False
+        self.tainted = False
+        self.taint_reason: str | None = None
+
+    def taint(self, reason: str = "session_error") -> None:
+        self.tainted = True
+        self.taint_reason = str(reason or "session_error")
 
     async def connection(self, observation: ConnectionObservation | None):
         if observation is not None:
@@ -625,6 +818,8 @@ class _Worker:
 
     async def reset_connection(self, observation: ConnectionObservation | None):
         prior_cold = (observation.client_cold_start_ms or 0) if observation is not None else 0
+        self.tainted = False
+        self.taint_reason = None
         self.client, self.catalog = None, {}
         self.transport_tasks.clear()
         stack, self.stack = self.stack, AsyncExitStack()
@@ -650,6 +845,8 @@ class _Worker:
         return client, catalog
 
     def close(self, deadline):
+        self.tainted = False
+        self.taint_reason = None
         loop = self.loop
         if loop is None:
             return
@@ -759,7 +956,7 @@ class _Worker:
             except BaseException as cleanup:
                 _cleanup_over(original, cleanup)
             raise original
-        if one_shot:
+        if one_shot or self.tainted:
             self.close(min(effective_deadline, cleanup_deadline))
         return result
 
@@ -803,6 +1000,7 @@ class _CopilotWorkerPool:
         self._lock = threading.Lock()
         self._idle: deque[_IdleWorkerEntry] = deque()
         self._checked_out: set[_Worker] = set()
+        self._checked_out_leases: dict[int, _GlobalSlotLease] = {}
         self._closed = False
 
     def _is_entry_expired_locked(
@@ -817,6 +1015,7 @@ class _CopilotWorkerPool:
         return (
             self._closed
             or worker.poisoned
+            or worker.tainted
             or worker.client is None
             or worker.loop is None
             or worker.loop.is_closed()
@@ -838,6 +1037,15 @@ class _CopilotWorkerPool:
         self._idle = kept
         return expired
 
+    def _evict_excess_idle(self, max_keep: int, *, suppress_errors: bool = False) -> int:
+        evicted: list[_Worker] = []
+        with self._lock:
+            while len(self._idle) > max(0, max_keep):
+                evicted.append(self._idle.popleft().worker)
+        if evicted:
+            _close_workers(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
+        return len(evicted)
+
     def checkout(self, signature: tuple[object, str, str], *, deadline: float) -> _Worker:
         from appsec_review.runtime import execution_safety as safety
 
@@ -850,9 +1058,19 @@ class _CopilotWorkerPool:
                 break
 
         chosen: _Worker | None = None
+        lease: _GlobalSlotLease | None = None
         to_close: list[_Worker] = []
         try:
             idle_ttl = _idle_ttl_seconds()
+            lease = _acquire_global_slot(
+                deadline=deadline,
+                on_wait=lambda: self._evict_excess_idle(0, suppress_errors=True),
+            )
+            effective_cap = (
+                min(self.max_daemons, lease.global_max)
+                if lease is not None
+                else self.max_daemons
+            )
             with self._lock:
                 idle_now = _idle_clock()
                 cat_now = _catalog_clock()
@@ -877,10 +1095,15 @@ class _CopilotWorkerPool:
                     chosen = entry.worker
                     self._checked_out.add(chosen)
                 else:
-                    while self._idle and (len(self._checked_out) + len(self._idle)) >= self.max_daemons:
+                    while self._idle and (len(self._checked_out) + len(self._idle)) >= effective_cap:
                         to_close.append(self._idle.popleft().worker)
                     chosen = _Worker()
                     self._checked_out.add(chosen)
+                if lease is not None and lease.contended:
+                    while len(self._idle) > MAX_CONTENDED_IDLE_COPILOT_DAEMONS:
+                        to_close.append(self._idle.popleft().worker)
+                if lease is not None:
+                    self._checked_out_leases[id(chosen)] = lease
 
             if to_close:
                 _close_workers(to_close, time.monotonic() + _CLEANUP_SECONDS)
@@ -889,10 +1112,13 @@ class _CopilotWorkerPool:
             if chosen is not None:
                 with self._lock:
                     self._checked_out.discard(chosen)
+                    self._checked_out_leases.pop(id(chosen), None)
                 try:
                     chosen.close(time.monotonic() + _CLEANUP_SECONDS)
                 except BaseException:
                     pass
+            if lease is not None:
+                lease.release()
             self._semaphore.release()
             raise
 
@@ -905,6 +1131,7 @@ class _CopilotWorkerPool:
         cleanup_deadline: float,
     ) -> None:
         to_close: list[_Worker] = []
+        lease: _GlobalSlotLease | None = None
         try:
             try:
                 idle_ttl = _idle_ttl_seconds()
@@ -912,26 +1139,62 @@ class _CopilotWorkerPool:
                 idle_ttl = float(_IDLE_TTL_SECONDS)
             with self._lock:
                 self._checked_out.discard(worker)
+                lease = self._checked_out_leases.pop(id(worker), None)
+                checked_out_now = len(self._checked_out)
+                idle_count_hint = len(self._idle)
+
+            foreign_busy = 0
+            if lease is not None and (
+                lease.contended
+                or (idle_count_hint + 1) > MAX_CONTENDED_IDLE_COPILOT_DAEMONS
+                or (checked_out_now + idle_count_hint + 1) > min(self.max_daemons, lease.global_max)
+            ):
+                foreign_busy = _count_foreign_busy_slots(Path(lease.slots_dir), lease.global_max)
+
+            with self._lock:
                 idle_now = _idle_clock()
                 cat_now = _catalog_clock()
                 to_close.extend(self._collect_expired_locked(idle_now=idle_now, idle_ttl=idle_ttl, cat_now=cat_now))
+                effective_cap = (
+                    min(self.max_daemons, lease.global_max)
+                    if lease is not None
+                    else self.max_daemons
+                )
+                if lease is not None and (lease.contended or foreign_busy > 0):
+                    max_idle_keep = min(
+                        MAX_CONTENDED_IDLE_COPILOT_DAEMONS,
+                        max(0, lease.global_max - foreign_busy - len(self._checked_out)),
+                    )
+                else:
+                    max_idle_keep = max(0, effective_cap - len(self._checked_out))
+
                 can_park = (
                     healthy
                     and not self._closed
                     and not worker.poisoned
+                    and not worker.tainted
                     and worker.client is not None
                     and worker.loop is not None
                     and not worker.loop.is_closed()
                     and cat_now < worker.expires
-                    and (len(self._checked_out) + len(self._idle)) < self.max_daemons
+                    and max_idle_keep >= 1
                 )
                 if can_park:
+                    while self._idle and (
+                        len(self._idle) >= max_idle_keep
+                        or (len(self._checked_out) + len(self._idle)) >= effective_cap
+                    ):
+                        to_close.append(self._idle.popleft().worker)
                     self._idle.append(_IdleWorkerEntry(worker=worker, signature=signature, returned_at=idle_now))
                 else:
+                    while len(self._idle) > max_idle_keep:
+                        to_close.append(self._idle.popleft().worker)
                     to_close.append(worker)
             if to_close:
                 _close_workers(to_close, cleanup_deadline)
         finally:
+            if lease is not None:
+                lease.release()
             self._semaphore.release()
 
     def reap_idle(self, *, suppress_errors: bool = False) -> int:
@@ -963,9 +1226,12 @@ class _CopilotWorkerPool:
         with self._lock:
             idle_count = len(self._idle)
             checked_out = len(self._checked_out)
+            global_checked_out = len(self._checked_out_leases)
         return {
             "max_daemons": self.max_daemons,
+            "global_max_daemons": global_max_copilot_daemons(),
             "checked_out": checked_out,
+            "global_checked_out": global_checked_out,
             "idle": idle_count,
             "live": checked_out + idle_count,
         }
@@ -1016,7 +1282,9 @@ def copilot_worker_pool_stats() -> dict[str, int]:
     if pool is None:
         return {
             "max_daemons": max_copilot_daemons(),
+            "global_max_daemons": global_max_copilot_daemons(),
             "checked_out": 0,
+            "global_checked_out": 0,
             "idle": 0,
             "live": 0,
         }
@@ -1078,6 +1346,7 @@ def _run(operation, timeout_seconds: int):
         result = worker.run(operation, timeout_seconds, deadline=deadline)
         healthy = (
             not worker.poisoned
+            and not worker.tainted
             and worker.client is not None
             and worker.loop is not None
             and not worker.loop.is_closed()
@@ -1114,6 +1383,19 @@ def _current_worker() -> _Worker:
 
 async def _connection(observation: ConnectionObservation | None = None):
     return await _current_worker().connection(observation)
+
+
+def taint_current_worker(reason: str = "session_error") -> bool:
+    worker = _ACTIVE_WORKER.get()
+    if worker is None:
+        return False
+    worker.taint(reason)
+    return True
+
+
+def _current_worker_tainted() -> bool:
+    worker = _ACTIVE_WORKER.get()
+    return bool(worker is not None and worker.tainted)
 
 
 async def _reset_connection(observation: ConnectionObservation | None = None):

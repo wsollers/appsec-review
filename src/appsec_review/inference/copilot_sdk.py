@@ -26,6 +26,7 @@ from ._copilot_worker import (
     ConnectionObservation,
     _cleanup_failure,
     _connection,
+    _current_worker_tainted,
     _managed,
     _private_directory,
     _reset_connection,
@@ -35,6 +36,7 @@ from ._copilot_worker import (
     kill_process_group,
     popen_in_process_group,
     shutdown_copilot_worker_pool,
+    taint_current_worker,
 )
 from .usage import Usage, attach_peak_tokens, reported_cache_write, token_count, total_reported
 
@@ -492,6 +494,8 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
         try:
             return await _send_once(client, catalog, request, call_timeout, observation)
         except ProviderError as exc:
+            if exc.code in {"session_error", "network"}:
+                taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal from None
             attempt += 1
@@ -506,7 +510,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
             safety.check_running()
             await asyncio.sleep(min(float(attempt), remaining * 0.05))
             safety.check_running()
-            if attempt >= 2:
+            if attempt >= 2 or _current_worker_tainted():
                 client, catalog = await _reset_connection(observation)
             call_timeout = timeout_seconds - (time.monotonic() - started)
             if call_timeout <= 1.0:
@@ -567,10 +571,12 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 usage.append(data)
             elif session_error_cls is not None and isinstance(data, session_error_cls):
                 last_session_error = data
-                if observation.policy_refusal is None:
-                    error = classify_error(data)
-                    if error.code == "content_filter":
+                error = classify_error(data)
+                if isinstance(error, ProviderError):
+                    if error.code == "content_filter" and observation.policy_refusal is None:
                         observation.policy_refusal = error
+                    if error.code in {"session_error", "network"}:
+                        taint_current_worker(error.code)
             elif (observation.policy_refusal is None and session_warning_cls is not None
                   and isinstance(data, session_warning_cls)
                   and getattr(data, "warning_type", None) == "policy_blocked"):
@@ -627,6 +633,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 if type(exc) is RuntimeError:
                     msg = str(exc)
                     if msg in _DISCONNECTED_SESSION_MESSAGES:
+                        taint_current_worker("session_error" if last_session_error is not None else "network")
                         if last_session_error is not None:
                             raise classify_error(last_session_error) from None
                         raise ProviderError(
@@ -634,22 +641,45 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                             retryable=True,
                             code="network",
                         ) from None
-                    if msg.startswith("Session error:"):
-                        raise classify_error(last_session_error, msg) from None
+                    if msg.startswith("Session error:") or "no response was returned" in msg.lower():
+                        classified = classify_error(last_session_error, msg)
+                        if isinstance(classified, ProviderError) and classified.code in {"session_error", "network"}:
+                            taint_current_worker(classified.code)
+                        raise classified from None
                     if msg == "Run completed without a structured assistant response":
                         if last_session_error is not None:
-                            raise classify_error(last_session_error) from None
+                            classified = classify_error(last_session_error)
+                            if isinstance(classified, ProviderError) and classified.code in {"session_error", "network"}:
+                                taint_current_worker(classified.code)
+                            raise classified from None
                         raise ModelOutputError("Copilot returned no final assistant message") from None
                 raise
             except Exception as exc:
-                if type(exc) is Exception and (last_session_error is not None or str(exc).startswith("Session error:")):
-                    raise classify_error(last_session_error, str(exc)) from None
+                if type(exc) is Exception and (
+                    last_session_error is not None
+                    or str(exc).startswith("Session error:")
+                    or "no response was returned" in str(exc).lower()
+                ):
+                    classified = classify_error(last_session_error, str(exc))
+                    if isinstance(classified, ProviderError) and classified.code in {"session_error", "network"}:
+                        taint_current_worker(classified.code)
+                    raise classified from None
                 raise
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal
-            if response is None or not isinstance(response.data, AssistantMessageData):
+            if (
+                response is None
+                or not isinstance(response.data, AssistantMessageData)
+                or (
+                    last_session_error is not None
+                    and not str(getattr(response.data, "content", "") or "").strip()
+                )
+            ):
                 if last_session_error is not None:
-                    raise classify_error(last_session_error)
+                    classified = classify_error(last_session_error)
+                    if isinstance(classified, ProviderError) and classified.code in {"session_error", "network"}:
+                        taint_current_worker(classified.code)
+                    raise classified
                 raise ModelOutputError("Copilot returned no final assistant message")
             data = response.data
             reported = [getattr(item, "model", None) for item in usage]
