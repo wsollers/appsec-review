@@ -16,6 +16,16 @@ inference worker-turn JSON Schema from the capability catalog. `--check` reports
 drift without writing; `--output-root test/tmp/<name>` writes an isolated reproduction.
 The executive overview and its SVG are authored and are never generator outputs.
 
+`scripts/generate-job-dossiers.py` projects `docs/generated/inventory.json`, `docs/docs-sync.json`,
+and `docs/operations/job_*.md` into per-job Style 03 Markdown dossiers (`docs/jobs/markdown/`),
+Letter Landscape vector-SVG PDF dossiers (`docs/jobs/pdf/`, via headless Edge), the stage index
+(`docs/jobs/README.md`), and the Developer Guide Section 10 fragment
+(`docs/generated/developer-guide-jobs.tex`); options include `--skip-pdf`, `--only <job_id>...`,
+and `--workers N`. `scripts/build-developer-guide.sh` compiles `docs/developer-guide.tex` and
+all embedded landscape dossiers into `docs/developer-guide.pdf` inside the offline
+`appsec-review/tool-report-latex:1.0.0` container. See
+[`docs/operations/report-rendering.md`](../docs/operations/report-rendering.md#developer-guide-and-per-job-style-03-dossiers).
+
 The generator loads the checked-in `dev` recipe through the typed loader, with no profile
 overlay or host observations. Its in-memory unbound image sentinels only satisfy loader shape
 validation; they are neither emitted nor usable as execution evidence. It never launches jobs,

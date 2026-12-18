@@ -9,6 +9,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 IMAGE="${APPSEC_LATEX_IMAGE:-appsec-review/tool-report-latex:1.0.0}"
 DOCKER_BIN="${APPSEC_DOCKER_BIN:-docker}"
 INPUT_TEX="$REPO_ROOT/docs/developer-guide.tex"
+JOBS_TEX="$REPO_ROOT/docs/generated/developer-guide-jobs.tex"
+DOSSIERS_DIR="$REPO_ROOT/docs/jobs/pdf"
 PALETTE_TEX="$REPO_ROOT/containers/report/latex/template/appsec-palette.tex"
 OUTPUT_PDF="$REPO_ROOT/docs/developer-guide.pdf"
 KEEP_ARTIFACTS_DIR=""
@@ -48,6 +50,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -f "$INPUT_TEX" ] || { echo "error: missing $INPUT_TEX" >&2; exit 2; }
+[ -f "$JOBS_TEX" ] || { echo "error: missing $JOBS_TEX (run scripts/generate-job-dossiers.py)" >&2; exit 2; }
+[ -d "$DOSSIERS_DIR" ] || { echo "error: missing $DOSSIERS_DIR (run scripts/generate-job-dossiers.py)" >&2; exit 2; }
 [ -f "$PALETTE_TEX" ] || { echo "error: missing $PALETTE_TEX" >&2; exit 2; }
 
 if ! "$DOCKER_BIN" image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -88,6 +92,8 @@ trap cleanup EXIT
   -e "TEXMFCONFIG=/tmp/texmf-config" \
   -e "TEXMFHOME=/tmp/texmf" \
   -v "$INPUT_TEX:/input/developer-guide.tex:ro" \
+  -v "$JOBS_TEX:/input/developer-guide-jobs.tex:ro" \
+  -v "$DOSSIERS_DIR:/dossiers:ro" \
   -v "$PALETTE_TEX:/template/appsec-palette.tex:ro" \
   -v "$BUILD_DIR:/scratch:rw" \
   --entrypoint /bin/sh \
@@ -95,6 +101,7 @@ trap cleanup EXIT
     set -eu
     mkdir -p "$XDG_CACHE_HOME" "$TEXMFVAR" "$TEXMFCONFIG" "$TEXMFHOME" /scratch/build
     cp /input/developer-guide.tex /scratch/build/developer-guide.tex
+    cp /input/developer-guide-jobs.tex /scratch/build/developer-guide-jobs.tex
     cd /scratch/build
 
     pass=1

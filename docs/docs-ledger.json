@@ -1188,6 +1188,14 @@
       "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
+      "path": "docs/generated/developer-guide-jobs.tex",
+      "reason": "Generated Section 10 master job index and pdfpages embeds collected into docs/developer-guide.pdf by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
       "path": "docs/generated/guidance.md",
       "reason": "Regenerate this view from its declared sources with scripts/generate-docs.py.",
       "subsystem": "review inference and guidance"
@@ -1263,6 +1271,830 @@
       "path": "docs/intelligence-buckets.json",
       "reason": "Keep the authored primary-purpose bucket definitions and exact tool/dataset assignments as the taxonomy source.",
       "subsystem": "runtime interchange"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/README.md",
+      "reason": "Generated stage-grouped master index of all Style 03 per-job Markdown and PDF dossiers produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_artifact_indexing.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_artifact_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_artifact_security_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_artifact_security_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_binary_evidence_indexing.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_binary_evidence_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_build_environment_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_build_environment_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_build_iteration.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_build_iteration produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_cbmc_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_change_context_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_change_context_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_ci_configuration_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_ci_configuration_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_clang_static_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_clang_static_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_code_graph_index.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_code_graph_index produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_codeql_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_codeql_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_cpg_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cpg_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_cpp_compiled_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cpp_compiled_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_cpp_symbol_index.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cpp_symbol_index produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_debug_symbol_indexing.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_debug_symbol_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_dependency_intelligence.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_dependency_intelligence produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_detailed_finding_report.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_detailed_finding_report produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_document_issue_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_document_issue_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_dossier_publication.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_dossier_publication produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_evidence_collection.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_evidence_collection produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_final_publication_gate.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_final_publication_gate produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_final_report_publication.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_final_report_publication produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_image_pin_verification.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_image_pin_verification produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_independent_review_club.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_independent_review_club produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_inference_security_review.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_inference_security_review produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_language_build.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_language_build produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_model_connectivity.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_model_connectivity produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_openvex_export.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_openvex_export produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_owasp_control_assessment.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_owasp_control_assessment produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_poc_generation.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_poc_generation produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_post_build_security_assessment.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_post_build_security_assessment produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_profile_data.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_profile_data produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_project_build.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_project_build produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_remediation_planning.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_remediation_planning produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_remediation_validation.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_remediation_validation produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_review_data_indexing.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_review_data_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "runtime interchange"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_review_intake.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_review_intake produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_review_package_assembly.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_review_package_assembly produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_review_prioritization.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_review_prioritization produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_sanitizer_build.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_sanitizer_build produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_security_tagging.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_security_tagging produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_source_history_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_source_history_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_svf_alias_analysis.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_svf_alias_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_target_acquisition.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_target_acquisition produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_target_analysis_plan.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_target_analysis_plan produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_target_catalog.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_target_catalog produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_test_coverage.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_test_coverage produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_third_party_data_sync.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_third_party_data_sync produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_threat_model_generation.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_threat_model_generation produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_threat_model_report.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_threat_model_report produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_tree_sitter_ast.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_tree_sitter_ast produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_artifact_indexing.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_artifact_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_artifact_security_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_artifact_security_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_binary_evidence_indexing.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_binary_evidence_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_build_environment_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_build_environment_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_build_iteration.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_build_iteration produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_cbmc_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_change_context_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_change_context_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_ci_configuration_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_ci_configuration_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_clang_static_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_clang_static_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_code_graph_index.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_code_graph_index produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_codeql_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_codeql_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_cpg_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cpg_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_cpp_compiled_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cpp_compiled_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_cpp_symbol_index.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cpp_symbol_index produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_debug_symbol_indexing.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_debug_symbol_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_dependency_intelligence.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_dependency_intelligence produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_detailed_finding_report.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_detailed_finding_report produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_document_issue_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_document_issue_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_dossier_publication.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_dossier_publication produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_evidence_collection.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_evidence_collection produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_final_publication_gate.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_final_publication_gate produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_final_report_publication.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_final_report_publication produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_image_pin_verification.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_image_pin_verification produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_independent_review_club.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_independent_review_club produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_inference_security_review.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_inference_security_review produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_language_build.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_language_build produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_model_connectivity.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_model_connectivity produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_openvex_export.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_openvex_export produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_owasp_control_assessment.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_owasp_control_assessment produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_poc_generation.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_poc_generation produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_post_build_security_assessment.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_post_build_security_assessment produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_profile_data.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_profile_data produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_project_build.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_project_build produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_remediation_planning.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_remediation_planning produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_remediation_validation.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_remediation_validation produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_review_data_indexing.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_review_data_indexing produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "runtime interchange"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_review_intake.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_review_intake produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_review_package_assembly.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_review_package_assembly produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_review_prioritization.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_review_prioritization produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_sanitizer_build.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_sanitizer_build produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_security_tagging.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_security_tagging produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_source_history_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_source_history_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_svf_alias_analysis.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_svf_alias_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_target_acquisition.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_target_acquisition produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_target_analysis_plan.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_target_analysis_plan produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_target_catalog.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_target_catalog produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_test_coverage.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_test_coverage produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_third_party_data_sync.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_third_party_data_sync produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_threat_model_generation.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_threat_model_generation produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_threat_model_report.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_threat_model_report produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_tree_sitter_ast.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_tree_sitter_ast produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "code intelligence"
     },
     {
       "decision_record": true,

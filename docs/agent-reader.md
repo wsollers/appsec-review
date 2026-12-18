@@ -16,6 +16,11 @@ Current documentation entrypoints:
 - [`user-guide.md`](user-guide.md) — operator and engineering guide: pipeline stages, analyzer and language matrices, runtime model profiles, Day-1/Day-2 commands, recovery and deliverables.
 - [`operations/README.md`](operations/README.md) — canonical `job_*.md` contracts, process,
   dataflow, gaps and acceptance, alongside specialized operator procedures.
+- [`jobs/README.md`](jobs/README.md) — generated per-job Style 03 visual architecture & dataflow
+  dossiers (Markdown + landscape PDF), also collected into Section 10 of
+  [`developer-guide.pdf`](developer-guide.pdf) (layout and regeneration in
+  [`architecture/reporting-and-metrics.md`](architecture/reporting-and-metrics.md#developer-guide-and-per-job-style-03-architecture-dossiers)
+  and [`operations/report-rendering.md`](operations/report-rendering.md#developer-guide-and-per-job-style-03-dossiers)).
 - [`generated/inventory.json`](generated/inventory.json) — source-derived job, task, dataset,
   schema and test declarations, not observed run coverage.
 - [`generated/guidance.md`](generated/guidance.md) — registered model guidance and allowed
