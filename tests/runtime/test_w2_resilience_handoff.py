@@ -1538,3 +1538,33 @@ def test_independent_club_bridge_wires_models_fallback(tmp_path: Path) -> None:
     pv_doc_2 = json.loads((run_root / pre_out_2["preverified"]["path"]).read_text(encoding="utf-8"))
     assert pv_doc_2["items"][0]["verifier_status"] == "succeeded"
     assert pv_doc_2["items"][0]["v_model_distinct"] is True
+
+
+def test_executor_run_configurations_is_run_configurations_and_creates_safety_executor():
+    from dagster import DagsterInstance, InitExecutorContext, job, op
+    from appsec_review.config.loader import load_config
+    from appsec_review.config.run_selection import RunConfigurations, configurations
+    from appsec_review.orchestration.dagster.adapter import _ExecutorRunConfigurations
+    from appsec_review.orchestration.dagster.fail_fast import execution_definition
+
+    cfg = load_config()
+    wrapped = _ExecutorRunConfigurations(RunConfigurations(cfg))
+    assert isinstance(wrapped, RunConfigurations)
+    assert configurations(wrapped) is wrapped
+    assert hasattr(configurations(wrapped).base, "dagster")
+
+    exec_def = execution_definition(wrapped)
+
+    @op
+    def _noop():
+        return 1
+
+    @job(executor_def=exec_def)
+    def _dummy_job():
+        _noop()
+
+    from dagster._core.definitions.job_base import InMemoryJob
+    with DagsterInstance.ephemeral() as inst:
+        ctx = InitExecutorContext(job=InMemoryJob(_dummy_job), executor_def=exec_def, executor_config={}, instance=inst)
+        ex = exec_def.executor_creation_fn(ctx)
+        assert ex is not None

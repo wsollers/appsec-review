@@ -372,18 +372,18 @@ def _promote_inference_teams_pool(cfg: AppConfig) -> AppConfig:
     return dc_replace(cfg, dagster=dc_replace(cfg.dagster, pool_limits=updated_limits))
 
 
-class _ExecutorRunConfigurations:
+class _ExecutorRunConfigurations(RunConfigurations):
     """Adapter around ``RunConfigurations`` applying the 3-slot ``inference_teams`` floor for Dagster's executor."""
 
     def __init__(self, inner: RunConfigurations) -> None:
+        super().__init__(_promote_inference_teams_pool(inner.base))
         self._inner = inner
-        self.base = _promote_inference_teams_pool(inner.base)
 
     def for_run(self, dagster_run: Any) -> AppConfig:
         return _promote_inference_teams_pool(self._inner.for_run(dagster_run))
 
-    def for_tags(self, tags: Mapping[str, str] | None) -> AppConfig:
-        return _promote_inference_teams_pool(self._inner.for_tags(tags))
+    def for_tags(self, tags: Mapping[str, str] | None, *, collection_only: bool = False) -> AppConfig:
+        return _promote_inference_teams_pool(self._inner.for_tags(dict(tags or {}), collection_only=collection_only))
 
 
 def _sync_instance_inference_teams_pool(instance: Any, cfg: AppConfig) -> None:
